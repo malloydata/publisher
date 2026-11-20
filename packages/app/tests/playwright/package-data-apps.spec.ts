@@ -207,7 +207,7 @@ test.describe("package-data-apps", () => {
    test("a model path under pages/ is an ordinary model path", async ({
       page,
    }) => {
-      // A `.malloy` or `.malloynb` can legitimately live in a package's `pages/`
+      // A `.malloy` can legitimately live in a package's `pages/`
       // directory. Asserted on RENDERED TEXT rather than on the URL: `toHaveURL`
       // given the path just requested is satisfied on its first poll, before
       // React has rendered, so it would pass whether or not a rewrite happened.

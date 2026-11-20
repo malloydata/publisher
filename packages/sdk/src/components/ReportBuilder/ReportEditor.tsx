@@ -260,9 +260,6 @@ export function ReportEditor(props: ReportEditorProps) {
    const storage = useOptionalDocumentStorage()?.documentStorage;
    const modelPath =
       path ?? legacyNamedPath(kind ?? "dashboard", dashboardName);
-   const legacyFormat =
-      /\.malloynb$/i.test(modelPath) ||
-      (notebook && /\.malloynb$/i.test(dashboardName));
 
    // The file as the package has it. `sourceText` rides on the compiled model.
    const modelQuery = useQueryWithApiError({
@@ -287,7 +284,7 @@ export function ReportEditor(props: ReportEditorProps) {
             // choices read from this same response (`fileModel`).
             ["content", "sourceInfos"],
          ),
-      enabled: uriNamesBoth && !legacyFormat && !textHeld,
+      enabled: uriNamesBoth && !textHeld,
    });
    const packageText = (
       modelQuery.data?.data as { sourceText?: string } | undefined
@@ -339,7 +336,6 @@ export function ReportEditor(props: ReportEditorProps) {
       layout,
       notebook,
       noun,
-      legacyFormat,
       textHeld,
       startedAt,
       onEventRef,

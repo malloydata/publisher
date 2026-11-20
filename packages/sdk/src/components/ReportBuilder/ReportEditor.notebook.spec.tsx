@@ -197,26 +197,6 @@ describe("ReportEditor as a notebook", () => {
       expect(onEvent.mock.calls[0][0]).not.toHaveProperty("reason");
       expect(writes).toEqual([]);
    });
-
-   // DEPRECATED FEATURE COVERAGE — delete together with
-   // `.malloynb` notebooks (see RELEASE_NOTES deprecations).
-   describe("deprecated: .malloynb notebooks", () => {
-      it("refuses a .malloynb notebook without fetching it", async () => {
-         const onEvent = mock((_event: ReportEvent) => {});
-         mount({ dashboardName: "old.malloynb" }, onEvent);
-         expect(
-            await screen.findByText(
-               /a \.malloynb notebook is read, not edited/,
-            ),
-         ).toBeDefined();
-         expect(getModel).not.toHaveBeenCalled();
-         expect(onEvent.mock.calls[0][0]).toMatchObject({
-            type: "report.load_failed",
-            surface: "edit",
-            category: "unsupported",
-         });
-      });
-   });
 });
 
 describe("ReportEditor as a notebook: the host's record", () => {
