@@ -85,8 +85,7 @@ is a Console convenience.
   The Materializations section lists the package's build runs and carries the three controls that
   change them: **Scope**, **Schedule** and **Add materialization**.
   A report is listed by its title, or by its file name without directory or extension when it has
-  none; the path appears beside it only to tell apart two reports with the same name, and a
-  `.malloynb` keeps its path. Without a `title=` in the artifact tag, a report's title comes from its
+  none; the path appears beside it only to tell apart two reports with the same name. Without a `title=` in the artifact tag, a report's title comes from its
   `"` description or its opening markdown heading.
 - **Switch between a package's versions** — a package with published versions shows its version
   beside its title (`v1.2.0 ▾`). The switch lists every version, highest first, with `latest`
@@ -131,7 +130,7 @@ is a Console convenience.
   the builder adds a named import for it. The classic dashboard-building feel, over a file you can
   still read and review ([reports.md](reports.md#editing-in-the-console)).
   A file written as `run:` cells, the retired linear form, is not a report and does not open; the
-  package page names it and says how to rewrite it as tiles. A legacy `.malloynb` is read-only.
+  package page names it and says how to rewrite it as tiles.
   Edits are kept in this browser as they are made, and the status reads **Draft saved**: leaving the
   builder any other way loses nothing and asks nothing, and opening the report for editing again puts
   them back, with a note saying so. **Done** writes them into the package at once, with no review step,
@@ -180,10 +179,6 @@ is a Console convenience.
   unchanged: `get_context` and the package's listing for everyone else still show only what
   `index.malloy` publishes. In a published version, or a package the server does not watch, the
   Model view of a hidden file answers the server's 404, as before.
-- **Read a legacy notebook** — a `.malloynb` in a package renders as a linear report: its markdown,
-  and its query cells run inline, including `# dashboard` views (KPI tiles + nested charts). The
-  format is deprecated and the bundled examples no longer ship one, but the viewer stays for packages
-  that have them.
 
 ![The storefront business-overview dashboard view rendered inline in a report](screenshots/storefront-dashboard.png)
 
