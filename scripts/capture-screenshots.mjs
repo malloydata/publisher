@@ -28,7 +28,7 @@ const SHOTS = [
   },
   {
     file: "storefront-dashboard.png",
-    url: `${BASE}/examples/storefront/storefront.malloynb`,
+    url: `${BASE}/examples/storefront/overview`,
     viewport: { width: 1440, height: 1400 },
     waitFor: "svg, canvas",
     settle: 6000,
@@ -38,7 +38,7 @@ const SHOTS = [
     // README hero — the storefront Business overview dashboard, with the
     // dashboard cell expanded past its internal scroll so every chart shows.
     file: "../malloy-publisher-demo.png",
-    url: `${BASE}/examples/storefront/storefront.malloynb`,
+    url: `${BASE}/examples/storefront/overview`,
     viewport: { width: 1600, height: 1440 },
     waitFor: "svg, canvas",
     settle: 6000,
@@ -57,7 +57,7 @@ const SHOTS = [
   },
   {
     file: "givens-parameters-panel.png",
-    url: `${BASE}/examples/governed-analytics/orders.malloynb`,
+    url: `${BASE}/examples/storefront/category-review`,
     viewport: { width: 1440, height: 900 },
     waitFor: "input",
     settle: 5000,

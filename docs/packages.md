@@ -262,7 +262,7 @@ A skill is every file under its directory except these, which never reach an age
 - Dotfiles and dot-folders (`.skillignore` itself, `.env`, `.DS_Store`, `.git/`, `.claude/`), `node_modules/`, `__pycache__/` and `*.pyc`. No `.skillignore` pattern brings one back. Rename the file (`env.example`) to ship it.
 - Whatever `.skillignore` at the skill's root matches. It takes gitignore syntax, matched without regard to case, and only the root file is read. `SKILL.md` stays whatever it says, with a warning.
 - A `SKILL.md` below the root, and `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `publisher.json` anywhere in the skill, in any case. An agent computer reads those files with authority, so each is skipped with a warning. A `publisher.json` at the skill's root, in `reference/` or `references/`, or below `assets/`, and a `SKILL.md` below `assets/`, set the whole skill aside instead.
-- A `.malloy` or `.malloynb` file, which is a model and not skill content.
+- A `.malloy` or `.malloynb` file, which is Malloy and not skill content.
 - A file that breaks a limit (see [the budgets](agent-skills/authoring-skills.md#budgets)), each named in a warning.
 
 `.skillignore` and `.credignore` decide different things:

@@ -79,7 +79,7 @@ storefront/
 
 What makes a file a report:
 
-- **It is a `.malloy` file outside `public/`** (a legacy `.malloynb` is a linear report too, read-only).
+- **It is a `.malloy` file outside `public/`.**
 - **It carries an artifact tag**, a model-level `## artifact { … }` that parses and does not set `kind=`.
   A `# artifact` on a `query:` or a `view:` is not read; see
   [One query as the page](#a-dashboard-from-one-query).
@@ -158,7 +158,7 @@ In order, first match wins:
 
 A `.malloy` file whose tag comes out linear, by step 1 or step 3, is a report only when the tag has a
 `tiles` key (an empty list counts). With none it is the retired cell format and makes no report (see
-[Files written as `run:` cells](#files-written-as-run-cells)); a `.malloynb` is linear with no tag at all.
+[Files written as `run:` cells](#files-written-as-run-cells)).
 A `tiles` that is not a list (`tiles=foo`) makes the tag unreadable, so no report either.
 
 So **a linear report that lists tiles must say `layout="linear"`**, or step 2 reads it as grid. Write
@@ -516,47 +516,14 @@ To bring one back, rewrite it as tiles, the form above:
 
 `examples/storefront/category-review.malloy` is a report that was rewritten this way.
 
-### Legacy `.malloynb` files
+### Old `.malloynb` files
 
-A `.malloynb` (cells delimited by `>>>markdown` and `>>>malloy`) is a deprecated format. Publisher keeps
-read-only support, so existing ones still open and run as linear reports, wherever they are. Do not
-create one. A `.malloynb`'s compile errors show only when its cells run, and it takes its options as
-file-level `## autorun=@false` and `## givens { … }` lines rather than inside an artifact tag.
-
-Each code cell runs through `POST …/models/{path}/query` as query text, so its `run:` statement runs in
-restricted mode: a `run:` that calls a `sql_*` function answers `400`, and so does one that reads a table
-directly, such as `run: duckdb.table('data/orders.csv') -> …`, on a package with no `index.malloy`. With
-one, the surface refuses that read first, with `404`. To keep such a cell, declare the table, or a dimension
-over the `sql_*` expression, in a source the notebook declares, and run that source. On a
-package with an `index.malloy`, a source the cells declare is not queryable, so declare it in a model file
-and export it from `index.malloy`. A join written in a cell's `run:` is the caller's join, gated as a run
-target is, as [authorize.md](authorize.md#the-entry-point-and-only-the-entry-point) describes. To keep a
-join the author's, declare it in a source in a model file.
-
-Two more shapes are refused for every reader. A `run:` whose text carries an annotation only the model
-author may write, such as `#(authorize)` or `#(classification)`, answers `400`, even when the annotation
-is only spelled in a comment beside the `run:`; remove it from the cell. A `run:` over a source with a
-required `#(filter)` answers `400`, because the Console sends no filter value for a notebook cell; move
-the filter to a `given:` declaration, as [Coming from `#(filter)`](givens.md#coming-from-filter)
-describes. A `run:` that fails to compile on its own for any
-other reason answers `400` with the compiler's message; fix the statement so it compiles alone.
-
-Each code cell the query route would refuse for every reader in the Console is a package warning when
-the package loads, code `malloynb-cell-refused`, so these show in the package warnings and the Console
-before a reader opens the notebook. The warning names the notebook, the cell by its position counting
-markdown cells, the rule as `reason` and the fix. The rules are `off_surface`, `caller_annotation` for
-an annotation only the model author may write, such as `#(authorize)` in a comment beside the `run:`,
-`required_filter` for a required `#(filter)`, which the Console never fills, `restricted_mode`, and
-`compile_error` for any other compile failure of the `run:` statement on its own. It runs the query
-route's checks, in the route's order, on the text the Console sends, and a test holds the two together
-for every cell of a fixture package. Markdown cells are not read, since the Console does not run them. A
-cell that only a reader's givens refuse, by `#(authorize)` or a row-level gate, gets no warning, and a
-caller sending `includeHiddenFilesAndSources` still runs an `off_surface` cell. A notebook lists at most
-10 refused cells one by one and a package at most 50. The rest of a notebook that lists some are named
-by number and reason in one `malloynb-cells-unlisted` warning for that notebook. The notebooks after the
-package limit share one `malloynb-cells-unlisted` warning with no `model`, which counts their cells by
-reason and names the first 10 of them, so the number of warnings stays bounded however many notebooks
-there are.
+Publisher no longer reads the `.malloynb` notebook format. A `.malloynb` in a package is ignored: it is
+not compiled, listed as a report or served, and the package loads without it. Each one is a package
+warning with code `malloynb-ignored`, whatever the case of its suffix. To keep its story, rewrite it as a
+linear `.malloy` report, the form above, and delete the `.malloynb`. In watch mode, adding or deleting one
+reloads the package, so the warning appears and clears as you work. A `.malloynb` that a `.malloy` file
+imports is read as that import, as any imported file is, and is not warned.
 
 ## Filter controls
 
@@ -725,7 +692,7 @@ file `explores` lists is published as an ordinary model).
   report's own starting values.
 
 Both options go inside the artifact tag on either layout; a file-level `## autorun=@false` does nothing on a
-`.malloy` report (only a legacy `.malloynb` reads options at the file level).
+`.malloy` report.
 
 <a id="drill"></a>
 
@@ -961,7 +928,7 @@ position, so an empty result is not proof that a tag is well formed.
 
 ### Report findings
 
-Every report finding names its own code, so a client branches on the code, never on the message. The set is open; a client treats a code it does not know like any other warning of its severity. `.malloynb` files report under their own `malloynb-…` codes and `deprecated-malloynb-notebook`.
+Every report finding names its own code, so a client branches on the code, never on the message. The set is open; a client treats a code it does not know like any other warning of its severity.
 
 | Code | Severity | Means |
 |---|---|---|
@@ -1038,7 +1005,7 @@ message, and the entry clears on the next reload that compiles.
 | `/<env>/<pkg>/<path>?CATEGORY=Outerwear`                | The same page, filtered: control state is URL state                                                                                    |
 | `/<env>/<pkg>/<path>?edit`                              | The same report in the builder. `<path>/edit` is a legacy alias, redirected here unless a report is at `<path>/edit.malloy`            |
 | `GET /api/v0/environments/<env>/packages/<pkg>/reports` | Every report: `path`, `name` (label), `layout`, `title`, `description`, `editable`, and the load `error` for one that does not compile |
-| `GET …/reports/{path}`                                  | One report's manifest: title, `layout`, autorun, columns, controls, tiles; for a `.malloynb`, its cells                                |
+| `GET …/reports/{path}`                                  | One report's manifest: title, `layout`, autorun, columns, controls, tiles                                                              |
 | `PUT …/models/{path}`                                   | Write a report into the package and reload; the builder's save ([The write path](#the-write-path))                                     |
 
 `{path}` is the `path` the listing returns. A report's tiles run through the ordinary query endpoint,
@@ -1051,9 +1018,7 @@ everywhere else. A tile's `query` is an expression, so send it as `{"query": "ru
 **Removed aliases.** An old Console link `/<env>/<pkg>/dashboards/<name>` or `/notebooks/<name>` is a
 path like any other since 0.27.0: a report at that path opens, and a basename no longer redirects to a
 report elsewhere, so link to the report's own path. The `…/dashboards` and `…/notebooks` API routes are removed: list
-with `GET …/reports`, read one by its path with `GET …/reports/{path}`, and run a `.malloynb`'s code cell
-as a tile is run, its `run:` statement as `query` and the `.malloynb`'s path as the model. That works over REST and
-in the `show_report` panel; MCP `execute_query` does not take a `.malloynb` path.
+with `GET …/reports` and read one by its path with `GET …/reports/{path}`.
 
 After editing a report file in a watched environment (`--watch-env`), `GET …/packages/<pkg>?reload=true`
 recompiles the package in place, and a reload that fails to compile leaves the previously compiled model
@@ -1072,7 +1037,7 @@ report into a package served from its source directory (a watched environment) a
   text must carry an artifact tag. A file already at that path answers `409` with `reason` `FILE_EXISTS`.
 - **Replace** (with `expectedHash`) only a file with an artifact tag: a report the package serves, or a
   tagged file it refuses as one (a retired cell-format file, a `kind=` tag), so that file can be rewritten
-  as tiles in place. The endpoint cannot overwrite a model, an untagged file, a `.malloynb` or `index.malloy`, wherever they live.
+  as tiles in place. The endpoint cannot overwrite a model, an untagged file or `index.malloy`, wherever they live.
   A file that changed since you read it answers `409`, and nothing is merged.
 - The text is compiled first (at `scope: "file"`) and refused with its problems when it does not compile.
   The write is atomic under the package lock, the package reloads in place, and the previous text is
@@ -1182,8 +1147,7 @@ browser instead, keyed by the report's path, and the package page lists those dr
 ## Rendering one in your own React app
 
 `@malloy-publisher/sdk` exports a `Report` component that renders a `.malloy` report of either layout from
-`GET …/reports/{path}`, running every tile through the query endpoint. It renders a legacy `.malloynb` cell
-by cell, each code cell through the same endpoint. The Console is one consumer of these components rather than their
+`GET …/reports/{path}`, running every tile through the query endpoint. The Console is one consumer of these components rather than their
 home: they take props instead of reading a router, so the host decides what a drill and a filter change
 mean.
 
@@ -1372,8 +1336,7 @@ A host that supports [MCP Apps](https://github.com/modelcontextprotocol/ext-apps
 claude.ai among them) draws the report in the conversation, as the Console's reader draws it: the filter row,
 every tile, the click menu with Show rows, and `# drill` click-through, where a drill to another report opens it
 in the same panel with Back to return. "Open in Publisher" takes the report and its current filter values to the
-Console. A legacy `.malloynb` opens there too. On a notebook's cells the panel also never offers the
-Explorer, which the Console offers unless the server runs with `PUBLISHER_MODEL_PAGE=viewer`. A host that draws no panel shows the tool's text, which names the report, its tiles and filters, and
+Console. A host that draws no panel shows the tool's text, which names the report, its tiles and filters, and
 its Console address.
 
 The panel holds no credentials and fetches nothing itself. Its reads (the report, its tiles' queries, the

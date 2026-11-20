@@ -113,10 +113,10 @@ ok += await record(browser, {
   },
 });
 
-// 2) Givens Parameters panel — change a control, every notebook cell re-runs.
+// 2) A report's filter control, from a given: change it and every tile re-runs.
 ok += await record(browser, {
   name: "givens-live",
-  url: `${BASE}/examples/governed-analytics/orders.malloynb`,
+  url: `${BASE}/examples/storefront/category-review`,
   viewport: { width: 1280, height: 820 },
   gif: "givens-live.gif",
   width: 900,
@@ -126,16 +126,10 @@ ok += await record(browser, {
     await page.waitForSelector("svg, canvas", { timeout: 25000 }); // dashboard rendered
   },
   steps: async (page) => {
-    const inputs = page.locator("input");
-    const region = inputs.nth(0);
-    const minAmount = inputs.nth(1);
-    await minAmount.click();
-    await minAmount.fill("5000");
-    await minAmount.press("Enter");
-    await sleep(3000);
-    await region.click();
-    await region.fill("us-east");
-    await region.press("Enter");
+    const category = page.locator("input").first();
+    await category.click();
+    await category.fill("Jeans");
+    await category.press("Enter");
     await sleep(3200);
   },
 });

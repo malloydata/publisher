@@ -221,7 +221,7 @@ Concretely:
   disk, where the skill tells the agent to run it: the install copies the bytes unread, so the user
   is trusting the package author, and the sha256 only proves the file arrived as listed.
 - **A package's Malloy reads only its own package's files.** The same realpath rule bounds every
-  file the compiler reads for a package's models (an `import`, a `.malloynb`, a data-styles
+  file the compiler reads for a package's models (an `import` or a data-styles
   file) on every compile: the load and its worker, a reload, `/compile` and MCP `compile_model`
   at every scope, the build plan, and the generated build and served-copy models. A `file:` URL
   is read only when its realpath is the package root or inside it. For a versioned package the
@@ -302,7 +302,7 @@ Concretely:
     logged as an error and answered 500, saying the package may serve the new text.
   - **Replace** (with `expectedHash`) is allowed only for a file the package currently reads as a
     report (a tagged `.malloy`, including a tagged grid report with no tiles yet) whose text on
-    disk still carries the tag. A model, an untagged file, a `.malloynb`, the root `index.malloy`
+    disk still carries the tag. A model, an untagged file, the root `index.malloy`
     and anything in `public/` cannot be overwritten, wherever they live, and are refused with 400,
     including a file whose only tag is commented out. So the endpoint can add files in more places
     than before, but can modify only what it could already modify: reports.
@@ -557,7 +557,7 @@ same origin as the REST API. The consequences follow from that and are all inten
   outside it is never opened, not even for its `<title>`.
 
 **Reports carry no author-written JavaScript file.** A report (a tagged `.malloy`, of either
-layout, or a legacy `.malloynb`) is Malloy, markdown and renderer tags. It is declarative, which
+layout) is Malloy, markdown and renderer tags. It is declarative, which
 is what makes them reviewable in a pull request and agent-authorable. Keeping them that way is a
 deliberate property, not an accident of scope. It is not absolute today: gap 3 below is where a
 declarative artifact still carries author-controlled HTML.
