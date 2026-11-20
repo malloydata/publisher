@@ -70,10 +70,8 @@ import { VersionSwitch } from "./VersionSwitch";
 
 /**
  * The pinned README: a report at the package root whose basename is README,
- * in any case. The legacy root `README.malloynb` wins when both exist, so a
- * listing order never flips the pin.
+ * in any case.
  */
-const README_NOTEBOOK = "README.malloynb";
 const isRootReadme = (path: string | undefined) =>
    !!path &&
    !path.includes("/") &&
@@ -467,10 +465,7 @@ export default function Package({
    const description = pkgQuery.data?.data?.description ?? "";
    const workflows = workflowsQuery.data?.data ?? [];
    const skillSets = defaultFirst(skillSetsQuery.data?.data ?? []);
-   const readmePath = (
-      reports.find((r) => r.path === README_NOTEBOOK) ??
-      reports.find((r) => isRootReadme(r.path))
-   )?.path;
+   const readmePath = reports.find((r) => isRootReadme(r.path))?.path;
 
    // The models list is FILTERED by the report listing, so every section waits
    // for it: gated on anything less, a late listing would show a report under
@@ -714,20 +709,15 @@ export default function Package({
                               ? {}
                               : { description: artifact.secondary })}
                            onClick={(event) =>
-                              artifact.path.endsWith(".malloynb")
-                                 ? onClick(
-                                      `/${environmentName}/${packageName}/${artifact.path}`,
-                                      event,
-                                   )
-                                 : openDocument(
-                                      {
-                                         path: artifact.path,
-                                         layout: artifact.layout,
-                                         slug: artifact.slug,
-                                         mode: "view",
-                                      },
-                                      event,
-                                   )
+                              openDocument(
+                                 {
+                                    path: artifact.path,
+                                    layout: artifact.layout,
+                                    slug: artifact.slug,
+                                    mode: "view",
+                                 },
+                                 event,
+                              )
                            }
                         />
                      ))}
@@ -1064,12 +1054,7 @@ function reportRows(reports: readonly ListedReport[]): ReportRow[] {
          const hasTitle = !!title && title !== row.slug && title !== row.path;
          // The path is shown whenever the label alone does not name the file: a title, a basename two reports share, or a report below the root.
          const ambiguous = (slugCount.get(row.slug) ?? 0) > 1;
-         // A legacy `.malloynb` with no title of its own is named by its file, extension included.
-         const label = hasTitle
-            ? title
-            : row.path.endsWith(".malloynb")
-              ? row.path
-              : row.slug;
+         const label = hasTitle ? title : row.slug;
          return {
             ...row,
             label,

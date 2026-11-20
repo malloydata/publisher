@@ -36,7 +36,6 @@
       "builder-misfiled.spec.ts",
       "builder-request-budget.spec.ts",
       "notebook-givens.spec.ts",
-      "package-notebooks.spec.ts",
       "package-served-notebook.spec.ts",
       "package-versions.spec.ts",
       "packages.spec.ts",

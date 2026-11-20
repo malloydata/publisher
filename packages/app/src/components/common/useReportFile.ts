@@ -17,7 +17,7 @@ import { usePackageRoute } from "./usePackageRoute";
  * `report` carries the report's breadcrumb label (its route path, as on its
  * own page) and its page's address on the version on screen.
  *
- * A report whose route itself ends in `.malloy` or `.malloynb`
+ * A report whose route itself ends in `.malloy`
  * (`report.malloy.malloy`) has no way back: its route opens that other file,
  * not the report (ModelPage), so it is treated as a plain file here.
  */
@@ -40,12 +40,7 @@ export function useReportFile(): {
    );
    if (!fileRoute) return { settled: true, report: undefined };
    const label = path.replace(/\.malloy$/, "");
-   if (
-      !settled ||
-      !locateReport(path, reports) ||
-      label.endsWith(".malloy") ||
-      label.endsWith(".malloynb")
-   )
+   if (!settled || !locateReport(path, reports) || label.endsWith(".malloy"))
       return { settled, report: undefined };
    return {
       settled,

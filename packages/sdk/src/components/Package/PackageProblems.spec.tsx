@@ -13,10 +13,10 @@ const KIND_REMOVED = {
       "Line 11: `kind=notebook` is no longer read, so this file is not a report.",
 };
 const NOTE = {
-   model: "old.malloynb",
-   code: "deprecated-malloynb-notebook",
+   model: "orders.malloy",
+   code: "deprecated-filter",
    severity: "warn" as const,
-   message: "A .malloynb notebook is deprecated.",
+   message: "A #(filter) annotation is deprecated.",
 };
 
 describe("PackageProblems", () => {

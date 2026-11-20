@@ -80,8 +80,7 @@ export function modelResultsKey(
 
 /**
  * The request for `spec`, cancelled by `signal`: what {@link useQueryResult}
- * sends for a tile and a `.malloynb` sends for a cell, so a result cached
- * under {@link queryResultKey} is the same answer whichever of them asked.
+ * sends for a tile.
  */
 export function requestQueryResult(
    apiClients: ApiClients,

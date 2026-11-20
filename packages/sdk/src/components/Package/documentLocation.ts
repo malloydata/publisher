@@ -20,15 +20,15 @@ export interface LocatedDocument {
    layout: ReportLayout;
    /** The file within the package, wherever it lives: the report's identity. */
    path: string;
-   /** Whether the builder opens it; false for a `.malloynb` or a `run:`-cell report. */
+   /** Whether the builder opens it. */
    editable: boolean;
 }
 
-const REPORT_SUFFIX = /\.malloy(nb)?$/;
+const REPORT_SUFFIX = /\.malloy$/;
 
 /**
- * A report's display label: the basename of any path, without `.malloy` or
- * `.malloynb`. `sales/q3.malloy` is `q3`. A label only: two reports in
+ * A report's display label: the basename of any path, without `.malloy`.
+ * `sales/q3.malloy` is `q3`. A label only: two reports in
  * different directories may share it.
  */
 export const documentSlug = (path: string | undefined): string | undefined => {
@@ -37,7 +37,7 @@ export const documentSlug = (path: string | undefined): string | undefined => {
    return base.replace(REPORT_SUFFIX, "") || undefined;
 };
 
-/** The route segment of a report's path: the path without `.malloy`, each segment encoded. A `.malloynb` keeps its suffix, since it opens by path. */
+/** The route segment of a report's path: the path without `.malloy`, each segment encoded. */
 export const reportRoutePath = (path: string) =>
    path
       .replace(/\.malloy$/, "")

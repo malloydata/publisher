@@ -15,11 +15,10 @@ import { usePackageRoute } from "./usePackageRoute";
 import { useEditPageMounted } from "../pages/DashboardEditPage/editPageMounted";
 
 /**
- * A route ending in a model suffix is a FILE route, not a report: ModelPage
- * opens `sales/q3.malloy` in the Model view and a legacy `.malloynb` by path,
- * and neither has a builder (a `.malloynb` is never authored).
+ * A route ending in the model suffix is a FILE route, not a report: ModelPage
+ * opens `sales/q3.malloy` in the Model view, which has no builder.
  */
-const FILE_ROUTE = /\.malloy(nb)?$/;
+const FILE_ROUTE = /\.malloy$/;
 
 /**
  * The switch between reading a report and editing it, in the header. One

@@ -113,7 +113,6 @@ const EXPLORER_CALLERS = [
    "packages/sdk/src/components/Model/ExplorerPage.tsx",
    "packages/sdk/src/components/Model/ModelExplorer.tsx",
    "packages/sdk/src/components/Model/ModelExplorerDialog.tsx",
-   "packages/sdk/src/components/Report/malloynb/NotebookCell.tsx",
    "packages/sdk/src/**/*.spec.{ts,tsx}",
 ];
 // Files that load only the Explorer's stylesheet: that one import is allowed,
@@ -121,7 +120,6 @@ const EXPLORER_CALLERS = [
 const EXPLORER_STYLESHEET_FILES = [
    "packages/app/src/App.tsx",
    "packages/sdk/src/components/Model/ExplorerPage.tsx",
-   "packages/sdk/src/components/Report/malloynb/CellRunnerView.tsx",
 ];
 // The bare package goes in `paths`: a negated pattern cannot re-include
 // `styles.css` once a pattern matching its parent has excluded it.
