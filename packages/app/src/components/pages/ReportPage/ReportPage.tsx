@@ -22,7 +22,7 @@ interface ReportPageProps {
    packageName: string;
    /** The version to read, for a pinned version; absent means `latest`. */
    versionId?: string;
-   /** The report's package path, `sales/q3.malloy` (or a legacy `.malloynb`). */
+   /** The report's package path, `sales/q3.malloy`. */
    path: string;
    /** Whether the builder opens it, so its chunk is worth warming. Default true for a `.malloy`. */
    editable?: boolean;

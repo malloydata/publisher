@@ -14,7 +14,6 @@ import type { TileChrome } from "../Dashboard/TileCard";
 import type { DrillNavigation } from "../drill";
 import { Loading, LOADING_COPY } from "../Loading";
 import { useServer } from "../ServerProvider";
-import { MalloynbReport } from "./malloynb/MalloynbReport";
 import { reportQueryOptions } from "./reportQuery";
 import {
    failureCategory,
@@ -29,9 +28,7 @@ export interface ReportProps {
    resourceUri: string;
    /**
     * The report's package path, including `.malloy`, exactly as
-    * `GET …/reports` lists it: `sales/q3.malloy`. Its identity. A legacy
-    * `.malloynb` the listing also has is rendered cell by cell, each code cell
-    * run through the same query endpoint as a tile.
+    * `GET …/reports` lists it: `sales/q3.malloy`. Its identity.
     */
    path: string;
    /**
@@ -69,7 +66,7 @@ export interface ReportProps {
    onLinkNavigate?: (to: string, event?: NavigationClick) => void;
    /**
     * Height cap for a grid tile's result panel; see `DashboardView`. A linear
-    * report's tiles, and a `.malloynb`'s cells, take the layout's own.
+    * report's tiles take the layout's own.
     */
    height?: number;
    maxResultSize?: number;
@@ -80,7 +77,7 @@ export interface ReportProps {
    onEvent?: ReportEventHandler;
    /**
     * Ignored: kept so existing callers compile. Both layouts draw the same
-    * cards, and a `.malloynb` draws its cells the same way.
+    * cards.
     */
    chrome?: TileChrome;
    /**
@@ -95,25 +92,20 @@ export interface ReportProps {
    /**
     * The host's actions for the report (a download, its own menu), drawn at
     * the end of the title's line rather than on a row of their own above it.
-    * A `.malloynb` has no title line, since its title is its own first
-    * markdown cell, so there they are drawn on a row of their own above the
-    * cells.
     */
    actions?: ReactNode;
    /**
     * The host's actions for the rows behind a clicked value (a download),
     * drawn in the rows dialog's title row. Omitted, the dialog offers its own
-    * Download CSV; return `null` for none. A `.malloynb`'s cells open no rows
-    * dialog, so there it is unused.
+    * Download CSV; return `null` for none.
     */
    rowsActions?: RowsActions;
 }
 
 /**
  * A report of either layout, from `GET …/reports/{path}`: a grid drawn as a
- * dashboard, or a linear report top to bottom (a legacy `.malloynb` among
- * them, read-only, cell by cell), each tile or cell run through the governed
- * query endpoint.
+ * dashboard, or a linear report top to bottom, each tile run through the
+ * governed query endpoint.
  *
  * Host-agnostic: it takes props rather than reading a router, and hands
  * navigation and URL state back to whoever mounted it.
@@ -193,13 +185,7 @@ export function Report({
             type: "report.opened",
             surface: "view",
             from: "package",
-            // A `.malloynb` has cells instead of tiles: count the ones it runs.
-            tiles:
-               manifest.tiles?.length ??
-               manifest.notebook?.notebookCells?.filter(
-                  (cell) => cell.type === "code" && cell.runQuery !== undefined,
-               ).length ??
-               0,
+            tiles: manifest.tiles?.length ?? 0,
             durationMs: now() - started.current.at,
          });
       }
@@ -238,25 +224,16 @@ export function Report({
       return <Loading text={LOADING_COPY.opening("report")} />;
    }
 
-   // Either layout: the same view, arranged as the manifest's layout says. A
-   // legacy `.malloynb` is cells, each code cell run as its own query, under
-   // no header: its own markdown is its title, as it always was.
-   const body =
-      manifest.notebook?.format === "malloynb" ? (
-         <MalloynbReport
-            environmentName={environmentName}
-            packageName={packageName}
-            versionId={versionId}
-            path={path}
-            notebook={manifest.notebook}
-            givens={givens}
-            onGivensChange={onGivensChange}
-            onNavigate={onLinkNavigate}
-            onDrillNavigate={drillNavigate}
-            maxResultSize={maxResultSize}
-            {...(actions !== undefined ? { actions } : {})}
-         />
-      ) : (
+   // Either layout: the same view, arranged as the manifest's layout says.
+   return (
+      <ReportEventsContext.Provider value={events}>
+         {isRefetchError && (
+            <RefreshFailedAlert
+               what="this report"
+               error={error}
+               consequence="Showing the version loaded earlier."
+            />
+         )}
          <DashboardView
             manifest={manifest}
             environmentName={environmentName}
@@ -273,17 +250,6 @@ export function Report({
             {...(actions !== undefined ? { actions } : {})}
             {...(rowsActions !== undefined ? { rowsActions } : {})}
          />
-      );
-   return (
-      <ReportEventsContext.Provider value={events}>
-         {isRefetchError && (
-            <RefreshFailedAlert
-               what="this report"
-               error={error}
-               consequence="Showing the version loaded earlier."
-            />
-         )}
-         {body}
       </ReportEventsContext.Provider>
    );
 }

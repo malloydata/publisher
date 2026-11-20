@@ -21,12 +21,6 @@ describe("documentPath", () => {
       );
    });
 
-   it("keeps a .malloynb's suffix, since it opens by path", () => {
-      expect(documentPath("env", "pkg", "notes/x.malloynb", "view")).toBe(
-         "/env/pkg/notes/x.malloynb",
-      );
-   });
-
    it("encodes every segment, the environment and package included, as every report route does", () => {
       expect(documentPath("my env", "my pkg", "a b/c#d.malloy", "view")).toBe(
          "/my%20env/my%20pkg/a%20b/c%23d",
