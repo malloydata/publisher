@@ -691,8 +691,8 @@ Both annotations evaluate expressions over **request-supplied givens**. There is
 
 ### A compile request's `files` overlay is package content
 
-`POST …/models/{path}/compile` (scopes `file` and `package`) takes a `files` overlay: `.malloy` and
-`.malloynb` files read instead of, or beside, the package's own for that one compile. Overlay files
+`POST …/models/{path}/compile` (scopes `file` and `package`) takes a `files` overlay: `.malloy`
+files read instead of, or beside, the package's own for that one compile. Overlay files
 are **package files, not caller-submitted text**. The rule above that rejects a gate in caller text
 does not apply to them, and their `#(authorize)` and `#(access_filter)` annotations gate exactly as a
 published file's do. So an overlay can declare, change or remove a gate on the sources it overlays,
