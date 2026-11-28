@@ -2475,6 +2475,16 @@ paths:
         The version queried may be named in the body (`QueryRequest.versionId`), in the URL
         (`?versionId=`), or both. When both name a version and they differ, the request answers
         400 with `reason` VERSION_ID_INVALID; an empty value in either names none.
+
+        A query with `queryClass: index` on a source that declares a stored table of its own
+        (`#(materialize)` on the source, or its own `#@ persist`; not one it only inherits) is
+        answered from that table or refused: with no ready table of it bound, it answers 409 with
+        `reason` INDEX_SOURCE_UNBUILT and an `unbuiltReason`, and is never run live against the
+        warehouse. The 404s and 403s of the published surface and the source's gates decide first.
+        Any other class, and a source with no declaration of its own, is answered as before.
+        This is a cost guard on the run target's own declaration, not a guarantee for every
+        spelling: an import rename is refused like the source, but a rename in a model file, an
+        inline `extend` in the query, and a `compose(…)` resolving to a stored member run live.
       parameters:
         - name: environmentName
           in: path
@@ -2517,6 +2527,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "410":
           $ref: "#/components/responses/Gone"
         "413":
@@ -4404,6 +4416,10 @@ components:
             `default` set, bundled names included, because a `default` skill
             can replace a bundled one. Reload the package; retrying the read
             does not help.
+          * INDEX_SOURCE_UNBUILT: a query with `queryClass: index` on a source
+            that declares a stored table of its own, with no ready table of it
+            bound. Retry once the table is built; `unbuiltReason` says why it
+            is not ready.
       content:
         application/json:
           schema:
@@ -8910,7 +8926,9 @@ components:
       description: >-
         The class of work a statement belongs to, attached as the `class`
         query-metadata property: `interactive` (a user or application query),
-        `materialize` (a persist-source build), `index` (an index build or scan),
+        `materialize` (a persist-source build), `index` (an index build or scan; a model query of this class on a
+        source that declares a stored table of its own is answered only from
+        that table, else refused with 409 INDEX_SOURCE_UNBUILT),
         `ops` (platform maintenance). Attribution's primary axis — a backend bill
         separates traffic from builds only if every statement says which it is.
 
@@ -10601,6 +10619,16 @@ components:
             With `reason: MATERIALIZATION_REFUSED`: the refusal's bounded
             reason, from the same open set as `RefusedSource.reason`. Absent
             otherwise.
+        unbuiltReason:
+          type: string
+          description: >-
+            With `reason: INDEX_SOURCE_UNBUILT`: why the queried source's
+            stored table is not ready. `unbuilt` (none is built yet, or none
+            is bound to the version that answered), `building` (a build of it
+            is in progress), `failed` (its last build failed) or `refused`
+            (the package's build plan refuses to build it; `refusedSources`
+            says why). An open set: read an absent or unrecognized value as
+            `unbuilt`. Absent otherwise.
         reason:
           type: string
           description: |
@@ -10668,6 +10696,21 @@ components:
             (`redefined_field`, `unrecorded_join`, `unresolved_declaration`,
             `resolution_bound`), never the filter or the file; the server log
             names both.
+
+            INDEX_SOURCE_UNBUILT, on a 409 from a model query, means a query
+            with `queryClass: index` was refused because the source it queries
+            declares a stored table of its own (`#(materialize)`, or its own
+            `#@ persist`, not one it only inherits) and no ready table of it is
+            bound. An index query on such a source is answered from that table
+            or not at all, never run live against the warehouse; it is
+            deferred, not wrong, and the same query succeeds once the table is
+            built. The body's `unbuiltReason` says why the table is not ready.
+            Only `queryClass: index` is refused this way: the same query in any
+            other class is answered as before. Every governance check (the
+            package's published surface, `#(authorize)`, row-level gates)
+            decides first, so a caller who may not query the source gets that
+            404 or 403 instead, never this. The message names the source as
+            the caller queried it, never a table, a path or a connection.
 
             MATERIALIZATION_REFUSED means a valid materialization declaration
             this server will not build, and the body's `refusalReason` is the
@@ -10798,7 +10841,7 @@ components:
             Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
             CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED, ACCESS_DENIED,
-            INHERITED_FILTER_UNVERIFIED,
+            INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
             TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,
             MATERIALIZATION_CONFLICT, MANIFEST_VERSION_MISSING, MANIFEST_VERSION_INVALID,
@@ -13074,6 +13117,16 @@ components:
             derives its plan again at once, and the next build either builds
             the source over the upstream's table as it is or the plan refuses
             it (`upstream_table_unusable`); the source is `retryable`.
+            `upstream_contract_insufficient` (a chained `storage=` build
+            compares strings over a stored upstream whose entry carries no
+            column contract the build can read: the table was built before
+            contracts were recorded, or the entry a host supplied for it in
+            `referenceManifest` holds none or an invalid one, so the contract
+            that judges those strings is missing; `staleUpstreams` names those
+            upstreams). It is non-terminal, never a refusal: once each is
+            rebuilt, or supplied with its contract, the source builds over
+            them, and it is `retryable`. A host that retries it without
+            rebuilding or re-supplying them gets the same failure.
             `instruction_unresolved` (an instruction no source in the run's
             build plan resolves to, so nothing was built for it; not
             `retryable` until the caller reads the plan again). Every
@@ -13082,6 +13135,15 @@ components:
             plan's reason, and any other unmatched instruction fails with this
             code; none is dropped. An open set; absent for a failure that has
             none.
+        staleUpstreams:
+          type: array
+          items:
+            type: string
+          description: >-
+            With `code: upstream_contract_insufficient`: the stored upstreams
+            whose tables record no column contract, by content address
+            (`sourceEntityId`). Rebuilding them lets this source build. Absent
+            otherwise.
         refused:
           type: boolean
           description: >-
