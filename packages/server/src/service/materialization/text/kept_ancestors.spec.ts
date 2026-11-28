@@ -361,6 +361,15 @@ ${childDecl}
          const declares = `import "base.malloy"\nSOURCE: lookup is duckdb.table('evil')\n${childDecl}\n`;
          expect(confirmed(viaRelay, declares, files)).toEqual([]);
       });
+
+      it("binds a selective import of a name its file does not export to nothing, and the file's other names still", () => {
+         const declaring = `${raw}source: hidden is duckdb.table('h')\nexport { lookup }\n`;
+         const base = `import { lookup, hidden } from "raw.malloy"\nsource: trips is duckdb.table('t')\n${baseDecl("lookup")}\n`;
+         const own = `import "base.malloy"\n${childDecl}\n`;
+         expect(
+            confirmed(base, own, { ...files, [RAW]: declaring })[0].imports,
+         ).toEqual(['import { lookup } from "raw.malloy"']);
+      });
    });
 
    describe("when a file declares givens in a list", () => {

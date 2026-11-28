@@ -286,6 +286,17 @@ ${ACTIVITY_OVER(`import { activity_base } from "base.malloy"`)}`,
       queries: ["measure only", "a given's second item"],
       expect: "live",
    },
+   // Malloy binds nothing for a selective import of a name its file does not
+   // export, and refuses nothing: the other names of the file still bind.
+   "the base's file selectively imports a name its file does not export": {
+      files: {
+         "users_a.malloy": `${USERS_A}source: hidden is duckdb.table('users.csv')\nexport { users }\n`,
+         "base.malloy": BASE(`import { users, hidden } from "users_a.malloy"`),
+         "activity.malloy": ACTIVITY_OVER(`import "base.malloy"`),
+      },
+      queries: ALL_THREE,
+      expect: "served_copy",
+   },
 };
 
 describe("kept blocks and declared bases across exporting files", () => {

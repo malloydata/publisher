@@ -495,7 +495,8 @@ interface Binding {
  *
  *  - `bindings`: the sources, queries, givens and types it declares; each
  *    name a selective import takes from its file's exports (renamed as the
- *    import renames it); and every name a whole import's file exports;
+ *    import renames it; a name that file does not export binds nothing, as
+ *    in Malloy); and every name a whole import's file exports;
  *  - `exports`: with an `export { … }` statement, exactly the names it lists,
  *    each read as the file binds it, so a re-exported import resolves to the
  *    file that declares it, through any chain of re-exports; without one,
@@ -510,9 +511,8 @@ interface FileScope {
 /**
  * The {@link FileScope} of the file at `url`. Undefined when it, or a file it
  * imports (transitively), cannot be read or lexed, declares a name in a way
- * not read here, an import takes a name its file does not export, an export
- * lists a name the file does not bind, the imports cycle, or one name binds
- * two ways: not proven.
+ * not read here, an export lists a name the file does not bind, the imports
+ * cycle, or one name binds two ways: not proven.
  */
 function fileScope(
    text: string,
@@ -558,12 +558,15 @@ function readFileScope(
             ? undefined
             : fileScope(importedText, i.resolved, fileText, memo);
       if (!theirs) return undefined;
-      const taken: [string, Binding | undefined][] = i.whole
+      // A selective import of a name its file does not export binds nothing
+      // (Malloy does not refuse it), so that name alone stays unbound.
+      const taken: [string, Binding][] = i.whole
          ? [...theirs.exports]
-         : i.pairs.map((p) => [p.local, theirs.exports.get(p.original)]);
-      for (const [local, b] of taken) {
-         if (!b || !bind(local, b)) return undefined;
-      }
+         : i.pairs.flatMap((p) => {
+              const b = theirs.exports.get(p.original);
+              return b ? [[p.local, b] as [string, Binding]] : [];
+           });
+      for (const [local, b] of taken) if (!bind(local, b)) return undefined;
    }
    const exports = new Map<string, Binding>();
    for (const name of exported ?? declared) {
