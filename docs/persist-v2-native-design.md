@@ -194,15 +194,19 @@ The function reads only the source's **own** notes, through `declaredNotes` (gov
 `declared_notes.ts`). It reads the shape with core's own predicate: `query_source` or
 `sql_select`, as `isPersistableSourceDef` does.
 
-Rows are tried in order, and the first that matches decides, so one leg owns each `sourceID`.
+Rows are tried in order, and the first that matches decides, so one leg owns each `sourceID`. The
+unattributable row comes first: every row after it depends on attribution, so those rows apply only
+when `tableOwnerOf`'s attribution is `own` or `inherited`. A `#(materialize)` source whose `#@ persist`
+cannot be attributed is therefore refused as `inherited_persist` (D5), never taken by the
+materialize row.
 
 | Own notes, and the chain                                                                                                                                            | Shape        | Owner and outcome                                                                                                                                                             |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| own and inherited notes cannot be told apart                                                                                                                        | any          | refused alone, answered live (see decision [D5](#decisions-kyle-2026-11-28))                                                                                                  |
 | own `#(materialize)`, and no own `#@` note writing the word `persist`                                                                                               | any          | materialize leg (unchanged). This holds whatever other own `#@` keys it carries (`queryMetadata`, `name=`), even when its chain declares `persist`                            |
 | own `#(materialize)`, and an own `#@` note writing the word `persist`                                                                                               | any          | malformed `materialize-invalid` ("declare one or the other", `plan/materialize_plan.ts:1482-1486`), keyed on the word `persist`, unchanged                                    |
 | no own `#(materialize)`; the chain declares `persist`; an own `#@` note writes `persist` or a table-changing key (`name`, `storage`, `refresh`, an incremental key) | query-shaped | persist leg                                                                                                                                                                   |
 | the same                                                                                                                                                            | table-shaped | malformed `persist-not-materializable`, which fails the load (unchanged)                                                                                                      |
-| own and inherited notes cannot be told apart                                                                                                                        | any          | refused alone, answered live (see decision [D5](#decisions-kyle-2026-11-28))                                                                                                  |
 | no own table-changing note, and the chain reaches a stored source                                                                                                   | any          | no table. The source is a chain over that table, served by the served copy re-rooting the stored source in its chain                                                          |
 | anything else: own notes write only `queryMetadata` or nothing, and no stored source is reached                                                                     | any          | not a table: no leg claims it, and it loads unchanged. `queryMetadata` is read off the author's source on live queries (`composeDeclaredQueryMetadata` in `service/model.ts`) |
 
