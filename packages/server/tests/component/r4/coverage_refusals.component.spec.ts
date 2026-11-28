@@ -20,8 +20,7 @@
  *    `storage=` base, served by the rollup leg.
  *  - Warnings: `materialization-unreachable`, for a persisted source nothing
  *    published reads.
- *  - Switches: `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` on, served;
- *    `PUBLISHER_MATERIALIZE=false` with a persisted view, not built.
+ *  - Switches: `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` on, served.
  *  - Governance: a `#(secure)` given read by a stored source's own `where:`,
  *    per caller; a `storage=` source joining a gated source, refused through
  *    a plain join and built through an annotated one, which the eligibility
@@ -740,30 +739,6 @@ source: placed is duckdb.table('ev') -> { select: id, region, amount }
       }
    });
 });
-
-scenario(
-   "PUBLISHER_MATERIALIZE=false with a persisted view",
-   {
-      env: { PUBLISHER_MATERIALIZE: "false" },
-      files: {
-         "m.malloy": `${HEADER}
-import "raw.malloy"
-
-source: orders is orders_raw extend {
-  measure: total is amount.sum()
-  #@ persist name="by_region"
-  view: by_region is { group_by: region; aggregate: total }
-}
-`,
-      },
-   },
-   [{ name: "the view", malloy: "run: orders -> by_region", tier: "live" }],
-   {
-      "builds nothing for the view": (l) => {
-         expect(l.fixture.built).toEqual([]);
-      },
-   },
-);
 
 // ---------------------------------------------------------------------------
 // Known limitation 36

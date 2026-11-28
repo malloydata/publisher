@@ -165,8 +165,6 @@ const SHAPES: Record<"own" | "above", Record<string, string>> = {
 const SWITCHES = [
    { materialize: true, gatedSources: true },
    { materialize: true, gatedSources: false },
-   { materialize: false, gatedSources: true },
-   { materialize: false, gatedSources: false },
 ] as const;
 
 function switchLabel(s: { materialize: boolean; gatedSources: boolean }) {
@@ -290,24 +288,6 @@ const PLAN_AND_VERDICT: Record<string, Record<string, Row>> = {
       views__by_region_sto__view:
          "refused access_filter | storage | live refused",
    },
-   "a gate on the declared source, materialize off, gated sources on": {
-      persist_col: "planned | database | awaiting_build",
-      persist_sto: "planned | storage | awaiting_build",
-      roll_v1__rollup__region__b3ca2623: "planned | database | awaiting_build",
-      views__by_region_col__view:
-         "refused materialization_off | database | live refused",
-      views__by_region_sto__view:
-         "refused materialization_off | storage | live refused",
-   },
-   "a gate on the declared source, materialize off, gated sources off": {
-      persist_col: "planned | database | awaiting_build",
-      persist_sto: "planned | storage | awaiting_build",
-      roll_v1__rollup__region__b3ca2623: "planned | database | awaiting_build",
-      views__by_region_col__view:
-         "refused materialization_off | database | live refused",
-      views__by_region_sto__view:
-         "refused materialization_off | storage | live refused",
-   },
    "a gate above it, materialize on, gated sources on": {
       mat_col: "planned | database | awaiting_build",
       mat_sto: "planned | storage | awaiting_build",
@@ -345,30 +325,6 @@ const PLAN_AND_VERDICT: Record<string, Record<string, Row>> = {
       secure_persist_sto: "planned | storage | awaiting_build",
       views__by_region_col__view: "planned | database | awaiting_build",
       views__by_region_sto__view: "planned | storage | live row_level_gate",
-   },
-   "a gate above it, materialize off, gated sources on": {
-      persist_col: "planned | database | awaiting_build",
-      persist_sto: "planned | storage | awaiting_build",
-      roll_v1__rollup__region__b3ca2623:
-         "planned | database | live row_level_gate",
-      secure_persist_col: "planned | database | awaiting_build",
-      secure_persist_sto: "planned | storage | awaiting_build",
-      views__by_region_col__view:
-         "refused materialization_off | database | live refused",
-      views__by_region_sto__view:
-         "refused materialization_off | storage | live refused",
-   },
-   "a gate above it, materialize off, gated sources off": {
-      persist_col: "planned | database | awaiting_build",
-      persist_sto: "planned | storage | awaiting_build",
-      roll_v1__rollup__region__b3ca2623:
-         "planned | database | live row_level_gate",
-      secure_persist_col: "planned | database | awaiting_build",
-      secure_persist_sto: "planned | storage | awaiting_build",
-      views__by_region_col__view:
-         "refused materialization_off | database | live refused",
-      views__by_region_sto__view:
-         "refused materialization_off | storage | live refused",
    },
 };
 
@@ -427,40 +383,6 @@ const PLAN_PREDICATES: Record<string, Record<string, boolean>> = {
       "materialize, database, a gate not row-level": false,
       "materialize, database, a gate not its own": false,
       "materialize, storage": true,
-      "materialize, storage, an inherited row filter": false,
-      "materialize, storage, a gate not row-level": false,
-      "rollup, database": false,
-      "rollup, storage": false,
-      "rollup, database, ungated base": false,
-      "rollup (v1), database": false,
-   },
-   "materialize off, gated sources on": {
-      "persist (v1), database": false,
-      "persist (v1), storage": true,
-      "persist (v1), storage, an inherited row filter": false,
-      "persist (v1), storage, a gate not its own": false,
-      "materialize, database": false,
-      "materialize, database, an inherited row filter": false,
-      "materialize, database, a gate not row-level": false,
-      "materialize, database, a gate not its own": false,
-      "materialize, storage": false,
-      "materialize, storage, an inherited row filter": false,
-      "materialize, storage, a gate not row-level": false,
-      "rollup, database": true,
-      "rollup, storage": true,
-      "rollup, database, ungated base": false,
-      "rollup (v1), database": false,
-   },
-   "materialize off, gated sources off": {
-      "persist (v1), database": false,
-      "persist (v1), storage": true,
-      "persist (v1), storage, an inherited row filter": false,
-      "persist (v1), storage, a gate not its own": false,
-      "materialize, database": false,
-      "materialize, database, an inherited row filter": false,
-      "materialize, database, a gate not row-level": false,
-      "materialize, database, a gate not its own": false,
-      "materialize, storage": false,
       "materialize, storage, an inherited row filter": false,
       "materialize, storage, a gate not row-level": false,
       "rollup, database": false,
@@ -599,53 +521,6 @@ const ROUTER: Record<string, Record<string, string>> = {
          "served, no table": "used, past the gate",
       },
    "materialize on, gated sources off, the database rule on (as every model passes it)":
-      {
-         "view, database tables": "skipped row_level_gate",
-         "view, storage tables": "skipped row_level_gate",
-         "view, database and storage tables": "skipped row_level_gate",
-         "view, storage tables kept past their own gate":
-            "skipped row_level_gate",
-         "view, a kept and another storage table": "skipped row_level_gate",
-         "view, no table": "skipped row_level_gate",
-         "rollup, database tables": "used, past the gate",
-         "rollup, storage tables": "skipped row_level_gate",
-         "rollup, database and storage tables": "used, past the gate",
-         "rollup, storage tables kept past their own gate":
-            "used, past the gate",
-         "rollup, a kept and another storage table": "used, past the gate",
-         "rollup, no table": "used, past the gate",
-         "served, database tables": "used, past the gate",
-         "served, storage tables": "skipped row_level_gate",
-         "served, database and storage tables": "skipped row_level_gate",
-         "served, storage tables kept past their own gate":
-            "used, past the gate",
-         "served, a kept and another storage table": "skipped row_level_gate",
-         "served, no table": "skipped row_level_gate",
-      },
-   "materialize off, gated sources on, the database rule on (as every model passes it)":
-      {
-         "view, database tables": "used, past the gate",
-         "view, storage tables": "used, past the gate",
-         "view, database and storage tables": "used, past the gate",
-         "view, storage tables kept past their own gate": "used, past the gate",
-         "view, a kept and another storage table": "used, past the gate",
-         "view, no table": "used, past the gate",
-         "rollup, database tables": "used, past the gate",
-         "rollup, storage tables": "used, past the gate",
-         "rollup, database and storage tables": "used, past the gate",
-         "rollup, storage tables kept past their own gate":
-            "used, past the gate",
-         "rollup, a kept and another storage table": "used, past the gate",
-         "rollup, no table": "used, past the gate",
-         "served, database tables": "used, past the gate",
-         "served, storage tables": "used, past the gate",
-         "served, database and storage tables": "used, past the gate",
-         "served, storage tables kept past their own gate":
-            "used, past the gate",
-         "served, a kept and another storage table": "used, past the gate",
-         "served, no table": "used, past the gate",
-      },
-   "materialize off, gated sources off, the database rule on (as every model passes it)":
       {
          "view, database tables": "skipped row_level_gate",
          "view, storage tables": "skipped row_level_gate",

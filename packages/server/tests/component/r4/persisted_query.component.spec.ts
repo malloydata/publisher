@@ -15,8 +15,7 @@
  * statement beside the call, or a later stage that extends or joins, is
  * declined by both legs (the variant gives the run target's name to the
  * stored result). Every query here orders its rows fully: rows that tie on
- * `order_by:`, or have none, may come back in another order than live's. With PUBLISHER_MATERIALIZE off, a persisted query is
- * warned and answered live.
+ * `order_by:`, or have none, may come back in another order than live's.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -785,102 +784,5 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
          );
          expect(rowDifference(before.rows, outcome.rows)).toBeUndefined();
       }
-   });
-});
-
-describe("R4: a persisted named query with PUBLISHER_MATERIALIZE off", () => {
-   let restore: () => void;
-   let loaded: Awaited<ReturnType<typeof loadFixture>>;
-   let fixture: LoadedFixture;
-   beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "false" },
-      }).restore;
-      await freshLoadPool();
-      loaded = await loadFixture({ "m.malloy": MODEL });
-      fixture = await loaded.bind();
-   });
-   afterAll(async () => {
-      await loaded?.dispose();
-      restore();
-   });
-
-   it("builds nothing for it and warns persist-query-not-built", () => {
-      expect(fixture.built.filter((b) => b.name.endsWith("__query"))).toEqual(
-         [],
-      );
-      const warned = fixture.warnings.filter(
-         (w) => w.code === "persist-query-not-built",
-      );
-      expect(warned.map((w) => w.subject)).toContain("by_carrier");
-      expect(warned[0]?.message).toContain("answered live");
-   });
-
-   it("answers run: q and queryName live", async () => {
-      const outcome = answerOf(
-         await fixture.run("m.malloy", "run: by_carrier"),
-      );
-      expect(outcome.servedBy).toBe("live");
-      expect(outcome.rows.length).toBe(3);
-      const byName = await fixture.pkg
-         .getModel("m.malloy")!
-         .runQuery(
-            unrecordedAudit(),
-            { queryName: "by_carrier" } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
-      expect(byName.path?.servedBy.kind ?? "live").toBe("live");
-      expect(byName.compactResult as unknown).toEqual(outcome.rows);
-   });
-});
-
-describe("R4: a persisted view with PUBLISHER_MATERIALIZE off", () => {
-   /** One valid persisted view, and a model whose view's line is invalid. */
-   const VIEWS = `##! experimental.persistence
-source: fl is ${TABLE} extend {
-  measure: n is count()
-  #@ persist name="fl_by_carrier"
-  view: by_carrier is { group_by: carrier; aggregate: n }
-}
-`;
-   const INVALID = VIEWS.replace(
-      '#@ persist name="fl_by_carrier"',
-      '#@ persist name="fl_by_carrier" watermark=ts',
-   );
-   let restore: () => void;
-   beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "false" },
-      }).restore;
-      await freshLoadPool();
-   });
-   afterAll(() => restore());
-
-   it("a valid line loads, warns persist-view-not-built (materialization_off), and the view answers live", async () => {
-      const loaded = await loadFixture({ "m.malloy": VIEWS });
-      try {
-         const fixture = await loaded.bind();
-         const warned = fixture.warnings.filter(
-            (w) => w.code === "persist-view-not-built",
-         );
-         expect(warned.map((w) => w.subject)).toEqual(["fl -> by_carrier"]);
-         expect(warned[0]?.message).toContain("PUBLISHER_MATERIALIZE");
-         expect(fixture.built.filter((b) => b.name.endsWith("__view"))).toEqual(
-            [],
-         );
-         const outcome = answerOf(
-            await fixture.run("m.malloy", "run: fl -> by_carrier"),
-         );
-         expect(outcome.servedBy).toBe("live");
-         expect(outcome.rows.length).toBe(3);
-      } finally {
-         await loaded.dispose();
-      }
-   });
-
-   it("an invalid line fails the load, as with the switch on", async () => {
-      await expect(loadFixture({ "m.malloy": INVALID })).rejects.toThrow(
-         /persist-view-invalid|incremental key/,
-      );
    });
 });

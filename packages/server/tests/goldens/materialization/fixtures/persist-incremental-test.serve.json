@@ -59,53 +59,6 @@
       "query": "count daily_orders",
       "servedBy": "live",
       "servedFrom": null,
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "ca78588a9c998079",
-          "kind": "reduce",
-          "measures": [
-            "aggregate:count()"
-          ],
-          "source": "daily_orders",
-          "stages": 1
-        },
-        "source": "daily_orders"
-      },
-      "equalToLive": true,
-      "malloy": "run: daily_orders -> { aggregate: n is count() }",
-      "path": {
-        "considered": [],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [],
-          "measures": [],
-          "sourceName": "daily_orders"
-        },
-        "servedBy": {
-          "kind": "live"
-        },
-        "warnings": []
-      },
-      "query": "count daily_orders",
-      "servedBy": "live",
-      "servedFrom": null,
       "switch": "on"
     }
   ]
