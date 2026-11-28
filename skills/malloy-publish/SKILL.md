@@ -151,8 +151,9 @@ Publishable contents:
 
 1. Verify `publisher.json` exists; if not, create it (suggest name from model content, default `0.0.1`).
 2. Confirm the package layout: model and report files in the package root (or imported by relative path from wherever they sit), every report tagged with `layout=`, nothing a report needs under `public/`.
-3. Hand the package to the host's publish path (commit to git, then run the deploy step for your Publisher instance). If a version-already-exists conflict occurs, bump the patch version in `publisher.json` and retry.
-4. Confirm with the user how their package is served so they can verify it is reachable.
+3. If the package materializes anything (`#(materialize)`, `#(rollup)`, a persisted view or query), or the user wants it faster, run `skill:malloy-materialization` § Validate before publish on the local server first, and resolve or accept each item it reports refused or answering live.
+4. Hand the package to the host's publish path (commit to git, then run the deploy step for your Publisher instance). If a version-already-exists conflict occurs, bump the patch version in `publisher.json` and retry.
+5. Confirm with the user how their package is served so they can verify it is reachable.
 
 ## Common Issues
 

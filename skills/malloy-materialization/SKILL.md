@@ -1,6 +1,6 @@
 ---
 name: malloy-materialization
-description: Add, confirm and debug materializations in a Malloy package - `#(materialize)` an expensive source so queries read a pre-built table, in the source's own warehouse or in a storage destination, and `#(rollup)` a measure to a coarse grain. Read this whenever the user wants to materialize a source, speed up a slow source, roll up a measure, build one stored source over another, persist a view or named query, tune what to materialize, or asks why a materialized source isn't building or isn't being read.
+description: Add, confirm and debug materializations in a Malloy package - `#(materialize)` an expensive source so queries read a pre-built table, in the source's own warehouse or in a storage destination, and `#(rollup)` a measure to a coarse grain. Read this whenever the user wants to materialize a source, speed up a slow source, roll up a measure, build one stored source over another, persist a view or named query, estimate whether a materialization is worth it, validate materializations locally before publishing, tune what to materialize, or asks why a materialized source isn't building or isn't being read.
 ---
 <!--
 Copyright (c) Credible Data Inc.
@@ -11,24 +11,27 @@ SPDX-License-Identifier: MIT
 
 Materialize an expensive source once so queries read a **pre-built table** instead of recomputing it every time. You tag a source `#(materialize)`, a materialization run builds it into a physical table, and queries against it are answered from that table through the model's **served copy**: your own files, with the source re-rooted on its table under the same name.
 
-> **The #1 gotcha, up front:** if a materialized source isn't serving, it is almost always one of four things - no build ever ran (a standalone Publisher does not build on publish - see **Building and refreshing**), a build ran and failed or lost that one source (a run can finish ready with `failures`; read them), the source was refused at plan (a `materialize-not-built` warning says why), or the served copy cannot answer from the table (a `served-copy-not-served` warning). Jump to **Debugging a source that serves live**.
+> **The #1 gotcha, up front:** if a materialized source isn't serving, it is almost always one of four things - no build ever ran (a standalone Publisher does not build on publish, and a local server in simulation never builds - see **Building and refreshing**), a build ran and failed or lost that one source (a run can finish ready with `failures`; read them), the source was refused at plan (a `materialize-not-built` warning says why), or the served copy cannot answer from the table (a `served-copy-not-served` warning). Jump to **Why does this answer live?**
+
+> **Before any annotation, estimate.** Whether to materialize, and what, is decided from measured aggregates and a tradeoff table the user approves (`reference/estimating.md`), and validated on the local server before publishing (**Validate before publish**). Tune with annotations on the model as it is; change its shape only as a last resort, one approved diff at a time.
 
 This file is the core. The details live beside it, one topic per file, and each is a prompt of its own:
 
+- `reference/estimating.md` - before annotating: whether a materialization is worth it and which one, measured with aggregates and metadata only, shown as a tradeoff table, and approved before anything is applied.
 - `reference/annotation.md` - the `#(materialize)` tag: the name rules, identity and reuse, readers of a materialized source, persisted views and named queries, and every key with where it is explained.
 - `reference/policy.md` - the `publisher.json` block: `scope`, `queryMetadata`, and where the rules are enforced.
 - `reference/storage.md` - building into a **storage destination** (`storage=`), where a given may sit, which sources that tier refuses, how a stored table is served, and rollups.
 - `reference/chaining.md` - one stored source built **over another stored source**: what makes it build over the parent's table, why one that cannot is refused rather than recomputed from the warehouse, and how to read what happened.
 - `reference/refresh.md` - keeping a table current: `freshness`, `schedule`, and `refresh="incremental"`.
 - `reference/access-filter.md` - materializing a `#(access_filter)`-gated source, and the bound on a stale access decision.
-- `reference/tuning.md` - reading the materialization history to decide what to materialize, stop materializing, or reschedule (recommendations only).
+- `reference/tuning.md` - after building: reading the materialization history to decide what to materialize, stop materializing, or reschedule (recommendations only).
 
 ## Which annotation to write
 
 | To store | Write |
 |---|---|
 | a source, in its own warehouse | `#(materialize)`, or `#(materialize) name="schema.table"` to name and place the table |
-| a source, in a storage destination | `#(materialize) storage="lake"` (needs `PERSIST_STORAGE_MODE=on` too) |
+| a source, in a storage destination | `#(materialize) storage="lake"` |
 | a measure rolled up to a coarse grain | `#(rollup) grain=["a", "b"]` on the measure, one line per grain |
 | a view's result | `#@ persist` on the `view:` |
 | a named query's result | `#@ persist` on the top-level `query:` |
@@ -48,7 +51,9 @@ source: sales is orders_base extend {
 }
 ```
 
-`#@ persist` belongs on views and named queries only; never put it on a source. `#(materialize)` and `#(rollup)` are read with the server switch `PUBLISHER_MATERIALIZE` on, which is the default. **With the switch set `false`, `#(materialize)` is ignored with no warning at all** (no build, no serve verdict, answered live), and `#(rollup)` is only an `annotation-near-miss` warning, so a v2 annotation on a server with it off looks exactly like a build that never ran. The startup log lists `materialize.enabled=false from PUBLISHER_MATERIALIZE` when someone turned it off; ask whoever runs the server if you cannot tell.
+`#@ persist` belongs on views and named queries only; never put it on a source. `#(materialize)`, `#(rollup)` and the storage tier are always read: there is no server switch to turn on. Write `#(rollup)`, never `#@ preaggregate`: the legacy line is read as a `#(rollup)` synonym and warns (`deprecated-preaggregate-annotation`).
+
+<!-- PENDING: `materialize.enabled` (PUBLISHER_MATERIALIZE) and `persist.storageMode` (PERSIST_STORAGE_MODE) are removed in this release, and `#@ preaggregate` becomes a warning synonym of `#(rollup)` with the persist flip (#2085). Until both merge, a server can still have either switch off. -->
 
 What to know about `#(materialize)`:
 
@@ -95,13 +100,38 @@ What to know about `#(materialize)`:
 
    The coherence rules are rejected at publish and at a policy edit, warned at load, and skipped by the scheduler. `reference/policy.md` has `scope` and `queryMetadata` in full; `reference/refresh.md` has `freshness` and `schedule`.
 
-3. **Preview, build, confirm.** A dry-run publish (`POST .../packages?dryRun=true`) shows each source's serve verdict and any warning before anything is built; then build (below) and confirm (**Confirming it worked**).
+3. **Validate, then build and confirm.** Locally, run **Validate before publish** (below): it plans, simulates the build and routes your queries with no table written. A dry-run publish (`POST .../packages?dryRun=true`) shows each source's serve verdict and any warning on a server that is not simulating. Then build where builds run (below) and confirm (**Confirming it worked**).
+
+## Validate before publish (the local workflow)
+
+Run this once a model works, before the package goes to be published. The modeling workflow hands off to it, and the publish workflow runs it. It answers four questions locally, with no table written: is each materialization **valid**, **will it build**, **will it serve** the queries the author cares about, and is it **worth it**.
+
+<!-- PENDING: this section describes simulation mode (`materialize.simulate`), the per-source materialization summary, and the `mode` / `tableSql` / `measuredOn` path-report fields. None is merged yet; this skill must merge with or after them. -->
+
+**Where it runs: the local Publisher in watch mode**, the same server used for modeling and data apps (a scaffolded workspace's `npm start`, or a server started with `--watch-env <env>`), with the agent on its tools. A package published before watch mode needs `--watch-env <env> --init` once.
+
+**Simulation** is the server setting `materialize.simulate` (`PUBLISHER_MATERIALIZE_SIMULATE=true`, or `--materialize-simulate`; a variable or flag only, never a config-file key). **It is on by default in a scaffolded workspace's `npm start`**, and off otherwise. With it on, every save that compiles plans each materialization, simulates its build (the build SQL, the table's address and name, its column types and contract, the manifest entry with `mode: "simulated"`), binds placeholder tables, and routes every query through the real router. It writes nothing on any path: no table, no manifest, no drop. A query the router sends to a simulated table gets its rows from live, and its path report says so: `servedBy` names the table that would have answered, `servedBy.mode` is `simulated`, `servedBy.tableSql` is the SQL that would have read it, and `measuredOn` is `live`. Never quote a simulated answer's latency or cost as the table's.
+
+The steps, in order:
+
+1. **Check.** Compile the package at package scope (`POST …/models/{path}/compile` with `"scope": "package"`, or your host's compile tool at that scope) and read its `materialization` items. An invalid annotation fails the load: fix what it names. A valid one Publisher cannot build is `refused`, with a `reason` and a `fix`: work it with **Why does this answer live?** below, or accept it.
+2. **Simulate.** Save. Watch mode recompiles and re-runs the plan, the simulated build and the bind. Read each item's row in the materialization summary (on the reload response and the package's status): `state` (`built`, `awaiting_build`, `refused`, `failed`), `serves` (`serves`, `live`, or `not_judged` for a refused item), `reason`, `fix`, and `facts`. Each fact carries a `basis`: `exact`, `predicted`, or `not_knowable_locally`. A `not_knowable_locally` fact is unknown, not fine; carry it into the tradeoff table as not measured. A save that fails to compile keeps the previous simulation and marks the package `stale: true`.
+3. **Read the paths.** Run the author's own queries (their reports' tiles, their app's queries, the questions they named) with `execute_query`, and read each path report: which table would answer (`servedBy`), and for a live answer, the first candidate the router skipped and its `reason`.
+4. **Estimate and show the tradeoff table** (`reference/estimating.md`), from aggregates and metadata only.
+5. **Get approval.** The annotations on the existing shape are approved **as a set**. Each shape change (a new or split source, an extracted base, restructured joins, a moved field) is approved **on its own, with its diff**, and only after the annotations are shown not to suffice.
+6. **Annotate.** Apply exactly what was approved, save, and read the summary and the path reports again.
+
+**What simulation cannot settle.** The build SQL is compiled and planned, never run, so it is `unvalidated` until a real build: a warehouse permission, a dialect gap or a statement limit first shows there. Key uniqueness (behind an inlined `join_many` and some rollups), freshness on the host, and build limits may be `not_knowable_locally`. Metadata is cached per table, so only a package reload sees a warehouse schema or permission change.
+
+**A real local build** means restarting the server with `--no-materialize-simulate` (or `PUBLISHER_MATERIALIZE_SIMULATE=false`): its builds then run for real and report `mode: "local"`. Under simulation, a build request (`malloy-pub materialize`, `POST …/materializations`), a run delete, a table drop and a manifest binding all answer **409 `SIMULATION_ACTIVE`**, and the scheduler does not start. A server cannot start with simulation on under a frozen config or with no watched environment, and a watched package whose `publisher.json` declares a `manifestLocation` fails to load (`simulation-manifest-bound`).
+
+**Over a proxy connection** (`type: "publisher"`, forwarding to another Publisher), the plan is a prediction of the remote host: it is planned from the remote dialect, and from a storage destination the proxy declares, if one matches `storage=`. What the local server cannot see (the host's same-catalog and managed verdicts, a destination with no matching proxy) is `not_knowable_locally`, and the rest is still predicted.
 
 ## Building and refreshing (standalone vs. hosted)
 
 A `#(materialize)` tag declares *what* to materialize; it does not by itself build anything.
 
-- **Standalone Publisher:** publishing or loading a package only computes its build plan - **no table is built until a materialization run executes.** Trigger one explicitly (`malloy-pub materialize --environment <env> --package <pkg> --wait`, or the materialization API), or turn on the opt-in local scheduler (off unless `PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER` is set) to fire the package's `schedule` cron. Refresh is a re-run or that cron; `freshness` is not a refresh trigger here, so a freshness-only standalone package builds once and is not auto-refreshed. Two flags to know: `--force-refresh` builds every source even when its content address is unchanged (which is what every scheduler fire does), and `--reseed` is the only thing that rebuilds an incremental source from scratch. `--wait` gives up after **120 s by default** (`--timeout <s>`) and exits non-zero while the build keeps running; `malloy-pub get materialization <id>` then shows where it got to.
+- **Standalone Publisher:** publishing or loading a package only computes its build plan - **no table is built until a materialization run executes.** Trigger one explicitly (`malloy-pub materialize --environment <env> --package <pkg> --wait`, or the materialization API) - but **a server in simulation answers that with 409 `SIMULATION_ACTIVE`**, and simulation is on by default in a scaffolded workspace's `npm start`: restart it with `--no-materialize-simulate` for a real local build (**Validate before publish**). Or turn on the opt-in local scheduler (off unless `PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER` is set) to fire the package's `schedule` cron. Refresh is a re-run or that cron; `freshness` is not a refresh trigger here, so a freshness-only standalone package builds once and is not auto-refreshed. Two flags to know: `--force-refresh` builds every source even when its content address is unchanged (which is what every scheduler fire does), and `--reseed` is the only thing that rebuilds an incremental source from scratch. `--wait` gives up after **120 s by default** (`--timeout <s>`) and exits non-zero while the build keeps running; `malloy-pub get materialization <id>` then shows where it got to.
 - **Hosted (control-plane) deployment:** the build runs automatically on publish, best-effort - a build failure does **not** fail the publish (which is why a broken materialization can look like a silent no-op), and the control plane drives refresh to meet the `freshness` objective.
 
 Two mechanics either way. **One build at a time per package**: a second run requested while one is active is rejected with a 409 conflict rather than queued, and the scheduler skips a fire while a run is active. **A build can be partial**: `sourceNames` on the request builds only the sources it names and leaves the others exactly as they were (live if never built), which is how to add one source to a package without rebuilding the rest.
@@ -119,30 +149,37 @@ A green run is not proof, and neither is a fast query (on small data a live reco
 
 A query response's `servedFrom` field names the tier that answered: `database` for a table built in the source's own connection, `storage` for a `storage=` table, `live_fallback` when a `storage=` read failed and live answered, and empty when no table answered. The path report's `servedBy.tier` names the same tier.
 
-## Debugging a source that serves live
+## Why does this answer live?
 
-Symptom: the source still recomputes on every query. Check, in order:
+Symptom: the source still recomputes on every query. Each rung names the field that says so and its fix. Read the materialization summary row (`state`, `serves`, `reason`, `fix`), the serve verdict, and the query's path report, and check in order:
 
-0. **Is the switch on?** With `PUBLISHER_MATERIALIZE=false` every `#(materialize)` is ignored without a word. The startup log says so.
-1. **Did a build actually run?** On a standalone Publisher, publish/load does **not** build - run `malloy-pub materialize` (or enable the scheduler). "Publishes fine, no table" is the *expected* standalone state, not a model bug. On a hosted deployment the build is automatic but best-effort, so a failure is silent - look for a `FAILED` run, and for a ready run with `failures`.
-2. **Was the source refused at plan, or did its build fail?** The package's warnings name each source Publisher will not build (`materialize-not-built`, `rollup-not-built`, `persist-view-not-built`, `persist-query-not-built`) and why; `GET …/packages/{pkg}/build-plan` lists the sources a run will build, the ones it will refuse (`refusedSources`, with the reason), and under `omittedSources` any the planner itself failed on. A ready run's `manifest.failures` names each source that did not build.
-3. **Is it built but not served?** A `served-copy-not-served` warning, or a serve verdict `live` / `served_copy`, means the table exists but the served copy cannot answer from it; the message names why (a base whose block cannot be carried, fields not carried, a join the destination cannot reach).
-4. **Does the query take a path the table cannot answer?** Read the path report's `considered`: a join to a source not stored with it, a nested column, a `timezone:` over a time-zone-dependent stored dimension, a stale table. Each is decided per query; the source's other queries still read the table.
-5. **A `storage=` source serves live while the store is switched off.** With `PERSIST_STORAGE_MODE=off` a `storage=` source is skipped by the build and served live, with no error; it is never built into the warehouse instead. See `reference/storage.md`.
-6. **Is it an extension of a `#@ persist` source?** Refused `inherited_persist`: migrate the base first.
+0. **Did a build actually run?** First read the answer's `servedBy.mode`, or the server's simulation setting. **In simulation, every answer's rows are live by design** (`measuredOn: "live"`): the question there is whether `servedBy` names the table, and no build runs at all, so `malloy-pub materialize` answers 409 `SIMULATION_ACTIVE`. For a real local build, restart with `--no-materialize-simulate`. On a standalone Publisher that is not simulating, publish/load does **not** build - run `malloy-pub materialize` (or enable the scheduler). "Publishes fine, no table" is the *expected* standalone state, not a model bug. On a hosted deployment the build is automatic but best-effort, so a failure is silent - look for a `FAILED` run, and for a ready run with `failures`.
+1. **`awaiting_build`.** Nothing is bound yet: no build has bound a table (rung 0). This is not the `*-not-built` warning, which means refused.
+2. **`refused`** (serve verdict `live`, reason `refused`). The package's warnings name each declaration Publisher will not build (`materialize-not-built`, `rollup-not-built`, `persist-view-not-built`, `persist-query-not-built`); `GET …/packages/{pkg}/build-plan` lists them in `refusedSources`, each with its `reason`, and under `omittedSources` any the planner itself failed on. The reasons you will meet most:
+   - **`upstream_table_unusable`**: a chained build cannot read its upstream's table where it runs. The message names the upstream and why: an intermediate reaches the warehouse, the upstream is in another destination or tier, or a **collation refusal**. Either the build groups, filters or orders a string its upstream's table records as compared otherwise than live ("which its upstream's table records as compared by … only"), or it compares one Publisher could not follow to a named stored upstream ("could not be followed to the stored table of an upstream it reads"). The first is `reference/storage.md` § Collation; the second is the named-base rule in `reference/chaining.md`, a shape change that needs approval.
+   - **`free_parameter`**: the source has a parameter left unbound, so it is a template instantiated per query, with no single relation to store. Store a query source over a bound invocation instead, `source: s1 is s(x is 1) -> { select: * }`, with `#(materialize)` on `s1`. That adds a source, so it is a shape change: show the diff and get approval.
+   - **`storage_source_unsupported`**: `storage=` on a connection the storage tier cannot build from (the package's DuckDB sandbox, an environment DuckDB connection). Drop `storage=`, or move the source to a warehouse connection. Under simulation, a source on a proxy connection is planned as its host would plan it, so instead of this refusal you see the reasons the host would give (parameters, givens, merge keys, gates), or `not_knowable_locally` for what needs the host's destination.
+   - **`inherited_persist`**: an extension of a v1 `#@ persist` source; migrate the base first. **`needs_qualified_name`**: a BigQuery database table with no dataset in `name=`. An inherited given or gate: move it onto the materialized source itself (`reference/storage.md`, `reference/access-filter.md`).
+3. **`failed`, or a ready run's `manifest.failures`.** These are what only a run can find. Two of them name, in `staleUpstreams`, the upstreams that clear them: **`upstream_contract_insufficient`** (an upstream's manifest entry carries no column contract this build can read) and **`upstream_contract_unread`** (an upstream's contract records a string verdict its build's catalog read never obtained). Both are retryable, not refusals: the source builds once those upstreams are rebuilt. A control plane rebuilds them for you. On a standalone server, build the named upstreams with `forceRefresh` and `sourceNames` (`POST …/materializations` with `{"forceRefresh": true, "sourceNames": [...]}`), then build the downstream again. If the upstream's rebuild still cannot read its catalog, the downstream keeps failing `upstream_contract_unread`, and the upstream's build log says why.
+4. **`served_copy`: built but not served.** A `served-copy-not-served` warning, or a serve verdict `live` / `served_copy`, means the table exists but the served copy cannot answer from it. `notServedIn` names each model and its reasons (a base whose block cannot be carried, fields not carried, a join the destination cannot reach).
+5. **Other verdict reasons.** `stale` (past its freshness window), `destination_missing` (`storage=` names a destination the environment does not configure), `contract_missing` or `incompatible` (the bound table no longer holds what its contract records; rebuild it), `row_level_gate`, and `unreachable` (nothing on the published surface reads it). The verdict's `fixes` say what to change.
+6. **Does the query take a path the table cannot answer?** Read the path report's `considered`: a join to a source not stored with it, a nested column, a `timezone:` over a time-zone-dependent stored dimension, a string comparison the destination makes unlike live, a stale table. Each is decided per query; the source's other queries still read the table.
+
+**A 403 is not a live answer.** A 403 with `reason: INHERITED_FILTER_UNVERIFIED` ("could not be verified here … This is not a permission rule") is neither a materialization reason nor a gate's denial. A `where:` the source inherits could not be verified to read the fields it was written against, which is a problem in the model's own text. Supplying givens will not help: the model's author fixes the model (`malloy-source-unreachable` covers it).
 
 **Isolation test** - add a trivial, self-contained materialized source in its own file and rebuild:
 ```malloy
 #(materialize) name="scratch_dataset.materialize_smoke_test"
 source: materialize_smoke is my_conn.table('some_dataset.some_table') -> { aggregate: n is count() }
 ```
-If **even this** doesn't build after a real run, the problem is package-wide or server-wide: check the switch, read the run's error, then check that the connection can write the target dataset. If the smoke source builds and your real one doesn't, your real source is the problem: its warning, or its entry in `failures` / `refusedSources`. Delete the smoke file, delete its run (`malloy-pub delete materialization <id>`, record-only), and drop its table (`DELETE …/connections/{connectionName}/materializedTables/{physicalTableName}`, which refuses a table still in use).
+If **even this** doesn't build after a real run, the problem is package-wide or server-wide: check the server is not simulating, read the run's error, then check that the connection can write the target dataset. If the smoke source builds and your real one doesn't, your real source is the problem: its warning, or its entry in `failures` / `refusedSources`. Delete the smoke file, delete its run (`malloy-pub delete materialization <id>`, record-only), and drop its table (`DELETE …/connections/{connectionName}/materializedTables/{physicalTableName}`, which refuses a table still in use).
 
 ## Gotchas
 
 - **`#@ persist` is for views and named queries** - materialize a source with `#(materialize)`, roll up a measure with `#(rollup)`.
 - **A tag doesn't build** - only an explicit run, the standalone scheduler, or a hosted control plane does.
-- **A server with `PUBLISHER_MATERIALIZE=false` ignores `#(materialize)` silently.**
+- **A server in simulation builds nothing** - its build requests answer 409 `SIMULATION_ACTIVE`; restart with `--no-materialize-simulate` for a real local build.
+- **Optimize with annotations, not by reshaping the model** - a new, split or extracted source is a last resort, approved on its own with its diff (`reference/estimating.md`).
 - **Quote the name, once** - a name with quotes inside it stops the load; Publisher quotes each segment for you.
 - **A ready run can still have lost a source** - read `manifest.failures` and `metadata.refusedSources`.
 - **Reuse is by content address, not by name** - `--force-refresh` and every scheduler fire defeat it.

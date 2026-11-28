@@ -24,6 +24,39 @@ The downstream need not name the upstream directly. Non-materialized sources bet
 3. **Every join on the path must land on a stored table.** An intermediate that joins a source nothing materializes - a `join_cross: sp is species_live` where only `species_base` is stored - reaches the warehouse, and the downstream is refused (no engine reads both the lake and the warehouse), never recomputed from the warehouse with the upstream inlined. Point the join at the stored sibling instead.
 4. **A chained build runs in the destination's engine, under its memory bound.** The rows are read from the lake and rolled up in DuckDB with the build session's `memory_limit`. A grouped rollup fits; a self-join or a wide hash aggregate over a large fact may not, and fails with DuckDB's `Out of Memory Error` on every attempt. Such a source belongs in the warehouse: keep its input unmaterialized so it is built there and only its result is copied in. Placement is a cost decision the build does not make for you.
 
+## The named-base rule, for a string Publisher cannot trace
+
+The destination compares strings byte for byte (`reference/storage.md` § Collation), so Publisher checks that each string a downstream groups, orders or filters compares there as it does live. Today it can follow such a string only to a **named** stored upstream: a field declared in an inline `extend` between the two is not followed, and the downstream is refused `upstream_table_unusable` ("could not be followed to the stored table of an upstream it reads").
+
+```malloy
+// Builds: the downstream reads a NAMED stored base.
+#(materialize) storage="lake"
+source: orders_base is warehouse.table('sales.orders') extend {
+  dimension: region_name is upper(region)
+}
+
+#(materialize) storage="lake"
+source: orders_by_region is orders_base -> {
+  group_by: region_name
+  aggregate: order_count is count()
+}
+```
+
+```malloy
+// Refused today: the same downstream over an inline extend of the stored base.
+#(materialize) storage="lake"
+source: orders_by_region is (orders_base extend { dimension: r is lower(region_name) }) -> {
+  group_by: r
+  aggregate: order_count is count()
+}
+```
+
+The remedy is to declare the field on a named stored source and read that, as in the first example. **That is a shape change**: it adds or moves a field, or extracts a named base the model did not have. Show the diff and get explicit approval for it on its own, after the annotation-only options (`reference/estimating.md`): building the chain in the warehouse with no `storage=`, or leaving the downstream unmaterialized.
+
+A queued planner fix will follow a field an inline `extend` declares through its expression to the named upstream's columns. After it, the rule, and its approval, cover only the reads the planner still cannot trace; read the refusal's message before proposing the change.
+
+<!-- PENDING: the `chainedStringReads` planner fix (following an inline extend's field to the named upstream) ships in the same release, after the persist flip (#2085). Once it merges, the "Refused today" example above builds and should be replaced with a read the planner still cannot trace, or the section narrowed. -->
+
 ## What the build does when it cannot reuse
 
 If the downstream cannot be built over the stored tables, it is **refused, never built by recomputing its upstreams from the warehouse**, in every build, standalone or orchestrated. Where the plan can tell, it refuses when the package is planned, as `upstream_table_unusable` with a message naming the upstream and why: it reaches the warehouse through an intermediate (rule 3), its upstream lives in a _different_ destination (except an extension with its own `#(materialize)`, which reads a parent in another destination attached read-only), or it groups, filters or orders a string its upstream's table records as compared otherwise than live (its column contract's `compare`). What only a run can find fails that run's build: a materialized upstream the build neither materialized nor was handed by reference, or a shape over stored upstreams the build could not carry (a refinement the ladder below drops). Either way the source answers live. `strictUpstreams` and `warehouseReach` are accepted and ignored.

@@ -7,6 +7,8 @@ SPDX-License-Identifier: MIT
 
 This skill turns the signals the open-source Publisher already records (the materialization history, per-run and per-source timings, which sources were built vs reused, and for the storage tier how queries were routed) into concrete, **recommendations-only** advice: which sources to materialize, which to stop materializing, which to chain, and how to schedule them. The Publisher has the raw signals, and you read them with the `malloy-pub` CLI.
 
+This file reads what is already annotated and built. Whether to materialize something new, and what, is `reference/estimating.md`: measure first, show its tradeoff table, and validate locally before publishing (the main skill's **Validate before publish**). A recommendation here that adds a materialization goes through that file's tradeoff table and approval, and prefers annotations on the model as it is to any change of its shape.
+
 > **Recommendations only. Never change a model, schedule, or scope without the user's explicit go-ahead.** Present the findings and the proposed edits, then apply them only when asked. Materializing the wrong source wastes storage and rebuild time; dropping a hot one makes queries slow. Let the user decide.
 
 Assumes the `malloy-pub` CLI is on PATH (`npm i -g @malloy-publisher/cli`, or prefix each command with `npx @malloy-publisher/cli@latest` in place of `malloy-pub`) and points at the server (`--url` or `MALLOY_PUBLISHER_URL`). Substitute the real environment and package for `<env>` / `<pkg>`.
@@ -74,7 +76,7 @@ Frame each recommendation with the evidence from Step 2 (the run IDs, timings, b
   malloy-pub materialize --environment <env> --package <pkg> --wait --timeout 900
   ```
 
-  (`--wait` gives up after 120 s by default and exits non-zero while the build continues; raise `--timeout` for a real build.)
+  (`--wait` gives up after 120 s by default and exits non-zero while the build continues; raise `--timeout` for a real build. A server in simulation, the default for a scaffolded workspace's `npm start`, answers 409 `SIMULATION_ACTIVE` instead: restart it with `--no-materialize-simulate` for a real build.)
 
 - **Remove a materialized source:** delete the `#(materialize)` annotation, rebuild, delete the old runs, then drop the old table yourself:
 
