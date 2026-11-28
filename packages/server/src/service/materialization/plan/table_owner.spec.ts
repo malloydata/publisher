@@ -16,11 +16,15 @@ import { afterAll, describe, expect, it } from "bun:test";
 import { modelDefOf } from "../../governance/ir/compiled_model";
 import { testFileURL } from "../../../test_helpers/test_file_url";
 import { tableOwnerOf } from "./declaration";
+import { declaresOwnPersist } from "./addressing";
+import type { PersistSource } from "@malloydata/malloy";
 
 const duckdb = new DuckDBConnection("duckdb", ":memory:");
 afterAll(() => duckdb.close());
 
-async function ownersOf(text: string): Promise<Record<string, string>> {
+async function contentsOf(
+   text: string,
+): Promise<Record<string, Record<string, unknown>>> {
    await duckdb.runSQL("CREATE TABLE IF NOT EXISTS x AS SELECT 1 AS a");
    const url = new URL(testFileURL("owner", "m.malloy"));
    const urlReader: URLReader = { readURL: async () => text };
@@ -31,8 +35,12 @@ async function ownersOf(text: string): Promise<Record<string, string>> {
          "duckdb",
       ),
    });
-   const contents = ((modelDefOf(await runtime.getModel(url))
-      .contents as unknown) ?? {}) as Record<string, Record<string, unknown>>;
+   return ((modelDefOf(await runtime.getModel(url)).contents as unknown) ??
+      {}) as Record<string, Record<string, unknown>>;
+}
+
+async function ownersOf(text: string): Promise<Record<string, string>> {
+   const contents = await contentsOf(text);
    const out: Record<string, string> = {};
    for (const [name, def] of Object.entries(contents)) {
       if (def.type === "query") continue;
@@ -107,5 +115,34 @@ describe("tableOwnerOf", () => {
             `${FLAG}${T}#@ persist name="q_t"\nsource: q is t -> { select: * }\n#@ -persist\nsource: off is q extend { where: a > 0 }\n#@ persist name=@env.TABLE\nsource: envd is t -> { select: * }\n`,
          ),
       ).toMatchObject({ off: "none", envd: "persist" });
+   });
+});
+
+describe("declaresOwnPersist: the fold's reading of the ownership rule", () => {
+   it("counts a source own by tableOwnerOf as declaring, on either shape, and an inherited-only one as not", async () => {
+      const contents = await contentsOf(
+         `${FLAG}${T}source: base is duckdb.table('x')\n#@ persist name="q_t"\nsource: q is t -> { select: * }\nsource: e is q extend { where: a > 0 }\n#@ name="n_t"\nsource: n is q extend { where: a > 1 }\n#@ persist\nsource: p is base extend { where: a > 0 }\n#@ queryMetadata.team="ops"\nsource: qm is t -> { select: * }\n`,
+      );
+      const declares = (name: string) =>
+         declaresOwnPersist({
+            _sourceDef: contents[name],
+            _model: { _modelDef: { contents } },
+         } as unknown as PersistSource);
+      expect(declares("q")).toBe(true);
+      expect(declares("n")).toBe(true);
+      expect(declares("p")).toBe(true);
+      expect(declares("e")).toBe(false);
+      expect(declares("qm")).toBe(false);
+   });
+
+   it("does not count an unreadable source as declaring", () => {
+      expect(declaresOwnPersist({} as unknown as PersistSource)).toBe(false);
+      expect(
+         declaresOwnPersist({
+            get _sourceDef() {
+               throw new Error("unreadable");
+            },
+         } as unknown as PersistSource),
+      ).toBe(false);
    });
 });

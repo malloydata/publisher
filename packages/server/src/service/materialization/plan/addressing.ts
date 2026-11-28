@@ -29,7 +29,7 @@ import {
    deriveAnnotationFields,
 } from "./persist_source_fields";
 import type { SourceBuild } from "../domain/compiled_build_plan";
-import { notesDeclarePersist } from "./declaration";
+import { tableOwnerOf } from "./declaration";
 import { reachableSourceIDs } from "../text/source_map";
 import { sourceReads } from "../../governance/ir/source_reads";
 import {
@@ -587,20 +587,33 @@ function declarationOf(source: PersistSource): string {
 }
 
 /**
- * Whether `source` writes its own `#@ persist` declaration, rather than
- * inheriting its base's (an extension). A source whose annotation cannot be
- * read counts as declaring.
+ * Whether `source` writes its own `#@` declaration rather than only
+ * inheriting its base's (an extension), by the one ownership rule
+ * (`tableOwnerOf`): own on either shape. A source whose notes cannot be read
+ * or attributed does not declare.
  */
 export function declaresOwnPersist(source: PersistSource): boolean {
    try {
-      const own = source.annotation;
-      if (!own) return true;
-      return notesDeclarePersist([
-         ...(own.blockNotes ?? []),
-         ...(own.notes ?? []),
-      ]);
+      const def = sourceDefOf(source as unknown as { _sourceDef: unknown });
+      if (!def || typeof def !== "object") return false;
+      const modelDef = plannedModelDefOf(
+         source as { _model?: { _modelDef?: unknown } },
+      ) as { contents?: unknown } | undefined;
+      const contents =
+         modelDef?.contents && typeof modelDef.contents === "object"
+            ? (modelDef.contents as Record<string, unknown>)
+            : {};
+      const owner = tableOwnerOf(
+         def as Parameters<typeof tableOwnerOf>[0],
+         contents,
+      );
+      return (
+         owner === "persist" ||
+         owner === "not_materializable" ||
+         owner === "both"
+      );
    } catch {
-      return true;
+      return false;
    }
 }
 
