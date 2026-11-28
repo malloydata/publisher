@@ -786,6 +786,24 @@ paths:
           required: true
           schema:
             $ref: "#/components/schemas/PathPattern"
+        - name: include
+          in: query
+          description: |
+            Extra parts of the table to read. `collations` adds each column's
+            `nativeType` and `collation`, and the table's `defaultCollation`
+            (or `collationUnsupported`), `method` and `asOf`, read from the
+            connection's catalog after the table itself. Absent, the response
+            is exactly the plain table and no extra catalog read runs. A value
+            that is not one of the listed parts is a 400; so is a repeated
+            parameter.
+          required: false
+          style: form
+          explode: false
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [collations]
       responses:
         "200":
           description: Table information
@@ -793,6 +811,73 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Table"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "424":
+          $ref: "#/components/responses/ConnectionUnavailable"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "502":
+          $ref: "#/components/responses/DatabaseUnreachable"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /environments/{environmentName}/connections/{connectionName}/schemas/{schemaName}/tables/{tablePath}/stats:
+    get:
+      tags:
+        - connections
+      operationId: get-table-stats
+      summary: Read a table's row count, bytes and last modification
+      description: |
+        Reads a table's size from the connection's catalog: its row count,
+        bytes and last modification time, each null where the catalog does not
+        record it. `method` says how the numbers were read; `rowCountBand`
+        appears only where the row count is an estimate (Postgres
+        `reltuples`). Only a table has stats (on Postgres a partitioned table,
+        its partitions summed, or a materialized view too); a view, an index
+        or an external table answers `unsupported`. On DuckDB the row count
+        is counted, and that answer writes an access record with
+        `decision: "ungated"`. Metadata only: no field holds a row value. Answered for
+        Postgres, BigQuery, DuckDB, MotherDuck, DuckLake and Snowflake
+        connections; any other answers `status` `unsupported`. A `publisher`
+        proxy connection forwards the request and relays the answer with
+        `method` `host`.
+      parameters:
+        - name: environmentName
+          in: path
+          description: Name of the environment
+          required: true
+          schema:
+            $ref: "#/components/schemas/IdentifierPattern"
+        - name: connectionName
+          in: path
+          description: Name of the connection
+          required: true
+          schema:
+            $ref: "#/components/schemas/IdentifierPattern"
+        - name: schemaName
+          in: path
+          description: Name of the schema
+          required: true
+          schema:
+            $ref: "#/components/schemas/IdentifierPattern"
+        - name: tablePath
+          in: path
+          description: The table, as a listing's `resource` names it, or bare (then qualified by schemaName)
+          required: true
+          schema:
+            $ref: "#/components/schemas/PathPattern"
+      responses:
+        "200":
+          description: The answer, or `status` `unsupported` with a `reason` when this connection cannot give it
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TableStats"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -1198,6 +1283,24 @@ paths:
           schema:
             $ref: "#/components/schemas/PathPattern"
         - $ref: "#/components/parameters/versionId"
+        - name: include
+          in: query
+          description: |
+            Extra parts of the table to read. `collations` adds each column's
+            `nativeType` and `collation`, and the table's `defaultCollation`
+            (or `collationUnsupported`), `method` and `asOf`, read from the
+            connection's catalog after the table itself. Absent, the response
+            is exactly the plain table and no extra catalog read runs. A value
+            that is not one of the listed parts is a 400; so is a repeated
+            parameter.
+          required: false
+          style: form
+          explode: false
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [collations]
       responses:
         "200":
           description: Table information
@@ -1205,6 +1308,82 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Table"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/Gone"
+        "424":
+          $ref: "#/components/responses/ConnectionUnavailable"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "502":
+          $ref: "#/components/responses/DatabaseUnreachable"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /environments/{environmentName}/packages/{packageName}/connections/{connectionName}/schemas/{schemaName}/tables/{tablePath}/stats:
+    get:
+      tags:
+        - connections
+      operationId: get-table-stats-in-package
+      summary: Read a table's row count, bytes and last modification (per-package)
+      description: |
+        Reads a table's size from the connection's catalog: its row count,
+        bytes and last modification time, each null where the catalog does not
+        record it. `method` says how the numbers were read; `rowCountBand`
+        appears only where the row count is an estimate (Postgres
+        `reltuples`). Only a table has stats (on Postgres a partitioned table,
+        its partitions summed, or a materialized view too); a view, an index
+        or an external table answers `unsupported`. On DuckDB the row count
+        is counted, and that answer writes an access record with
+        `decision: "ungated"`. Metadata only: no field holds a row value. Answered for
+        Postgres, BigQuery, DuckDB, MotherDuck, DuckLake and Snowflake
+        connections; any other answers `status` `unsupported`. A `publisher`
+        proxy connection forwards the request and relays the answer with
+        `method` `host`.
+      parameters:
+        - name: environmentName
+          in: path
+          description: Name of the environment
+          required: true
+          schema:
+            $ref: "#/components/schemas/IdentifierPattern"
+        - name: packageName
+          in: path
+          description: Name of the package whose connection context to use
+          required: true
+          schema:
+            $ref: "#/components/schemas/IdentifierPattern"
+        - name: connectionName
+          in: path
+          description: Name of the connection
+          required: true
+          schema:
+            $ref: "#/components/schemas/IdentifierPattern"
+        - name: schemaName
+          in: path
+          description: Name of the schema
+          required: true
+          schema:
+            $ref: "#/components/schemas/IdentifierPattern"
+        - name: tablePath
+          in: path
+          description: The table, as a listing's `resource` names it, or bare (then qualified by schemaName)
+          required: true
+          schema:
+            $ref: "#/components/schemas/PathPattern"
+        - $ref: "#/components/parameters/versionId"
+      responses:
+        "200":
+          description: The answer, or `status` `unsupported` with a `reason` when this connection cannot give it
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TableStats"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -10422,6 +10601,28 @@ components:
             Never set on BigQuery, whose listing reads each table's whole
             schema: a table whose read failed there is listed with no
             columns.
+        method:
+          $ref: "#/components/schemas/MetadataMethod"
+        asOf:
+          type: string
+          format: date-time
+          description: With `include=collations`, when the collations were read.
+        defaultCollation:
+          type: ["string", "null"]
+          description: |
+            With `include=collations`: the collation a string compares under
+            when its column declares none, as a collation identity (`binary`
+            for byte order). Postgres: the database's default; DuckDB and
+            DuckLake: the session's `default_collation`; BigQuery: the table's
+            `default_collation_name`, which it took from its dataset. Null when
+            it could not be read. Absent when `collationUnsupported` is set.
+        collationUnsupported:
+          type: string
+          description: |
+            With `include=collations`: why collations are not reported (the
+            connection has no collation reader, the relation is not one the
+            catalog lists, or the read failed). Columns then carry no
+            `collation`; the rest of the table answers.
 
     TemporaryTable:
       type: object
@@ -10699,6 +10900,72 @@ components:
       required:
         - message
 
+    MetadataMethod:
+      type: string
+      enum: [catalog, counted, sampled, history, host]
+      description: |
+        How a connection metadata answer was read: `catalog`, from the
+        warehouse's catalog or metadata tables; `counted`, by an aggregate
+        `count(*)` over the table; `sampled`, from a sample; `history`, from
+        query history; `host`, relayed from the remote connection a
+        `publisher` proxy names, which read it with its own credentials.
+
+    TableStats:
+      type: object
+      description: |
+        A table's size, or `status` `unsupported` with a `reason`. Every
+        answer carries `method` and `asOf`. No field holds a row value.
+      required:
+        - status
+        - resource
+        - method
+        - asOf
+      properties:
+        status:
+          type: string
+          enum: [answered, unsupported]
+        reason:
+          type: string
+          description: Why this connection cannot answer. Present only when `status` is `unsupported`.
+        resource:
+          type: string
+          description: The table read, as its path was resolved.
+        method:
+          $ref: "#/components/schemas/MetadataMethod"
+        asOf:
+          type: string
+          format: date-time
+          description: When the answer was read.
+        rowCount:
+          type: ["integer", "null"]
+          format: int64
+          description: The table's rows; null when the catalog does not record them.
+        rowCountBand:
+          type: object
+          description: |
+            Present only when `rowCount` is an estimate (Postgres): the spread
+            of the catalog's own estimates (`reltuples`, that value scaled to
+            the table's current pages, and the statistics collector's live-row
+            count). It is not a confidence interval.
+          required:
+            - low
+            - high
+          properties:
+            low:
+              type: integer
+              format: int64
+            high:
+              type: integer
+              format: int64
+        bytes:
+          type: ["integer", "null"]
+          format: int64
+          description: The table's stored bytes (Postgres, its total relation size with indexes and TOAST); null when not recorded.
+        lastModified:
+          type: ["string", "null"]
+          format: date-time
+          description: When the table's data last changed; null when the catalog does not record it.
+
     Column:
       type: object
       description: Database column definition
@@ -10709,6 +10976,23 @@ components:
         type:
           type: string
           description: Data type of the column
+        nativeType:
+          type: string
+          description: |
+            With `include=collations`: the column's type as the warehouse's
+            catalog names it (`character varying(20)`, `STRING`, `VARCHAR`).
+            Unlike `type`, always the warehouse's own name.
+        collation:
+          type: ["string", "null"]
+          description: |
+            With `include=collations`: the column's collation identity, as a
+            materialization's column contract records it: `binary` for byte
+            order, else the engine's identity (`postgres:…`,
+            `bigquery:und:ci`, `duckdb:nocase`). Null for a column that is not
+            a string. A record's members carry neither field.
+        storedAsDouble:
+          type: boolean
+          description: With `include=collations`, present and true on a DuckLake 128-bit integer column, whose files hold it as a DOUBLE.
 
     TableDescription:
       type: object

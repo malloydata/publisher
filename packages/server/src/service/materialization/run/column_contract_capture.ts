@@ -5,11 +5,11 @@
  * A built table's column contract (`ManifestEntry.contract`,
  * `domain/column_contract.ts`), captured once its build wrote it.
  *
- * The stored side is read by the bind's own reads (`readTableColumns`,
- * `readTableCollations`), over the table the build just wrote, through the
- * engine that holds it: the warehouse connection for a database table, a
- * destination session for a `storage=` one. A table straight out of a
- * build therefore reads, at its next bind, as its contract recorded it.
+ * The stored side is read by the bind's own reads (`readOneTable`: its
+ * columns, then its collations), over the table the build just wrote,
+ * through the engine that holds it: the warehouse connection for a database
+ * table, a destination session for a `storage=` one. A table straight out
+ * of a build therefore reads, at its next bind, as its contract recorded it.
  *
  * The live side, for a `storage=` table only: how its source's strings
  * compare where live reads them. Read from the build's own warehouse SQL
@@ -39,7 +39,7 @@ import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
 import type { Tier } from "../domain/vocabulary";
 import { recordContractCapture } from "../../../materialization_metrics";
 import { isStringNativeType } from "../stored_column_types";
-import { readTableCollations, readTableColumns } from "./database_column_read";
+import { readOneTable } from "./database_column_read";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import { liveCollationReads, readsCollations } from "./warehouse_sql";
 import { ContractCaptureFailedError } from "../../../errors";
@@ -81,26 +81,15 @@ async function storedFacts(
    | { stored: Parameters<typeof deriveContract>[0]["stored"] }
    | { failed: string }
 > {
-   const one = [{ key: "t", connectionName: "c", tableName }];
-   const open = async () => connection;
-   // One after the other: one connection runs one statement at a time.
-   const columns = await readTableColumns({
-      tables: one,
-      connection: open,
-      ...(asDescribed ? { asDescribed } : {}),
-   });
-   const collations = await readTableCollations({
-      tables: one,
-      connection: open,
-   });
-   const read = columns.get("t");
-   if (!read || "unread" in read) {
-      return {
-         failed: `its columns did not read: ${read?.unread ?? "not_read"}`,
-      };
+   const { columns: read, collations: tableCollations } = await readOneTable(
+      connection,
+      tableName,
+      asDescribed,
+   );
+   if ("unread" in read) {
+      return { failed: `its columns did not read: ${read.unread}` };
    }
    const dialect = connection.dialectName;
-   const tableCollations = collations.get("t");
    if (!tableCollations && readsCollations(dialect)) {
       return { failed: "its column collations did not read" };
    }
