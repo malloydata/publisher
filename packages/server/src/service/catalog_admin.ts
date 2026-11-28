@@ -1132,8 +1132,11 @@ export class CatalogAdmin {
                   schemaName: schema,
                   tableName: table,
                };
-               /** Whether the files a commit above `fromSnapshot` wrote are in storage; a check that cannot be made is a failure after the commit. */
-               const checkFiles = async (fromSnapshot: number) => {
+               /** Whether the files a commit above `fromSnapshot` (and through `throughSnapshot`) wrote are in storage; a check that cannot be made is a failure after the commit. */
+               const checkFiles = async (
+                  fromSnapshot: number,
+                  throughSnapshot?: number,
+               ) => {
                   try {
                      return await checkFilesPresent({
                         ...target,
@@ -1143,6 +1146,7 @@ export class CatalogAdmin {
                            schema,
                            table,
                            fromSnapshot,
+                           throughSnapshot,
                         ),
                      });
                   } catch (error) {
@@ -1182,7 +1186,18 @@ export class CatalogAdmin {
                   try {
                      // The snapshot before the load's is the floor of the file ids it wrote.
                      const from = Math.max(0, earlier.load.snapshotId - 1);
-                     if ((await checkFiles(from)) === "missing") {
+                     // A later load's files are its own, and a gone one must not fail this load's replay.
+                     const [next] = await readLoads(pg, name, schema, table, {
+                        above: earlier.load.snapshotId,
+                        oldestFirst: true,
+                        limit: 1,
+                     });
+                     if (
+                        (await checkFiles(
+                           from,
+                           next ? next.load.snapshotId - 1 : undefined,
+                        )) === "missing"
+                     ) {
                         throw loadFilesLost(earlier.load);
                      }
                      await flushCommittedLoad({ ...target, assertLockHeld });
@@ -2044,6 +2059,8 @@ interface LoadFilter {
    /** Snapshots below, and above, these ids. */
    below?: number;
    above?: number;
+   /** The oldest loads first, not the newest. */
+   oldestFirst?: boolean;
 }
 
 /** The loads {@link readLoadRows} found, without the rows that held none. */
@@ -2101,7 +2118,7 @@ async function readLoadRows(
          `to_char(s.snapshot_time AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS committed_at, ` +
          "c.author, c.commit_message, c.commit_extra_info " +
          `FROM ${meta}.ducklake_snapshot_changes c JOIN ${meta}.ducklake_snapshot s ON s.snapshot_id = c.snapshot_id ` +
-         `WHERE ${where.join(" AND ")} ORDER BY c.snapshot_id DESC LIMIT ${filter.limit}`,
+         `WHERE ${where.join(" AND ")} ORDER BY c.snapshot_id ${filter.oldestFirst ? "ASC" : "DESC"} LIMIT ${filter.limit}`,
    );
    const folded = foldedTableName(schema, table);
    return found.map((row) => {
@@ -2146,8 +2163,9 @@ async function readLoadRows(
  * from the earliest inlined row. Data and delete files draw their ids from one
  * counter (`next_file_id` of the snapshot), so everything written after that
  * snapshot has an id at or above its `next_file_id`; with that snapshot
- * expired, the nearest one before it, or 0. The paths are as the metadata
- * stores them, relative to the data path or absolute.
+ * expired, the nearest one before it, or 0. With `throughSnapshot`, the files
+ * of commits after it are left out, by the same rule. The paths are as the
+ * metadata stores them, relative to the data path or absolute.
  */
 export async function readFilesSince(
    pg: CatalogQuery,
@@ -2155,21 +2173,27 @@ export async function readFilesSince(
    schema: string,
    table: string,
    fromSnapshot: number,
+   throughSnapshot?: number,
 ): Promise<{ id: number; path: string }[]> {
-   if (!Number.isSafeInteger(fromSnapshot) || fromSnapshot < 0) {
-      throw new Error("not a snapshot id");
+   for (const snapshot of [fromSnapshot, throughSnapshot ?? 0]) {
+      if (!Number.isSafeInteger(snapshot) || snapshot < 0) {
+         throw new Error("not a snapshot id");
+      }
    }
    const meta = pgIdent(catalog);
    const liveTable =
       `(SELECT t.table_id FROM ${meta}.ducklake_table t JOIN ${meta}.ducklake_schema sc ON t.schema_id = sc.schema_id ` +
       `WHERE sc.schema_name = ${pgLiteral(schema)} AND lower(t.table_name) = ${pgLiteral(table.toLowerCase())} ` +
       "AND sc.end_snapshot IS NULL AND t.end_snapshot IS NULL)";
-   const floor =
+   const nextFileId = (snapshot: number) =>
       `COALESCE((SELECT next_file_id FROM ${meta}.ducklake_snapshot WHERE snapshot_id = ` +
-      `(SELECT MAX(snapshot_id) FROM ${meta}.ducklake_snapshot WHERE snapshot_id <= ${fromSnapshot})), 0)`;
+      `(SELECT MAX(snapshot_id) FROM ${meta}.ducklake_snapshot WHERE snapshot_id <= ${snapshot})), 0)`;
    const live = (idColumn: string, from: string) =>
       `SELECT ${idColumn} AS id, path FROM ${meta}.${from} ` +
-      `WHERE table_id = ${liveTable} AND end_snapshot IS NULL AND ${idColumn} >= ${floor}`;
+      `WHERE table_id = ${liveTable} AND end_snapshot IS NULL AND ${idColumn} >= ${nextFileId(fromSnapshot)}` +
+      (throughSnapshot === undefined
+         ? ""
+         : ` AND ${idColumn} < ${nextFileId(throughSnapshot)}`);
    const found = await pg(
       `${live("data_file_id", "ducklake_data_file")} UNION ALL ${live("delete_file_id", "ducklake_delete_file")} ORDER BY id`,
    );

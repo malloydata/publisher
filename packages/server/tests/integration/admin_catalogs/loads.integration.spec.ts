@@ -918,7 +918,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             }
          }
 
-         it("adds one read to a load that commits and a keyed no-op, two to a keyed load that commits or replays, and none to a no-op", async () => {
+         it("adds one read to a load that commits and a keyed no-op, two to a keyed load that commits, three to a replay, and none to a no-op", async () => {
             const a = await rowsObject("a");
             const b = await rowsObject("b");
             await merge("rd_count", [a]);
@@ -931,9 +931,9 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             expect(await lockReads(() => outcome("rd_count", [a], "k"))).toBe(
                noop + 2,
             );
-            // A replay also reads the files its load wrote, to check them.
+            // A replay also reads the next load's snapshot, to bound the check, and the files its load wrote.
             expect(await lockReads(() => outcome("rd_count", [a], "k"))).toBe(
-               noop + 2,
+               noop + 3,
             );
             expect(await lockReads(() => outcome("rd_count", [a], "j"))).toBe(
                noop + 1,
@@ -2811,20 +2811,35 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          }, 60_000);
 
          for (const key of [undefined, "dc"]) {
-            it(`double commit: one commit, never two, for ${key ? "a keyed" : "an unkeyed"} retry while a COMMIT is held back`, async () => {
+            it(`double commit: one commit, never two, for ${key ? "a keyed" : "an unkeyed"} retry that runs while the first load's COMMIT is still held back`, async () => {
                const table = `lc_dc_${key ?? "unkeyed"}`;
                const above = await seeded(table);
                const more = await parquet(
                   "SELECT * FROM (VALUES (4, 'd'), (5, 'e')) t(id, v)",
                );
+               const HOLD_MS = 4000;
+               proxy.log.length = 0;
+               // The first load runs in a child, whose lock the fault drops, so only the retry's acquire fence can end the backend whose COMMIT is held.
                proxy.arm({
                   action: "drop-after-forward",
-                  forwardDelayMs: 1500,
+                  forwardDelayMs: HOLD_MS,
+                  dropAllConnections: true,
                });
-               const first = await failure(
-                  proxied.loadTable(CATALOG, "s", table, body([more]), key),
+               const first = loadInChild(
+                  proxiedConninfo,
+                  table,
+                  body([more]),
+                  key,
                );
-               expect(first).not.toBeInstanceOf(CatalogAdminError);
+               await until("the fault", () =>
+                  proxy.log.some((l) => l.entry.includes("FIRED")),
+               );
+               const firedAt = proxy.log.find((l) =>
+                  l.entry.includes("FIRED"),
+               )!.at;
+               await until("the first load's lock to go", async () => {
+                  return (await lockHolders()) === 0;
+               });
                const retry = await admin.loadTable(
                   CATALOG,
                   "s",
@@ -2836,7 +2851,11 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                   created: true,
                   load: { rowsInserted: 2 },
                });
-               await sleep(2500);
+               // The retry finished before the held COMMIT could reach Postgres.
+               expect(Date.now()).toBeLessThan(firedAt + HOLD_MS);
+               const { stdout } = await first.closed;
+               expect(stdout).toMatch(/^FAILED /m);
+               await sleep(Math.max(0, firedAt + HOLD_MS + 1500 - Date.now()));
                expect(await rowsOf(table)).toEqual(ALL);
                expect(await changesSince(above)).toEqual([
                   "inserted_into_table",

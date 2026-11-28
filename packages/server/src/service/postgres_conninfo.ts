@@ -404,6 +404,29 @@ function libpqConnectionString(
    );
 }
 
+/** A raw connectionString with no `application_name`, in either libpq form. */
+export function connectionStringWithoutApplicationName(
+   connectionString: string,
+): string {
+   if (isUriConnectionString(connectionString)) {
+      return mapUriQuery(connectionString, (params) =>
+         params.filter(
+            (param) =>
+               decodeUriComponentOrRaw(param.split("=", 1)[0]) !==
+               "application_name",
+         ),
+      );
+   }
+   let result = connectionString;
+   // From the end, so each removal leaves the earlier pairs' spans where they were.
+   for (const pair of conninfoPairs(connectionString).reverse()) {
+      if (pair.key === "application_name") {
+         result = result.slice(0, pair.start) + result.slice(pair.end);
+      }
+   }
+   return result.trim();
+}
+
 /**
  * A raw connectionString whose `application_name` is `name`, in either libpq
  * form: any the string already sets is replaced, so what Postgres reports for
@@ -413,24 +436,14 @@ export function connectionStringWithApplicationName(
    connectionString: string,
    name: string,
 ): string {
+   const bare = connectionStringWithoutApplicationName(connectionString);
    if (isUriConnectionString(connectionString)) {
-      return mapUriQuery(connectionString, (params) => [
-         ...params.filter(
-            (param) =>
-               decodeUriComponentOrRaw(param.split("=", 1)[0]) !==
-               "application_name",
-         ),
+      return mapUriQuery(bare, (params) => [
+         ...params,
          `application_name=${encodeURIComponent(name)}`,
       ]);
    }
-   let result = connectionString;
-   // From the end, so each removal leaves the earlier pairs' spans where they were.
-   for (const pair of conninfoPairs(connectionString).reverse()) {
-      if (pair.key === "application_name") {
-         result = result.slice(0, pair.start) + result.slice(pair.end);
-      }
-   }
-   return `${result.trim()} ${pgConninfoPair("application_name", name)}`;
+   return `${bare} ${pgConninfoPair("application_name", name)}`;
 }
 
 /**

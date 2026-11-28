@@ -1507,15 +1507,18 @@ components:
 
     FilesLostDetail:
       type: object
-      description: The `detail` of a load's `LOAD_FILES_LOST`, naming the load that committed the lost files. Absent when no committed load is known (a load that found the table already broken)
+      description: The `detail` of a load's `LOAD_FILES_LOST`, naming the load this answers, whose own files are missing. The table's state before its `snapshotId` is the last known good. Absent when no committed load is known (a load that found the table already broken)
       required: [id, snapshotId]
       properties:
         id:
           type: string
+          format: uuid
           description: The load's `id`; `GET …/loads/{id}` still shows it as committed
         snapshotId:
           type: integer
+          format: int64
           description: The snapshot the load committed. Do not expire snapshots before it until the table is rebuilt
+
     ObjectUnreadableDetail:
       type: object
       description: The `detail` of a load's `OBJECT_UNREADABLE`. Absent when the reader's message names no object of the request

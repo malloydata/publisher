@@ -36,6 +36,7 @@ import {
    writeTableAs,
 } from "./storage_table_load";
 import {
+   CommitOutcomeUnknownError,
    createIsolatedBuildSession,
    type IsolatedSessionConnection,
 } from "./materialization_build_session";
@@ -1350,6 +1351,19 @@ describe("checking a commit's files", () => {
          );
       });
 
+      it("throws, rather than answering present, for a path it cannot resolve to a live file", async () => {
+         const { session, absolute } = await lakeWithFiles(2);
+         const known = path.basename(absolute[0]);
+         for (const files of [
+            [{ path: "ducklake-not-a-file.parquet" }],
+            [{ path: known }, { path: "ducklake-not-a-file.parquet" }],
+         ]) {
+            await expect(
+               checkTableFiles(session, { ...params, files }),
+            ).rejects.toThrow(/ducklake-not-a-file\.parquet/);
+         }
+      });
+
       it("is missing when one of them is gone", async () => {
          const { session, absolute } = await lakeWithFiles(2);
          fs.rmSync(absolute[0]);
@@ -1456,19 +1470,51 @@ describe("checking a commit's files", () => {
 
 describe("a read that finds a table file gone", () => {
    const OBJECTS = ["gs://b/p/a.parquet"];
-   const local =
-      'IO Error: Cannot open file "/data/s/t/ducklake-01.parquet": No such file or directory';
+   const FILE = "ducklake-0198e1a2-7c3b-7d11-9a4e-5b6f7a8b9c0d.parquet";
+   const local = `IO Error: Cannot open file "/data/s/t/${FILE}": No such file or directory`;
 
    it("is a missing table file for a local path, and for a store's 404", () => {
       expect(tableFileMissing(new Error(local), OBJECTS)).toBe(true);
       expect(
          tableFileMissing(
             new Error(
-               "HTTP Error: HTTP GET error on 'https://s3.example/b/ducklake-01.parquet' (HTTP 404)",
+               `HTTP Error: HTTP GET error on 'https://s3.example/b/${FILE}' (HTTP 404)`,
             ),
             OBJECTS,
          ),
       ).toBe(true);
+   });
+
+   it("is one for a delete file, and for S3's single-quoted read error", () => {
+      for (const message of [
+         `HTTP Error: HTTP GET error reading 's3://b/s/t/${FILE.replace(".parquet", "-delete.parquet")}' in region 'us-east-1' (HTTP 404 Not Found)`,
+         `IO Error: Cannot open file '/data/s/t/${FILE}': No such file or directory`,
+      ]) {
+         expect(tableFileMissing(new Error(message), OBJECTS)).toBe(true);
+      }
+   });
+
+   it("is not one for a 404 that names no table file", () => {
+      for (const message of [
+         "HTTP Error: HTTP GET error on 'https://s3.example/b/' (HTTP 404)",
+         "IO Error: No files found that match the pattern",
+         "HTTP Error: Unable to connect to URL (HTTP 404 Not Found)",
+         `HTTP Error: HTTP GET error on 's3://b/other/x.parquet' (HTTP 404)`,
+      ]) {
+         expect([
+            message,
+            tableFileMissing(new Error(message), OBJECTS),
+         ]).toEqual([message, false]);
+      }
+   });
+
+   it("is never one for a commit whose outcome is unknown, whatever its cause names", () => {
+      expect(
+         tableFileMissing(
+            new CommitOutcomeUnknownError(new Error(local), 3),
+            OBJECTS,
+         ),
+      ).toBe(false);
    });
 
    it("is not one when it names an object of the request, which is a 422", () => {

@@ -164,9 +164,12 @@ describe("a storage destination's schema", () => {
       destinations: ReturnType<typeof lake>[];
       connections?: ReturnType<typeof lake>[];
    }
-   const adminOver = (environments: StubEnvironment[]) =>
+   const adminOver = (
+      environments: StubEnvironment[],
+      catalogDatabase = CATALOG_DATABASE,
+   ) =>
       new CatalogAdmin(
-         { catalogDatabase: CATALOG_DATABASE },
+         { catalogDatabase },
          fakeOf<LoadedEnvironmentsReader>({
             getLoadedEnvironments: () =>
                environments.map((e) =>
@@ -275,6 +278,31 @@ describe("a storage destination's schema", () => {
          expect(await put(a, "materialized")).toEqual([
             409,
             "SCHEMA_IS_DESTINATION",
+         ]);
+      }
+   });
+
+   it("is refused when the catalog connection names no host, which its keys fall back to the whole string for", async () => {
+      for (const connectionString of ["dbname=x", "service=lake dbname=x"]) {
+         const a = adminOver(
+            [
+               {
+                  name: "prod",
+                  destinations: [
+                     lake("dest", "c", "materialized", { connectionString }),
+                  ],
+               },
+            ],
+            connectionString,
+         );
+         expect([
+            connectionString,
+            await put(a, "materialized"),
+            await load(a, "materialized"),
+         ]).toEqual([
+            connectionString,
+            [409, "SCHEMA_IS_DESTINATION"],
+            [409, "SCHEMA_IS_DESTINATION"],
          ]);
       }
    });
@@ -1210,6 +1238,7 @@ describe("readFilesSince", () => {
       session: IsolatedSessionConnection,
       from: number,
       table = "t",
+      through?: number,
    ) =>
       readFilesSince(
          (sql) => rows(session, sql.replaceAll('"lake".', `${meta}.`)),
@@ -1217,6 +1246,7 @@ describe("readFilesSince", () => {
          "s",
          table,
          from,
+         through,
       );
 
    const onDisk = (dataDir: string, path: string) =>
@@ -1238,6 +1268,20 @@ describe("readFilesSince", () => {
       const deleted = await since(session, afterInsert);
       expect(deleted).toHaveLength(1);
       expect(deleted[0].path).toContain("-delete.parquet");
+   });
+
+   it("stops at the snapshot it is given, leaving the files of every later commit out", async () => {
+      const { session } = await attached();
+      const before = await snapshot(session);
+      await session.runSQL("INSERT INTO lake.s.t VALUES (1, 1)");
+      const first = await snapshot(session);
+      await session.runSQL("INSERT INTO lake.s.t VALUES (2, 1)");
+      const second = await snapshot(session);
+      await session.runSQL("INSERT INTO lake.s.t VALUES (3, 1)");
+      expect(await since(session, before)).toHaveLength(3);
+      expect(await since(session, before, "t", first)).toHaveLength(1);
+      expect(await since(session, before, "t", second)).toHaveLength(2);
+      expect(await since(session, first, "t", second)).toHaveLength(1);
    });
 
    it("lists the new delete file of a second delete on one data file, whose begin_snapshot is the first delete's", async () => {
@@ -1709,6 +1753,8 @@ describe("a load whose commit or flush outcome is unknown", () => {
       committed?: boolean | Error;
       /** A keyed retry finds this load at snapshot 9. */
       earlier?: boolean;
+      /** The table's next load after snapshot 9, at this snapshot. */
+      later?: number;
       check?: "present" | "missing" | Error;
       flush?: Error;
       filesError?: Error;
@@ -1752,12 +1798,20 @@ describe("a load whose commit or flush outcome is unknown", () => {
                     ]
                   : [];
             }
+            if (sql.includes("ORDER BY c.snapshot_id ASC")) {
+               order.push("later");
+               return s.later
+                  ? [stored(s.later, { id: "later", requestDigest: "" })]
+                  : [];
+            }
             order.push("readBack");
             if (s.committed instanceof Error) throw s.committed;
             return s.committed === false || !record ? [] : [stored(6, record)];
          }
          if (sql.includes("ducklake_data_file")) {
-            order.push(`files(${sql.match(/snapshot_id <= (\d+)/)![1]})`);
+            order.push(
+               `files(${[...new Set([...sql.matchAll(/snapshot_id <= (\d+)/g)].map((m) => m[1]))].join(",")})`,
+            );
             if (s.filesError) throw s.filesError;
             return [{ id: 7, path: "ducklake-7.parquet" }];
          }
@@ -2076,6 +2130,20 @@ describe("a load whose commit or flush outcome is unknown", () => {
       expect(present.order).not.toContain("merge");
    });
 
+   it("bounds a replay's file check to the files before the table's next load, so a later load's gone file never fails an earlier one", async () => {
+      const digest = await requestDigest();
+      const bounded = await run(
+         { key: "k1", earlier: true, later: 12 },
+         digest,
+      );
+      expect(bounded.outcome.load.id).toBe(EARLIER);
+      expect(bounded.order).toContain("later");
+      // The later load's own snapshot is excluded: its files are not this load's.
+      expect(bounded.order).toContain("files(8,11)");
+      const unbounded = await run({ key: "k1", earlier: true }, digest);
+      expect(unbounded.order).toContain("files(8)");
+   });
+
    it("answers a replay whose check fails as a post-commit 500, never a 409 or a 422", async () => {
       const { outcome, order } = await run(
          {
@@ -2094,7 +2162,7 @@ describe("a load whose commit or flush outcome is unknown", () => {
       const { outcome } = await run({
          merge: async () => {
             throw new Error(
-               "HTTP Error: HTTP GET error on 'https://s3.example/b/ducklake-01.parquet' (HTTP 404)",
+               "HTTP Error: HTTP GET error on 'https://s3.example/b/ducklake-0198e1a2-7c3b-7d11-9a4e-5b6f7a8b9c0d.parquet' (HTTP 404)",
             );
          },
       });

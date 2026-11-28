@@ -2104,7 +2104,9 @@ describe("inTransaction's COMMIT", () => {
          runSQL: async (sql: string) => {
             ran.push(sql);
             if (sql === failing)
-               throw new Error(`${sql} failed: ${only ?? "x"}`);
+               throw new Error(
+                  `TransactionContext Error: ${sql} failed: ${only ?? "x"}`,
+               );
             if (sql === "ROLLBACK" && failing === "COMMIT") {
                throw new Error(
                   "TransactionContext Error: cannot rollback - no transaction is active",
@@ -2128,8 +2130,12 @@ describe("inTransaction's COMMIT", () => {
          (e) => e,
       );
       expect(error).toBeInstanceOf(CommitOutcomeUnknownError);
-      expect(error.message).toBe("COMMIT failed: connection reset");
-      expect(error.cause.message).toBe("COMMIT failed: connection reset");
+      expect(error.message).toBe(
+         "TransactionContext Error: COMMIT failed: connection reset",
+      );
+      expect(error.cause.message).toBe(
+         "TransactionContext Error: COMMIT failed: connection reset",
+      );
       expect(error.fromSnapshot).toBe(7);
       expect(ran).toEqual(["BEGIN TRANSACTION", "COMMIT", "ROLLBACK"]);
    });
@@ -2147,7 +2153,40 @@ describe("inTransaction's COMMIT", () => {
          (e) => e,
       );
       expect(error).not.toBeInstanceOf(CommitOutcomeUnknownError);
-      expect(error.message).toBe("COMMIT failed: x");
+      expect(error.message).toBe("TransactionContext Error: COMMIT failed: x");
+   });
+
+   it("is the COMMIT's own error when the session refused it, which never reached DuckDB", async () => {
+      for (const refusal of [
+         new BuildCancelledError(),
+         new Error(
+            "The build session refuses statements after a fatal DuckDB error",
+         ),
+         new Error(
+            "The build session's transaction was aborted by an earlier error and can only be rolled back",
+         ),
+         new Error("Parser Error: syntax error"),
+      ]) {
+         const ran: string[] = [];
+         const double = {
+            runSQL: async (sql: string) => {
+               ran.push(sql);
+               if (sql === "COMMIT") throw refusal;
+            },
+         } as unknown as IsolatedSessionConnection;
+         const error = await inTransaction(
+            double,
+            "lake.t",
+            async () => ({ committedAfter: 7 }),
+            undefined,
+            (outcome) => outcome.committedAfter,
+         ).then(
+            () => undefined,
+            (e) => e,
+         );
+         expect([refusal.message, error]).toEqual([refusal.message, refusal]);
+         expect(ran).toEqual(["BEGIN TRANSACTION", "COMMIT", "ROLLBACK"]);
+      }
    });
 
    it("leaves a body's error unchanged, and never typed", async () => {

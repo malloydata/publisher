@@ -366,6 +366,12 @@ const DUCKDB_ERROR = /^[A-Za-z ]+ Error:/;
 /** A statement DuckDB refused to parse, so nothing of it ran. */
 const PARSER_ERROR = /^Parser Error:/;
 
+/** Whether DuckDB answered a statement with `error`: not a refusal the session made before the statement reached native code, nor a parse failure. */
+export function answeredByDuckDB(error: unknown): boolean {
+   const message = errMessage(error);
+   return DUCKDB_ERROR.test(message) && !PARSER_ERROR.test(message);
+}
+
 /** Asks whether a transaction is open: a BEGIN inside one fails, and with none open the pair leaves none. */
 const TRANSACTION_PROBE = "BEGIN; ROLLBACK";
 
@@ -428,9 +434,7 @@ export class IsolatedSessionConnection extends DuckDBConnection {
          try {
             return await super.runDuckDBQuery(sql);
          } catch (err) {
-            const message = errMessage(err);
-            answered =
-               DUCKDB_ERROR.test(message) && !PARSER_ERROR.test(message);
+            answered = answeredByDuckDB(err);
             await this.latch(err, rollback);
             throw err;
          } finally {
@@ -2646,7 +2650,8 @@ export class CommitOutcomeUnknownError extends Error {
  * ROLLBACK when it throws, which restores the previous generation of the
  * table. A failed rollback is logged as `rollbackFailure`, never raised over
  * the error that caused it. A failed COMMIT of a body that read a snapshot
- * (`snapshotOf`) is a {@link CommitOutcomeUnknownError}: it may have committed.
+ * (`snapshotOf`) and that DuckDB answered is a {@link CommitOutcomeUnknownError}:
+ * it may have committed.
  */
 export async function inTransaction<T>(
    session: IsolatedSessionConnection,
@@ -2663,7 +2668,11 @@ export async function inTransaction<T>(
       committing = true;
       await session.runSQL("COMMIT");
    } catch (failure) {
-      const fromSnapshot = committing ? snapshotOf?.(result!) : undefined;
+      // A COMMIT the session refused never reached DuckDB, so nothing of it committed.
+      const fromSnapshot =
+         committing && answeredByDuckDB(failure)
+            ? snapshotOf?.(result!)
+            : undefined;
       const buildErr =
          fromSnapshot === undefined
             ? failure

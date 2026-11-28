@@ -18,6 +18,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import {
    connectionStringWithApplicationName,
+   connectionStringWithoutApplicationName,
    connectPgClient,
    pgClientConfig,
 } from "./postgres_conninfo";
@@ -598,5 +599,22 @@ describe("connectionStringWithApplicationName", () => {
       expect(keyword.endsWith(` application_name=${TAG}`)).toBe(true);
       // The lock client keeps its own name, which no tag may stand in for.
       expect(config(keyword).application_name).toBe("publisher-load-lock");
+   });
+});
+
+describe("connectionStringWithoutApplicationName", () => {
+   it("returns what a tag was added to, in either form", () => {
+      for (const given of [
+         "dbname=x",
+         "service=lake dbname=x password='a  b'",
+         "postgres://u@h/d",
+         "postgres://u@h/d?sslmode=require",
+      ]) {
+         expect(
+            connectionStringWithoutApplicationName(
+               connectionStringWithApplicationName(given, "publisher-admin"),
+            ),
+         ).toBe(given);
+      }
    });
 });

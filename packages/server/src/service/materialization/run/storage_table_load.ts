@@ -37,6 +37,7 @@ import { runInternalSQL } from "../../duckdb_lockdown";
 import { escapeSQL, installAndLoadExtension } from "../../duckdb_session_setup";
 import {
    applyLoadSessionSettings,
+   CommitOutcomeUnknownError,
    createLocalDataPaths,
    inTransaction,
    isCatalogDestination,
@@ -1808,15 +1809,24 @@ export async function checkTableFiles(
    },
 ): Promise<"present" | "missing"> {
    const wanted = params.files.map((file) => `('${escapeSQL(file.path)}')`);
-   const listed = rows(
+   const resolved = rows(
       await session.runSQL(
-         `SELECT DISTINCT p FROM (SELECT unnest([data_file, delete_file]) AS p FROM ` +
+         `SELECT v.w AS w, l.p AS p FROM (VALUES ${wanted.join(", ")}) v(w) LEFT JOIN ` +
+            `(SELECT DISTINCT unnest([data_file, delete_file]) AS p FROM ` +
             `ducklake_list_files('${escapeSQL(params.destinationName)}', '${escapeSQL(params.tableName)}', schema => '${escapeSQL(params.schemaName)}')) l ` +
-            `WHERE p IS NOT NULL AND EXISTS (SELECT 1 FROM (VALUES ${wanted.join(", ")}) v(w) ` +
-            `WHERE l.p = v.w OR ends_with(l.p, '/' || v.w))`,
+            `ON l.p IS NOT NULL AND (l.p = v.w OR ends_with(l.p, '/' || v.w))`,
       ),
-   ).map((row) => String(row.p));
-   return listed.length === 0 ? "present" : filesPresent(session, listed);
+   );
+   // A path that resolves to no live file is no proof either way, so the check cannot be made.
+   const unresolved = [
+      ...new Set(resolved.filter((row) => row.p == null).map((r) => r.w)),
+   ];
+   if (unresolved.length > 0) {
+      throw new Error(
+         `Could not resolve ${unresolved.length} of the committed files to a live file of the table: ${unresolved.join(", ")}`,
+      );
+   }
+   return filesPresent(session, [...new Set(resolved.map((r) => String(r.p)))]);
 }
 
 /**
@@ -1837,20 +1847,33 @@ export async function checkFilesPresent(params: {
    );
 }
 
+/** The name DuckLake gives every data and delete file it writes. */
+const DUCKLAKE_FILE = /(?:^|\/)ducklake-[0-9a-f-]+(?:-delete)?\.parquet$/;
+
 /**
  * A read of the table that found one of its own files gone from storage: a
- * missing path the request's `objects` do not name (those are 422s, read once
- * into the stage). The table is then broken until it is rebuilt.
+ * missing DuckLake-named file the request's `objects` do not name (those are
+ * 422s, read once into the stage). A 404 that names no such file, and a failed
+ * COMMIT whatever its cause says, are not. The table is then broken until it is
+ * rebuilt.
  */
 export function tableFileMissing(
    error: unknown,
    objects: readonly string[],
 ): boolean {
-   if (!(error instanceof Error)) return false;
+   if (
+      !(error instanceof Error) ||
+      error instanceof CommitOutcomeUnknownError
+   ) {
+      return false;
+   }
    const said = error.message.split(ECHOED_SQL)[0];
    if (objects.some((uri) => said.includes(uri))) return false;
-   const named = [...said.matchAll(/"([^"]+\.parquet)"/g)].map((m) => m[1]);
-   return readerFault(error, named) === "missing";
+   // DuckDB quotes a path with double quotes locally and single quotes over HTTP.
+   const named = [...said.matchAll(/(["'])([^"']+\.parquet)\1/g)]
+      .map((m) => m[2])
+      .filter((path) => DUCKLAKE_FILE.test(path));
+   return named.length > 0 && readerFault(error, named) === "missing";
 }
 
 /** Defense in depth: DuckDB's NOT NULL refusal as the load's own, should a NULL get past the staged-row check. */
