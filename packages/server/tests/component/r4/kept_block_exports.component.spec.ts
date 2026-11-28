@@ -271,6 +271,21 @@ source: activity is trips extend { except: user_id }
       queries: NO_JOIN,
       expect: "served_copy",
    },
+   // Both files declare `B` in a list after another given; the base's
+   // measure reads its own.
+   "a namesake given declared second in a given: list": {
+      files: {
+         "users_a.malloy": USERS_A,
+         "base.malloy": `##! experimental.givens
+given: A :: string is 'q', B :: string is 'a'
+${BASE(`import "users_a.malloy"`, "  measure: nb is count() { where: kind = $B }\n")}`,
+         "activity.malloy": `##! experimental.givens
+given: Z :: string is 'q', B :: string is 'b'
+${ACTIVITY_OVER(`import { activity_base } from "base.malloy"`)}`,
+      },
+      queries: ["measure only", "a given's second item"],
+      expect: "live",
+   },
 };
 
 describe("kept blocks and declared bases across exporting files", () => {

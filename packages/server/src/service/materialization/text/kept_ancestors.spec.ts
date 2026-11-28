@@ -362,4 +362,51 @@ ${childDecl}
          expect(confirmed(viaRelay, declares, files)).toEqual([]);
       });
    });
+
+   describe("when a file declares givens in a list", () => {
+      const runReading = (name: string) =>
+         `source: lk is trips extend { join_one: L is lookup on cat = L.cat where: cat = $${name} }`;
+      const base = (givens: string) =>
+         `##! experimental.givens\n${givens}\nsource: trips is duckdb.table('t')\nsource: lookup is duckdb.table('c')\n${runReading("B")}\n`;
+      const confirmGivens = (baseGivens: string, ownGivens: string) => {
+         const b = base(baseGivens);
+         const own = `##! experimental.givens\n${ownGivens}\nimport "base.malloy"\n${childDecl}\n`;
+         return confirmedAncestors(
+            (url) => (url === BASE ? b : url === CHILD ? own : undefined),
+            CHILD,
+            rangeOf(own, childDecl),
+            [
+               {
+                  sourceID: `lk@${BASE}`,
+                  url: BASE,
+                  range: rangeOf(b, runReading("B")),
+               },
+            ] as never,
+         );
+      };
+
+      it("reads every item's name, after the first too", () => {
+         expect(
+            confirmGivens(
+               "given: A :: string is 'q', B :: string is 'a'",
+               "given: Z :: string is 'q', B :: string is 'b'",
+            ),
+         ).toEqual([]);
+         expect(
+            confirmGivens(
+               "given: A :: string is 'q', B :: string is 'a'",
+               "given: Z :: string is 'q'",
+            ),
+         ).toHaveLength(1);
+      });
+
+      it("proves nothing from an item it cannot read", () => {
+         expect(
+            confirmGivens(
+               "given: A :: string is 'q', 'B'",
+               "given: Z :: string",
+            ),
+         ).toEqual([]);
+      });
+   });
 });

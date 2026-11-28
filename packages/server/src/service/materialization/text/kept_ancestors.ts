@@ -25,7 +25,7 @@
  */
 
 import { declarationSpans, declaredBaseName } from "./declaration_text";
-import { lexAll, type Token } from "../../malloy_lexer_core";
+import { lexAll, statementStarts, type Token } from "../../malloy_lexer_core";
 import { doubleQuotedString, identifier } from "../../malloy_text";
 import { offsetOf } from "./malloy_lexer";
 import { detachedNode, type SourceMap, type SourceNode } from "./source_map";
@@ -509,9 +509,10 @@ interface FileScope {
 
 /**
  * The {@link FileScope} of the file at `url`. Undefined when it, or a file it
- * imports (transitively), cannot be read or lexed, an import takes a name its
- * file does not export, an export lists a name the file does not bind, the
- * imports cycle, or one name binds two ways: not proven.
+ * imports (transitively), cannot be read or lexed, declares a name in a way
+ * not read here, an import takes a name its file does not export, an export
+ * lists a name the file does not bind, the imports cycle, or one name binds
+ * two ways: not proven.
  */
 function fileScope(
    text: string,
@@ -538,11 +539,11 @@ function readFileScope(
    if (!tokens || !imports) return undefined;
    const declared = namesDeclared(tokens);
    const exported = exportedNames(tokens);
-   if (exported === null) return undefined;
+   if (!declared || exported === null) return undefined;
    const bindings = new Map<string, Binding>();
-   const bind = (local: string, b: Binding | undefined): boolean => {
+   const bind = (local: string, b: Binding): boolean => {
       const had = bindings.get(local);
-      if (!b || (had && (!sameFile(had.file, b.file) || had.name !== b.name))) {
+      if (had && (!sameFile(had.file, b.file) || had.name !== b.name)) {
          return false;
       }
       bindings.set(local, b);
@@ -560,7 +561,9 @@ function readFileScope(
       const taken: [string, Binding | undefined][] = i.whole
          ? [...theirs.exports]
          : i.pairs.map((p) => [p.local, theirs.exports.get(p.original)]);
-      for (const [local, b] of taken) if (!bind(local, b)) return undefined;
+      for (const [local, b] of taken) {
+         if (!b || !bind(local, b)) return undefined;
+      }
    }
    const exports = new Map<string, Binding>();
    for (const name of exported ?? declared) {
@@ -690,43 +693,37 @@ function topLevelImports(text: string, url: string): FileImport[] | undefined {
 
 /**
  * The names the file declares at top level: each item of a `source:`,
- * `query:`, `given:` or `type:` statement. A `run:` reads a name and
- * declares none.
+ * `query:`, `given:` or `type:` statement, items split at the statement's
+ * top-level commas. A `source:`, `query:` or `type:` item starts with its
+ * name; a `given:` item's name is the word before its `::` (after any
+ * modifier). A `run:` reads a name and declares none. Undefined when an
+ * item does not read that way: not proven.
  */
-function namesDeclared(tokens: readonly Token[]): Set<string> {
+function namesDeclared(tokens: readonly Token[]): Set<string> | undefined {
    const names = new Set<string>();
    const declaring = new Set(["source", "query", "given", "type"]);
-   let inStatement = false;
-   for (let k = 0; k < tokens.length; k++) {
-      const t = tokens[k];
-      if (t.depth !== 0) continue;
-      if (
-         t.kind === "word" &&
-         declaring.has(t.text) &&
-         tokens[k + 1]?.text === ":"
-      ) {
-         inStatement = true;
-         k++;
-         const next = tokens[k + 1];
-         if (next && isName(next)) names.add(unquote(next.text));
-         continue;
+   const starts = statementStarts(tokens).filter((k) => tokens[k].depth === 0);
+   for (let s = 0; s < starts.length; s++) {
+      const keyword = tokens[starts[s]].text;
+      if (!declaring.has(keyword)) continue;
+      const end = starts[s + 1] ?? tokens.length;
+      const items: Token[][] = [[]];
+      for (let k = starts[s] + 2; k < end; k++) {
+         if (tokens[k].depth === 0 && tokens[k].text === ",") items.push([]);
+         else items[items.length - 1].push(tokens[k]);
       }
-      // A later item of the same statement: `, name is …`.
-      if (
-         inStatement &&
-         t.text === "," &&
-         tokens[k + 1] &&
-         isName(tokens[k + 1])
-      ) {
-         names.add(unquote(tokens[k + 1].text));
-         continue;
-      }
-      if (
-         t.kind === "word" &&
-         tokens[k + 1]?.text === ":" &&
-         !declaring.has(t.text)
-      ) {
-         inStatement = false;
+      for (const item of items) {
+         if (item.length === 0) continue;
+         let at = 0;
+         if (keyword === "given") {
+            at = item.findIndex(
+               (t, i) => t.text === ":" && item[i + 1]?.text === ":",
+            );
+            at -= 1;
+         }
+         const name = item[at];
+         if (!name || !isName(name)) return undefined;
+         names.add(unquote(name.text));
       }
    }
    return names;
