@@ -1359,6 +1359,53 @@ an index through a join into a stored source (`run: joiner -> { index: lk.* }`, 
 a source that declares `#(materialize)`): the guard reads the run target's own declaration, and
 `index: *` does not descend into joins.
 
+## The materialization summary
+
+A source's fate is spread over the plan's refusals, the last build's failures, the bound tables and
+its serve verdict. The **materialization summary** joins them into one row per `#(materialize)` or
+`#@ persist` source, `#@ persist` view or named query, and `#(rollup)` rollup. It is computed from the
+verdicts above, never apart from them, and reported in four places:
+
+| Where                                                                           | Field                                                 | What it holds                                                                                                                                                                         |
+| ------------------------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--check`                                                                       | a `note:` line per item                               | See [check mode](configuration.md#check-mode-for-ci).                                                                                                                                 |
+| `compile_model` at scope `package`; `POST …/models/{path}/compile` with `package` | `materializationSummary`                              | The rows of the draft the compile plans, before a save. `serves` is `not_judged`: a compile binds nothing. `built` and `failed` read the served package's tables at the same address. |
+| `reload_package`; `GET …/packages/{pkg}?reload=true`                              | `materializationSummary`                              | The rows of the package as reloaded, with each verdict.                                                                                                                               |
+| `get_status`; `GET /api/v0/status`                                              | `materialization` (MCP), `materializationDigest` (REST) | Counts by state, and the items not answered from a table, with reason codes.                                                                                                          |
+
+A `materializationSummary` is `{ mode, counts, items }`. `counts` has `built`, `awaiting_build`,
+`not_buildable`, `refused` and `failed`. Each item:
+
+| Field         | Meaning                                                                                                                                                                                                                                       |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`        | The declared name: the source's, the view's, or the named query's. A rollup's is the name the plan generated, with `source` (its base) and `grain`.                                                                                            |
+| `kind`        | `persist`, `materialize`, `view`, `query` or `rollup`.                                                                                                                                                                                        |
+| `source`      | A view's source, or a rollup's base.                                                                                                                                                                                                          |
+| `sourceID`    | `name@modelPath`, package-relative on every surface: the `buildPlan` key with its file URL read relative to the package.                                                                                                                                                                    |
+| `modelPath`   | The model that declares it.                                                                                                                                                                                                                   |
+| `tier`        | `database` or `storage`, as the verdict judges it.                                                                                                                                                                                            |
+| `destination` | The storage destination's name, or the connection a database table is built on.                                                                                                                                                               |
+| `mode`        | `local` (an unversioned package this server builds in place) or `published` (a published version, or one whose tables a host bound). `simulated` and `draft` are reserved.                                                                   |
+| `state`       | `built` (a table is bound), `awaiting_build` (valid, planned, nothing bound, and a build would make one), `not_buildable` (planned, but a build skips it here: `destination_missing`, `connection_cannot_hold_table`, `materialization_off`, `upstream_unread`, or `storage_mode` under `PERSIST_STORAGE_MODE=off`; under `write-only` a storage item is built and answered live, so it reads `awaiting_build`, then `built`, with `serves: live`), `refused` (valid, and the plan or the bind does not build or serve it here, for `reason`), or `failed` (this server's last build of it failed since the package loaded, until a build or a host's manifest binds a table at its address; an older table may still serve). |
+| `serves`      | How queries are answered right now: `serves` (from its bound table), `after_build` (nothing bound yet; live now, from its table once a build binds one), `live` (answered live, for `reason`, and a build alone does not change it; a failed item with nothing bound), or `not_judged` (a refused item, or a compile's draft).                                                                                                 |
+| `queries`     | What a query names to be answered from it: the source (a rollup's base), `source -> view`, or the named query.                                                                                                                               |
+| `reason`      | A `RefusedSource.reason` when refused, `build_failed` when failed, else the verdict's `reason`.                                                                                                                                               |
+| `message`     | The verdict's or the failure's sentence.                                                                                                                                                                                                      |
+| `fixes`       | The verdict's fixes.                                                                                                                                                                                                                          |
+| `facts`       | `{ fact, value, basis }`: `table` and `builtAt` of a bound table, `basis: exact`.                                                                                                                                                             |
+
+The `/status` digest, `materializationDigest` on each loaded package's entry, is `{ mode, counts,
+hiddenNotServed, notServed }`. `counts` covers every item. `notServed` lists each item that is not
+`built`, or is built and answered live, as `{ name, kind, sourceID, modelPath, tier, state, serves,
+reason }`, but only items on the package's published surface: an `index.malloy` export names the
+item's source (a view's source, a rollup's base, a named query) as declared in the item's own file,
+so a hidden source that shares an exported name in another file does not count. `/status` is
+unauthenticated, so an item off the surface is counted in `hiddenNotServed` and never named. A
+package that curates nothing, or declares `queryableSources: "all"`, lets every source be queried by
+name, so every item is named there. A package that materializes
+nothing carries no digest. It is recomputed at most every five seconds while the plan, the bindings
+and the recorded failures stand.
+
 ## Freshness: a window and a fallback
 
 A stored table can say how old its data may be before a query stops reading it:

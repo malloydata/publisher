@@ -90,7 +90,6 @@ export const DRIVELESS_FILE_URL_BASELINE = [
    "packages/server/src/service/materialization/plan/materialize_read_time.spec.ts",
    "packages/server/src/service/materialization/plan/materialize_stored_chain.spec.ts",
    "packages/server/src/service/materialization/plan/persisted_view.spec.ts",
-   "packages/server/src/service/materialization/plan/preaggregation_validation.spec.ts",
    "packages/server/src/service/materialization/plan/refusal_findings_characterization.spec.ts",
    "packages/server/src/service/materialization/plan/refusal_record.spec.ts",
    "packages/server/src/service/materialization/plan/rolling_window.spec.ts",
