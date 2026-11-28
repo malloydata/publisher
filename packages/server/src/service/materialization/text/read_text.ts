@@ -43,10 +43,8 @@ import type {
    Reaggregate,
 } from "../domain/rollup_measures";
 import {
-   PERSIST_COMPANION_SUFFIX,
    PERSISTED_VIEW_COMPANION_SUFFIX,
    splitSourceID,
-   type PersistCompanionSource,
    type PersistedQueryPlan,
    type PersistedViewPlan,
    type RollupVariantPlan,
@@ -167,83 +165,6 @@ export function generatePersistedResultFile(
       persistedQueryCompanionParts(queries, importPath, importOf),
       importOf,
    );
-}
-
-/** The `#@ persist` companion URL for a declaring file, as an `href`. */
-export function persistCompanionHref(declaringURL: string): string {
-   return `${declaringURL}${PERSIST_COMPANION_SUFFIX}`;
-}
-
-/** The alias the persist companion imports an author's source under. */
-export function persistBaseAlias(sourceName: string): string {
-   return `${sourceName}__persist_base`;
-}
-
-/**
- * The build source the persist companion declares for an author's source,
- * presented as the author's source everywhere it is reported.
- */
-export function persistBuildSourceName(sourceName: string): string {
-   return `${sourceName}__persist`;
-}
-
-/**
- * The `#@ persist` companion's text for the sources `sources` names, all
- * declared in the file imported as `importPath`, or undefined when there are
- * none:
- *
- *     ##! experimental.persistence
- *     import { deals__persist_base is deals } from "crm.malloy"
- *     #@ persist name="deals"                // the author's line, verbatim
- *     source: deals__persist is deals__persist_base
- *
- * The companion is compiled over the author's files with every source-level
- * `#@` line blanked, so Malloy's persistence planner sees exactly these
- * build sources and nothing they inherit. An alias adds nothing to a query
- * source's query, nor to a `.sql()` source's SQL, so each build source's
- * target compiles to the author's source's SQL. `experiments` names the
- * author file's experimental flags the import needs beside `persistence`
- * (`parameters`, for a parameterized source).
- */
-export function generatePersistCompanionFile(
-   sources: readonly PersistCompanionSource[],
-   importPath: string,
-   experiments: readonly string[] = [],
-): string | undefined {
-   if (sources.length === 0) return undefined;
-   const ordered = [...sources].sort((a, b) =>
-      byCodepoint(a.sourceName, b.sourceName),
-   );
-   const flags = [
-      "persistence",
-      ...[...new Set(experiments)]
-         .filter((e) => e !== "persistence" && /^[a-z_]+$/.test(e))
-         .sort(byCodepoint),
-   ];
-   // malloy-text: flag names checked against a plain word above
-   const flagLine =
-      flags.length === 1
-         ? "##! experimental.persistence"
-         : `##! experimental { ${flags.join(" ")} }`;
-   const aliases = ordered
-      .map(
-         (s) =>
-            `${identifier(persistBaseAlias(s.sourceName))} is ${identifier(s.sourceName)}`,
-      )
-      .join(", ");
-   const declarations = ordered
-      .map(
-         (s) =>
-            // malloy-text: the author's own `#@ persist` lines, verbatim (single lines, checked by the leg before it generates)
-            `${s.persistLines.join("\n")}
-source: ${identifier(persistBuildSourceName(s.sourceName))} is ${identifier(persistBaseAlias(s.sourceName))}`,
-      )
-      .join("\n\n");
-   return `${flagLine}
-import { ${aliases} } from ${doubleQuotedString(importPath)}
-
-${declarations}
-`;
 }
 
 /** Appended to a declaring model's path to name its rollup build companion. */

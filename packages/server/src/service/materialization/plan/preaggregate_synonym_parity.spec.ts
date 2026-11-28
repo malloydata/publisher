@@ -62,6 +62,7 @@ interface PinnedRollup {
    namespace?: string;
    prefix?: string;
    storage?: string;
+   freshness?: unknown;
    address?: string;
    key?: string;
    unkeyable?: string;
@@ -90,14 +91,17 @@ afterAll(async () => {
 });
 
 const ORDERS = [
-   "CREATE TABLE orders (order_id INTEGER, category VARCHAR, region VARCHAR, amount DOUBLE, customer_id INTEGER, secret VARCHAR)",
-   "INSERT INTO orders VALUES (1, 'books', 'US', 100, 1, 'a'), (2, 'books', 'EU', 50, 2, 'b'), (3, 'tools', 'US', 200, 1, 'c')",
+   "CREATE TABLE orders (order_id INTEGER, category VARCHAR, region VARCHAR, amount DOUBLE, customer_id INTEGER, secret VARCHAR, order_time TIMESTAMP, order_date DATE)",
+   "INSERT INTO orders VALUES (1, 'books', 'US', 100, 1, 'a', TIMESTAMP '2024-01-01 10:00:00', DATE '2024-01-01'), (2, 'books', 'EU', 50, 2, 'b', TIMESTAMP '2024-01-02 11:00:00', DATE '2024-01-02'), (3, 'tools', 'US', 200, 1, 'c', TIMESTAMP '2024-01-03 12:00:00', DATE '2024-01-03')",
    "CREATE TABLE customers (customer_id INTEGER, segment VARCHAR)",
    "INSERT INTO customers VALUES (1, 'retail'), (2, 'pro')",
 ];
 
-const HEAD = "##! experimental { persistence composite_sources }\n";
-const BASE = "source: orders_raw is duckdb.table('orders')\n";
+const HEAD =
+   "##! experimental { persistence composite_sources access_modifiers }\n";
+const BASE =
+   "source: orders_raw is duckdb.table('orders')\n" +
+   "source: customers_t is duckdb.table('customers') extend { primary_key: customer_id }\n";
 
 /** The spellings v1's reader accepts, and its refusals, one case each. */
 const SPELLINGS: [label: string, text: string][] = [
@@ -224,7 +228,7 @@ source: orders is orders_raw -> { select: * } extend {
 }`,
    ],
    [
-      "a hidden grain field",
+      "a grain naming a private dimension",
       `source: orders is orders_raw extend {
   private dimension: hidden_region is region
   measure:
@@ -252,6 +256,222 @@ source: orders is orders_raw extend {
     total is amount.sum()
 }`,
    ],
+   [
+      "a freshness window",
+      `source: orders is orders_raw extend {
+  measure:
+    #@ preaggregate grain="category" freshness.window="24h"
+    total is amount.sum()
+}`,
+   ],
+   [
+      "a freshness window and fallback",
+      `source: orders is orders_raw extend {
+  measure:
+    #@ preaggregate grain="category" freshness.window="24h" freshness.fallback="live"
+    total is amount.sum()
+}`,
+   ],
+   [
+      "an empty grain",
+      `source: orders is orders_raw extend {
+  measure:
+    #@ preaggregate grain=""
+    total is amount.sum()
+}`,
+   ],
+   [
+      "a grain naming a measure",
+      `source: orders is orders_raw extend {
+  measure: n is count()
+  measure:
+    #@ preaggregate grain="n"
+    total is amount.sum()
+}`,
+   ],
+   [
+      "a grain naming a view",
+      `source: orders is orders_raw extend {
+  view: by_cat is { group_by: category }
+  measure:
+    #@ preaggregate grain="by_cat"
+    total is amount.sum()
+}`,
+   ],
+   [
+      "a grain naming a declared truncation",
+      `source: orders is orders_raw extend {
+  dimension: order_day is order_time.day
+  measure:
+    #@ preaggregate grain="order_day"
+    total is amount.sum()
+}`,
+   ],
+   [
+      "an inline truncation grain",
+      `source: orders is orders_raw extend {
+  measure:
+    #@ preaggregate grain="order_time.day"
+    total is amount.sum()
+}`,
+   ],
+   [
+      "a truncation of a non-temporal field",
+      `source: orders is orders_raw extend {
+  measure:
+    #@ preaggregate grain="category.day"
+    total is amount.sum()
+}`,
+   ],
+   [
+      "a raw column grain",
+      `source: orders is orders_raw extend {
+  measure:
+    #@ preaggregate grain="order_id"
+    total is amount.sum()
+}`,
+   ],
+   [
+      "on a dimension",
+      `source: orders is orders_raw extend {
+  dimension:
+    #@ preaggregate grain="category"
+    cat is category
+  measure: total is amount.sum()
+}`,
+   ],
+   [
+      "on a view",
+      `source: orders is orders_raw extend {
+  measure: total is amount.sum()
+  #@ preaggregate grain="category"
+  view: by_cat is { group_by: category }
+}`,
+   ],
+   [
+      "on a join",
+      `source: orders is orders_raw extend {
+  measure: total is amount.sum()
+  #@ preaggregate grain="category"
+  join_one: c is customers_t with customer_id
+}`,
+   ],
+   [
+      "a negated measure",
+      `source: orders is orders_raw extend {
+  measure:
+    #@ -preaggregate
+    total is amount.sum()
+}`,
+   ],
+   [
+      "a join_many",
+      `source: orders is orders_raw extend {
+  measure:
+    #@ preaggregate grain="category"
+    total is amount.sum()
+  join_many: c is customers_t on customer_id = c.customer_id
+}`,
+   ],
+   [
+      "a join_cross",
+      `source: orders is orders_raw extend {
+  measure:
+    #@ preaggregate grain="category"
+    total is amount.sum()
+  join_cross: c is customers_t
+}`,
+   ],
+   [
+      "a fan-out join beside a join_one",
+      `source: orders is orders_raw extend {
+  measure:
+    #@ preaggregate grain="category"
+    total is amount.sum()
+  join_one: safe is customers_t with customer_id
+  join_many: risky is customers_t on customer_id = risky.customer_id
+}`,
+   ],
+   [
+      "conflicting namespaces at one grain",
+      `source: orders is orders_raw extend {
+  measure:
+    #@ preaggregate grain="category" namespace="ns_a"
+    total is amount.sum()
+    #@ preaggregate grain="category" namespace="ns_b"
+    n is count()
+}`,
+   ],
+   [
+      "conflicting destinations at one grain",
+      `source: orders is orders_raw extend {
+  measure:
+    #@ preaggregate grain="category" storage="lake"
+    total is amount.sum()
+    #@ preaggregate grain="category" storage="other"
+    n is count()
+}`,
+   ],
+   [
+      "namespace= with storage=",
+      `source: orders is orders_raw extend {
+  measure:
+    #@ preaggregate grain="category" namespace="ns_a" storage="lake"
+    total is amount.sum()
+}`,
+   ],
+   [
+      "a storage= with a backslash",
+      `source: orders is orders_raw extend {
+  measure:
+    #@ preaggregate grain="category" storage="la\\\\ke"
+    total is amount.sum()
+}`,
+   ],
+   [
+      "a storage= with a quote",
+      `source: orders is orders_raw extend {
+  measure:
+    #@ preaggregate grain="category" storage="la\\"ke"
+    total is amount.sum()
+}`,
+   ],
+   [
+      "on a source",
+      `#@ preaggregate grain="category"
+source: orders is orders_raw extend {
+  measure: total is amount.sum()
+}`,
+   ],
+   [
+      "a base persisted with storage=",
+      `#@ persist storage="lake"
+source: orders is orders_raw -> { select: * } extend {
+  measure:
+    #@ preaggregate grain="category" namespace="ns_a"
+    total is amount.sum()
+}`,
+   ],
+   [
+      "a private measure",
+      `source: orders is orders_raw extend {
+  measure:
+    #@ preaggregate grain="category"
+    total is amount.sum()
+} include {
+  public: category, amount, order_id
+  private: total
+}`,
+   ],
+   [
+      "an extension inheriting a measure",
+      `source: orders is orders_raw extend {
+  measure:
+    #@ preaggregate grain="category"
+    total is amount.sum()
+}
+source: orders2 is orders extend { dimension: big is amount > 100 }`,
+   ],
 ];
 
 const slug = (label: string) =>
@@ -260,9 +480,14 @@ const slug = (label: string) =>
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-|-$/g, "");
 
+/**
+ * One case's package: `files` by name, each under the case's flags, the
+ * first file holding the base sources; planned from `entry`.
+ */
 async function spellingModel(
    label: string,
-   text: string,
+   files: Readonly<Record<string, string>>,
+   entry: string,
 ): Promise<CorpusModel> {
    const dir = path.join(scratch, slug(label));
    fs.mkdirSync(dir, { recursive: true });
@@ -273,14 +498,38 @@ async function spellingModel(
    );
    connections.push(duckdb);
    for (const sql of ORDERS) await duckdb.runSQL(sql);
-   const entry = `${HAMMER_URL}pa/m.malloy`;
+   const names = Object.keys(files);
    return {
       label: `spelling/${slug(label)}`,
-      files: new Map([[entry, `${HEAD}${BASE}${text}\n`]]),
-      entry,
+      files: new Map(
+         names.map((name, k) => [
+            `${HAMMER_URL}pa/${name}`,
+            `${HEAD}${k === 0 ? BASE : ""}${files[name]}\n`,
+         ]),
+      ),
+      entry: `${HAMMER_URL}pa/${entry}`,
       connections: new Map([["duckdb", duckdb]]),
    };
 }
+
+/**
+ * Cases of more than one file: each file is planned as its own model, and
+ * the golden pins each model's plan by its file.
+ */
+const MULTI_FILE: [label: string, files: Record<string, string>][] = [
+   [
+      "a measure declared in an imported file",
+      {
+         "base.malloy": `source: orders is orders_raw extend {
+  measure:
+    #@ preaggregate grain="category"
+    total is amount.sum()
+}`,
+         "m.malloy": `import "base.malloy"
+source: orders_more is orders extend { dimension: big is amount > 100 }`,
+      },
+   ],
+];
 
 /** What one model's plan pins, its sourceIDs relative to `root`. */
 function pinned(compiled: FinishedBuildPlan, root: string): Pinned {
@@ -330,6 +579,7 @@ function pinned(compiled: FinishedBuildPlan, root: string): Pinned {
          ...(plan.namespace !== undefined ? { namespace: plan.namespace } : {}),
          ...(plan.prefix !== undefined ? { prefix: plan.prefix } : {}),
          ...(plan.storage !== undefined ? { storage: plan.storage } : {}),
+         ...(plan.freshness !== undefined ? { freshness: plan.freshness } : {}),
          ...(a?.address ? { address: a.address } : {}),
          ...(a?.key ? { key: a.key } : {}),
          ...(a?.unkeyable ? { unkeyable: label(a.unkeyable) } : {}),
@@ -362,8 +612,12 @@ function pinned(compiled: FinishedBuildPlan, root: string): Pinned {
    return { rollups, refused, gate, findings };
 }
 
-function expectPinned(stem: string, actual: Pinned): void {
+/** Each golden a case wrote or compared, relative to {@link GOLDENS}. */
+const claimed = new Set<string>();
+
+function expectPinned(stem: string, actual: unknown): void {
    const file = path.join(GOLDENS, `${stem}.json`);
+   claimed.add(path.relative(GOLDENS, file));
    const text = `${JSON.stringify(actual, null, 2)}\n`;
    if (UPDATING) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -374,7 +628,7 @@ function expectPinned(stem: string, actual: Pinned): void {
       fs.existsSync(file),
       `${file} (regenerate with UPDATE_GOLDENS=1)`,
    ).toBe(true);
-   expect(actual).toEqual(JSON.parse(fs.readFileSync(file, "utf8")) as Pinned);
+   expect(actual).toEqual(JSON.parse(fs.readFileSync(file, "utf8")) as unknown);
 }
 
 describe("#@ preaggregate parity: every case plans the rollups v1's reader planned", () => {
@@ -392,10 +646,25 @@ describe("#@ preaggregate parity: every case plans the rollups v1's reader plann
       it(`${label}`, async () => {
          const root = fs.mkdtempSync(path.join(scratch, "plan-"));
          const compiled = await planCorpusModel(
-            await spellingModel(label, text),
+            await spellingModel(label, { "m.malloy": text }, "m.malloy"),
             root,
          );
          expectPinned(`spelling/${slug(label)}`, pinned(compiled, root));
+      });
+   }
+
+   for (const [label, files] of MULTI_FILE) {
+      it(`${label}`, async () => {
+         const byFile: Record<string, Pinned> = {};
+         for (const entry of Object.keys(files)) {
+            const root = fs.mkdtempSync(path.join(scratch, "plan-"));
+            const compiled = await planCorpusModel(
+               await spellingModel(`${label}-${entry}`, files, entry),
+               root,
+            );
+            byFile[entry] = pinned(compiled, root);
+         }
+         expectPinned(`spelling/${slug(label)}`, byFile);
       });
    }
 
@@ -403,8 +672,10 @@ describe("#@ preaggregate parity: every case plans the rollups v1's reader plann
       "the hammer preaggregation scenarios",
       async () => {
          const { models } = await hammerModels(declares);
-         // The corpus must be real, or the check passes vacuously.
-         expect(models.length).toBeGreaterThanOrEqual(7);
+         // The corpus must be real, or the check passes vacuously: every
+         // preaggregation scenario, counted by scenario, not by model.
+         const scenarios = new Set(models.map((m) => m.label.split("/")[1]));
+         expect(scenarios.size).toBeGreaterThanOrEqual(7);
          for await (const model of releasingEach(models)) {
             const root = fs.mkdtempSync(path.join(scratch, "plan-"));
             const [, scenario, ...rest] = model.label.split("/");
@@ -417,4 +688,21 @@ describe("#@ preaggregate parity: every case plans the rollups v1's reader plann
       },
       { timeout: 300000 },
    );
+
+   // Last: a golden no case wrote or compared is a case that went away
+   // unnoticed. An update run removes it.
+   it("leaves no golden that no case produces", () => {
+      const all = fs
+         .readdirSync(GOLDENS, { recursive: true, encoding: "utf8" })
+         .filter((f) => f.endsWith(".json"))
+         .map((f) => f.split(path.sep).join("/"));
+      const orphans = all.filter(
+         (f) => !claimed.has(f.split("/").join(path.sep)),
+      );
+      if (UPDATING) {
+         for (const f of orphans) fs.rmSync(path.join(GOLDENS, f));
+         return;
+      }
+      expect(orphans).toEqual([]);
+   });
 });

@@ -845,6 +845,35 @@ describe("an extension whose parent is in another file", () => {
          .map((f) => [f.subject, f.refused?.reason, f.message]);
 
    it(
+      "refuses an extension of a parent refused for an unbound parameter, never building it from raw",
+      async () => {
+         const { c } = await packages.plan({
+            "a.malloy": `##! experimental.parameters
+${BASE}
+#(materialize)
+source: orders(min_amount::number) is orders_raw extend { where: amount > min_amount }
+`,
+            "m.malloy": `##! experimental.parameters
+import "a.malloy"
+#(materialize)
+source: ext is orders(min_amount is 1) extend { dimension: big is amount > 10 }
+`,
+         });
+         expect(generatedPlans(c).map((p) => p.sourceName)).toEqual([]);
+         const refusals = (c.annotationFindings ?? [])
+            .filter((f) => f.code === "materialize-not-built")
+            .map((f) => [f.subject, f.refused?.reason]);
+         expect(refusals).toEqual(
+            expect.arrayContaining([
+               ["orders", "free_parameter"],
+               ["ext", "upstream_table_unusable"],
+            ]),
+         );
+      },
+      { timeout: 60000 },
+   );
+
+   it(
       "links through a file that declares nothing on the chain",
       async () => {
          const { c } = await packages.plan({

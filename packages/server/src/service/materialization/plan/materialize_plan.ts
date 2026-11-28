@@ -1291,7 +1291,20 @@ export function planModelMaterialize(
          plans.push(planned);
       }
    }
-   const chained = chainExtensionTables(plans, map);
+   const unbuilt = new Map(
+      refused
+         .filter(
+            (r) =>
+               "refused" in r.outcome &&
+               r.outcome.refused.reason === "free_parameter",
+         )
+         .flatMap((r) =>
+            r.sourceID === undefined
+               ? []
+               : [[r.sourceID, r.sourceName] as const],
+         ),
+   );
+   const chained = chainExtensionTables(plans, map, unbuilt);
    refused.push(...chained.refused);
    return { plans: chained.plans, refused };
 }
@@ -1357,17 +1370,21 @@ function planSource(
    }
    const invalid = invalidValuesOf(declaration);
    if (invalid) return invalid;
+   // An unbound parameter refuses the source, but only once every stage that
+   // can find the declaration invalid has run: an invalid declaration fails
+   // the load whatever else refuses it.
    const free = freeParameterRefusal(def);
-   if (free) return free;
+   const declined = (d: Declined): Declined =>
+      free && !("malformed" in d.outcome) ? free : d;
    const inlined = inlinedJoinsOf(def, declaration, ctx.map);
-   if (inlined instanceof Declined) return inlined;
+   if (inlined instanceof Declined) return declined(inlined);
    const stored = storedColumnsOf(def, inlined, ctx);
-   if (stored instanceof Declined) return stored;
+   if (stored instanceof Declined) return declined(stored);
    const { columns } = stored;
    const terms = readTermsOf(def, columns, inlined.inline, ctx.givens);
-   if (terms instanceof Declined) return terms;
+   if (terms instanceof Declined) return declined(terms);
    const placed = placedPersistOf(name, def, declaration);
-   if (placed instanceof Declined) return placed;
+   if (placed instanceof Declined) return declined(placed);
    const { persist } = placed;
    const layout = pairLayoutOf(def, ctx.map, {
       paths: inlined.paths,
@@ -1377,7 +1394,8 @@ function planSource(
       watermarks: placed.watermarks,
       windowFields: terms.window.terms.map((t) => t.window.field),
    });
-   if (layout instanceof Declined) return layout;
+   if (layout instanceof Declined) return declined(layout);
+   if (free) return free;
    const { pair, pairBlocks, pairFullRefresh } = layout;
    const build = buildSourceName(name);
    const uniquenessChecks = [
@@ -1577,8 +1595,10 @@ function freeParameterRefusal(def: PlannedDef): Declined | undefined {
    return new Declined(
       `it has unbound parameter(s) ${unbound.map((p) => `'${p}'`).join(", ")}: ` +
          "a source with a free parameter is a template instantiated per query, " +
-         "so there is no single relation to store; bind the parameter to a " +
-         "constant in a source that extends it, and materialize that source",
+         "so there is no single relation to store; store a query source over " +
+         "a bound invocation instead, such as " +
+         "`source: s1 is s(x is 1) -> { select: * }`, under #(materialize) " +
+         "or #@ persist",
       { refused: "free_parameter" },
    );
 }
@@ -2096,6 +2116,12 @@ const INCREMENTAL_KEYS = ["refresh", "watermark", "merge_key", "lookback"];
 function chainExtensionTables(
    plans: MaterializePlan[],
    map: SourceMap,
+   /**
+    * The `#(materialize)` sources refused for an unbound parameter, by
+    * sourceID: no table is built for one, so an extension of it is refused
+    * too, never built over the raw chain.
+    */
+   unbuilt: ReadonlyMap<string, string> = new Map(),
 ): { plans: MaterializePlan[]; refused: MaterializeRefusal[] } {
    const byID = new Map(plans.map((p) => [p.sourceID, p]));
    const declarationOfID = (sourceID: string) =>
@@ -2104,6 +2130,7 @@ function chainExtensionTables(
    for (const plan of plans) {
       let node = map.node(plan.sourceID);
       let parent: MaterializePlan | undefined;
+      let unbuiltParent: string | undefined;
       // The sources from the extension up to just below the parent.
       const below: string[] = [];
       for (let hops = 0; node && hops < 64 && !parent; hops++) {
@@ -2112,8 +2139,14 @@ function chainExtensionTables(
             break;
          }
          below.push(node.sourceID);
+         unbuiltParent = unbuilt.get(base.sourceID);
+         if (unbuiltParent !== undefined) break;
          parent = byID.get(base.sourceID);
          node = map.node(base.sourceID);
+      }
+      if (unbuiltParent !== undefined) {
+         refused.push(extensionRefusal(plan, unbuiltParent, UNBUILT_PARENT));
+         continue;
       }
       if (!parent || parent === plan) continue;
       const declaration = declarationOfID(parent.sourceID);
@@ -2165,6 +2198,34 @@ function chainExtensionTables(
    const ids = new Set(refused.map((r) => r.sourceID));
    return { plans: plans.filter((p) => !ids.has(p.sourceID)), refused };
 }
+
+/**
+ * Whether the source `sourceID` of `modelDef` declares `#(materialize)` and
+ * has a parameter left unbound, so it is refused `free_parameter` and builds
+ * no table (an unreadable parameter surface counts as unbound).
+ */
+export function materializedWithFreeParameter(
+   modelDef: { contents?: unknown; sourceRegistry?: unknown },
+   sourceID: string,
+): boolean {
+   const map = SourceMap.of(modelDef);
+   const def = map.node(sourceID)?.def as PlannedDef | undefined;
+   if (!def) return false;
+   const contents = (modelDef.contents ?? {}) as Record<string, unknown>;
+   try {
+      if (readMaterializeDeclaration(def, contents) === undefined) return false;
+   } catch {
+      return false;
+   }
+   return freeParameterRefusal(def) !== undefined;
+}
+
+/**
+ * Why an extension of a `#(materialize)` parent refused for an unbound
+ * parameter is refused: the parent has no table to build over.
+ */
+export const UNBUILT_PARENT =
+   "whose table is not built because it has an unbound parameter";
 
 /**
  * Whether an extension's plan links to its stored parent's table, and how
