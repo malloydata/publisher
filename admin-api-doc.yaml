@@ -543,9 +543,18 @@ paths:
         give it a `key`, split its objects across loads, or raise
         `PUBLISHER_ADMIN_MEMORY_LIMIT` and `PUBLISHER_DUCKDB_MEMORY_LIMIT` (the
         session uses the lower) or `PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE`. A full spill disk is a
-        `500`. A `500` before the commit writes nothing; one from the flush
-        after it may follow a committed load. Either way a retry after any
-        `500` is safe.
+        `500`. A retry after a `500` is safe: a load never commits its rows
+        twice, even when the commit's reply was lost and the retry arrives while
+        it is still in doubt. A `500` before the commit writes nothing, and one
+        from the commit's or the flush's reply being lost can follow a load that
+        committed. A load whose commit, or flush, may have gone through answers
+        by what committed: its normal answer when it did and the files are
+        present, **`500 LOAD_FILES_LOST`** when it did and DuckLake then
+        deleted the files (DuckLake issue 1985), or a plain `500` when that
+        cannot be told yet. A table whose files are missing answers `LOAD_FILES_LOST`
+        to every load of it until it is rebuilt: `DELETE` it, and load it again
+        from its sources. Until then `GET …/loads/{id}` still shows the load as
+        committed, and snapshots before its `snapshotId` should not be expired.
 
         Synchronous: it answers once the rows are committed, with the counts of
         what changed. **A load that committed is a resource**: it answers `201`
@@ -563,8 +572,11 @@ paths:
         with the same body (`key` and `objects` in the order sent: the key's
         order sets the leading columns of a table the load creates), writes
         nothing and answers that load's `201`, `Location` and `Load` again
-        (after flushing any rows its table holds inlined in the catalog
-        database, so a retry still heals a load that failed after its commit).
+        (after checking that the files the load wrote are still in storage,
+        and flushing any rows its table holds inlined in the catalog database,
+        so a retry still heals a load that failed after its commit). If the
+        files are gone the retry answers `500 LOAD_FILES_LOST` instead, as it
+        does until the table is rebuilt.
         The same key with a different body is `409 IDEMPOTENCY_KEY_REUSED`. A key
         belongs to its table, and does not outlive a table DELETE or a PUT that
         replaces the table. The server keeps a SHA-256 of the key, never the
@@ -637,7 +649,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "500":
-          $ref: "#/components/responses/InternalServerError"
+          description: |
+            The load failed. A retry is safe, and a keyed retry answers what happened. `LOAD_FILES_LOST`: files the table needs are missing from storage (DuckLake issue 1985 deletes a commit's files when its reply is lost), `detail` is a `FilesLostDetail` when the load that committed is known, and the table needs a rebuild: `DELETE` it and load it again from its sources. Otherwise a failure the server could not tell more of (the catalog database or storage failed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
     get:
       tags: [tables]
@@ -1407,7 +1424,8 @@ components:
             DuckDB's, with each URI replaced by `objects[i]` (a file name on a
             PUT), and a load's `detail` is an `ObjectUnreadableDetail`.
             A storage failure (unavailable, throttled, a refused credential)
-            or a full spill disk is a `500` instead, to retry.
+            or a full spill disk is a `500` instead: a retry is safe, and a
+            keyed retry answers what happened.
             `LOAD_FILES_LOST` (500, a load): files the table needs are missing
             from storage, so reads of it fail, and so does any load of it until
             it is rebuilt (`DELETE` the table and load it again from its

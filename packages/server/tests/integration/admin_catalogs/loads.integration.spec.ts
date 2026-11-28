@@ -47,6 +47,7 @@ import {
    mergeStatements,
    mergeStorageTable,
 } from "../../../src/service/materialization/run/storage_table_load";
+import { startFaultProxy, type FaultProxy } from "./fault_proxy";
 import { SUPERUSER, superuser } from "./superuser";
 
 const DB = `loads_it_${process.pid}`;
@@ -876,6 +877,8 @@ describe.skipIf(!SUPERUSER)("loads", () => {
       });
 
       describe("the reads it makes of the catalog database", () => {
+         /** What each fence the loads below ran answered. */
+         const fenced: { ended: number; stuck: number[] }[] = [];
          /** How many queries `run` makes on the table lock's own connection. */
          async function lockReads(run: () => Promise<unknown>) {
             const lock = spyOn(admin, "withTableLock");
@@ -900,7 +903,9 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                            },
                            fence: async () => {
                               reads++;
-                              return held.fence();
+                              const answer = await held.fence();
+                              fenced.push(answer);
+                              return answer;
                            },
                         }),
                   ) as ReturnType<typeof fn>,
@@ -936,6 +941,9 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             expect(
                await lockReads(() => refusal(outcome("rd_count", [b], "k"))),
             ).toBe(noop);
+            // On the success path the fence ends nothing.
+            expect(fenced.length).toBeGreaterThan(0);
+            expect(fenced).toEqual(fenced.map(() => ({ ended: 0, stuck: [] })));
          });
 
          it("makes one read for a load's record on a GET, beside the catalog's existence check", async () => {
@@ -2533,6 +2541,507 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             });
             expect(next.load).toMatchObject({ rowsInserted: 1 });
          });
+      });
+
+      /**
+       * A DuckLake commit whose reply is lost (DuckLake issue 1985) deletes the
+       * files it wrote though Postgres committed. Each case breaks a commit
+       * through a proxy in front of the catalog database, and asserts what the
+       * table reads and how many snapshots the load added.
+       */
+      describe("a COMMIT whose reply is lost", () => {
+         const pgHost = /host=(\S+)/.exec(SUPERUSER!)?.[1] ?? "127.0.0.1";
+         const pgPort = Number(/port=(\d+)/.exec(SUPERUSER!)?.[1] ?? 5432);
+         let proxy: FaultProxy;
+         /** The admin whose catalog connections, its lock's too, go through the proxy. */
+         let proxied: CatalogAdmin;
+         let proxiedConninfo: string;
+         const BASE = [
+            { id: 1, v: "a" },
+            { id: 2, v: "b" },
+            { id: 3, v: "c" },
+         ];
+         const ALL = [...BASE, { id: 4, v: "d" }, { id: 5, v: "e" }];
+
+         beforeAll(async () => {
+            proxy = await startFaultProxy({ host: pgHost, port: pgPort });
+            proxiedConninfo = conninfo.replace(
+               /port=\d+/,
+               `port=${proxy.port}`,
+            );
+            proxied = new CatalogAdmin({ catalogDatabase: proxiedConninfo });
+         });
+         afterAll(async () => {
+            await proxy.close();
+         });
+
+         const sleep = (ms: number) =>
+            new Promise((resolve) => setTimeout(resolve, ms));
+
+         /** Waits for `ready`; the case's own synchronization with a backend. */
+         async function until(
+            what: string,
+            ready: () => boolean | Promise<boolean>,
+         ) {
+            const deadline = Date.now() + 30_000;
+            while (!(await ready())) {
+               if (Date.now() > deadline) throw new Error(`Timed out: ${what}`);
+               await sleep(50);
+            }
+         }
+
+         const body = (objects: string[], extra = {}) => ({
+            mode: "merge",
+            key: ["id"],
+            objects,
+            ...extra,
+         });
+
+         /** The table holding BASE, and the snapshot it stood at. */
+         async function seeded(
+            table: string,
+            catalog = CATALOG,
+            base?: string,
+         ) {
+            const object = await parquet(
+               "SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'c')) t(id, v)",
+               base,
+            );
+            await admin.loadTable(catalog, "s", table, body([object]));
+            return Number(
+               (
+                  await superuser(
+                     `select max(snapshot_id)::int as m from ${catalog}.ducklake_snapshot`,
+                     DB,
+                  )
+               )[0].m,
+            );
+         }
+
+         /** What each snapshot after `above` changed, as kinds: one entry per snapshot. */
+         async function changesSince(
+            above: number,
+            catalog = CATALOG,
+            database = DB,
+         ) {
+            return (
+               await superuser(
+                  `select changes_made from ${catalog}.ducklake_snapshot_changes where snapshot_id > ${above} order by snapshot_id`,
+                  database,
+               )
+            ).map((row) => String(row.changes_made).replace(/:\d+/g, ""));
+         }
+
+         /** A commit that takes `ms` once it reaches the catalog database, which holds a load's backend in doubt. */
+         async function slowCommits(ms: number, database = DB) {
+            await superuser(
+               `CREATE OR REPLACE FUNCTION public.lost_commit_sleep() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(${ms / 1000}); RETURN NULL; END $$; ` +
+                  `DROP TRIGGER IF EXISTS lost_commit_sleep ON ${CATALOG}.ducklake_snapshot; ` +
+                  `CREATE CONSTRAINT TRIGGER lost_commit_sleep AFTER INSERT ON ${CATALOG}.ducklake_snapshot DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.lost_commit_sleep()`,
+               database,
+            );
+            return () =>
+               superuser(
+                  `DROP TRIGGER IF EXISTS lost_commit_sleep ON ${CATALOG}.ducklake_snapshot`,
+                  database,
+               );
+         }
+
+         /** The load backends of `database` in a COMMIT, and the lock backends. */
+         const committing = async (database = DB) =>
+            (
+               await superuser(
+                  "SELECT application_name AS app FROM pg_stat_activity WHERE application_name LIKE 'publisher-load:%' " +
+                     `AND datname = '${database}' AND state = 'active' AND query ILIKE 'commit%'`,
+                  database,
+               )
+            ).map((row) => String(row.app));
+         // `connectPgClient` names every client as a lock's, this helper's own among them.
+         const lockHolders = async (database = DB) =>
+            (
+               await superuser(
+                  "SELECT pid FROM pg_stat_activity WHERE application_name = 'publisher-load-lock' AND pid <> pg_backend_pid() " +
+                     `AND datname = '${database}'`,
+                  database,
+               )
+            ).length;
+
+         /** One load of `table` in a child process, which a case can kill mid-COMMIT; this process runs one load at a time. */
+         function loadInChild(
+            connection: string,
+            table: string,
+            request: unknown,
+            key?: string,
+         ) {
+            const child = spawn(
+               process.execPath,
+               [join(__dirname, "../../../src/test_helpers/load_fixture.ts")],
+               {
+                  cwd: join(__dirname, "../../.."),
+                  env: {
+                     ...process.env,
+                     LOAD_FIXTURE_CONNINFO: connection,
+                     LOAD_FIXTURE_REQUEST: JSON.stringify({
+                        catalog: CATALOG,
+                        schema: "s",
+                        table,
+                        body: request,
+                        key,
+                     }),
+                  },
+               },
+            );
+            let stdout = "";
+            child.stdout.on("data", (chunk) => (stdout += chunk));
+            const closed = new Promise<{
+               signal: NodeJS.Signals | null;
+               stdout: string;
+            }>((resolve) =>
+               child.on("close", (_status, signal) =>
+                  resolve({ signal, stdout }),
+               ),
+            );
+            return { closed, kill: () => child.kill("SIGKILL") };
+         }
+
+         const lost = (error: unknown) => {
+            expect(error).toBeInstanceOf(CatalogAdminError);
+            const lostFiles = error as CatalogAdminError;
+            expect([lostFiles.status, lostFiles.reason]).toEqual([
+               500,
+               "LOAD_FILES_LOST",
+            ]);
+            return lostFiles;
+         };
+
+         it("a: answers LOAD_FILES_LOST for a commit whose reply was lost, answers it again to a keyed retry and to any load of the table, and a rebuild repairs it", async () => {
+            const table = "lc_a";
+            const above = await seeded(table);
+            const more = await parquet(
+               "SELECT * FROM (VALUES (4, 'd'), (5, 'e')) t(id, v)",
+            );
+            proxy.arm({ action: "lose-reply" });
+            const first = lost(
+               await failure(
+                  proxied.loadTable(CATALOG, "s", table, body([more]), "K1"),
+               ),
+            );
+            // The commit landed, in the one snapshot after the baseline, and its files are gone.
+            expect(await changesSince(above)).toEqual(["inserted_into_table"]);
+            expect(first.detail).toEqual({
+               id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+               snapshotId: await snapshotId(),
+            });
+            expect(
+               (
+                  await admin.getLoad(
+                     CATALOG,
+                     "s",
+                     table,
+                     String(first.detail!.id),
+                  )
+               ).snapshotId,
+            ).toBe(Number(first.detail!.snapshotId));
+            await expect(rowsOf(table)).rejects.toThrow(
+               /No such file or directory/,
+            );
+            const retry = lost(
+               await failure(
+                  admin.loadTable(CATALOG, "s", table, body([more]), "K1"),
+               ),
+            );
+            expect(retry.detail).toEqual(first.detail);
+            const unkeyed = lost(
+               await failure(
+                  admin.loadTable(CATALOG, "s", table, body([more])),
+               ),
+            );
+            expect(unkeyed.detail).toBeUndefined();
+            expect(await changesSince(above)).toEqual(["inserted_into_table"]);
+            // The rebuild: DELETE, then load it again from its sources, under a new key.
+            await admin.deleteTable(CATALOG, "s", table);
+            const base = await parquet(
+               "SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'c')) t(id, v)",
+            );
+            const rebuilt = await admin.loadTable(
+               CATALOG,
+               "s",
+               table,
+               body([base, more]),
+               "K2",
+            );
+            expect(rebuilt).toMatchObject({
+               created: true,
+               load: { rowsInserted: 5 },
+            });
+            expect(await rowsOf(table)).toEqual(ALL);
+         }, 60_000);
+
+         it("b: answers a plain 500 for a COMMIT that never arrived, and leaves the table as it was", async () => {
+            const table = "lc_b";
+            const above = await seeded(table);
+            const more = await parquet(
+               "SELECT * FROM (VALUES (4, 'd'), (5, 'e')) t(id, v)",
+            );
+            proxy.arm({ action: "drop-before" });
+            const error = await failure(
+               proxied.loadTable(CATALOG, "s", table, body([more])),
+            );
+            expect(error).toBeInstanceOf(Error);
+            expect(error).not.toBeInstanceOf(CatalogAdminError);
+            expect(await changesSince(above)).toEqual([]);
+            expect(await rowsOf(table)).toEqual(BASE);
+         }, 60_000);
+
+         it("c: answers a definitive 500 for a COMMIT held back from the catalog database, which never commits after it", async () => {
+            const table = "lc_c";
+            const above = await seeded(table);
+            const more = await parquet(
+               "SELECT * FROM (VALUES (4, 'd'), (5, 'e')) t(id, v)",
+            );
+            proxy.arm({ action: "drop-after-forward", forwardDelayMs: 1500 });
+            const error = await failure(
+               proxied.loadTable(CATALOG, "s", table, body([more])),
+            );
+            expect(error).not.toBeInstanceOf(CatalogAdminError);
+            // Past the hold: the held COMMIT would have landed by now had its backend lived.
+            await sleep(2500);
+            expect(await changesSince(above)).toEqual([]);
+            expect(await rowsOf(table)).toEqual(BASE);
+         }, 60_000);
+
+         for (const key of [undefined, "dc"]) {
+            it(`double commit: one commit, never two, for ${key ? "a keyed" : "an unkeyed"} retry while a COMMIT is held back`, async () => {
+               const table = `lc_dc_${key ?? "unkeyed"}`;
+               const above = await seeded(table);
+               const more = await parquet(
+                  "SELECT * FROM (VALUES (4, 'd'), (5, 'e')) t(id, v)",
+               );
+               proxy.arm({
+                  action: "drop-after-forward",
+                  forwardDelayMs: 1500,
+               });
+               const first = await failure(
+                  proxied.loadTable(CATALOG, "s", table, body([more]), key),
+               );
+               expect(first).not.toBeInstanceOf(CatalogAdminError);
+               const retry = await admin.loadTable(
+                  CATALOG,
+                  "s",
+                  table,
+                  body([more]),
+                  key,
+               );
+               expect(retry).toMatchObject({
+                  created: true,
+                  load: { rowsInserted: 2 },
+               });
+               await sleep(2500);
+               expect(await rowsOf(table)).toEqual(ALL);
+               expect(await changesSince(above)).toEqual([
+                  "inserted_into_table",
+               ]);
+            }, 60_000);
+         }
+
+         it("process death mid-COMMIT, then a retry: one commit, the exact rows", async () => {
+            const table = "lc_death";
+            const above = await seeded(table);
+            const more = await parquet(
+               "SELECT * FROM (VALUES (4, 'd'), (5, 'e')) t(id, v)",
+            );
+            const restore = await slowCommits(4000);
+            try {
+               const writer = loadInChild(conninfo, table, body([more]));
+               await until("the writer's COMMIT", async () => {
+                  return (await committing()).length > 0;
+               });
+               writer.kill();
+               expect((await writer.closed).signal).toBe("SIGKILL");
+               await until("the writer's lock to go", async () => {
+                  return (await lockHolders()) === 0;
+               });
+               const retry = await admin.loadTable(
+                  CATALOG,
+                  "s",
+                  table,
+                  body([more]),
+               );
+               expect(retry).toMatchObject({
+                  created: true,
+                  load: { rowsInserted: 2 },
+               });
+               // Past the COMMIT the dead writer had in flight.
+               await sleep(4500);
+               expect(await rowsOf(table)).toEqual(ALL);
+               expect(await changesSince(above)).toEqual([
+                  "inserted_into_table",
+               ]);
+            } finally {
+               await restore();
+            }
+         }, 60_000);
+
+         it("d2: answers a 500 when every connection dropped mid-COMMIT, then answers its keyed retry definitively, with one commit", async () => {
+            const table = "lc_d2";
+            const above = await seeded(table);
+            const more = await parquet(
+               "SELECT * FROM (VALUES (4, 'd'), (5, 'e')) t(id, v)",
+            );
+            const restore = await slowCommits(4000);
+            try {
+               proxy.log.length = 0;
+               proxy.arm({ action: "lose-reply", dropAllConnections: true });
+               const first = loadInChild(
+                  proxiedConninfo,
+                  table,
+                  body([more]),
+                  "K",
+               );
+               await until("the fault", () =>
+                  proxy.log.some((l) => l.entry.includes("FIRED")),
+               );
+               await until("the dropped lock to go", async () => {
+                  return (await lockHolders()) === 0;
+               });
+               const retry = await admin.loadTable(
+                  CATALOG,
+                  "s",
+                  table,
+                  body([more]),
+                  "K",
+               );
+               expect(retry).toMatchObject({
+                  created: true,
+                  load: { rowsInserted: 2 },
+               });
+               const { stdout } = await first.closed;
+               expect(stdout).toMatch(/^FAILED /m);
+               expect(stdout).not.toContain("LOAD_FILES_LOST");
+               await sleep(4500);
+               expect(await rowsOf(table)).toEqual(ALL);
+               expect(await changesSince(above)).toEqual([
+                  "inserted_into_table",
+               ]);
+            } finally {
+               await restore();
+            }
+         }, 60_000);
+
+         it("answers LOAD_FILES_LOST for a second delete on one data file whose reply was lost", async () => {
+            const table = "lc_del";
+            await seeded(table);
+            const kept = await parquet(
+               "SELECT * FROM (VALUES (1, 'a'), (2, 'b')) t(id, v)",
+            );
+            const replace = (objects: string[]) =>
+               body(objects, { mode: "replace", maxDeletedRows: 1 });
+            // The first delete commits; the second rewrites its delete file, which keeps the first one's begin_snapshot.
+            await admin.loadTable(CATALOG, "s", table, replace([kept]));
+            expect(await rowsOf(table)).toEqual(BASE.slice(0, 2));
+            const above = await snapshotId();
+            const last = await parquet(
+               "SELECT * FROM (VALUES (1, 'a')) t(id, v)",
+            );
+            proxy.arm({ action: "lose-reply" });
+            lost(
+               await failure(
+                  proxied.loadTable(CATALOG, "s", table, replace([last])),
+               ),
+            );
+            expect(await changesSince(above)).toEqual(["deleted_from_table"]);
+            await expect(rowsOf(table)).rejects.toThrow(
+               /No such file or directory/,
+            );
+         }, 60_000);
+
+         it("g: answers LOAD_FILES_LOST when an inlining catalog's flush lost its reply", async () => {
+            const inlining = join(root, "lc_inl");
+            await admin.createCatalog({
+               name: "lc_inl",
+               dataPath: inlining,
+               encrypted: false,
+               dataInliningRowLimit: 100,
+               schemas: ["s"],
+            });
+            const above = await seeded("g", "lc_inl", inlining);
+            const more = await parquet(
+               "SELECT * FROM (VALUES (4, 'd'), (5, 'e')) t(id, v)",
+               inlining,
+            );
+            // The load's own commit goes through; the flush's is the second.
+            proxy.arm({ action: "lose-reply", skip: 1 });
+            const error = lost(
+               await failure(
+                  proxied.loadTable("lc_inl", "s", "g", body([more])),
+               ),
+            );
+            expect(error.detail).toEqual({
+               id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+               snapshotId: expect.any(Number),
+            });
+            expect(await changesSince(above, "lc_inl")).toEqual([
+               "inlined_insert",
+               "inline_flush",
+            ]);
+            const session = await attached("loads_lc_inl", "read", "lc_inl");
+            await expect(
+               sql(
+                  session,
+                  "SELECT id::INTEGER AS id, v FROM lc_inl.s.g ORDER BY id",
+               ),
+            ).rejects.toThrow(/No such file or directory/);
+         }, 60_000);
+
+         it("two databases with same-named catalogs: a fence in one leaves the other's load running", async () => {
+            await withDeadCatalog("_fence", async (other) => {
+               const tag = await admin.withTableLock(
+                  CATALOG,
+                  "s",
+                  "dead",
+                  async (lock) => lock.tag,
+               );
+               const restore = await slowCommits(3000, other.database);
+               try {
+                  const running = loadInChild(
+                     other.conninfo,
+                     "dead",
+                     body([
+                        await parquet(
+                           "SELECT * FROM (VALUES (4, 'v4')) t(id, v)",
+                           other.dataPath,
+                        ),
+                     ]),
+                  );
+                  await until("the other database's COMMIT", async () => {
+                     return (await committing(other.database)).includes(tag);
+                  });
+                  // The same table name in this database fences the same tag.
+                  const here = await admin.loadTable(
+                     CATALOG,
+                     "s",
+                     "dead",
+                     body([
+                        await parquet(
+                           "SELECT * FROM (VALUES (1, 'a')) t(id, v)",
+                        ),
+                     ]),
+                  );
+                  expect(here.created).toBe(true);
+                  const { stdout } = await running.closed;
+                  expect(stdout).toMatch(/^DONE .*"rowsInserted":1/m);
+               } finally {
+                  await restore();
+               }
+               expect(await other.rowsAfter()).toEqual([
+                  { id: 1 },
+                  { id: 2 },
+                  { id: 3 },
+                  { id: 4 },
+               ]);
+               expect(await rowsOf("dead")).toEqual([{ id: 1, v: "a" }]);
+            });
+         }, 60_000);
       });
    });
 
