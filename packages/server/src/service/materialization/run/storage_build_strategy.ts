@@ -32,6 +32,7 @@ import {
    MaterializationEligibilityError,
    SchemaIncompatibleError,
    UpstreamContractInsufficientError,
+   UpstreamContractUnreadError,
 } from "../../../errors";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
@@ -75,6 +76,7 @@ import { BuildInstruction, ManifestEntry } from "../domain/types";
 import {
    type StringReads,
    stringReadsRefusal,
+   stringReadsVerdict,
    unstoredReadRefusal,
 } from "../domain/string_reads";
 import type {
@@ -463,6 +465,15 @@ function refuseAfterStackFailure(
          err.staleUpstreams,
       );
    }
+   // An upstream whose recorded string verdict was never read: likewise.
+   if (err instanceof UpstreamContractUnreadError) {
+      recordChainedStorageBuild("strict_refused");
+      throw new UpstreamContractUnreadError(
+         `Failed to materialize chained source '${persistSource.name}' ` +
+            `into storage destination '${destinationName}': ${safeDetail}`,
+         err.staleUpstreams,
+      );
+   }
    // An INFRA failure (attach, CTAS, destination down) throws as one; a
    // missing upstream or an uncarried shape is refused below as its type.
    // Neither is ever answered by recomputing the upstreams from raw.
@@ -712,6 +723,55 @@ function assertUpstreamContracts(
          `valid contract): rebuild it, or supply its entry with its ` +
          `contract, and this source builds over it`,
       stale.map((u) => u.entry!.sourceEntityId),
+   );
+}
+
+/**
+ * Throws {@link UpstreamContractUnreadError} when the only strings a build
+ * over its stored upstreams cannot compare as live does are ones an
+ * upstream's contract records `none` as the fallback of a catalog read that
+ * did not complete ({@link stringReadsVerdict}): those upstreams, rebuilt,
+ * read it (`staleUpstreams`, with the tables their own unread verdicts came
+ * from). Any string refused whatever is rebuilt is left to
+ * {@link stackCollationRefusal}, which refuses it.
+ */
+function assertUpstreamVerdictsRead(
+   sourceName: string,
+   stringReads: StringReads | undefined,
+   upstreams: readonly {
+      sourceIDs: readonly string[];
+      entry: ManifestEntry | undefined;
+   }[],
+): void {
+   const contracts = new Map<string, ColumnContract | undefined>();
+   const bySourceID = new Map<string, ManifestEntry | undefined>();
+   for (const { sourceIDs, entry } of upstreams) {
+      const contract = parseContract(entry?.contract);
+      for (const id of sourceIDs) {
+         contracts.set(id, contract);
+         bySourceID.set(id, entry);
+      }
+   }
+   const verdict = stringReadsVerdict(stringReads, contracts);
+   if (verdict === undefined || !("unread" in verdict)) return;
+   const stale = new Set<string>();
+   const upstreamNames = new Set<string>();
+   for (const u of verdict.unread) {
+      const entry = bySourceID.get(u.upstream);
+      if (entry) {
+         stale.add(entry.sourceEntityId);
+         upstreamNames.add(`'${entry.sourceName ?? "?"}'`);
+      }
+      for (const id of u.alsoStale) stale.add(id);
+   }
+   const strings = [...new Set(verdict.unread.map((u) => `'${u.name}'`))];
+   throw new UpstreamContractUnreadError(
+      `'${sourceName}' compares ${strings.join(", ")} over its stored ` +
+         `upstreams, which the table of ${[...upstreamNames].join(", ")} ` +
+         `records as compared unlike live only because the catalog read of ` +
+         `its build did not complete: rebuild it, and this source builds ` +
+         `over it once its contract records a verdict it can use`,
+      [...stale],
    );
 }
 
@@ -1206,6 +1266,9 @@ export class StorageBuildStrategy
       assertUpstreamContracts(persistSource.name, params.stringReads, [
          { sourceIDs: [base.baseSourceID], entry: base.entry },
       ]);
+      assertUpstreamVerdictsRead(persistSource.name, params.stringReads, [
+         { sourceIDs: [base.baseSourceID], entry: base.entry },
+      ]);
       const collation = stackCollationRefusal(params.stringReads, [
          { sourceIDs: [base.baseSourceID], entry: base.entry },
       ]);
@@ -1399,6 +1462,11 @@ export class StorageBuildStrategy
          options.stringReads,
          readEntries,
       );
+      assertUpstreamVerdictsRead(
+         persistSource.name,
+         options.stringReads,
+         readEntries,
+      );
       const collation = stackCollationRefusal(options.stringReads, readEntries);
       // No build over the parents gives live's rows: refused, never
       // recomputed from raw.
@@ -1547,6 +1615,11 @@ export class StorageBuildStrategy
          judged.push({ sourceIDs: [u.sourceID], entry });
       }
       assertUpstreamContracts(persistSource.name, params.stringReads, judged);
+      assertUpstreamVerdictsRead(
+         persistSource.name,
+         params.stringReads,
+         judged,
+      );
       const collation = stackCollationRefusal(params.stringReads, judged);
       if (collation !== undefined) {
          const unstored = unstoredReadRefusal(params.stringReads);

@@ -242,6 +242,33 @@ export type BigQueryBuildUnreadReason =
    | "read_failed";
 
 /**
+ * Whether a BigQuery build's unproved read is one a rebuild may complete: a
+ * read of the catalog that failed, was refused or did not list a table the
+ * build reads. Any other reason (a `COLLATE` in the SQL, a table no read
+ * can place, a project that holds a collated dataset, no project to read)
+ * answers the same on every build, so its `none` is a settled verdict.
+ */
+export function bigqueryUnreadMayRead(
+   reason: BigQueryBuildUnreadReason,
+): boolean {
+   switch (reason) {
+      case "table_types_unread":
+      case "table_not_listed":
+      case "project_unread":
+      case "dataset_unread":
+      case "dataset_table_not_listed":
+      case "read_failed":
+         return true;
+      case "collate_in_sql":
+      case "no_job_project":
+      case "table_on_other_connection":
+      case "table_unplaceable":
+      case "project_collated":
+         return false;
+   }
+}
+
+/**
  * Where a BigQuery build's failed catalog read was looking, never a
  * credential or a driver's text: the project (the connection's own when the
  * read failed before reaching one), the connection's location (absent: each

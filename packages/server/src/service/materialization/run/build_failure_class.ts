@@ -31,6 +31,7 @@ import {
    ContractCaptureFailedError,
    SchemaIncompatibleError,
    UpstreamContractInsufficientError,
+   UpstreamContractUnreadError,
 } from "../../../errors";
 import {
    causeChain,
@@ -251,6 +252,8 @@ export function classifyBuildError(err: unknown): BuildRetryable {
    if (err instanceof SchemaIncompatibleError) return true;
    // Its upstreams, once rebuilt (`staleUpstreams`), let it build.
    if (err instanceof UpstreamContractInsufficientError) return true;
+   // Its upstreams, rebuilt (`staleUpstreams`), read the catalog again.
+   if (err instanceof UpstreamContractUnreadError) return true;
    // An upstream no manifest holds: unclassified on its own (see above).
    if (isUpstreamMissingError(err)) return undefined;
    // A property of the model, the package or the environment's configuration.

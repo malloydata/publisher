@@ -210,7 +210,7 @@ describe("deriveContract", () => {
          deriveContract({
             tier: "storage",
             stored: stored([name]),
-            stackedOn: "equality",
+            stackedOn: { compare: "equality", from: "read" },
          }).columns[0].compare,
       ).toBe("equality");
    });
