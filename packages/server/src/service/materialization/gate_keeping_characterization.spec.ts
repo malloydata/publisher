@@ -14,9 +14,10 @@
  * table, v1 or `#(materialize)`, on the same conditions (a maintainer-approved
  * exception made ahead of the question-14 review, for consistency). A
  * `storage=` table of an ungated source reached only through a gated entry
- * point still answers live (`row_level_gate`), unless a source admitted past
- * its own gate stores into the same table (a v1 extension under its own
- * lock, `secure_persist_sto`, shares `persist_sto`'s). A wrong row lets a
+ * point still answers live (`row_level_gate`), unless the table holds only
+ * ungated rows (`persist_sto`, `mat_sto`). An entry point that only extends a
+ * `#@ persist` source (`secure_persist_*`) has no table of its own: it reads
+ * its base's, so it has no row here. A wrong row lets a
  * leg past a veto; `govern()`'s re-proof stays behind every row, and is
  * tested by the routed gate suites.
  *
@@ -300,8 +301,6 @@ const PLAN_AND_VERDICT: Record<string, Record<string, Row>> = {
          "planned | storage | live row_level_gate",
       roll_v1__rollup__region__b3ca2623:
          "planned | database | live row_level_gate",
-      secure_persist_col: "planned | database | awaiting_build",
-      secure_persist_sto: "planned | storage | awaiting_build",
       views__by_region_col__view: "planned | database | awaiting_build",
       views__by_region_sto__view: "planned | storage | awaiting_build",
    },
@@ -320,8 +319,6 @@ const PLAN_AND_VERDICT: Record<string, Record<string, Row>> = {
          "planned | storage | live row_level_gate",
       roll_v1__rollup__region__b3ca2623:
          "planned | database | live row_level_gate",
-      secure_persist_col: "planned | database | awaiting_build",
-      secure_persist_sto: "planned | storage | awaiting_build",
       views__by_region_col__view: "planned | database | awaiting_build",
       views__by_region_sto__view: "planned | storage | live row_level_gate",
    },

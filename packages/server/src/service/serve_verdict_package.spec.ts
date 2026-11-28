@@ -104,10 +104,10 @@ describe("a package's serve verdicts", () => {
    it("finds every source reached when nothing is curated", async () => {
       loaded = await loadTempPackage({ "orders.malloy": ORDERS });
       const verdicts = loaded.pkg.materialization().serveVerdicts();
-      // orders_public extends a persisted source, so it inherits #@ persist.
+      // orders_public only extends a persisted source: it has no table of
+      // its own, and is served through orders' table.
       expect(verdicts.map((v) => [v.sourceName, v.verdict])).toEqual([
          ["orders", "awaiting_build"],
-         ["orders_public", "awaiting_build"],
          ["staging", "awaiting_build"],
       ]);
       expect(
@@ -142,7 +142,6 @@ describe("a package's serve verdicts", () => {
             .map((v) => [v.sourceName, v.verdict]),
       ).toEqual([
          ["orders", "awaiting_build"],
-         ["orders_public", "awaiting_build"],
          ["staging", "awaiting_build"],
       ]);
    });
