@@ -71,7 +71,7 @@ import {
    LoadRefusalError,
    PostApplyError,
    copyStorageTable,
-   flushStorageTable,
+   flushCommittedLoad,
    loadStorageTable,
    mergeStorageTable,
    quotedList,
@@ -1017,7 +1017,7 @@ export class CatalogAdmin {
                );
                if (earlier) {
                   try {
-                     await flushStorageTable({
+                     await flushCommittedLoad({
                         destinationName: name,
                         destinationConnection,
                         schemaName: schema,
@@ -1881,6 +1881,43 @@ async function readLoadRows(
          },
       };
    });
+}
+
+/**
+ * The table's live data and delete files that a commit made after snapshot
+ * `fromSnapshot` wrote: by file id, not by `begin_snapshot`, which a repeated
+ * delete on one data file keeps from the first delete and a flushed file takes
+ * from the earliest inlined row. Data and delete files draw their ids from one
+ * counter (`next_file_id` of the snapshot), so everything written after that
+ * snapshot has an id at or above its `next_file_id`; with that snapshot
+ * expired, the nearest one before it, or 0. The paths are as the metadata
+ * stores them, relative to the data path or absolute.
+ */
+export async function readFilesSince(
+   pg: CatalogQuery,
+   catalog: string,
+   schema: string,
+   table: string,
+   fromSnapshot: number,
+): Promise<{ id: number; path: string }[]> {
+   if (!Number.isSafeInteger(fromSnapshot) || fromSnapshot < 0) {
+      throw new Error("not a snapshot id");
+   }
+   const meta = pgIdent(catalog);
+   const liveTable =
+      `(SELECT t.table_id FROM ${meta}.ducklake_table t JOIN ${meta}.ducklake_schema sc ON t.schema_id = sc.schema_id ` +
+      `WHERE sc.schema_name = ${pgLiteral(schema)} AND lower(t.table_name) = ${pgLiteral(table.toLowerCase())} ` +
+      "AND sc.end_snapshot IS NULL AND t.end_snapshot IS NULL)";
+   const floor =
+      `COALESCE((SELECT next_file_id FROM ${meta}.ducklake_snapshot WHERE snapshot_id = ` +
+      `(SELECT MAX(snapshot_id) FROM ${meta}.ducklake_snapshot WHERE snapshot_id <= ${fromSnapshot})), 0)`;
+   const live = (idColumn: string, from: string) =>
+      `SELECT ${idColumn} AS id, path FROM ${meta}.${from} ` +
+      `WHERE table_id = ${liveTable} AND end_snapshot IS NULL AND ${idColumn} >= ${floor}`;
+   const found = await pg(
+      `${live("data_file_id", "ducklake_data_file")} UNION ALL ${live("delete_file_id", "ducklake_delete_file")} ORDER BY id`,
+   );
+   return found.map((row) => ({ id: Number(row.id), path: String(row.path) }));
 }
 
 /** Drops a connection that has stopped answering by destroying its socket: node-pg has no public destroy, and `end()` waits for an `end` event a dead socket may never emit. */

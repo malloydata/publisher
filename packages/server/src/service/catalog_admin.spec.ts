@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { readFileSync } from "fs";
-import { resolve } from "path";
+import { readdirSync, readFileSync } from "fs";
+import { join, resolve } from "path";
 import { parse } from "yaml";
 import { BadRequestError } from "../errors";
 import { loadSlots } from "../query_concurrency";
@@ -13,7 +13,17 @@ import {
    type MetricsHarness,
 } from "../test_helpers/metrics_harness";
 import { fakeOf } from "../test_helpers/store_fakes";
-import { CatalogAdmin, CatalogAdminError, withLoadSlot } from "./catalog_admin";
+import {
+   CatalogAdmin,
+   CatalogAdminError,
+   readFilesSince,
+   withLoadSlot,
+} from "./catalog_admin";
+import { metadataCatalogRef } from "./dialects/ducklake_catalog";
+import {
+   createIsolatedBuildSession,
+   type IsolatedSessionConnection,
+} from "./materialization/run/materialization_build_session";
 import type { Environment } from "./environment";
 import type { LoadedEnvironmentsReader } from "./environment_ports";
 import * as tableLoad from "./materialization/run/storage_table_load";
@@ -1138,5 +1148,193 @@ describe("the admin API's load schemas", () => {
       expect(
          doc.paths["/catalogs/{catalogName}/snapshots"].get.parameters,
       ).toContainEqual({ $ref: "#/components/parameters/limit" });
+   });
+});
+
+/**
+ * `readFilesSince` reads the catalog database's metadata tables, which a file
+ * catalog attached with a metadata schema holds the same way: the SQL it sends
+ * runs on either, with the schema qualifier pointed at the metadata catalog.
+ */
+describe("readFilesSince", () => {
+   let lake: ReturnType<typeof createIsolatedBuildSession> | undefined;
+   afterEach(async () => {
+      if (!lake) return;
+      await lake.session.runSQL("DETACH lake");
+      await lake.dispose();
+      lake = undefined;
+   });
+
+   const meta = metadataCatalogRef("lake", "lakemeta");
+   const rows = async (session: IsolatedSessionConnection, sql: string) =>
+      (
+         (await session.runSQL(sql)) as unknown as {
+            rows: Record<string, unknown>[];
+         }
+      ).rows;
+
+   /** `inlining`: the row limit the catalog records; 0 writes every insert as a file. */
+   async function attached(inlining = 0) {
+      lake = createIsolatedBuildSession("files_since");
+      const { session, workDir } = lake;
+      await session.runSQL("INSTALL ducklake");
+      await session.runSQL("LOAD ducklake");
+      await session.runSQL(
+         `ATTACH 'ducklake:${join(workDir, "catalog.ducklake")}' AS lake ` +
+            `(DATA_PATH '${join(workDir, "data")}/', METADATA_SCHEMA 'lakemeta', DATA_INLINING_ROW_LIMIT ${inlining})`,
+      );
+      await session.runSQL("CREATE SCHEMA lake.s");
+      await session.runSQL("CREATE TABLE lake.s.t (id INTEGER, p INTEGER)");
+      return { session, dataDir: join(workDir, "data") };
+   }
+
+   const snapshot = async (session: IsolatedSessionConnection) =>
+      Number(
+         (
+            await rows(
+               session,
+               `SELECT max(snapshot_id) AS s FROM ${meta}.ducklake_snapshot`,
+            )
+         )[0].s,
+      );
+
+   /** The pg-shaped read over the metadata catalog. */
+   const since = (
+      session: IsolatedSessionConnection,
+      from: number,
+      table = "t",
+   ) =>
+      readFilesSince(
+         (sql) => rows(session, sql.replaceAll('"lake".', `${meta}.`)),
+         "lake",
+         "s",
+         table,
+         from,
+      );
+
+   const onDisk = (dataDir: string, path: string) =>
+      (readdirSync(dataDir, { recursive: true }) as string[]).some((f) =>
+         f.endsWith(path),
+      );
+
+   it("lists the data file a commit added, and a first delete file", async () => {
+      const { session, dataDir } = await attached();
+      const before = await snapshot(session);
+      await session.runSQL(
+         "INSERT INTO lake.s.t VALUES (1, 1), (2, 1), (3, 1)",
+      );
+      const added = await since(session, before);
+      expect(added).toHaveLength(1);
+      expect(onDisk(dataDir, added[0].path)).toBe(true);
+      const afterInsert = await snapshot(session);
+      await session.runSQL("DELETE FROM lake.s.t WHERE id = 1");
+      const deleted = await since(session, afterInsert);
+      expect(deleted).toHaveLength(1);
+      expect(deleted[0].path).toContain("-delete.parquet");
+   });
+
+   it("lists the new delete file of a second delete on one data file, whose begin_snapshot is the first delete's", async () => {
+      const { session } = await attached();
+      await session.runSQL(
+         "INSERT INTO lake.s.t VALUES (1, 1), (2, 1), (3, 1)",
+      );
+      await session.runSQL("DELETE FROM lake.s.t WHERE id = 1");
+      const firstDelete = await snapshot(session);
+      await session.runSQL("DELETE FROM lake.s.t WHERE id = 2");
+      const found = await since(session, firstDelete);
+      expect(found).toHaveLength(1);
+      // The premise: the live delete file keeps the first delete's snapshot, so a begin_snapshot check misses it.
+      const begun = await rows(
+         session,
+         `SELECT begin_snapshot FROM ${meta}.ducklake_delete_file WHERE end_snapshot IS NULL`,
+      );
+      expect(begun.map((r) => Number(r.begin_snapshot))).toEqual([firstDelete]);
+   });
+
+   it("lists a delete-only commit", async () => {
+      const { session } = await attached();
+      await session.runSQL("INSERT INTO lake.s.t VALUES (1, 1), (2, 1)");
+      const before = await snapshot(session);
+      await session.runSQL("DELETE FROM lake.s.t WHERE id = 2");
+      const found = await since(session, before);
+      expect(found).toHaveLength(1);
+      expect(found[0].path).toContain("-delete.parquet");
+   });
+
+   it("lists a flushed file though it carries the earlier inlined rows' snapshot", async () => {
+      const { session } = await attached(100);
+      await session.runSQL("INSERT INTO lake.s.t VALUES (1, 1)");
+      const inlinedAt = await snapshot(session);
+      await session.runSQL("INSERT INTO lake.s.t VALUES (2, 1)");
+      const readAt = await snapshot(session);
+      await session.runSQL(
+         "CALL ducklake_flush_inlined_data('lake', schema_name => 's', table_name => 't')",
+      );
+      const found = await since(session, readAt);
+      expect(found).toHaveLength(1);
+      const begun = await rows(
+         session,
+         `SELECT begin_snapshot FROM ${meta}.ducklake_data_file WHERE end_snapshot IS NULL`,
+      );
+      expect(Number(begun[0].begin_snapshot)).toBe(inlinedAt);
+      expect(inlinedAt).toBeLessThan(readAt);
+   });
+
+   it("leaves out a file a later snapshot ended", async () => {
+      const { session } = await attached();
+      const before = await snapshot(session);
+      await session.runSQL("INSERT INTO lake.s.t VALUES (1, 1)");
+      expect(await since(session, before)).toHaveLength(1);
+      await session.runSQL("DELETE FROM lake.s.t");
+      expect(await since(session, before)).toEqual([]);
+   });
+
+   it("lists a partitioned table's files", async () => {
+      const { session } = await attached();
+      await session.runSQL("ALTER TABLE lake.s.t SET PARTITIONED BY (p)");
+      const before = await snapshot(session);
+      await session.runSQL("INSERT INTO lake.s.t VALUES (1, 1), (2, 2)");
+      const found = await since(session, before);
+      expect(found).toHaveLength(2);
+      expect(found.map((f) => f.path).sort()).toEqual(
+         expect.arrayContaining([
+            expect.stringContaining("p=1/"),
+            expect.stringContaining("p=2/"),
+         ]),
+      );
+   });
+
+   it("lists nothing for a snapshot that added no file", async () => {
+      const { session } = await attached();
+      await session.runSQL("INSERT INTO lake.s.t VALUES (1, 1)");
+      const before = await snapshot(session);
+      await session.runSQL("ALTER TABLE lake.s.t ADD COLUMN extra INTEGER");
+      expect(await since(session, before)).toEqual([]);
+   });
+
+   it("lists every live file when the snapshots before the read one are expired", async () => {
+      const { session } = await attached();
+      await session.runSQL("INSERT INTO lake.s.t VALUES (1, 1)");
+      const old = await snapshot(session);
+      await session.runSQL("INSERT INTO lake.s.t VALUES (2, 1)");
+      await session.runSQL("INSERT INTO lake.s.t VALUES (3, 1)");
+      const all = await rows(
+         session,
+         `SELECT snapshot_id FROM ${meta}.ducklake_snapshot WHERE snapshot_id <= ${old}`,
+      );
+      await session.runSQL(
+         `CALL ducklake_expire_snapshots('lake', versions => [${all.map((r) => Number(r.snapshot_id)).join(", ")}])`,
+      );
+      expect(await since(session, old)).toHaveLength(3);
+   });
+
+   it("ignores another table's files, and folds the table name", async () => {
+      const { session } = await attached();
+      await session.runSQL("CREATE TABLE lake.s.u (id INTEGER)");
+      const before = await snapshot(session);
+      await session.runSQL("INSERT INTO lake.s.u VALUES (1)");
+      expect(await since(session, before, "u")).toHaveLength(1);
+      expect(await since(session, before, "t")).toEqual([]);
+      expect(await since(session, before, "U")).toHaveLength(1);
    });
 });

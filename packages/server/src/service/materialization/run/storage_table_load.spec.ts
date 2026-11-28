@@ -12,9 +12,14 @@ import {
 } from "../../../test_helpers/temp_storage";
 import type { components } from "../../../api";
 import { BadRequestError, ConflictError } from "../../../errors";
+import { startStubS3, type StubS3 } from "../../../test_helpers/stub_s3";
+import { installAndLoadExtension } from "../../duckdb_session_setup";
 import {
+   checkFilesPresent,
+   checkTableFiles,
    CommittedLoadError,
    comparePasses,
+   filesPresent,
    LoadRefusalError,
    loadLayout,
    loadStorageTable,
@@ -1297,5 +1302,153 @@ describe("parquetRowBytes: a column's bytes per row from the footers", () => {
       expect(bytes.get("mixed")).toBeCloseTo(bytes.get("a")!, 0);
       expect(bytes.get("st")).toBeGreaterThan(15);
       expect(bytes.get("a, b")).toBeGreaterThan(9);
+   });
+});
+
+describe("checking a commit's files", () => {
+   let lake: ReturnType<typeof createIsolatedBuildSession> | undefined;
+   let stub: StubS3 | undefined;
+   afterEach(async () => {
+      await stub?.close();
+      stub = undefined;
+      if (!lake) return;
+      await lake.dispose();
+      lake = undefined;
+   });
+
+   /** A file catalog holding `inserts` data files of table `t`, and the absolute path of each. */
+   async function lakeWithFiles(inserts: number) {
+      lake = createIsolatedBuildSession("check_files");
+      const { session, workDir } = lake;
+      await session.runSQL("INSTALL ducklake");
+      await session.runSQL("LOAD ducklake");
+      await session.runSQL(
+         `ATTACH 'ducklake:${join(workDir, "catalog.ducklake")}' AS lake ` +
+            `(DATA_PATH '${join(workDir, "data")}/', METADATA_SCHEMA 'lakemeta', DATA_INLINING_ROW_LIMIT 0)`,
+      );
+      await session.runSQL("CREATE SCHEMA lake.s");
+      await session.runSQL("CREATE TABLE lake.s.t (id INTEGER)");
+      for (let i = 0; i < inserts; i++) {
+         await session.runSQL(`INSERT INTO lake.s.t VALUES (${i})`);
+      }
+      const listed = (await session.runSQL(
+         "SELECT data_file FROM ducklake_list_files('lake', 't', schema => 's')",
+      )) as unknown as { rows: { data_file: string }[] };
+      return { session, absolute: listed.rows.map((r) => r.data_file) };
+   }
+
+   const params = { destinationName: "lake", schemaName: "s", tableName: "t" };
+
+   describe("checkTableFiles", () => {
+      it("is present for files that are on disk, named by their relative path", async () => {
+         const { session, absolute } = await lakeWithFiles(2);
+         expect(absolute).toHaveLength(2);
+         const files = absolute.map((f) => ({ path: path.basename(f) }));
+         expect(await checkTableFiles(session, { ...params, files })).toBe(
+            "present",
+         );
+      });
+
+      it("is missing when one of them is gone", async () => {
+         const { session, absolute } = await lakeWithFiles(2);
+         fs.rmSync(absolute[0]);
+         const files = absolute.map((f) => ({ path: path.basename(f) }));
+         expect(await checkTableFiles(session, { ...params, files })).toBe(
+            "missing",
+         );
+      });
+   });
+
+   describe("checkFilesPresent", () => {
+      it("opens no session when there is nothing to check", async () => {
+         // The destination cannot be attached, so a session would throw.
+         expect(
+            await checkFilesPresent({
+               ...params,
+               destinationConnection: dest,
+               files: [],
+            }),
+         ).toBe("present");
+      });
+   });
+
+   describe("filesPresent, on object storage", () => {
+      async function s3Session(
+         objects: Record<string, 200 | 403 | 404 | 500 | "hang">,
+      ) {
+         stub = await startStubS3(objects);
+         lake = createIsolatedBuildSession("check_files_s3");
+         const { session } = lake;
+         await installAndLoadExtension(session, "httpfs");
+         await session.runSQL(
+            `CREATE SECRET stub (TYPE s3, KEY_ID 'k', SECRET 's', REGION 'us-east-1', ENDPOINT '${stub.endpoint}', URL_STYLE 'path', USE_SSL false)`,
+         );
+         return session;
+      }
+
+      it("asks storage with HEAD only, for each file", async () => {
+         const session = await s3Session({
+            "/b/a.parquet": 200,
+            "/b/c.parquet": 200,
+         });
+         expect(
+            await filesPresent(session, [
+               "s3://b/a.parquet",
+               "s3://b/c.parquet",
+            ]),
+         ).toBe("present");
+         expect([...stub!.requests].sort()).toEqual([
+            "HEAD /b/a.parquet",
+            "HEAD /b/c.parquet",
+         ]);
+      });
+
+      it("is missing for a 404", async () => {
+         const session = await s3Session({ "/b/a.parquet": 200 });
+         expect(
+            await filesPresent(session, [
+               "s3://b/a.parquet",
+               "s3://b/gone.parquet",
+            ]),
+         ).toBe("missing");
+      });
+
+      it.each([
+         ["a 403", 403],
+         ["a 500", 500],
+      ] as const)(
+         "rejects for %s, which cannot confirm the file",
+         async (_, status) => {
+            const session = await s3Session({ "/b/a.parquet": status });
+            await expect(
+               filesPresent(session, ["s3://b/a.parquet"]),
+            ).rejects.toThrow();
+         },
+      );
+
+      it("rejects a hung store within 25 seconds, and restores the session's HTTP settings", async () => {
+         const session = await s3Session({ "/b/a.parquet": "hang" });
+         const read = async (name: string) =>
+            String(
+               (
+                  (await session.runSQL(
+                     `SELECT value FROM duckdb_settings() WHERE name = '${name}'`,
+                  )) as unknown as { rows: { value: string }[] }
+               ).rows[0].value,
+            );
+         const before = [
+            await read("http_timeout"),
+            await read("http_retries"),
+         ];
+         const started = Date.now();
+         await expect(
+            filesPresent(session, ["s3://b/a.parquet"]),
+         ).rejects.toThrow();
+         expect(Date.now() - started).toBeLessThan(25_000);
+         expect([
+            await read("http_timeout"),
+            await read("http_retries"),
+         ]).toEqual(before);
+      }, 60_000);
    });
 });

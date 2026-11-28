@@ -1691,7 +1691,7 @@ export async function mergeStorageTable(
             session,
             target,
             () => planAndApply(session, params, target, stage),
-            "Failed to roll back a table load; the load was not committed",
+            "Failed to roll back a table load",
          );
          await flushInlinedRows(
             session,
@@ -1715,7 +1715,7 @@ export async function mergeStorageTable(
  * load runs it, since the retry it answers may follow a load that committed
  * and failed before its own flush.
  */
-export async function flushStorageTable(params: {
+export async function flushCommittedLoad(params: {
    destinationName: string;
    destinationConnection: ApiConnection;
    schemaName: string;
@@ -1728,6 +1728,84 @@ export async function flushStorageTable(params: {
          params.schemaName,
          params.tableName,
       ).catch(afterCommit),
+   );
+}
+
+/**
+ * Whether storage still holds every one of `paths`, by one `read_blob` of their
+ * sizes: a HEAD request per object, never a read of its bytes. A path that is
+ * not there is `"missing"`; a store that cannot say (a 403, a 5xx, a timeout)
+ * throws, since neither answer is then proven.
+ */
+export async function filesPresent(
+   session: DuckDBConnection,
+   paths: readonly string[],
+): Promise<"present" | "missing"> {
+   // A hung store otherwise holds the table lock for minutes (4 attempts of 30 s).
+   await session.runSQL("SET http_timeout = 10");
+   await session.runSQL("SET http_retries = 1");
+   try {
+      const sizes = rows(
+         await session.runSQL(
+            `SELECT size FROM read_blob([${quotedList(paths)}])`,
+         ),
+      );
+      // A local path that does not exist yields no row, where storage answers 404.
+      return sizes.length < paths.length ? "missing" : "present";
+   } catch (error) {
+      if (error instanceof Error && readerFault(error, paths) === "missing") {
+         return "missing";
+      }
+      throw error;
+   } finally {
+      // The session is discarded next, so a failed reset must not hide the check's own answer.
+      await session.runSQL("RESET http_timeout").catch(() => undefined);
+      await session.runSQL("RESET http_retries").catch(() => undefined);
+   }
+}
+
+/**
+ * `filesPresent` for files named by their catalog metadata path, which is
+ * relative to the data path or absolute: they are resolved against the table's
+ * live files (`ducklake_list_files`, data and delete columns only; its other
+ * columns carry encryption keys), matching the whole path or its tail after a `/`.
+ */
+export async function checkTableFiles(
+   session: DuckDBConnection,
+   params: {
+      destinationName: string;
+      schemaName: string;
+      tableName: string;
+      files: readonly { path: string }[];
+   },
+): Promise<"present" | "missing"> {
+   const wanted = params.files.map((file) => `('${escapeSQL(file.path)}')`);
+   const listed = rows(
+      await session.runSQL(
+         `SELECT DISTINCT p FROM (SELECT unnest([data_file, delete_file]) AS p FROM ` +
+            `ducklake_list_files('${escapeSQL(params.destinationName)}', '${escapeSQL(params.tableName)}', schema => '${escapeSQL(params.schemaName)}')) l ` +
+            `WHERE p IS NOT NULL AND EXISTS (SELECT 1 FROM (VALUES ${wanted.join(", ")}) v(w) ` +
+            `WHERE l.p = v.w OR ends_with(l.p, '/' || v.w))`,
+      ),
+   ).map((row) => String(row.p));
+   return listed.length === 0 ? "present" : filesPresent(session, listed);
+}
+
+/**
+ * Whether the files a commit wrote (as `readFilesSince` lists them) are all in
+ * storage, checked in a fresh load session since the one that committed is gone.
+ * A check that cannot be made is a failure after a commit.
+ */
+export async function checkFilesPresent(params: {
+   destinationName: string;
+   destinationConnection: ApiConnection;
+   schemaName: string;
+   tableName: string;
+   files: readonly { path: string }[];
+}): Promise<"present" | "missing"> {
+   if (params.files.length === 0) return "present";
+   return withLoadSession({ ...params, purpose: "load", uris: [] }, (session) =>
+      checkTableFiles(session, params).catch(afterCommit),
    );
 }
 
