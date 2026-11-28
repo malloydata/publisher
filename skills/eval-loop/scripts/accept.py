@@ -301,8 +301,20 @@ def check(cfg: config.Config, baseline: pathlib.Path, candidates: list[pathlib.P
             "accepted": all(r["ok"] for r in rules.values()) and not doubted}
 
 
+def subject(what: str, width: int = 72) -> str:
+    """A commit subject from an edit's description: whole when it fits, else
+    cut at a word and marked, never mid-word. The full text goes in the body."""
+    text = " ".join(what.split())
+    if len(text) <= width:
+        return text
+    cut = text[:width].rsplit(" ", 1)[0].rstrip(",;:(-")
+    return cut + "..."
+
+
 def commit_message(r: dict[str, Any], what: str) -> str:
-    lines = [f"checkpoint: {what}", "",
+    full = " ".join(what.split())
+    head = subject(full)
+    lines = [f"checkpoint: {head}", ""] + ([full, ""] if head != full else []) + [
              f"Accepted against {r['baseline']}: " + ", ".join(
                  f"{k} ({v['detail']})" for k, v in r["rules"].items()) + ".",
              f"Targets: {', '.join(r['targets']) or 'none'}.",

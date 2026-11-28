@@ -348,5 +348,23 @@ class TestSplitAndRecord(unittest.TestCase):
         self.assertEqual(rows, [])
 
 
+
+
+class Subject(unittest.TestCase):
+    def test_a_long_edit_is_cut_at_a_word_and_kept_whole_in_the_body(self):
+        what = ("Docs on order_items.created_at (date of record for sales), order_items.shipped_at "
+                "(fulfilment timing) and users.created_at (signup date)")
+        head = accept.subject(what)
+        self.assertLessEqual(len(head), 75)
+        self.assertTrue(head.endswith("...") and what.startswith(head[:-3]))
+        msg = accept.commit_message({"baseline": "b", "rules": {}, "targets": [], "candidates": ["c"],
+                                     "replay": None}, what)
+        self.assertEqual(msg.splitlines()[0], f"checkpoint: {head}")
+        self.assertIn(what, msg)
+
+    def test_a_short_edit_is_the_subject_alone(self):
+        self.assertEqual(accept.subject("Doc on lifetime_orders"), "Doc on lifetime_orders")
+
+
 if __name__ == "__main__":
     unittest.main()

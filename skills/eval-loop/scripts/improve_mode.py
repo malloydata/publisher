@@ -38,6 +38,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
 
+import accept  # noqa: E402
 import config  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 
@@ -167,7 +168,7 @@ def make_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
                 "--experiment", f"{label}-i{k}", "--no-isolate", "--force", *extra)
     result = json.loads((cluster / "result.json").read_text()) if (
         cluster / "result.json").exists() else {}
-    out["what"] = (result.get("edit") or f"close {iid}")[:200]
+    out["what"] = " ".join((result.get("edit") or f"close {iid}").split())
     dirty = git(repo, "status", "--porcelain", "--", ".").stdout.strip()
     stop = stopped_because(code, result, bool(dirty))
     if stop:
@@ -181,7 +182,7 @@ def make_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
         git(repo, "reset", "-q", "--hard")
         git(repo, "clean", "-fdq", "--", ".")
         return {**out, "outcome": "skipped", "why": breach}, cluster, False
-    if not commit(repo, f"candidate: {out['what']}"):
+    if not commit(repo, f"candidate: {accept.subject(out['what'])}\n\n{out['what']}"):
         git(repo, "reset", "-q", "--hard")
         return {**out, "outcome": "skipped", "why": "the edit could not be committed"}, cluster, False
     return out, cluster, True
@@ -447,7 +448,7 @@ def one_speed_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int) ->
     out["effect"] = effect
     build = (effect.get("buildAfter") or {})
     message = "\n".join([
-        f"checkpoint: {what}", "",
+        f"checkpoint: {accept.subject(what)}", "", what, "",
         f"A speed edit, accepted on two query replays against {label}: no stored answer's "
         f"rows changed, no query slower, total {effect.get('totalBeforeMs')} -> "
         f"{effect.get('totalAfterMs')} ms.",
