@@ -230,19 +230,21 @@ for (const shape of ["query", "table"] as const) {
 
             it(`answers the null test ${ci ? "live" : "from the tables"}, equal to live`, async () => {
                const served = await query(QUERIES.open);
-               expect(served.rows).toBe(live.open.rows);
+               expect<string | undefined>(served.rows).toBe(live.open.rows);
                expect(served.kind).toBe(ci ? "live" : "materialized");
             });
 
             it(`counts through the join ${ci ? "live" : "from the tables"}, equal to live`, async () => {
                const served = await query(QUERIES.joined_count);
-               expect(served.rows).toBe(live.joined_count.rows);
+               expect<string | undefined>(served.rows).toBe(
+                  live.joined_count.rows,
+               );
                expect(served.kind).toBe(ci ? "live" : "materialized");
             });
 
             it("serves a query that reads no join from the table", async () => {
                const served = await query(QUERIES.all);
-               expect(served.rows).toBe(live.all.rows);
+               expect<string | undefined>(served.rows).toBe(live.all.rows);
                expect(served.kind).toBe("materialized");
             });
          },
