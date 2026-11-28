@@ -134,14 +134,14 @@ source: s is ev_measured extend { except: mark }
       expect(got.confirmed).toEqual([]);
    });
 
-   it("falls back for a base imported under another name", async () => {
+   it("follows a base imported under another name to the declaration it binds", async () => {
       const got = await walk({
          "m.malloy": `import { em is ev_measured } from "base.malloy"
 source: s is em extend { except: mark }
 `,
          "base.malloy": measured("ev_measured"),
       });
-      expect(got.confirmed).toEqual([]);
+      expect(got.confirmed).toEqual([["ev_measured", RUN]]);
    });
 
    it("takes nothing from text it cannot read or parse", async () => {
@@ -255,14 +255,16 @@ source: ev_mid is ev_measured ${MID_RUN}
       ]);
    });
 
-   it("confirms nothing for a base imported under another name", async () => {
+   it("confirms a base imported under another name, by the declaration it binds", async () => {
       const all = {
          ...files(),
          "m.malloy": `import { ev_mid is ev_measured } from "base.malloy"
 source: s is ev_mid extend { where: amt > 0 }
 `,
       };
-      const { of } = await walkFromEntry(all);
-      expect(of().confirmed).toEqual([]);
+      const { s, of } = await walkFromEntry(all);
+      expect(of().confirmed).toEqual([
+         [idIn(s, "ev_measured", "base.malloy"), RUN],
+      ]);
    });
 });

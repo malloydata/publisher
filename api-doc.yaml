@@ -2471,6 +2471,16 @@ paths:
         The version queried may be named in the body (`QueryRequest.versionId`), in the URL
         (`?versionId=`), or both. When both name a version and they differ, the request answers
         400 with `reason` VERSION_ID_INVALID; an empty value in either names none.
+
+        A query with `queryClass: index` on a source that declares a stored table of its own
+        (`#(materialize)` on the source, or its own `#@ persist`; not one it only inherits) is
+        answered from that table or refused: with no ready table of it bound, it answers 409 with
+        `reason` INDEX_SOURCE_UNBUILT and an `unbuiltReason`, and is never run live against the
+        warehouse. The 404s and 403s of the published surface and the source's gates decide first.
+        Any other class, and a source with no declaration of its own, is answered as before.
+        This is a cost guard on the run target's own declaration, not a guarantee for every
+        spelling: an import rename is refused like the source, but a rename in a model file, an
+        inline `extend` in the query, and a `compose(…)` resolving to a stored member run live.
       parameters:
         - name: environmentName
           in: path
@@ -2513,6 +2523,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "410":
           $ref: "#/components/responses/Gone"
         "413":
@@ -4128,7 +4140,10 @@ components:
         credentials are fixed. `PATH_ACCESS_DENIED`: a path the query or the
         model reads itself refused access, so the path, or the caller's grant
         to it, is what to fix. With `reason: ACCESS_DENIED`, a gate refused
-        the caller. The body
+        the caller. With `reason: INHERITED_FILTER_UNVERIFIED`, no gate did: a
+        `where:` the queried source inherits could not be verified to read
+        the fields it was written against, and the message says which kind of
+        check failed. The body
         names what the caller read and never a storage path; the full text is
         logged.
       content:
@@ -4165,6 +4180,10 @@ components:
           * BUILD_PLAN_UNAVAILABLE: the package's build plan could not be
             derived when it loaded. Reload the package; retrying the read does
             not help.
+          * INDEX_SOURCE_UNBUILT: a query with `queryClass: index` on a source
+            that declares a stored table of its own, with no ready table of it
+            bound. Retry once the table is built; `unbuiltReason` says why it
+            is not ready.
       content:
         application/json:
           schema:
@@ -4981,6 +5000,233 @@ components:
           format: date-time
           description: When the in-progress load began. Present only while `loading` is true.
 
+    MaterializationMode:
+      type: string
+      enum: [simulated, local, draft, published]
+      description: >-
+        How a package's tables came to be, so a reader never mistakes one kind
+        for another. `local`: an unversioned package (a watched one, or one
+        installed in place) whose tables this server builds itself.
+        `published`: a published version, or a package whose tables a host's
+        manifest bound. `simulated` and `draft` are reserved for a later
+        release and not produced yet. A client must accept a value it does not
+        know.
+
+    MaterializationStateCounts:
+      type: object
+      description: How many items are in each `MaterializationItem.state`.
+      required: [built, awaiting_build, not_buildable, refused, failed]
+      properties:
+        built:
+          type: integer
+        awaiting_build:
+          type: integer
+        not_buildable:
+          type: integer
+        refused:
+          type: integer
+        failed:
+          type: integer
+
+    MaterializationFact:
+      type: object
+      description: >-
+        One fact about an item's table, and how it is known. `basis` is
+        `exact` for a fact read off a table that exists; `predicted` and
+        `not_knowable_locally` are reserved for facts a later release
+        predicts without building.
+      required: [fact, value, basis]
+      properties:
+        fact:
+          type: string
+          description: >-
+            Which fact: `table` (the physical table a query reads, present
+            once built) or `builtAt` (when that table was built). An open
+            string: a client must skip a fact it does not know.
+        value:
+          type: string
+        basis:
+          type: string
+          enum: [exact, predicted, not_knowable_locally]
+
+    MaterializationItem:
+      type: object
+      description: >-
+        One thing a package materializes (a `#(materialize)` or `#@ persist`
+        source, a `#@ persist` view or named query, or a `#(rollup)`), and
+        its fate: the one row the build plan's refusals, the last build's
+        failures and the serve verdicts are joined into.
+      required: [name, kind, sourceID, tier, mode, state, serves]
+      properties:
+        name:
+          type: string
+          description: >-
+            The declared name: the source's, the view's (on `source`), or the
+            named query's. A rollup has no declared name, so this is the name
+            the plan generated for it, and `source` and `grain` say what it
+            rolls up.
+        kind:
+          type: string
+          enum: [persist, materialize, view, query, rollup]
+          description: The annotation that declared it.
+        source:
+          type: string
+          description: A view's source, or a rollup's base source.
+        grain:
+          type: array
+          items:
+            type: string
+          description: A rollup's grain dimensions.
+        sourceID:
+          type: string
+          description: >-
+            `sourceName@modelPath`, package-relative: the `BuildPlan.sources`
+            key with its file URL read relative to the package, so it names no
+            place the server keeps files.
+        modelPath:
+          type: string
+          description: The package-relative model that declares it.
+        tier:
+          type: string
+          enum: [database, storage]
+          description: >-
+            Where its table lives: the source's own connection (`database`),
+            or a storage destination (`storage`).
+        destination:
+          type: string
+          description: >-
+            The storage destination's name on the storage tier, else the
+            connection the table is built on. Absent when not known (a
+            refused `storage=` item the plan never placed).
+        mode:
+          $ref: "#/components/schemas/MaterializationMode"
+        state:
+          type: string
+          enum: [built, awaiting_build, not_buildable, refused, failed]
+          description: >-
+            `built`: a table for it is bound. `awaiting_build`: it is valid
+            and planned, no table is bound yet, and a build would make one.
+            `not_buildable`: it is planned, but a build skips it here for
+            `reason` (`destination_missing`, `connection_cannot_hold_table`,
+            `materialization_off`, `upstream_unread`, or `storage_mode` while
+            `PERSIST_STORAGE_MODE` is `off`), so it is answered live until
+            that changes. Under `write-only` a storage item is built and
+            answered live: `awaiting_build`, then `built`, with `serves: live`.
+            `refused`: it is valid and the plan or the bind does not build or
+            serve it here, for `reason`. `failed`: this server's last build of
+            it failed, for `reason` (an older table may still be bound and
+            serving; `serves` says). Known only for builds this server ran
+            since the package last loaded; a host's manifest that binds a
+            table at its address clears it.
+        serves:
+          type: string
+          enum: [serves, after_build, live, not_judged]
+          description: >-
+            How queries on it are answered right now. `serves`: from its
+            bound table. `after_build`: nothing is bound yet; they are
+            answered live now and from its table once a build binds one.
+            `live`: answered live, for `reason`, and a build alone does not
+            change that (a failed item with nothing bound is `live`).
+            `not_judged`: no serve verdict was computed: a refused item, or a
+            draft a compile planned without binding.
+        queries:
+          type: array
+          items:
+            type: string
+          description: >-
+            What a query names to be answered from this table, as far as is
+            known without compiling queries: the source (or a rollup's base),
+            `source -> view` for a persisted view, or the named query.
+        reason:
+          type: string
+          description: >-
+            Why it is not built, failed, or is answered live: a
+            `RefusedSource.reason` for a refused item, `build_failed` for a
+            failed one, else the `ServeVerdict.reason`. An open string.
+        message:
+          type: string
+          description: What the state and verdict mean for it, in a sentence or two.
+        fixes:
+          type: array
+          items:
+            type: string
+          description: The changes that would let it build or serve, from the verdict.
+        facts:
+          type: array
+          items:
+            $ref: "#/components/schemas/MaterializationFact"
+
+    MaterializationSummary:
+      type: object
+      description: >-
+        One row per thing a package materializes, with counts by state. Read
+        off the build plan, the bound tables and the serve verdicts as they
+        stand; absent when the package materializes nothing.
+      required: [mode, counts, items]
+      properties:
+        mode:
+          $ref: "#/components/schemas/MaterializationMode"
+        counts:
+          $ref: "#/components/schemas/MaterializationStateCounts"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MaterializationItem"
+
+    MaterializationDigest:
+      type: object
+      description: >-
+        A package's `MaterializationSummary` cut down for a poll: counts of
+        every item by state, and the items that are not `built`, or are built
+        and answered live, each with its reason code. An item off the
+        package's published surface is counted in `hiddenNotServed` rather
+        than named. Built from the same function as the summary.
+      required: [mode, counts, hiddenNotServed, notServed]
+      properties:
+        mode:
+          $ref: "#/components/schemas/MaterializationMode"
+        counts:
+          $ref: "#/components/schemas/MaterializationStateCounts"
+        hiddenNotServed:
+          type: integer
+          description: >-
+            Items not answered from a table that `notServed` leaves out
+            because they are not on the package's published surface: no
+            `index.malloy` export names their source (a view's source, a
+            rollup's base, a named query) as declared in their file, so a
+            hidden source sharing an exported source's name elsewhere is
+            counted here. Counted, never named, since `/status` is
+            unauthenticated. A package that curates nothing, or declares
+            `queryableSources: "all"`, makes every source queryable by name,
+            so every item is named and this is 0.
+        notServed:
+          type: array
+          items:
+            type: object
+            required: [name, kind, sourceID, state, serves]
+            properties:
+              name:
+                type: string
+              kind:
+                type: string
+                enum: [persist, materialize, view, query, rollup]
+              sourceID:
+                type: string
+              modelPath:
+                type: string
+              tier:
+                type: string
+                enum: [database, storage]
+              state:
+                type: string
+                enum: [built, awaiting_build, not_buildable, refused, failed]
+              serves:
+                type: string
+                enum: [serves, after_build, live, not_judged]
+              reason:
+                type: string
+                description: As `MaterializationItem.reason`; absent for an item simply awaiting its build.
+
     ServeVerdict:
       type: object
       description: >-
@@ -5566,6 +5812,14 @@ components:
             The manifest URI actually bound to the served models; null when
             unbound. A non-null value is a live reference. See
             `PackageServingState.boundManifestUri`.
+        materializationDigest:
+          $ref: "#/components/schemas/MaterializationDigest"
+          description: >-
+            Set on a loaded copy that materializes anything: counts of its
+            materialized items by state, and the ones not answered from a
+            table, with reason codes. Recomputed at most every few seconds.
+            The full rows are on the reload response and `compile` at scope
+            `package` (`materializationSummary`).
 
     ServerStatusEnvironment:
       type: object
@@ -5734,6 +5988,14 @@ components:
             fail-safe — the unresolved entry simply lists nothing rather than
             exposing everything — so this is the signal that a package is
             misconfigured; publishing such a package is rejected.
+        materializationSummary:
+          readOnly: true
+          $ref: "#/components/schemas/MaterializationSummary"
+          description: >-
+            Set only on the response of a reload (`?reload=true`), when the
+            package materializes anything: each materialized item, with its
+            tier, destination, state, whether queries are answered from it,
+            and why not. Ignored on create and update requests.
         warnings:
           type: array
           readOnly: true
@@ -8513,7 +8775,9 @@ components:
       description: >-
         The class of work a statement belongs to, attached as the `class`
         query-metadata property: `interactive` (a user or application query),
-        `materialize` (a persist-source build), `index` (an index build or scan),
+        `materialize` (a persist-source build), `index` (an index build or scan; a model query of this class on a
+        source that declares a stored table of its own is answered only from
+        that table, else refused with 409 INDEX_SOURCE_UNBUILT),
         `ops` (platform maintenance). Attribution's primary axis — a backend bill
         separates traffic from builds only if every statement says which it is.
 
@@ -10204,6 +10468,16 @@ components:
             With `reason: MATERIALIZATION_REFUSED`: the refusal's bounded
             reason, from the same open set as `RefusedSource.reason`. Absent
             otherwise.
+        unbuiltReason:
+          type: string
+          description: >-
+            With `reason: INDEX_SOURCE_UNBUILT`: why the queried source's
+            stored table is not ready. `unbuilt` (none is built yet, or none
+            is bound to the version that answered), `building` (a build of it
+            is in progress), `failed` (its last build failed) or `refused`
+            (the package's build plan refuses to build it; `refusedSources`
+            says why). An open set: read an absent or unrecognized value as
+            `unbuilt`. Absent otherwise.
         reason:
           type: string
           description: |
@@ -10256,10 +10530,44 @@ components:
             source or connection the caller read and no storage path.
 
             ACCESS_DENIED, on a 403, means a gate (`#(authorize)` or
-            `#(access_filter)`) refused the caller. Every gate 403 carries it,
-            including a gate that could not be decided, which fails closed and
-            answers the same: only the server's metrics and log tell those
-            apart. A 403 with any other reason is not a gate's.
+            `#(access_filter)`) refused the caller. Every gate refusal carries
+            it, including a gate that could not be decided, which fails closed
+            and answers the same: only the server's metrics and log tell those
+            apart. The one 403 an `#(access_filter)` answers with another reason
+            is INHERITED_FILTER_UNVERIFIED, below, when the model's own text
+            moved a field the filter reads: that is no refusal of the caller.
+            A 403 with any other reason is not a gate's.
+
+            INHERITED_FILTER_UNVERIFIED, on a 403, means a `where:` the queried
+            source inherits from a source it is built from could not be
+            verified to read the fields it was written against there: a field
+            it reads is defined again on the way (`rename:`, `except:`, a new
+            definition), or the check could not follow it. It also answers an
+            inherited `#(access_filter)` whose condition the model's own text
+            moved (`rename:`, `except:`, a new definition) once the caller has
+            supplied every given it reads; a caller missing one gets
+            ACCESS_DENIED, and so does a rebind written in the caller's own
+            query. It is the model's own text, not a permission rule, so givens
+            and a rewritten query do not help. The message names the source and the reason class
+            (`redefined_field`, `unrecorded_join`, `unresolved_declaration`,
+            `resolution_bound`, or `check_failed` when the check itself failed
+            unexpectedly), never the filter or the file; the server log names
+            both.
+
+            INDEX_SOURCE_UNBUILT, on a 409 from a model query, means a query
+            with `queryClass: index` was refused because the source it queries
+            declares a stored table of its own (`#(materialize)`, or its own
+            `#@ persist`, not one it only inherits) and no ready table of it is
+            bound. An index query on such a source is answered from that table
+            or not at all, never run live against the warehouse; it is
+            deferred, not wrong, and the same query succeeds once the table is
+            built. The body's `unbuiltReason` says why the table is not ready.
+            Only `queryClass: index` is refused this way: the same query in any
+            other class is answered as before. Every governance check (the
+            package's published surface, `#(authorize)`, row-level gates)
+            decides first, so a caller who may not query the source gets that
+            404 or 403 instead, never this. The message names the source as
+            the caller queried it, never a table, a path or a connection.
 
             MATERIALIZATION_REFUSED means a valid materialization declaration
             this server will not build, and the body's `refusalReason` is the
@@ -10368,6 +10676,7 @@ components:
             Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
             CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED, ACCESS_DENIED,
+            INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
             TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,
             MATERIALIZATION_CONFLICT, MANIFEST_VERSION_MISSING, MANIFEST_VERSION_INVALID,
@@ -10624,6 +10933,14 @@ components:
             is true and compilation succeeds with a runnable query.
         document:
           $ref: "#/components/schemas/CompiledDocument"
+        materializationSummary:
+          $ref: "#/components/schemas/MaterializationSummary"
+          description: >-
+            Scope `package` only, when the package materializes anything: each
+            materialized item of the package as the dry run plans it. Its
+            `serves` is `not_judged`, since a compile binds nothing; `built`
+            and `failed` read the tables the served package has bound and its
+            last build's failures at the same address. Reload to judge serving.
 
     CompiledDocument:
       type: object
@@ -11091,6 +11408,9 @@ components:
             copy of a model file without
             `##! experimental.persistence` did not compile, so none of its
             `#@ persist` sources were planned);
+            `persist_companion_failed` (planning a model file's `#@ persist`
+            sources failed, so none of the ones it declares were planned; the
+            file's other legs and the package's other files still plan);
             `persist_annotation_unparseable` is retained and no longer
             produced: a `#@` line that does not parse is an invalid annotation
             (`persist-unparseable`), which fails the publish and the load, so
@@ -12430,7 +12750,16 @@ components:
           description: The contract's shape version. `1`.
         producer:
           type: string
-          description: The Publisher version whose build wrote it; diagnostic only.
+          description: >-
+            The Publisher version whose build wrote it. Read only to judge a
+            string column recorded before `ContractColumn.compareFrom` was, on
+            any dialect: its `none` is taken as unread when this is a semantic
+            version before 0.18.5 by semver precedence (`0.18.5-rc.1` is
+            before), the column is stored `binary` under a binary
+            `defaultCollation`, and its source's dialect has collations
+            Publisher reads (DuckDB, Postgres, BigQuery). Otherwise, including
+            when this is absent or not a semantic version, it is taken as
+            read.
         dialect:
           type: string
           description: >-
@@ -12505,6 +12834,45 @@ components:
             ordering and ranges may not), or `none` (no string comparison is
             known to match). Every non-string column is `exact`. An open set:
             read an unknown value as `none`.
+        compareFrom:
+          type: string
+          enum: [read, unread]
+          description: >-
+            A string column of a `storage=` table: how its `compare` was
+            obtained. `read`: the verdict a rebuild records again unchanged,
+            because the catalog answered it, or because nothing a read returns
+            can change it: a `COLLATE` in the build's SQL, a dialect whose
+            collations Publisher does not read, a stored collation that is not
+            binary, a Postgres or DuckDB read that failed in a way every retry
+            fails too (a rejected credential, the warehouse's own error for a
+            statement wrong in itself, a Postgres missing privilege), and, on
+            BigQuery, a project that holds a collated dataset, a table no read
+            can place, or the project-wide read of that project refused for
+            want of a permission (an error whose reason is `accessDenied`, as
+            a dataset-scoped account gets) for an `.sql()` source, a view, or
+            more datasets than are read one by one. `unread`: the fail-closed
+            `none` recorded because a catalog read failed in a way a rebuild
+            may not repeat: a Postgres or DuckDB read that failed transiently
+            or for an unrecognized reason, or a BigQuery read that failed
+            (including a 403 for a rate limit or a quota, and an "Access
+            Denied" that names no reason), did not list a table, or was
+            refused one dataset's catalog. A downstream that compares such a
+            string fails
+            with `upstream_contract_unread`, naming this table to rebuild,
+            rather than being refused. A table built over stored tables takes
+            `unread` only when every `none` it inherits is unread. Absent on a
+            contract written before it was recorded (see
+            `ColumnContract.producer`) and on a non-string column; a reader
+            treats an unknown value as absent.
+        unreadUpstreams:
+          type: array
+          items:
+            type: string
+          description: >-
+            With `compareFrom: unread` on a table built over stored tables:
+            the upstreams (`sourceEntityId`) whose unread verdicts it
+            inherited, and the tables theirs came from, which are rebuilt
+            before it can read otherwise.
         gateExact:
           type: boolean
           description: >-
@@ -12641,6 +13009,44 @@ components:
             derives its plan again at once, and the next build either builds
             the source over the upstream's table as it is or the plan refuses
             it (`upstream_table_unusable`); the source is `retryable`.
+            `upstream_contract_insufficient` (a chained `storage=` build
+            compares strings over a stored upstream whose entry carries no
+            column contract the build can read: the table was built before
+            contracts were recorded, or the entry a host supplied for it in
+            `referenceManifest` holds none or an invalid one, so the contract
+            that judges those strings is missing; `staleUpstreams` names those
+            upstreams). It is non-terminal, never a refusal: once each is
+            rebuilt, or supplied with its contract, the source builds over
+            them, and it is `retryable`. A host that retries it without
+            rebuilding or re-supplying them gets the same failure. Its
+            `reason` names, per upstream, the check its contract failed: `it
+            is absent`, or which field made a contract that is present
+            invalid (text that does not parse as JSON, not an object, no
+            version `v`, or a `v` that is not a number).
+            `upstream_contract_unread` (a chained `storage=` build compares a
+            string over a stored upstream whose column contract records it
+            compared `none` only as the fail-closed fallback of a catalog read
+            that did not complete when that upstream was built:
+            `ContractColumn.compareFrom: unread`, or, on a contract recorded
+            before `compareFrom` was, a `none` a release before 0.18.5 could
+            only have recorded as its source's failed read, on any dialect
+            (see `ColumnContract.producer`); `staleUpstreams` names the
+            upstreams to rebuild). It is non-terminal, never a refusal, and
+            handled as `upstream_contract_insufficient` is: rebuilding each
+            upstream reads its catalog again, and once its contract records a
+            verdict this build can use, the source builds; it is `retryable`.
+            A rebuild whose read records a string compared otherwise than the
+            build needs, or a `none` no rebuild changes, leaves the source
+            refused at plan (`upstream_table_unusable`). A rebuild whose
+            catalog read fails again for a reason a rebuild may not repeat
+            (see `ContractColumn.compareFrom`) fails it the same way, bounded
+            only by the caller's retry cap. Reported only when no string the
+            build compares is refused for any other reason. Both
+            `upstream_contract_insufficient` and `upstream_contract_unread`
+            have one shape: on a run's `SourceFailure` only (never a plan's
+            `RefusedSource`, which does not list the source), the value in
+            this `code` field, with the upstreams in `staleUpstreams`,
+            `retryable: true`, and `refused` and `refusalReason` absent.
             `instruction_unresolved` (an instruction no source in the run's
             build plan resolves to, so nothing was built for it; not
             `retryable` until the caller reads the plan again). Every
@@ -12649,6 +13055,18 @@ components:
             plan's reason, and any other unmatched instruction fails with this
             code; none is dropped. An open set; absent for a failure that has
             none.
+        staleUpstreams:
+          type: array
+          items:
+            type: string
+          description: >-
+            With `code: upstream_contract_insufficient`: the stored upstreams
+            whose tables record no column contract, by content address
+            (`sourceEntityId`). With `code: upstream_contract_unread`: the
+            stored upstreams whose contracts record an unread string verdict,
+            followed by any tables those verdicts were inherited from
+            (`ContractColumn.unreadUpstreams`). Rebuilding them lets this
+            source build. Absent otherwise.
         refused:
           type: boolean
           description: >-
@@ -12687,10 +13105,14 @@ components:
             passthrough). Five SQLSTATEs in class 42 are left to the other rules:
             a missing table or column (`42P01`, `42703`, `42S02`, `42S22`, and
             a BigQuery `Unrecognized name` or `Not found`), which stays absent,
-            and `42501` (insufficient privilege). A Postgres `42501` still
-            reports `false`, because its message says permission denied; a
-            Snowflake `42501` stays absent. Transient codes (`40001`, `40P01`,
-            and BigQuery's backend and quota reasons) are never `false`.
+            and `42501` (insufficient privilege). A Postgres `42501` reports
+            `false` by its code: no retry acquires the grant, and once it is
+            granted a rebuild succeeds. A Snowflake `42501` stays absent.
+            Transient codes (`40001`, `40P01`, and BigQuery's backend and
+            quota reasons) are never `false`. When a failure carries a
+            SQLSTATE, the message's wording ("syntax error", "access denied")
+            never makes it `false`: a message that echoes SQL could otherwise
+            settle a transient code.
 
 
             `true` is a transient failure, not a property of the inputs: the

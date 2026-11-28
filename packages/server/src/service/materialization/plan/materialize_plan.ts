@@ -44,6 +44,7 @@ import {
    ENV_REFERENCE_REASON,
    tableNameProblem,
 } from "./persist_annotation_validation";
+import { unboundParameterNamesOf } from "./persist_source_fields";
 import { declaredNotes } from "../../governance/ir/declared_notes";
 import {
    routeOfNote,
@@ -72,6 +73,7 @@ import {
    type MaterializePlan,
    type InlineUniquenessCheck,
    type ChainMode,
+   type StoredParent,
 } from "../domain/table_plans";
 import { UPSTREAM_TABLE_UNUSABLE_REASON } from "./downstream_upstreams";
 import { pairLeafContractKeys } from "./pair_reroot";
@@ -1288,7 +1290,20 @@ export function planModelMaterialize(
          plans.push(planned);
       }
    }
-   const chained = chainExtensionTables(plans, map);
+   const unbuilt = new Map(
+      refused
+         .filter(
+            (r) =>
+               "refused" in r.outcome &&
+               r.outcome.refused.reason === "free_parameter",
+         )
+         .flatMap((r) =>
+            r.sourceID === undefined
+               ? []
+               : [[r.sourceID, r.sourceName] as const],
+         ),
+   );
+   const chained = chainExtensionTables(plans, map, unbuilt);
    refused.push(...chained.refused);
    return { plans: chained.plans, refused };
 }
@@ -1354,15 +1369,21 @@ function planSource(
    }
    const invalid = invalidValuesOf(declaration);
    if (invalid) return invalid;
+   // An unbound parameter refuses the source, but only once every stage that
+   // can find the declaration invalid has run: an invalid declaration fails
+   // the load whatever else refuses it.
+   const free = freeParameterRefusal(def);
+   const declined = (d: Declined): Declined =>
+      free && !("malformed" in d.outcome) ? free : d;
    const inlined = inlinedJoinsOf(def, declaration, ctx.map);
-   if (inlined instanceof Declined) return inlined;
+   if (inlined instanceof Declined) return declined(inlined);
    const stored = storedColumnsOf(def, inlined, ctx);
-   if (stored instanceof Declined) return stored;
+   if (stored instanceof Declined) return declined(stored);
    const { columns } = stored;
    const terms = readTermsOf(def, columns, inlined.inline, ctx.givens);
-   if (terms instanceof Declined) return terms;
+   if (terms instanceof Declined) return declined(terms);
    const placed = placedPersistOf(name, def, declaration);
-   if (placed instanceof Declined) return placed;
+   if (placed instanceof Declined) return declined(placed);
    const { persist } = placed;
    const layout = pairLayoutOf(def, ctx.map, {
       paths: inlined.paths,
@@ -1372,7 +1393,8 @@ function planSource(
       watermarks: placed.watermarks,
       windowFields: terms.window.terms.map((t) => t.window.field),
    });
-   if (layout instanceof Declined) return layout;
+   if (layout instanceof Declined) return declined(layout);
+   if (free) return free;
    const { pair, pairBlocks, pairFullRefresh } = layout;
    const build = buildSourceName(name);
    const uniquenessChecks = [
@@ -1548,6 +1570,36 @@ function invalidValuesOf(declaration: ReadDeclaration): Declined | undefined {
       });
    }
    return undefined;
+}
+
+/**
+ * The refusal of a source with a parameter left unbound (`free_parameter`):
+ * a parameterized source is a template instantiated per query, so there is
+ * no single relation to store. Fail-closed: a parameter surface that cannot
+ * be read refuses it too. A valid declaration that cannot be built, so it is
+ * refused, never malformed.
+ */
+function freeParameterRefusal(def: PlannedDef): Declined | undefined {
+   let unbound: string[];
+   try {
+      unbound = unboundParameterNamesOf(def);
+   } catch (error) {
+      return new Declined(
+         `its parameter surface could not be determined (${error instanceof Error ? error.message : String(error)}), ` +
+            "so it cannot be proven to have no free parameter",
+         { refused: "free_parameter" },
+      );
+   }
+   if (unbound.length === 0) return undefined;
+   return new Declined(
+      `it has unbound parameter(s) ${unbound.map((p) => `'${p}'`).join(", ")}: ` +
+         "a source with a free parameter is a template instantiated per query, " +
+         "so there is no single relation to store; store a query source over " +
+         "a bound invocation instead, such as " +
+         "`source: s1 is s(x is 1) -> { select: * }`, under #(materialize) " +
+         "or #@ persist",
+      { refused: "free_parameter" },
+   );
 }
 
 /** The joins a declaration's `inline=` names, resolved against the source. */
@@ -2063,6 +2115,12 @@ const INCREMENTAL_KEYS = ["refresh", "watermark", "merge_key", "lookback"];
 function chainExtensionTables(
    plans: MaterializePlan[],
    map: SourceMap,
+   /**
+    * The `#(materialize)` sources refused for an unbound parameter, by
+    * sourceID: no table is built for one, so an extension of it is refused
+    * too, never built over the raw chain.
+    */
+   unbuilt: ReadonlyMap<string, string> = new Map(),
 ): { plans: MaterializePlan[]; refused: MaterializeRefusal[] } {
    const byID = new Map(plans.map((p) => [p.sourceID, p]));
    const declarationOfID = (sourceID: string) =>
@@ -2071,6 +2129,7 @@ function chainExtensionTables(
    for (const plan of plans) {
       let node = map.node(plan.sourceID);
       let parent: MaterializePlan | undefined;
+      let unbuiltParent: string | undefined;
       // The sources from the extension up to just below the parent.
       const below: string[] = [];
       for (let hops = 0; node && hops < 64 && !parent; hops++) {
@@ -2079,8 +2138,14 @@ function chainExtensionTables(
             break;
          }
          below.push(node.sourceID);
+         unbuiltParent = unbuilt.get(base.sourceID);
+         if (unbuiltParent !== undefined) break;
          parent = byID.get(base.sourceID);
          node = map.node(base.sourceID);
+      }
+      if (unbuiltParent !== undefined) {
+         refused.push(extensionRefusal(plan, unbuiltParent, UNBUILT_PARENT));
+         continue;
       }
       if (!parent || parent === plan) continue;
       const declaration = declarationOfID(parent.sourceID);
@@ -2091,7 +2156,7 @@ function chainExtensionTables(
       ) {
          continue;
       }
-      const verdict = chainVerdict(plan, parent);
+      const verdict = chainVerdict(plan, storedParentOf(parent));
       if ("refuse" in verdict) {
          refused.push(
             extensionRefusal(plan, parent.sourceName, verdict.refuse),
@@ -2134,17 +2199,81 @@ function chainExtensionTables(
 }
 
 /**
- * Whether an extension's plan links to its materialized parent's table, and
- * how ({@link ChainMode}), or why it is refused: there is no third outcome,
- * so an extension is never built by recomputing its parent from raw.
+ * Whether the source `sourceID` of `modelDef` declares `#(materialize)` and
+ * has a parameter left unbound, so it is refused `free_parameter` and builds
+ * no table (an unreadable parameter surface counts as unbound).
+ */
+export function materializedWithFreeParameter(
+   modelDef: { contents?: unknown; sourceRegistry?: unknown },
+   sourceID: string,
+): boolean {
+   const map = SourceMap.of(modelDef);
+   const def = map.node(sourceID)?.def as PlannedDef | undefined;
+   if (!def) return false;
+   const contents = (modelDef.contents ?? {}) as Record<string, unknown>;
+   try {
+      if (readMaterializeDeclaration(def, contents) === undefined) return false;
+   } catch {
+      return false;
+   }
+   return freeParameterRefusal(def) !== undefined;
+}
+
+/**
+ * Why an extension of a `#(materialize)` parent refused for an unbound
+ * parameter is refused: the parent has no table to build over.
+ */
+export const UNBUILT_PARENT =
+   "whose table is not built because it has an unbound parameter";
+
+/**
+ * Whether an extension's plan links to its stored parent's table, and how
+ * ({@link ChainMode}), or why it is refused: there is no third outcome, so
+ * an extension is never built by recomputing its parent from raw.
  * Whichever file declares the parent.
  */
 type ChainVerdict = { link: ChainMode } | { refuse: string };
 
 /**
- * {@link ChainVerdict} for one extension and its parent. Linked today: a
- * pair on one tier (both database, whose build reads the parent's build
- * source in its own warehouse, or one storage destination, whose build reads
+ * The {@link StoredParent} a `#(materialize)` parent's plan gives the chain
+ * rules: its tier, stored columns, incremental declaration, the terms its
+ * build leaves out or that read a given, and its pair layout.
+ */
+export function storedParentOf(plan: MaterializePlan): StoredParent {
+   const pairParent = plan.pair !== undefined || plan.pairBlocks !== undefined;
+   const mergeKey = plan.persist.merge_key?.trim() || undefined;
+   return {
+      sourceID: plan.sourceID,
+      sourceName: plan.sourceName,
+      ...(plan.persist.storage !== undefined
+         ? { storage: plan.persist.storage }
+         : {}),
+      columns: plan.columns.map((c) => ({
+         dimension: c.dimension,
+         column: c.column,
+         computed: c.computed,
+         ...(c.join !== undefined ? { join: c.join } : {}),
+      })),
+      ...(isIncremental(plan)
+         ? {
+              incremental: {
+                 ...(plan.persist.watermark !== undefined
+                    ? { watermark: plan.persist.watermark }
+                    : {}),
+                 ...(mergeKey !== undefined ? { mergeKey } : {}),
+              },
+           }
+         : {}),
+      givenTerms: givenReadTerms(plan).map((t) => t.code),
+      leftOutTerms: leftOutWindowTerms(plan.readTimeTerms),
+      ...(pairParent ? { pair: { leafKeys: pairLeafContractKeys(plan) } } : {}),
+   };
+}
+
+/**
+ * {@link ChainVerdict} for one extension and its stored parent. Linked
+ * today: a pair on one tier (both database, whose build reads the parent's
+ * table in its own warehouse, or one storage destination, whose build reads
  * the parent's table there, see `overStored`), or a `storage=` extension of
  * a database parent or of a parent in another destination, an incremental
  * side as {@link chainIncremental} coordinates it, and the parent with no
@@ -2157,14 +2286,12 @@ type ChainVerdict = { link: ChainMode } | { refuse: string };
  */
 export function chainVerdict(
    plan: MaterializePlan,
-   parent: MaterializePlan,
+   parent: StoredParent,
 ): ChainVerdict {
    const tiers = chainTiers(plan, parent);
    if ("refuse" in tiers) return tiers;
    const incrementalMode = chainIncremental(plan, parent);
    if ("refuse" in incrementalMode) return incrementalMode;
-   const pairParent =
-      parent.pair !== undefined || parent.pairBlocks !== undefined;
    // A table of several inlined paths unions its blocks with a `conn.sql`
    // on the source connection, which a build in a destination over the
    // parent's stored table cannot run.
@@ -2188,9 +2315,7 @@ export function chainVerdict(
             : {}),
          // The build re-roots a pair parent on its join put back, which
          // counts each level by its key: it relies on the leaf checks.
-         ...(pairParent
-            ? { pair: { leafKeys: pairLeafContractKeys(parent) } }
-            : {}),
+         ...(parent.pair ? { pair: { leafKeys: parent.pair.leafKeys } } : {}),
       },
    };
 }
@@ -2212,22 +2337,22 @@ export function chainVerdict(
  */
 function parentTermsLeftOut(
    plan: MaterializePlan,
-   parent: MaterializePlan,
+   parent: StoredParent,
 ): { leftOut: { code: string; at: TermUse[] }[] } | { refuse: string } {
    // The parent's own term, or one the extension inherits from a source
    // between them: either way its rows depend on the caller's given.
    const given =
-      givenReadTerms(parent)[0] ??
-      givenReadTerms(plan).find((t) => t.inherited);
-   if (given) {
+      parent.givenTerms[0] ??
+      givenReadTerms(plan).find((t) => t.inherited)?.code;
+   if (given !== undefined) {
       return {
          refuse:
-            `whose \`where: ${given.code}\` reads a given, so the extension's ` +
+            `whose \`where: ${given}\` reads a given, so the extension's ` +
             `own rows depend on the caller's given and one shared table cannot ` +
             `serve every caller; it answers live`,
       };
    }
-   return { leftOut: leftOutWindowTerms(parent.readTimeTerms) };
+   return { leftOut: parent.leftOutTerms };
 }
 
 /** Whether a materialized plan declares an incremental refresh. */
@@ -2256,14 +2381,14 @@ function isIncremental(p: MaterializePlan): boolean {
  */
 function chainIncremental(
    plan: MaterializePlan,
-   parent: MaterializePlan,
+   parent: StoredParent,
 ): { incremental?: ChainMode["incremental"] } | { refuse: string } {
    const own = isIncremental(plan);
-   const theirs = isIncremental(parent);
+   const theirs = parent.incremental !== undefined;
    if (!own && !theirs) return {};
    // A pair delta replaces whole parents and is open above; a watermark range
    // through a pair's re-root is unproven (extension chains, cases 3 and 4).
-   if (parent.pair || parent.pairBlocks || plan.pair || plan.pairBlocks) {
+   if (parent.pair || plan.pair || plan.pairBlocks) {
       return {
          refuse:
             "and a pair table (an inlined join_many) on either side cannot " +
@@ -2272,10 +2397,10 @@ function chainIncremental(
       };
    }
    if (!own) return {};
-   if (!theirs) return { incremental: { coordinate: "delta" } };
-   const parentWatermark = parent.persist.watermark;
+   if (!parent.incremental) return { incremental: { coordinate: "delta" } };
+   const { watermark: parentWatermark, mergeKey: parentMergeKey } =
+      parent.incremental;
    const ownWatermark = plan.persist.watermark;
-   const parentMergeKey = parent.persist.merge_key?.trim() || undefined;
    return {
       incremental: {
          coordinate:
@@ -2298,7 +2423,7 @@ function chainIncremental(
  */
 function sameStoredColumn(
    plan: MaterializePlan,
-   parent: MaterializePlan,
+   parent: StoredParent,
    own: string | undefined,
    theirs: string,
 ): boolean {
@@ -2329,12 +2454,9 @@ function sameStoredColumn(
  *  - a database extension of a `storage=` parent: refused, since a warehouse
  *    cannot read a destination and nothing copies a stored table back.
  */
-function chainTiers(
-   plan: MaterializePlan,
-   parent: MaterializePlan,
-): ChainVerdict {
+function chainTiers(plan: MaterializePlan, parent: StoredParent): ChainVerdict {
    const own = plan.persist.storage;
-   const theirs = parent.persist.storage;
+   const theirs = parent.storage;
    if (own === theirs) return { link: { tier: "same" } };
    if (theirs === undefined) return { link: { tier: "storage_over_database" } };
    if (own !== undefined) {

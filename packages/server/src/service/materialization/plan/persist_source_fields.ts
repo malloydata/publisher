@@ -70,3 +70,37 @@ export function declaresEmptyStorage(persistSource: PersistSource): boolean {
    const tag = readRouteIfAny(persistSource.annotations, "@");
    return tag !== undefined && "refused" in placementOf(tag, "persist");
 }
+
+/**
+ * Names of a compiled source's declared parameters with no bound value
+ * (`value` null). Fail-closed: a parameter is unbound unless demonstrably
+ * bound, and an unexpected shape throws (the caller refuses). A missing
+ * `parameters` field is normal, so a renamed field is the one drift this
+ * misses; the real-compiler eligibility spec pins that shape.
+ */
+export function unboundParameterNamesOf(def: unknown): string[] {
+   if (def === null || typeof def !== "object") {
+      throw new Error("compiled source definition is not readable");
+   }
+   const parameters = (def as { parameters?: unknown }).parameters;
+   if (parameters === undefined || parameters === null) return [];
+   if (typeof parameters !== "object" || Array.isArray(parameters)) {
+      throw new Error(
+         `compiled source 'parameters' has an unexpected shape (${
+            Array.isArray(parameters) ? "array" : typeof parameters
+         })`,
+      );
+   }
+   const unbound: string[] = [];
+   for (const [name, param] of Object.entries(
+      parameters as Record<string, unknown>,
+   )) {
+      const bound =
+         param !== null &&
+         typeof param === "object" &&
+         (param as { value?: unknown }).value !== null &&
+         (param as { value?: unknown }).value !== undefined;
+      if (!bound) unbound.push(name);
+   }
+   return unbound;
+}

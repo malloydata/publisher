@@ -59,7 +59,17 @@ export type ReloadedPackage = {
    metadata: ApiPackage;
    operational: ReturnType<Package["getOperationalFields"]>;
    mode: PackageReloadMode;
+   /** Each materialized item after the reload; undefined when there is none. */
+   materializationSummary?: ApiPackage["materializationSummary"];
 };
+
+/** A reloaded copy's materialization summary, as its response carries it. */
+function reloadedSummary(pkg: Package): {
+   materializationSummary?: ApiPackage["materializationSummary"];
+} {
+   const summary = pkg.materialization().materializationSummary();
+   return summary ? { materializationSummary: summary } : {};
+}
 
 /**
  * Which path a reload took. `in-place` recompiles the tree already on disk and
@@ -159,6 +169,9 @@ export class PackageController {
             ...reloaded.metadata,
             servedRevision: reloaded.operational.servedRevision,
             sourceContentSha: reloaded.operational.sourceContentSha,
+            ...(reloaded.materializationSummary && {
+               materializationSummary: reloaded.materializationSummary,
+            }),
          };
       } else {
          const environment = await this.environmentStore.getEnvironment(
@@ -442,6 +455,7 @@ export class PackageController {
             metadata: await environment.describePackage(version),
             operational: version.getOperationalFields(),
             mode: "unchanged",
+            ...reloadedSummary(version),
          };
       }
 
@@ -487,6 +501,7 @@ export class PackageController {
             metadata: reinstalled.getPackageMetadata(),
             operational: reinstalled.getOperationalFields(),
             mode: "reinstalled",
+            ...reloadedSummary(reinstalled),
          };
       }
       // An explicit reload reads its tables' columns as the warehouse holds
@@ -500,6 +515,7 @@ export class PackageController {
          metadata: _package.getPackageMetadata(),
          operational: _package.getOperationalFields(),
          mode: "in-place",
+         ...reloadedSummary(_package),
       };
    }
 

@@ -242,6 +242,36 @@ export type BigQueryBuildUnreadReason =
    | "read_failed";
 
 /**
+ * Whether a BigQuery build's unproved read is one a rebuild may complete: a
+ * read of the catalog that failed or did not list a table the build reads.
+ * A project-wide read the caller was refused (`projectReadDenied`, a
+ * dataset-scoped account) fails the same on every build until a grant, so
+ * the reasons it causes (`project_unread`: author SQL or a view, proved only
+ * project-wide; `table_types_unread`: more datasets than are read one by
+ * one) are settled, as is any reason no read can change (a `COLLATE` in the
+ * SQL, a table no read can place, a project that holds a collated dataset,
+ * no project to read).
+ */
+export function bigqueryUnreadMayRead(unread: BigQueryBuildUnread): boolean {
+   switch (unread.reason) {
+      case "table_types_unread":
+      case "project_unread":
+         return unread.projectReadDenied !== true;
+      case "table_not_listed":
+      case "dataset_unread":
+      case "dataset_table_not_listed":
+      case "read_failed":
+         return true;
+      case "collate_in_sql":
+      case "no_job_project":
+      case "table_on_other_connection":
+      case "table_unplaceable":
+      case "project_collated":
+         return false;
+   }
+}
+
+/**
  * Where a BigQuery build's failed catalog read was looking, never a
  * credential or a driver's text: the project (the connection's own when the
  * read failed before reaching one), the connection's location (absent: each
@@ -255,4 +285,9 @@ export interface BigQueryBuildUnread {
    table?: string;
    /** The catalog's type for a table read as other than a table. */
    tableType?: string;
+   /**
+    * This unread's project was refused the project-wide read for want of a
+    * permission (a permission reason, not a bare 403 or a rate limit).
+    */
+   projectReadDenied?: true;
 }

@@ -411,7 +411,7 @@ export function refuseCollidingMaterialize<
  * author wrote it, lowercased, and one the name would otherwise change (a
  * space, punctuation, a leading digit, `__`) is refused rather than changed
  * without notice, as a rollup's `name=` leaf is in any package
- * (preaggregation_namespace.ts). Elsewhere a `name=` is the table's exact
+ * (rollup_container.ts). Elsewhere a `name=` is the table's exact
  * name and is not rewritten.
  */
 export function refuseRewrittenNames<
@@ -425,7 +425,7 @@ export function refuseRewrittenNames<
    const drop = new Set<string>();
    for (const [sourceID, table] of Object.entries(compiled.tables)) {
       // A rollup's `name=` leaf is checked where it is read
-      // (preaggregation_namespace.ts); a pair table's `name=` is its
+      // (rollup_container.ts); a pair table's `name=` is its
       // `#(materialize)`'s, so it is checked here.
       if (table.kind === "rollup") continue;
       if (table.materialize?.nameDefaulted) continue;
