@@ -42,7 +42,7 @@ import { useMaterializationOn } from "../../../test_helpers/settings_env";
 
 const GOLDENS = path.resolve(
    import.meta.dir,
-   "../../../../tests/goldens/materialization/corpus",
+   "../../../../tests/persist_v1_baseline",
 );
 
 /** An address or compiler key the planner could not compute. */
