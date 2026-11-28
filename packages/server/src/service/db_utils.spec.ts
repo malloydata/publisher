@@ -1316,6 +1316,51 @@ describe("publisher proxy introspection", () => {
       expect(stats).toMatchObject({ method: "host", rowCount: 5, bytes: 100 });
    });
 
+   it("relays only documented values of documented types, bounded", async () => {
+      stubFetch({
+         status: "answered",
+         rowCount: [{ ssn: "123-45-6789", name: "alice" }],
+         rowCountBand: { low: 1, high: 2, rows: [{ ssn: "987" }] },
+         bytes: { rows: [[1, 2, 3]] },
+         lastModified: { nested: true },
+         defaultCollation: { rows: ["x"] },
+         columns: [
+            { name: "a", nativeType: "INT", rows: ["alice"] },
+            { name: { ssn: "1" }, nativeType: "INT" },
+            "alice",
+         ],
+         reason: "R".repeat(5_000),
+         extra: "dropped",
+      });
+      const out = (await forwardedTableMetadata(
+         conn,
+         "s",
+         "t",
+         "stats",
+      )) as Record<string, unknown>;
+      expect(out.rowCount).toBeUndefined();
+      expect(out.bytes).toBeUndefined();
+      expect(out.lastModified).toBeUndefined();
+      expect(out.defaultCollation).toBeUndefined();
+      expect(out.extra).toBeUndefined();
+      expect(out.rowCountBand).toEqual({ low: 1, high: 2 });
+      expect(out.columns).toEqual([{ name: "a", nativeType: "INT" }]);
+      expect(String(out.reason).length).toBeLessThanOrEqual(1_000);
+      expect(JSON.stringify(out)).not.toContain("alice");
+      expect(out.method).toBe("host");
+   });
+
+   it("refuses a remote answer larger than a metadata answer can be", async () => {
+      globalThis.fetch = (async () =>
+         new Response(JSON.stringify({ reason: "x".repeat(2_000_000) }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+         })) as unknown as typeof fetch;
+      await expect(
+         forwardedTableMetadata(conn, "s", "t", "stats"),
+      ).rejects.toThrow("larger than");
+   });
+
    it("reads a remote that does not serve the operation as unsupported", async () => {
       stubFetch(undefined, {
          ok: false,

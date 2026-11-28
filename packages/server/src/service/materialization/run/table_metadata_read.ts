@@ -7,30 +7,45 @@
  * column's native type and collation, and the default collation) and its
  * stats (row count, bytes, last modified).
  *
+ * A table path is read as the warehouse resolves it (an unquoted part folded
+ * as the dialect folds it) and, on DuckDB, first held to the refusal a locked
+ * instance gives caller SQL. A relation must then be one the catalog lists:
+ * on DuckDB, a table or view of its own (never a file a replacement scan
+ * would read, nor a system relation); on Postgres, not an index or a
+ * sequence. Stats answer only for a table (and, on Postgres, a partitioned
+ * table, its partitions summed, or a materialized view).
+ *
  * Column metadata is the bind's own read ({@link readOneTable}), the one a
  * build's column contract is captured from, so it answers what a build would
  * record. Stats and the default collation are catalog statements of their
- * own (`warehouse_sql.ts`: `tableStatsRead`, `defaultCollationRead`). On
- * BigQuery, an account refused a dataset's `INFORMATION_SCHEMA` (scoped to
- * the dataset with data access only) is answered from the table's own
- * `tables.get` (`bigquery_table_get.ts`), with the same identities.
+ * own (`warehouse_sql.ts`). DuckDB's stats count (`count(*)`), which a
+ * caller may decline (`countRows: false`) and which runs under the caller's
+ * abort signal. On BigQuery, an account refused a dataset's
+ * `INFORMATION_SCHEMA` (scoped to the dataset with data access only) is
+ * answered from the table's own `tables.get` (`bigquery_table_get.ts`), with
+ * the same identities.
  *
  * Every answer carries `method` and `asOf`; a band appears only on an
- * estimate (Postgres `reltuples`); a connection whose dialect is not read
- * answers `unsupported` with a reason, and Snowflake answers types with
+ * estimate (Postgres `reltuples`); what a connection cannot answer is
+ * `unsupported` with a reason, and Snowflake answers types with
  * `collationUnsupported`, since it has no collation reader. No field holds a
- * row value. A table that is not there throws {@link TableNotFoundError}; a
- * catalog read that fails throws, its driver text logged and never returned.
+ * row value. A table that is not there throws {@link TableNotFoundError}, a
+ * refused path {@link BadRequestError}; a catalog read that fails throws,
+ * and only its error's code is logged.
  */
 
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../../api";
-import { TableNotFoundError } from "../../../errors";
+import { errorCodeOf } from "../../../error_code";
+import { BadRequestError, TableNotFoundError } from "../../../errors";
 import { logger } from "../../../logger";
 import { bigqueryTableGet } from "../../bigquery_table_get";
 import { connectionTypeOf } from "../../connection_type";
-import { runAsInternalStatement } from "../../duckdb_lockdown";
-import { tablePathParts } from "../../quoting";
+import {
+   refusedOnLockedInstance,
+   runAsInternalStatement,
+} from "../../duckdb_lockdown";
+import { foldedTablePathParts, quotePathParts } from "../../quoting";
 import {
    bigqueryTableGetColumns,
    collationOf,
@@ -46,6 +61,9 @@ import {
    defaultCollationRead,
    readsCollations,
    readsTableMetadata,
+   readsThroughDuckDBGate,
+   relationKindRead,
+   type RelationKind,
    type StatsNumbers,
    tableStatsRead,
 } from "./warehouse_sql";
@@ -64,25 +82,32 @@ interface TableMetadataRequest {
    connectionType?: string;
    /** The table's path, dot-separated, as a listing's `resource` names it. */
    tablePath: string;
+   /** Aborts a stats read that counts (the caller's query timeout). */
+   signal?: AbortSignal;
+   /** False: answer `unsupported` rather than count a DuckDB table's rows. */
+   countRows?: boolean;
    /** The clock `asOf` reads; a spec's. */
    now?: () => Date;
 }
 
-/**
- * A catalog read's failure that says the table is not there: DuckDB's
- * `DESCRIBE` of a missing table fails rather than reading empty.
- */
-const TABLE_MISSING = /\bdoes not exist\b|\bnot found\b/i;
+/** The relations whose columns are answered. */
+const COLUMN_KINDS: ReadonlySet<RelationKind> = new Set([
+   "table",
+   "partitioned table",
+   "materialized view",
+   "view",
+   "foreign table",
+]);
 
 /** When the answer is read, as `asOf` carries it. */
 function asOfOf(request: TableMetadataRequest): string {
    return (request.now ?? (() => new Date()))().toISOString();
 }
 
-/** The answer of a connection whose dialect is not read. */
+/** An answer that the connection cannot give, and why. */
 function unsupported(
    request: TableMetadataRequest,
-   operation: string,
+   reason: string,
 ): {
    status: "unsupported";
    reason: string;
@@ -90,22 +115,84 @@ function unsupported(
    method: "catalog";
    asOf: string;
 } {
-   const type =
-      request.connectionType ??
-      connectionTypeOf(request.connection) ??
-      request.connection.dialectName;
    return {
       status: "unsupported",
-      reason: `${operation} is not read for ${type} connections`,
+      reason,
       resource: request.tablePath,
       method: "catalog",
       asOf: asOfOf(request),
    };
 }
 
+/** Why a connection whose dialect is not read cannot answer `operation`. */
+function dialectNotRead(
+   request: TableMetadataRequest,
+   operation: string,
+): string {
+   const type =
+      request.connectionType ??
+      connectionTypeOf(request.connection) ??
+      request.connection.dialectName;
+   return `${operation} is not read for ${type} connections`;
+}
+
 /** Whether `dialect` is BigQuery's, whose collations are read per dataset. */
 function readsPerDataset(dialect: string): boolean {
    return capabilitiesOf(dialect).stringCollation === "dataset";
+}
+
+/** Whether a dialect's stats read counts rows rather than reading a catalog. */
+export function statsCountRows(dialect: string): boolean {
+   return tableStatsRead(dialect, ["t"])?.method === "counted";
+}
+
+/**
+ * The table's parts as the warehouse's catalog stores them, its path
+ * re-quoted from them (what every read here parses), and, on DuckDB, the
+ * path held to the refusal a locked instance gives caller SQL.
+ */
+function resolvedTable(request: TableMetadataRequest): {
+   parts: string[];
+   path: string;
+} {
+   const dialect = request.connection.dialectName;
+   const parts = foldedTablePathParts(request.tablePath, dialect);
+   if (!parts || parts.length === 0) {
+      throw new TableNotFoundError(`Table ${request.tablePath} not found`);
+   }
+   const path = quotePathParts(parts, dialect);
+   if (readsThroughDuckDBGate(dialect)) {
+      const refused = refusedOnLockedInstance(`SELECT * FROM ${path}`);
+      if (refused) {
+         throw new BadRequestError(
+            `Table ${request.tablePath} names ${refused}, which a connection's metadata reads may not.`,
+         );
+      }
+   }
+   return { parts, path };
+}
+
+/**
+ * What the relation is, where the dialect judges it before reading
+ * (`relationKindRead`), or undefined; a relation the catalog does not list
+ * throws not-found.
+ */
+async function relationKindOf(
+   request: TableMetadataRequest,
+   parts: readonly string[],
+): Promise<RelationKind | undefined> {
+   const read = relationKindRead(request.connection.dialectName, parts);
+   if (!read) return undefined;
+   const kind = read.read(await catalogRows(request.connection, read.sql));
+   if (kind === "not_found") {
+      throw new TableNotFoundError(`Table ${request.tablePath} not found`);
+   }
+   if (kind === "ambiguous") {
+      throw new TableNotFoundError(
+         `Table ${request.tablePath} names more than one table; qualify it`,
+      );
+   }
+   return kind;
 }
 
 /**
@@ -116,16 +203,18 @@ function readsPerDataset(dialect: string): boolean {
 export async function readColumnMetadata(
    request: TableMetadataRequest,
 ): Promise<TableColumnMetadata> {
-   const { connection, tablePath } = request;
+   const { connection } = request;
    const dialect = connection.dialectName;
    if (!readsTableMetadata(dialect)) {
-      return unsupported(request, "Column metadata");
+      return unsupported(request, dialectNotRead(request, "Column metadata"));
+   }
+   const { parts, path } = resolvedTable(request);
+   const kind = await relationKindOf(request, parts);
+   if (kind !== undefined && !COLUMN_KINDS.has(kind)) {
+      return unsupported(request, `Column metadata is not read for a ${kind}`);
    }
    const asOf = asOfOf(request);
-   const { columns: read, collations } = await readOneTable(
-      connection,
-      tablePath,
-   );
+   const { columns: read, collations } = await readOneTable(connection, path);
    const catalogFailed =
       "unread" in read
          ? read.unread !== "not_found" && read.unread !== "unparseable"
@@ -133,29 +222,21 @@ export async function readColumnMetadata(
    if (readsPerDataset(dialect) && catalogFailed) {
       // An account scoped to a dataset with data access only is refused its
       // INFORMATION_SCHEMA, and may still read the table's own metadata.
-      const viaTableGet = await bigqueryTableGetMetadata(request, asOf);
+      const viaTableGet = await bigqueryTableGetMetadata(request, parts, asOf);
       if (viaTableGet) return viaTableGet;
    }
    if ("unread" in read) {
-      if (
-         read.unread === "not_found" ||
-         read.unread === "unparseable" ||
-         TABLE_MISSING.test(read.detail ?? "")
-      ) {
-         throw new TableNotFoundError(`Table ${tablePath} not found`);
+      if (read.unread === "not_found" || read.unread === "unparseable") {
+         throw new TableNotFoundError(`Table ${request.tablePath} not found`);
       }
-      logger.warn("column metadata did not read", {
-         tablePath,
-         unread: read.unread,
-         detail: read.detail,
-      });
+      logger.warn("column metadata did not read", { unread: read.unread });
       throw new Error(
-         `The catalog read of table ${tablePath} failed (${read.unread})`,
+         `The catalog read of table ${request.tablePath} failed (${read.unread})`,
       );
    }
    const base = {
       status: "answered" as const,
-      resource: tablePath,
+      resource: request.tablePath,
       method: "catalog" as const,
       asOf,
    };
@@ -176,11 +257,7 @@ export async function readColumnMetadata(
    return {
       ...base,
       columns: typed.map((c) => withCollation(c, collations, dialect)),
-      defaultCollation: await defaultCollationOf(
-         connection,
-         tablePath,
-         collations,
-      ),
+      defaultCollation: await defaultCollationOf(connection, parts, collations),
    };
 }
 
@@ -191,11 +268,10 @@ export async function readColumnMetadata(
  */
 async function bigqueryTableGetMetadata(
    request: TableMetadataRequest,
+   parts: readonly string[],
    asOf: string,
 ): Promise<TableColumnMetadata | undefined> {
    const dialect = request.connection.dialectName;
-   const parts = tablePathParts(request.tablePath, dialect);
-   if (!parts) return undefined;
    try {
       const read = bigqueryTableGetColumns(
          await bigqueryTableGet(request.connection, parts),
@@ -212,10 +288,7 @@ async function bigqueryTableGetMetadata(
          defaultCollation: read.defaultCollation,
       };
    } catch (err) {
-      logger.warn("tables.get did not read", {
-         tablePath: request.tablePath,
-         err,
-      });
+      logger.warn("tables.get did not read", { code: errorCodeOf(err) });
       return undefined;
    }
 }
@@ -240,28 +313,37 @@ function withCollation(
  */
 async function defaultCollationOf(
    connection: ReadConnection,
-   tablePath: string,
+   parts: readonly string[],
    collations: TableCollations,
 ): Promise<string | null> {
-   const parts = tablePathParts(tablePath, connection.dialectName) ?? [];
    const read = defaultCollationRead(connection.dialectName, parts);
    if (read === "fromCollations") return collations.defaultCollation ?? null;
    if (!read) return null;
    try {
       return read.judge(await catalogRows(connection, read.sql));
    } catch (err) {
-      logger.warn("default collation did not read", { tablePath, err });
+      logger.warn("default collation did not read", {
+         code: errorCodeOf(err),
+      });
       return null;
    }
 }
 
-/** Rows of Publisher's own catalog read, admitted past a locked DuckDB gate. */
+/**
+ * Rows of Publisher's own catalog read, admitted past a locked DuckDB gate
+ * (the table it names was held to the gate's refusal first), under
+ * `signal` when one is given.
+ */
 async function catalogRows(
    connection: ReadConnection,
    sql: string,
+   signal?: AbortSignal,
 ): Promise<Row[]> {
    const result = await runAsInternalStatement(sql, () =>
-      connection.runSQL(sql, { rowLimit: NATIVE_SCHEMA_ROW_LIMIT }),
+      connection.runSQL(sql, {
+         rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
+         ...(signal ? { abortSignal: signal } : {}),
+      }),
    );
    return (result.rows ?? []) as Row[];
 }
@@ -270,22 +352,34 @@ async function catalogRows(
 export async function readTableStats(
    request: TableMetadataRequest,
 ): Promise<TableStats> {
-   const { connection, tablePath } = request;
+   const { connection } = request;
    const dialect = connection.dialectName;
-   if (!readsTableMetadata(dialect)) return unsupported(request, "Table stats");
-   const parts = tablePathParts(tablePath, dialect);
-   const read = parts ? tableStatsRead(dialect, parts) : undefined;
-   if (!parts || !read) {
-      throw new TableNotFoundError(`Table ${tablePath} not found`);
+   if (!readsTableMetadata(dialect)) {
+      return unsupported(request, dialectNotRead(request, "Table stats"));
+   }
+   const { parts } = resolvedTable(request);
+   const read = tableStatsRead(dialect, parts);
+   if (!read) {
+      throw new TableNotFoundError(`Table ${request.tablePath} not found`);
+   }
+   const kind = await relationKindOf(request, parts);
+   if (kind !== undefined && kind !== "table" && read.method === "counted") {
+      return unsupported(request, `Stats are not read for a ${kind}`);
+   }
+   if (read.method === "counted" && request.countRows === false) {
+      return unsupported(
+         request,
+         "This connection's row count is counted, which only the stats route does on request",
+      );
    }
    const base = {
       status: "answered" as const,
-      resource: tablePath,
+      resource: request.tablePath,
       asOf: asOfOf(request),
    };
    let rows: Row[];
    try {
-      rows = await catalogRows(connection, read.sql);
+      rows = await catalogRows(connection, read.sql, request.signal);
    } catch (err) {
       // BigQuery: an account refused the dataset's `__TABLES__` may still
       // read the table's own metadata.
@@ -293,27 +387,48 @@ export async function readTableStats(
          ? await bigqueryTableGetStats(connection, parts)
          : undefined;
       if (!viaTableGet) throw err;
-      return { ...base, method: "catalog", ...viaTableGet };
+      return "notATable" in viaTableGet
+         ? unsupported(
+              request,
+              `Stats are not read for a ${viaTableGet.notATable}`,
+           )
+         : { ...base, method: "catalog", ...viaTableGet };
    }
    const found = read.read(rows);
    if (found === "not_found") {
-      throw new TableNotFoundError(`Table ${tablePath} not found`);
+      throw new TableNotFoundError(`Table ${request.tablePath} not found`);
    }
    if (found === "ambiguous") {
       throw new TableNotFoundError(
-         `Table ${tablePath} names more than one table; qualify it`,
+         `Table ${request.tablePath} names more than one table; qualify it`,
+      );
+   }
+   if ("notATable" in found) {
+      return unsupported(
+         request,
+         `Stats are not read for a ${found.notATable}`,
       );
    }
    return { ...base, method: read.method, ...found };
 }
 
-/** BigQuery's stats from `tables.get`, or undefined when that call fails. */
+/** The `tables.get` types whose row counts are their own. */
+const BIGQUERY_STORED_TYPES = new Set(["TABLE", "SNAPSHOT", "CLONE"]);
+
+/**
+ * BigQuery's stats from `tables.get`, or undefined when that call fails: a
+ * view's or an external table's are not its own.
+ */
 async function bigqueryTableGetStats(
    connection: ReadConnection,
    parts: readonly string[],
-): Promise<StatsNumbers | undefined> {
+): Promise<StatsNumbers | { notATable: string } | undefined> {
    try {
       const table = await bigqueryTableGet(connection, parts);
+      const type = String(table.type ?? "TABLE");
+      if (!BIGQUERY_STORED_TYPES.has(type)) {
+         return { notATable: type.toLowerCase().replace(/_/g, " ") };
+      }
       return {
          rowCount: catalogNumber(table.numRows),
          bytes: catalogNumber(table.numBytes),

@@ -55,6 +55,7 @@ import { managedSchemas } from "../service/connection_type";
 import {
    managedCatalogMessage,
    managedCatalogRefusal,
+   managedTablePathRefusal,
 } from "../service/managed_catalog_scope";
 import { assertSingleSelect } from "../service/single_select";
 import {
@@ -64,8 +65,16 @@ import {
    type PendingStatementUsage,
 } from "../service/statement_usage";
 import { ConnectionService } from "../service/connection_service";
-import { readColumnMetadata, readTableStats } from "../service/materialization";
-import { tablePathParts } from "../service/quoting";
+import {
+   readColumnMetadata,
+   readTableStats,
+   statsCountRows,
+} from "../service/materialization";
+import {
+   foldedTablePathParts,
+   quotePathParts,
+   tablePathParts,
+} from "../service/quoting";
 import {
    columnsOfSchema,
    forwardedTableMetadata,
@@ -282,6 +291,33 @@ async function assertManagedCatalogScope(
 }
 
 /**
+ * Refuse a metadata read on a managed connection of a table outside the
+ * schemas it may read, as its `.table()` read is refused
+ * (managed_catalog_scope.ts): the path checked is the one read, its parts
+ * folded and re-quoted as the read re-quotes them.
+ */
+async function assertManagedTableScope(
+   connectionName: string,
+   tablePath: string,
+   dialect: string,
+   schemas: ReadonlySet<string>,
+): Promise<void> {
+   const parts = foldedTablePathParts(tablePath, dialect);
+   const refused = parts
+      ? await managedTablePathRefusal(
+           quotePathParts(parts, dialect),
+           connectionName,
+           schemas,
+        )
+      : "a table path it cannot read";
+   if (refused) {
+      throw new BadRequestError(
+         managedCatalogMessage("A table read", connectionName, refused),
+      );
+   }
+}
+
+/**
  * `refusal` marked managed when its URL lies under a data path `environment`
  * configures (StorageAccessDeniedError.managed).
  */
@@ -357,22 +393,28 @@ async function metered<T>(
  * connection's path as it is. db-publisher sends `tablePath.split('.')[0]`
  * as the schema, so `table('t')` arrives as schema `t`, which reads the
  * catalog's default schema; a `schema.table` path gains the catalog; a path
- * of three or more parts, or one already under the catalog, is kept.
+ * of three or more parts, or one already under the catalog, is kept. Parts
+ * are counted as `dialect` parses them, so a quoted part holding a dot is
+ * one part.
  */
 function catalogTablePath(
    connection: ApiConnection,
    connectionName: string,
    schemaName: string,
    tablePath: string,
+   dialect: string,
 ): string {
    if (connection.type !== "ducklake") return tablePath;
-   const parts = tablePath.split(".").length;
+   const parsed = tablePathParts(tablePath, dialect);
+   const parts = parsed?.length ?? tablePath.split(".").length;
    if (parts === 1) {
       return schemaName === tablePath
          ? `${connectionName}.${tablePath}`
          : `${connectionName}.${schemaName}.${tablePath}`;
    }
-   return parts === 2 && !tablePath.startsWith(connectionName)
+   const underCatalog =
+      tablePath.startsWith(connectionName) || parsed?.[0] === connectionName;
+   return parts === 2 && !underCatalog
       ? `${connectionName}.${tablePath}`
       : tablePath;
 }
@@ -394,10 +436,25 @@ function metadataTablePath(
       connectionName,
       schemaName,
       tablePath,
+      dialect,
    );
    if (catalogued !== tablePath) return catalogued;
    const parts = tablePathParts(tablePath, dialect) ?? [tablePath];
    return parts.length === 1 ? `${schemaName}.${tablePath}` : tablePath;
+}
+
+/** How a caller asks for a metadata operation, beyond the table it names. */
+export interface TableMetadataOptions {
+   /**
+    * False: a connection whose stats are counted (DuckDB) answers
+    * `unsupported` rather than count. The REST route counts; the MCP table
+    * tier does not.
+    */
+   countRows?: boolean;
+   /** Who asked, for the access record a counted stats answer writes. */
+   identity?: AccessIdentity;
+   /** Aborted when the caller goes away. */
+   signal?: AbortSignal;
 }
 
 export class ConnectionController {
@@ -896,6 +953,7 @@ export class ConnectionController {
          connectionName,
          schemaName,
          tablePath,
+         malloyConnection.dialectName,
       );
 
       if (connection.type === "duckdb") {
@@ -959,19 +1017,22 @@ export class ConnectionController {
       tablePath: string,
       packageName?: string,
       versionId: VersionRef = VersionRef.LATEST,
+      options: TableMetadataOptions = {},
    ): Promise<ApiTableColumnMetadata> {
       return (await this.tableMetadata(
          "column-metadata",
-         environmentName,
-         connectionName,
-         schemaName,
-         tablePath,
+         { environmentName, connectionName, schemaName, tablePath },
          packageName,
          versionId,
+         options,
       )) as ApiTableColumnMetadata;
    }
 
-   /** A table's row count, bytes and last modification. Never a row. */
+   /**
+    * A table's row count, bytes and last modification. Never a row; on a
+    * connection whose stats count (DuckDB), the count reads the table, so
+    * that answer writes an access record, `ungated` as raw SQL's does.
+    */
    public async getTableStats(
       environmentName: string,
       connectionName: string,
@@ -979,37 +1040,45 @@ export class ConnectionController {
       tablePath: string,
       packageName?: string,
       versionId: VersionRef = VersionRef.LATEST,
+      options: TableMetadataOptions = {},
    ): Promise<ApiTableStats> {
       return (await this.tableMetadata(
          "stats",
-         environmentName,
-         connectionName,
-         schemaName,
-         tablePath,
+         { environmentName, connectionName, schemaName, tablePath },
          packageName,
          versionId,
+         options,
       )) as ApiTableStats;
    }
 
    /**
-    * One metadata operation: forwarded by a `publisher` proxy connection to
-    * its remote, answered by any other from Publisher's own catalog reads
-    * (materialization/run/table_metadata_read.ts) over the table's path, a
-    * bare name qualified by `schemaName` as the listing qualifies it.
+    * One metadata operation, admitted like a query: forwarded by a
+    * `publisher` proxy connection to its remote, answered by any other from
+    * Publisher's own catalog reads (materialization/run/table_metadata_read.ts)
+    * over the table's path, a bare name qualified by `schemaName` as the
+    * listing qualifies it. On a managed connection the path is held to the
+    * schemas it may read, as `getTable`'s `.table()` read is, before anything
+    * runs; the reads hold a DuckDB path to the locked gate's refusal and to
+    * the relations the catalog lists. Each runs under the query timeout.
     */
    private async tableMetadata(
       operation: "column-metadata" | "stats",
-      environmentName: string,
-      connectionName: string,
-      schemaName: string,
-      tablePath: string,
+      target: {
+         environmentName: string;
+         connectionName: string;
+         schemaName: string;
+         tablePath: string;
+      },
       packageName: string | undefined,
       versionId: VersionRef,
+      options: TableMetadataOptions,
    ): Promise<ApiTableColumnMetadata | ApiTableStats> {
+      const { environmentName, connectionName, schemaName, tablePath } = target;
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
          false,
       );
+      environment.assertCanAdmitQuery();
       const connection = this.getApiConnectionForLookup(
          environment,
          connectionName,
@@ -1024,21 +1093,57 @@ export class ConnectionController {
          packageName,
          versionId,
       );
-      const request = {
-         connection: malloyConnection,
-         connectionType: connection.type,
-         tablePath: metadataTablePath(
-            connection,
+      const dialect = malloyConnection.dialectName;
+      const resolved = metadataTablePath(
+         connection,
+         connectionName,
+         schemaName,
+         tablePath,
+         dialect,
+      );
+      if (this.isManagedConnection(environment, connectionName)) {
+         await assertManagedTableScope(
             connectionName,
-            schemaName,
-            tablePath,
-            malloyConnection.dialectName,
-         ),
-      };
-      return withDatabaseAccessClassified(() =>
-         operation === "stats"
-            ? readTableStats(request)
-            : readColumnMetadata(request),
+            resolved,
+            dialect,
+            this.configuredManagedSchemas(environment, connectionName),
+         );
+      }
+      const read = () =>
+         runWithQueryTimeout(
+            (signal) => {
+               const request = {
+                  connection: malloyConnection,
+                  connectionType: connection.type,
+                  tablePath: resolved,
+                  signal,
+                  ...(options.countRows === false ? { countRows: false } : {}),
+               };
+               return withDatabaseAccessClassified(() =>
+                  operation === "stats"
+                     ? readTableStats(request)
+                     : readColumnMetadata(request),
+               );
+            },
+            getQueryTimeoutMs(),
+            options.signal,
+         );
+      const counts =
+         operation === "stats" &&
+         options.countRows !== false &&
+         statsCountRows(dialect);
+      if (!counts) return read();
+      return withAccessRecord(
+         {
+            environment: environmentName,
+            package: packageName ?? "",
+            connection: connectionName,
+            adHoc: true,
+            decision: "ungated",
+            ...options.identity,
+         },
+         options.signal,
+         read,
       );
    }
 

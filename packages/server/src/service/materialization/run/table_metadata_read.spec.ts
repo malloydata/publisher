@@ -6,6 +6,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import { TableNotFoundError } from "../../../errors";
 import { readColumnMetadata, readTableStats } from "./table_metadata_read";
+import { bigqueryTableGetColumns } from "../domain/collation";
 import { defaultCollationRead, tableStatsRead } from "./warehouse_sql";
 
 /**
@@ -285,7 +286,7 @@ describe("BigQuery", () => {
          lastModified: "2025-11-28T12:00:00.000Z",
       });
       expect(sent).toEqual([
-         "SELECT row_count, size_bytes, last_modified_time FROM `sales`.__TABLES__ WHERE table_id = 'orders'",
+         "SELECT row_count, size_bytes, last_modified_time, type FROM `sales`.__TABLES__ WHERE table_id = 'orders'",
       ]);
    });
 });
@@ -359,7 +360,7 @@ describe("the statements", () => {
          `to_regclass('"s''x"."t''y"')`,
       );
       expect(tableStatsRead("snowflake", parts)?.sql).toContain(
-         "lower('t''y')",
+         "table_name = 't''y' AND table_schema = 's''x'",
       );
       const bq = defaultCollationRead("standardsql", ["d", "t'y"]);
       expect(typeof bq === "object" && bq.sql).toContain("'t\\'y'");
@@ -373,34 +374,96 @@ describe("the statements", () => {
 
    it("give Postgres's estimate a band of its catalog's estimates", () => {
       const read = tableStatsRead("postgres", ["public", "t"])!;
+      const row = (r: Record<string, unknown>) => [
+         { kind: "r", leaves: 1, analyzed: 1, counted: 1, ...r },
+      ];
       expect(
-         read.read([
-            {
+         read.read(
+            row({
                reltuples: 1000,
-               relpages: 10,
-               pages: 12,
-               bytes: 98304,
+               scaled: 1200,
                live: 1100,
-            },
-         ]),
+               heap: 98304,
+               bytes: 98304,
+            }),
+         ),
       ).toEqual({
          rowCount: 1200,
          rowCountBand: { low: 1000, high: 1200 },
          bytes: 98304,
          lastModified: null,
       });
-      // Never analyzed: reltuples -1, so only the collector's count.
+      // Never analyzed, with pages and no live count: nothing to say.
       expect(
-         read.read([
-            { reltuples: -1, relpages: 0, pages: 0, bytes: 8192, live: 5 },
-         ]),
+         read.read(
+            row({ analyzed: 0, counted: 1, live: 0, heap: 8192, bytes: 8192 }),
+         ),
+      ).toEqual({ rowCount: null, bytes: 8192, lastModified: null });
+      // A partitioned parent, one leaf not analyzed: the collector's count.
+      expect(
+         read.read(
+            row({
+               kind: "p",
+               leaves: 2,
+               analyzed: 1,
+               counted: 2,
+               reltuples: 10,
+               live: 30,
+               heap: 16384,
+               bytes: 16384,
+            }),
+         ),
       ).toEqual({
-         rowCount: 5,
-         rowCountBand: { low: 5, high: 5 },
-         bytes: 8192,
+         rowCount: 30,
+         rowCountBand: { low: 30, high: 30 },
+         bytes: 16384,
          lastModified: null,
       });
+      expect(read.read([{ kind: "i" }])).toEqual({ notATable: "index" });
+      expect(read.read([{ kind: "S" }])).toEqual({ notATable: "sequence" });
+      expect(read.read([{ kind: "v" }])).toEqual({ notATable: "view" });
       expect(read.read([])).toBe("not_found");
+   });
+
+   it("read BigQuery's and Snowflake's views as having no stats", () => {
+      expect(
+         tableStatsRead("standardsql", ["d", "v"])!.read([
+            { row_count: 0, type: 2 },
+         ]),
+      ).toEqual({ notATable: "view" });
+      expect(
+         tableStatsRead("snowflake", ["S", "V"])!.read([
+            { table_type: "VIEW" },
+         ]),
+      ).toEqual({ notATable: "view" });
+   });
+});
+
+describe("BigQuery tables.get types", () => {
+   it("spells them as INFORMATION_SCHEMA does", () => {
+      expect(
+         bigqueryTableGetColumns({
+            schema: {
+               fields: [
+                  {
+                     name: "r",
+                     type: "RANGE",
+                     rangeElementType: { type: "DATE" },
+                  },
+                  {
+                     name: "s",
+                     type: "RECORD",
+                     fields: [{ name: "a", type: "INTEGER" }],
+                  },
+                  { name: "n", type: "NUMERIC", precision: "10", scale: "2" },
+               ],
+            },
+         }).columns,
+      ).toEqual([
+         { name: "r", nativeType: "RANGE<DATE>" },
+         { name: "s", nativeType: "STRUCT<a INT64>" },
+         { name: "n", nativeType: "NUMERIC(10, 2)" },
+      ]);
    });
 });
 
@@ -425,6 +488,26 @@ describe.skipIf(!PG_URL)("Postgres", () => {
          `INSERT INTO ${schema}.orders SELECT g, '${ROW_VALUE}', 'c' FROM generate_series(1, 500) g`,
       );
       await pg.runSQL(`ANALYZE ${schema}.orders`);
+      await pg.runSQL(
+         `CREATE TABLE ${schema}.parted (id int) PARTITION BY RANGE (id)`,
+      );
+      await pg.runSQL(
+         `CREATE TABLE ${schema}.parted_a PARTITION OF ${schema}.parted FOR VALUES FROM (0) TO (3000)`,
+      );
+      await pg.runSQL(
+         `CREATE TABLE ${schema}.parted_b PARTITION OF ${schema}.parted FOR VALUES FROM (3000) TO (100000)`,
+      );
+      await pg.runSQL(
+         `INSERT INTO ${schema}.parted SELECT g FROM generate_series(1, 5000) g`,
+      );
+      await pg.runSQL(`ANALYZE ${schema}.parted`);
+      await pg.runSQL(
+         `CREATE VIEW ${schema}.v AS SELECT * FROM ${schema}.orders`,
+      );
+      await pg.runSQL(`CREATE TABLE ${schema}."Mixed" (id int)`);
+      await pg.runSQL(`CREATE TABLE ${schema}.lower_only (id int)`);
+      await pg.runSQL(`CREATE INDEX idx_orders ON ${schema}.orders (id)`);
+      await pg.runSQL(`CREATE SEQUENCE ${schema}.seq1`);
    });
    afterAll(async () => {
       await pg.runSQL(`DROP SCHEMA ${schema} CASCADE`);
@@ -468,9 +551,59 @@ describe.skipIf(!PG_URL)("Postgres", () => {
       expect(answer.bytes).toBeGreaterThan(0);
    });
 
-   it("throws a not-found for a table that is not there", async () => {
+   it("sums a partitioned table's partitions", async () => {
+      const answer = await readTableStats({
+         connection: pg,
+         tablePath: `${schema}.parted`,
+      });
+      expect(answer).toMatchObject({ status: "answered", rowCount: 5000 });
+      expect(answer.bytes).toBeGreaterThan(0);
+   });
+
+   it("answers unsupported for a view's, an index's or a sequence's stats", async () => {
+      for (const t of ["v", "idx_orders", "seq1"]) {
+         const answer = await readTableStats({
+            connection: pg,
+            tablePath: `${schema}.${t}`,
+         });
+         expect(answer.status).toBe("unsupported");
+      }
+      for (const t of ["idx_orders", "seq1"]) {
+         const answer = await readColumnMetadata({
+            connection: pg,
+            tablePath: `${schema}.${t}`,
+         });
+         expect(answer.status).toBe("unsupported");
+      }
+   });
+
+   it("folds an unquoted name as Postgres does, and keeps a quoted one", async () => {
+      expect(
+         (
+            await readColumnMetadata({
+               connection: pg,
+               tablePath: `${schema}."Mixed"`,
+            })
+         ).status,
+      ).toBe("answered");
+      expect(
+         (
+            await readColumnMetadata({
+               connection: pg,
+               tablePath: `${schema}.LOWER_ONLY`,
+            })
+         ).status,
+      ).toBe("answered");
       await expect(
-         readTableStats({ connection: pg, tablePath: `${schema}.nope` }),
+         readColumnMetadata({ connection: pg, tablePath: `${schema}.Mixed` }),
       ).rejects.toBeInstanceOf(TableNotFoundError);
+   });
+
+   it("throws a not-found for a table that is not there, or a name that is not one", async () => {
+      for (const t of [`${schema}.nope`, `${schema}.orders'); SELECT 1; --`]) {
+         await expect(
+            readTableStats({ connection: pg, tablePath: t }),
+         ).rejects.toBeInstanceOf(TableNotFoundError);
+      }
    });
 });

@@ -355,7 +355,19 @@ GET /api/v0/environments/{env}/connections/{conn}/schemas/{schema}/tables/{table
 `{schema}` qualifies. Both also answer under
 `…/packages/{pkg}/connections/{conn}/…` (the per-package `duckdb` sandbox) and
 on the legacy `/api/v0/projects/{p}/connections/{c}/…` path. The
-`search_database_schema` MCP tool returns both when given a `tableName`.
+`search_database_schema` MCP tool returns both when given a `tableName`, but
+never counts rows: on DuckDB its stats answer `unsupported`, and the stats route
+counts on request.
+
+A table is read as the warehouse resolves it: an unquoted name is folded as the
+dialect folds it (Postgres lower-cases, Snowflake upper-cases), a quoted one is
+kept. It is held to what the connection's own reads allow, as `get-table` is: a
+`managed` DuckLake connection answers only for its `main` schema and its
+`readableSchemas`, and a DuckDB connection only for a table or view its catalog
+lists as its own, so a path never reads a file or one of DuckDB's own relations.
+Both routes are admitted like a query and run under the query timeout, and on
+DuckDB, whose catalog keeps no exact row count, a stats answer counts the table
+and writes an access record with `decision: "ungated"`, as raw SQL does.
 
 ```json
 {
@@ -401,10 +413,10 @@ on the legacy `/api/v0/projects/{p}/connections/{c}/…` path. The
 
 | Connection                    | Column metadata                                                     | Stats                                                                     |
 | ----------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| Postgres                      | `pg_attribute` types and collations; the database default           | `reltuples` (banded), total relation size; no last-modified               |
-| BigQuery                      | the dataset's `INFORMATION_SCHEMA`; the table's default collation   | the dataset's `__TABLES__`: exact rows, bytes, last modified              |
-| DuckDB, MotherDuck, DuckLake  | `DESCRIBE` and the table's definition; the session's default        | `count(*)` (`method: "counted"`)                                          |
-| Snowflake                     | `information_schema.columns` types; `collationUnsupported`          | `INFORMATION_SCHEMA.TABLES` `ROW_COUNT`, `BYTES`, `LAST_ALTERED`          |
+| Postgres                      | `pg_attribute` types and collations; the database default; not for an index or a sequence | `reltuples` (banded), total relation size, a partitioned table's partitions summed; a table, partitioned table or materialized view only; no last-modified |
+| BigQuery                      | the dataset's `INFORMATION_SCHEMA`; the table's default collation   | the dataset's `__TABLES__`: exact rows, bytes, last modified; not for a view or an external table |
+| DuckDB, MotherDuck, DuckLake  | `DESCRIBE` and the table's definition; the session's default; a table or view the catalog lists | `count(*)` (`method: "counted"`) of a table the catalog lists |
+| Snowflake                     | `information_schema.columns` types; `collationUnsupported`          | `INFORMATION_SCHEMA.TABLES` `ROW_COUNT`, `BYTES`, `LAST_ALTERED`, for a base table |
 | `publisher` proxy             | forwarded to the remote, `method: "host"`                           | forwarded to the remote, `method: "host"`                                 |
 | any other                     | `unsupported`                                                       | `unsupported`                                                             |
 
@@ -416,8 +428,9 @@ access only), both fall back to the table's `tables.get`, which needs only
 `method: "catalog"`.
 
 A `publisher` proxy forwards both to `{connectionUri}/schemas/{schema}/tables/{table}/column-metadata`
-and `/stats`. The remote's answer is relayed with its own fields only; a remote
-that does not serve the route answers `unsupported`.
+and `/stats`. The remote's answer, read up to 1 MB, is relayed with its
+documented fields only, each of its documented type and strings bounded; a
+remote that does not serve the route answers `unsupported`.
 
 ## Reaching a database through an SSH bastion (`proxy`)
 

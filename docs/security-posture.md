@@ -43,6 +43,11 @@ stands in front of Publisher and does all of the following:
    untrusted callers.
 4. Blocks the routes a gated package's callers must not use:
    - raw SQL against a connection;
+   - a connection's table metadata routes (`…/connections/{connectionName}/schemas/{schemaName}/tables/{tablePath}/column-metadata`
+     and `…/stats`, on every prefix, from the release that adds them). They return no row value,
+     but they describe any table the connection can read, the model's gates aside: its columns and
+     types, and its size. On DuckDB the row count is counted from the table, so that answer writes
+     an access record with `decision: "ungated"`, as raw SQL's does;
    - `/compile` at `file` or `package` scope, and the MCP `compile_model` tool at the same scopes;
    - the `x-publisher-bypass-authorize` header;
    - the operator write routes: creating, updating or deleting an environment or package, writing a

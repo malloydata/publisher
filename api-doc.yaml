@@ -882,7 +882,11 @@ paths:
         bytes and last modification time, each null where the catalog does not
         record it. `method` says how the numbers were read; `rowCountBand`
         appears only where the row count is an estimate (Postgres
-        `reltuples`). Metadata only: no field holds a row value. Answered for
+        `reltuples`). Only a table has stats (on Postgres a partitioned table,
+        its partitions summed, or a materialized view too); a view, an index
+        or an external table answers `unsupported`. On DuckDB the row count
+        is counted, and that answer writes an access record with
+        `decision: "ungated"`. Metadata only: no field holds a row value. Answered for
         Postgres, BigQuery, DuckDB, MotherDuck, DuckLake and Snowflake
         connections; any other answers `status` `unsupported`. A `publisher`
         proxy connection forwards the request and relays the answer with
@@ -1431,7 +1435,11 @@ paths:
         bytes and last modification time, each null where the catalog does not
         record it. `method` says how the numbers were read; `rowCountBand`
         appears only where the row count is an estimate (Postgres
-        `reltuples`). Metadata only: no field holds a row value. Answered for
+        `reltuples`). Only a table has stats (on Postgres a partitioned table,
+        its partitions summed, or a materialized view too); a view, an index
+        or an external table answers `unsupported`. On DuckDB the row count
+        is counted, and that answer writes an access record with
+        `decision: "ungated"`. Metadata only: no field holds a row value. Answered for
         Postgres, BigQuery, DuckDB, MotherDuck, DuckLake and Snowflake
         connections; any other answers `status` `unsupported`. A `publisher`
         proxy connection forwards the request and relays the answer with

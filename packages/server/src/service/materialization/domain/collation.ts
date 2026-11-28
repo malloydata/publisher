@@ -194,6 +194,7 @@ interface BigQueryTableGetField {
    maxLength?: string;
    precision?: string;
    scale?: string;
+   rangeElementType?: { type?: string };
    fields?: BigQueryTableGetField[];
 }
 
@@ -209,12 +210,15 @@ const BQ_STANDARD_TYPES: Readonly<Record<string, string>> = {
  * A `tables.get` field's type as `INFORMATION_SCHEMA.COLUMNS.data_type`
  * spells it: standard names (`INT64`, not `INTEGER`), a parameterized
  * `STRING(10)` or `NUMERIC(10, 2)`, a record as `STRUCT<name TYPE, ...>`,
- * and a repeated field as `ARRAY<...>`.
+ * a range as `RANGE<DATE>`, and a repeated field as `ARRAY<...>`.
  */
 function bigqueryFieldType(field: BigQueryTableGetField): string {
    const raw = (field.type ?? "").toUpperCase();
    let type = BQ_STANDARD_TYPES[raw] ?? raw;
-   if (type === "STRUCT") {
+   if (type === "RANGE") {
+      const element = (field.rangeElementType?.type ?? "").toUpperCase();
+      type = `RANGE<${BQ_STANDARD_TYPES[element] ?? element}>`;
+   } else if (type === "STRUCT") {
       type = `STRUCT<${(field.fields ?? [])
          .map((f) => `${f.name ?? ""} ${bigqueryFieldType(f)}`)
          .join(", ")}>`;

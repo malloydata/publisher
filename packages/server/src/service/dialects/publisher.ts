@@ -129,6 +129,8 @@ function redactUrlCredentials(url: string): string {
 async function fetchFromPublisherDataplane<T>(
    connection: ApiConnection,
    pathSuffix: string,
+   /** Most bytes of the answer read; absent, the whole answer. */
+   maxBytes?: number,
 ): Promise<T> {
    const publisher = connection.publisherConnection;
    // Type-narrowing guard only; the user-facing validation is
@@ -175,7 +177,11 @@ async function fetchFromPublisherDataplane<T>(
          body,
       );
    }
-   return (await response.json()) as T;
+   return (
+      maxBytes === undefined
+         ? await response.json()
+         : await boundedJson(response, maxBytes)
+   ) as T;
 }
 
 /** A dataplane request the remote answered with an error status. */
@@ -189,52 +195,123 @@ class PublisherDataplaneError extends Error {
    }
 }
 
-/** The fields a relayed metadata answer may carry: none can hold a row. */
-const METADATA_FIELDS = [
-   "status",
-   "reason",
-   "resource",
-   "asOf",
-   "columns",
-   "defaultCollation",
-   "collationUnsupported",
-   "rowCount",
-   "rowCountBand",
-   "bytes",
-   "lastModified",
-] as const;
+/** Most bytes of a remote's metadata answer read; a longer one is refused. */
+const METADATA_MAX_BYTES = 1_000_000;
 
-/** The fields a relayed column may carry. */
-const COLUMN_FIELDS = [
-   "name",
-   "nativeType",
-   "collation",
-   "storedAsDouble",
-] as const;
+/** Most columns, and most characters of any string, a relayed answer keeps. */
+const METADATA_MAX_COLUMNS = 10_000;
+const METADATA_MAX_STRING = 1_000;
 
-/** `value`'s own `fields`, and nothing else. */
-function picked(
-   value: unknown,
-   fields: readonly string[],
-): Record<string, unknown> {
-   const out: Record<string, unknown> = {};
-   if (value === null || typeof value !== "object") return out;
-   for (const f of fields) {
-      if (Object.hasOwn(value, f)) {
-         out[f] = (value as Record<string, unknown>)[f];
-      }
+/** The statuses a relayed answer may carry. */
+const STATUSES = new Set(["answered", "unsupported"]);
+
+/** `value` if it is a string, cut to {@link METADATA_MAX_STRING}; else undefined. */
+function boundedString(value: unknown): string | undefined {
+   return typeof value === "string"
+      ? value.slice(0, METADATA_MAX_STRING)
+      : undefined;
+}
+
+/** `value` if it is a finite, non-negative integer; else undefined. */
+function count(value: unknown): number | undefined {
+   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+      ? value
+      : undefined;
+}
+
+/** `value` as an ISO instant, or undefined when it is not one. */
+function instant(value: unknown): string | undefined {
+   const s = boundedString(value);
+   return s !== undefined && !Number.isNaN(Date.parse(s)) ? s : undefined;
+}
+
+/** A relayed column, its documented fields type-checked, or undefined. */
+function relayedColumn(value: unknown): Record<string, unknown> | undefined {
+   if (value === null || typeof value !== "object" || Array.isArray(value)) {
+      return undefined;
    }
-   return out;
+   const c = value as Record<string, unknown>;
+   const name = boundedString(c.name);
+   const nativeType = boundedString(c.nativeType);
+   if (name === undefined || nativeType === undefined) return undefined;
+   const collation = c.collation === null ? null : boundedString(c.collation);
+   return {
+      name,
+      nativeType,
+      ...(collation !== undefined ? { collation } : {}),
+      ...(c.storedAsDouble === true ? { storedAsDouble: true } : {}),
+   };
+}
+
+/**
+ * A remote's metadata answer kept to the operation's documented fields, each
+ * value type-checked (numbers as non-negative integers, strings bounded, the
+ * band exactly `{low, high}`, `columns` an array of the documented column
+ * shape): a field of another shape is dropped, so nothing the remote sends
+ * can carry a row through.
+ */
+function relayedMetadata(
+   answer: unknown,
+   tablePath: string,
+): ApiTableColumnMetadata | ApiTableStats {
+   const a =
+      answer !== null && typeof answer === "object" && !Array.isArray(answer)
+         ? (answer as Record<string, unknown>)
+         : {};
+   const out: Record<string, unknown> = {
+      status:
+         typeof a.status === "string" && STATUSES.has(a.status)
+            ? a.status
+            : "answered",
+      resource: boundedString(a.resource) ?? tablePath,
+      method: "host",
+      asOf: instant(a.asOf) ?? new Date().toISOString(),
+   };
+   const reason = boundedString(a.reason);
+   if (reason !== undefined) out.reason = reason;
+   const unsupportedCollation = boundedString(a.collationUnsupported);
+   if (unsupportedCollation !== undefined) {
+      out.collationUnsupported = unsupportedCollation;
+   }
+   if (a.defaultCollation === null) out.defaultCollation = null;
+   else if (boundedString(a.defaultCollation) !== undefined) {
+      out.defaultCollation = boundedString(a.defaultCollation);
+   }
+   if (Array.isArray(a.columns)) {
+      out.columns = a.columns
+         .slice(0, METADATA_MAX_COLUMNS)
+         .map(relayedColumn)
+         .filter((c) => c !== undefined);
+   }
+   for (const key of ["rowCount", "bytes"] as const) {
+      if (a[key] === null) out[key] = null;
+      else if (count(a[key]) !== undefined) out[key] = count(a[key]);
+   }
+   if (a.lastModified === null) out.lastModified = null;
+   else if (instant(a.lastModified) !== undefined) {
+      out.lastModified = instant(a.lastModified);
+   }
+   const band = a.rowCountBand as Record<string, unknown> | null | undefined;
+   if (
+      band !== null &&
+      typeof band === "object" &&
+      count(band.low) !== undefined &&
+      count(band.high) !== undefined
+   ) {
+      out.rowCountBand = { low: band.low, high: band.high };
+   }
+   return out as ApiTableColumnMetadata | ApiTableStats;
 }
 
 /**
  * A table's column metadata or stats, forwarded to the remote connection
  * over the same path shape (`.../schemas/{s}/tables/{t}/<operation>`): the
- * remote answers with its own credentials, and its answer is relayed with
- * `method: "host"`, kept to the operation's own fields so nothing else it
- * sends is passed on. A remote that does not serve the operation (a 404 or
- * 405 whose body is not JSON, as an unmatched route answers) reads as
- * `unsupported`; any other failure is relayed as a listing's is.
+ * remote answers with its own credentials, and its answer, read up to
+ * {@link METADATA_MAX_BYTES}, is relayed with `method: "host"`, kept to the
+ * operation's fields with their documented types ({@link relayedMetadata}).
+ * A remote that does not serve the operation (a 404 or 405 whose body is not
+ * JSON, as an unmatched route answers) reads as `unsupported`; any other
+ * failure is relayed as a listing's is.
  */
 async function tableMetadataForPublisher(
    connection: ApiConnection,
@@ -247,6 +324,7 @@ async function tableMetadataForPublisher(
       answer = await fetchFromPublisherDataplane<unknown>(
          connection,
          `/schemas/${encodeURIComponent(schemaName)}/tables/${encodeURIComponent(tablePath)}/${operation}`,
+         METADATA_MAX_BYTES,
       );
    } catch (error) {
       if (
@@ -264,21 +342,7 @@ async function tableMetadataForPublisher(
       }
       throw error;
    }
-   const relayed = picked(answer, METADATA_FIELDS);
-   if (Array.isArray(relayed.columns)) {
-      relayed.columns = relayed.columns.map((c) => picked(c, COLUMN_FIELDS));
-   }
-   return {
-      ...relayed,
-      status: relayed.status === "unsupported" ? "unsupported" : "answered",
-      resource:
-         typeof relayed.resource === "string" ? relayed.resource : tablePath,
-      asOf:
-         typeof relayed.asOf === "string"
-            ? relayed.asOf
-            : new Date().toISOString(),
-      method: "host",
-   } as ApiTableColumnMetadata | ApiTableStats;
+   return relayedMetadata(answer, tablePath);
 }
 
 /** Whether `text` parses as JSON. */
@@ -289,6 +353,34 @@ function isJson(text: string): boolean {
    } catch {
       return false;
    }
+}
+
+/**
+ * `response`'s body as JSON, read up to `maxBytes`: a longer body is
+ * refused before it is all read.
+ */
+async function boundedJson(
+   response: Response,
+   maxBytes: number,
+): Promise<unknown> {
+   const reader = response.body?.getReader();
+   // A response with no stream to read (a test double's) is read whole.
+   if (!reader) return response.json();
+   const chunks: Uint8Array[] = [];
+   let size = 0;
+   for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+         await reader.cancel().catch(() => undefined);
+         throw new Error(
+            `The remote's answer is larger than ${maxBytes} bytes, which a metadata answer never is`,
+         );
+      }
+      chunks.push(value);
+   }
+   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
 async function getSchemasForPublisher(

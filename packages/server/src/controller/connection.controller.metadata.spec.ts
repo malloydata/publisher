@@ -1,20 +1,35 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { DuckDBInstance } from "@duckdb/node-api";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+import { Client } from "pg";
 import sinon from "sinon";
+import type { components } from "../api";
+import { BadRequestError, TableNotFoundError } from "../errors";
+import { setAccessRecordSink } from "../service/access_record_sink";
+import { buildEnvironmentMalloyConfig } from "../service/connection";
 import type { ConnectionAdmin } from "../service/environment_ports";
+import { installSettings } from "../test_helpers/settings_env";
 import { fakeOf } from "../test_helpers/store_fakes";
 import { ConnectionController } from "./connection.controller";
 
 /**
  * The connection resource's metadata operations through the controller: a
  * direct connection answers from Publisher's catalog reads over the table's
- * path (a bare name qualified by the schema), and a `publisher` proxy
- * connection forwards without opening a Malloy connection.
+ * path (a bare name qualified by the schema), a `publisher` proxy connection
+ * forwards without opening a Malloy connection, and every table is held to
+ * what the connection's own reads allow: a managed connection's readable
+ * schemas, and on a locked DuckDB connection the relations its catalog lists
+ * as its own (no file, no system relation, no DuckLake metadata catalog).
  */
+
+type ApiConnection = components["schemas"]["Connection"];
 
 function controllerOn(
    apiConnection: Record<string, unknown>,
@@ -23,6 +38,7 @@ function controllerOn(
    const controller = new ConnectionController(
       fakeOf<ConnectionAdmin>({
          getEnvironment: sinon.stub().resolves({
+            assertCanAdmitQuery: () => undefined,
             getApiConnection: () => apiConnection,
          }),
       }),
@@ -34,6 +50,16 @@ function controllerOn(
       .stub(internals, "getMalloyConnection")
       .resolves(malloyConnection as Connection);
    return { controller, opened };
+}
+
+/** What `run` threw, by class, or undefined when it answered. */
+async function thrown(run: () => Promise<unknown>): Promise<unknown> {
+   try {
+      await run();
+      return undefined;
+   } catch (error) {
+      return error;
+   }
 }
 
 describe("ConnectionController metadata operations", () => {
@@ -54,6 +80,7 @@ describe("ConnectionController metadata operations", () => {
    afterEach(() => {
       sinon.restore();
       globalThis.fetch = realFetch;
+      setAccessRecordSink(undefined);
    });
 
    it("qualifies a bare table name by its schema on a direct connection", async () => {
@@ -76,13 +103,72 @@ describe("ConnectionController metadata operations", () => {
             { name: "name", nativeType: "VARCHAR", collation: "binary" },
          ],
       });
+   });
+
+   it("writes an ungated access record for a counted stats answer only", async () => {
+      const records: Record<string, unknown>[] = [];
+      setAccessRecordSink({
+         add: (r) => records.push(r as Record<string, unknown>),
+      });
+      const { controller } = controllerOn(
+         { name: "warehouse", type: "duckdb" },
+         duckdb,
+      );
       const stats = await controller.getTableStats(
          "e",
          "warehouse",
          S,
          `${S}.t`,
+         undefined,
+         undefined,
+         { identity: { caller: "alice" } },
       );
       expect(stats).toMatchObject({ method: "counted", rowCount: 2 });
+      await controller.getColumnMetadata("e", "warehouse", S, `${S}.t`);
+      const declined = await controller.getTableStats(
+         "e",
+         "warehouse",
+         S,
+         `${S}.t`,
+         undefined,
+         undefined,
+         { countRows: false },
+      );
+      expect(declined.status).toBe("unsupported");
+      expect(records).toHaveLength(1);
+      expect(records[0]).toMatchObject({
+         event: "access",
+         connection: "warehouse",
+         adHoc: true,
+         decision: "ungated",
+         caller: "alice",
+         outcome: "ok",
+      });
+   });
+
+   it("refuses the request before any read when the server sheds load", async () => {
+      const controller = new ConnectionController(
+         fakeOf<ConnectionAdmin>({
+            getEnvironment: sinon.stub().resolves({
+               assertCanAdmitQuery: () => {
+                  throw new Error("shed");
+               },
+               getApiConnection: () => ({ name: "warehouse", type: "duckdb" }),
+            }),
+         }),
+      );
+      const opened = sinon
+         .stub(
+            controller as unknown as {
+               getMalloyConnection: () => Promise<Connection>;
+            },
+            "getMalloyConnection",
+         )
+         .resolves(duckdb);
+      await expect(
+         controller.getTableStats("e", "warehouse", S, "t"),
+      ).rejects.toThrow("shed");
+      expect(opened.called).toBe(false);
    });
 
    it("forwards a publisher proxy's operations without opening a connection", async () => {
@@ -118,3 +204,204 @@ describe("ConnectionController metadata operations", () => {
       expect(opened.called).toBe(false);
    });
 });
+
+describe("a locked environment DuckDB connection's metadata reads", () => {
+   const root = mkdtempSync(join(tmpdir(), "ccm-locked-"));
+   const outside = mkdtempSync(join(tmpdir(), "ccm-outside-"));
+   let env: ReturnType<typeof buildEnvironmentMalloyConfig>;
+   let controller: ConnectionController;
+   let restoreSettings: () => void;
+   const apiConnection = {
+      name: "shared_duckdb",
+      type: "duckdb",
+      duckdbConnection: {
+         setupSQL:
+            "CREATE TABLE IF NOT EXISTS t1 AS SELECT 1 AS x; CREATE OR REPLACE VIEW v1 AS SELECT x FROM t1",
+      },
+   } as unknown as ApiConnection;
+
+   beforeAll(async () => {
+      restoreSettings = installSettings({
+         env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
+      }).restore;
+      writeFileSync(join(outside, "secret.csv"), "a,b\n1,2\n3,4\n");
+      const envRoot = join(root, "env");
+      mkdirSync(envRoot, { recursive: true });
+      writeFileSync(join(envRoot, "inside.csv"), "a\n1\n2\n");
+      env = buildEnvironmentMalloyConfig([apiConnection], envRoot);
+      const malloy = (await env.malloyConfig.connections.lookupConnection(
+         "shared_duckdb",
+      )) as Connection;
+      ({ controller } = controllerOn(
+         apiConnection as Record<string, unknown>,
+         malloy,
+      ));
+   });
+   afterAll(async () => {
+      sinon.restore();
+      await env?.releaseConnections().catch(() => {});
+      rmSync(root, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+      restoreSettings();
+   });
+
+   it("answers the connection's own table, and a view's columns but not its stats", async () => {
+      expect(
+         await controller.getTableStats("e", "shared_duckdb", "main", "t1"),
+      ).toMatchObject({ status: "answered", method: "counted", rowCount: 1 });
+      expect(
+         await controller.getColumnMetadata("e", "shared_duckdb", "main", "v1"),
+      ).toMatchObject({ status: "answered" });
+      expect(
+         await controller.getTableStats("e", "shared_duckdb", "main", "v1"),
+      ).toMatchObject({ status: "unsupported" });
+   });
+
+   it("never reads a file, inside or outside the root, by a path", async () => {
+      for (const path of [
+         "inside.csv",
+         `"${join(envRootOf(root), "inside")}".csv`,
+         `"${join(outside, "secret")}".csv`,
+      ]) {
+         for (const read of ["getTableStats", "getColumnMetadata"] as const) {
+            const error = await thrown(() =>
+               controller[read]("e", "shared_duckdb", "main", path),
+            );
+            expect(error).toBeInstanceOf(TableNotFoundError);
+         }
+      }
+   });
+
+   it("refuses or does not find DuckDB's system relations", async () => {
+      for (const path of [
+         "pg_catalog.pg_settings",
+         "information_schema.tables",
+         "duckdb_settings",
+      ]) {
+         for (const read of ["getTableStats", "getColumnMetadata"] as const) {
+            const error = await thrown(() =>
+               controller[read]("e", "shared_duckdb", "main", path),
+            );
+            expect(
+               error instanceof BadRequestError ||
+                  error instanceof TableNotFoundError,
+            ).toBe(true);
+         }
+      }
+   });
+});
+
+/** The environment root the locked connection resolves relative files under. */
+function envRootOf(root: string): string {
+   return join(root, "env");
+}
+
+const PG_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
+
+describe.skipIf(!PG_URL)(
+   "a managed DuckLake connection's metadata reads",
+   () => {
+      const schema = `ccm_managed_${process.pid}`;
+      const root = mkdtempSync(join(tmpdir(), "ccm-managed-"));
+      const dataPath = join(root, "data") + "/";
+      let pg: Client;
+      let env: ReturnType<typeof buildEnvironmentMalloyConfig>;
+      let controller: ConnectionController;
+
+      beforeAll(async () => {
+         const u = new URL(PG_URL!);
+         const pgConn = {
+            host: u.hostname,
+            port: Number(u.port || 5432),
+            databaseName: u.pathname.slice(1),
+            userName: decodeURIComponent(u.username),
+            password: decodeURIComponent(u.password),
+         };
+         pg = new Client({ connectionString: PG_URL });
+         await pg.connect();
+         await pg.query(`CREATE SCHEMA "${schema}"`);
+         mkdirSync(dataPath, { recursive: true });
+         const instance = await DuckDBInstance.create(":memory:");
+         const w = await instance.connect();
+         await w.run(
+            "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
+         );
+         await w.run(
+            `ATTACH 'ducklake:postgres:host=${pgConn.host} port=${pgConn.port} dbname=${pgConn.databaseName} user=${pgConn.userName} password=${pgConn.password}' AS c (DATA_PATH '${dataPath}', METADATA_SCHEMA '${schema}')`,
+         );
+         await w.run("SET ducklake_default_data_inlining_row_limit = 0");
+         await w.run(
+            "CREATE TABLE c.main.orders AS SELECT i AS id FROM range(1, 41) t(i)",
+         );
+         await w.run("CREATE SCHEMA c.materialized");
+         await w.run(
+            "CREATE TABLE c.materialized.gated AS SELECT i AS secret_col FROM range(1713) t(i)",
+         );
+         w.closeSync();
+         instance.closeSync();
+
+         const apiConnection = {
+            name: "lake",
+            type: "ducklake",
+            managed: true,
+            ducklakeConnection: {
+               catalog: { postgresConnection: pgConn, metadataSchema: schema },
+               storage: { bucketUrl: dataPath },
+            },
+         } as ApiConnection;
+         const envRoot = join(root, "env");
+         mkdirSync(envRoot, { recursive: true });
+         env = buildEnvironmentMalloyConfig([apiConnection], envRoot);
+         const malloy = (await env.malloyConfig.connections.lookupConnection(
+            "lake",
+         )) as Connection;
+         ({ controller } = controllerOn(
+            apiConnection as Record<string, unknown>,
+            malloy,
+         ));
+      });
+
+      afterAll(async () => {
+         sinon.restore();
+         await env?.releaseConnections().catch(() => {});
+         await pg?.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+         await pg?.end();
+         rmSync(root, { recursive: true, force: true });
+      });
+
+      it("answers a table in main", async () => {
+         expect(
+            await controller.getTableStats("e", "lake", "main", "orders"),
+         ).toMatchObject({ status: "answered", rowCount: 40 });
+      });
+
+      it("refuses a schema outside readableSchemas, as getTable does", async () => {
+         expect(
+            await thrown(() =>
+               controller.getTable("e", "lake", "materialized", "gated"),
+            ),
+         ).toBeDefined();
+         for (const read of ["getTableStats", "getColumnMetadata"] as const) {
+            const error = await thrown(() =>
+               controller[read]("e", "lake", "materialized", "gated"),
+            );
+            expect(error).toBeInstanceOf(BadRequestError);
+            expect(String((error as Error).message)).not.toContain("1713");
+         }
+      });
+
+      it("refuses the DuckLake metadata catalog", async () => {
+         for (const read of ["getTableStats", "getColumnMetadata"] as const) {
+            const error = await thrown(() =>
+               controller[read](
+                  "e",
+                  "lake",
+                  "x",
+                  `__ducklake_metadata_lake.${schema}.ducklake_table`,
+               ),
+            );
+            expect(error).toBeInstanceOf(BadRequestError);
+         }
+      });
+   },
+);

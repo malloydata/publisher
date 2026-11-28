@@ -60,13 +60,17 @@ import {
    registerSearchDatabaseSchemaTool,
 } from "./search_database_schema_tool";
 import { testRetrieval } from "../../test_helpers/test_retrieval";
+import type { QuerySlots } from "../../query_concurrency";
 
 type Handler = (params: Record<string, unknown>) => Promise<{
    isError?: boolean;
    content: Array<{ resource: { text: string } }>;
 }>;
 
-function captureHandler(store: Partial<EnvironmentStore>): Handler {
+function captureHandler(
+   store: Partial<EnvironmentStore>,
+   querySlots?: QuerySlots,
+): Handler {
    let handler: Handler | undefined;
    const fakeServer = {
       registerTool: (_name: string, _config: unknown, h: Handler) => {
@@ -78,6 +82,7 @@ function captureHandler(store: Partial<EnvironmentStore>): Handler {
       store as EnvironmentStore,
       fakeController,
       testRetrieval(store as EnvironmentStore),
+      querySlots,
    );
    if (!handler) throw new Error("handler was not registered");
    return handler;
@@ -441,6 +446,35 @@ describe("tiers 3, 4 and 5 through the handler", () => {
          "sales",
          "sales.customers",
       ]);
+      // Never counts rows here: the stats route counts on request.
+      expect(metadataArgs[0][6]).toEqual({ countRows: false });
+   });
+
+   it("tier 5 holds a query slot for each metadata read", async () => {
+      tablesResult = [
+         { resource: "sales.customers", columns: [{ name: "x", type: "int" }] },
+      ];
+      const events: string[] = [];
+      const slots = {
+         tryAcquire: (label: string) => {
+            events.push(`acquire ${label}`);
+            return { release: () => events.push("release") };
+         },
+      } as unknown as QuerySlots;
+      await captureHandler(
+         store(),
+         slots,
+      )({
+         ...base,
+         schemaName: "sales",
+         tableName: "customers",
+      });
+      expect(events).toEqual([
+         "acquire mcp:searchDatabaseSchema",
+         "release",
+         "acquire mcp:searchDatabaseSchema",
+         "release",
+      ]);
    });
 
    it("tier 5 still answers when the metadata read fails, and says so", async () => {
@@ -448,7 +482,7 @@ describe("tiers 3, 4 and 5 through the handler", () => {
          { resource: "sales.customers", columns: [{ name: "x", type: "int" }] },
       ];
       const saved = metadataResult;
-      metadataResult = new Error("catalog unreachable");
+      metadataResult = new Error("catalog unreachable at 10.0.0.5");
       try {
          const payload = parse(
             await captureHandler(store())({
@@ -463,6 +497,8 @@ describe("tiers 3, 4 and 5 through the handler", () => {
          expect(payload.warnings.join(" ")).toContain(
             "column metadata of sales.customers did not read",
          );
+         // A driver's text never reaches the warning.
+         expect(payload.warnings.join(" ")).not.toContain("10.0.0.5");
       } finally {
          metadataResult = saved;
       }

@@ -19,6 +19,13 @@ import {
 } from "../../retrieval/index/schema_index";
 import type { RetrievalService } from "../../retrieval/service";
 import { parseEnvironmentName } from "../../service/identity";
+import {
+   BadRequestError,
+   ServiceUnavailableError,
+   TableNotFoundError,
+} from "../../errors";
+import type { QuerySlotHandle, QuerySlots } from "../../query_concurrency";
+import { withoutCatalogSuggestions } from "../../service/managed_catalog_scope";
 
 /** Tables returned when the caller does not ask for a specific number. */
 const DEFAULT_LIMIT = 20;
@@ -296,8 +303,14 @@ export function registerSearchDatabaseSchemaTool(
    environmentStore: EnvironmentCatalog,
    connectionController: ConnectionController,
    retrieval: RetrievalService,
+   querySlots?: QuerySlots,
 ): void {
-   const deps: TierDeps = { environmentStore, connectionController, retrieval };
+   const deps: TierDeps = {
+      environmentStore,
+      connectionController,
+      retrieval,
+      ...(querySlots ? { querySlots } : {}),
+   };
 
    registerGuardedTool(mcpServer, {
       name: "search_database_schema",
@@ -379,6 +392,8 @@ interface TierDeps {
    connectionController: ConnectionController;
    /** Ranks a schema's tables, through the process's schema caches. */
    retrieval: RetrievalService;
+   /** The query slots a table tier's metadata reads hold. */
+   querySlots?: QuerySlots;
 }
 
 /**
@@ -654,12 +669,13 @@ async function listSchemasTier(
  * on the cloud branches.
  */
 async function describeTableTier(
-   { environmentStore, connectionController }: TierDeps,
+   deps: TierDeps,
    uri: string,
    tier: Extract<Tier, { tier: "table" }>,
    packageName: string | undefined,
    warnings: string[],
 ) {
+   const { environmentStore, connectionController } = deps;
    const { environmentName, connectionName, schemaName, tableName } = tier;
    await assertCanAdmit(environmentStore, environmentName);
    const tables = await connectionController.listTables(
@@ -710,7 +726,7 @@ async function describeTableTier(
          // No column cap: asking for one table is how you get all its columns.
          ...toResponseTable(e, { maxColumns: Number.MAX_SAFE_INTEGER }),
          ...(await tableMetadataOf(
-            connectionController,
+            deps,
             tier,
             e.resource,
             packageName,
@@ -736,11 +752,14 @@ async function describeTableTier(
 
 /**
  * One table's column metadata and stats, through the connection resource's
- * metadata operations. Each that fails is left out and named in
- * `warnings`; the table's names and types still answer.
+ * metadata operations, each holding a query slot as the HTTP routes do.
+ * Rows are never counted here (a connection whose stats count answers
+ * `unsupported`); the stats route counts on request. Each read that fails
+ * is left out and named in `warnings`, by a caller-safe reason only; the
+ * table's names and types still answer.
  */
 async function tableMetadataOf(
-   connectionController: ConnectionController,
+   { connectionController, querySlots }: TierDeps,
    {
       environmentName,
       connectionName,
@@ -757,21 +776,47 @@ async function tableMetadataOf(
    ] as const;
    // One after the other: one connection runs one statement at a time.
    for (const [key, label, method] of reads) {
+      let slot: QuerySlotHandle | undefined;
       try {
+         slot = querySlots?.tryAcquire("mcp:searchDatabaseSchema");
          out[key] = await connectionController[method](
             environmentName,
             connectionName,
             schemaName,
             resource,
             packageName,
+            undefined,
+            { countRows: false },
          );
       } catch (error) {
          warnings.push(
-            `The ${label} of ${resource} did not read: ${error instanceof Error ? error.message.slice(0, 200) : "unknown error"}`,
+            `The ${label} of ${resource} did not read: ${metadataFailure(error)}`,
          );
+      } finally {
+         slot?.release();
       }
    }
    return out;
+}
+
+/** Most characters of a failure's reason a warning carries. */
+const MAX_FAILURE_CHARS = 160;
+
+/**
+ * Why a metadata read failed, in words a caller may see: the message of a
+ * refusal or a not-found Publisher wrote, its first line, near-name
+ * suggestions taken out and cut short; any other failure by its class only.
+ */
+function metadataFailure(error: unknown): string {
+   const callerSafe =
+      error instanceof BadRequestError ||
+      error instanceof TableNotFoundError ||
+      error instanceof ServiceUnavailableError;
+   if (!callerSafe) return "the catalog read failed";
+   const firstLine = withoutCatalogSuggestions(error.message).split("\n")[0];
+   return firstLine.length > MAX_FAILURE_CHARS
+      ? `${firstLine.slice(0, MAX_FAILURE_CHARS)}…`
+      : firstLine;
 }
 
 /** Tier 4: a schema's tables, listed or ranked. */

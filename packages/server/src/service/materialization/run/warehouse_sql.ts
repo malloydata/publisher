@@ -1881,7 +1881,8 @@ export function readsCollations(dialect: string): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// The connection resource's table metadata: default collation and stats.
+// The connection resource's table metadata: relation kind, default
+// collation and stats.
 // ---------------------------------------------------------------------------
 
 /**
@@ -1906,6 +1907,104 @@ export function readsTableMetadata(dialect: string): boolean {
       default:
          unregistered(knownDialect);
          return false;
+   }
+}
+
+/**
+ * Whether a dialect's connections run on DuckDB, whose locked instances
+ * refuse caller SQL that names an introspection relation, a DuckLake
+ * metadata catalog or an attached system schema: a metadata read's table is
+ * held to that same refusal before Publisher reads it as its own.
+ */
+export function readsThroughDuckDBGate(dialect: string): boolean {
+   switch (registeredDialect(dialect)) {
+      case "duckdb":
+         return true;
+      default:
+         return false;
+   }
+}
+
+/** What a relation is, as a metadata read judges it. */
+export type RelationKind =
+   | "table"
+   | "partitioned table"
+   | "materialized view"
+   | "view"
+   | "foreign table"
+   | "index"
+   | "partitioned index"
+   | "sequence"
+   | "TOAST table"
+   | "composite type"
+   | "relation";
+
+/** Postgres's `pg_class.relkind`, named. */
+const POSTGRES_RELKINDS: Readonly<Record<string, RelationKind>> = {
+   r: "table",
+   p: "partitioned table",
+   m: "materialized view",
+   v: "view",
+   f: "foreign table",
+   i: "index",
+   I: "partitioned index",
+   S: "sequence",
+   t: "TOAST table",
+   c: "composite type",
+};
+
+/**
+ * The statement that says what the relation `parts` names is, or undefined
+ * where the dialect's metadata reads judge it themselves. Postgres reads
+ * `pg_class.relkind`. DuckDB answers only for a table or view its catalog
+ * lists as its own (not internal), so a path no catalog lists, a file a
+ * replacement scan would read, or one of DuckDB's system relations, is not
+ * found rather than read.
+ */
+export function relationKindRead(
+   dialect: string,
+   parts: readonly string[],
+):
+   | {
+        sql: string;
+        read(
+           rows: Record<string, unknown>[],
+        ): RelationKind | "not_found" | "ambiguous";
+     }
+   | undefined {
+   switch (registeredDialect(dialect)) {
+      case "postgres":
+         return {
+            sql:
+               "SELECT row_to_json(x) AS row FROM (SELECT c.relkind::text AS kind " +
+               `FROM pg_class c WHERE c.oid = to_regclass(${sqlString(quotePathParts(parts, dialect), dialect)})) x`,
+            read: ([row]) => {
+               const kind = row ? field(row, "kind") : undefined;
+               if (typeof kind !== "string") return "not_found";
+               return Object.hasOwn(POSTGRES_RELKINDS, kind)
+                  ? POSTGRES_RELKINDS[kind]
+                  : "relation";
+            },
+         };
+      case "duckdb": {
+         const segments = [...parts];
+         return {
+            sql:
+               "SELECT " +
+               `(SELECT count(*) FROM duckdb_tables() WHERE NOT internal AND ${duckdbNameMatch(segments, "table_name")}) AS tables, ` +
+               `(SELECT count(*) FROM duckdb_views() WHERE NOT internal AND ${duckdbNameMatch(segments, "view_name")}) AS views`,
+            read: ([row]) => {
+               const tables = row ? catalogNumber(field(row, "tables")) : 0;
+               const views = row ? catalogNumber(field(row, "views")) : 0;
+               const total = (tables ?? 0) + (views ?? 0);
+               if (total === 0) return "not_found";
+               if (total > 1) return "ambiguous";
+               return tables === 1 ? "table" : "view";
+            },
+         };
+      }
+      default:
+         return undefined;
    }
 }
 
@@ -1973,13 +2072,22 @@ export interface StatsNumbers {
    lastModified: string | null;
 }
 
+/**
+ * What a stats read finds: the numbers, no such table, a name that matched
+ * more than one, or a relation whose catalog keeps no size of its own (a
+ * view, an index, an external table), named.
+ */
+type StatsFound =
+   | StatsNumbers
+   | "not_found"
+   | "ambiguous"
+   | { notATable: string };
+
 /** One stats statement: its SQL, how it reads, and how its rows read. */
 interface StatsRead {
    sql: string;
    method: "catalog" | "counted";
-   read(
-      rows: Record<string, unknown>[],
-   ): StatsNumbers | "not_found" | "ambiguous";
+   read(rows: Record<string, unknown>[]): StatsFound;
 }
 
 /** A number from a catalog value, or null. */
@@ -2002,11 +2110,12 @@ export function catalogInstant(value: unknown): string | null {
 }
 
 /**
- * The statement that reads the stats of the table `parts` names, or
- * undefined when its dialect's are not read or its name gives nothing to
- * read (an unqualified BigQuery name). Each literal is escaped
- * ({@link sqlString}) and each identifier quoted ({@link quotePathParts}).
- * No statement reads a row: each reads the catalog or one aggregate.
+ * The statement that reads the stats of the table `parts` names (its parts
+ * as the warehouse's catalog stores them), or undefined when its dialect's
+ * are not read or its name gives nothing to read (an unqualified BigQuery
+ * name). Each literal is escaped ({@link sqlString}) and each identifier
+ * quoted ({@link quotePathParts}). Every statement reads the catalog, but
+ * DuckDB's, which counts: its catalog keeps an estimate, not a count.
  */
 export function tableStatsRead(
    dialect: string,
@@ -2018,8 +2127,6 @@ export function tableStatsRead(
          return postgresStatsRead(sqlString(quoted, dialect));
       case "duckdb":
          return {
-            // DuckDB's catalog keeps an estimate, not a count; counting
-            // reads its row groups' counts.
             sql: `SELECT count(*) AS n FROM ${quoted}`,
             method: "counted",
             read: ([row]) => ({
@@ -2040,58 +2147,96 @@ export function tableStatsRead(
 }
 
 /**
- * Postgres: `reltuples` (the planner's estimate; -1 when never analyzed),
- * that estimate scaled to the table's current pages as the planner scales
- * it, the statistics collector's live-row count, and the total relation
- * size. The scaled estimate leads; the band is the spread of the three.
+ * Postgres, over a table's leaves (the table itself, or every leaf partition
+ * of a partitioned table, summed): `reltuples` (the planner's estimate, -1
+ * on a leaf never analyzed), that estimate scaled to the leaf's current
+ * pages as the planner scales it (only where `relpages` is positive), the
+ * statistics collector's live-row count, and the total relation size. The
+ * scaled estimate leads; the band is the spread of the three. A sum counts
+ * only when every leaf has its part; a table with pages and no estimate but
+ * an empty live count has no row count. Only a table, a partitioned table or
+ * a materialized view has stats.
  */
 function postgresStatsRead(quotedLiteral: string): StatsRead {
+   const pages =
+      "(pg_relation_size(l.oid) / current_setting('block_size')::float8)";
    return {
       sql:
          "SELECT row_to_json(x) AS row FROM (" +
-         "SELECT c.reltuples::float8 AS reltuples, c.relpages::float8 AS relpages, " +
-         "(pg_relation_size(c.oid) / current_setting('block_size')::float8) AS pages, " +
-         "pg_total_relation_size(c.oid)::float8 AS bytes, s.n_live_tup::float8 AS live " +
-         "FROM pg_class c LEFT JOIN pg_stat_all_tables s ON s.relid = c.oid " +
-         `WHERE c.oid = to_regclass(${quotedLiteral})) x`,
+         "SELECT t.relkind::text AS kind, count(l.oid) AS leaves, " +
+         "count(l.oid) FILTER (WHERE l.reltuples >= 0) AS analyzed, " +
+         "sum(l.reltuples) FILTER (WHERE l.reltuples >= 0) AS reltuples, " +
+         `sum(CASE WHEN l.reltuples >= 0 AND l.relpages > 0 THEN l.reltuples / l.relpages * ${pages} ` +
+         "WHEN l.reltuples >= 0 THEN l.reltuples END) AS scaled, " +
+         "count(s.n_live_tup) AS counted, sum(s.n_live_tup)::float8 AS live, " +
+         "sum(pg_relation_size(l.oid))::float8 AS heap, " +
+         "sum(pg_total_relation_size(l.oid))::float8 AS bytes " +
+         "FROM pg_class t LEFT JOIN LATERAL (" +
+         "SELECT c.oid, c.reltuples::float8 AS reltuples, c.relpages::float8 AS relpages FROM pg_class c " +
+         "WHERE (t.relkind = 'p' AND c.oid IN (SELECT relid FROM pg_partition_tree(t.oid) WHERE isleaf)) " +
+         "OR (t.relkind IN ('r', 'm') AND c.oid = t.oid)) l ON true " +
+         "LEFT JOIN pg_stat_all_tables s ON s.relid = l.oid " +
+         `WHERE t.oid = to_regclass(${quotedLiteral}) GROUP BY t.relkind) x`,
       method: "catalog",
       read: ([row]) => {
          if (!row) return "not_found";
-         const reltuples = catalogNumber(field(row, "reltuples"));
-         const relpages = catalogNumber(field(row, "relpages"));
-         const pages = catalogNumber(field(row, "pages"));
-         const live = catalogNumber(field(row, "live"));
-         const tuples =
-            reltuples !== null && reltuples >= 0 ? reltuples : undefined;
-         const scaled =
-            tuples !== undefined && relpages && pages !== null
-               ? (tuples / relpages) * pages
-               : undefined;
-         const estimates = [tuples, scaled, live ?? undefined]
-            .filter((n): n is number => n !== undefined)
-            .map(Math.round);
-         const value = scaled ?? tuples ?? live;
-         return {
-            rowCount: value === null ? null : Math.round(value),
-            ...(estimates.length > 0
-               ? {
-                    rowCountBand: {
-                       low: Math.min(...estimates),
-                       high: Math.max(...estimates),
-                    },
-                 }
-               : {}),
-            bytes: catalogNumber(field(row, "bytes")),
-            lastModified: null,
-         };
+         const kind = String(field(row, "kind") ?? "");
+         if (!["r", "p", "m"].includes(kind)) {
+            return {
+               notATable: Object.hasOwn(POSTGRES_RELKINDS, kind)
+                  ? POSTGRES_RELKINDS[kind]
+                  : "relation",
+            };
+         }
+         return postgresStatsNumbers(row);
       },
    };
 }
 
+/** {@link postgresStatsRead}'s numbers, from its one row. */
+function postgresStatsNumbers(row: Record<string, unknown>): StatsNumbers {
+   const n = (k: string) => catalogNumber(field(row, k));
+   const leaves = n("leaves") ?? 0;
+   const every = (k: string) => (n(k) ?? 0) === leaves;
+   const tuples = every("analyzed") ? (n("reltuples") ?? 0) : undefined;
+   const scaled = every("analyzed") ? (n("scaled") ?? 0) : undefined;
+   const live = every("counted") ? (n("live") ?? 0) : undefined;
+   // Pages but no estimate and no live rows counted: nothing to say.
+   const silent =
+      tuples === undefined && (n("heap") ?? 0) > 0 && !live ? true : false;
+   const estimates = silent
+      ? []
+      : [tuples, scaled, live]
+           .filter((v): v is number => v !== undefined)
+           .map(Math.round);
+   const value = silent ? undefined : (scaled ?? tuples ?? live);
+   return {
+      rowCount: value === undefined ? null : Math.round(value),
+      ...(estimates.length > 0
+         ? {
+              rowCountBand: {
+                 low: Math.min(...estimates),
+                 high: Math.max(...estimates),
+              },
+           }
+         : {}),
+      bytes: n("bytes"),
+      lastModified: null,
+   };
+}
+
+/** BigQuery's `__TABLES__.type`: a table, a view, an external table. */
+const BIGQUERY_TABLE_TYPES: Readonly<Record<string, string>> = {
+   "1": "table",
+   "2": "view",
+   "3": "external table",
+};
+
 /**
  * BigQuery: the dataset's own `__TABLES__`, which an account scoped to that
  * dataset may read (the region-wide `TABLE_STORAGE` view refuses it).
- * Exact: BigQuery keeps the counts.
+ * Exact: BigQuery keeps the counts, for a table; a view's or an external
+ * table's row count reads 0, so neither has stats.
  */
 function bigqueryStatsRead(
    parts: readonly string[],
@@ -2100,25 +2245,31 @@ function bigqueryStatsRead(
    const table = parts[parts.length - 1];
    return {
       sql:
-         "SELECT row_count, size_bytes, last_modified_time " +
+         "SELECT row_count, size_bytes, last_modified_time, type " +
          `FROM ${quotePathParts(parts.slice(0, -1), dialect)}.__TABLES__ ` +
          `WHERE table_id = ${sqlString(table, dialect)}`,
       method: "catalog",
-      read: ([row]) =>
-         row === undefined
-            ? "not_found"
-            : {
-                 rowCount: catalogNumber(field(row, "row_count")),
-                 bytes: catalogNumber(field(row, "size_bytes")),
-                 lastModified: catalogInstant(field(row, "last_modified_time")),
-              },
+      read: ([row]) => {
+         if (row === undefined) return "not_found";
+         const type = String(field(row, "type") ?? "1");
+         if (type !== "1") {
+            return { notATable: BIGQUERY_TABLE_TYPES[type] ?? "relation" };
+         }
+         return {
+            rowCount: catalogNumber(field(row, "row_count")),
+            bytes: catalogNumber(field(row, "size_bytes")),
+            lastModified: catalogInstant(field(row, "last_modified_time")),
+         };
+      },
    };
 }
 
 /**
  * Snowflake: `ROW_COUNT`, `BYTES` and `LAST_ALTERED` from the database's
- * `INFORMATION_SCHEMA.TABLES`, matched as the native-type read matches a
- * table (its name and schema, case aside). Exact: Snowflake keeps them.
+ * `INFORMATION_SCHEMA.TABLES`, its name and schema matched exactly as the
+ * catalog stores them (the path's parts arrive folded, as Snowflake folds an
+ * unquoted name), the database quoted the same way. Exact, for a base
+ * table; a view keeps none.
  */
 function snowflakeStatsRead(
    parts: readonly string[],
@@ -2130,16 +2281,16 @@ function snowflakeStatsRead(
       parts.length > 2 ? `${quotePathParts(parts.slice(0, -2), dialect)}.` : "";
    return {
       sql:
-         'SELECT row_count AS "row_count", bytes AS "bytes", last_altered AS "last_altered" ' +
+         'SELECT row_count AS "row_count", bytes AS "bytes", last_altered AS "last_altered", table_type AS "table_type" ' +
          `FROM ${catalog}information_schema.tables ` +
-         `WHERE lower(table_name) = lower(${sqlString(table, dialect)})` +
-         (schema
-            ? ` AND lower(table_schema) = lower(${sqlString(schema, dialect)})`
-            : ""),
+         `WHERE table_name = ${sqlString(table, dialect)}` +
+         (schema ? ` AND table_schema = ${sqlString(schema, dialect)}` : ""),
       method: "catalog",
       read: (rows) => {
          if (rows.length === 0) return "not_found";
          if (rows.length > 1) return "ambiguous";
+         const type = String(field(rows[0], "table_type") ?? "BASE TABLE");
+         if (type !== "BASE TABLE") return { notATable: type.toLowerCase() };
          return {
             rowCount: catalogNumber(field(rows[0], "row_count")),
             bytes: catalogNumber(field(rows[0], "bytes")),

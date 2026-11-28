@@ -430,6 +430,7 @@ function registerConnectionRoutes(
                   req.params.tablePath,
                   packageName(req),
                   versionId(req),
+                  { identity: accessIdentityOf(req.headers) },
                ),
             ),
          );

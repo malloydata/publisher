@@ -265,6 +265,8 @@ export function registerLegacyRoutes(
                   req.params.schemaName,
                   req.params.tablePath,
                   packageName(req),
+                  undefined,
+                  { identity: accessIdentityOf(req.headers) },
                ),
             ),
          );

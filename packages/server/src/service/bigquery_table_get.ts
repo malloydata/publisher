@@ -26,6 +26,7 @@ export interface BigQueryTableField {
    maxLength?: string;
    precision?: string;
    scale?: string;
+   rangeElementType?: { type?: string };
    fields?: BigQueryTableField[];
 }
 

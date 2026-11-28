@@ -34,6 +34,7 @@ export { bigqueryBuildCompareBinary } from "./serve/collation/bigquery_build";
 export {
    readColumnMetadata,
    readTableStats,
+   statsCountRows,
    type TableColumnMetadata,
    type TableStats,
 } from "./run/table_metadata_read";
