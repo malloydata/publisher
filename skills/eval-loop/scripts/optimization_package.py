@@ -6,8 +6,7 @@ at `[optimization] package_dir`, default `<workdir>/packages/optimization-<set>`
 
   history.malloy          model 1: production (ingest_logs.py, judge_sample.py)
   optimization.malloy     model 2: what the loop tried (build_history.py, predictions.py)
-  public/history/         data app 1
-  public/optimization/    data app 2
+  public/                 the data app: production quality, what the loop changed, whether it worked
   data/<table>.csv        every table below
 
 It is never inside the served package and is served where the answerer
@@ -73,6 +72,11 @@ REBUILT: dict[str, tuple[str, ...]] = {
     "routines": ("label", "kind", "mode", "started", "finished", "exit", "reason", "run",
                  "passed", "decided", "total_ms", "cost_usd", "keys_verified", "edits_tried",
                  "edits_accepted", "branch"),
+    # Each edit put to the acceptance check, from the attempts files.
+    "attempts": ("at", "outcome", "what", "issue", "targets", "targets_fixed", "regressions",
+                 "failed_rule", "baseline", "candidates", "lines_changed", "lesson"),
+    # Each question whose verdict changed from one version's run to the next.
+    "flips": ("version", "vs", "run", "vs_run", "qid", "question", "before", "after"),
 }
 
 # Written from eval.toml [performance] at every install, so the price the

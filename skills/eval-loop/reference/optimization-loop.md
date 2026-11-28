@@ -79,9 +79,15 @@ and holds two models, each with an app:
 | | Model 1: `history.malloy` | Model 2: `optimization.malloy` |
 |---|---|---|
 | Answers | How did production do, per day and per model version? | What did the loop try, what did it predict, and was it right? |
-| Tables | `prod_turns`, `prod_transcripts`, `prod_queries`, `prod_table_builds`, `model_versions`, `prod_judgments`, `price_card` | `runs`, `versions`, `tag_scores`, `routines`, `predictions`, `outcomes` |
+| Tables | `prod_turns`, `prod_transcripts`, `prod_queries`, `prod_table_builds`, `model_versions`, `prod_judgments`, `price_card` | `runs`, `versions`, `tag_scores`, `routines`, `attempts`, `flips`, `predictions`, `outcomes` |
 | Written by | `eval.py ingest` (appends log rows once each, drops the loop's own traffic), `eval.py judge-sample collect` | `eval.py history` (rebuilt from the runs), `eval.py predict`, `eval.py outcomes` |
-| App | `public/history/` | `public/optimization/` |
+
+One app, `public/`, reads both models and tells the story in order: how often
+the agent is right by version (with the edits each version carried), why
+answers were wrong and who owns each cause, what the loop changed and whether
+each edit was kept, whether it worked (the eval set before and after, the
+prediction against production, the production questions that changed verdict),
+and what to look at next.
 
 Model 1 knows nothing about eval sets. Every table is a CSV under `data/` in
 the columns `optimization_package.py` defines; a hosted run loads the same
@@ -205,22 +211,26 @@ live hosted query moved up to 27% between two replays of an unchanged package,
 more than the default 20% band: measure the band with two replays of the
 baseline before reading "slower" on a live query.
 
-**Keeping the history in a database that takes no inserts.** The history
-tables only grow, and a managed database cannot add rows to a table. So each
-export is a batch:
+**Keeping the history in a managed database.** A managed database takes a
+whole table at a time, and replacing a table keeps the old one serving until the
+new one has loaded. So each export is every table, whole:
 
 ```bash
-python3 eval.py history-export --set <set> --label 20261127 --connection <database>
+python3 eval.py history-export --set <set> --database history
 ```
 
-It writes the rows added since the last export as
-`<optimization package>/export-history/<label>/<table>.csv`, to load as
-`<table>__<label>` (`manifest.json` names each), and a package to publish beside
-them, `<optimization package>-hosted/`, whose `history.malloy` reads each table
-as the union of its loaded batches by name, cast to the local model's types.
-Exporting a label again rewrites exactly its rows. Load the tables and publish
-the package into an environment of its own: it holds verdicts and production
-answers.
+It writes `<optimization package>/export-history/<table>.csv` for every table
+of both models (`manifest.json` names each and its rows), and a package to
+publish beside them, `<optimization package>-hosted/`: both models reading each
+table from the database, cast to the local model's types, and the same app. On
+Credible, load and publish in an environment of its own, since the tables hold
+verdicts, production answers and the answer key:
+
+```bash
+cred add database history
+cred add table history <optimization package>/export-history/*.csv --replace
+cd <optimization package>-hosted && cred publish
+```
 
 **What Credible saved.** `prod_queries.engine` says where a query ran
 (`warehouse` or `credible`; empty means live ran on the warehouse and a table

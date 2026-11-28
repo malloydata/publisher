@@ -130,7 +130,7 @@ source: predictions is duckdb.sql("""
   #(doc) Every prediction, newest first, with production's answer.
   view: recent is {
     group_by: made_at, loop, metric, made_from, candidate_commit, baseline, predicted, low, high,
-      state, outcome.version, outcome.measured, outcome.n, pr_url
+      state, check_after, outcome.version, outcome.measured, outcome.n, pr_url
     order_by: made_at desc
     limit: 50
   }
@@ -138,5 +138,38 @@ source: predictions is duckdb.sql("""
   view: calibration is {
     group_by: loop, metric, metric_version
     aggregate: prediction_count, checked, inside, inside_rate, mean_gap
+  }
+}
+
+#(doc) One edit the loop put to the acceptance check: what it changed, which diagnosed issue it aimed at, and whether it was kept. A rejected edit is kept here too, with the rule it failed, so the loop does not try it again.
+source: attempts is duckdb.sql("""
+  select * from read_csv('data/attempts.csv', header = true, columns = {
+    'at': 'TIMESTAMP', 'outcome': 'VARCHAR', 'what': 'VARCHAR', 'issue': 'VARCHAR',
+    'targets': 'INTEGER', 'targets_fixed': 'INTEGER', 'regressions': 'INTEGER',
+    'failed_rule': 'VARCHAR', 'baseline': 'VARCHAR', 'candidates': 'VARCHAR',
+    'lines_changed': 'INTEGER', 'lesson': 'VARCHAR'})
+""") extend {
+  measure:
+    attempt_count is count()
+    accepted is count() { where: outcome = 'accepted' }
+    rejected is count() { where: outcome = 'rejected' }
+  #(doc) Every edit tried, newest first.
+  view: recent is {
+    group_by: at, outcome, what, issue, targets, targets_fixed, regressions, failed_rule,
+      baseline, candidates, lines_changed, lesson
+    order_by: at desc
+    limit: 50
+  }
+}
+
+#(doc) A question whose verdict changed between one version's eval run and the version before it: the names behind a version's fixed and broke counts.
+source: flips is duckdb.sql("""
+  select * from read_csv('data/flips.csv', header = true, columns = {
+    'version': 'VARCHAR', 'vs': 'VARCHAR', 'run': 'VARCHAR', 'vs_run': 'VARCHAR', 'qid': 'VARCHAR',
+    'question': 'VARCHAR', 'before': 'VARCHAR', 'after': 'VARCHAR'})
+""") extend {
+  view: by_version is {
+    group_by: version, vs, `before`, `after`, question, qid
+    order_by: version desc, after
   }
 }

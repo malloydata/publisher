@@ -64,6 +64,8 @@ source: judgments is duckdb.sql("""
     tool_calls is turn.n_get_context + turn.n_execute
     #(doc) The key says the model cannot answer this question, so the right answer is a refusal.
     unanswerable is key_kind = 'unanswerable'
+    #(doc) The question with case and spacing evened out, so the same question asked in two versions lines up.
+    question_text is lower(trim(turn.question))
   measure:
     #(doc) Turns judged, decided or not, carried verdicts included.
     judged is count()
@@ -110,6 +112,20 @@ source: judgments is duckdb.sql("""
     group_by: metric_version, basis, failure_code, owner
     aggregate: judged
     order_by: judged desc
+  }
+  #(doc) Each question's verdicts per version: which questions a version fixed and which it broke. Judged turns only.
+  view: by_question_version is {
+    where: `right` is not null
+    group_by: metric_version, basis, question_text, model_version
+    aggregate: decided, right_count, wrong_count
+  }
+  #(doc) Wrong answers with the question, the version, the diagnosed reason and its owner: examples behind the failure counts.
+  view: failure_examples is {
+    where: `right` = false
+    group_by: metric_version, basis, model_version, failure_code, owner, question, note
+    aggregate: judged
+    order_by: model_version desc, judged desc
+    limit: 60
   }
   #(doc) Questions judged right on one day and wrong on another. Usually the agent cannot reliably find the answer, which the docs should settle.
   view: mixed_verdicts is {

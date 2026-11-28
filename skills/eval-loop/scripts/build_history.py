@@ -5,9 +5,9 @@
 
 Reads the runs in the set's workdir (including any pulled from the store,
 run_store.py) and the routines' result files, and rewrites four of the
-optimization package's tables (runs, versions, tag_scores, routines), which
-`optimization.malloy`, `optimization_report.malloy` and the app at
-`public/optimization/` read. Then registers the package on the truth server,
+optimization package's tables (runs, versions, tag_scores, routines, attempts,
+flips), which `optimization.malloy`, `optimization_report.malloy` and the
+package's app read. Then registers the package on the truth server,
 as a run package is, because it names the questions' tags and verdicts.
 
 The package is the one optimization_package.py lays down, so the production
@@ -38,6 +38,70 @@ RUN_COLUMNS = list(REBUILT["runs"])
 VERSION_COLUMNS = list(REBUILT["versions"])
 TAG_COLUMNS = list(REBUILT["tag_scores"])
 ROUTINE_COLUMNS = list(REBUILT["routines"])
+ATTEMPT_COLUMNS = list(REBUILT["attempts"])
+FLIP_COLUMNS = list(REBUILT["flips"])
+
+
+def all_cases(cfg: config.Config) -> dict[str, dict[str, Any]]:
+    """Every case a run of this set may have asked: the set's own and every
+    version build-set wrote into the optimization package. Their qids do not
+    collide (a version's are `prod-...`)."""
+    out: dict[str, dict[str, Any]] = {}
+    for f in [cfg.set_dir / "cases.jsonl",
+              *sorted((cfg.optimization_dir() / "sets").glob("*/cases.jsonl"))]:
+        if f.is_file():
+            for c in read_jsonl(f):
+                out.setdefault(c["qid"], c)
+    return out
+
+
+def attempt_rows(cfg: config.Config) -> list[dict[str, Any]]:
+    """One row per edit put to the acceptance check: the set's attempts file
+    and the optimization package's, which every set version shares."""
+    seen, out = set(), []
+    for f in (cfg.set_dir / "attempts.jsonl", cfg.optimization_dir() / "attempts.jsonl"):
+        if not f.is_file():
+            continue
+        for a in read_jsonl(f):
+            key = (a.get("at"), a.get("what"))
+            if key in seen:
+                continue
+            seen.add(key)
+            eff, patch = a.get("effect") or {}, a.get("patch") or ""
+            failed = a.get("failedRules") or {}
+            out.append({
+                "at": a.get("at"), "outcome": a.get("outcome"), "what": a.get("what"),
+                "issue": ", ".join(a.get("issueIds") or []),
+                "targets": len(a.get("targets") or []), "targets_fixed": eff.get("targetsFixed"),
+                "regressions": len(eff.get("regressions") or []),
+                "failed_rule": "; ".join(f"{k}: {v}" for k, v in failed.items()) or None,
+                "baseline": a.get("baseline"), "candidates": ", ".join(a.get("candidates") or []),
+                "lines_changed": sum(1 for line in patch.splitlines()
+                                     if line[:1] in "+-" and line[:3] not in ("+++", "---")) or None,
+                "lesson": a.get("lesson")})
+    out.sort(key=lambda r: r["at"] or "")
+    return out
+
+
+def flip_rows(rows: list[dict[str, Any]], versions: list[dict[str, Any]],
+              cases: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """The questions behind each version's fixed and broke counts."""
+    path = {r["run"]: pathlib.Path(r["path"]) for r in rows if r.get("path")}
+    vrun = {v["version"]: v.get("run") for v in versions}
+    out = []
+    for v in versions:
+        before_run = vrun.get(v.get("vs"))
+        if not v.get("vs") or v.get("run") not in path or before_run not in path:
+            continue
+        a, b = verdicts(path[before_run]), verdicts(path[v["run"]])
+        for qid in sorted(set(a) & set(b)):
+            pa, pb = a[qid]["passed"], b[qid]["passed"]
+            if pa is None or pb is None or bool(pa) == bool(pb):
+                continue
+            out.append({"version": v["version"], "vs": v["vs"], "run": v["run"], "vs_run": before_run,
+                        "qid": qid, "question": (cases.get(qid) or {}).get("question"),
+                        "before": "right" if pa else "wrong", "after": "right" if pb else "wrong"})
+    return out
 
 
 def routine_rows(workdir: pathlib.Path) -> list[dict[str, Any]]:
@@ -82,8 +146,8 @@ def version_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def tag_rows(rows: list[dict[str, Any]], set_dir: pathlib.Path) -> list[dict[str, Any]]:
-    tags = {c["qid"]: c.get("tags") or [] for c in read_jsonl(set_dir / "cases.jsonl")}
+def tag_rows(rows: list[dict[str, Any]], cases: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    tags = {q: c.get("tags") or [] for q, c in cases.items()}
     out = []
     for r in rows:
         if r["kind"] not in ("run", "slice") or r.get("status") != "complete":
@@ -108,15 +172,20 @@ def build(cfg: config.Config) -> dict[str, int]:
     data = install_for(cfg)
     runs = [{**r, "version": r.get("version") or run_index.WORKING_COPY,
              "dataset_version": r.get("datasetVersion")} for r in rows]
-    versions, tags = version_rows(rows), tag_rows(rows, cfg.set_dir)
+    cases = all_cases(cfg)
+    versions, tags = version_rows(rows), tag_rows(rows, cases)
     write_csv(data / "runs.csv", runs, RUN_COLUMNS)
     write_csv(data / "versions.csv", versions, VERSION_COLUMNS)
     write_csv(data / "tag_scores.csv", tags, TAG_COLUMNS)
     routines = routine_rows(cfg.workdir())
     write_csv(data / "routines.csv", routines, ROUTINE_COLUMNS)
+    attempts = attempt_rows(cfg)
+    write_csv(data / "attempts.csv", attempts, ATTEMPT_COLUMNS)
+    flips = flip_rows(rows, versions, cases)
+    write_csv(data / "flips.csv", flips, FLIP_COLUMNS)
     stamp_version(out / "publisher.json")   # a rebuild publishes as a new version
     return {"runs": len(runs), "versions": len(versions), "tag rows": len(tags),
-            "routines": len(routines)}
+            "routines": len(routines), "attempts": len(attempts), "flips": len(flips)}
 
 
 def main(argv: list[str] | None = None) -> int:

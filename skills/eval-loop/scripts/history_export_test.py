@@ -1,4 +1,4 @@
-"""history_export.py: history batches for a database that takes no inserts."""
+"""history_export.py: the optimization package's tables, whole, for a managed database."""
 import json
 import pathlib
 import shutil
@@ -21,47 +21,41 @@ class Export(unittest.TestCase):
     def turns(self, *ids):
         op.append(self.data / "prod_turns.csv", self.cols, [{"turn_id": i} for i in ids])
 
-    def test_each_batch_takes_only_the_rows_added_since_and_a_label_again_takes_the_same(self):
+    def test_every_export_is_every_table_whole_including_empty_ones(self):
         self.turns("a", "b")
-        m1 = he.export(self.data, self.root / "x1", "b1")
+        he.export(self.data, self.root / "x")
         self.turns("c")
-        m2 = he.export(self.data, self.root / "x2", "b2")
-        rows = lambda d: [r["turn_id"] for r in op.read(d / "prod_turns.csv")]
-        self.assertEqual((rows(self.root / "x1"), rows(self.root / "x2")), (["a", "b"], ["c"]))
-        self.assertIn({"file": "prod_turns.csv", "table": "prod_turns__b1", "rows": 2}, m1["tables"])
-        # A table with nothing new has no file; the price card goes every time.
-        self.assertNotIn("prod_judgments.csv", [t["file"] for t in m2["tables"]])
-        self.assertIn("price_card.csv", [t["file"] for t in m2["tables"]])
-        he.export(self.data, self.root / "x1b", "b1")
-        self.assertEqual(rows(self.root / "x1b"), ["a", "b"])
-        with self.assertRaises(SystemExit):
-            he.export(self.data, self.root / "x3", "Bad-Label")
+        m = he.export(self.data, self.root / "x")
+        rows = [r["turn_id"] for r in op.read(self.root / "x" / "prod_turns.csv")]
+        self.assertEqual(rows, ["a", "b", "c"])
+        names = [t["table"] for t in m["tables"]]
+        self.assertIn({"file": "prod_turns.csv", "table": "prod_turns", "rows": 3}, m["tables"])
+        # Header-only tables go too, so the hosted model compiles from the first load.
+        self.assertIn("prod_judgments", names)
+        self.assertIn("attempts", names)
+        self.assertEqual(json.loads((self.root / "x" / "manifest.json").read_text()), m)
 
-    def test_the_hosted_model_unions_loaded_batches_typed_and_reads_no_batch_as_no_rows(self):
-        text = ("source: t is duckdb.sql(\"\"\"\n  select * from read_csv('data/prod_turns.csv', "
-                "header = true, columns = {\n    'turn_id': 'VARCHAR', 'n': 'INTEGER'})\n\"\"\")\n"
-                "source: p is duckdb.sql(\"\"\"select * from read_csv('data/price_card.csv', "
-                "header = true, columns = {'x': 'DOUBLE'})\"\"\")\n"
-                "source: j is duckdb.sql(\"\"\"select * from read_csv('data/prod_judgments.csv', "
-                "header = true, columns = {'right': 'BOOLEAN'})\"\"\")\n")
-        out = he.hosted_model(text, {"prod_turns": ["prod_turns__b1", "prod_turns__b2"],
-                                     "price_card": ["price_card__b1", "price_card__b2"]}, "evals")
-        self.assertIn("evals.sql(", out)
+    def test_the_hosted_model_reads_each_table_typed_from_the_database(self):
+        text = ("source: t is duckdb.sql(\"\"\"\n  select *, 1 as k from read_csv('data/prod_turns.csv', "
+                "header = true, columns = {\n    'turn_id': 'VARCHAR', 'n': 'INTEGER'})\n\"\"\")\n")
+        out = he.hosted_model(text, "history")
+        self.assertIn("history.sql(", out)
         self.assertNotIn("duckdb.sql(", out)
-        self.assertIn('TRY_CAST("n" AS INTEGER) AS "n"', out)
-        self.assertIn("SELECT * FROM prod_turns__b1\n      UNION ALL BY NAME\n      SELECT * FROM prod_turns__b2", out)
-        self.assertIn("SELECT * FROM price_card__b2", out)
-        self.assertNotIn("price_card__b1", out)
-        self.assertIn('(SELECT CAST(NULL AS BOOLEAN) AS "right" WHERE FALSE)', out)
+        self.assertIn('select *, 1 as k from (SELECT TRY_CAST("turn_id" AS VARCHAR) AS "turn_id", '
+                      'TRY_CAST("n" AS INTEGER) AS "n" FROM prod_turns)', out)
 
-    def test_the_hosted_package_is_a_sibling_never_inside_the_optimization_package(self):
-        self.turns("a")
-        he.export(self.data, self.root / "x1", "b1")
-        pkg = he.write_hosted(self.root / "optimization-s", self.data, "evals")
+    def test_the_hosted_package_is_a_sibling_with_both_models_and_the_app(self):
+        pkg = he.write_hosted(self.root / "optimization-s", "history")
         self.assertEqual(pkg, self.root / "optimization-s-hosted")
-        self.assertIn("prod_turns__b1", (pkg / "history.malloy").read_text())
-        self.assertTrue((pkg / "public" / "history" / "app.js").is_file())
+        for m in he.MODELS:
+            self.assertNotIn("read_csv(", (pkg / m).read_text())
+        self.assertTrue((pkg / "public" / "app.js").is_file())
+        self.assertEqual(json.loads((pkg / "publisher.json").read_text())["name"], "optimization-s-hosted")
         self.assertFalse((self.root / "optimization-s" / "hosted").exists())
+
+    def test_a_database_name_a_model_cannot_read_is_refused(self):
+        with self.assertRaises(SystemExit):
+            he.main(["--set", str(self.root), "--database", "Bad-Name"])
 
 
 if __name__ == "__main__":

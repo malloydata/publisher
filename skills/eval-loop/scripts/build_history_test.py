@@ -49,6 +49,27 @@ class History(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
 
+    def test_the_story_tables_name_the_edits_and_the_questions_that_flipped(self):
+        out = self.cfg.optimization_dir()
+        (out / "sets" / "v1").mkdir(parents=True)
+        (out / "sets" / "v1" / "cases.jsonl").write_text('{"qid": "c", "question": "C?", "tags": ["failure"]}\n')
+        answer_run(self.root / "w" / "runs" / "r3", "1.1.0", {"c": "match"})
+        row = {"at": "2026-11-28T09:00:00+00:00", "what": "Doc on x", "outcome": "accepted",
+               "issueIds": ["r1:x-unwritten"], "targets": ["b"], "candidates": ["c1", "c2"],
+               "failedRules": {}, "effect": {"targetsFixed": 1, "regressions": []},
+               "patch": "--- a\n+++ b\n-old\n+new\n"}
+        (self.cfg.set_dir / "attempts.jsonl").write_text(json.dumps(row) + "\n")
+        (out / "attempts.jsonl").write_text(json.dumps(row) + "\n")   # the same edit, once
+        build_history.build(self.cfg)
+        attempts = read(out / "data" / "attempts.csv")
+        self.assertEqual([(a["what"], a["targets_fixed"], a["lines_changed"]) for a in attempts],
+                         [("Doc on x", "1", "2")])
+        flips = [(f["vs"], f["version"], f["qid"], f["before"], f["after"])
+                 for f in read(out / "data" / "flips.csv")]
+        self.assertIn(("1.0.0 (unpublished)", "1.1.0 (unpublished)", "b", "wrong", "right"), flips)
+        tags = [(r["run"], r["tag"]) for r in read(out / "data" / "tag_scores.csv")]
+        self.assertIn(("r3", "failure"), tags)   # a set version's case has its tags
+
     def test_versions_tags_and_experiments(self):
         build_history.build(self.cfg)
         out = self.cfg.optimization_dir()
