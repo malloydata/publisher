@@ -38,7 +38,6 @@ import {
    materializes,
    releasingEach,
 } from "../../../test_helpers/persist_corpus";
-import { useMaterializationOn } from "../../../test_helpers/settings_env";
 
 const GOLDENS = path.resolve(
    import.meta.dir,
@@ -136,7 +135,6 @@ const INHERITED_ONLY_LEFT: string[] = [
 ];
 
 afterAll(closeCorpus);
-useMaterializationOn();
 
 describe("#@ persist address parity over the hammer corpus", () => {
    it(

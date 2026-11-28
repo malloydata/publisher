@@ -40,7 +40,7 @@
  * variant's source, so `govern()` grafts and proves them on the variant as on
  * live. Only a view whose gate fields it groups by is ever built
  * (`persisted_view_compile.ts`), and a gated entry point is tried
- * only with `PUBLISHER_MATERIALIZE_GATED_SOURCES` on.
+ * only with gated sources on, which they are not until a security review.
  *
  * Behind `materialize.enabled`.
  */
@@ -170,13 +170,12 @@ export interface ViewTable {
    /** Bound, but past its freshness window. */
    stale: boolean;
    /**
-    * A storage table bound, but no storage destination is read
-    * (`PERSIST_STORAGE_MODE` write-only or off), and no database table is
-    * bound beside it: the serve verdict's `storage_mode`.
+    * A storage table bound, but no storage destination is configured to
+    * read it through, and no database table is bound beside it.
     */
    storageNotServed?: true;
    /**
-    * A database table read because the storage mode reads no destination,
+    * A database table read because no storage destination is configured,
     * while a storage table is bound beside it: the path report names that
     * one `NOT_SERVED` (`storage_mode`).
     */
@@ -434,9 +433,8 @@ export class PersistedViewServe {
          isPersistedQuerySourceID(plan.buildSourceID) ? "query" : "view",
          plan.storage !== undefined,
       );
-      // No storage destination is read (PERSIST_STORAGE_MODE write-only or
-      // off): a database table bound beside the storage one answers, as
-      // `on`'s rules would with the storage tier removed.
+      // No storage destination is configured: a database table bound beside
+      // the storage one answers, as with the storage tier removed.
       const lookup = !storageServes && bound ? undefined : stored;
       // The storage table read in its place, named by the path report.
       const databaseId =
@@ -452,7 +450,7 @@ export class PersistedViewServe {
             ? { dataAsOf: binding.freshAsOf }
             : {};
          if (!storageServes) {
-            // Not read whatever its freshness: the storage mode decides.
+            // Not read whatever its freshness: no destination reads it.
             return {
                ...withId,
                ...dataAsOf,

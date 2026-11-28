@@ -25,7 +25,7 @@ export async function scopedRunByGeneratedNameSelectsNothing(
    api: HookApi,
    assert: Assert,
 ): Promise<void> {
-   const rest = await api.use("on");
+   const rest = await api.use();
    const run = await rest.createMaterialization(PKG, {
       sourceNames: ["mzn_orders__mat"],
    });
@@ -48,7 +48,7 @@ export async function noGeneratedNameOnAnySurface(
    api: HookApi,
    assert: Assert,
 ): Promise<void> {
-   const rest = await api.use("on");
+   const rest = await api.use();
    const base = `${rest.baseUrl}/api/v0/environments/${rest.env}/packages/${PKG}`;
    const get = async (url: string) => (await fetch(url)).text();
    const surfaces: Record<string, string> = {

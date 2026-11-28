@@ -114,7 +114,7 @@ describe("deriveSelfInstructions", () => {
 
    it("instructs a storage rollup over a storage= base beside the base, each to its own table", () => {
       const { restore } = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on" },
+         env: {},
       });
       try {
          const compiled = compiledWith(
@@ -169,7 +169,7 @@ describe("deriveSelfInstructions", () => {
 
    it("self-assigns the name= verbatim for a storage= source, exactly as a database build", () => {
       const { restore } = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on" },
+         env: {},
       });
       try {
          const compiled = compiledWith(
@@ -305,7 +305,7 @@ describe("deriveSelfInstructions", () => {
 
       it("still refuses a storage= authorize-gated source via the existing path, unchanged", () => {
          restoreSettings = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on" },
+            env: {},
          }).restore;
          const storageGated = fakeSource({
             name: "s1",
@@ -374,7 +374,7 @@ describe("deriveSelfInstructions", () => {
 
       it("records a refused storage= source under the storage tier", () => {
          const { restore } = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on" },
+            env: {},
          });
          try {
             const compiled = compiledWith(

@@ -29,8 +29,6 @@ needed an explicit fix to route an extension's read — see
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.esc_orders
 
 | order_id:int | order_date:date | amount:num |

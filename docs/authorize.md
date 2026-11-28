@@ -291,8 +291,8 @@ above — a materialized entry point is not served frozen with respect to who ma
 stale between rebuilds is the row DATA the gate filters on: a row whose access decision changed (say,
 it changed owner) keeps serving to its former owner until the source rebuilds. See
 [materialization.md](materialization.md#the-freshness-contract-for-a-gated-database-persist-source)
-for the full contract and how to bound that staleness. The same bar admits the source on every tier,
-with `PUBLISHER_MATERIALIZE_GATED_SOURCES` off: a `#@ persist` or a `#(materialize)`, database or
+for the full contract and how to bound that staleness. The same bar admits the source on every tier:
+a `#@ persist` or a `#(materialize)`, database or
 `storage=`, whose own gate is a row filter, an `#(authorize)` lock (its own or one it inherits from a
 source it derives from or extends), or both. Its table holds every caller's rows, and the gate is grafted and proven
 on each read through Publisher, exactly as on live. A database table stays in the author's warehouse;
@@ -303,9 +303,9 @@ through a join, and a gate over a source whose build would substitute a given st
 tier. A v1 `#@ preaggregate` rollup over a gated source is never read past a gate, and a `storage=`
 rollup over one waits for that review.
 
-**Database `#(rollup)` rollups.** With
-`PUBLISHER_MATERIALIZE_GATED_SOURCES` on, a materialization v2 `#(rollup)` rollup over a gated
-source is built in the source's own warehouse and read past the gate, the same way: the queried source
+**Database `#(rollup)` rollups.** A materialization v2 `#(rollup)` rollup over a source whose every
+gate is its own (or a lock that reads no row field) is built in the source's own warehouse and read
+past the gate, the same way: the queried source
 is redeclared over the rollup with its own gates and keeps its identity, so this section's rules hold
 on it unchanged — the gate is grafted onto it per request, proven bound to the source's own field, and
 a gate that cannot be grafted denies. It is built only when every field the gate reads is one of the

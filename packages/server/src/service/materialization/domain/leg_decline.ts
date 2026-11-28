@@ -50,8 +50,7 @@ type SkipReason = components["schemas"]["SkipReason"];
  * - `rollup_stale`, `served_copy_stale`: the table the leg would read is past
  *   its freshness window, so the query's pin leaves it out.
  * - `view_storage_mode`, `query_storage_mode`: the stored result is a storage
- *   table, and `PERSIST_STORAGE_MODE` (write-only or off) reads none; the
- *   serve verdict's `storage_mode`.
+ *   table, and no storage destination is configured to read it.
  * - `served_copy_time_zone`: the query sets a timezone over a stored computed
  *   dimension; `served_copy_cross_connection`: the copy waits on a join
  *   across connections, or the query reads a join it leaves out across

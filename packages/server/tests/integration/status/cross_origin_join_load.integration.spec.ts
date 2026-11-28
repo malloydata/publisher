@@ -76,7 +76,6 @@ describe("a package joining sources across origin connections", () => {
             ],
          },
          env: {
-            PERSIST_STORAGE_MODE: "on",
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
          },
       });

@@ -602,45 +602,6 @@ describe("buildQueryPath", () => {
       expect(JSON.stringify(report)).not.toContain("lake.t_daily");
    });
 
-   it("with the storage tier not routed, reports its table NOT_SERVED and still names the database table", () => {
-      const daily = storageOf("daily");
-      const tables = catalog([planned("daily")], { id_daily: "daily_t" });
-      const warned = buildQueryPath(
-         input({
-            catalog: tables,
-            storage: { all: [daily], fresh: [daily] },
-            storageWarned: true,
-            databaseRead: new Set(["id_daily"]),
-         }),
-      );
-      // The same content address in two places: the storage copy is not
-      // routed, and the warehouse's own copy answered.
-      expect(warned.considered).toEqual([
-         {
-            tableId: "id_daily",
-            kind: "materialized",
-            outcome: "skipped",
-            reason: "NOT_SERVED",
-            code: "storage_mode",
-         },
-         { tableId: "id_daily", kind: "materialized", outcome: "used" },
-      ]);
-      expect(warned.servedBy).toEqual({
-         kind: "materialized",
-         tableId: "id_daily",
-         tier: "database",
-      });
-      // No warning (a destination missing while the tier is on): the storage
-      // table is left out, and an unbuilt database twin is not invented.
-      const absent = buildQueryPath(
-         input({
-            catalog: catalog([planned("daily")]),
-            storage: { all: [daily], fresh: [daily] },
-         }),
-      );
-      expect(absent.considered).toEqual([]);
-   });
-
    it("matches a rollup to its own model's plan, and names none when ambiguous", () => {
       const rollupIn = (modelPath: string, id: string): PlannedTable => ({
          sourceID: `orders_rollup@file:///${modelPath}#preaggregate`,
@@ -820,7 +781,7 @@ describe("buildQueryPath, reading the serve verdicts", () => {
                ...catalog([planned("daily")]),
                liveVerdicts: verdicts({
                   "storage:id_daily": {
-                     reason: "storage_mode",
+                     reason: "unreachable",
                      sourceName: "daily",
                   },
                }),
@@ -1179,37 +1140,6 @@ describe("buildQueryPath, reading the serve verdicts", () => {
       expect(report.warnings).toEqual([]);
       expect(JSON.stringify(report.warnings)).not.toContain("daily");
    });
-
-   it("gives no warning for a table whose database copy answered beside an unrouted storage copy", () => {
-      const daily = storageOf("daily");
-      const report = buildQueryPath(
-         input({
-            catalog: {
-               ...catalog([planned("daily")], { id_daily: "daily_t" }),
-               liveVerdicts: verdicts({
-                  "storage:id_daily": {
-                     reason: "storage_mode",
-                     sourceName: "daily",
-                  },
-               }),
-            },
-            storage: { all: [daily], fresh: [daily] },
-            storageWarned: true,
-            databaseRead: new Set(["id_daily"]),
-         }),
-      );
-      expect(report.considered).toEqual([
-         {
-            tableId: "id_daily",
-            kind: "materialized",
-            outcome: "skipped",
-            reason: "NOT_SERVED",
-            code: "storage_mode",
-         },
-         { tableId: "id_daily", kind: "materialized", outcome: "used" },
-      ]);
-      expect(report.warnings).toEqual([]);
-   });
    it("keeps a skip the router reached by trying the table, with its detail", () => {
       const daily = storageOf("daily");
       const report = buildQueryPath(
@@ -1268,38 +1198,6 @@ describe("buildQueryPath, reading the serve verdicts", () => {
       );
       expect(report.considered[0]).toMatchObject({ reason: "ROW_LEVEL_GATE" });
       expect(report.considered[0]).not.toHaveProperty("code");
-   });
-
-   it("reads the verdict of the tier that was skipped, never its twin's", () => {
-      const daily = storageOf("daily");
-      const report = buildQueryPath(
-         input({
-            catalog: {
-               ...catalog([planned("daily")]),
-               // Only the database copy is refused; the storage copy is
-               // merely unrouted: it carries the storage mode's code, never
-               // its twin's.
-               liveVerdicts: verdicts({
-                  "database:id_daily": {
-                     reason: "refused",
-                     sourceName: "daily",
-                  },
-               }),
-            },
-            storage: { all: [daily], fresh: [daily] },
-            storageWarned: true,
-         }),
-      );
-      expect(report.considered).toEqual([
-         {
-            tableId: "id_daily",
-            kind: "materialized",
-            outcome: "skipped",
-            reason: "NOT_SERVED",
-            code: "storage_mode",
-         },
-      ]);
-      expect(report.warnings).toEqual([]);
    });
 });
 

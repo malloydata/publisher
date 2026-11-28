@@ -196,9 +196,7 @@ describe.skipIf(!url)(
                   },
                ],
             },
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-            },
+            env: {},
          });
          await server.waitUntilServing();
          const created = (await (

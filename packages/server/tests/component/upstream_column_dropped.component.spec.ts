@@ -126,7 +126,6 @@ describe("G2: an upstream column dropped under a failed reload", () => {
    beforeAll(async () => {
       restore = installSettings({
          env: {
-            PERSIST_STORAGE_MODE: "off",
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
          },
       }).restore;

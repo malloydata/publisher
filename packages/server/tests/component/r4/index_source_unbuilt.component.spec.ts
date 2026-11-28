@@ -145,7 +145,7 @@ describe("index queries on a source that declares a stored table", () => {
 
    beforeAll(async () => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on" },
+         env: {},
       }).restore;
       await freshLoadPool();
       loader = await loadFixture(FILES);

@@ -24,8 +24,6 @@ is built from `daily`'s stored table.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.cfl_orders
 
 | order_id:int | order_date:date | amount:num |

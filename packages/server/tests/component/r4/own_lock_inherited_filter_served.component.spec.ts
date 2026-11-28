@@ -107,9 +107,7 @@ describe("an inherited row filter under an own lock, live and served", () => {
    beforeAll(async () => {
       restore = installSettings({
          env: {
-            PERSIST_STORAGE_MODE: "on",
             PUBLISHER_MATERIALIZE: "true",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
          },
       }).restore;
       await freshLoadPool();

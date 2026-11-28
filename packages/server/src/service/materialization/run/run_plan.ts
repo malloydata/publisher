@@ -103,7 +103,7 @@ export async function compileRunPlan(
  */
 export function runPlanGateText(
    packagePlan: CompiledRunPlan["packagePlan"],
-   judgement: { versionScoped: boolean; enforceCollisions: boolean },
+   judgement: { versionScoped: boolean },
 ): string {
    return runLoadGateText(packagePlan, judgement);
 }

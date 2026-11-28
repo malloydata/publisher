@@ -14,7 +14,6 @@
 
 import type { PackageAnnotationFinding } from "../annotation_reader";
 import { components } from "../../api";
-import { getPersistCollisionEnforce } from "../../config";
 import { errorCodeOf } from "../../error_code";
 import { BuildPlanRefreshingError } from "../../errors";
 import { logger } from "../../logger";
@@ -581,7 +580,6 @@ export class PlanLifecycle {
             // this package's, so the re-derivation fails and no run builds it.
             const invalid = workerPlan?.ok
                ? loadGateText(workerPlan.packagePlan, {
-                    enforceCollisions: getPersistCollisionEnforce(),
                     versionScoped: this.versionOwnsTables(),
                  })
                : "";

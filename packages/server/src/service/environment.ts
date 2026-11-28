@@ -42,7 +42,7 @@ import {
    DryRunCapacityError,
    PackageAdmissionRefusedError,
 } from "../errors";
-import { getPersistStorageMode, isPackageInlineFieldsEnabled } from "../config";
+import { isPackageInlineFieldsEnabled } from "../config";
 import { logger } from "../logger";
 import {
    withoutAbsolutePaths,
@@ -119,7 +119,6 @@ import {
 } from "./compile_source";
 import { type OverlayFile } from "./request_overlay";
 import { destinationSchemaOf } from "./materialization/domain/storage_table_path";
-import { storageWritable } from "./materialization/domain/placement";
 
 export {
    COMPILE_SCOPES,
@@ -2359,10 +2358,8 @@ export class Environment {
     *
     * Both tiers come from the same manifest ({@link splitManifestEntries}):
     *  - database → {@link Package.bindDatabaseServeManifest}, a per-query
-    *    override with no recompile; restored regardless of
-    *    `PERSIST_STORAGE_MODE`, which does not gate a plain `#@ persist`.
-    *  - storage= → {@link Package.bindStorageServeBindings}; only when the
-    *    storage tier is not `off`.
+    *    override with no recompile.
+    *  - storage= → {@link Package.bindStorageServeBindings}.
     *
     * Skipped when the package has a `manifestLocation`: the host's manifest is
     * then authoritative, and this rebind (which runs after
@@ -2414,10 +2411,7 @@ export class Environment {
                   .readDatabaseColumns(tableNameManifest),
             });
          }
-         if (
-            storageWritable(getPersistStorageMode()) &&
-            Object.keys(storageEntries).length > 0
-         ) {
+         if (Object.keys(storageEntries).length > 0) {
             await pkg.materialization().bindCompiled({
                storage: storageEntries,
                storageObserved: await pkg
@@ -3397,15 +3391,13 @@ export class Environment {
          await pkg.reloadAllModels(tableNameManifest);
          reloaded = true;
       }
-      if (storageWritable(getPersistStorageMode())) {
-         await pkg.materialization().bindCompiled({
-            storage: storageEntries,
-            storageObserved: await pkg
-               .materialization()
-               .readStorageColumns(storageEntries, this),
-            storageSite: this,
-         });
-      }
+      await pkg.materialization().bindCompiled({
+         storage: storageEntries,
+         storageObserved: await pkg
+            .materialization()
+            .readStorageColumns(storageEntries, this),
+         storageSite: this,
+      });
       if (pkg.getVersionId() !== undefined) {
          this.storeBindingReads.set(pkg, signature);
       }

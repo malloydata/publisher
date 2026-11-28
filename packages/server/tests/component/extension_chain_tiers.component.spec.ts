@@ -236,7 +236,6 @@ for (const tier of TIERS) {
          beforeAll(async () => {
             restore = installSettings({
                env: {
-                  PERSIST_STORAGE_MODE: "on",
                   PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
                },
             }).restore;

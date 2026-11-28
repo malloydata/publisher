@@ -188,8 +188,7 @@ export interface MaterializeRefusal {
     * `malformed`: the declaration is invalid (it does not parse, has an
     * unknown or retired key, a bad value or a contradictory combination), so
     * the finding is `malformed` under this code and fails the publish and the
-    * load; `whenRelaxed` is its refusal where the deployment refuses it alone
-    * instead (a collision under `PERSIST_COLLISION_ENFORCE=false`).
+    * load; `whenRelaxed` is the refusal record it carries.
     * `refused`: a valid declaration Publisher cannot build, its reason and
     * tier in `refusedSources`.
     */

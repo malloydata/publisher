@@ -85,7 +85,6 @@ import {
    recordKeyCheck,
    recordManifestBindDegraded,
 } from "../../../materialization_metrics";
-import { getPersistStorageMode } from "../../../config";
 import { withSpan } from "../../../telemetry";
 import { errMessage } from "../../../utils";
 import {
@@ -1088,10 +1087,8 @@ export class InstructedBuild {
       // One physical table, written once. A base and its extension (`#@
       // persist` is inherited) compile to the same address, and a source used
       // across models appears in several builds. Only the same-content case is
-      // decided here; DIFFERENT definitions on one table were reported (and
-      // refused unless PERSIST_COLLISION_ENFORCE=false) by
-      // assertNoTableCollisions, so reaching here means the deployment opted
-      // out, to warn and write anyway.
+      // decided here; DIFFERENT definitions on one table were reported and
+      // refused by assertNoTableCollisions.
       const target = tableKey(
          instructedTable(instruction, graphConnectionName),
          tableNamesFoldCase(
@@ -1327,8 +1324,7 @@ export class InstructedBuild {
          // storage gate the plan uses, so no path into a storage build is
          // ungated; host-supplied ones are gated too, not trusted. Skipped
          // when the mode is off: the destination refusal owns that.
-         const storage =
-            instructionTier(instruction, getPersistStorageMode()) === "storage";
+         const storage = instructionTier(instruction) === "storage";
          // Every other instruction (database, or any build while the mode is
          // off) takes the database gate, unless auto-run already cleared the
          // source for this tier. Never both: the storage gate already runs

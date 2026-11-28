@@ -192,7 +192,9 @@ source: rr is raw extend {
       name: "string swap under a row gate",
       kinds: ["persist", "mat"],
       srcs: ["gs"],
-      env: { PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" },
+      // In a destination a gated table is read past its gate only when the
+      // bind marks it, which this harness does not run.
+      liveOn: ["mat storage=", "persist storage="],
       model: (p, k) => `${HEAD}
 given: ORGS :: string[]
 #(access_filter) sub in $ORGS
@@ -305,7 +307,6 @@ for (const c of CASES) {
             beforeAll(async () => {
                restore = installSettings({
                   env: {
-                     PERSIST_STORAGE_MODE: "on",
                      ...(c.env ?? {}),
                   },
                }).restore;

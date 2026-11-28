@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: MIT
 
 // Hammer harness entrypoint. One command: brings up Postgres (DuckLake catalog +
-// source warehouse), builds + boots the real Publisher server (on demand, per
-// mode) and runs the selected scenarios against it, prints a report, tears
+// source warehouse), builds + boots the real Publisher server (on demand) and
+// runs the selected scenarios against it, prints a report, tears
 // everything down.
 //
 //   bun hammer/run.ts                     # all scenarios
@@ -40,7 +40,6 @@ import { installSignalTeardown } from "./lib/signals";
 import {
    buildServerIfNeeded,
    startServer,
-   type PersistStorageMode,
    type ServerHandle,
 } from "./lib/server";
 import { PortAllocator, PortInUseError } from "./lib/ports";
@@ -170,7 +169,7 @@ const bootStats = { count: 0, ms: 0, stopMs: 0, startMs: 0 };
  * The publishers ONE scenario runs against: named processes sharing that
  * scenario's config, so they share its source warehouse + DuckLake tier. Each
  * name is a distinct server on its own ports and server-root; `use(name, …)`
- * boots it on first reference and restarts it when the mode changes. Most
+ * boots it on first reference. Most
  * scenarios touch only the "default" publisher; a multi-publisher scenario
  * addresses several (`p1`, `p2`, …) to model the real stateless-worker
  * topology — build on one, bind the manifest to the others.
@@ -189,7 +188,6 @@ class PublisherCluster {
       {
          server: ServerHandle;
          rest: Rest;
-         mode: PersistStorageMode;
          extraEnv?: Record<string, string>;
       }
    >();
@@ -250,30 +248,23 @@ class PublisherCluster {
       return p;
    }
 
-   /** Get-or-start `name` at `mode`; restart (fresh) if the mode changed. */
+   /** Get-or-start `name`. */
    async use(
       name: string,
-      mode: PersistStorageMode,
       opts: { init?: boolean; extraEnv?: Record<string, string> } = {},
    ): Promise<Rest> {
       const existing = this.pubs.get(name);
       // A provided extraEnv forces a fresh boot: those flags are fixed at process
       // start, so a scenario declaring them means "(re)start with them set".
-      if (
-         existing &&
-         existing.mode === mode &&
-         opts.init === undefined &&
-         opts.extraEnv === undefined
-      ) {
+      if (existing && opts.init === undefined && opts.extraEnv === undefined) {
          return existing.rest;
       }
-      return this.boot(name, mode, opts.init ?? true, opts.extraEnv);
+      return this.boot(name, opts.init ?? true, opts.extraEnv);
    }
 
    /** Force a restart of `name` (default preserves the store — no --init). */
    async reboot(
       name: string,
-      mode: PersistStorageMode,
       opts: { init?: boolean; extraEnv?: Record<string, string> } = {},
    ): Promise<Rest> {
       // A restart is the same server coming back, so it keeps the flags it was
@@ -282,7 +273,6 @@ class PublisherCluster {
       // not come back without it.
       return this.boot(
          name,
-         mode,
          opts.init ?? false,
          opts.extraEnv ?? this.pubs.get(name)?.extraEnv,
       );
@@ -290,7 +280,6 @@ class PublisherCluster {
 
    private async boot(
       name: string,
-      mode: PersistStorageMode,
       init: boolean,
       extraEnv?: Record<string, string>,
    ): Promise<Rest> {
@@ -322,7 +311,6 @@ class PublisherCluster {
                configPath: this.cfg.configPath,
                port,
                mcpPort,
-               mode,
                init,
                extraEnv,
                logFile: path.join(
@@ -347,7 +335,7 @@ class PublisherCluster {
          log.warn(
             `[${this.cfg.tag}${name}] load errors: ${JSON.stringify(st.loadErrors)}`,
          );
-      this.pubs.set(name, { server, rest, mode, extraEnv });
+      this.pubs.set(name, { server, rest, extraEnv });
       return rest;
    }
 
@@ -475,33 +463,13 @@ async function main(): Promise<void> {
    const packagesDir = path.join(workdir, "packages");
    log.info(`workdir: ${workdir}`);
 
-   let scenarios = await loadScenarios(args.scenarios, args.tags);
+   const scenarios = await loadScenarios(args.scenarios, args.tags);
    if (scenarios.length === 0) {
       log.err("no scenarios selected");
       process.exit(2);
    }
-   // Execution ORDER is a performance lever, not a semantic one: per-scenario
-   // isolation means scenarios cannot influence each other, so they are free to
-   // reorder. PERSIST_STORAGE_MODE is fixed at publisher start, so every switch
-   // costs a full server boot (~2.3s), and boots are the single largest line item
-   // in a run. Interleaved by directory number, ~6 non-`on` scenarios among 53
-   // `on` ones cost TWELVE boots — each excursion pays to leave and to come back,
-   // once per worker. Grouped, that collapses to one transition per mode.
-   //
-   // Scenarios that switch mode internally sort last within their group: they will
-   // boot regardless, so they should not fragment a run of single-mode ones.
-   const MODE_RANK: Record<string, number> = { on: 0, "write-only": 1, off: 2 };
-   const orderKey = (s: Scenario): [number, number, string] => [
-      MODE_RANK[s.modes?.[0] ?? "on"] ?? 0,
-      new Set(s.modes ?? []).size > 1 ? 1 : 0,
-      s.id,
-   ];
+   // Declared (directory) order, for the report.
    const declaredOrder = new Map(scenarios.map((s, i) => [s.id, i]));
-   scenarios = [...scenarios].sort((a, b) => {
-      const [am, ax, aid] = orderKey(a);
-      const [bm, bx, bid] = orderKey(b);
-      return am - bm || ax - bx || aid.localeCompare(bid);
-   });
    log.info(`scenarios: ${scenarios.map((s) => s.id).join(", ")}`);
 
    // Capabilities this run provides. A scenario whose `requires` names a token
@@ -918,20 +886,14 @@ async function main(): Promise<void> {
             envFor: (logical) => r.envFor(logical),
             sourceDb: r.sourceDb,
             catalogDbFor: (conn) => r.catalogDbFor(conn),
-            usePublisher: async (name, mode, opts) =>
-               bind(await mgr.use(name, mode, opts)),
-            // Backward-compat shorthand for the single "default" publisher (hooks).
-            use: async (mode, opts) =>
-               bind(await mgr.use("default", mode, opts)),
+            usePublisher: async (name, opts) => bind(await mgr.use(name, opts)),
+            // Shorthand for the single "default" publisher (hooks).
+            use: async (opts) => bind(await mgr.use("default", opts)),
             reboot: async (opts) =>
                bind(
-                  await mgr.reboot(
-                     opts?.name ?? "default",
-                     opts?.mode ?? "on",
-                     {
-                        init: opts?.init,
-                     },
-                  ),
+                  await mgr.reboot(opts?.name ?? "default", {
+                     init: opts?.init,
+                  }),
                ),
             restOf: (name) => bind(mgr.restOf(name)),
             editPackageModel: editPackageModelFor(r),
@@ -1008,9 +970,8 @@ async function main(): Promise<void> {
       if (interrupted) await new Promise<never>(() => {});
    }
 
-   // Report in declared (directory) order: execution order is now mode-grouped and,
-   // with workers, completion order is nondeterministic — neither should show up as
-   // a shuffled summary.
+   // Report in declared (directory) order: with workers, completion order is
+   // nondeterministic, and should not show up as a shuffled summary.
    results.sort(
       (a, b) =>
          (declaredOrder.get(a.scenario.id) ?? 0) -

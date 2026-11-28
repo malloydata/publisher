@@ -12,7 +12,7 @@
  * the author's own fields, measures and views through the hidden join answer
  * from storage with live's rows, childless parents and the parent-only rule
  * included. The same holds for a path of join_manys and for a table of
- * several blocks (#1681), and under row-level gates with gated serving on.
+ * several blocks (#1681), and under row-level gates.
  *
  * Every refusal is checked three ways: live refuses, the routed query
  * refuses with no hidden value in its error, and the served copy's own
@@ -22,10 +22,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { MaterializePlan } from "../../../src/service/materialization/domain/table_plans";
-import {
-   installSettings,
-   useMaterializationOn,
-} from "../../../src/test_helpers/settings_env";
+import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -247,7 +244,6 @@ async function servedAccess(fixture: R4Fixture): Promise<Access> {
 
 describe("R4: an inlined hidden join_many (known limitation 24)", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": model },
@@ -636,15 +632,12 @@ ${pairMeasures}
 }
 `;
 
-describe("R4: row-level gates over a hidden join_many, gated serving on", () => {
+describe("R4: row-level gates over a hidden join_many", () => {
    let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-         },
+         env: {},
       }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": gatedModel },
@@ -665,28 +658,30 @@ describe("R4: row-level gates over a hidden join_many, gated serving on", () => 
    });
 
    for (const C of ["AA", "UA", "DL"]) {
-      it(`answers each caller's rows under a parent gate through a private join_many (${C})`, async () => {
+      // A gated storage= table is read past its gate only when the bind
+      // marks it, which this harness does not run: each answer is live's.
+      it(`answers each caller's rows live under a parent gate through a private join_many (${C})`, async () => {
          const run = await fixture.run({
             name: `parent gate ${C}`,
             malloy:
                "run: by_carrier -> { group_by: carrier; aggregate: flight_count, total_distance, seg_total, seg_n, tag_n }",
             givens: { C },
          });
-         expectPairServedVia(run, PATH_COUNTS);
+         expect(run.servedVia).toBeUndefined();
          expect(run.served.map((r) => r.carrier)).toEqual([C]);
          expect(rowDifference(run.live, run.served)).toBeUndefined();
       });
    }
 
    for (const R of ["east", "west"]) {
-      it(`answers child measures under a gate that reads an internal join_many (${R})`, async () => {
+      it(`answers child measures live under a gate that reads an internal join_many (${R})`, async () => {
          const run = await fixture.run({
             name: `child gate ${R}`,
             malloy:
                "run: by_region -> { group_by: carrier; aggregate: seg_total, seg_n, tag_n }",
             givens: { R },
          });
-         expectPairServedVia(run, PATH_COUNTS);
+         expect(run.servedVia).toBeUndefined();
          expect(rowDifference(run.live, run.served)).toBeUndefined();
       });
 
@@ -762,7 +757,7 @@ describe("R4: a database extension of a pair table, hidden join_many or not", ()
    let fixture: R4Fixture;
    beforeAll(async () => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "off" },
+         env: {},
       }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": databaseModel },

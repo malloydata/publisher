@@ -136,7 +136,6 @@ function outcome(parts: BuildPlanParts) {
    const name = (id: string) => id.split("@")[0];
    return {
       gate: runLoadGateText(packagePlan, {
-         enforceCollisions: true,
          versionScoped: false,
       }),
       planned: Object.values(plan?.sources ?? {})

@@ -125,9 +125,7 @@ for (const mechanism of ["v2", "v1"] as const) {
          let fixture: R4Fixture;
          beforeAll(async () => {
             restore = installSettings({
-               env: {
-                  PERSIST_STORAGE_MODE: "on",
-               },
+               env: {},
             }).restore;
             fixture = await buildScenario({
                files: files(

@@ -26,8 +26,6 @@ the same grain and only adds fields, does not.)
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.xpn_orders
 
 | order_id:int | order_date:date | amount:num |

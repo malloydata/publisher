@@ -416,11 +416,17 @@ class Loader {
          const name = this.argv[i];
          const flag = this.byFlag.get(name);
          if (!flag) {
+            const retired = RETIRED_SETTINGS.find((r) =>
+               r.flags.includes(name),
+            );
+            // A retired flag that took a value takes it still, so the value
+            // is not read as an argument of its own.
+            if (retired?.takesValue && this.argv[i + 1] !== undefined) i++;
             if (
                name.startsWith("-") &&
                name !== "--help" &&
                name !== "-h" &&
-               !RETIRED_SETTINGS.some((r) => r.flags.includes(name))
+               !retired
             ) {
                this.unknownFlags.push(name);
             }
@@ -534,7 +540,11 @@ class Loader {
             const key = prefix ? `${prefix}.${name}` : name;
             if (whole.has(key) || read.includes(key)) continue;
             if (RETIRED_SETTINGS.some((r) => r.file === key)) continue;
-            if (read.some((path) => path.startsWith(`${key}.`))) {
+            // A section holding settings, or one a retired setting lived in.
+            if (
+               read.some((path) => path.startsWith(`${key}.`)) ||
+               RETIRED_SETTINGS.some((r) => r.file.startsWith(`${key}.`))
+            ) {
                if (
                   value &&
                   typeof value === "object" &&

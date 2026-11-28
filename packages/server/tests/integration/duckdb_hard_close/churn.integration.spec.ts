@@ -363,7 +363,6 @@ describe.skipIf(!measurable || !url)("DuckDB storage destination churn", () => {
          config: { frozenConfig: false, environments: [] },
          env: {
             PUBLISHER_DUCKDB_THREADS: "4",
-            PERSIST_STORAGE_MODE: "on",
          },
       });
       await server.waitUntilServing();

@@ -3,8 +3,7 @@
 
 // Spawns the REAL Publisher server from source (`bun src/server.ts`) on isolated
 // ports and an isolated server root, pointed at a generated config. Waits for
-// operationalState === "serving". `PUBLISHER_PERSIST_STORAGE_MODE` is read at startup, so
-// each mode needs its own server instance.
+// operationalState === "serving".
 
 import path from "path";
 import { existsSync, readdirSync, statSync } from "fs";
@@ -67,20 +66,16 @@ export async function buildServerIfNeeded(
    log.ok("server build complete");
 }
 
-export type PersistStorageMode = "off" | "write-only" | "on";
-
 export interface ServerOptions {
    repoRoot: string;
    serverRoot: string;
    configPath: string;
    port: number;
    mcpPort: number;
-   mode: PersistStorageMode;
    /**
-    * Extra environment variables for the spawned server, beyond
-    * `PUBLISHER_PERSIST_STORAGE_MODE` (which is set from `mode`). Lets a scenario boot a
-    * publisher with a deployment flag like `PERSIST_COLLISION_ENFORCE=true` that,
-    * like the mode, is fixed at process start.
+    * Extra environment variables for the spawned server. Lets a scenario boot
+    * a publisher with a deployment flag fixed at process start, such as
+    * `PUBLISHER_VERSION_PROMOTION=explicit`.
     */
    extraEnv?: Record<string, string>;
    /** Wipe + re-sync storage from config on boot (default true). */
@@ -118,7 +113,6 @@ function deadline(
 export interface ServerHandle {
    baseUrl: string;
    mcpUrl: string;
-   mode: PersistStorageMode;
    stop(): Promise<void>;
 }
 
@@ -143,27 +137,25 @@ export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
    if (opts.init !== false)
       args.push(opts.legacyFlags ? "--init" : "--initialize-storage");
 
-   log.step(
-      `starting Publisher server (mode=${opts.mode}) on ${baseUrl} [mcp ${opts.mcpPort}]`,
-   );
+   log.step(`starting Publisher server on ${baseUrl} [mcp ${opts.mcpPort}]`);
 
    const logSink = opts.logFile ? Bun.file(opts.logFile).writer() : null;
    // Every listener goes on HOST, the interface the port allocator probes; an
    // inherited MCP host would move MCP elsewhere. An inherited admin port would
    // be the same fixed port for every publisher, the collision this harness
    // allocates ports to avoid, so only a scenario's own env can turn it on.
-   // Today's names for what the harness sets go too: an old name that differs
-   // from its new one fails startup.
+   // The storage mode's names go too: this tree no longer reads them, and a
+   // released server is handed the one it reads by its caller.
    const inherited: Record<string, string | undefined> = { ...process.env };
    delete inherited.PUBLISHER_ADMIN_PORT;
    delete inherited.MCP_HOST;
    delete inherited.PERSIST_STORAGE_MODE;
+   delete inherited.PUBLISHER_PERSIST_STORAGE_MODE;
    const proc: Subprocess = Bun.spawn(args, {
       cwd: opts.cwd ?? serverDir,
       env: {
          ...inherited,
          NODE_ENV: "production",
-         PUBLISHER_PERSIST_STORAGE_MODE: opts.mode,
          PUBLISHER_HOST: HOST,
          PUBLISHER_MCP_HOST: HOST,
          ...opts.extraEnv,
@@ -175,7 +167,7 @@ export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
    // The server prints one PUBLISHER_READY line the moment it reaches `serving`
    // (PUBLISHER_INIT_FAILED instead if initialization failed). Watching for it is
    // exact, where polling /status can only resolve to its own interval — and since
-   // every mode switch costs a boot, that interval was a real share of a run.
+   // every restart costs a boot, that interval was a real share of a run.
    //
    // It is also the only signal that names THIS process. A port is free when it
    // is allocated, but another process (another hammer run, say) can bind it
@@ -290,6 +282,6 @@ export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
    }
    // The race subscribed to every loser, so a later rejection is handled.
 
-   log.ok(`server serving (mode=${opts.mode})`);
-   return { baseUrl, mcpUrl, mode: opts.mode, stop };
+   log.ok("server serving");
+   return { baseUrl, mcpUrl, stop };
 }

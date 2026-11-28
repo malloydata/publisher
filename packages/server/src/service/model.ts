@@ -46,8 +46,6 @@ import {
    NotQueryableError,
    OffSurfaceError,
 } from "../errors";
-import { getPersistStorageMode } from "../config";
-import { storageServes } from "./materialization/domain/placement";
 import {
    renderTagFindingsCache,
    renderTagFindingsKey,
@@ -3030,15 +3028,12 @@ export class Model {
    }
 
    /**
-    * The storage destinations a leg may read through: none unless the
-    * storage tier serves (`PERSIST_STORAGE_MODE=on`). Every leg (served
-    * copy, rollup, persisted view, persisted query) reads it here, so under
-    * `write-only` and `off` none answers from a storage table.
+    * The storage destinations a leg may read through: none until the owning
+    * package sets them. Every leg (served copy, rollup, persisted view,
+    * persisted query) reads it here.
     */
    private servingDestinationConfig(): (() => MalloyConfig) | undefined {
-      return storageServes(getPersistStorageMode())
-         ? this.serveDestinationConfig
-         : undefined;
+      return this.serveDestinationConfig;
    }
 
    /** Set the storage destinations, pushed by the owning package. */
@@ -3141,8 +3136,7 @@ export class Model {
    /**
     * Whether the router may try the served copy: a model file. It reads a
     * database table on the source's own connection, and a storage table
-    * only while `PERSIST_STORAGE_MODE=on` (its host withholds the
-    * destinations otherwise). Warnings and the compile at bind follow the
+    * through the destinations its host sets. Warnings and the compile at bind follow the
     * same rule, so a package never warns about a copy that is not routed.
     */
    private servedCopyEnabled(): boolean {
@@ -3513,7 +3507,7 @@ export class Model {
          // Compile-only, as the view preview: a destination's catalog need
          // not exist before the first build.
          serveDestinationConfig: () =>
-            destinations && storageServes(getPersistStorageMode())
+            destinations
                ? () => compileOnlyDestinationConfig(destinations())
                : undefined,
          pinned: () => pinned,

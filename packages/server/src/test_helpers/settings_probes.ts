@@ -26,8 +26,6 @@ import {
    getMemoryGovernorConfig,
    getModelPageMode,
    getPersistAddressIncludesDestination,
-   getPersistCollisionEnforce,
-   getPersistStorageMode,
    getPostgresPoolMax,
    getPublisherConfig,
    getQueryMetadataMode,
@@ -169,11 +167,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       assertDuckDBResourceConfig();
       return getDuckLakeTargetFileSizeBytes();
    },
-   "persist.storageMode": () => getPersistStorageMode(),
    "persist.addressIncludesDestination": () =>
       getPersistAddressIncludesDestination(),
-   "persist.collisionEnforcementEnabled": () => getPersistCollisionEnforce(),
-   "materialize.gatedSources": () => settings.get("materialize.gatedSources"),
    "materialization.schedulerEnabled": () =>
       getMaterializationSchedulerConfig() !== null,
    "materialization.schedulerIntervalMs": () =>

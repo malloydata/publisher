@@ -28,7 +28,6 @@ import {
    fakeSource,
    persistTables,
 } from "../../../test_helpers/materialization_test_fixtures";
-import { installSettings } from "../../../test_helpers/settings_env";
 import { errorCodeOf } from "../../../error_code";
 
 /**
@@ -639,17 +638,6 @@ describe("current tiers (implied destinations, the source's own connection)", ()
       ).toBe(true);
    });
 
-   function withMode<T>(mode: string, fn: () => T): T {
-      const { restore } = installSettings({
-         env: { PERSIST_STORAGE_MODE: mode },
-      });
-      try {
-         return fn();
-      } finally {
-         restore();
-      }
-   }
-
    it("takes a source's tier from its instruction over its annotation", () => {
       const up = fakeSource({ name: "tier_up", sourceEntityId: "tierup" });
       const stored = fakeSource({
@@ -657,15 +645,13 @@ describe("current tiers (implied destinations, the source's own connection)", ()
          sourceEntityId: "tierstored",
          annotationFields: { storage: "lake" },
       });
-      const facts = withMode("on", () =>
-         chainedPlanFacts(
-            persistTables({ tier_up: up, tier_stored: stored }),
-            { duckdb: "dig" },
-            undefined,
-            undefined,
-            (sourceID) =>
-               sourceID === "tier_up" ? { destination: "lake2" } : undefined,
-         ),
+      const facts = chainedPlanFacts(
+         persistTables({ tier_up: up, tier_stored: stored }),
+         { duckdb: "dig" },
+         undefined,
+         undefined,
+         (sourceID) =>
+            sourceID === "tier_up" ? { destination: "lake2" } : undefined,
       );
       // Instructed into lake2 though it declares nothing.
       expect(facts.declaredTiersByAddress?.tierup).toEqual(["lake2"]);
@@ -675,44 +661,16 @@ describe("current tiers (implied destinations, the source's own connection)", ()
 
    it("reads an instructed destination that is the source's own connection as the warehouse", () => {
       const up = fakeSource({ name: "tier_own", sourceEntityId: "tierown" });
-      const facts = withMode("on", () =>
-         chainedPlanFacts(
-            persistTables({ tier_own: up }),
-            { duckdb: "dig" },
-            undefined,
-            undefined,
-            () => ({
-               destination: "duckdb",
-            }),
-         ),
+      const facts = chainedPlanFacts(
+         persistTables({ tier_own: up }),
+         { duckdb: "dig" },
+         undefined,
+         undefined,
+         () => ({
+            destination: "duckdb",
+         }),
       );
       expect(facts.declaredTiersByAddress?.tierown).toEqual([null]);
-   });
-
-   it("reads every source as the warehouse while storage mode is off, and by its declaration under write-only", () => {
-      const stored = fakeSource({
-         name: "tier_mode",
-         sourceEntityId: "tiermode",
-         annotationFields: { storage: "lake" },
-      });
-      const off = withMode("off", () =>
-         chainedPlanFacts(
-            persistTables({ tier_mode: stored }),
-            { duckdb: "dig" },
-            undefined,
-            undefined,
-         ),
-      );
-      expect(off.declaredTiersByAddress?.tiermode).toEqual([null]);
-      const writeOnly = withMode("write-only", () =>
-         chainedPlanFacts(
-            persistTables({ tier_mode: stored }),
-            { duckdb: "dig" },
-            undefined,
-            undefined,
-         ),
-      );
-      expect(writeOnly.declaredTiersByAddress?.tiermode).toEqual(["lake"]);
    });
 
    it("records both tiers for an address whose sources split them", () => {
@@ -725,13 +683,11 @@ describe("current tiers (implied destinations, the source's own connection)", ()
          sourceEntityId: "splitab",
          annotationFields: { storage: "lake" },
       });
-      const facts = withMode("on", () =>
-         chainedPlanFacts(
-            persistTables({ split_base: base, split_ext: ext }),
-            { duckdb: "dig" },
-            undefined,
-            undefined,
-         ),
+      const facts = chainedPlanFacts(
+         persistTables({ split_base: base, split_ext: ext }),
+         { duckdb: "dig" },
+         undefined,
+         undefined,
       );
       expect([...(facts.declaredTiersByAddress?.splitab ?? [])].sort()).toEqual(
          ["lake", null].sort(),

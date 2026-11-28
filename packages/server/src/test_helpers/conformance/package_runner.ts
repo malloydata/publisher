@@ -212,7 +212,6 @@ export type Switch = "off" | "on" | "cutover";
 function settingsFor(env: Record<string, string> = {}) {
    return {
       env: {
-         PERSIST_STORAGE_MODE: "on",
          ...env,
       },
    };

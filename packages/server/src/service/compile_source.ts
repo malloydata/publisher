@@ -73,7 +73,7 @@ import {
    loadVerdictOfPlan,
    type PackageMaterialization,
 } from "./materialization";
-import { getPersistCollisionEnforce } from "../config";
+
 import { Package } from "./package";
 import {
    carriesArtifactTag,
@@ -840,7 +840,6 @@ function loadVerdictProblems(
               modelGateLines: { ...plan.modelGateLines, nearMiss: [] },
            },
       {
-         enforceCollisions: getPersistCollisionEnforce(),
          versionScoped:
             ctx.pkg.getPackageMetadata().scope === "version" &&
             ctx.pkg.getVersionId() !== undefined,

@@ -34,20 +34,17 @@ import { installSettings } from "../settings_env";
 import { freshLoadPool } from "./package_runner";
 
 /**
- * The settings a snapshot plans under: the `storage=` tier's mode
- * (`persist.storageMode`, default `on`) and whether a `storage=` address
- * folds in its destination (`persist.addressIncludesDestination`, default the
- * deployment's). Both change which tables are planned and their addresses.
+ * The settings a snapshot plans under: whether a `storage=` address folds in
+ * its destination (`persist.addressIncludesDestination`, default the
+ * deployment's), which changes the addresses of the tables planned.
  */
 export interface SnapshotProfile {
-   storageMode?: "off" | "write-only" | "on";
    addressIncludesDestination?: boolean;
 }
 
 /**
- * A profile from its command-line spelling, `storage=<off|write-only|on>`
- * and `address-dest=<true|false>`, comma-separated, each optional; throws on
- * anything else.
+ * A profile from its command-line spelling, `address-dest=<true|false>`,
+ * optional; throws on anything else.
  */
 export function parseProfile(text: string): SnapshotProfile {
    const profile: SnapshotProfile = {};
@@ -56,19 +53,11 @@ export function parseProfile(text: string): SnapshotProfile {
       .map((p) => p.trim())
       .filter(Boolean)) {
       const [key, value] = part.split("=");
-      if (
-         key === "storage" &&
-         (value === "off" || value === "write-only" || value === "on")
-      ) {
-         profile.storageMode = value;
-      } else if (
-         key === "address-dest" &&
-         (value === "true" || value === "false")
-      ) {
+      if (key === "address-dest" && (value === "true" || value === "false")) {
          profile.addressIncludesDestination = value === "true";
       } else {
          throw new Error(
-            `unknown profile part "${part}": use storage=<off|write-only|on> and address-dest=<true|false>`,
+            `unknown profile part "${part}": use address-dest=<true|false>`,
          );
       }
    }
@@ -234,7 +223,6 @@ export async function planSnapshot(args: {
    const norm = normalizer(pkgDir);
    const restoreSettings = installSettings({
       env: {
-         PUBLISHER_PERSIST_STORAGE_MODE: args.profile?.storageMode ?? "on",
          ...(args.profile?.addressIncludesDestination !== undefined
             ? {
                  PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION: String(

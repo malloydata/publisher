@@ -844,15 +844,15 @@ function walkForAuthorizeNotes(
  *   `materialize.enabled` on, database or `storage=`, or a v1 `#@ persist`
  *   source asked about as `storage=` (a database one is decided by
  *   {@link assertDatabasePersistNotAuthorizeGated}); never a persisted
- *   view's or query's build, whose leg passes a gate only with
- *   `materialize.gatedSources`. Its table is read past a gate only through
+ *   view's or query's build, whose leg passes no gate while gated
+ *   sources stay off. Its table is read past a gate only through
  *   the served copy, which keeps the author's gates; the router keeps every
  *   other stored shape away from a gated entry point;
  * - its gate is the entry point's own and classifies `row_level` against the
  *   author's model (the table's `gate`), an attributed row filter or lock
  *   with no row filter inherited from a source it extends: the bar the
  *   database tier sets. Under own-gate keeping this holds on both tiers with
- *   `materialize.gatedSources` off, by maintainer decision ahead of the
+ *   gated sources off, by maintainer decision ahead of the
  *   question-14 review; the managed tier then holds the gated source's
  *   columns, every caller's rows.
  *
@@ -1118,10 +1118,10 @@ export function assertTierEligible(
       });
    }
    // A persisted view's or query's table over a gated source is read past
-   // the gate only by its own leg, which passes a gate only with
-   // PUBLISHER_MATERIALIZE_GATED_SOURCES on (the view leg; the query leg
-   // never). Off, the table would be built and never read past the gate, so
-   // it is refused, on this tier as on `storage=`; on, it is built as before.
+   // the gate only by its own leg, which passes a gate only with gated
+   // sources on (the view leg; the query leg never), and they are off until
+   // a security review. Off, the table would be built and never read past
+   // the gate, so it is refused, on this tier as on `storage=`.
    if (
       isPersistedResultSourceID(source.sourceID) &&
       !gateSwitches().gatedSources &&
@@ -1133,10 +1133,9 @@ export function assertTierEligible(
             `'${source.name}' cannot be materialized (database): the ` +
             `source it reads is protected by an #(authorize) or ` +
             `#(access_filter) gate, and a persisted view's or query's table ` +
-            `is read past a gate only with ` +
-            `PUBLISHER_MATERIALIZE_GATED_SOURCES on, so it would be built and ` +
-            `never read. It is not built, and its queries are answered live, ` +
-            `as on 'storage='.`,
+            `is not read past a gate, so it would be built and never read. ` +
+            `It is not built, and its queries are answered live, as on ` +
+            `'storage='.`,
       });
    }
    assertBuildReadsNoCurrentTime(source, plan);

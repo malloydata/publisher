@@ -136,7 +136,6 @@ describe("a host's reference is checked against the nativeSchema it carries", ()
    beforeAll(async () => {
       restore = installSettings({
          env: {
-            PERSIST_STORAGE_MODE: "off",
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
          },
       }).restore;

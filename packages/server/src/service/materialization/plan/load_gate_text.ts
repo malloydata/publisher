@@ -9,7 +9,7 @@
  *
  * It carries the `#@ persist name=` values the raw model text refuses, every
  * `malformed` finding, two sources an author's `name=` puts on one table
- * (unless `PERSIST_COLLISION_ENFORCE=false`), the invalid incremental
+ * the invalid incremental
  * declarations, and each model's invalid `#@ preaggregate` declarations and
  * misspelled routes, each line with its code.
  */
@@ -18,7 +18,6 @@ import {
    codedLine,
    MATERIALIZATION_TABLE_COLLISION_CODE,
    MATERIALIZE_INVALID_CODE,
-   MATERIALIZE_NOT_BUILT_CODE,
    PERSIST_INVALID_CODE,
    PERSIST_NOT_BUILT_CODE,
    PERSIST_VIEW_INVALID_CODE,
@@ -74,47 +73,8 @@ interface GatedPlan {
 
 /** How this deployment judges the plan. */
 interface GateJudgement {
-   /** `PERSIST_COLLISION_ENFORCE`: a collision fails the load. */
-   enforceCollisions: boolean;
    /** A published version of a `scope: "version"` package. */
    versionScoped: boolean;
-}
-
-/**
- * A table collision found as the plan is refused alone (a `#(materialize)`
- * source, or a `#@ persist` partner on its table) as this deployment judges
- * it: invalid (it fails the load) by default, or, under
- * `PERSIST_COLLISION_ENFORCE=false`, that source refused alone under its
- * own not-built code.
- */
-export function relaxedCollision(
-   finding: PackageAnnotationFinding,
-   enforceCollisions: boolean,
-): PackageAnnotationFinding {
-   if (
-      finding.code !== MATERIALIZATION_TABLE_COLLISION_CODE ||
-      enforceCollisions
-   ) {
-      return finding;
-   }
-   return {
-      ...finding,
-      tier: "unservable",
-      reason: "table_name_collision",
-      // Each source under its own not-built code.
-      code:
-         finding.route !== "@"
-            ? MATERIALIZE_NOT_BUILT_CODE
-            : finding.message.startsWith("#@ persist on view")
-              ? PERSIST_VIEW_NOT_BUILT
-              : finding.message.startsWith("#@ persist on query")
-                ? PERSIST_QUERY_NOT_BUILT
-                : PERSIST_NOT_BUILT_CODE,
-      message: finding.message.replace(
-         " is invalid: ",
-         " is not built, so the source is served live: ",
-      ),
-   };
 }
 
 /** Each `malformed` finding as a load failure's line, with its code. */
@@ -232,9 +192,7 @@ export function planCollisions(
             `answered live. Give each a distinct #@ persist name=.`,
          enforced:
             `${what}the package does not load until each has a distinct ` +
-            `#@ persist name= (a deployment that must load it anyway can ` +
-            `set PERSIST_COLLISION_ENFORCE=false, which refuses the ` +
-            `colliding sources alone and serves them live).`,
+            `#@ persist name=.`,
       });
    }
    return out;
@@ -289,8 +247,7 @@ export function collisionGateLines(
 
 /**
  * The load-failure text of a derived plan, or "" when it is valid: the raw
- * text's `name=` problems, its invalid findings, its collisions (when
- * enforced) and its invalid incremental declarations, then the models'
+ * text's `name=` problems, its invalid findings, its collisions and its invalid incremental declarations, then the models'
  * invalid `#@ preaggregate` declarations and near misses. The one text the
  * load, a run's guard, a re-derivation and a package compile read.
  */
@@ -299,20 +256,14 @@ export function loadGateText(
    judgement: GateJudgement,
 ): string {
    return withNameProblems(gated.modelGateLines?.nameProblems ?? [], [
-      ...invalidFindingLines(
-         gated.annotationFindings.map((f) =>
-            relaxedCollision(f, judgement.enforceCollisions),
+      ...invalidFindingLines(gated.annotationFindings),
+      ...collisionGateLines(
+         planCollisions(
+            gated.plan,
+            gated.materializePlans,
+            judgement.versionScoped,
          ),
       ),
-      ...(judgement.enforceCollisions
-         ? collisionGateLines(
-              planCollisions(
-                 gated.plan,
-                 gated.materializePlans,
-                 judgement.versionScoped,
-              ),
-           )
-         : []),
       ...incrementalGateLines(
          incrementalPolicySourcesOf(
             gated.plan,

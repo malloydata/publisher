@@ -42,8 +42,6 @@ import {
    getMaterializationSchedulerConfig,
    getMemoryGovernorConfig,
    isDuckDBMemoryLimitDisabled,
-   getPersistCollisionEnforce,
-   getPersistStorageMode,
    getQueryMetadataMode,
    isPackageInlineFieldsEnabled,
    embeddingStartupNotices,
@@ -148,8 +146,6 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // These getters throw on an invalid value. Read once at boot so a typo fails
    // startup instead of later requests: package metadata, publishes, and (for the
    // query-metadata mode) every query and build.
-   getPersistStorageMode();
-   getPersistCollisionEnforce();
    getQueryMetadataMode();
    isPackageInlineFieldsEnabled();
 

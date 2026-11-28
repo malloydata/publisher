@@ -76,9 +76,7 @@ describe("R-10: a row scope over a stored DOUBLE that copies a warehouse double"
 
    beforeAll(async () => {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-         },
+         env: {},
       }).restore;
       await freshLoadPool();
       loader = await loadFixture({ "m.malloy": MODEL, "scores.csv": CSV });

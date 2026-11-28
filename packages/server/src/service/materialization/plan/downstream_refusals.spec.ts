@@ -39,9 +39,7 @@ async function refusedOf(
 
 describe("a database view, query or rollup over a storage= source", () => {
    it("is refused at plan, naming the upstream and its destination", async () => {
-      packages.settings({
-         PERSIST_STORAGE_MODE: "on",
-      });
+      packages.settings({});
       const { refused, names, kinds } = await refusedOf({
          "m.malloy": `${RAW}
 #@ persist storage="lake"
@@ -76,10 +74,7 @@ source: rolled is a extend {
       }
    });
 
-   it("is refused whatever PERSIST_STORAGE_MODE says, from the declaration alone", async () => {
-      packages.settings({
-         PERSIST_STORAGE_MODE: "off",
-      });
+   it("is refused from the declaration alone", async () => {
       const { names, refused } = await refusedOf({
          "m.malloy": `${RAW}
 #@ persist storage="lake"
@@ -205,9 +200,7 @@ source: s is a extend {
 
 describe("a table whose build reads an upstream's table it cannot read where it is built", () => {
    it("is refused at plan: a storage= table over one in another destination, and a database table over a storage= one, each naming the upstream and both placements", async () => {
-      packages.settings({
-         PERSIST_STORAGE_MODE: "on",
-      });
+      packages.settings({});
       const { refused, names } = await refusedOf({
          "m.malloy": `${RAW}
 #@ persist storage="lake"
@@ -269,14 +262,11 @@ source: rolled is a extend {
 `,
    });
 
-   for (const [label, rollup, env] of [
-      ["database", `#(rollup) grain=["cat"]`, "off"],
-      ["storage=", `#(rollup) grain=["cat"] storage="lake"`, "on"],
+   for (const [label, rollup] of [
+      ["database", `#(rollup) grain=["cat"]`],
+      ["storage=", `#(rollup) grain=["cat"] storage="lake"`],
    ] as const) {
       it(`is refused at plan as upstream_table_unusable, naming the base (${label})`, async () => {
-         packages.settings({
-            PERSIST_STORAGE_MODE: env,
-         });
          const { refused, kinds } = await refusedOf(files(rollup));
          expect(kinds).not.toContain("rollup");
          const ours = refused.filter((r) =>

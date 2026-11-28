@@ -26,8 +26,8 @@
  * Pure: the switches are read once by the caller's shell (`gateSwitches()`
  * in `config.ts`) and passed in.
  *
- * Frozen until the security review: gated sources stay
- * behind `PUBLISHER_MATERIALIZE_GATED_SOURCES`, and no new leg, tier or kind
+ * Frozen until the security review: gated sources stay off
+ * (`gateSwitches()` in `config.ts`), and no new leg, tier or kind
  * may keep its gates, nor a row be loosened, without that review's sign-off.
  * Rows were loosened outside it by maintainer decision, for consistency,
  * ahead of the review: own-gate keeping keeps a source's own row-level gate (an

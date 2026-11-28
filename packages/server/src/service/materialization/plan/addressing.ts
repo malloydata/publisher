@@ -9,7 +9,6 @@
  * hashed with. The one place an address is computed.
  */
 
-import { storageWritable } from "../domain/placement";
 import type {
    BuildManifest,
    BuildTarget,
@@ -18,10 +17,7 @@ import type {
    UnbuildableSource,
 } from "@malloydata/malloy";
 import { makeDigest } from "@malloydata/malloy";
-import {
-   getPersistAddressIncludesDestination,
-   getPersistStorageMode,
-} from "../../../config";
+import { getPersistAddressIncludesDestination } from "../../../config";
 import { tableNamesFoldCase } from "../domain/storage_table_path";
 import { tableNamesMeet } from "../domain/table_name";
 import {
@@ -521,14 +517,11 @@ export function compilerBuildId(
 /**
  * The storage destination folded into `source`'s address, or undefined: the
  * destination it declares with `storage=`, when
- * `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` is on and
- * `PERSIST_STORAGE_MODE` is not `off` (off, `storage=` is inert and the source
- * builds in the database tier). Undefined for every database source, so turning the
+ * `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` is on. Undefined for every database source, so turning the
  * switch on moves no database address.
  */
 export function addressDestination(source: PersistSource): string | undefined {
    if (!getPersistAddressIncludesDestination()) return undefined;
-   if (!storageWritable(getPersistStorageMode())) return undefined;
    try {
       return declaredStorage(source);
    } catch {
@@ -865,12 +858,9 @@ export function foldDistinctTableNames(
 
 /**
  * The storage destination a source builds into, "" for its own warehouse:
- * its `storage=`, unless `PERSIST_STORAGE_MODE` is `off`, where a `storage=`
- * source is not built at all (it is skipped and served live), so it is no
- * twin of anything. An unreadable annotation reads as database.
+ * its `storage=`. An unreadable annotation reads as database.
  */
 function storedTierOf(source: PersistSource): string {
-   if (!storageWritable(getPersistStorageMode())) return "";
    try {
       return declaredStorage(source)?.trim() ?? "";
    } catch {

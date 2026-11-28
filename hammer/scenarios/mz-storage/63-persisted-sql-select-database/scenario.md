@@ -33,8 +33,6 @@ table is dead weight.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.sc_orders
 
 | order_id:int | order_date:date | amount:num |
@@ -52,8 +50,6 @@ source: raw is orders_pg.sql('SELECT order_date, amount FROM public.sc_orders')
 ```
 
 ## Publish sc
-
-
 
 ## Query rollup
 

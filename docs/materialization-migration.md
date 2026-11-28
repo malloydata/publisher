@@ -7,8 +7,8 @@ SPDX-License-Identifier: MIT
 
 > **Always on.** `#(materialize)` and `#(rollup)` are materialization v2's annotations, and
 > every server reads them. A `#(materialize)`
-> source is served from its own warehouse or from a `storage=` destination,
-> which also needs `PERSIST_STORAGE_MODE=on`. Nothing on this page is required: every v1 annotation keeps working as
+> source is served from its own warehouse or from a `storage=` destination.
+> Nothing on this page is required: every v1 annotation keeps working as
 > [materialization.md](materialization.md) describes it.
 
 This page is the recipe for moving a package from v1 materialization (`#@ persist`,
@@ -52,10 +52,10 @@ still build and serve.
 
 ## The recipe
 
-1. **Run a server**, somewhere other than production: for a `storage=` source, with
-   `PERSIST_STORAGE_MODE=on` and the storage destination it names configured
+1. **Run a server**, somewhere other than production: for a `storage=` source, with the
+   storage destination it names configured
    ([storage destinations](connections.md#storage-destinations)). A database `#(materialize)`
-   needs no storage tier. The storage tier is read at startup.
+   needs no storage tier.
 2. **Find the v1 annotations.** `grep -rn -e '#@ *persist' -e '#@ *preaggregate' --include='*.malloy' .`
    lists them. Leave `#@ -persist` lines and `#@ persist` on views as they are.
 3. **Rewrite each one** by the sections below. Move a source at a time if the package is large: v1
@@ -113,7 +113,7 @@ still build and serve.
 | `materialize-unknown-key`, `materialize-unparseable` | The line cannot be read as written. The publish and the load fail. | Fix the key or the quoting. |
 | `materialize-retired-key` | The line carries a key that is no longer read, `partition=`. The publish and the load fail. | Remove the key. |
 | `materialize-invalid` | A value is wrong as written: an empty, non-text or `@env.` `storage=`, both `#(materialize)` and the source's own `#@ persist`, an `inline=` that is not a list of joins of the source, a carried key of the wrong shape, a list `watermark=` off an incremental pair table, an unsafe or reserved `name=`, an invalid incremental declaration. The publish and the load fail. | Fix the value it names. |
-| `materialization-table-collision` | Two different sources' `name=` puts them on one table in one destination (a source with no `name=` takes a readable name of its own, so it never collides). The publish and the load fail, unless `PERSIST_COLLISION_ENFORCE=false`, which refuses both alone as `materialize-not-built`. | Give each source its own `name=`. |
+| `materialization-table-collision` | Two different sources' `name=` puts them on one table in one destination (a source with no `name=` takes a readable name of its own, so it never collides). The publish and the load fail. | Give each source its own `name=`. |
 | `materialization-near-miss` | A misspelled route, such as `#(materialise)`. The publish and the load fail. | Fix the spelling. |
 | `served-copy-not-served` | The table is built, but the served copy cannot answer from it; the message and the `reason` field name why. | See [a base with measures, views or joins](#a-base-with-measures-views-or-joins) and [known limitations](#known-limitations-you-may-hit). |
 | `database-native-type-missing` | (`stored-native-schema-missing` before 0.15, repeated under that code through 0.16.) A database table is bound with no recorded warehouse type for a big-integer column (a table built before Publisher recorded them). On BigQuery the column is read as `INT64` and serves; elsewhere a query that reads it is answered live. | Run a full rebuild of the source; it records the types. |
@@ -193,7 +193,7 @@ unchanged ([the served copy](materialization.md#the-served-copy-materialization-
 
 ### `storage=`: build into a destination and serve from it
 
-**Works**, with `PERSIST_STORAGE_MODE=on`. When a query is answered from the table, the path
+**Works.** When a query is answered from the table, the path
 report's `servedBy` carries `via: "served_copy"`.
 
 ```malloy
@@ -480,14 +480,13 @@ the [known limitations](#known-limitations-you-may-hit) below.
 
 **As v1, on both tiers.** A `#(materialize)` source, database or `storage=`, whose own
 `#(authorize)` or `#(access_filter)` compiles to a row filter or a lock is built and served from the
-served copy with the gate grafted on and proven, exactly as a v1 `#@ persist` on the same tier is,
-with `PUBLISHER_MATERIALIZE_GATED_SOURCES` on or off. With it off, an answer is read past the gate
-only when every table it reads is in the database tier or a `storage=` table admitted past its own source's
+served copy with the gate grafted on and proven, exactly as a v1 `#@ persist` on the same tier is.
+An answer is read past the gate only when every table it reads is in the database tier or a `storage=` table admitted past its own source's
 gate. A `storage=` table holds every caller's rows, ungated, in the destination, readable by anyone
 with direct access to it. This is allowed ahead of the managed tier's security review, so the two
 tiers behave the same. A row filter the source inherits, a gate it reaches through
-a join, and a gate over a source whose build would substitute a given are refused on both tiers,
-either way. The switch stays off until that review. A gate holds only behind the gateway that sets
+a join, and a gate over a source whose build would substitute a given are refused on both tiers.
+Serving gated sources more broadly stays off until that review. A gate holds only behind the gateway that sets
 the givens from a verified identity
 ([operating model](security-posture.md#operating-model-a-microservice-behind-your-gateway)).
 
@@ -578,9 +577,8 @@ answers reports `servedBy.kind: "rollup"`. What differs from `#@ preaggregate`:
 - **It belongs to the source that writes it.** An extension or an import does not repeat it.
 - **It answers more.** A `#(rollup)` rollup answers named views, extensions of its source,
   queries that reach its source through a join (database rollups only), and join-level
-  `max`/`min`. With `PUBLISHER_MATERIALIZE_GATED_SOURCES` on as well, a database one also answers
-  a gated entry point whose gates read only grain dimensions, the gate grafted and proven on the
-  rollup.
+  `max`/`min`. It also answers a gated entry point whose gates are its base's own and read only
+  grain dimensions, the gate grafted and proven on the rollup.
 - **A new table.** A v2 rollup's table is not the v1 rollup's, so it builds once after the move.
 
 [preaggregation.md](preaggregation.md#rollup-materialization-v2)
@@ -614,7 +612,7 @@ source again (#1763). One case below can still differ from live when the data br
 | A dimension, or a `where:` term, that reads a given and is not written on the materialized source itself (a base in this file or another, a materialized parent) | The source is refused and serves live | Row 5 |
 | A query with its own `timezone:` over a stored truncation or rolling window | Answered live | Row 7 |
 | A hidden stored column beside your own `rename:` of a stored column, or a pair table's renames | Answered live (in the second case, the whole model's served copy) | Row 30 |
-| A query on a gated entry point, over a rollup, without `PUBLISHER_MATERIALIZE_GATED_SOURCES`, over a `storage=` rollup, or through a gate that reads a field outside the grain or through a join | Answered live (`ROW_LEVEL_GATE`); a rollup no gated query could read is not built (`rollup-not-built`, reason `access_filter`) | Rows 1 and 43 |
+| A query on a gated entry point, over a rollup whose base inherits its row filter, or through a gate that reads a field outside the grain or through a join | Answered live (`ROW_LEVEL_GATE`); a rollup no gated query could read is not built (`rollup-not-built`, reason `access_filter`) | Rows 1 and 43 |
 | A query through a join to a joined source's `#(rollup) storage=` rollup | Answered live (`CROSS_CONNECTION`) | Row 26 |
 | A `count()` through a join_many, against a joined source's rollup | Answered live (`COUNT_SEMANTICS`) until Publisher's Malloy carries the fix | Row 25 |
 | A query through a join that fans out across a grain dimension it neither groups nor fixes, against the joined source's rollup | Answered live (`GRAIN_TOO_COARSE`), as for the rollup's own source | — |

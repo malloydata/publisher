@@ -10,7 +10,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -72,7 +71,6 @@ source: flights_wide is duckdb.table('flights') extend {
 
 describe("R4: joins through the served copy answer equal to live", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": model },
@@ -162,7 +160,6 @@ source: fl is duckdb.table('flights') -> { select: * } extend {
 
 describe("R4: a reference join across connections in the path report", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": persistModel },
@@ -212,7 +209,6 @@ const crossOrigin = {
 // whenever it compiles, so the retry's read refuses nothing new; this pins
 // that it refuses nothing clean either.
 describe("R4: a served-copy answer retried live", () => {
-   useMaterializationOn();
    afterAll(async () => {
       await disposeScenarios();
    });
@@ -302,7 +298,6 @@ source: carriers_copy is duckdb.table('carriers') -> { select: * } extend {
 
 describe("R4: an index that exports a source whose join is left out", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({ files: exportedFiles, seedSql });
    });

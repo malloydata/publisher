@@ -475,54 +475,6 @@
       ]
     },
     {
-      "model": "hammer/71-chained-write-only/cwo/cwo.malloy",
-      "source": "rollup",
-      "address": "c0a6dbeb0275ed0df1c1a487568064dd305d344b712f698da9687473c0219da0",
-      "destination": "lake",
-      "upstreams": [
-        "daily"
-      ],
-      "outcome": "stacked (reused)",
-      "schema": [
-        {
-          "name": "grand_total",
-          "type": "DOUBLE"
-        }
-      ]
-    },
-    {
-      "model": "hammer/72-chained-write-only-orchestrated/cwoo/cwoo.malloy",
-      "source": "rollup",
-      "address": "43f0c76eefe466e542736afe615f1b740a5e0f47035cda62b84cda530384273c",
-      "destination": "lake",
-      "upstreams": [
-        "daily"
-      ],
-      "outcome": "stacked (reused)",
-      "schema": [
-        {
-          "name": "grand_total",
-          "type": "DOUBLE"
-        }
-      ]
-    },
-    {
-      "model": "hammer/74-chained-write-only-orchestrated-strict/cwos/cwos.malloy",
-      "source": "rollup",
-      "address": "57d28d26879237ecfc805b4235b9cf613b79a5a61a4d8c65260a66445eb38208",
-      "destination": "lake",
-      "upstreams": [
-        "daily"
-      ],
-      "outcome": "stacked (reused)",
-      "schema": [
-        {
-          "name": "grand_total",
-          "type": "DOUBLE"
-        }
-      ]
-    },
-    {
       "model": "hammer/75-instruction-order-does-not-change-the-build/iob/iob.malloy",
       "source": "rollup",
       "address": "920d05b73fdbd63844172c80dcf72f30c05b70d59583605241fadc1e8c1ebed0",

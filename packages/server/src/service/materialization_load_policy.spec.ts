@@ -528,7 +528,6 @@ describe("the load-versus-refused policy", () => {
                   );
                   expect(
                      loadGateText(plan, {
-                        enforceCollisions: true,
                         versionScoped: false,
                      }),
                   ).toBe(loadFailure);

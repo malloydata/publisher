@@ -9,9 +9,8 @@
  * refusal carries.
  *
  *  - Naming: two `#@ persist name=` values that differ only in case, on a
- *    destination that folds case (`storage=` and database DuckDB); two
- *    persisted views that resolve to one table (under
- *    `PERSIST_COLLISION_ENFORCE=false`; by default each fails the load).
+ *    destination that folds case, and two persisted views that resolve to
+ *    one table, each failing the load.
  *  - Rollups: two models' same-named bases rolled up at one grain, whose
  *    hashed names never meet (`rollup_name_collision` does not fire); a
  *    `#(rollup)` whose partial column clashes with a field
@@ -39,10 +38,7 @@ import {
 } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { strictRowDifference } from "../../../src/test_helpers/conformance/answer_difference";
-import {
-   installSettings,
-   useMaterializationOn,
-} from "../../../src/test_helpers/settings_env";
+import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    computeSourceEntityId,
    plannedSources,
@@ -84,7 +80,6 @@ interface Loaded {
 async function load(s: Scenario, probes: Probe[]): Promise<Loaded> {
    const restore = installSettings({
       env: {
-         PERSIST_STORAGE_MODE: "on",
          ...s.env,
       },
    }).restore;
@@ -178,143 +173,7 @@ const HEADER = "##! experimental { persistence }";
 // Naming and placement
 // ---------------------------------------------------------------------------
 
-for (const tier of ["storage", "database"] as const) {
-   const at = tier === "storage" ? ` storage="lake"` : "";
-   scenario(
-      `two #@ persist names that differ only in case, ${tier} on DuckDB (folds case)`,
-      {
-         // By default the pair fails the load (`materialization-table-collision`,
-         // below); this holds the serve path to the operator's opt-out.
-         env: { PERSIST_COLLISION_ENFORCE: "false" },
-         files: {
-            "m.malloy": `${HEADER}
-import "raw.malloy"
-
-#@ persist name="T_east"${at}
-source: east is orders_raw -> { where: region = 'east'; select: id, region, amount } extend {
-  measure: total is amount.sum()
-}
-
-#@ persist name="t_east"${at}
-source: west is orders_raw -> { where: region = 'west'; select: id, region, amount } extend {
-  measure: total is amount.sum()
-}
-
-#@ persist name="apart"${at}
-source: apart is orders_raw -> { select: id, region, amount } extend {
-  measure: total is amount.sum()
-}
-`,
-         },
-      },
-      [
-         {
-            name: "the first of the pair",
-            malloy: "run: east -> { group_by: region; aggregate: total }",
-            tier: "live",
-         },
-         {
-            name: "the second of the pair",
-            malloy: "run: west -> { group_by: region; aggregate: total }",
-            tier: "live",
-         },
-         {
-            name: "a source with its own name beside them",
-            malloy: "run: apart -> { group_by: region; aggregate: total }",
-            tier,
-         },
-      ],
-      {
-         "under the opt-out, the pair is refused alone, naming both, and the package publishes":
-            (l) => {
-               expect(l.rejections).toBeUndefined();
-               const refused = codes(l, "persist-not-built").map(
-                  (w) => w.message ?? "",
-               );
-               expect(
-                  refused.some((m) => /east/.test(m) && /west/.test(m)),
-               ).toBe(true);
-               expect(refused.some((m) => /apart/.test(m))).toBe(false);
-            },
-         "both of the pair are refused, the source beside them serves": (l) => {
-            expect([...l.fixture.verdicts].sort()).toEqual([
-               "apart:serves",
-               "east:live:refused",
-               "west:live:refused",
-            ]);
-         },
-      },
-   );
-}
-
-scenario(
-   "two persisted views resolving to one table",
-   {
-      // By default the two fail the load (below); this holds the serve path
-      // to the operator's opt-out.
-      env: { PERSIST_COLLISION_ENFORCE: "false" },
-      files: {
-         "m.malloy": `${HEADER}
-import "raw.malloy"
-
-source: orders is orders_raw extend {
-  measure: total is amount.sum()
-  #@ persist name="by_key"
-  view: by_region is { group_by: region; aggregate: total }
-  #@ persist name="by_key"
-  view: by_status is { group_by: status; aggregate: total }
-  #@ persist name="by_both"
-  view: by_both is { group_by: region, status; aggregate: total }
-}
-`,
-      },
-   },
-   [
-      {
-         name: "the first view",
-         malloy: "run: orders -> by_region",
-         tier: "live",
-      },
-      {
-         name: "the second view",
-         malloy: "run: orders -> by_status",
-         tier: "live",
-      },
-      {
-         name: "a view with its own name",
-         malloy: "run: orders -> by_both",
-         tier: "view",
-      },
-   ],
-   {
-      "under the opt-out, the package publishes, and the views are refused alone as views":
-         (l) => {
-            expect(l.rejections).toBeUndefined();
-            const refused = codes(l, "persist-view-not-built").filter((w) =>
-               /same materialized table "by_key"/.test(w.message ?? ""),
-            );
-            expect(refused).toHaveLength(1);
-         },
-      "neither colliding view is served from a table, the third is": (l) => {
-         const views = l.fixture.pkg
-            .materialization()
-            .serveVerdicts()
-            .map(
-               (v) =>
-                  `${v.sourceName}:${v.verdict}${v.reason ? `:${v.reason}` : ""}`,
-            )
-            .sort();
-         expect(views).toEqual([
-            "orders__by_both__view:serves",
-            "orders__by_region__view:live:refused",
-            "orders__by_status__view:live:refused",
-         ]);
-      },
-   },
-);
-
-describe("names an author put on one table, by default", () => {
-   useMaterializationOn();
+describe("names an author put on one table", () => {
    beforeAll(async () => {
       await freshLoadPool();
    });
@@ -469,7 +328,6 @@ source: orders is orders_raw extend {
   ${body}
 }
 `;
-   useMaterializationOn();
    beforeAll(async () => {
       await freshLoadPool();
    });
@@ -714,7 +572,6 @@ source: placed is duckdb.table('ev') -> { select: id, region, amount }
          const addresses = (on: string) => {
             const restore = installSettings({
                env: {
-                  PERSIST_STORAGE_MODE: "on",
                   PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION: on,
                },
             }).restore;
@@ -908,7 +765,7 @@ source: tagged_join is orders_raw extend {
 describe("a v1 #@ preaggregate base with an array column", () => {
    it("refuses its rollups alone, naming the array as a fan-out join, and the package loads", async () => {
       const restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on" },
+         env: {},
       }).restore;
       try {
          await freshLoadPool();

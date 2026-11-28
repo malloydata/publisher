@@ -2385,7 +2385,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             message,
             severity: "warn" as const,
          })),
-         ...this.mz.storageWarnings(),
          ...this.mz.dataInliningWarnings(),
          ...this.mz.storedColumnTypeWarnings(),
          ...this.mz.nativeSchemaWarnings(),
@@ -2413,10 +2412,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ...(this.surfaceWidenedWarning !== undefined
             ? [{ message: this.surfaceWidenedWarning }]
             : []),
-         // A collision spans sources, so it has no subject; the message names
-         // them. Only under PERSIST_COLLISION_ENFORCE=false: otherwise it
-         // fails the load (formatInvalidAnnotations).
-         ...this.mz.persistenceCollisionRefusals(),
          // Legal but probably unintended, e.g. a typo'd merge_key=.
          ...this.mz.incrementalPolicyAdvisories(),
          ...materializationConfigWarnings({
