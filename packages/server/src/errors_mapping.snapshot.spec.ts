@@ -16,6 +16,7 @@ import {
    ContractCaptureFailedError,
    SchemaIncompatibleError,
    UpstreamContractInsufficientError,
+   UpstreamContractUnreadError,
    ChainedUpstreamMissingError,
    CompileRefusedError,
    ConflictError,
@@ -387,6 +388,14 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          new UpstreamContractInsufficientError(
             "'web_sessions' compares strings over its stored upstreams, and the table of 'ga4_events' records none",
+            ["abc123"],
+         ),
+   ],
+   [
+      "UpstreamContractUnreadError",
+      () =>
+         new UpstreamContractUnreadError(
+            "'web_sessions' compares 'permission', which the table of 'ga4_events' records as compared unlike live only because its build's catalog read did not complete",
             ["abc123"],
          ),
    ],
