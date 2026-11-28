@@ -767,15 +767,14 @@ ${BASE}
 source: orders is orders_raw -> { select: * }
 `);
          expect(generatedPlans(c)).toEqual([]);
-         // One source of that name: the author's own #@ persist, not a second
-         // presented as the same name.
-         expect(Object.values(sourcesIn(c)).map((s) => s.name)).toEqual([
-            "orders",
-         ]);
+         // Neither leg owns a source that declares both (one leg per
+         // sourceID): nothing is planned under its name, and the invalid
+         // declaration fails the load.
+         expect(Object.values(sourcesIn(c)).map((s) => s.name)).toEqual([]);
          const wire = derivePackagePlan(c, null).plan;
-         expect(Object.values(wire?.sources ?? {}).map((s) => s.name)).toEqual([
-            "orders",
-         ]);
+         expect(Object.values(wire?.sources ?? {}).map((s) => s.name)).toEqual(
+            [],
+         );
          expect(
             c.annotationFindings?.find((f) => f.code === "materialize-invalid")
                ?.message,
