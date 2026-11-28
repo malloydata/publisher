@@ -5187,9 +5187,10 @@ components:
         for another. `local`: an unversioned package (a watched one, or one
         installed in place) whose tables this server builds itself.
         `published`: a published version, or a package whose tables a host's
-        manifest bound. `simulated` and `draft` are reserved for a later
-        release and not produced yet. A client must accept a value it does not
-        know.
+        manifest bound. `simulated`: a package simulated materialization
+        serves, its tables predicted and never built; not produced yet.
+        `draft` is reserved for a later release. A client must accept a value
+        it does not know.
 
     MaterializationStateCounts:
       type: object
@@ -6600,6 +6601,9 @@ components:
                   later delta reads (its manifest entry's `lateRows`); it is
                   carried until the source is rebuilt in full (one per source;
                   `warn`).
+                  `simulation-manifest-bound`: a package or version whose
+                  `manifestLocation` simulated materialization left unbound,
+                  its manifest never fetched, so it serves live (`warn`).
                   `rollup-join-one-key-repeated`: a bound rollup whose last
                   build found the key of a `join_one` it reads repeated, so a
                   query reading that join beside other aggregates is answered
@@ -10829,6 +10833,16 @@ components:
             publisher.json included), and the package or version serves what
             it served before. The message carries the cause.
 
+            SIMULATION_ACTIVE, on a 409, means the server runs simulated
+            materialization (`PUBLISHER_MATERIALIZE_SIMULATE`), an authoring
+            mode that makes no materialization write. It refuses a
+            materialization create or delete, a materialized table drop, a storage destination's
+            table drop and file cleanup, a version delete or archive, the
+            delete of a package that has versions or of an environment, a
+            watch-mode change, and a manifest binding (`update-package` with
+            a `manifestLocation`, `set-package-version-manifest`). It fails
+            the same way until the server restarts without simulation.
+
             MANIFEST_NOT_FOUND, on a 400 from the same routes, means nothing
             is at the `manifestLocation` (no such file, object or bucket),
             and MANIFEST_INVALID, on a 422, that what is there does not parse
@@ -10884,7 +10898,8 @@ components:
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED,
             PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,
             VERSION_IS_LAST_ACTIVE, VERSION_BUILDING, VERSION_ID_INVALID,
-            VERSION_NOT_LATEST, VERSION_NOT_FOUND, VERSION_ARCHIVED.
+            VERSION_NOT_LATEST, VERSION_NOT_FOUND, VERSION_ARCHIVED,
+            SIMULATION_ACTIVE.
         problems:
           type: array
           description: |

@@ -1360,7 +1360,11 @@ components:
             SCHEMA_IS_DESTINATION, LOAD_BUSY,
             LOAD_CONFLICT, LOAD_COLUMN_MISMATCH, LOAD_DELETE_LIMIT_EXCEEDED,
             LOAD_TOO_LARGE, OBJECT_UNREADABLE, LOAD_NOT_FOUND,
-            IDEMPOTENCY_KEY_REUSED.
+            IDEMPOTENCY_KEY_REUSED, SIMULATION_ACTIVE.
+            `SIMULATION_ACTIVE` (409): the server runs simulated
+            materialization (`PUBLISHER_MATERIALIZE_SIMULATE`), which makes no
+            materialization write, so every catalog write and every watch-mode
+            change is refused until it restarts without it.
             `SCHEMA_EXISTS`: a create-only schema PUT found the schema.
             `SCHEMA_RESERVED`: the schema name is one the engine owns, `main`,
             or a name starting `__ducklake_metadata_`; also refused as the
