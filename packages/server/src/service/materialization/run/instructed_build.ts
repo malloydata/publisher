@@ -2625,10 +2625,13 @@ async function overStoredBaseSource(
    const { compiled } = run;
    const table = compiled.tables[persistSource.sourceID];
    if (table?.kind !== "rollup" || !table.overStoredBase) return undefined;
-   // The table it reads: its base's, or that of the `#(materialize)` source
-   // its base extends, which its compile re-roots.
+   // The table it reads: its base's, that of the `#(materialize)` source its
+   // base extends, which its compile re-roots, or that of the `#@ persist`
+   // source a base that only inherits it is a chain over (its upstream).
    const baseID =
-      table.overStoredBase.rerootedSourceID ?? table.rollup.baseSourceID;
+      table.overStoredBase.rerootedSourceID ??
+      table.overStoredBase.upstreamSourceIDs?.[0] ??
+      table.rollup.baseSourceID;
    const base = baseID === undefined ? undefined : compiled.tables[baseID];
    if (!base || (base.kind !== "persist" && base.kind !== "materialize")) {
       return undefined;

@@ -88,6 +88,7 @@ import {
    readNotesIfAny,
 } from "./declaration";
 import { noteSpanKey } from "../text/persist_blanking";
+import { persistOwnerAlongChain } from "./persist_plan";
 import { plannedSources } from "./addressing";
 import { SourceMap } from "../text/source_map";
 import type { Omission } from "../domain/omitted_sources";
@@ -164,6 +165,7 @@ interface StoredBaseBuild {
  */
 function storedBaseBuildsOf(
    map: SourceMap,
+   modelDef: unknown,
    plans: readonly RollupVariantPlan[],
    companionHref: string,
    modelFileName: string,
@@ -180,12 +182,20 @@ function storedBaseBuildsOf(
          | undefined;
       const notes = ownLevelNotes(def?.annotations);
       const own = notes.filter((n) => routeOfNote(n.text) === "@");
-      // A `#@ persist` on a source that is not a query builds no table.
-      const stored = notesDeclarePersist(own)
-         ? def?.type === "query_source"
-            ? persistStoredIn(own)
-            : undefined
-         : materializeStoredIn(notes, plan.baseSourceID, materialized);
+      // The persisted source whose table the base reads, if any: a `#@
+      // persist` on a source that is not query-shaped builds no table.
+      const owner = persistOwnerAlongChain(modelDef, plan.baseSourceID);
+      const ownerNotes = owner
+         ? ownLevelNotes(
+              (map.node(owner)?.def as { annotations?: AnnotationsDef })
+                 ?.annotations,
+           ).filter((n) => routeOfNote(n.text) === "@")
+         : [];
+      const stored = owner
+         ? persistStoredIn(ownerNotes)
+         : notesDeclarePersist(own)
+           ? undefined
+           : materializeStoredIn(notes, plan.baseSourceID, materialized);
       if (stored === undefined || stored !== plan.storage) continue;
       const text = generateRollupBuildFile([plan], modelFileName);
       if (text === undefined) continue;
@@ -255,11 +265,14 @@ function overStoredBaseNotes(
    keep: Set<string>;
    rollups: Set<string>;
    stored: Map<string, StoredMaterializeBase>;
+   persistOwners: Map<string, string>;
 } {
    const keep = new Set<string>();
    // By the sourceID the companion declares each rollup under.
    const rollups = new Set<string>();
    const stored = new Map<string, StoredMaterializeBase>();
+   // The `#@ persist` source whose table each rollup reads, by rollup.
+   const persistOwners = new Map<string, string>();
    for (const plan of plans) {
       // A base read from its build copy is never its stored table. A
       // `storage=` rollup's build runs in the warehouse too, so it reads a
@@ -267,9 +280,16 @@ function overStoredBaseNotes(
       if (readsBuildCopy(plan)) continue;
       const node = map.node(plan.baseSourceID);
       const def = node?.def as { annotations?: AnnotationsDef } | undefined;
-      const notes = ownLevelNotes(def?.annotations);
+      // The source whose table the base reads: itself, or the persisted
+      // source an extension that only inherits `#@ persist` is a chain over.
+      const owner = persistOwnerAlongChain(modelDef, plan.baseSourceID);
+      const ownerDef = owner
+         ? (map.node(owner)?.def as { annotations?: AnnotationsDef } | undefined)
+         : def;
+      const notes = ownLevelNotes(ownerDef?.annotations);
       const own = notes.filter((n) => routeOfNote(n.text) === "@");
-      if (!notesDeclarePersist(own)) {
+      if (owner === undefined && notesDeclarePersist(own)) continue;
+      if (owner === undefined) {
          // The base's own `#(materialize)`, or the one source it extends
          // that declares one, in this model.
          const base = storedMaterializeUpstream(
@@ -295,8 +315,9 @@ function overStoredBaseNotes(
       if (spans.length !== own.length) continue;
       for (const span of spans) keep.add(span);
       rollups.add(`${plan.rollupSourceName}@${companionHref}`);
+      persistOwners.set(`${plan.rollupSourceName}@${companionHref}`, owner);
    }
-   return { keep, rollups, stored };
+   return { keep, rollups, stored, persistOwners };
 }
 
 /**
@@ -567,6 +588,7 @@ export async function tryCompileRollupCompanion(args: {
             overStoredCandidates: overStored.rollups,
             storedBaseBuilds: storedBaseBuildsOf(
                SourceMap.of(args.modelDef),
+               args.modelDef,
                planned.plans,
                url.href,
                path.basename(args.modelPath),
@@ -738,7 +760,10 @@ async function compileOverStoredBases(args: {
          if (!overStored.stored.has(base)) {
             out.set(source.sourceID, {
                source,
-               upstreamSourceIDs: [baseIDOf.get(source.sourceID) as string],
+               upstreamSourceIDs: [
+                  overStored.persistOwners.get(source.sourceID) ??
+                     (baseIDOf.get(source.sourceID) as string),
+               ],
             });
             continue;
          }

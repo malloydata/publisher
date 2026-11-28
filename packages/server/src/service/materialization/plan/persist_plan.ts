@@ -223,3 +223,34 @@ export function nearestPersistUpstreams(
    }
    return [...out].sort();
 }
+
+/**
+ * The source whose `#@ persist` table `sourceID` reads as its own, in the
+ * compile of `modelDef`: itself when the persist leg owns it, or, for an
+ * extension or rename that only inherits `#@ persist`, the source it is a
+ * chain over that the persist leg owns, at the same address. Undefined when
+ * no such source is reached, or another leg (or an invalid declaration)
+ * claims a source on the way.
+ */
+export function persistOwnerAlongChain(
+   modelDef: unknown,
+   sourceID: string,
+): string | undefined {
+   const map = SourceMap.of(modelDef);
+   const contents = ((modelDef as { contents?: unknown } | undefined)
+      ?.contents ?? {}) as Readonly<Record<string, unknown>>;
+   let at: string | undefined = sourceID;
+   for (let hops = 0; at !== undefined && hops < 64; hops++) {
+      const node = map.node(at);
+      const def = node?.def as Parameters<typeof tableOwnerOf>[0] | undefined;
+      if (!def) return undefined;
+      const owner = tableOwnerOf(def, contents);
+      if (owner === "persist") return at;
+      if (owner !== "none") return undefined;
+      const edge: { hop: string; sourceID: string | undefined } | undefined =
+         node?.base;
+      if (!edge || edge.hop === "query") return undefined;
+      at = edge.sourceID;
+   }
+   return undefined;
+}
