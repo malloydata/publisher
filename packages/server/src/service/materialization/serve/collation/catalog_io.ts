@@ -108,6 +108,7 @@ interface PgClient {
    release?(destroy?: boolean): void;
    end(): Promise<void>;
    connect(): Promise<void>;
+   on(event: "error", listener: (err: Error) => void): void;
 }
 type PgResult = { rows: Record<string, unknown>[] };
 
@@ -118,13 +119,24 @@ interface PostgresSession {
 }
 
 /**
+ * How long a held session may sit idle before it is given back, and opened
+ * again on the next statement: models compile between their statements, and
+ * an idle session still takes one of the pool's few slots from user queries.
+ */
+const SESSION_IDLE_MS = 1_000;
+
+/**
  * One session of a Malloy Postgres connection, read duck-typed here and
  * nowhere else: a pooled connection's `getPool().connect()`, whose
  * checkout runs the connection's setup and counts against its pool limit;
  * else a plain connection's `getClient()` and `connectionSetup()`.
  * Undefined when the connection offers neither: each statement then runs
- * through `runSQL`. A session that fails to open fails every statement:
- * nothing reconnects.
+ * through `runSQL`.
+ *
+ * Given back after {@link SESSION_IDLE_MS} idle and opened again on the next
+ * statement. A session that fails to open, or that the database ends (a
+ * terminated backend, a failover), fails every later statement: nothing
+ * reconnects to a database that is failing.
  */
 function postgresSession(connection: Connection): PostgresSession | undefined {
    const c = connection as unknown as {
@@ -142,54 +154,105 @@ function postgresSession(connection: Connection): PostgresSession | undefined {
       typeof c.withTlsHint === "function"
          ? (c.withTlsHint.call(connection, op) as Promise<T>)
          : op();
+   /** Why every later statement fails, once the session failed. */
+   let failed: unknown;
    const open = async (): Promise<{ client: PgClient; close(): void }> => {
+      let client: PgClient;
+      let close: () => void;
       if (pooled) {
          const pool = await c.getPool!.call(connection);
-         const client = await withHint(() => pool.connect());
+         client = await withHint(() => pool.connect());
          // Destroyed, not returned: the pool keeps no session of ours.
-         return { client, close: () => client.release?.(true) };
+         close = () => client.release?.(true);
+      } else {
+         client = await c.getClient!.call(connection);
+         // Never awaited: pg's end() can hang on a socket already closed.
+         close = () => void client.end().catch(() => undefined);
       }
-      const client = await c.getClient!.call(connection);
-      // Never awaited: pg's end() can hang on a socket already closed.
-      const close = () => void client.end().catch(() => undefined);
-      try {
-         await withHint(() => client.connect());
-         await c.connectionSetup!.call(connection, client);
-      } catch (err) {
-         close();
-         throw err;
+      // pg-pool drops its own listener while a client is checked out, and a
+      // session the database ends while idle emits `error` with no query to
+      // fail: unheard, that is an uncaught exception, which ends the process.
+      client.on("error", (err) => {
+         failed ??= err;
+      });
+      if (!pooled) {
+         try {
+            await withHint(() => client.connect());
+            await c.connectionSetup!.call(connection, client);
+         } catch (err) {
+            close();
+            throw err;
+         }
       }
       return { client, close };
    };
    let session: ReturnType<typeof open> | undefined;
-   return {
-      async rows(sql) {
-         session ??= open();
-         const { client } = await session;
-         const answered = await client.query(sql);
-         const result = Array.isArray(answered) ? answered.at(-1) : answered;
-         // As Malloy's `runSQL` reads it: each row's one `row` column.
-         return (result?.rows ?? []).map(
-            (r) => r.row as Record<string, unknown>,
-         );
-      },
-      release() {
+   /** The session once open, so giving it back is not a tick late. */
+   let opened: Awaited<ReturnType<typeof open>> | undefined;
+   let idle: ReturnType<typeof setTimeout> | undefined;
+   const giveBack = () => {
+      if (idle) clearTimeout(idle);
+      idle = undefined;
+      if (opened) {
+         // At once: a pool ended in the same tick would otherwise wait on a
+         // client it can no longer end (pg 8.7.3's end() can hang).
+         opened.close();
+      } else {
          session?.then(
             (s) => s.close(),
             () => undefined,
          );
+      }
+      session = undefined;
+      opened = undefined;
+   };
+   return {
+      async rows(sql) {
+         if (idle) clearTimeout(idle);
+         idle = undefined;
+         if (failed !== undefined) throw failed;
+         const current = (session ??= open().then((s) => {
+            if (session === current) opened = s;
+            return s;
+         }));
+         let isOpen = false;
+         try {
+            const { client } = await current;
+            isOpen = true;
+            const answered = await client.query(sql);
+            const result = Array.isArray(answered) ? answered.at(-1) : answered;
+            // As Malloy's `runSQL` reads it: each row's one `row` column.
+            return (result?.rows ?? []).map(
+               (r) => r.row as Record<string, unknown>,
+            );
+         } catch (err) {
+            // A statement's own error (bad SQL, a type with no collation)
+            // leaves the session usable; one that ended it, or that kept it
+            // from opening, fails the rest.
+            if (!isOpen || failed !== undefined) {
+               failed ??= err;
+               giveBack();
+            }
+            throw err;
+         } finally {
+            if (session === current && failed === undefined) {
+               idle = setTimeout(giveBack, SESSION_IDLE_MS);
+               (idle as { unref?: () => void }).unref?.();
+            }
+         }
       },
+      release: giveBack,
    };
 }
 
 /**
- * The I/O of {@link catalogIO}, with every statement sent one at a time,
- * and, with `holdSession` (a Postgres connection), over one session held
- * until {@link HeldCatalogIO.release} (Publisher's pool otherwise opens a
- * session per statement). A statement
- * sent again answers from its first send, failure included, so the same
- * read asked by many models reaches the database once. Release it when its
- * reads are done.
+ * The I/O of {@link catalogIO}, with every `rows` statement sent one at a
+ * time, and, with `holdSession` (a Postgres connection), over one held
+ * session (Publisher's pool otherwise opens a session per statement). A
+ * statement sent again answers from its first send, failure included, so the
+ * same read asked by many models reaches the database once. `completeRows`
+ * and `datasetLocations` (BigQuery's reads) pass straight through. Release it
+ * when its reads are done.
  */
 export function heldCatalogIO(
    connection: Connection,

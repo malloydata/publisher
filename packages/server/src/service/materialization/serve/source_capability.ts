@@ -316,11 +316,16 @@ export class CapabilityReadRound {
       let held = this.ios.get(name);
       if (!held) {
          // A column-scoped reader is Postgres's: one held session.
-         held = open().then((connection) =>
-            heldCatalogIO(
-               connection,
-               collationReaderOf(connection.dialectName)?.scope === "column",
-            ),
+         held = open().then(
+            (connection) =>
+               heldCatalogIO(
+                  connection,
+                  collationReaderOf(connection.dialectName)?.scope === "column",
+               ),
+            (err) => {
+               this.noteFailure(name, err);
+               throw err;
+            },
          );
          this.ios.set(name, held);
       }
@@ -338,19 +343,20 @@ export class CapabilityReadRound {
             } catch (err) {
                // A stopped round, and a column whose type takes no
                // collation (read again alone), are not failures to report.
-               if (
-                  !(err instanceof CatalogReadReleasedError) &&
-                  !isUncollatableType(err)
-               ) {
-                  const code = errorCodeOf(err);
-                  const byCode = this.failed.get(name) ?? new Map();
-                  byCode.set(code, (byCode.get(code) ?? 0) + 1);
-                  this.failed.set(name, byCode);
-               }
+               if (!isUncollatableType(err)) this.noteFailure(name, err);
                throw err;
             }
          },
       };
+   }
+
+   private noteFailure(name: string, err: unknown): void {
+      // A stopped round's reads fail because it was stopped: not reported.
+      if (this.stopped || err instanceof CatalogReadReleasedError) return;
+      const code = errorCodeOf(err);
+      const byCode = this.failed.get(name) ?? new Map<string, number>();
+      byCode.set(code, (byCode.get(code) ?? 0) + 1);
+      this.failed.set(name, byCode);
    }
 
    /**
@@ -360,6 +366,7 @@ export class CapabilityReadRound {
     */
    end(): CapabilityReadFailures[] {
       this.release();
+      if (this.stopped) return [];
       return [...this.failed].map(([connection, byCode]) => ({
          connection,
          statements: this.sent.get(connection) ?? 0,

@@ -13,6 +13,7 @@ import { EnvironmentPooledPostgresConnection } from "../../connection";
 import { testFileURL } from "../../../test_helpers/test_file_url";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { sqlProjects } from "./collation/bigquery";
+import { heldCatalogIO } from "./collation/catalog_io";
 import {
    CapabilityReadRound,
    fieldKey,
@@ -267,6 +268,35 @@ describe.skipIf(!url)("a Postgres source's capability", () => {
       );
    }
 
+   /**
+    * `pooled`'s pool, counting the sessions it opens and the collation
+    * statements sent over them.
+    */
+   async function countedPool(pooled: EnvironmentPooledPostgresConnection) {
+      type Client = { query: (...a: unknown[]) => unknown };
+      const pool = await (
+         pooled as unknown as {
+            getPool(): Promise<{
+               on(e: string, f: (client: Client) => void): void;
+               totalCount: number;
+            }>;
+         }
+      ).getPool();
+      const sessions = { count: 0 };
+      const probes = { count: 0 };
+      pool.on("connect", () => sessions.count++);
+      pool.on("acquire", (client) => {
+         const query = client.query.bind(client);
+         client.query = (...a: unknown[]) => {
+            if (typeof a[0] === "string" && a[0].includes("pg_collation")) {
+               probes.count++;
+            }
+            return query(...a);
+         };
+      });
+      return { pool, sessions, probes };
+   }
+
    it("reads a load's models over one session, each statement once", async () => {
       const pooled = new EnvironmentPooledPostgresConnection({
          name: "pg",
@@ -275,13 +305,19 @@ describe.skipIf(!url)("a Postgres source's capability", () => {
       try {
          const conn = pooled as unknown as Connection;
          const models = await packageOver(conn, 4);
-         const pool = await (
-            pooled as unknown as {
-               getPool(): Promise<{ on(e: string, f: () => void): void }>;
-            }
-         ).getPool();
-         let sessions = 0;
-         pool.on("connect", () => sessions++);
+         const { sessions, probes } = await countedPool(pooled);
+         // One model alone: the statements every model of the package sends.
+         const alone = new CapabilityReadRound();
+         await readStringCapabilities({
+            ...models[0],
+            connection: async () => conn,
+            round: alone,
+         });
+         alone.end();
+         const oneModel = probes.count;
+         expect(oneModel).toBeGreaterThan(0);
+         sessions.count = 0;
+         probes.count = 0;
          const round = new CapabilityReadRound();
          const caps = await Promise.all(
             models.map((m) =>
@@ -295,7 +331,9 @@ describe.skipIf(!url)("a Postgres source's capability", () => {
          // A `bytea` is read alone after its batch fails: expected, not reported.
          expect(round.end()).toEqual([]);
          // Unshared, these four models opened 156 sessions.
-         expect(sessions).toBe(1);
+         expect(sessions.count).toBe(1);
+         // Four models send what one does: each source is probed once.
+         expect(probes.count).toBe(oneModel);
          for (const c of caps) {
             const f = c.sources.get("s1")!.fields;
             expect(f.get(fieldKey(["a"]))?.collation).toBe("binary");
@@ -377,5 +415,60 @@ describe.skipIf(!url)("a Postgres source's capability", () => {
       expect(caps.sources.get("s1")!.fields.size).toBe(0);
       expect(round.end()).toEqual([]);
       await pg.runSQL("DROP TABLE IF EXISTS cap_pkg").catch(() => {});
+   });
+
+   it("survives the database ending its held session, and fails the rest", async () => {
+      const pooled = new EnvironmentPooledPostgresConnection({
+         name: "pg",
+         connectionString: url!,
+      });
+      const uncaught: unknown[] = [];
+      const listen = (err: unknown) => uncaught.push(err);
+      process.on("uncaughtException", listen);
+      try {
+         const io = heldCatalogIO(pooled as unknown as Connection, true);
+         const [held] = await io.rows(
+            "SELECT row_to_json(t) AS row FROM (SELECT pg_backend_pid() AS pid) t",
+         );
+         // Idle between statements, as while a model compiles, when ended.
+         await pg.runSQL(
+            `SELECT row_to_json(t) AS row FROM (SELECT pg_terminate_backend(${Number(held.pid)}) AS k) t`,
+         );
+         await new Promise((r) => setTimeout(r, 300));
+         expect(uncaught).toEqual([]);
+         // Not reconnected: the rest of the round fails at once.
+         const next = await io
+            .rows("SELECT row_to_json(t) AS row FROM (SELECT 2 AS x) t")
+            .catch((err: { code?: string }) => err);
+         expect((next as { code?: string }).code).toBe("57P01");
+         io.release();
+      } finally {
+         process.off("uncaughtException", listen);
+         await pooled.close();
+      }
+   });
+
+   it("gives its session back once idle, and opens one for the next statement", async () => {
+      const pooled = new EnvironmentPooledPostgresConnection({
+         name: "pg",
+         connectionString: url!,
+      });
+      try {
+         const { pool, sessions } = await countedPool(pooled);
+         const io = heldCatalogIO(pooled as unknown as Connection, true);
+         const one = "SELECT row_to_json(t) AS row FROM (SELECT 1 AS x) t";
+         await io.rows(one);
+         expect(pool.totalCount).toBe(1);
+         await new Promise((r) => setTimeout(r, 1_300));
+         expect(pool.totalCount).toBe(0);
+         const [row] = await io.rows(
+            "SELECT row_to_json(t) AS row FROM (SELECT 2 AS x) t",
+         );
+         expect(row.x).toBe(2);
+         expect(sessions.count).toBe(2);
+         io.release();
+      } finally {
+         await pooled.close();
+      }
    });
 });
