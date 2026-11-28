@@ -101,6 +101,7 @@ const FACADE_SURFACE = [
    "markManifestBound",
    "markManifestSkippedUnderSimulation",
    "markServingLive",
+   "markSimulated",
    "materializationDigest",
    "materializationMode",
    "materializationSummary",

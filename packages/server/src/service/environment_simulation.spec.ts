@@ -6,8 +6,8 @@
  * (`materialize.simulate`): it binds no host manifest (and never fetches one)
  * and rebinds no run-store table, refuses a manifest PATCH and the delete of
  * a package with versions, skips a `publisher` destination entry on every
- * lookup by name. Each case also runs with the setting off, so the
- * difference is the setting's.
+ * lookup by name, and lets the core mark a package `simulated`. Each case
+ * also runs with the setting off, so the difference is the setting's.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -72,6 +72,10 @@ type Internals = {
    bindLocalStoreOrLive(pkg: Package, wasBound: boolean): Promise<boolean>;
    settleSharedBindings(packageName: string, loaded: unknown): Promise<void>;
    rebindVersionFromStore(...args: unknown[]): Promise<void>;
+   statusEntry(
+      packageName: string,
+      loaded: Package | undefined,
+   ): { materializationDigest?: { mode: string } };
    versionService: unknown;
 };
 const internals = (env: Environment) => env as unknown as Internals;
@@ -257,5 +261,33 @@ describe("a publisher destination entry, simulation off", () => {
    it("is rejected, as it always was", () => {
       ctx.env.setStorageDestinations([{ ...LAKE }]);
       expect(ctx.env.listStorageDestinations()).toEqual([]);
+   });
+});
+
+describe("the mode a package's materialization reports", () => {
+   const ctx = useEnvironment(SIMULATE);
+
+   it("is local until the simulation marks it, then simulated on the summary, the digest and /status", () => {
+      const mz = ctx.pkg.materialization();
+      expect(mz.materializationSummary()?.mode).toBe("local");
+      mz.markSimulated();
+      const summary = mz.materializationSummary();
+      expect(summary?.mode).toBe("simulated");
+      expect(summary?.items.length).toBeGreaterThan(0);
+      for (const item of summary?.items ?? []) {
+         expect(item.mode).toBe("simulated");
+      }
+      expect(mz.materializationDigest()?.mode).toBe("simulated");
+      expect(
+         internals(ctx.env).statusEntry("pkg", ctx.pkg).materializationDigest
+            ?.mode,
+      ).toBe("simulated");
+   });
+
+   it("stays published for a package a host owns", () => {
+      const mz = ctx.pkg.materialization();
+      mz.markSimulated();
+      mz.markHostOwned();
+      expect(mz.materializationMode()).toBe("published");
    });
 });

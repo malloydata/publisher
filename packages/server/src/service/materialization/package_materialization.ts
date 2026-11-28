@@ -381,6 +381,11 @@ export class PackageMaterialization {
     */
    private hostOwned = false;
    /**
+    * Simulated materialization serves this package: its tables are
+    * predicted, never built ({@link markSimulated}).
+    */
+   private simulated = false;
+   /**
     * Simulated materialization left this package's `manifestLocation`
     * unbound and unfetched, so it serves live
     * ({@link markManifestSkippedUnderSimulation}).
@@ -1011,6 +1016,15 @@ export class PackageMaterialization {
    markServingLive(): void {
       this.boundManifestUri = null;
       this.manifestBindingStatus = "unbound";
+   }
+
+   /**
+    * Record that simulated materialization serves this package, so its
+    * summary, digest and `/status` entry say `simulated` rather than
+    * `local`. A published version or a host-owned one stays `published`.
+    */
+   markSimulated(): void {
+      this.simulated = true;
    }
 
    /**
@@ -2325,13 +2339,15 @@ export class PackageMaterialization {
 
    /**
     * How this package's tables came to be: `published` for a published
-    * version or one a host owns, `local` for a package this server builds
-    * in place.
+    * version or one a host owns, `simulated` for a package simulated
+    * materialization serves ({@link markSimulated}), `local` for a package
+    * this server builds in place.
     */
    materializationMode(): MaterializationSummary["mode"] {
-      return this.owner.versionId() !== undefined || this.hostOwned
-         ? "published"
-         : "local";
+      if (this.owner.versionId() !== undefined || this.hostOwned) {
+         return "published";
+      }
+      return this.simulated ? "simulated" : "local";
    }
 
    /**
@@ -2468,7 +2484,12 @@ export class PackageMaterialization {
     * control plane polls it and a verdict's freshness moves only with time.
     */
    materializationDigest(): MaterializationDigest | undefined {
-      const key = [this.plan.buildPlan, this.snapshot(), this.buildFailures];
+      const key = [
+         this.plan.buildPlan,
+         this.snapshot(),
+         this.buildFailures,
+         this.materializationMode(),
+      ];
       const now = Date.now();
       const memo = this.digestMemo;
       if (
