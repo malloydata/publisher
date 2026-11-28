@@ -1447,7 +1447,9 @@ const INHERITED_FILTER_WHY: Record<InheritedFilterReason, string> = {
    unrecorded_join: "it reads through a join whose inputs are not recorded",
    unresolved_declaration:
       "the source that declares it could not be found from this model",
-   resolution_bound: "it is nested past the depth the check follows",
+   resolution_bound:
+      "it is nested past the depth the check follows, or its proof leads back to itself",
+   check_failed: "the check itself failed unexpectedly",
 };
 
 /**

@@ -5,8 +5,11 @@ import { describe, expect, it } from "bun:test";
 import fs from "fs";
 import path from "path";
 import { AccessDeniedError, errorReason } from "../errors";
+import { testFileURL, testSourceID } from "../test_helpers/test_file_url";
 import {
+   assertProvenInOwnCompile,
    INHERITED_FILTER_REASONS,
+   InheritedFilterUnverifiedError,
    inheritedFilterReasonOf,
 } from "./filter_binding_guard";
 
@@ -52,6 +55,10 @@ describe("the inherited-filter guard's reason classes", () => {
          "row-security filter recursion exceeded the join-depth resolution bound",
          "resolution_bound",
       ],
+      [
+         "own-compile proof reached a cycle or the resolution bound",
+         "resolution_bound",
+      ],
    ];
 
    it("classes each one as pinned", () => {
@@ -66,6 +73,67 @@ describe("the inherited-filter guard's reason classes", () => {
             listed[0][1],
          );
       }
+   });
+
+   it("classes an error that is none of its refusals as the check failing, not a missing declaration", () => {
+      const condition = { code: "region = 'x'", e: {} } as never;
+      for (const err of [
+         new TypeError("Cannot read properties of undefined (reading 'x')"),
+         new RangeError("Maximum call stack size exceeded"),
+         "a thrown string",
+      ]) {
+         const refusal = InheritedFilterUnverifiedError.of(
+            err,
+            condition,
+            undefined,
+         );
+         expect(refusal.reason).toBe("check_failed");
+         const denial = AccessDeniedError.inheritedFilterUnverified(
+            "s",
+            refusal.reason,
+         );
+         expect(errorReason(denial)).toBe("INHERITED_FILTER_UNVERIFIED");
+         expect(denial.message).not.toContain("could not be found");
+         expect(denial.message).not.toContain("region");
+      }
+   });
+
+   it("classes an own-compile proof that loops back or passes the bound as resolution_bound", () => {
+      const sourceID = testSourceID("deals", "p", "deals.malloy");
+      const declaration = {
+         type: "table",
+         name: "deals",
+         sourceID,
+         location: { url: testFileURL("p", "deals.malloy") },
+      } as never;
+      const anchor = { declaration, hops: [] };
+      const condition = { code: "x = 1", e: {} } as never;
+      const proof = (proving: Set<string>) =>
+         ({
+            modelDef: undefined,
+            freshness: {},
+            resolveSibling: () => {
+               throw new Error("no compile is read on a cycle");
+            },
+            unresolved: undefined,
+            trusted: true,
+            proving,
+            anchor,
+            memo: new Map(),
+         }) as never;
+      const reasonOf = (p: never) => {
+         try {
+            assertProvenInOwnCompile(anchor, condition, p);
+         } catch (err) {
+            return inheritedFilterReasonOf((err as Error).message);
+         }
+         return "proved";
+      };
+      // A cycle: the declaration is already being proven.
+      expect(reasonOf(proof(new Set([sourceID])))).toBe("resolution_bound");
+      // The bound: as many proofs in flight as the walk allows.
+      const full = new Set(Array.from({ length: 256 }, (_, i) => `s${i}@u`));
+      expect(reasonOf(proof(full))).toBe("resolution_bound");
    });
 });
 

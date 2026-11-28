@@ -10300,8 +10300,9 @@ components:
             own text, not a permission rule, so givens and a rewritten query do
             not help. The message names the source and the reason class
             (`redefined_field`, `unrecorded_join`, `unresolved_declaration`,
-            `resolution_bound`), never the filter or the file; the server log
-            names both.
+            `resolution_bound`, or `check_failed` when the check itself failed
+            unexpectedly), never the filter or the file; the server log names
+            both.
 
             INDEX_SOURCE_UNBUILT, on a 409 from a model query, means a query
             with `queryClass: index` was refused because the source it queries
