@@ -374,10 +374,10 @@ const SERVES_TEXT: Record<
 
 /**
  * How many notes get their own `::notice` annotation; past it, one notice
- * says how many more are in the log, so a large package does not flood a
- * pull request.
+ * says how many more are in the log. GitHub shows at most ten notices per
+ * step, so the overflow notice is the tenth.
  */
-export const MAX_NOTE_ANNOTATIONS = 10;
+export const MAX_NOTE_ANNOTATIONS = 9;
 
 /**
  * One `note` per materialized item of a loaded package: what it is, where its

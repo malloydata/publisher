@@ -57,18 +57,23 @@ export interface MaterializationSummaryInput {
          { destinationName: string; tablePath?: string; builtAt?: string }
       >;
    };
+   /**
+    * PERSIST_STORAGE_MODE: under `off` a storage item is never built, so a
+    * `storage_mode` verdict is `not_buildable`; under `write-only` it is
+    * built and answered live, so it is `awaiting_build`, then `built`.
+    */
+   storageMode?: string;
    /** The last build's failures this server knows, by sourceEntityId. */
    failures?: Readonly<Record<string, { reason: string }>>;
 }
 
 /**
  * The `live` verdicts no build changes, judged on an item with no table: a
- * destination or connection that cannot hold it, storage or the served copy
- * switched off, an upstream that cannot be read. A run skips such an item,
+ * destination or connection that cannot hold it, the served copy switched
+ * off, an upstream that cannot be read (and `storage_mode` under `off`). A run skips such an item,
  * so it is `not_buildable`, never `awaiting_build`.
  */
 const UNBUILDABLE_REASONS: ReadonlySet<string> = new Set([
-   "storage_mode",
    "destination_missing",
    "connection_cannot_hold_table",
    "materialization_off",
@@ -242,7 +247,13 @@ function plannedItem(
    const bound =
       verdict?.verdict === "serves" ||
       (verdict?.verdict !== "awaiting_build" && !!boundTable);
-   const state = stateOf({ refusedAtBind, failed: !!failure, bound, verdict });
+   const state = stateOf({
+      refusedAtBind,
+      failed: !!failure,
+      bound,
+      verdict,
+      storageOff: input.storageMode === "off",
+   });
    const destination =
       tier === "storage"
          ? (storageTable?.destinationName ?? declaredStorage)
@@ -278,6 +289,7 @@ function stateOf(facts: {
    failed: boolean;
    bound: boolean;
    verdict: ServeVerdict | undefined;
+   storageOff: boolean;
 }): MaterializationItem["state"] {
    if (facts.refusedAtBind) return "refused";
    if (facts.failed) return "failed";
@@ -286,7 +298,8 @@ function stateOf(facts: {
    if (
       verdict?.verdict === "live" &&
       verdict.reason !== undefined &&
-      UNBUILDABLE_REASONS.has(verdict.reason)
+      (UNBUILDABLE_REASONS.has(verdict.reason) ||
+         (verdict.reason === "storage_mode" && facts.storageOff))
    ) {
       return "not_buildable";
    }

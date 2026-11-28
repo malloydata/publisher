@@ -1385,7 +1385,7 @@ A `materializationSummary` is `{ mode, counts, items }`. `counts` has `built`, `
 | `tier`        | `database` or `storage`, as the verdict judges it.                                                                                                                                                                                            |
 | `destination` | The storage destination's name, or the connection a database table is built on.                                                                                                                                                               |
 | `mode`        | `local` (an unversioned package this server builds in place) or `published` (a published version, or one whose tables a host bound). `simulated` and `draft` are reserved.                                                                   |
-| `state`       | `built` (a table is bound), `awaiting_build` (valid, planned, nothing bound, and a build would make one), `not_buildable` (planned, but a build skips it here: `storage_mode`, `destination_missing`, `connection_cannot_hold_table`, `materialization_off` or `upstream_unread`), `refused` (valid, and the plan or the bind does not build or serve it here, for `reason`), or `failed` (this server's last build of it failed since the package loaded, until a build or a host's manifest binds a table at its address; an older table may still serve). |
+| `state`       | `built` (a table is bound), `awaiting_build` (valid, planned, nothing bound, and a build would make one), `not_buildable` (planned, but a build skips it here: `destination_missing`, `connection_cannot_hold_table`, `materialization_off`, `upstream_unread`, or `storage_mode` under `PERSIST_STORAGE_MODE=off`; under `write-only` a storage item is built and answered live, so it reads `awaiting_build`, then `built`, with `serves: live`), `refused` (valid, and the plan or the bind does not build or serve it here, for `reason`), or `failed` (this server's last build of it failed since the package loaded, until a build or a host's manifest binds a table at its address; an older table may still serve). |
 | `serves`      | How queries are answered right now: `serves` (from its bound table), `after_build` (nothing bound yet; live now, from its table once a build binds one), `live` (answered live, for `reason`, and a build alone does not change it; a failed item with nothing bound), or `not_judged` (a refused item, or a compile's draft).                                                                                                 |
 | `queries`     | What a query names to be answered from it: the source (a rollup's base), `source -> view`, or the named query.                                                                                                                               |
 | `reason`      | A `RefusedSource.reason` when refused, `build_failed` when failed, else the verdict's `reason`.                                                                                                                                               |
@@ -1396,10 +1396,12 @@ A `materializationSummary` is `{ mode, counts, items }`. `counts` has `built`, `
 The `/status` digest, `materializationDigest` on each loaded package's entry, is `{ mode, counts,
 hiddenNotServed, notServed }`. `counts` covers every item. `notServed` lists each item that is not
 `built`, or is built and answered live, as `{ name, kind, sourceID, modelPath, tier, state, serves,
-reason }`, but only items on the package's published surface (reached by a source, view source,
-rollup base or named query that `index.malloy` exports; everything when the package curates
-nothing): `/status` is unauthenticated, so an item off the surface is counted in `hiddenNotServed`
-and never named. A package that materializes
+reason }`, but only items on the package's published surface: an `index.malloy` export names the
+item's source (a view's source, a rollup's base, a named query) as declared in the item's own file,
+so a hidden source that shares an exported name in another file does not count. `/status` is
+unauthenticated, so an item off the surface is counted in `hiddenNotServed` and never named. A
+package that curates nothing, or declares `queryableSources: "all"`, lets every source be queried by
+name, so every item is named there. A package that materializes
 nothing carries no digest. It is recomputed at most every five seconds while the plan, the bindings
 and the recorded failures stand.
 

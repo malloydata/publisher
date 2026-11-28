@@ -2348,6 +2348,7 @@ export class PackageMaterialization {
          mode: this.materializationMode(),
          ...(draft === undefined && { verdicts: this.serveVerdicts() }),
          bound: { database: this.databaseEntries ?? {}, storage },
+         storageMode: getPersistStorageMode(),
          failures: this.buildFailures,
       });
       return summary && this.callerVisible(summary);
@@ -2393,17 +2394,56 @@ export class PackageMaterialization {
     */
    private onPublishedSurface(): (item: MaterializationItem) => boolean {
       const surface = this.owner.publishedSurface();
+      // No surface: the package curates nothing, or declares
+      // `queryableSources: "all"`. Every source is then queryable by name,
+      // so naming every item tells a poll nothing it could not query.
       if (surface === undefined) return () => true;
-      const names = new Set(
-         surface.flatMap((model) => [...model.names, ...(model.queries ?? [])]),
-      );
+      const exported = this.exportedDeclarations(surface);
       return (item) => {
          const root =
             item.kind === "view" || item.kind === "rollup"
                ? item.source
                : item.name;
-         return root !== undefined && names.has(root);
+         return (
+            root !== undefined &&
+            item.modelPath !== undefined &&
+            exported.has(`${root}@${item.modelPath}`)
+         );
       };
+   }
+
+   /**
+    * Each name the published surface exports, as `name@file` with the file
+    * that declares it: a hidden source that shares an exported source's name
+    * in another file is not on the surface.
+    */
+   private exportedDeclarations(
+      surface: { modelPath: string; names: string[]; queries?: string[] }[],
+   ): Set<string> {
+      const root = this.owner.packagePath();
+      const models = this.owner.models();
+      const exported = new Set<string>();
+      for (const { modelPath, names, queries } of surface) {
+         const contents = models.get(modelPath)?.getModelDef()?.contents;
+         for (const name of [...names, ...(queries ?? [])]) {
+            const url = (
+               contents?.[name] as { location?: { url?: string } } | undefined
+            )?.location?.url;
+            let file = modelPath;
+            if (url?.startsWith("file:")) {
+               try {
+                  file = path
+                     .relative(root, fileURLToPath(url))
+                     .split(path.sep)
+                     .join("/");
+               } catch {
+                  // Not a file this package holds: named by its model.
+               }
+            }
+            exported.add(`${name}@${file}`);
+         }
+      }
+      return exported;
    }
 
    /**

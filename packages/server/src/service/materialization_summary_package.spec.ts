@@ -14,6 +14,8 @@ import {
 } from "../test_helpers/temp_package";
 import path from "path";
 import { OUTSIDE_PACKAGE } from "../package_relative_text";
+import { contractFor } from "../test_helpers/contract_fixture";
+import { installSettings } from "../test_helpers/settings_env";
 import { recordConnectionsAsForTests } from "./connection_type";
 
 let restoreConnectionTypes: () => void;
@@ -37,9 +39,12 @@ source: orders_public is orders extend {
 `;
 
 let loaded: LoadedTempPackage | undefined;
+let restoreSettings: (() => void) | undefined;
 afterEach(async () => {
    await loaded?.cleanup();
    loaded = undefined;
+   restoreSettings?.();
+   restoreSettings = undefined;
 });
 
 describe("a package's materialization summary", () => {
@@ -124,19 +129,71 @@ describe("a package's materialization summary", () => {
       expect(message).toContain(OUTSIDE_PACKAGE);
    });
 
-   it("counts a storage source with nowhere to build as not_buildable", async () => {
-      loaded = await loadTempPackage({
-         "orders.malloy": `##! experimental.persistence
+   for (const [mode, state] of [
+      ["off", "not_buildable"],
+      ["write-only", "awaiting_build"],
+   ] as const) {
+      it(`reads a storage source under PERSIST_STORAGE_MODE=${mode} as ${state}, answered live`, async () => {
+         restoreSettings = installSettings({
+            env: { PERSIST_STORAGE_MODE: mode },
+         }).restore;
+         loaded = await loadTempPackage({
+            "orders.malloy": `##! experimental.persistence
 #@ persist name="lake_t" storage="lake"
 source: lakey is ${ROWS} -> { select: * }
 `,
+         });
+         const item = loaded.pkg
+            .materialization()
+            .materializationSummary()
+            ?.items.find((i) => i.name === "lakey");
+         expect(item).toMatchObject({
+            tier: "storage",
+            state,
+            serves: "live",
+            reason: "storage_mode",
+         });
       });
-      const item = loaded.pkg
-         .materialization()
-         .materializationSummary()
-         ?.items.find((i) => i.name === "lakey");
-      expect(item).toMatchObject({ tier: "storage", serves: "live" });
-      expect(item?.state).toBe("not_buildable");
+   }
+
+   it("does not name a hidden source that shares an exported source's name in another file", async () => {
+      loaded = await loadTempPackage({
+         "a.malloy": `##! experimental.persistence
+#@ persist name="dup_a"
+source: dup is ${ROWS} -> { select: * }
+`,
+         "b.malloy": `##! experimental.persistence
+#@ persist name="dup_b"
+source: dup is ${ROWS} -> { select: id }
+`,
+         "index.malloy": `import "a.malloy"\nexport { dup }\n`,
+      });
+      const digest = loaded.pkg.materialization().materializationDigest();
+      expect(digest?.counts.awaiting_build).toBe(2);
+      expect(digest?.notServed.map((i) => [i.name, i.modelPath])).toEqual([
+         ["dup", "a.malloy"],
+      ]);
+      expect(digest?.hiddenNotServed).toBe(1);
+   });
+
+   it("forgets a recorded failure once a host's manifest binds a table at its address", async () => {
+      loaded = await loadTempPackage({ "orders.malloy": ORDERS });
+      const mz = loaded.pkg.materialization();
+      const address = Object.values(
+         loaded.pkg.getBuildPlan()?.sources ?? {},
+      ).find((source) => source.name === "staging")?.sourceEntityId;
+      loaded.pkg.noteRunOutcome([], { [address!]: { reason: "boom" } });
+      mz.bind({
+         database: {
+            [address!]: { tableName: "staging_t", contract: contractFor() },
+         },
+      });
+      const staging = () =>
+         mz.materializationSummary()?.items.find((i) => i.name === "staging");
+      // Bound by this server's own run, the failure stands (an older table).
+      expect(staging()?.state).toBe("failed");
+      mz.markManifestBound("gs://bucket/manifest.json");
+      expect(staging()).toMatchObject({ state: "built", serves: "serves" });
    });
 
    it("reports a source whose last build failed, until a build of it lands", async () => {

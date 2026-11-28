@@ -5107,9 +5107,11 @@ components:
             `built`: a table for it is bound. `awaiting_build`: it is valid
             and planned, no table is bound yet, and a build would make one.
             `not_buildable`: it is planned, but a build skips it here for
-            `reason` (`storage_mode`, `destination_missing`,
-            `connection_cannot_hold_table`, `materialization_off`,
-            `upstream_unread`), so it is answered live until that changes.
+            `reason` (`destination_missing`, `connection_cannot_hold_table`,
+            `materialization_off`, `upstream_unread`, or `storage_mode` while
+            `PERSIST_STORAGE_MODE` is `off`), so it is answered live until
+            that changes. Under `write-only` a storage item is built and
+            answered live: `awaiting_build`, then `built`, with `serves: live`.
             `refused`: it is valid and the plan or the bind does not build or
             serve it here, for `reason`. `failed`: this server's last build of
             it failed, for `reason` (an older table may still be bound and
@@ -5189,9 +5191,14 @@ components:
           type: integer
           description: >-
             Items not answered from a table that `notServed` leaves out
-            because they are not on the package's published surface (a
-            source no `index.malloy` export reaches by name): counted, never
-            named, since `/status` is unauthenticated.
+            because they are not on the package's published surface: no
+            `index.malloy` export names their source (a view's source, a
+            rollup's base, a named query) as declared in their file, so a
+            hidden source sharing an exported source's name elsewhere is
+            counted here. Counted, never named, since `/status` is
+            unauthenticated. A package that curates nothing, or declares
+            `queryableSources: "all"`, makes every source queryable by name,
+            so every item is named and this is 0.
         notServed:
           type: array
           items:
