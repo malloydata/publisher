@@ -1099,6 +1099,16 @@ at plan. One table generation never fails `schema_incompatible` twice in a row. 
 extension holds its parent's table to the parent's recorded columns as any chained build does, and a
 `storage=` upstream's table is held to its contract as its destination reads it.
 
+Two more failures name the upstreams that clear them, in `staleUpstreams`:
+`upstream_contract_insufficient` (an upstream's entry carries no contract this build can read) and
+`upstream_contract_unread` (an upstream's contract records a string verdict its build's catalog
+read never obtained). Both are `retryable` and not `refused`: the source builds once those upstreams
+are rebuilt. A control plane rebuilds them for you. A standalone server does not rebuild them on
+its own: run the named upstreams with `forceRefresh` (`POST …/materializations` with
+`{"forceRefresh": true, "sourceNames": [...]}`, the names of the sources `staleUpstreams` lists),
+then build the downstream again. If an upstream's rebuild still cannot read its catalog, the
+downstream keeps failing `upstream_contract_unread`, and the upstream's build log says why.
+
 A standalone run of named sources (`sourceNames`) also takes in every persisted upstream they read,
 through the plan's edges. It carries each upstream whose table it can serve and rebuilds the rest:
 a missing table, one at another tier or destination, one past its freshness window, one with no

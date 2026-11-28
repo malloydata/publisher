@@ -40,6 +40,7 @@ import {
    ChainedShapeNotCarriedError,
    ChainedUpstreamMissingError,
    MaterializationEligibilityError,
+   UpstreamContractUnreadError,
 } from "../../../errors";
 import { buildEnvironmentStub } from "../../../test_helpers/materialization_service_harness";
 import { installSettings } from "../../../test_helpers/settings_env";
@@ -705,6 +706,92 @@ source: mixed is daily extend {
             "its string reads were not recorded",
          );
          expect(unrecorded.models).toEqual([]);
+      });
+
+      it("fails a downstream whose only fault is its parent's unread string verdict as retryable, naming the parent, and refuses one a read recorded", async () => {
+         const chain = await planChain(CHAIN);
+         await writeLake(chain.dir, DAILY_ROWS);
+         const withVerdict = (
+            column: Record<string, unknown>,
+            producer?: string,
+         ) => {
+            const entries = parentEntry(chain, "daily");
+            for (const entry of Object.values(entries)) {
+               entry.contract = {
+                  v: 1,
+                  dialect: "duckdb",
+                  ...(producer ? { producer } : {}),
+                  columns: [
+                     {
+                        name: "cat",
+                        nativeType: "VARCHAR",
+                        collation: "binary",
+                        compare: "none",
+                        gateExact: true,
+                        ...column,
+                     },
+                  ],
+               };
+            }
+            return entries;
+         };
+         const groupsCat: StringReads = {
+            reads: [
+               {
+                  upstream: chain.byName("daily").id,
+                  names: ["cat"],
+                  need: "equality",
+               },
+            ],
+         };
+         const address =
+            chain.facts.addressBySourceId[chain.byName("daily").id]!;
+         for (const entries of [
+            withVerdict({ compareFrom: "unread", unreadUpstreams: ["root"] }),
+            withVerdict({}, "0.18.4"),
+         ]) {
+            const unread = await stack(chain, "monthly", entries, groupsCat);
+            expect(unread.error).toBeInstanceOf(UpstreamContractUnreadError);
+            const err = unread.error as UpstreamContractUnreadError;
+            expect(err.code).toBe("upstream_contract_unread");
+            expect(err.message).toContain(
+               "'monthly' compares 'cat' over its stored upstreams, which the " +
+                  "table of 'daily' records as compared unlike live only " +
+                  "because the catalog read of its build did not complete",
+            );
+            expect(err.staleUpstreams[0]).toBe(address);
+            expect(unread.models).toEqual([]);
+         }
+         expect(
+            (
+               (
+                  await stack(
+                     chain,
+                     "monthly",
+                     withVerdict({
+                        compareFrom: "unread",
+                        unreadUpstreams: ["root"],
+                     }),
+                     groupsCat,
+                  )
+               ).error as UpstreamContractUnreadError
+            ).staleUpstreams,
+         ).toEqual([address, "root"]);
+         // A none a read recorded, and an old contract from 0.18.5 on, stay
+         // the refusal they are.
+         for (const entries of [
+            withVerdict({ compareFrom: "read" }),
+            withVerdict({}, "0.18.5"),
+         ]) {
+            const refused = await stack(chain, "monthly", entries, groupsCat);
+            expect(refused.error).toBeInstanceOf(
+               MaterializationEligibilityError,
+            );
+            expect((refused.error as Error).message).toEndWith(
+               "it groups or compares 'cat', which its upstream's table " +
+                  "records as compared unlike live",
+            );
+         }
       });
 
       it("reports a downstream the destination cannot compile as a shape it could not carry", async () => {

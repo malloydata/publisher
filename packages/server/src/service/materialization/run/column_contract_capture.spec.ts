@@ -98,3 +98,49 @@ describe("a storage= build's gateExact", () => {
       ).toEqual({ id: true, amt: false });
    });
 });
+
+describe("a storage= build stacked on stored tables", () => {
+   const STRING = [{ name: "cat", type: "VARCHAR" }];
+   const BINARY = { byColumn: new Map(), otherwise: "binary" };
+   const oldUpstream = {
+      sourceEntityId: "up",
+      physicalTableName: "up_t",
+      contract: {
+         v: 1,
+         dialect: "duckdb",
+         producer: "0.18.4",
+         columns: [
+            {
+               name: "cat",
+               nativeType: "VARCHAR",
+               collation: "binary",
+               compare: "none",
+               gateExact: true,
+            },
+         ],
+      },
+   } as ManifestEntry;
+
+   it("inherits an old none as unread only when its upstream's source dialect may have read it", async () => {
+      const verdict = async (reads: boolean | undefined) =>
+         (
+            await storageContract({
+               table: "t",
+               schema: STRING,
+               collations: BINARY,
+               stackedOn: [oldUpstream],
+               stackedOnReadsCollations: [reads],
+            })
+         ).columns[0];
+      expect(await verdict(true)).toMatchObject({
+         compare: "none",
+         compareFrom: "unread",
+         unreadUpstreams: ["up"],
+      });
+      expect(await verdict(undefined)).toMatchObject({ compareFrom: "unread" });
+      expect(await verdict(false)).toMatchObject({
+         compare: "none",
+         compareFrom: "read",
+      });
+   });
+});

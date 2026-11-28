@@ -197,31 +197,53 @@ export function withJobContext(
    };
 }
 
+/** BigQuery's error reasons for a caller refused a read for want of a permission. */
+const PERMISSION_REASONS = new Set(["accessDenied", "forbidden"]);
+
+/**
+ * BigQuery's error reasons for a failure that passes, which it may also
+ * answer with an HTTP 403: never a refusal.
+ */
+const TRANSIENT_REASONS = new Set([
+   "rateLimitExceeded",
+   "quotaExceeded",
+   "backendError",
+   "internalError",
+]);
+
 /**
  * Whether `err`, a catalog read's failure, is BigQuery refusing the caller
- * the read (an HTTP 403, an `accessDenied` reason, "Access Denied", a
- * missing permission), as a dataset-scoped account is refused the
- * project-wide region views: only then is each dataset's own catalog worth
- * reading instead. Any other failure (a timeout, a bad request) is not.
+ * the read, as a dataset-scoped account is refused the project-wide region
+ * views: `refused` when its reason is a permission one (`accessDenied`);
+ * `likely` when it names no reason but reads as one (an HTTP 403, "Access
+ * Denied", a missing permission); otherwise undefined, including a 403 for
+ * a rate limit or a quota, and any other failure (a timeout, a bad
+ * request). Each dataset's own catalog is worth reading instead either
+ * way; only a `refused` read settles what it leaves unproved, since a
+ * rebuild reads the same until a grant.
  */
-function isAccessDenied(err: unknown): boolean {
+function accessRefusal(err: unknown): "refused" | "likely" | undefined {
    const e = err as {
       code?: unknown;
       reason?: unknown;
       errors?: { reason?: unknown }[];
       message?: unknown;
    } | null;
-   if (e === null || typeof e !== "object") return false;
-   if (e.code === 403 || e.code === "403") return true;
-   const reasons = [e.reason, ...(e.errors ?? []).map((x) => x?.reason)];
-   if (reasons.some((r) => r === "accessDenied")) return true;
+   if (e === null || typeof e !== "object") return undefined;
+   const reasons = [e.reason, ...(e.errors ?? []).map((x) => x?.reason)].filter(
+      (r): r is string => typeof r === "string" && r !== "",
+   );
+   if (reasons.some((r) => TRANSIENT_REASONS.has(r))) return undefined;
+   if (reasons.some((r) => PERMISSION_REASONS.has(r))) return "refused";
+   if (reasons.length > 0) return undefined;
+   if (e.code === 403 || e.code === "403") return "likely";
    const message = typeof e.message === "string" ? e.message.toLowerCase() : "";
-   return (
-      message.includes("access denied") ||
+   return message.includes("access denied") ||
       message.includes("permission denied") ||
       /does not have (the )?(permission|\S+ permission)/.test(message) ||
       /permission [\w.]+ denied/.test(message)
-   );
+      ? "likely"
+      : undefined;
 }
 
 /**
@@ -288,12 +310,36 @@ export function placeTable(
  */
 export class BigQueryCatalog {
    readonly job: ReturnType<CatalogIO["jobContext"]>;
-   /** Whether a project-wide region read was refused the caller ({@link isAccessDenied}). */
-   private refused = false;
+   /** Each project whose project-wide read was refused the caller ({@link accessRefusal}). */
+   private readonly refused = new Map<string, "refused" | "likely">();
 
-   /** Whether a project-wide region read so far was refused the caller. */
+   /** The project whose project-wide table-type read failed last. */
+   tableTypesFailedOn: string | undefined;
+
+   /**
+    * Whether a project-wide region read so far was refused the caller, or
+    * reads as refused: each dataset's own catalog is worth reading instead.
+    */
    get projectReadDenied(): boolean {
-      return this.refused;
+      return this.refused.size > 0;
+   }
+
+   /**
+    * Whether `project`'s project-wide read was refused for want of a
+    * permission (a permission reason, not a bare 403), so a rebuild reads
+    * the same until a grant.
+    */
+   projectReadRefused(project: string | undefined): boolean {
+      return project !== undefined && this.refused.get(project) === "refused";
+   }
+
+   /** Records `err`, a failed project-wide read of `project`, when it is a refusal. */
+   private noteRefusal(project: string, err: unknown): void {
+      const refusal = accessRefusal(err);
+      if (refusal === undefined || this.refused.get(project) === "refused") {
+         return;
+      }
+      this.refused.set(project, refusal);
    }
 
    constructor(
@@ -343,7 +389,7 @@ export class BigQueryCatalog {
                () => bigqueryCollatedDatasets(this.io, project, region),
             );
          } catch (err) {
-            if (isAccessDenied(err)) this.refused = true;
+            this.noteRefusal(project, err);
             return undefined;
          }
          if (r === undefined) return undefined;
@@ -390,7 +436,8 @@ export class BigQueryCatalog {
                   () => bigqueryTableTypes(this.io, project, region, wanted),
                );
             } catch (err) {
-               if (isAccessDenied(err)) this.refused = true;
+               this.noteRefusal(project, err);
+               this.tableTypesFailedOn = project;
                return undefined;
             }
             for (const [k, v] of types) out.set(`${project}.${k}`, v);
