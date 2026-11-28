@@ -472,6 +472,53 @@ export interface ChainMode {
    };
 }
 
+/**
+ * The stored source an extension table is built over, as the chain rules
+ * read it: whichever leg planned its table. A `#(materialize)` parent and a
+ * `#@ persist` parent both give one, so the tier, incremental and term rules
+ * (`chainVerdict`) never read a whole plan of either kind.
+ */
+export interface StoredParent {
+   /** The parent's identity: its `sourceID` (the keying rule). */
+   sourceID: string;
+   /** The parent's name in its declaring file; display only. */
+   sourceName: string;
+   /** The storage destination its table is in; absent on the database tier. */
+   storage?: string;
+   /**
+    * Its stored columns, each by the dimension it stores and the column it
+    * stores it as, and whether the source computes it. A joined source's
+    * column names its join.
+    */
+   columns: Pick<
+      MaterializeColumn,
+      "dimension" | "column" | "computed" | "join"
+   >[];
+   /**
+    * Its incremental declaration, when its table is refreshed incrementally:
+    * the watermark and merge key it declares, each when it does.
+    */
+   incremental?: { watermark?: string; mergeKey?: string };
+   /**
+    * The `where:` terms whose rows depend on the caller's given, by their
+    * text: an extension of such a parent cannot share one table. None for
+    * a `#@ persist` parent, whose query is built whole.
+    */
+   givenTerms: string[];
+   /**
+    * The current-time terms its build leaves out, which the extension's
+    * re-root of it leaves out too. None for a `#@ persist` parent, whose
+    * query is built whole.
+    */
+   leftOutTerms: { code: string; at: TermUse[] }[];
+   /**
+    * For a pair table (an inlined join_many, or several inlined paths): the
+    * contract keys of the leaf checks a build over it relies on. Absent for
+    * any other table, and always for a `#@ persist` parent.
+    */
+   pair?: { leafKeys: string[] };
+}
+
 /** The parent an extension table builds over. */
 export interface MaterializeParent {
    /** The parent's identity: its `sourceID` (the keying rule). */

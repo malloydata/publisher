@@ -1,0 +1,29 @@
+{
+  "rollups": [
+    {
+      "sourceID": "orders__rollup__category__cc405bc9@<root>/pa/m.malloy.preaggregate.malloy",
+      "name": "orders__rollup__category__cc405bc9",
+      "base": "orders",
+      "grain": [
+        "category"
+      ],
+      "measures": [
+        "total"
+      ],
+      "namespace": "analytics",
+      "address": "a1a4e991365d08ea13d02c8d599833b8c060bdde831f77227a823f930941d81e",
+      "key": "a1a4e991365d08ea13d02c8d599833b8c060bdde831f77227a823f930941d81e",
+      "table": "analytics.pa__m__orders_by_category__pe5467ab9"
+    }
+  ],
+  "refused": [],
+  "gate": [],
+  "findings": [
+    {
+      "code": "deprecated-rollup-namespace",
+      "subject": "orders.total",
+      "tier": "deprecated",
+      "message": "Measure \"total\" of source \"orders\" places its rollup with namespace=\"analytics\": namespace= is deprecated: write name=\"analytics.<table>\" instead (its schema or dataset places the table, and <table> starts the table's name)."
+    }
+  ]
+}

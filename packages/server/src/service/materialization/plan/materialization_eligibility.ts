@@ -41,6 +41,7 @@ import {
    declaresEmptyStorage,
    deriveAnnotationFields,
    deriveColumns,
+   unboundParameterNamesOf,
 } from "./persist_source_fields";
 import {
    isPersistedResultSourceID,
@@ -129,7 +130,7 @@ export function assertMaterializationEligible(
    // Fail closed: an unreadable parameter surface is a refusal.
    let unbound: string[];
    try {
-      unbound = unboundParameterNames(persistSource);
+      unbound = unboundParameterNamesOf(sourceDefOf(persistSource));
    } catch (err) {
       throw new MaterializationEligibilityError({
          reason: "free_parameter",
@@ -590,41 +591,6 @@ function assertDatabaseTablePlaceable(
               `dataset-qualified name= (\`dataset.table\`), or build it ` +
               `into a storage destination with storage=.`,
    });
-}
-
-/**
- * Names of the source's declared parameters with no bound value (`value` null).
- * Fail-closed: a parameter is unbound unless demonstrably bound, and an
- * unexpected shape throws (the caller refuses). A missing `parameters` field is
- * normal, so a renamed field is the one drift this misses; the real-compiler
- * eligibility spec pins that shape.
- */
-function unboundParameterNames(persistSource: PersistSource): string[] {
-   const def = sourceDefOf(persistSource) as unknown;
-   if (def === null || typeof def !== "object") {
-      throw new Error("compiled source definition is not readable");
-   }
-   const parameters = (def as { parameters?: unknown }).parameters;
-   if (parameters === undefined || parameters === null) return [];
-   if (typeof parameters !== "object" || Array.isArray(parameters)) {
-      throw new Error(
-         `compiled source 'parameters' has an unexpected shape (${
-            Array.isArray(parameters) ? "array" : typeof parameters
-         })`,
-      );
-   }
-   const unbound: string[] = [];
-   for (const [name, param] of Object.entries(
-      parameters as Record<string, unknown>,
-   )) {
-      const bound =
-         param !== null &&
-         typeof param === "object" &&
-         (param as { value?: unknown }).value !== null &&
-         (param as { value?: unknown }).value !== undefined;
-      if (!bound) unbound.push(name);
-   }
-   return unbound;
 }
 
 /** Max IR depth to walk; deep enough for real sources, a hang backstop. */
