@@ -97,21 +97,6 @@ export function isPersistedQuerySourceID(sourceID: string): boolean {
    );
 }
 
-/** Appended to a declaring file's URL to name its `#@ persist` companion. */
-export const PERSIST_COMPANION_SUFFIX = ".persist.malloy";
-
-/**
- * One `#@ persist` source a persist companion declares a build source for:
- * the author's source, declared in the companion's file, and its own
- * `#@ persist` lines, verbatim.
- */
-export interface PersistCompanionSource {
-   /** The author's source name in its declaring file. */
-   sourceName: string;
-   /** The author's own `#@ persist` lines, each one line, verbatim. */
-   persistLines: string[];
-}
-
 /** One `#@ persist` view, as planned. */
 export interface PersistedViewPlan {
    /** Tells a view's plan from a named query's (`kind: "query"`). */
