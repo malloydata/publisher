@@ -221,7 +221,29 @@ export interface Introspector {
       malloyConnection: Connection,
       tableNames?: string[],
    ): Promise<ApiTable[]>;
+   /**
+    * A table's column metadata or stats, answered by another server: the
+    * `publisher` type forwards both to its remote connection. Absent on a
+    * direct connection, which Publisher's own catalog reads answer
+    * (`materialization/run/table_metadata_read.ts`).
+    */
+   tableMetadata?(
+      connection: ApiConnection,
+      schemaName: string,
+      tablePath: string,
+      operation: TableMetadataOperation,
+   ): Promise<ApiTableColumnMetadata | ApiTableStats>;
 }
+
+/** The connection resource's two metadata operations, by their route suffix. */
+export type TableMetadataOperation = "column-metadata" | "stats";
+
+/** A table's column metadata, as the API carries it. */
+export type ApiTableColumnMetadata =
+   components["schemas"]["TableColumnMetadata"];
+
+/** A table's stats, as the API carries it. */
+export type ApiTableStats = components["schemas"]["TableStats"];
 
 /** One connection type's entry in the registry. */
 export interface ConnectionDialect {

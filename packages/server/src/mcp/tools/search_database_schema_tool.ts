@@ -261,16 +261,16 @@ function toResponseTable(
    };
 }
 
-const SEARCH_DATABASE_SCHEMA_DESCRIPTION = `Find the tables in a database connection, by plain-English description. Use it to model a database you have not modelled yet, or to check schema, table and column names. To search an existing model, use get_context.
+const SEARCH_DATABASE_SCHEMA_DESCRIPTION = `Find the tables in a database connection, by plain-English description. Use it to model a database, or to check schema, table and column names. To search an existing model, use get_context.
 
 ## Drill down, one level at a time
-Supply what you know, omit the rest. No arguments lists the environments and their connections; + connectionName lists its schemas; + schemaName lists its tables (up to ${MAX_COLUMNS_PER_TABLE} columns each; add searchQuery to rank them); + tableName returns that one table with every column.
+Supply what you know, omit the rest. No arguments lists the environments and their connections; + connectionName lists its schemas; + schemaName lists its tables (up to ${MAX_COLUMNS_PER_TABLE} columns each; add searchQuery to rank them); + tableName returns that one table with every column, its columnMetadata (native types, collations) and stats (rows, bytes).
 
 ## Contract rules
 - Use connectionName, tablePath and column names exactly as returned.
 - A connection with scope "package" (the "duckdb" sandbox) is per package: pass packageName too, from those it lists.\n- Schemas marked isHidden are system schemas; your tables are in the others.
 - malloySource is the ready-to-use \`source:\` line; its identifiers are already quoted, so paste it as-is.
-- Names and types only: no row value is returned. For a column's values, run execute_query against a model using this connection: \`run: c.table('s.t') -> { group_by: col }\`.
+- Metadata only: no row value is returned. rowCountBand marks an estimated row count; status "unsupported" gives a reason. For a column's values, run execute_query against a model using this connection: \`run: c.table('s.t') -> { group_by: col }\`.
 - No tables for a searchQuery means nothing matched, not an empty schema. Broaden it, or list without one.
 - An empty schema may still hold data: DuckDB over CSV or Parquet addresses files by path, registering none.
 - Read warnings: they name anything omitted or ignored.
@@ -702,24 +702,76 @@ async function describeTableTier(
    const entities = matching.map((t) =>
       toEntity(t, connectionName, schemaName),
    );
+   const metadataWarnings: string[] = [];
+   const described = [];
+   // One after the other: one connection runs one statement at a time.
+   for (const e of entities) {
+      described.push({
+         // No column cap: asking for one table is how you get all its columns.
+         ...toResponseTable(e, { maxColumns: Number.MAX_SAFE_INTEGER }),
+         ...(await tableMetadataOf(
+            connectionController,
+            tier,
+            e.resource,
+            packageName,
+            metadataWarnings,
+         )),
+      });
+   }
    return jsonResource(uri, {
       environmentName,
       connectionName,
       schemaName,
-      // No column cap: asking for one table is how you get all its columns.
-      tables: entities.map((e) =>
-         toResponseTable(e, {
-            maxColumns: Number.MAX_SAFE_INTEGER,
-         }),
-      ),
+      tables: described,
       totalAvailable: entities.length,
       returned: entities.length,
       ...withWarnings([
          ...warnings,
          ...unreadMembersWarning(matching),
          ...unpastableWarning(entities),
+         ...metadataWarnings,
       ]),
    });
+}
+
+/**
+ * One table's column metadata and stats, through the connection resource's
+ * metadata operations. Each that fails is left out and named in
+ * `warnings`; the table's names and types still answer.
+ */
+async function tableMetadataOf(
+   connectionController: ConnectionController,
+   {
+      environmentName,
+      connectionName,
+      schemaName,
+   }: Extract<Tier, { tier: "table" }>,
+   resource: string,
+   packageName: string | undefined,
+   warnings: string[],
+): Promise<{ columnMetadata?: unknown; stats?: unknown }> {
+   const out: { columnMetadata?: unknown; stats?: unknown } = {};
+   const reads = [
+      ["columnMetadata", "column metadata", "getColumnMetadata"],
+      ["stats", "stats", "getTableStats"],
+   ] as const;
+   // One after the other: one connection runs one statement at a time.
+   for (const [key, label, method] of reads) {
+      try {
+         out[key] = await connectionController[method](
+            environmentName,
+            connectionName,
+            schemaName,
+            resource,
+            packageName,
+         );
+      } catch (error) {
+         warnings.push(
+            `The ${label} of ${resource} did not read: ${error instanceof Error ? error.message.slice(0, 200) : "unknown error"}`,
+         );
+      }
+   }
+   return out;
 }
 
 /** Tier 4: a schema's tables, listed or ranked. */

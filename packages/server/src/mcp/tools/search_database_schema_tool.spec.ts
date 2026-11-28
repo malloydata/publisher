@@ -19,7 +19,36 @@ const fakeController = {
       controllerCalls.push("listTables");
       return tablesResult;
    },
+   async getColumnMetadata(...args: unknown[]) {
+      controllerCalls.push("getColumnMetadata");
+      metadataArgs.push(args);
+      if (metadataResult instanceof Error) throw metadataResult;
+      return metadataResult;
+   },
+   async getTableStats() {
+      controllerCalls.push("getTableStats");
+      return statsResult;
+   },
 } as unknown as ConnectionController;
+const metadataArgs: unknown[][] = [];
+let metadataResult: unknown = {
+   status: "answered",
+   resource: "sales.customers",
+   method: "catalog",
+   asOf: "2026-11-28T00:00:00.000Z",
+   columns: [{ name: "x", nativeType: "integer", collation: null }],
+   defaultCollation: "binary",
+};
+const statsResult = {
+   status: "answered",
+   resource: "sales.customers",
+   method: "catalog",
+   asOf: "2026-11-28T00:00:00.000Z",
+   rowCount: 12,
+   rowCountBand: { low: 10, high: 12 },
+   bytes: 8192,
+   lastModified: null,
+};
 import type { ConnectionController } from "../../controller/connection.controller";
 import type { EnvironmentStore } from "../../service/environment_store";
 import { EnvironmentNotFoundError } from "../../errors";
@@ -384,6 +413,59 @@ describe("tiers 3, 4 and 5 through the handler", () => {
       );
       expect(payload.tables[0].tableName).toBe("customers");
       expect(admitted).toEqual(["examples"]);
+   });
+
+   it("tier 5 adds the table's column metadata and stats", async () => {
+      tablesResult = [
+         { resource: "sales.customers", columns: [{ name: "x", type: "int" }] },
+      ];
+      metadataArgs.length = 0;
+      const payload = parse(
+         await captureHandler(store())({
+            ...base,
+            schemaName: "sales",
+            tableName: "customers",
+         }),
+      );
+      expect(payload.tables[0].columnMetadata.columns[0].nativeType).toBe(
+         "integer",
+      );
+      expect(payload.tables[0].stats).toMatchObject({
+         method: "catalog",
+         rowCount: 12,
+         rowCountBand: { low: 10, high: 12 },
+      });
+      // Read for the table the listing resolved, by its resource.
+      expect(metadataArgs[0].slice(1, 4)).toEqual([
+         base.connectionName,
+         "sales",
+         "sales.customers",
+      ]);
+   });
+
+   it("tier 5 still answers when the metadata read fails, and says so", async () => {
+      tablesResult = [
+         { resource: "sales.customers", columns: [{ name: "x", type: "int" }] },
+      ];
+      const saved = metadataResult;
+      metadataResult = new Error("catalog unreachable");
+      try {
+         const payload = parse(
+            await captureHandler(store())({
+               ...base,
+               schemaName: "sales",
+               tableName: "customers",
+            }),
+         );
+         expect(payload.tables[0].tableName).toBe("customers");
+         expect(payload.tables[0].columnMetadata).toBeUndefined();
+         expect(payload.tables[0].stats.rowCount).toBe(12);
+         expect(payload.warnings.join(" ")).toContain(
+            "column metadata of sales.customers did not read",
+         );
+      } finally {
+         metadataResult = saved;
+      }
    });
 
    // The filter runs client-side over a listing, so its case sensitivity is

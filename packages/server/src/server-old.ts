@@ -249,6 +249,26 @@ export function registerLegacyRoutes(
             ),
          ),
       );
+      // The metadata operations, on the path a `publisher` proxy connection
+      // whose connectionUri is a `/projects/...` one forwards to.
+      for (const [suffix, method] of [
+         ["column-metadata", "getColumnMetadata"],
+         ["stats", "getTableStats"],
+      ] as const) {
+         app.get(
+            `${prefix}/schemas/:schemaName/tables/:tablePath/${suffix}`,
+            querySlots.middleware,
+            apiRoute((req) =>
+               connectionController[method](
+                  req.params.projectName,
+                  req.params.connectionName,
+                  req.params.schemaName,
+                  req.params.tablePath,
+                  packageName(req),
+               ),
+            ),
+         );
+      }
       app.post(
          `${prefix}/sqlSource`,
          querySlots.middleware,

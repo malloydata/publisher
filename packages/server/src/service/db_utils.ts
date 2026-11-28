@@ -6,7 +6,12 @@ import { components } from "../api";
 import { BadRequestError } from "../errors";
 import { logger } from "../logger";
 import { CONNECTION_DIALECTS } from "./dialects";
-import type { Introspector } from "./dialects/types";
+import type {
+   ApiTableColumnMetadata,
+   ApiTableStats,
+   Introspector,
+   TableMetadataOperation,
+} from "./dialects/types";
 import {
    assertSafeSqlIdentifier,
    columnsOfSchema,
@@ -387,6 +392,23 @@ export async function listTablesForSchema(
    return connection.type === "bigquery" || connection.type === "publisher"
       ? tables
       : withRecordMembers(tables, malloyConnection);
+}
+
+/**
+ * A table's column metadata or stats from the server a connection forwards
+ * to (the `publisher` type), or undefined for a direct connection, which
+ * Publisher's own catalog reads answer.
+ */
+export async function forwardedTableMetadata(
+   connection: ApiConnection,
+   schemaName: string,
+   tablePath: string,
+   operation: TableMetadataOperation,
+): Promise<ApiTableColumnMetadata | ApiTableStats | undefined> {
+   const forward = introspectorFor(connection).tableMetadata;
+   return forward
+      ? forward(connection, schemaName, tablePath, operation)
+      : undefined;
 }
 
 const AZURE_SUPPORTED_SCHEMES = ["https://", "http://", "abfss://", "az://"];

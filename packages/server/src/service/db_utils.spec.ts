@@ -9,6 +9,7 @@ import { logger } from "../logger";
 import { normalizeQueryArray } from "../query_param_utils";
 import {
    extractErrorDataFromError,
+   forwardedTableMetadata,
    getSchemasForConnection,
    listTablesForSchema,
    sqlInFilter,
@@ -1251,6 +1252,104 @@ describe("publisher proxy introspection", () => {
       );
       expect(lastRequest?.headers["Authorization"]).toBe("Bearer jwt-token");
       expect(result).toEqual(schemas);
+   });
+
+   it("forwards column-metadata and stats on the same path shape, relayed as host", async () => {
+      stubFetch({
+         status: "answered",
+         resource: "sales.orders",
+         method: "catalog",
+         asOf: "2026-11-28T00:00:00.000Z",
+         columns: [
+            {
+               name: "email",
+               nativeType: "STRING",
+               collation: "bigquery:und:ci",
+               sample: "a-row-value",
+            },
+         ],
+         defaultCollation: "binary",
+         rows: [{ email: "a-row-value" }],
+      });
+      const metadata = await forwardedTableMetadata(
+         conn,
+         "sales",
+         "sales.orders",
+         "column-metadata",
+      );
+      expect(lastRequest?.url).toBe(
+         "https://org.data.example.com/api/v0/environments/proj/connections/analytics/schemas/sales/tables/sales.orders/column-metadata",
+      );
+      expect(lastRequest?.headers["Authorization"]).toBe("Bearer jwt-token");
+      // The remote's own fields, and nothing else it sends.
+      expect(metadata).toEqual({
+         status: "answered",
+         resource: "sales.orders",
+         method: "host",
+         asOf: "2026-11-28T00:00:00.000Z",
+         columns: [
+            {
+               name: "email",
+               nativeType: "STRING",
+               collation: "bigquery:und:ci",
+            },
+         ],
+         defaultCollation: "binary",
+      });
+
+      stubFetch({
+         status: "answered",
+         resource: "sales.orders",
+         method: "catalog",
+         asOf: "2026-11-28T00:00:00.000Z",
+         rowCount: 5,
+         bytes: 100,
+         lastModified: null,
+      });
+      const stats = await forwardedTableMetadata(
+         conn,
+         "sales",
+         "sales.orders",
+         "stats",
+      );
+      expect(lastRequest?.url).toEndWith("/tables/sales.orders/stats");
+      expect(stats).toMatchObject({ method: "host", rowCount: 5, bytes: 100 });
+   });
+
+   it("reads a remote that does not serve the operation as unsupported", async () => {
+      stubFetch(undefined, {
+         ok: false,
+         status: 404,
+         body: "<pre>Cannot GET /x</pre>",
+      });
+      const answer = await forwardedTableMetadata(conn, "s", "s.t", "stats");
+      expect(answer).toMatchObject({
+         status: "unsupported",
+         method: "host",
+         resource: "s.t",
+      });
+   });
+
+   it("relays a remote's JSON 404 (no such table) as a failure", async () => {
+      stubFetch(undefined, {
+         ok: false,
+         status: 404,
+         body: '{"code":404,"message":"Table s.t not found"}',
+      });
+      await expect(
+         forwardedTableMetadata(conn, "s", "s.t", "column-metadata"),
+      ).rejects.toThrow("(404)");
+   });
+
+   it("answers nothing for a direct connection", async () => {
+      expect(
+         await forwardedTableMetadata(
+            { name: "pg", type: "postgres" },
+            "s",
+            "s.t",
+            "stats",
+         ),
+      ).toBeUndefined();
    });
 
    it("omits the Authorization header when no accessToken is configured", async () => {

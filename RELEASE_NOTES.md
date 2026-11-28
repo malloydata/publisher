@@ -21,6 +21,16 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — a connection's tables describe their column types, collations and size, without reading a row
+
+**[feature] Column metadata and table stats on the connection resource.** Two read-only routes describe one table from its connection's catalog: `GET /api/v0/environments/{env}/connections/{conn}/schemas/{schema}/tables/{table}/column-metadata` answers each column's native type and collation and the default collation; `…/stats` answers the row count, bytes and last modification. Both answer under `…/packages/{pkg}/connections/{conn}/…` and on the legacy `/projects/…` path too. Every answer carries `method` (`catalog`, `counted`, `host`) and `asOf`; a `rowCountBand` appears only on an estimate (Postgres `reltuples`); a connection that cannot answer says `status: "unsupported"` with a reason. No field holds a row value. Postgres, BigQuery, DuckDB, MotherDuck and DuckLake answer both; Snowflake answers types and stats, with `collationUnsupported`; any other type answers `unsupported`. BigQuery reads only the table's own dataset, and falls back to `tables.get` when the dataset's `INFORMATION_SCHEMA` is refused, so a dataset-scoped account answers. The column metadata is the read a materialization's column contract is captured from, so it reports what a build would record. Both routes are admission-controlled like a query.
+
+**[feature] A `publisher` proxy connection forwards both.** It requests `{connectionUri}/schemas/{schema}/tables/{table}/column-metadata` (and `/stats`) from its remote, which answers with its own credentials, and relays the answer with `method: "host"`, kept to the operation's own fields. A remote that does not serve the routes answers `unsupported`.
+
+**[feature] `search_database_schema` returns them for one table.** Given a `tableName`, each table it returns carries `columnMetadata` and `stats`; a read that fails is named in `warnings` and the table still answers.
+
+**Who is affected:** agents and tools that size or describe a warehouse table; hosts that serve a `publisher` proxy's `connectionUri`, which can now implement the two routes. **What to do:** nothing; the routes are additive.
+
 ## [Unreleased] — fewer needless live answers on stored tables, and clearer inherited-filter denials
 
 **[fix] A join on a string key and a number key is served from storage.** A null test read through a join whose `on:` pairs a string key with a number one (`on: deal_id = fc.deal_id and v = fc.v`) answered live, while the same join on the string key alone was served. A number key matches byte for byte, live and stored alike, so only the string key's collation is judged now. A string key under a nondeterministic collation still answers live.

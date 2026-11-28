@@ -31,3 +31,9 @@ export {
    planChainBuildText,
 } from "./serve/served_copy_serve";
 export { bigqueryBuildCompareBinary } from "./serve/collation/bigquery_build";
+export {
+   readColumnMetadata,
+   readTableStats,
+   type TableColumnMetadata,
+   type TableStats,
+} from "./run/table_metadata_read";

@@ -340,6 +340,85 @@ server uses the token as configured and does not refresh it, so a long-running
 CLI/extension today; re-issue the token and restart if queries start failing
 auth.
 
+## Table column metadata and stats
+
+Two read-only operations on a connection describe one table from the
+connection's catalog. Neither returns a row value: every statement behind them
+reads the catalog, or one `count(*)`.
+
+```
+GET /api/v0/environments/{env}/connections/{conn}/schemas/{schema}/tables/{table}/column-metadata
+GET /api/v0/environments/{env}/connections/{conn}/schemas/{schema}/tables/{table}/stats
+```
+
+`{table}` is a listing's `resource` (`sales.orders`), or a bare name, which
+`{schema}` qualifies. Both also answer under
+`…/packages/{pkg}/connections/{conn}/…` (the per-package `duckdb` sandbox) and
+on the legacy `/api/v0/projects/{p}/connections/{c}/…` path. The
+`search_database_schema` MCP tool returns both when given a `tableName`.
+
+```json
+{
+  "status": "answered",
+  "resource": "public.orders",
+  "method": "catalog",
+  "asOf": "2026-11-28T12:00:00.000Z",
+  "columns": [
+    { "name": "id", "nativeType": "integer", "collation": null },
+    { "name": "code", "nativeType": "text", "collation": "binary" }
+  ],
+  "defaultCollation": "postgres:db|c|en_US.UTF-8|en_US.UTF-8||||"
+}
+```
+
+```json
+{
+  "status": "answered",
+  "resource": "public.orders",
+  "method": "catalog",
+  "asOf": "2026-11-28T12:00:00.000Z",
+  "rowCount": 1200,
+  "rowCountBand": { "low": 1000, "high": 1200 },
+  "bytes": 98304,
+  "lastModified": null
+}
+```
+
+- **`method`** says how the answer was read: `catalog` (the warehouse's
+  catalog or metadata tables), `counted` (a `count(*)`), or `host` (relayed by a
+  `publisher` proxy connection from its remote, which read it with its own
+  credentials). `sampled` and `history` are reserved.
+- **`rowCountBand`** appears only when `rowCount` is an estimate: on Postgres,
+  the spread of `reltuples`, that value scaled to the table's current pages, and
+  the statistics collector's live-row count. It is not a confidence interval.
+- **Collations** are the identities a materialization's column contract
+  records: `binary` for byte order, else the engine's (`postgres:…`,
+  `bigquery:und:ci`, `duckdb:nocase`). A column that is not a string reads
+  `null`. The column metadata comes from the same read a build's contract is
+  captured from, so it answers what a build would record.
+- **`status: "unsupported"`** with a `reason` answers an operation the
+  connection cannot give. There is no separate capabilities call.
+
+| Connection                    | Column metadata                                                     | Stats                                                                     |
+| ----------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| Postgres                      | `pg_attribute` types and collations; the database default           | `reltuples` (banded), total relation size; no last-modified               |
+| BigQuery                      | the dataset's `INFORMATION_SCHEMA`; the table's default collation   | the dataset's `__TABLES__`: exact rows, bytes, last modified              |
+| DuckDB, MotherDuck, DuckLake  | `DESCRIBE` and the table's definition; the session's default        | `count(*)` (`method: "counted"`)                                          |
+| Snowflake                     | `information_schema.columns` types; `collationUnsupported`          | `INFORMATION_SCHEMA.TABLES` `ROW_COUNT`, `BYTES`, `LAST_ALTERED`          |
+| `publisher` proxy             | forwarded to the remote, `method: "host"`                           | forwarded to the remote, `method: "host"`                                 |
+| any other                     | `unsupported`                                                       | `unsupported`                                                             |
+
+BigQuery reads only the table's own dataset, never a region-wide view, so an
+account scoped to that dataset can answer. When the dataset's
+`INFORMATION_SCHEMA` or `__TABLES__` is refused too (an account with data
+access only), both fall back to the table's `tables.get`, which needs only
+`bigquery.tables.get`, and answer with the same identities and
+`method: "catalog"`.
+
+A `publisher` proxy forwards both to `{connectionUri}/schemas/{schema}/tables/{table}/column-metadata`
+and `/stats`. The remote's answer is relayed with its own fields only; a remote
+that does not serve the route answers `unsupported`.
+
 ## Reaching a database through an SSH bastion (`proxy`)
 
 Any TCP database connection (postgres today) can carry an optional `proxy` block to

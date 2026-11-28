@@ -64,8 +64,11 @@ import {
    type PendingStatementUsage,
 } from "../service/statement_usage";
 import { ConnectionService } from "../service/connection_service";
+import { readColumnMetadata, readTableStats } from "../service/materialization";
+import { tablePathParts } from "../service/quoting";
 import {
    columnsOfSchema,
+   forwardedTableMetadata,
    getSchemasForConnection,
    listTablesForSchema,
    validateAzureUrl,
@@ -95,6 +98,8 @@ type ApiTable = components["schemas"]["Table"];
 type ApiQueryData = components["schemas"]["QueryData"];
 type ApiTemporaryTable = components["schemas"]["TemporaryTable"];
 type ApiSchema = components["schemas"]["Schema"];
+type ApiTableColumnMetadata = components["schemas"]["TableColumnMetadata"];
+type ApiTableStats = components["schemas"]["TableStats"];
 
 function validateAzureAttachedDatabases(connectionConfig: ApiConnection): void {
    if (connectionConfig.type !== "duckdb") return;
@@ -344,6 +349,55 @@ async function metered<T>(
       record("refused");
       throw error;
    }
+}
+
+/**
+ * A table path on a DuckLake connection under its catalog (the connection's
+ * name), as `getTable` and the metadata operations read it; any other
+ * connection's path as it is. db-publisher sends `tablePath.split('.')[0]`
+ * as the schema, so `table('t')` arrives as schema `t`, which reads the
+ * catalog's default schema; a `schema.table` path gains the catalog; a path
+ * of three or more parts, or one already under the catalog, is kept.
+ */
+function catalogTablePath(
+   connection: ApiConnection,
+   connectionName: string,
+   schemaName: string,
+   tablePath: string,
+): string {
+   if (connection.type !== "ducklake") return tablePath;
+   const parts = tablePath.split(".").length;
+   if (parts === 1) {
+      return schemaName === tablePath
+         ? `${connectionName}.${tablePath}`
+         : `${connectionName}.${schemaName}.${tablePath}`;
+   }
+   return parts === 2 && !tablePath.startsWith(connectionName)
+      ? `${connectionName}.${tablePath}`
+      : tablePath;
+}
+
+/**
+ * The path a metadata operation reads: a DuckLake table under its catalog
+ * ({@link catalogTablePath}); elsewhere a bare name qualified by
+ * `schemaName`, as the listing qualifies it, and any other path as it is.
+ */
+function metadataTablePath(
+   connection: ApiConnection,
+   connectionName: string,
+   schemaName: string,
+   tablePath: string,
+   dialect: string,
+): string {
+   const catalogued = catalogTablePath(
+      connection,
+      connectionName,
+      schemaName,
+      tablePath,
+   );
+   if (catalogued !== tablePath) return catalogued;
+   const parts = tablePathParts(tablePath, dialect) ?? [tablePath];
+   return parts.length === 1 ? `${schemaName}.${tablePath}` : tablePath;
 }
 
 export class ConnectionController {
@@ -837,22 +891,12 @@ export class ConnectionController {
          connectionName,
       );
 
-      if (connection.type === "ducklake") {
-         if (tablePath.split(".").length === 1) {
-            // db-publisher sends `tablePath.split('.')[0]` as the schema, so `table('t')` arrives as schema `t`.
-            tablePath =
-               schemaName === tablePath
-                  ? `${connectionName}.${tablePath}`
-                  : `${connectionName}.${schemaName}.${tablePath}`;
-         } else if (
-            tablePath.split(".").length === 2 &&
-            !tablePath.startsWith(connectionName)
-         ) {
-            // tablePath is schemaName.tableName but missing connection prefix
-            tablePath = `${connectionName}.${tablePath}`;
-         }
-         // If tablePath already has 3+ parts or starts with connection name, use as-is
-      }
+      tablePath = catalogTablePath(
+         connection,
+         connectionName,
+         schemaName,
+         tablePath,
+      );
 
       if (connection.type === "duckdb") {
          const attachedDbs =
@@ -902,6 +946,100 @@ export class ConnectionController {
       }
 
       return this.fetchTable(malloyConnection, tableKey, tablePath);
+   }
+
+   /**
+    * A table's column metadata: each column's native type and collation, and
+    * the default collation. Metadata only, never a row.
+    */
+   public async getColumnMetadata(
+      environmentName: string,
+      connectionName: string,
+      schemaName: string,
+      tablePath: string,
+      packageName?: string,
+      versionId: VersionRef = VersionRef.LATEST,
+   ): Promise<ApiTableColumnMetadata> {
+      return (await this.tableMetadata(
+         "column-metadata",
+         environmentName,
+         connectionName,
+         schemaName,
+         tablePath,
+         packageName,
+         versionId,
+      )) as ApiTableColumnMetadata;
+   }
+
+   /** A table's row count, bytes and last modification. Never a row. */
+   public async getTableStats(
+      environmentName: string,
+      connectionName: string,
+      schemaName: string,
+      tablePath: string,
+      packageName?: string,
+      versionId: VersionRef = VersionRef.LATEST,
+   ): Promise<ApiTableStats> {
+      return (await this.tableMetadata(
+         "stats",
+         environmentName,
+         connectionName,
+         schemaName,
+         tablePath,
+         packageName,
+         versionId,
+      )) as ApiTableStats;
+   }
+
+   /**
+    * One metadata operation: forwarded by a `publisher` proxy connection to
+    * its remote, answered by any other from Publisher's own catalog reads
+    * (materialization/run/table_metadata_read.ts) over the table's path, a
+    * bare name qualified by `schemaName` as the listing qualifies it.
+    */
+   private async tableMetadata(
+      operation: "column-metadata" | "stats",
+      environmentName: string,
+      connectionName: string,
+      schemaName: string,
+      tablePath: string,
+      packageName: string | undefined,
+      versionId: VersionRef,
+   ): Promise<ApiTableColumnMetadata | ApiTableStats> {
+      const environment = await this.environmentStore.getEnvironment(
+         parseEnvironmentName(environmentName),
+         false,
+      );
+      const connection = this.getApiConnectionForLookup(
+         environment,
+         connectionName,
+      );
+      const forwarded = await withDatabaseAccessClassified(() =>
+         forwardedTableMetadata(connection, schemaName, tablePath, operation),
+      );
+      if (forwarded) return forwarded;
+      const malloyConnection = await this.getMalloyConnection(
+         environmentName,
+         connectionName,
+         packageName,
+         versionId,
+      );
+      const request = {
+         connection: malloyConnection,
+         connectionType: connection.type,
+         tablePath: metadataTablePath(
+            connection,
+            connectionName,
+            schemaName,
+            tablePath,
+            malloyConnection.dialectName,
+         ),
+      };
+      return withDatabaseAccessClassified(() =>
+         operation === "stats"
+            ? readTableStats(request)
+            : readColumnMetadata(request),
+      );
    }
 
    /**

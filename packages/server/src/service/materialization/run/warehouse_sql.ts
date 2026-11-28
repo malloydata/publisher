@@ -33,6 +33,7 @@ import {
    duckdbTableCollations,
    PG_COLLATION_COLUMNS,
    PG_COLLATION_IDENTITY,
+   PG_DEFAULT_COLLATION_FROM,
    postgresColumnCollation,
    postgresJudged,
    type TableCollations,
@@ -1877,4 +1878,273 @@ export function readsCollations(dialect: string): boolean {
       default:
          return false;
    }
+}
+
+// ---------------------------------------------------------------------------
+// The connection resource's table metadata: default collation and stats.
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether a dialect's table metadata is read (where it is not, the
+ * connection resource answers `unsupported`): Postgres, BigQuery, DuckDB
+ * (MotherDuck and DuckLake with it) and Snowflake.
+ */
+export function readsTableMetadata(dialect: string): boolean {
+   const knownDialect = registeredDialect(dialect);
+   switch (knownDialect) {
+      case "postgres":
+      case "standardsql":
+      case "duckdb":
+      case "snowflake":
+         return true;
+      case "databricks":
+      case "trino":
+      case "presto":
+      case "mysql":
+      case "sqlserver":
+         return false;
+      default:
+         unregistered(knownDialect);
+         return false;
+   }
+}
+
+/**
+ * Where the default collation of the table `parts` names is read: from the
+ * table's own collation read (`fromCollations`, DuckDB's session setting,
+ * which {@link collationCatalogBatches} reads beside it), from a statement
+ * of its own, or undefined when it is not read. Postgres reads the
+ * database's default; BigQuery the table's `default_collation_name` (which
+ * it took from its dataset), from the dataset's own `INFORMATION_SCHEMA`,
+ * which an account scoped to that dataset may read; a table with none reads
+ * binary.
+ */
+export function defaultCollationRead(
+   dialect: string,
+   parts: readonly string[],
+):
+   | "fromCollations"
+   | { sql: string; judge(rows: Record<string, unknown>[]): string | null }
+   | undefined {
+   switch (registeredDialect(dialect)) {
+      case "duckdb":
+         return "fromCollations";
+      case "postgres":
+         return {
+            sql:
+               "SELECT row_to_json(x) AS row FROM (" +
+               `SELECT ${PG_COLLATION_IDENTITY} AS id, ${PG_COLLATION_COLUMNS} ${PG_DEFAULT_COLLATION_FROM}) x`,
+            judge: ([row]) => {
+               const id = row ? field(row, "id") : undefined;
+               return typeof id === "string"
+                  ? postgresColumnCollation(id, postgresJudged(row))
+                  : null;
+            },
+         };
+      case "standardsql": {
+         if (parts.length < 2) return undefined;
+         return {
+            sql:
+               `SELECT option_value FROM ${quotePathParts(parts.slice(0, -1), dialect)}.INFORMATION_SCHEMA.TABLE_OPTIONS ` +
+               `WHERE table_name = ${sqlString(parts[parts.length - 1], dialect)} ` +
+               "AND option_name = 'default_collation_name'",
+            // The option's value is a string literal, quotes and all.
+            judge: ([row]) => {
+               const value = row ? field(row, "option_value") : undefined;
+               return bigqueryColumnCollation(
+                  typeof value === "string"
+                     ? value.replace(/^"(.*)"$/, "$1")
+                     : undefined,
+               );
+            },
+         };
+      }
+      default:
+         return undefined;
+   }
+}
+
+/** The numbers a stats read finds, each null where the catalog keeps none. */
+export interface StatsNumbers {
+   rowCount: number | null;
+   /** Present only on an estimate: the spread of the catalog's estimates. */
+   rowCountBand?: { low: number; high: number };
+   bytes: number | null;
+   lastModified: string | null;
+}
+
+/** One stats statement: its SQL, how it reads, and how its rows read. */
+interface StatsRead {
+   sql: string;
+   method: "catalog" | "counted";
+   read(
+      rows: Record<string, unknown>[],
+   ): StatsNumbers | "not_found" | "ambiguous";
+}
+
+/** A number from a catalog value, or null. */
+export function catalogNumber(value: unknown): number | null {
+   if (value === null || value === undefined || value === "") return null;
+   const n = Number(value);
+   return Number.isFinite(n) ? n : null;
+}
+
+/** An instant from a catalog value (a Date, a string, epoch milliseconds), or null. */
+export function catalogInstant(value: unknown): string | null {
+   if (value === null || value === undefined || value === "") return null;
+   const date =
+      value instanceof Date
+         ? value
+         : typeof value === "number" || /^\d+$/.test(String(value))
+           ? new Date(Number(value))
+           : new Date(String(value));
+   return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+/**
+ * The statement that reads the stats of the table `parts` names, or
+ * undefined when its dialect's are not read or its name gives nothing to
+ * read (an unqualified BigQuery name). Each literal is escaped
+ * ({@link sqlString}) and each identifier quoted ({@link quotePathParts}).
+ * No statement reads a row: each reads the catalog or one aggregate.
+ */
+export function tableStatsRead(
+   dialect: string,
+   parts: readonly string[],
+): StatsRead | undefined {
+   const quoted = quotePathParts(parts, dialect);
+   switch (registeredDialect(dialect)) {
+      case "postgres":
+         return postgresStatsRead(sqlString(quoted, dialect));
+      case "duckdb":
+         return {
+            // DuckDB's catalog keeps an estimate, not a count; counting
+            // reads its row groups' counts.
+            sql: `SELECT count(*) AS n FROM ${quoted}`,
+            method: "counted",
+            read: ([row]) => ({
+               rowCount: row ? catalogNumber(field(row, "n")) : null,
+               bytes: null,
+               lastModified: null,
+            }),
+         };
+      case "standardsql":
+         return parts.length < 2
+            ? undefined
+            : bigqueryStatsRead(parts, dialect);
+      case "snowflake":
+         return snowflakeStatsRead(parts, dialect);
+      default:
+         return undefined;
+   }
+}
+
+/**
+ * Postgres: `reltuples` (the planner's estimate; -1 when never analyzed),
+ * that estimate scaled to the table's current pages as the planner scales
+ * it, the statistics collector's live-row count, and the total relation
+ * size. The scaled estimate leads; the band is the spread of the three.
+ */
+function postgresStatsRead(quotedLiteral: string): StatsRead {
+   return {
+      sql:
+         "SELECT row_to_json(x) AS row FROM (" +
+         "SELECT c.reltuples::float8 AS reltuples, c.relpages::float8 AS relpages, " +
+         "(pg_relation_size(c.oid) / current_setting('block_size')::float8) AS pages, " +
+         "pg_total_relation_size(c.oid)::float8 AS bytes, s.n_live_tup::float8 AS live " +
+         "FROM pg_class c LEFT JOIN pg_stat_all_tables s ON s.relid = c.oid " +
+         `WHERE c.oid = to_regclass(${quotedLiteral})) x`,
+      method: "catalog",
+      read: ([row]) => {
+         if (!row) return "not_found";
+         const reltuples = catalogNumber(field(row, "reltuples"));
+         const relpages = catalogNumber(field(row, "relpages"));
+         const pages = catalogNumber(field(row, "pages"));
+         const live = catalogNumber(field(row, "live"));
+         const tuples =
+            reltuples !== null && reltuples >= 0 ? reltuples : undefined;
+         const scaled =
+            tuples !== undefined && relpages && pages !== null
+               ? (tuples / relpages) * pages
+               : undefined;
+         const estimates = [tuples, scaled, live ?? undefined]
+            .filter((n): n is number => n !== undefined)
+            .map(Math.round);
+         const value = scaled ?? tuples ?? live;
+         return {
+            rowCount: value === null ? null : Math.round(value),
+            ...(estimates.length > 0
+               ? {
+                    rowCountBand: {
+                       low: Math.min(...estimates),
+                       high: Math.max(...estimates),
+                    },
+                 }
+               : {}),
+            bytes: catalogNumber(field(row, "bytes")),
+            lastModified: null,
+         };
+      },
+   };
+}
+
+/**
+ * BigQuery: the dataset's own `__TABLES__`, which an account scoped to that
+ * dataset may read (the region-wide `TABLE_STORAGE` view refuses it).
+ * Exact: BigQuery keeps the counts.
+ */
+function bigqueryStatsRead(
+   parts: readonly string[],
+   dialect: string,
+): StatsRead {
+   const table = parts[parts.length - 1];
+   return {
+      sql:
+         "SELECT row_count, size_bytes, last_modified_time " +
+         `FROM ${quotePathParts(parts.slice(0, -1), dialect)}.__TABLES__ ` +
+         `WHERE table_id = ${sqlString(table, dialect)}`,
+      method: "catalog",
+      read: ([row]) =>
+         row === undefined
+            ? "not_found"
+            : {
+                 rowCount: catalogNumber(field(row, "row_count")),
+                 bytes: catalogNumber(field(row, "size_bytes")),
+                 lastModified: catalogInstant(field(row, "last_modified_time")),
+              },
+   };
+}
+
+/**
+ * Snowflake: `ROW_COUNT`, `BYTES` and `LAST_ALTERED` from the database's
+ * `INFORMATION_SCHEMA.TABLES`, matched as the native-type read matches a
+ * table (its name and schema, case aside). Exact: Snowflake keeps them.
+ */
+function snowflakeStatsRead(
+   parts: readonly string[],
+   dialect: string,
+): StatsRead {
+   const table = parts[parts.length - 1];
+   const schema = parts.length > 1 ? parts[parts.length - 2] : undefined;
+   const catalog =
+      parts.length > 2 ? `${quotePathParts(parts.slice(0, -2), dialect)}.` : "";
+   return {
+      sql:
+         'SELECT row_count AS "row_count", bytes AS "bytes", last_altered AS "last_altered" ' +
+         `FROM ${catalog}information_schema.tables ` +
+         `WHERE lower(table_name) = lower(${sqlString(table, dialect)})` +
+         (schema
+            ? ` AND lower(table_schema) = lower(${sqlString(schema, dialect)})`
+            : ""),
+      method: "catalog",
+      read: (rows) => {
+         if (rows.length === 0) return "not_found";
+         if (rows.length > 1) return "ambiguous";
+         return {
+            rowCount: catalogNumber(field(rows[0], "row_count")),
+            bytes: catalogNumber(field(rows[0], "bytes")),
+            lastModified: catalogInstant(field(rows[0], "last_altered")),
+         };
+      },
+   };
 }

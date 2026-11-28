@@ -413,6 +413,27 @@ function registerConnectionRoutes(
             ),
          ),
       );
+      // Metadata only, never a row; a stats read may count, so each is
+      // admission-controlled like a query.
+      for (const [suffix, method] of [
+         ["column-metadata", "getColumnMetadata"],
+         ["stats", "getTableStats"],
+      ] as const) {
+         app.get(
+            `${prefix}/schemas/:schemaName/tables/:tablePath/${suffix}`,
+            querySlots.middleware,
+            apiRoute((req) =>
+               connectionController[method](
+                  req.params.environmentName,
+                  req.params.connectionName,
+                  req.params.schemaName,
+                  req.params.tablePath,
+                  packageName(req),
+                  versionId(req),
+               ),
+            ),
+         );
+      }
    }
 
    // SQL against a connection runs live database work (a DESCRIBE, a query, a

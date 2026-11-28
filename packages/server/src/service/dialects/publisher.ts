@@ -13,9 +13,12 @@ import type {
    ApiConnection,
    ApiSchema,
    ApiTable,
+   ApiTableColumnMetadata,
+   ApiTableStats,
    ConnectionDialect,
    CoreConnectionEntry,
    NamedConnection,
+   TableMetadataOperation,
 } from "./types";
 
 export const PUBLISHER: ConnectionDialect = Object.freeze({
@@ -31,6 +34,7 @@ export const PUBLISHER: ConnectionDialect = Object.freeze({
          _malloyConnection: Connection,
          tableNames?: string[],
       ) => listTablesForPublisher(connection, schemaName, tableNames),
+      tableMetadata: tableMetadataForPublisher,
    }),
 });
 
@@ -164,12 +168,127 @@ async function fetchFromPublisherDataplane<T>(
 
    if (!response.ok) {
       const body = await response.text().catch(() => "");
-      throw new Error(
+      throw new PublisherDataplaneError(
          `Publisher dataplane request to ${redactUrlCredentials(url)} failed ` +
             `(${response.status}): ${body.slice(0, 200)}`,
+         response.status,
+         body,
       );
    }
    return (await response.json()) as T;
+}
+
+/** A dataplane request the remote answered with an error status. */
+class PublisherDataplaneError extends Error {
+   constructor(
+      message: string,
+      readonly status: number,
+      readonly body: string,
+   ) {
+      super(message);
+   }
+}
+
+/** The fields a relayed metadata answer may carry: none can hold a row. */
+const METADATA_FIELDS = [
+   "status",
+   "reason",
+   "resource",
+   "asOf",
+   "columns",
+   "defaultCollation",
+   "collationUnsupported",
+   "rowCount",
+   "rowCountBand",
+   "bytes",
+   "lastModified",
+] as const;
+
+/** The fields a relayed column may carry. */
+const COLUMN_FIELDS = [
+   "name",
+   "nativeType",
+   "collation",
+   "storedAsDouble",
+] as const;
+
+/** `value`'s own `fields`, and nothing else. */
+function picked(
+   value: unknown,
+   fields: readonly string[],
+): Record<string, unknown> {
+   const out: Record<string, unknown> = {};
+   if (value === null || typeof value !== "object") return out;
+   for (const f of fields) {
+      if (Object.hasOwn(value, f)) {
+         out[f] = (value as Record<string, unknown>)[f];
+      }
+   }
+   return out;
+}
+
+/**
+ * A table's column metadata or stats, forwarded to the remote connection
+ * over the same path shape (`.../schemas/{s}/tables/{t}/<operation>`): the
+ * remote answers with its own credentials, and its answer is relayed with
+ * `method: "host"`, kept to the operation's own fields so nothing else it
+ * sends is passed on. A remote that does not serve the operation (a 404 or
+ * 405 whose body is not JSON, as an unmatched route answers) reads as
+ * `unsupported`; any other failure is relayed as a listing's is.
+ */
+async function tableMetadataForPublisher(
+   connection: ApiConnection,
+   schemaName: string,
+   tablePath: string,
+   operation: TableMetadataOperation,
+): Promise<ApiTableColumnMetadata | ApiTableStats> {
+   let answer: unknown;
+   try {
+      answer = await fetchFromPublisherDataplane<unknown>(
+         connection,
+         `/schemas/${encodeURIComponent(schemaName)}/tables/${encodeURIComponent(tablePath)}/${operation}`,
+      );
+   } catch (error) {
+      if (
+         error instanceof PublisherDataplaneError &&
+         (error.status === 404 || error.status === 405) &&
+         !isJson(error.body)
+      ) {
+         return {
+            status: "unsupported",
+            reason: `The remote connection does not serve ${operation}`,
+            resource: tablePath,
+            method: "host",
+            asOf: new Date().toISOString(),
+         };
+      }
+      throw error;
+   }
+   const relayed = picked(answer, METADATA_FIELDS);
+   if (Array.isArray(relayed.columns)) {
+      relayed.columns = relayed.columns.map((c) => picked(c, COLUMN_FIELDS));
+   }
+   return {
+      ...relayed,
+      status: relayed.status === "unsupported" ? "unsupported" : "answered",
+      resource:
+         typeof relayed.resource === "string" ? relayed.resource : tablePath,
+      asOf:
+         typeof relayed.asOf === "string"
+            ? relayed.asOf
+            : new Date().toISOString(),
+      method: "host",
+   } as ApiTableColumnMetadata | ApiTableStats;
+}
+
+/** Whether `text` parses as JSON. */
+function isJson(text: string): boolean {
+   try {
+      JSON.parse(text);
+      return true;
+   } catch {
+      return false;
+   }
 }
 
 async function getSchemasForPublisher(
