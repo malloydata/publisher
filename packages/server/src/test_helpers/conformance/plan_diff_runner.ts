@@ -35,6 +35,24 @@ const RUNNER = path.join(
    "v1-cutover-conformance.ts",
 );
 
+/**
+ * The package's identity for hand-accepted rows: its `publisher.json` name,
+ * else its directory's name.
+ */
+export function packageNameOf(packageDir: string): string {
+   try {
+      const manifest = JSON.parse(
+         fs.readFileSync(path.join(packageDir, "publisher.json"), "utf8"),
+      ) as { name?: unknown };
+      if (typeof manifest.name === "string" && manifest.name !== "") {
+         return manifest.name;
+      }
+   } catch {
+      // No readable manifest: the directory names it.
+   }
+   return path.basename(packageDir);
+}
+
 /** Why the diff could not run; the runner exits 2 on it. */
 export class PlanDiffCannotRun extends Error {}
 
@@ -161,6 +179,7 @@ export async function runPlanDiff(args: {
       const rows = withAccepted(
          diffPlans(base, candidate),
          args.accepted ?? [],
+         packageNameOf(packageDir),
       );
       return {
          rows,

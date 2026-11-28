@@ -163,6 +163,15 @@ export interface PlanSnapshot {
    declarations?: Record<string, string>;
    /** The model files another file of the package imports, by model path. */
    importedFiles?: string[];
+   /** Each model file's imports, by model path (resolved to model paths). */
+   imports?: Record<string, string[]>;
+   /**
+    * Each model file's `##` layer text for the facts a file's layers set:
+    * its model-level lines that name `freshness`, and those that name
+    * `queryMetadata`, joined, by model path. Lets the plan-diff tell a fact
+    * that moved to another file's layers from one that moved otherwise.
+    */
+   layers?: Record<string, { freshness: string; queryMetadata: string }>;
 }
 
 /** The label a staged path is written as in a snapshot. */
@@ -252,6 +261,8 @@ export async function planSnapshot(args: {
       findings: [],
       declarations: declarationsIn(pkgDir),
       importedFiles: importedFilesIn(pkgDir),
+      imports: importsIn(pkgDir),
+      layers: layersIn(pkgDir),
    };
    try {
       await freshLoadPool();
@@ -424,19 +435,44 @@ function modelFiles(pkgDir: string): { modelPath: string; text: string }[] {
    return out;
 }
 
-/** The model paths another file imports (see `importedFiles`). */
-function importedFilesIn(pkgDir: string): string[] {
-   const imported = new Set<string>();
+/** Each model file's imports, as model paths (see `imports`). */
+function importsIn(pkgDir: string): Record<string, string[]> {
+   const out: Record<string, string[]> = {};
    for (const { modelPath, text } of modelFiles(pkgDir)) {
-      for (const m of text.matchAll(/^\s*import\s+"([^"]+\.malloy)"/gm)) {
-         imported.add(
+      out[modelPath] = [...text.matchAll(/^\s*import\s+"([^"]+\.malloy)"/gm)]
+         .map((m) =>
             path.posix.normalize(
                path.posix.join(path.posix.dirname(modelPath), m[1]),
             ),
-         );
-      }
+         )
+         .sort();
    }
-   return [...imported].sort();
+   return out;
+}
+
+/** The model paths another file imports (see `importedFiles`). */
+function importedFilesIn(pkgDir: string): string[] {
+   return [...new Set(Object.values(importsIn(pkgDir)).flat())].sort();
+}
+
+/** Each model file's `##` layer text (see `layers`). */
+function layersIn(
+   pkgDir: string,
+): Record<string, { freshness: string; queryMetadata: string }> {
+   const out: Record<string, { freshness: string; queryMetadata: string }> = {};
+   for (const { modelPath, text } of modelFiles(pkgDir)) {
+      const lines = text
+         .split("\n")
+         .map((l) => l.trim())
+         .filter((l) => l.startsWith("##") && !l.startsWith("##!"));
+      out[modelPath] = {
+         freshness: lines.filter((l) => l.includes("freshness")).join("\n"),
+         queryMetadata: lines
+            .filter((l) => l.includes("queryMetadata"))
+            .join("\n"),
+      };
+   }
+   return out;
 }
 
 /** Each extension a `.malloy` file under `pkgDir` declares (see `declarations`). */
