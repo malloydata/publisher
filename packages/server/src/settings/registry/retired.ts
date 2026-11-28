@@ -17,8 +17,6 @@ export interface RetiredSetting {
    flags: readonly string[];
    /** Its path in `publisher.config.json`. */
    file: string;
-   /** The release that removed it. */
-   removedIn: string;
    /** What happens now instead, for the warning. */
    now: string;
 }
@@ -29,7 +27,6 @@ export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
       env: ["PUBLISHER_MATERIALIZE_ENABLED", "PUBLISHER_MATERIALIZE"],
       flags: ["--materialize-enabled", "--no-materialize-enabled"],
       file: "materialize.enabled",
-      removedIn: "0.18.7",
       now: "materialization v2 is always on",
    },
 ];
@@ -39,5 +36,5 @@ export function retiredSettingWarning(
    name: string,
    retired: RetiredSetting,
 ): string {
-   return `${name} is ignored, removed in ${retired.removedIn}: ${retired.key} no longer exists, and ${retired.now}.`;
+   return `${name} is ignored: ${retired.key} was removed, and ${retired.now} (see the release notes).`;
 }

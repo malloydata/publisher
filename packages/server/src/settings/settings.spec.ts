@@ -425,7 +425,7 @@ describe("flags", () => {
             cwd: dir,
          }).warnings.map((warning) => warning.message);
          const why =
-            "is ignored, removed in 0.18.7: materialize.enabled no longer exists, and materialization v2 is always on.";
+            "is ignored: materialize.enabled was removed, and materialization v2 is always on (see the release notes).";
          expect(warnings).toEqual([
             `PUBLISHER_MATERIALIZE ${why}`,
             `--no-materialize-enabled ${why}`,
