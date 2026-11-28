@@ -1985,6 +1985,60 @@ const NO_CROSS_FILE_PARENTS: CrossFileParents = {
 };
 
 /**
+ * The companion of the model file `file`, compiled as a cross-file parent's
+ * file (or a file a chain passes through), as that file's own model plan
+ * compiles it; or why it is not planned here.
+ */
+async function compileCrossFileCompanion(
+   args: CompanionArgs,
+   file: string,
+   stack: ReadonlySet<string>,
+   companions: CrossFileCompanions,
+): Promise<CrossFileCompanion | CrossFileCompanionFailure> {
+   const files = GeneratedFiles.over(args.getRuntime);
+   const relative = path.relative(args.packagePath, file);
+   if (stack.has(file)) {
+      return {
+         unplanned:
+            "the chain re-enters a file already on it (an import cycle)",
+      };
+   }
+   if (
+      relative === "" ||
+      relative.startsWith("..") ||
+      path.isAbsolute(relative)
+   ) {
+      return { unplanned: "the file is outside the package" };
+   }
+   const url = pathToFileURL(file);
+   const { model, materializer } = await files.compile(url);
+   const def = modelDefOf(model);
+   const modelPath = relative.split(path.sep).join("/");
+   const { generated, failure } = await tryCompileMaterializeCompanion({
+      packagePath: args.packagePath,
+      modelPath,
+      contents: (def.contents ?? {}) as Record<string, unknown>,
+      givens: (def.givens ?? {}) as Record<string, unknown>,
+      sourceRegistry: (def as { sourceRegistry?: unknown }).sourceRegistry,
+      imports: (def as { imports?: unknown }).imports,
+      getRuntime: args.getRuntime,
+      ...(args.probe ? { probe: materializer } : {}),
+      crossFileStack: stack,
+      crossFileCompanions: companions,
+   });
+   if (failure) logCompanionFailure(failure, modelPath);
+   // A file that plans nothing is kept too: a chain may pass through it to
+   // a parent in a file beyond.
+   return {
+      ...(generated ? { generated } : {}),
+      ...(failure ? { failed: true as const } : {}),
+      text: await files.read(url),
+      modelFile: file,
+      modelDef: def,
+   };
+}
+
+/**
  * `plans` with `buildsOver` set on each extension table whose nearest
  * materialized ancestor is declared in another local file of the package
  * ({@link crossFileAncestors}), when that file's own companion plans the
@@ -2016,65 +2070,21 @@ async function crossFileParents(
    const companionOf = (file: string) => {
       let found = companions.get(file);
       if (!found) {
-         found = (async (): Promise<
-            CrossFileCompanion | CrossFileCompanionFailure
-         > => {
-            const relative = path.relative(args.packagePath, file);
-            if (stack.has(file)) {
+         found = compileCrossFileCompanion(args, file, stack, companions).catch(
+            (error: unknown) => {
+               logger.warn(
+                  "An extension table's parent in another file could not be planned here; the extension is refused",
+                  {
+                     modelPath: args.modelPath,
+                     parentFile: path.relative(args.packagePath, file),
+                     code: errorCodeOf(error),
+                  },
+               );
                return {
-                  unplanned:
-                     "the chain re-enters a file already on it (an import cycle)",
+                  unplanned: `its model did not compile here (${errorCodeOf(error) ?? "error"})`,
                };
-            }
-            if (
-               relative === "" ||
-               relative.startsWith("..") ||
-               path.isAbsolute(relative)
-            ) {
-               return { unplanned: "the file is outside the package" };
-            }
-            const url = pathToFileURL(file);
-            const { model, materializer } = await files.compile(url);
-            const def = modelDefOf(model);
-            const modelPath = relative.split(path.sep).join("/");
-            const { generated, failure } = await tryCompileMaterializeCompanion(
-               {
-                  packagePath: args.packagePath,
-                  modelPath,
-                  contents: (def.contents ?? {}) as Record<string, unknown>,
-                  givens: (def.givens ?? {}) as Record<string, unknown>,
-                  sourceRegistry: (def as { sourceRegistry?: unknown })
-                     .sourceRegistry,
-                  imports: (def as { imports?: unknown }).imports,
-                  getRuntime: args.getRuntime,
-                  ...(args.probe ? { probe: materializer } : {}),
-                  crossFileStack: stack,
-                  crossFileCompanions: companions,
-               },
-            );
-            if (failure) logCompanionFailure(failure, modelPath);
-            // A file that plans nothing is kept too: a chain may pass
-            // through it to a parent in a file beyond.
-            return {
-               ...(generated ? { generated } : {}),
-               ...(failure ? { failed: true as const } : {}),
-               text: await files.read(url),
-               modelFile: file,
-               modelDef: def,
-            };
-         })().catch((error: unknown) => {
-            logger.warn(
-               "An extension table's parent in another file could not be planned here; the extension is refused",
-               {
-                  modelPath: args.modelPath,
-                  parentFile: path.relative(args.packagePath, file),
-                  code: errorCodeOf(error),
-               },
-            );
-            return {
-               unplanned: `its model did not compile here (${errorCodeOf(error) ?? "error"})`,
-            };
-         });
+            },
+         );
          companions.set(file, found);
       }
       return found;

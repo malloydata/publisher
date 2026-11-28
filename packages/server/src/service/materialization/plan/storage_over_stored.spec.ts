@@ -272,7 +272,7 @@ query: q is m -> { group_by: region; aggregate: n is count() }
 });
 
 describe("a storage= #@ persist source over a #(materialize) table in its own destination", () => {
-   it("is refused at plan, naming the table, rather than recomputed from raw", async () => {
+   it("is planned over that table, with an edge to it, rather than recomputed from raw", async () => {
       const { c } = await packages.plan({
          "m.malloy": `${MATERIALIZED}
 #@ persist storage="lake"
@@ -285,21 +285,40 @@ source: joins is raw -> { group_by: id, region } extend {
 `,
       });
       const plan = derivePackagePlan(c, null).plan!;
-      const refused = Object.values(plan.refusedSources ?? {}) as {
-         name: string;
-         reason: string;
-         message: string;
-      }[];
-      const p = refused.find((r) => r.name === "p");
-      expect(p?.reason).toBe(UPSTREAM_TABLE_UNUSABLE_REASON);
-      expect(p?.message).toContain(
-         "its upstream 'm' is a #(materialize) table in its storage= destination 'lake', which a #@ persist source is not yet built over",
+      expect(Object.values(plan.refusedSources ?? {})).toEqual([]);
+      const ids = Object.fromEntries(
+         Object.values(plan.sources).map((s) => [s.name, s.sourceID]),
       );
-      expect(p?.message).toContain("never built by recomputing");
+      const dependsOn = new Map<string, string[]>();
+      for (const graph of plan.graphs) {
+         for (const level of graph.nodes) {
+            for (const node of level) {
+               dependsOn.set(node.sourceID, node.dependsOn ?? []);
+            }
+         }
+      }
+      expect(dependsOn.get(ids.p)).toEqual([ids.m]);
       // A join only its read applies is not what its build reads.
-      expect(refused.find((r) => r.name === "joins")).toBeUndefined();
-      expect(
-         Object.values(c.tables).some((t) => t.source.name === "joins"),
-      ).toBe(true);
+      expect(dependsOn.get(ids.joins)).toEqual([]);
+   });
+
+   it("is not built over a #(materialize) table in another destination", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `${MATERIALIZED.replace('storage="lake"', 'storage="other"')}
+#@ persist storage="lake"
+source: p is m -> { group_by: region; aggregate: n is count() }
+`,
+      });
+      const plan = derivePackagePlan(c, null).plan!;
+      const p = Object.values(plan.sources).find((s) => s.name === "p");
+      for (const graph of plan.graphs) {
+         for (const level of graph.nodes) {
+            for (const node of level) {
+               if (node.sourceID === p?.sourceID) {
+                  expect(node.dependsOn ?? []).toEqual([]);
+               }
+            }
+         }
+      }
    });
 });

@@ -2917,11 +2917,12 @@ function upstreamTypesOption(
    return upstreamTypes ? { upstreamTypes } : {};
 }
 
-/** A view's or query's proven build in its destination, as a build option. */
+/** A view's, query's or `#@ persist` source's proven build in its destination, as a build option. */
 function storedInDestinationOf(
    table: InstructedRun["compiled"]["tables"][string] | undefined,
 ): { storedInDestination?: StoredInDestination } {
-   return table?.kind === "view" && table.storedInDestination
+   return (table?.kind === "view" || table?.kind === "persist") &&
+      table.storedInDestination
       ? { storedInDestination: table.storedInDestination }
       : {};
 }

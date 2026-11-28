@@ -160,7 +160,6 @@ import {
 import { tryCompilePersistedViewCompanion } from "./persisted_view_compile";
 import { overStoredProven, sameColumnsOverStandIn } from "./over_stored_proof";
 import {
-   persistOverMaterializedReason,
    materializedUpstream,
    placementReason,
    reachedUpstreams,
@@ -197,6 +196,7 @@ import type {
    StoredInDestination,
 } from "../domain/table_plans";
 import {
+   compilePersistOverStored,
    standInUpstream,
    type StorageOverStored,
    storedColumnsOf,
@@ -2156,17 +2156,34 @@ async function planPersistFile(
          continue;
       }
       addPersistLineFindings(parts, author, file.modelPath);
+      const inDestination = materializedInDestination(
+         author,
+         authorDef,
+         map,
+         s.sourceID,
+      );
       sources.push({
          ...s,
          author,
-         persistUpstreams: nearestPersistUpstreams(authorDef, s.sourceID, owns),
+         persistUpstreams: nearestPersistUpstreams(
+            authorDef,
+            s.sourceID,
+            owns,
+            (id) => inDestination.has(id),
+         ),
       });
    }
    if (sources.length === 0) return;
+   // Only a `#@ persist` upstream's notes are kept in the second compile: a
+   // `#(materialize)` upstream is one in the source's own destination, whose
+   // build there stacks on that table over the bound upstreams
+   // (`chainBuildFiles`), reading no build SQL of the plan's.
    const upstreamDefs = new Map<string, Record<string, unknown>>();
    for (const id of sources.flatMap((s) => s.persistUpstreams)) {
       const def = map.node(id)?.def;
-      if (def) upstreamDefs.set(id, def as Record<string, unknown>);
+      if (def && owns(id) === "persist") {
+         upstreamDefs.set(id, def as Record<string, unknown>);
+      }
    }
    const { built, omitted } = await companionTargets({
       files: GeneratedFiles.over(args.getRuntime),
@@ -2197,9 +2214,38 @@ async function planPersistFile(
          deps,
          plannedByID,
          stringReads: args.stringReads,
+         inDestination: await persistOverMaterialized(parts, args, {
+            file,
+            authorDef,
+            source: s,
+            owns,
+         }),
       });
    }
    parts.builds.push(...persistBuildsOf(planned, built));
+}
+
+/**
+ * The `#(materialize)` sources a `storage=` `#@ persist` source's query
+ * reaches whose tables are in its own destination: its build there stacks
+ * on each, as a persisted view's does, so each is an upstream it is built
+ * over, never one recomputed from raw. None for a source in its warehouse.
+ */
+function materializedInDestination(
+   source: PersistSource,
+   authorDef: ModelDef,
+   map: SourceMap,
+   sourceID: string,
+): Set<string> {
+   const destination = declaredStorage(source)?.trim();
+   const query = (map.node(sourceID)?.def as { query?: unknown } | undefined)
+      ?.query;
+   if (!destination || !query) return new Set();
+   return new Set(
+      reachedUpstreams(query, authorDef, map)
+         .filter((u) => u.materialize && u.storage === destination)
+         .map((u) => u.sourceID),
+   );
 }
 
 /** A planned persist source's line findings: unknown, retired and invalid keys. */
@@ -2241,6 +2287,64 @@ function addPersistLineFindings(
    }
 }
 
+/**
+ * A `storage=` persist source's build over the `#(materialize)` tables in
+ * its own destination that it reads, view-style: the text it compiles there
+ * over their tables, proven at plan to build the planned table, or why it
+ * cannot be (it is then refused, never built by recomputing them from raw).
+ * Undefined for a source that reads no such table.
+ */
+async function persistOverMaterialized(
+   parts: BuildPlanParts,
+   args: CollectArgs,
+   ctx: {
+      file: PersistFile;
+      authorDef: ModelDef;
+      source: PersistLegSource;
+      owns: (id: string) => "persist" | "materialize" | undefined;
+   },
+): Promise<StoredInDestination | { unusable: string } | undefined> {
+   const { source, authorDef } = ctx;
+   const destination = declaredStorage(source.author)?.trim();
+   const upstreams = source.persistUpstreams.filter(
+      (id) => ctx.owns(id) === "materialize",
+   );
+   if (!destination || upstreams.length === 0) return undefined;
+   const map = SourceMap.of(authorDef);
+   const materializePlans: Record<string, MaterializePlan> = {};
+   for (const [id, table] of Object.entries(parts.tables)) {
+      if (table.materialize) materializePlans[id] = table.materialize;
+   }
+   const compiled = await compilePersistOverStored({
+      modelDef: authorDef,
+      modelPath: ctx.file.modelPath,
+      source: source.author,
+      destination,
+      upstreams: upstreams.map((id) => ({
+         sourceID: id,
+         name: map.node(id)?.name ?? id,
+      })),
+      ...(args.chainBuildText ? { chainBuildText: args.chainBuildText } : {}),
+      ...(args.boundStorageColumns
+         ? { boundStorageColumns: args.boundStorageColumns }
+         : {}),
+      materializePlans,
+   });
+   const why =
+      "refused" in compiled
+         ? compiled.refused
+         : sameColumnsOverStandIn(compiled.source, source.author)
+           ? undefined
+           : "its build over them did not compile to the planned table (a Publisher bug worth reporting)";
+   if (why === undefined && "stored" in compiled) return compiled.stored;
+   return {
+      unusable:
+         `its upstreams are stored in its storage= destination ` +
+         `'${destination}', where it is built over their tables, and ${why}; ` +
+         `a downstream is never built by recomputing its upstreams from raw`,
+   };
+}
+
 /** Record one planned persist source's table: its facts, read off the author's source. */
 async function recordPersistTable(
    parts: BuildPlanParts,
@@ -2250,6 +2354,8 @@ async function recordPersistTable(
       deps: GateClassificationDeps;
       plannedByID: ReadonlyMap<string, PersistSource>;
       stringReads: StringReadsPorts | undefined;
+      /** Its build over `#(materialize)` tables in its destination, if any. */
+      inDestination?: StoredInDestination | { unusable: string };
    },
 ): Promise<void> {
    const sourceID = source.sourceID;
@@ -2263,23 +2369,16 @@ async function recordPersistTable(
            parts.stringCapabilityReads,
            ctx.plannedByID,
         );
-   // What its build reads: its query, never a join only its read applies
-   // (declared in its `extend`).
-   const destination = declaredStorage(source)?.trim();
-   const map = SourceMap.of(ctx.authorDef);
-   const query = (map.node(sourceID)?.def as { query?: unknown } | undefined)
-      ?.query;
-   const unusableUpstream =
-      destination && query
-         ? persistOverMaterializedReason(
-              reachedUpstreams(query, ctx.authorDef, map),
-              destination,
-           )
-         : undefined;
+   const inDestination = ctx.inDestination;
    parts.tables[sourceID] = {
       kind: "persist",
       ...(stringReads ? { stringReads } : {}),
-      ...(unusableUpstream ? { unusableUpstream } : {}),
+      ...(inDestination && "unusable" in inDestination
+         ? { unusableUpstream: inDestination.unusable }
+         : {}),
+      ...(inDestination && !("unusable" in inDestination)
+         ? { storedInDestination: inDestination }
+         : {}),
       ...plannedFacts(source, ctx.modelPath),
       gate: await classifyPersistSourceGate(
          source,
