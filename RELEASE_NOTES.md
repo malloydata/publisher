@@ -29,7 +29,14 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 
 The served copy now binds each file's names as Malloy does. An `export` list gives exactly the names it lists, a re-exported name is followed to the file that declares it, and an imported name is given to no importer without one. Where a name binds differently in the two files, the base's blocks are not carried, and the source answers live (`fields_not_carried`). **Who is affected:** packages with a stored source whose base, declared in another file, reads or is read through a file that uses `export`. **How to tell:** a query through such a source answered differently from the same query with materialization off. **What to do:** nothing; such queries now answer correctly.
 
-**[fix] A `run:` statement in a base's file no longer stops the base's blocks from being carried.** The served copy read `run: users -> { … }` as declaring `users`. In the file that imports `users`, that was a second binding, so the blocks were not carried and the source answered live. **Who is affected:** packages whose base file runs a query over a source the base's blocks read. **What to do:** nothing.
+**[fix] The served copy reads Malloy keywords in any case, and every given in a `given:` list.** Malloy reads keywords in any case, but the served copy matched them in lower case only. So a file that wrote `IMPORT`, `EXPORT`, `SOURCE:` or `EXTEND` had its names misread, and the two shapes above could still be served wrong rows: an `EXPORT` list or an `IMPORT` statement went unseen, and a `SOURCE:` namesake went uncounted. Separately, `given: A :: string is 'q', B :: string is 'a'` counted only `A`. So where both files declare a `B`, a base measure reading `$B` was served with the other file's value. Every reader of the author's text now takes keywords in any case, and every item of a `given:` list is read. **Who is affected:** packages with a stored source whose base is declared in another file, and that spell Malloy keywords in upper or mixed case, or declare several givens in one `given:` statement. **How to tell:** as above, compare the query with materialization off. **What to do:** nothing.
+
+**[fix] Fewer stored sources answer live when they could read their table.** Three shapes no longer stop a base's blocks from being carried:
+- a `run: users -> { … }` in the base's file, which was read as declaring `users`;
+- a selective import of a name its file does not export (`import { users, hidden } from "f.malloy"`), which Malloy accepts and simply leaves unbound;
+- a base imported under another name (`import { t is trips } from "real.malloy"`, then `activity is t extend { … }`).
+
+Each answered live; each now reads the stored table, with the same rows. **Who is affected:** packages with these shapes. **What to do:** nothing.
 
 ## [Unreleased] — a chained `storage=` query over a persisted SQL source builds, and a missing upstream contract names what to rebuild
 
