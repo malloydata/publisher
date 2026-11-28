@@ -1597,8 +1597,7 @@ function freeParameterRefusal(def: PlannedDef): Declined | undefined {
          "a source with a free parameter is a template instantiated per query, " +
          "so there is no single relation to store; store a query source over " +
          "a bound invocation instead, such as " +
-         "`source: s1 is s(x is 1) -> { select: * }`, under #(materialize) " +
-         "or #@ persist",
+         "`source: s1 is s(x is 1) -> { select: * }`, under #(materialize)",
       { refused: "free_parameter" },
    );
 }
