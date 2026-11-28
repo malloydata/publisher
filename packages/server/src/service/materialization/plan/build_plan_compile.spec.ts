@@ -341,8 +341,7 @@ describe("computePackageBuildPlan", () => {
          getMalloyConnection: async () => ({}),
       } as unknown as Parameters<typeof computePackageBuildPlan>[0];
 
-      const { plan } =
-         await computePackageBuildPlan(pkg);
+      const { plan } = await computePackageBuildPlan(pkg);
       expect(plan).toBeNull();
    });
 
@@ -361,8 +360,7 @@ source: base is duckdb.sql("select 1 as amount, 'A' as category")
 source: scoped is base -> { where: category = $TENANT; group_by: category }
 `);
 
-            const { plan } =
-               await computePackageBuildPlan(pkg);
+            const { plan } = await computePackageBuildPlan(pkg);
 
             const refused = Object.values(plan?.refusedSources ?? {});
             expect(refused.map((r) => [r.name, r.reason])).toEqual([

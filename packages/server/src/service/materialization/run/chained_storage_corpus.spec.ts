@@ -284,7 +284,7 @@ async function chainedRows(model: CorpusModel): Promise<ChainedRow[]> {
    if (!malloyModel) throw new Error(`${model.label}: the entry did not plan`);
    const reachable = SourceMap.of(malloyModel._modelDef);
 
-      // A generated companion is served from its overlay, as a load serves it.
+   // A generated companion is served from its overlay, as a load serves it.
    const digests = Object.fromEntries(
       [...model.connections.keys()].map((n) => [n, `${n}-digest`]),
    );

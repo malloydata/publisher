@@ -284,7 +284,9 @@ function overStoredBaseNotes(
       // source an extension that only inherits `#@ persist` is a chain over.
       const owner = persistOwnerAlongChain(modelDef, plan.baseSourceID);
       const ownerDef = owner
-         ? (map.node(owner)?.def as { annotations?: AnnotationsDef } | undefined)
+         ? (map.node(owner)?.def as
+              | { annotations?: AnnotationsDef }
+              | undefined)
          : def;
       const notes = ownLevelNotes(ownerDef?.annotations);
       const own = notes.filter((n) => routeOfNote(n.text) === "@");

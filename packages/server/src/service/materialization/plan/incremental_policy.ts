@@ -74,13 +74,14 @@ const MODE = `refresh="incremental"`;
 
 /** How a message names the declaration: the author's source, or view. */
 function declaredOn(source: IncrementalPolicySource): string {
+   const route =
+      source.invalidCode === "materialize-invalid"
+         ? "#(materialize)"
+         : "#@ persist";
    // malloy-text: names quoted in a rejection message, not generated Malloy
-   if (source.viewName !== undefined) {
-      return `#@ persist on view "${source.viewName}" of source "${source.sourceName}"`;
-   }
-   return source.invalidCode === "materialize-invalid"
-      ? `#(materialize) source "${source.sourceName}"`
-      : `#@ persist source "${source.sourceName}"`;
+   return source.viewName === undefined
+      ? `${route} source "${source.sourceName}"`
+      : `#@ persist on view "${source.viewName}" of source "${source.sourceName}"`;
 }
 
 /** A warning's `subject`, as a persisted view's other findings write it. */
