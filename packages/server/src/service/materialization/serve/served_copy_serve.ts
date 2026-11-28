@@ -1943,7 +1943,10 @@ export class ServedCopyServe {
       );
       const needed =
          confirmed.some(
-            (a) => this.materializePlans[a.sourceID] !== undefined,
+            (a) =>
+               this.materializePlans[a.sourceID] !== undefined ||
+               // A `#@ persist` parent its table was built over.
+               a.sourceID === plan.buildsOver?.sourceID,
          ) ||
          // A base the re-root replaces declares a measure, view or join
          // the source inherits; only its block, written again over the

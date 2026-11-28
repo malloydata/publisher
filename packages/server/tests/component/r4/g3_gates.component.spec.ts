@@ -349,9 +349,9 @@ const STORAGE: Tier = {
    verdicts: [
       "mz_gated:serves",
       "v1_gated:serves",
-      // A v1 extension inherits `#@ persist` and shares the table, its gate
-      // grafted through the extension as on database.
-      "v1_ext:serves",
+      // A v1 extension that only inherits `#@ persist` holds no table and has
+      // no verdict: it is served through its base's table, its gate grafted
+      // through the extension at read.
       "mz_lock:serves",
       "v1_lock:serves",
       "mz_lock_rows:serves",

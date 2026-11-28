@@ -34,9 +34,8 @@ import {
 } from "./build_file_generator";
 import {
    readNotes,
-   declares,
-   notesDeclarePersist,
    placementOf,
+   persistAnnotationFields,
    tableOwnerOf,
    EMPTY_STORAGE_REASON,
    type RouteTag,
@@ -56,9 +55,9 @@ import {
    nearestKey,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
-import { Annotations } from "@malloydata/malloy";
-import { sameNotePosition } from "../../annotations";
+import { Annotations, isAtomic } from "@malloydata/malloy";
 import { hiddenAccess } from "../../governance/ir/compiled_model";
+import { persistBuildSourceName } from "../text/persist_companion";
 import {
    SourceMap,
    type FieldJoinReads,
@@ -75,6 +74,7 @@ import {
    type InlineUniquenessCheck,
    type ChainMode,
    type StoredParent,
+   type PersistRerootParent,
 } from "../domain/table_plans";
 import { UPSTREAM_TABLE_UNUSABLE_REASON } from "./downstream_upstreams";
 import { pairLeafContractKeys } from "./pair_reroot";
@@ -249,55 +249,6 @@ function readMaterializeDeclaration(
          .map((entry) => entry.message),
       readsEnv: log.some((entry) => entry.code === "env-reference-dropped"),
    };
-}
-
-/** Whether the source carries its own `#@ persist` (not an inherited one). */
-function declaresOwnPersist(
-   def: SourceDefLike,
-   contents: Readonly<Record<string, unknown>>,
-): boolean {
-   return notesDeclarePersist(declaredNotes(def, contents));
-}
-
-/**
- * Whether the source is persisted through a `#@ persist` it INHERITS (it
- * extends or renames a persisted source, here or in an imported file) rather
- * than declares, and the source that declares it when this model holds it.
- * Read as Malloy reads it: the whole annotation chain decides whether the
- * source persists, and {@link declaredNotes} decides which of those notes its
- * own statement wrote. Undefined when it does not persist, or persists by its
- * own annotation (see {@link declaresOwnPersist}).
- */
-function inheritedPersist(
-   def: SourceDefLike,
-   contents: Readonly<Record<string, unknown>>,
-): { from?: string } | undefined {
-   const chain = new Annotations(
-      (def.annotations ?? {}) as ConstructorParameters<typeof Annotations>[0],
-   );
-   if (!declares(chain, "@", "persist")) return undefined;
-   const own = declaredNotes(def, contents);
-   const inherited = chain
-      .forRoute("@")
-      .filter(
-         (note) =>
-            !own.some(
-               (o) => o.at && note.at && sameNotePosition(o.at, note.at),
-            ),
-      );
-   if (inherited.length === 0) return undefined;
-   for (const [name, object] of Object.entries(contents)) {
-      if (object === def || !object || typeof object !== "object") continue;
-      const other = object as SourceDefLike;
-      if (!declaresOwnPersist(other, contents)) continue;
-      const declares = declaredNotes(other, contents).some((o) =>
-         inherited.some(
-            (note) => o.at && note.at && sameNotePosition(o.at, note.at),
-         ),
-      );
-      if (declares) return { from: name };
-   }
-   return {};
 }
 
 /**
@@ -1304,7 +1255,7 @@ export function planModelMaterialize(
                : [[r.sourceID, r.sourceName] as const],
          ),
    );
-   const chained = chainExtensionTables(plans, map, unbuilt);
+   const chained = chainExtensionTables(plans, map, ctx.contents, unbuilt);
    refused.push(...chained.refused);
    return { plans: chained.plans, refused };
 }
@@ -1508,20 +1459,10 @@ function materializeDeclarationOf(
          { malformed: MATERIALIZE_INVALID_CODE },
       );
    }
-   // A source that inherits `#@ persist` is already its base's table under
-   // v1 (an extension is its base's table): the plan holds it under its
-   // own sourceID, so a generated build source presented as it would
-   // overwrite that entry and read itself in the build graph.
-   const inherited = inheritedPersist(def, contents);
-   if (inherited) {
-      return new Declined(
-         // malloy-text: a refusal for a person, not Malloy
-         `the source inherits #@ persist from ${inherited.from ? `\`${inherited.from}\`` : "the source it is built on"}, ` +
-            "so it is already stored as that source's table; put #(materialize) on a " +
-            "source that does not inherit #@ persist, or drop the #@ persist",
-         { refused: "inherited_persist" },
-      );
-   }
+   // A source whose `#@ persist` cannot be attributed to its own statement
+   // or to a source it is built on: the persist leg refuses it alone
+   // (`inherited_persist`), so it is not this leg's to plan.
+   if (tableOwnerOf(def, contents) === "ambiguous") return undefined;
    return declaration;
 }
 
@@ -2115,6 +2056,7 @@ const INCREMENTAL_KEYS = ["refresh", "watermark", "merge_key", "lookback"];
 function chainExtensionTables(
    plans: MaterializePlan[],
    map: SourceMap,
+   contents: Readonly<Record<string, unknown>>,
    /**
     * The `#(materialize)` sources refused for an unbound parameter, by
     * sourceID: no table is built for one, so an extension of it is refused
@@ -2128,7 +2070,8 @@ function chainExtensionTables(
    const refused: MaterializeRefusal[] = [];
    for (const plan of plans) {
       let node = map.node(plan.sourceID);
-      let parent: MaterializePlan | undefined;
+      let parent: StoredParent | undefined;
+      let persistParent: PersistRerootParent | undefined;
       let unbuiltParent: string | undefined;
       // The sources from the extension up to just below the parent.
       const below: string[] = [];
@@ -2140,14 +2083,19 @@ function chainExtensionTables(
          below.push(node.sourceID);
          unbuiltParent = unbuilt.get(base.sourceID);
          if (unbuiltParent !== undefined) break;
-         parent = byID.get(base.sourceID);
+         const planned = byID.get(base.sourceID);
+         const persisted = planned
+            ? undefined
+            : persistParentOf(map.node(base.sourceID)?.def, contents);
+         parent = planned ? storedParentOf(planned) : persisted?.stored;
+         persistParent = persisted?.reroot;
          node = map.node(base.sourceID);
       }
       if (unbuiltParent !== undefined) {
          refused.push(extensionRefusal(plan, unbuiltParent, UNBUILT_PARENT));
          continue;
       }
-      if (!parent || parent === plan) continue;
+      if (!parent || parent.sourceID === plan.sourceID) continue;
       const declaration = declarationOfID(parent.sourceID);
       const path = below.reverse().map(declarationOfID);
       if (
@@ -2156,7 +2104,7 @@ function chainExtensionTables(
       ) {
          continue;
       }
-      const verdict = chainVerdict(plan, storedParentOf(parent));
+      const verdict = chainVerdict(plan, parent);
       if ("refuse" in verdict) {
          refused.push(
             extensionRefusal(plan, parent.sourceName, verdict.refuse),
@@ -2169,6 +2117,7 @@ function chainExtensionTables(
          declaration,
          mode: verdict.link,
          path: path as TermUse[],
+         ...(persistParent ? { persistParent } : {}),
       };
    }
    // A given-reading term inherited by a source with no materialized parent
@@ -2267,6 +2216,85 @@ export function storedParentOf(plan: MaterializePlan): StoredParent {
       givenTerms: givenReadTerms(plan).map((t) => t.code),
       leftOutTerms: leftOutWindowTerms(plan.readTimeTerms),
       ...(pairParent ? { pair: { leafKeys: pairLeafContractKeys(plan) } } : {}),
+   };
+}
+
+/**
+ * The {@link StoredParent} a `#@ persist` parent gives the chain rules, and
+ * how a stored chain re-roots it, when `def` is a source the persist leg
+ * owns (the one ownership rule); undefined otherwise. Its table holds its
+ * query's output: the fields its `extend` blocks add are computed at read,
+ * so they are no column of it. It builds its query whole, so it leaves no
+ * term out and reads no given at build, and it is never a pair table.
+ */
+export function persistParentOf(
+   def: unknown,
+   contents: Readonly<Record<string, unknown>>,
+): { stored: StoredParent; reroot: PersistRerootParent } | undefined {
+   const source = def as
+      | (SourceDefLike & {
+           name?: unknown;
+           sourceID?: unknown;
+           type?: unknown;
+           fields?: unknown;
+        })
+      | undefined;
+   if (!source || typeof source.sourceID !== "string") return undefined;
+   if (tableOwnerOf(source, contents) !== "persist") return undefined;
+   const at = splitSourceID(source.sourceID);
+   if (!at) return undefined;
+   const fields = new Annotations(
+      (source.annotations ?? {}) as ConstructorParameters<
+         typeof Annotations
+      >[0],
+   );
+   const declared = persistAnnotationFields(fields);
+   const columnTypes = (
+      Array.isArray(source.fields) ? source.fields : []
+   ).flatMap((f: unknown) => {
+      const field = f as {
+         name?: unknown;
+         as?: unknown;
+         e?: unknown;
+         type?: unknown;
+      };
+      const name = typeof field.as === "string" ? field.as : field.name;
+      if (typeof name !== "string" || field.e !== undefined) return [];
+      if (!isAtomic(f as Parameters<typeof isAtomic>[0])) return [];
+      return [{ name, type: String(field.type) }];
+   });
+   const columns: MaterializeColumn[] = columnTypes.map(({ name }) => ({
+      dimension: name,
+      column: name,
+      computed: false,
+   }));
+   const incremental = INCREMENTAL_KEYS.some((k) => k in declared);
+   const mergeKey = declared.merge_key?.trim() || undefined;
+   const storage = declared.storage?.trim() || undefined;
+   return {
+      stored: {
+         sourceID: source.sourceID,
+         sourceName: at.name,
+         ...(storage !== undefined ? { storage } : {}),
+         columns,
+         ...(incremental
+            ? {
+                 incremental: {
+                    ...(declared.watermark !== undefined
+                       ? { watermark: declared.watermark }
+                       : {}),
+                    ...(mergeKey !== undefined ? { mergeKey } : {}),
+                 },
+              }
+            : {}),
+         givenTerms: [],
+         leftOutTerms: [],
+      },
+      reroot: {
+         buildSourceName: persistBuildSourceName(at.name),
+         columns,
+         columnTypes,
+      },
    };
 }
 

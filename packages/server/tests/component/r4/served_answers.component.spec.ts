@@ -617,7 +617,7 @@ source: summary is orders_raw -> {
 });
 
 describe("#(materialize) on a source that inherits #@ persist", () => {
-   it("is refused, naming the inherited annotation, and leaves the v1 plan whole", async () => {
+   it("is planned over the base's stored table, and answers as live", async () => {
       const query = "run: b -> { group_by: region; aggregate: grand }";
       const { fixture, live } = await loadBuilt(
          {
@@ -639,26 +639,70 @@ source: b is a extend {
          { q: { model: "m.malloy", query } },
       );
       try {
-         const refused = codes(fixture, "materialize-not-built");
-         expect(refused).toHaveLength(1);
-         expect(refused[0].subject).toBe("b");
-         expect(refused[0].message).toContain("inherits #@ persist from `a`");
-         // No source reads itself in the build graph.
+         expect(codes(fixture, "materialize-not-built")).toEqual([]);
          const plan = fixture.pkg.getBuildPlan();
+         // No source reads itself in the build graph, and b reads a.
+         const dependsOn = new Map<string, string[]>();
          for (const graph of plan?.graphs ?? []) {
             for (const level of graph.nodes) {
                for (const node of level) {
                   expect(node.dependsOn).not.toContain(node.sourceID);
+                  dependsOn.set(node.sourceID, node.dependsOn ?? []);
                }
             }
          }
-         // b is a's table, as v1 has it.
-         const b = Object.values(plan?.sources ?? {}).find(
-            (s) => s.name === "b",
-         );
-         expect(b?.annotationFields?.name).toBe("a_tbl");
+         const sources = Object.values(plan?.sources ?? {});
+         const a = sources.find((s) => s.name === "a");
+         const b = sources.find((s) => s.name === "b");
+         expect(a?.annotationFields?.name).toBe("a_tbl");
+         // b is a table of its own, not a's.
+         expect(b).toBeDefined();
+         expect(b?.annotationFields?.name).not.toBe("a_tbl");
+         expect(b?.sourceEntityId).not.toBe(a?.sourceEntityId);
+         expect(dependsOn.get(b?.sourceID as string)).toEqual([
+            a?.sourceID as string,
+         ]);
+         expect(fixture.built.map((t) => t.name).sort()).toEqual(["a", "b"]);
+         expect(fixture.verdicts.sort()).toEqual(["a:serves", "b:serves"]);
          const ran = await run(fixture, "m.malloy", query);
          expect(rowDifference(live.q, ran.rows)).toBeUndefined();
+         expect(ran.servedBy).toBe("materialized");
+         expect(reads(ran.sql, "a_tbl")).toBe(false);
+      } finally {
+         await fixture.dispose();
+      }
+   });
+
+   it("in the warehouse, builds the extension's own where: over the base's table", async () => {
+      // The gtme shape: the extension filters rows its base keeps.
+      const query = "run: b -> { group_by: region; aggregate: grand }";
+      const { fixture, live } = await loadBuilt(
+         {
+            "m.malloy": `${HEADER}
+import "raw.malloy"
+
+#@ persist name="a_tbl"
+source: a is orders_raw -> {
+  group_by: region, status
+  aggregate: total is amount.sum()
+}
+
+#(materialize)
+source: b is a extend {
+  where: status != 'cancelled'
+  measure: grand is total.sum()
+}
+`,
+         },
+         { q: { model: "m.malloy", query } },
+      );
+      try {
+         expect(codes(fixture, "materialize-not-built")).toEqual([]);
+         expect(fixture.built.map((t) => t.name).sort()).toEqual(["a", "b"]);
+         expect(fixture.verdicts.sort()).toEqual(["a:serves", "b:serves"]);
+         const ran = await run(fixture, "m.malloy", query);
+         expect(rowDifference(live.q, ran.rows)).toBeUndefined();
+         expect(ran.servedBy).toBe("materialized");
       } finally {
          await fixture.dispose();
       }

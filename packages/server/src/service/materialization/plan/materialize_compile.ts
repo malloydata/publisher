@@ -864,11 +864,17 @@ async function storedChainsNotCompiling(
          ? across?.plan
          : planOf(generated.plans, over.sourceID);
       try {
-         if (!parent) throw new Error("its parent is no longer planned");
-         const columns = parentStoredColumns(
-            across ? across.model : generated.model,
-            parent.buildSourceName,
-         );
+         // A `#@ persist` parent is the persist leg's: its columns are its
+         // source's own.
+         const columns = over.persistParent
+            ? storedColumnTypes(over.persistParent.columnTypes)
+            : parent
+              ? parentStoredColumns(
+                   across ? across.model : generated.model,
+                   parent.buildSourceName,
+                )
+              : undefined;
+         if (!columns) throw new Error("its parent is no longer planned");
          const handle = "stand_in";
          const url = "file:///materialize-stored-chain/m.malloy";
          const { runtime, model } = await compileInMemory(
@@ -918,16 +924,23 @@ function parentStoredColumns(
    model: MalloyModel,
    buildSourceName: string,
 ): StoredColumnType[] {
-   return model
-      .getExploreByName(buildSourceName)
-      .allFields.filter((f) => f.isAtomicField())
-      .map((f) => {
-         const type = STORED_TYPES[String(f.type)];
-         if (!type) {
-            throw new Error(`column '${f.name}' is of type ${String(f.type)}`);
-         }
-         return { name: f.name, type };
-      });
+   return storedColumnTypes(
+      model
+         .getExploreByName(buildSourceName)
+         .allFields.filter((f) => f.isAtomicField())
+         .map((f) => ({ name: f.name, type: String(f.type) })),
+   );
+}
+
+/** Each column as its stored table reads it back, or a throw naming one that cannot be. */
+function storedColumnTypes(
+   columns: readonly { name: string; type: string }[],
+): StoredColumnType[] {
+   return columns.map(({ name, type }) => {
+      const stored = STORED_TYPES[type];
+      if (!stored) throw new Error(`column '${name}' is of type ${type}`);
+      return { name, type: stored };
+   });
 }
 
 /** The Malloy type a stored column of each atomic type reads back as. */
@@ -1233,6 +1246,9 @@ async function copiedPlan(
    });
    if (reason) return { plan, ...reason };
    const leftOut = given || windowsOut.length > 0;
+   if (plan.buildsOver?.persistParent) {
+      return overPersistParent(plan, text, leftOut || liftAccess);
+   }
    const foreign = plan.buildsOver?.crossFile
       ? ctx.foreign.get(plan.sourceID)
       : undefined;
@@ -1358,6 +1374,56 @@ async function copiedPlan(
       plan: given ? withGivenImports(plan, givens, modelFile) : plan,
       level: plan.buildsOver ? parentLevel + 1 : 0,
    };
+}
+
+/**
+ * {@link copiedPlan} for an extension of a `#@ persist` parent, which needs
+ * no build copy: a build in the parent's warehouse (a database extension, or
+ * a `storage=` one copied in) reads the parent's table through Malloy's build
+ * manifest, as any build over a `#@ persist` source does, and applies the
+ * extension's own refinements over it. A `storage=` extension of a parent in
+ * a destination builds there, from the stored chain over the parent's table
+ * (`overStored`). One whose build would leave terms out or lift hidden
+ * fields needs a build copy, which would declare the parent a second time,
+ * so it is refused, never built over the raw chain.
+ */
+function overPersistParent(
+   plan: MaterializePlan,
+   text: string | undefined,
+   needsCopy: boolean,
+):
+   | { plan: MaterializePlan; level: number }
+   | { plan: MaterializePlan; reason: string; refusal: RefusedReason } {
+   const over = plan.buildsOver;
+   const unchained = (why: string) => ({
+      plan,
+      reason: unchainedReason(plan, why),
+      refusal: UPSTREAM_TABLE_UNUSABLE_REASON,
+   });
+   if (!over?.persistParent) return { plan, level: 0 };
+   if (needsCopy) {
+      return unchained(
+         "whose build would leave a term out or lift a hidden field over " +
+            "that #@ persist source's table, which needs a build copy that " +
+            "declares the source a second time",
+      );
+   }
+   if (
+      plan.persist.storage === undefined ||
+      over.mode.tier === "storage_over_database"
+   ) {
+      return { plan, level: 0 };
+   }
+   const overStored =
+      text === undefined
+         ? undefined
+         : storedChainText(text, plan, over.persistParent);
+   if (!overStored) {
+      return unchained(
+         "whose stored table its build cannot be written over in its destination",
+      );
+   }
+   return { plan: { ...plan, buildsOver: { ...over, overStored } }, level: 0 };
 }
 
 /**

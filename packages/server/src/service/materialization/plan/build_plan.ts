@@ -860,9 +860,14 @@ async function collectGeneratedMaterialize(
    // A source declared in a generated file that no plan names (a parent an
    // extension's build copy re-roots on its build source, and the extension
    // over it) is on that build source's table: not a build of its own.
+   // So is an author's source this leg plans that Malloy's walk names in its
+   // own right, which happens only when it inherits a `#@ persist`: its table
+   // is the generated build source's, and its rows are its parent's table
+   // with its own refinements, which the build reads through that parent.
    const unplannedGenerated = (id: string) =>
       !rename.has(id) &&
-      generated.generatedURLs.has(splitSourceID(id)?.url ?? "");
+      (ownIDs.has(id) ||
+         generated.generatedURLs.has(splitSourceID(id)?.url ?? ""));
    parts.builds.push(
       ...sourceBuildsOf(targets).map((b) =>
          renameBuildSourceIDs(withoutSourceIDs(b, unplannedGenerated), rename),
