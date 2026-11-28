@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import { TableNotFoundError } from "../../../errors";
-import { readColumnMetadata, readTableStats } from "./table_metadata_read";
+import { readColumnCollations, readTableStats } from "./table_metadata_read";
 import { bigqueryTableGetColumns } from "../domain/collation";
 import { defaultCollationRead, tableStatsRead } from "./warehouse_sql";
 
@@ -68,14 +68,12 @@ describe("DuckDB", () => {
    });
 
    it("answers each column's type and collation from the bind's read", async () => {
-      const answer = await readColumnMetadata({
+      const answer = await readColumnCollations({
          connection: duckdb,
          tablePath: `${S}.orders`,
          now: NOW,
       });
       expect(answer).toEqual({
-         status: "answered",
-         resource: `${S}.orders`,
          method: "catalog",
          asOf: "2026-11-28T12:00:00.000Z",
          columns: [
@@ -111,29 +109,38 @@ describe("DuckDB", () => {
 
    it("throws a not-found for a table that is not there", async () => {
       await expect(
-         readColumnMetadata({ connection: duckdb, tablePath: `${S}.nope` }),
+         readColumnCollations({ connection: duckdb, tablePath: `${S}.nope` }),
       ).rejects.toBeInstanceOf(TableNotFoundError);
    });
 });
 
 describe("a dialect whose metadata is not read", () => {
-   it("answers unsupported with a reason, method and asOf", async () => {
+   it("answers unsupported stats, and collationUnsupported, with method and asOf", async () => {
       const { connection, sent } = stubConnection("mysql", []);
-      for (const read of [readColumnMetadata, readTableStats]) {
-         const answer = await read({
-            connection,
-            connectionType: "mysql",
-            tablePath: "db.t",
-            now: NOW,
-         });
-         expect(answer).toMatchObject({
-            status: "unsupported",
-            resource: "db.t",
-            method: "catalog",
-            asOf: "2026-11-28T12:00:00.000Z",
-         });
-         expect(answer.reason).toContain("mysql connections");
-      }
+      const stats = await readTableStats({
+         connection,
+         connectionType: "mysql",
+         tablePath: "db.t",
+         now: NOW,
+      });
+      expect(stats).toMatchObject({
+         status: "unsupported",
+         resource: "db.t",
+         method: "catalog",
+         asOf: "2026-11-28T12:00:00.000Z",
+      });
+      expect(stats.reason).toContain("mysql connections");
+      const collations = await readColumnCollations({
+         connection,
+         connectionType: "mysql",
+         tablePath: "db.t",
+         now: NOW,
+      });
+      expect(collations).toEqual({
+         method: "catalog",
+         asOf: "2026-11-28T12:00:00.000Z",
+         collationUnsupported: "Collations are not read for mysql connections",
+      });
       expect(sent).toEqual([]);
    });
 });
@@ -154,7 +161,7 @@ describe("BigQuery", () => {
          [/collation_name FROM/, collations],
          [/TABLE_OPTIONS/, [{ option_value: '"und:ci"' }]],
       ]);
-      const answer = await readColumnMetadata({
+      const answer = await readColumnCollations({
          connection,
          tablePath: "proj.sales.orders",
          now: NOW,
@@ -219,14 +226,12 @@ describe("BigQuery", () => {
       const { connection } = stubConnection("standardsql", [[/./, refused]], {
          bigQuery,
       });
-      const metadata = await readColumnMetadata({
+      const metadata = await readColumnCollations({
          connection,
          tablePath: "proj.sales.orders",
          now: NOW,
       });
       expect(metadata).toEqual({
-         status: "answered",
-         resource: "proj.sales.orders",
          method: "catalog",
          asOf: "2026-11-28T12:00:00.000Z",
          columns: [
@@ -319,13 +324,13 @@ describe("Snowflake", () => {
             ],
          ],
       ]);
-      const metadata = await readColumnMetadata({
+      const metadata = await readColumnCollations({
          connection,
          tablePath: "DB.PUBLIC.ORDERS",
          now: NOW,
       });
       expect(metadata).toMatchObject({
-         status: "answered",
+         method: "catalog",
          columns: [{ name: "ID", nativeType: "NUMBER(38,0)" }],
       });
       expect(metadata.collationUnsupported).toContain("not read");
@@ -515,12 +520,12 @@ describe.skipIf(!PG_URL)("Postgres", () => {
    });
 
    it("reads pg_attribute's types and collations, and the database default", async () => {
-      const answer = await readColumnMetadata({
+      const answer = await readColumnCollations({
          connection: pg,
          tablePath: `${schema}.orders`,
          now: NOW,
       });
-      expect(answer.status).toBe("answered");
+      expect(answer.collationUnsupported).toBeUndefined();
       expect(answer.columns?.map((c) => [c.name, c.nativeType])).toEqual([
          ["id", "integer"],
          ["email", "character varying(40)"],
@@ -569,11 +574,12 @@ describe.skipIf(!PG_URL)("Postgres", () => {
          expect(answer.status).toBe("unsupported");
       }
       for (const t of ["idx_orders", "seq1"]) {
-         const answer = await readColumnMetadata({
+         const answer = await readColumnCollations({
             connection: pg,
             tablePath: `${schema}.${t}`,
          });
-         expect(answer.status).toBe("unsupported");
+         expect(answer.collationUnsupported).toContain("not read for");
+         expect(answer.columns).toBeUndefined();
       }
       expect(
          (
@@ -588,22 +594,22 @@ describe.skipIf(!PG_URL)("Postgres", () => {
    it("folds an unquoted name as Postgres does, and keeps a quoted one", async () => {
       expect(
          (
-            await readColumnMetadata({
+            await readColumnCollations({
                connection: pg,
                tablePath: `${schema}."Mixed"`,
             })
-         ).status,
-      ).toBe("answered");
+         ).collationUnsupported,
+      ).toBe(undefined);
       expect(
          (
-            await readColumnMetadata({
+            await readColumnCollations({
                connection: pg,
                tablePath: `${schema}.LOWER_ONLY`,
             })
-         ).status,
-      ).toBe("answered");
+         ).collationUnsupported,
+      ).toBe(undefined);
       await expect(
-         readColumnMetadata({ connection: pg, tablePath: `${schema}.Mixed` }),
+         readColumnCollations({ connection: pg, tablePath: `${schema}.Mixed` }),
       ).rejects.toBeInstanceOf(TableNotFoundError);
    });
 

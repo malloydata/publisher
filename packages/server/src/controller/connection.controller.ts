@@ -28,6 +28,7 @@ import {
    TableNotFoundError,
    UnconfiguredConnectionError,
 } from "../errors";
+import { errorCodeOf } from "../error_code";
 import { bigIntReplacer } from "../json_utils";
 import { recordQueryCapExceeded } from "../query_cap_metrics";
 import { logger } from "../logger";
@@ -56,6 +57,7 @@ import {
    managedCatalogMessage,
    managedCatalogRefusal,
    managedTablePathRefusal,
+   withoutCatalogSuggestions,
 } from "../service/managed_catalog_scope";
 import { assertSingleSelect } from "../service/single_select";
 import {
@@ -66,10 +68,12 @@ import {
 } from "../service/statement_usage";
 import { ConnectionService } from "../service/connection_service";
 import {
-   readColumnMetadata,
+   type ColumnCollations,
+   readColumnCollations,
    readTableStats,
    statsCountRows,
 } from "../service/materialization";
+import type { ForwardedCollations } from "../service/dialects/types";
 import {
    foldedTablePathParts,
    quotePathParts,
@@ -77,7 +81,8 @@ import {
 } from "../service/quoting";
 import {
    columnsOfSchema,
-   forwardedTableMetadata,
+   forwardedTableCollations,
+   forwardedTableStats,
    getSchemasForConnection,
    listTablesForSchema,
    validateAzureUrl,
@@ -107,7 +112,6 @@ type ApiTable = components["schemas"]["Table"];
 type ApiQueryData = components["schemas"]["QueryData"];
 type ApiTemporaryTable = components["schemas"]["TemporaryTable"];
 type ApiSchema = components["schemas"]["Schema"];
-type ApiTableColumnMetadata = components["schemas"]["TableColumnMetadata"];
 type ApiTableStats = components["schemas"]["TableStats"];
 
 function validateAzureAttachedDatabases(connectionConfig: ApiConnection): void {
@@ -441,6 +445,56 @@ function metadataTablePath(
    if (catalogued !== tablePath) return catalogued;
    const parts = tablePathParts(tablePath, dialect) ?? [tablePath];
    return parts.length === 1 ? `${schemaName}.${tablePath}` : tablePath;
+}
+
+/** The extra parts a table read may include (its `include` query parameter). */
+export const TABLE_INCLUDES = ["collations"] as const;
+export type TableInclude = (typeof TABLE_INCLUDES)[number];
+
+/** The column of `columns` named `name`: exactly, else the one that matches it case-blind. */
+function columnNamed<C extends { name: string }>(
+   columns: readonly C[],
+   name: string,
+): C | undefined {
+   const exact = columns.find((c) => c.name === name);
+   if (exact) return exact;
+   const folded = columns.filter(
+      (c) => c.name.toLowerCase() === name.toLowerCase(),
+   );
+   return folded.length === 1 ? folded[0] : undefined;
+}
+
+/**
+ * `table` with a collation read merged in: each column the read names gains
+ * its `nativeType` and, where read, `collation` (and `storedAsDouble`); a
+ * record's members, which the read does not name, gain neither. The table
+ * gains `method`, `asOf`, and `defaultCollation` or `collationUnsupported`.
+ */
+function mergedCollations(
+   table: ApiTable,
+   read: ColumnCollations | ForwardedCollations,
+): ApiTable {
+   const readColumns = read.columns ?? [];
+   return {
+      ...table,
+      columns: (table.columns ?? []).map((c) => {
+         const own = c.name ? columnNamed(readColumns, c.name) : undefined;
+         if (!own) return c;
+         return {
+            ...c,
+            nativeType: own.nativeType,
+            ...(own.collation !== undefined
+               ? { collation: own.collation }
+               : {}),
+            ...(own.storedAsDouble ? { storedAsDouble: true } : {}),
+         };
+      }),
+      method: read.method,
+      asOf: read.asOf,
+      ...(read.collationUnsupported !== undefined
+         ? { collationUnsupported: read.collationUnsupported }
+         : { defaultCollation: read.defaultCollation ?? null }),
+   };
 }
 
 /** How a caller asks for a metadata operation, beyond the table it names. */
@@ -925,7 +979,62 @@ export class ConnectionController {
       }
    }
 
+   /**
+    * A table and its columns. With `include` naming `collations`, each
+    * column also carries its native type and collation and the table its
+    * default collation ({@link withCollations}); without it, the table
+    * exactly as read, with no further catalog read.
+    */
    public async getTable(
+      environmentName: string,
+      connectionName: string,
+      schemaName: string,
+      tablePath: string,
+      packageName?: string,
+      versionId: VersionRef = VersionRef.LATEST,
+      options: { include?: ReadonlySet<TableInclude> } = {},
+   ): Promise<ApiTable> {
+      const table = await this.readTable(
+         environmentName,
+         connectionName,
+         schemaName,
+         tablePath,
+         packageName,
+         versionId,
+      );
+      if (!options.include?.has("collations")) return table;
+      const environment = await this.environmentStore.getEnvironment(
+         parseEnvironmentName(environmentName),
+         false,
+      );
+      const connection = this.getApiConnectionForLookup(
+         environment,
+         connectionName,
+      );
+      const malloyConnection = await this.getMalloyConnection(
+         environmentName,
+         connectionName,
+         packageName,
+         versionId,
+      );
+      return this.withCollations(table, {
+         environment,
+         connection,
+         connectionName,
+         schemaName,
+         // The path the table was read on.
+         tablePath: catalogTablePath(
+            connection,
+            connectionName,
+            schemaName,
+            tablePath,
+            malloyConnection.dialectName,
+         ),
+         malloyConnection,
+      });
+   }
+
+   private async readTable(
       environmentName: string,
       connectionName: string,
       schemaName: string,
@@ -1007,31 +1116,17 @@ export class ConnectionController {
    }
 
    /**
-    * A table's column metadata: each column's native type and collation, and
-    * the default collation. Metadata only, never a row.
-    */
-   public async getColumnMetadata(
-      environmentName: string,
-      connectionName: string,
-      schemaName: string,
-      tablePath: string,
-      packageName?: string,
-      versionId: VersionRef = VersionRef.LATEST,
-      options: TableMetadataOptions = {},
-   ): Promise<ApiTableColumnMetadata> {
-      return (await this.tableMetadata(
-         "column-metadata",
-         { environmentName, connectionName, schemaName, tablePath },
-         packageName,
-         versionId,
-         options,
-      )) as ApiTableColumnMetadata;
-   }
-
-   /**
-    * A table's row count, bytes and last modification. Never a row; on a
-    * connection whose stats count (DuckDB), the count reads the table, so
-    * that answer writes an access record, `ungated` as raw SQL's does.
+    * A table's row count, bytes and last modification, admitted like a
+    * query: forwarded by a `publisher` proxy connection to its remote,
+    * answered by any other from Publisher's own catalog reads
+    * (materialization/run/table_metadata_read.ts) over the table's path, a
+    * bare name qualified by `schemaName` as the listing qualifies it. On a
+    * managed connection the path is held to the schemas it may read, as the
+    * table's own read is, before anything runs; the read holds a DuckDB path
+    * to the locked gate's refusal and to the relations the catalog lists. It
+    * runs under the query timeout. Never a row; on a connection whose stats
+    * count (DuckDB), the count reads the table, so that answer writes an
+    * access record, `ungated` as raw SQL's does.
     */
    public async getTableStats(
       environmentName: string,
@@ -1042,38 +1137,6 @@ export class ConnectionController {
       versionId: VersionRef = VersionRef.LATEST,
       options: TableMetadataOptions = {},
    ): Promise<ApiTableStats> {
-      return (await this.tableMetadata(
-         "stats",
-         { environmentName, connectionName, schemaName, tablePath },
-         packageName,
-         versionId,
-         options,
-      )) as ApiTableStats;
-   }
-
-   /**
-    * One metadata operation, admitted like a query: forwarded by a
-    * `publisher` proxy connection to its remote, answered by any other from
-    * Publisher's own catalog reads (materialization/run/table_metadata_read.ts)
-    * over the table's path, a bare name qualified by `schemaName` as the
-    * listing qualifies it. On a managed connection the path is held to the
-    * schemas it may read, as `getTable`'s `.table()` read is, before anything
-    * runs; the reads hold a DuckDB path to the locked gate's refusal and to
-    * the relations the catalog lists. Each runs under the query timeout.
-    */
-   private async tableMetadata(
-      operation: "column-metadata" | "stats",
-      target: {
-         environmentName: string;
-         connectionName: string;
-         schemaName: string;
-         tablePath: string;
-      },
-      packageName: string | undefined,
-      versionId: VersionRef,
-      options: TableMetadataOptions,
-   ): Promise<ApiTableColumnMetadata | ApiTableStats> {
-      const { environmentName, connectionName, schemaName, tablePath } = target;
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
          false,
@@ -1084,7 +1147,7 @@ export class ConnectionController {
          connectionName,
       );
       const forwarded = await withDatabaseAccessClassified(() =>
-         forwardedTableMetadata(connection, schemaName, tablePath, operation),
+         forwardedTableStats(connection, schemaName, tablePath),
       );
       if (forwarded) return forwarded;
       const malloyConnection = await this.getMalloyConnection(
@@ -1101,38 +1164,32 @@ export class ConnectionController {
          tablePath,
          dialect,
       );
-      if (this.isManagedConnection(environment, connectionName)) {
-         await assertManagedTableScope(
-            connectionName,
-            resolved,
-            dialect,
-            this.configuredManagedSchemas(environment, connectionName),
-         );
-      }
+      await this.assertManagedScopeOf(
+         environment,
+         connectionName,
+         resolved,
+         dialect,
+      );
       const read = () =>
          runWithQueryTimeout(
-            (signal) => {
-               const request = {
-                  connection: malloyConnection,
-                  connectionType: connection.type,
-                  tablePath: resolved,
-                  signal,
-                  ...(options.countRows === false ? { countRows: false } : {}),
-               };
-               return withDatabaseAccessClassified(() =>
-                  operation === "stats"
-                     ? readTableStats(request)
-                     : readColumnMetadata(request),
-               );
-            },
+            (signal) =>
+               withDatabaseAccessClassified(() =>
+                  readTableStats({
+                     connection: malloyConnection,
+                     connectionType: connection.type,
+                     tablePath: resolved,
+                     signal,
+                     ...(options.countRows === false
+                        ? { countRows: false }
+                        : {}),
+                  }),
+               ),
             getQueryTimeoutMs(),
             options.signal,
          );
-      const counts =
-         operation === "stats" &&
-         options.countRows !== false &&
-         statsCountRows(dialect);
-      if (!counts) return read();
+      if (options.countRows === false || !statsCountRows(dialect)) {
+         return read();
+      }
       return withAccessRecord(
          {
             environment: environmentName,
@@ -1145,6 +1202,89 @@ export class ConnectionController {
          options.signal,
          read,
       );
+   }
+
+   /** On a managed connection, refuse `tablePath` outside the schemas it may read. */
+   private async assertManagedScopeOf(
+      environment: Environment,
+      connectionName: string,
+      tablePath: string,
+      dialect: string,
+   ): Promise<void> {
+      if (!this.isManagedConnection(environment, connectionName)) return;
+      await assertManagedTableScope(
+         connectionName,
+         tablePath,
+         dialect,
+         this.configuredManagedSchemas(environment, connectionName),
+      );
+   }
+
+   /**
+    * `table` with its columns' native types and collations and its default
+    * collation (`include=collations`), read after the table itself, on the
+    * path it was read on: a `publisher` proxy reads its remote's table with
+    * the same parameter; any other connection is first held to the managed
+    * scope and then read from its own catalog (the read holds a DuckDB path
+    * to the locked gate's refusal and to the relations the catalog lists).
+    * A read that cannot answer, is refused or fails sets
+    * `collationUnsupported`, by a reason a caller may see; the table still
+    * answers.
+    */
+   private async withCollations(
+      table: ApiTable,
+      target: {
+         environment: Environment;
+         connection: ApiConnection;
+         connectionName: string;
+         schemaName: string;
+         tablePath: string;
+         malloyConnection: Connection;
+      },
+   ): Promise<ApiTable> {
+      const { environment, connection, connectionName, malloyConnection } =
+         target;
+      let read: ColumnCollations | ForwardedCollations;
+      try {
+         read =
+            (await forwardedTableCollations(
+               connection,
+               target.schemaName,
+               target.tablePath,
+            )) ??
+            (await (async () => {
+               await this.assertManagedScopeOf(
+                  environment,
+                  connectionName,
+                  target.tablePath,
+                  malloyConnection.dialectName,
+               );
+               return readColumnCollations({
+                  connection: malloyConnection,
+                  connectionType: connection.type,
+                  tablePath: target.tablePath,
+               });
+            })());
+      } catch (error) {
+         const callerSafe =
+            error instanceof BadRequestError ||
+            error instanceof TableNotFoundError;
+         if (!callerSafe) {
+            logger.warn("column collations did not read", {
+               code: errorCodeOf(error),
+            });
+         }
+         read = {
+            method: "catalog",
+            asOf: new Date().toISOString(),
+            collationUnsupported: callerSafe
+               ? withoutCatalogSuggestions((error as Error).message).split(
+                    "\n",
+                 )[0]
+               : "The catalog's collation read failed",
+         };
+      }
+      return mergedCollations(table, read);
    }
 
    /**

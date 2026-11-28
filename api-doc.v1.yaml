@@ -3290,54 +3290,9 @@ paths:
         "504":
           $ref: "#/components/responses/GatewayTimeout"
       parameters:
+        - $ref: "#/components/parameters/tableReadInclude"
         - $ref: "#/components/parameters/requestId"
         - $ref: "#/components/parameters/ifNoneMatch"
-
-
-  /environments/{environmentName}/connections/{connectionName}/schemas/{schemaName}/tables/{tableName}/column-metadata:
-    parameters:
-      - $ref: "#/components/parameters/environmentName"
-      - $ref: "#/components/parameters/connectionName"
-      - $ref: "#/components/parameters/schemaName"
-      - $ref: "#/components/parameters/tableName"
-    get:
-      operationId: get-table-column-metadata
-      tags:
-        - connections
-      summary: Read a table's column types and collations
-      description: "Each column's native type and collation, and the default collation, from the connection's catalog. Metadata only: no field holds a row value, unlike `:run-sql`. Answered for Postgres, BigQuery, DuckDB, MotherDuck and DuckLake; Snowflake answers types with `collationUnsupported`; any other connection answers `status` `unsupported`. A `publisher` proxy connection forwards the request and relays the answer with `method` `host`. Also served on v0, at the same suffix of `/api/v0/environments/{e}/connections/{c}`, which a proxy's `connectionUri` names."
-      responses:
-        "200":
-          description: The answer, or `status` `unsupported` with a `reason` when this connection cannot give it.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/TableColumnMetadata"
-          headers:
-            X-Request-Id:
-              $ref: "#/components/headers/RequestId"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-          description: "The request is malformed. `reason`: `INVALID_REQUEST`."
-        "404":
-          $ref: "#/components/responses/NotFound"
-          description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `TABLE_NOT_FOUND`."
-        "424":
-          $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`."
-        "429":
-          $ref: "#/components/responses/RateLimited"
-        "500":
-          $ref: "#/components/responses/Internal"
-        "502":
-          $ref: "#/components/responses/DatabaseUnreachable"
-        "503":
-          $ref: "#/components/responses/Unavailable"
-        "504":
-          $ref: "#/components/responses/GatewayTimeout"
-      parameters:
-        - $ref: "#/components/parameters/requestId"
 
 
   /environments/{environmentName}/connections/{connectionName}/schemas/{schemaName}/tables/{tableName}/stats:
@@ -3816,6 +3771,20 @@ components:
         items:
           type: string
       description: Only tables with one of these names.
+    tableReadInclude:
+      name: include
+      in: query
+      required: false
+      style: form
+      explode: false
+      schema:
+        type: array
+        items:
+          type: string
+          enum:
+            - collations
+      description: Extra parts of one table's read. `collations` adds each column's `nativeType` and `collation`, and the
+        table's `defaultCollation` (or `collationUnsupported`), `method` and `asOf`. Absent, no extra catalog read runs.
     tableInclude:
       name: include
       in: query
@@ -4666,77 +4635,6 @@ components:
         query history; `host`, relayed from the remote connection a
         `publisher` proxy names, which read it with its own credentials.
 
-    TableColumnMetadata:
-      type: object
-      description: |
-        A table's column metadata, or `status` `unsupported` with a `reason`.
-        Every answer carries `method` and `asOf`. No field holds a row value.
-      required:
-        - status
-        - resource
-        - method
-        - asOf
-      properties:
-        status:
-          type: string
-          enum: [answered, unsupported]
-        reason:
-          type: string
-          description: Why this connection cannot answer. Present only when `status` is `unsupported`.
-        resource:
-          type: string
-          description: The table read, as its path was resolved.
-        method:
-          $ref: "#/components/schemas/MetadataMethod"
-        asOf:
-          type: string
-          format: date-time
-          description: When the answer was read.
-        columns:
-          type: array
-          description: The table's columns, in the catalog's order. Present when answered.
-          items:
-            $ref: "#/components/schemas/ColumnNativeMetadata"
-        defaultCollation:
-          type: ["string", "null"]
-          description: |
-            The collation a string compares under when its column declares
-            none, as a collation identity (`binary` for byte order). Postgres:
-            the database's default; DuckDB and DuckLake: the session's
-            `default_collation`; BigQuery: the table's `default_collation_name`,
-            which it took from its dataset. Null when it could not be read.
-            Absent when `collationUnsupported` is set.
-        collationUnsupported:
-          type: string
-          description: |
-            Why collations are not reported: this connection has no collation
-            reader (Snowflake), or the catalog's collation read failed. Columns
-            then carry no `collation`.
-
-    ColumnNativeMetadata:
-      type: object
-      description: One column as the warehouse's catalog holds it.
-      required:
-        - name
-        - nativeType
-      properties:
-        name:
-          type: string
-        nativeType:
-          type: string
-          description: The column's type as the warehouse names it (`character varying(20)`, `STRING`, `VARCHAR`).
-        collation:
-          type: ["string", "null"]
-          description: |
-            The column's collation identity, as a materialization's column
-            contract records it: `binary` for byte order, else the engine's
-            identity (`postgres:…`, `bigquery:und:ci`, `duckdb:nocase`). Null
-            for a column that is not a string. Absent when collations are not
-            reported.
-        storedAsDouble:
-          type: boolean
-          description: Present, and true, on a DuckLake 128-bit integer column, whose files hold it as a DOUBLE (`nativeType` then reads `DOUBLE`).
-
     TableStats:
       type: object
       description: |
@@ -4803,6 +4701,13 @@ components:
         type:
           type: string
           description: The warehouse's own type name (for example Postgres's `timestamp with time zone`), not a Malloy type.
+        nativeType:
+          type: string
+          description: With `include=collations`, the type as the warehouse's catalog names it.
+        collation:
+          type: ["string", "null"]
+          description: With `include=collations`, the column's collation identity (`binary`, `postgres:…`, `bigquery:und:ci`,
+            `duckdb:nocase`); null for a column that is not a string.
       required:
         - name
         - type
@@ -8844,6 +8749,19 @@ components:
               type: integer
               format: int64
               description: Absent when the warehouse does not report it.
+            method:
+              $ref: "#/components/schemas/MetadataMethod"
+            asOf:
+              type: string
+              format: date-time
+              description: With `include=collations`, when the collations were read.
+            defaultCollation:
+              type: ["string", "null"]
+              description: With `include=collations`, the collation a string compares under when its column declares none;
+                null when it could not be read.
+            collationUnsupported:
+              type: string
+              description: With `include=collations`, why collations are not reported; the rest of the table answers.
       readOnly: true
 
     TableAddress:

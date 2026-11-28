@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The connection resource's two read-only metadata operations, answered by a
- * direct connection from its own catalog: a table's column metadata (each
- * column's native type and collation, and the default collation) and its
- * stats (row count, bytes, last modified).
+ * A table's metadata, read by a direct connection from its own catalog: its
+ * columns' native types and collations with the default collation (what a
+ * table read with `include=collations` adds) and its stats (row count, bytes,
+ * last modified; the connection resource's `stats` route).
  *
  * A table path is read as the warehouse resolves it (an unquoted part folded
  * as the dialect folds it) and, on DuckDB, first held to the refusal a locked
@@ -15,10 +15,10 @@
  * sequence. Stats answer only for a table (and, on Postgres, a partitioned
  * table, its partitions summed, or a materialized view).
  *
- * Column metadata is the bind's own read ({@link readOneTable}), the one a
- * build's column contract is captured from, so it answers what a build would
- * record. Stats and the default collation are catalog statements of their
- * own (`warehouse_sql.ts`). DuckDB's stats count (`count(*)`), which a
+ * The columns are the bind's own read ({@link readOneTable}), the one a
+ * build's column contract is captured from, so they answer what a build
+ * would record. Stats and the default collation are catalog statements of
+ * their own (`warehouse_sql.ts`). DuckDB's stats count (`count(*)`), which a
  * caller may decline (`countRows: false`) and which runs under the caller's
  * abort signal. On BigQuery, an account refused a dataset's
  * `INFORMATION_SCHEMA` (scoped to the dataset with data access only) is
@@ -26,12 +26,11 @@
  * the same identities.
  *
  * Every answer carries `method` and `asOf`; a band appears only on an
- * estimate (Postgres `reltuples`); what a connection cannot answer is
- * `unsupported` with a reason, and Snowflake answers types with
- * `collationUnsupported`, since it has no collation reader. No field holds a
- * row value. A table that is not there throws {@link TableNotFoundError}, a
- * refused path {@link BadRequestError}; a catalog read that fails throws,
- * and only its error's code is logged.
+ * estimate (Postgres `reltuples`). What a connection cannot answer is said:
+ * stats as `unsupported` with a reason, collations as
+ * `collationUnsupported` (Snowflake has no collation reader). No field holds
+ * a row value. A table that is not there throws {@link TableNotFoundError},
+ * a refused path {@link BadRequestError}; only an error's code is logged.
  */
 
 import type { Connection } from "@malloydata/malloy";
@@ -68,9 +67,29 @@ import {
    tableStatsRead,
 } from "./warehouse_sql";
 
-export type TableColumnMetadata = components["schemas"]["TableColumnMetadata"];
 export type TableStats = components["schemas"]["TableStats"];
-type ColumnNativeMetadata = components["schemas"]["ColumnNativeMetadata"];
+
+/** One column as the warehouse's catalog holds it, with its collation. */
+interface ColumnNativeMetadata {
+   name: string;
+   nativeType: string;
+   /** Its collation identity; null for a column that is not a string. */
+   collation?: string | null;
+   storedAsDouble?: boolean;
+}
+
+/**
+ * A table's columns with their native types and collations, and its
+ * default collation, as a table read with `include=collations` adds them;
+ * or, where they are not read, why (`collationUnsupported`).
+ */
+export interface ColumnCollations {
+   method: "catalog";
+   asOf: string;
+   columns?: ColumnNativeMetadata[];
+   defaultCollation?: string | null;
+   collationUnsupported?: string;
+}
 
 type ReadConnection = Pick<Connection, "runSQL" | "dialectName">;
 type Row = Record<string, unknown>;
@@ -138,7 +157,7 @@ function dialectNotRead(
       request.connectionType ??
       connectionTypeOf(request.connection) ??
       request.connection.dialectName;
-   return `${operation} is not read for ${type} connections`;
+   return `${operation} are not read for ${type} connections`;
 }
 
 /** Whether `dialect` is BigQuery's, whose collations are read per dataset. */
@@ -201,27 +220,32 @@ async function relationKindOf(
 }
 
 /**
- * The table's column metadata: each column's native type and, where the
- * engine's collations are read, its collation identity (null for a column
- * that is not a string) and the default collation.
+ * The table's columns with their native types and, where the engine's
+ * collations are read, each one's collation identity (null for a column that
+ * is not a string) and the default collation. A dialect whose metadata is
+ * not read, or a relation whose columns are not (an index, a sequence),
+ * answers `collationUnsupported`; a table the catalog does not list throws
+ * not-found, a refused path a bad request.
  */
-export async function readColumnMetadata(
+export async function readColumnCollations(
    request: TableMetadataRequest,
-): Promise<TableColumnMetadata> {
+): Promise<ColumnCollations> {
    const { connection } = request;
    const dialect = connection.dialectName;
+   const asOf = asOfOf(request);
+   const without = (collationUnsupported: string): ColumnCollations => ({
+      method: "catalog",
+      asOf,
+      collationUnsupported,
+   });
    if (!readsTableMetadata(dialect)) {
-      return unsupported(request, dialectNotRead(request, "Column metadata"));
+      return without(dialectNotRead(request, "Collations"));
    }
    const { parts, path } = resolvedTable(request);
    const kind = await relationKindOf(request, parts);
    if (kind !== undefined && !COLUMN_KINDS.has(kind)) {
-      return unsupported(
-         request,
-         `Column metadata is not read for ${withArticle(kind)}`,
-      );
+      return without(`Collations are not read for ${withArticle(kind)}`);
    }
-   const asOf = asOfOf(request);
    const { columns: read, collations } = await readOneTable(connection, path);
    const catalogFailed =
       "unread" in read
@@ -230,24 +254,20 @@ export async function readColumnMetadata(
    if (readsPerDataset(dialect) && catalogFailed) {
       // An account scoped to a dataset with data access only is refused its
       // INFORMATION_SCHEMA, and may still read the table's own metadata.
-      const viaTableGet = await bigqueryTableGetMetadata(request, parts, asOf);
+      const viaTableGet = await bigqueryTableGetCollations(
+         request,
+         parts,
+         asOf,
+      );
       if (viaTableGet) return viaTableGet;
    }
    if ("unread" in read) {
       if (read.unread === "not_found" || read.unread === "unparseable") {
          throw new TableNotFoundError(`Table ${request.tablePath} not found`);
       }
-      logger.warn("column metadata did not read", { unread: read.unread });
-      throw new Error(
-         `The catalog read of table ${request.tablePath} failed (${read.unread})`,
-      );
+      logger.warn("column collations did not read", { unread: read.unread });
+      return without("The catalog's column read failed");
    }
-   const base = {
-      status: "answered" as const,
-      resource: request.tablePath,
-      method: "catalog" as const,
-      asOf,
-   };
    const typed = read.columns.map((c) => ({
       name: c.name,
       nativeType: c.nativeType ?? c.type ?? "",
@@ -255,30 +275,34 @@ export async function readColumnMetadata(
    }));
    if (!readsCollations(dialect) || !collations) {
       return {
-         ...base,
+         method: "catalog",
+         asOf,
          columns: typed,
-         collationUnsupported: readsCollations(dialect)
-            ? "The catalog's collation read failed"
-            : `Collations are not read for ${dialect} connections`,
+         collationUnsupported: !readsCollations(dialect)
+            ? `Collations are not read for ${dialect} connections`
+            : kind === "view"
+              ? "Collations are not read for a view"
+              : "The catalog's collation read failed",
       };
    }
    return {
-      ...base,
+      method: "catalog",
+      asOf,
       columns: typed.map((c) => withCollation(c, collations, dialect)),
       defaultCollation: await defaultCollationOf(connection, parts, collations),
    };
 }
 
 /**
- * BigQuery's column metadata from `tables.get`, read with the catalog
- * read's identities (`bigqueryTableGetColumns`), or undefined when that call
- * fails too.
+ * BigQuery's columns and collations from `tables.get`, read with the
+ * catalog read's identities (`bigqueryTableGetColumns`), or undefined when
+ * that call fails too.
  */
-async function bigqueryTableGetMetadata(
+async function bigqueryTableGetCollations(
    request: TableMetadataRequest,
    parts: readonly string[],
    asOf: string,
-): Promise<TableColumnMetadata | undefined> {
+): Promise<ColumnCollations | undefined> {
    const dialect = request.connection.dialectName;
    try {
       const read = bigqueryTableGetColumns(
@@ -286,8 +310,6 @@ async function bigqueryTableGetMetadata(
       );
       if (read.columns.length === 0) return undefined;
       return {
-         status: "answered",
-         resource: request.tablePath,
          method: "catalog",
          asOf,
          columns: read.columns.map((c) =>

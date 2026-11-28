@@ -32,9 +32,9 @@ export {
 } from "./serve/served_copy_serve";
 export { bigqueryBuildCompareBinary } from "./serve/collation/bigquery_build";
 export {
-   readColumnMetadata,
+   readColumnCollations,
    readTableStats,
    statsCountRows,
-   type TableColumnMetadata,
+   type ColumnCollations,
    type TableStats,
 } from "./run/table_metadata_read";

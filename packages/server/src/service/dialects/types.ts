@@ -222,28 +222,47 @@ export interface Introspector {
       tableNames?: string[],
    ): Promise<ApiTable[]>;
    /**
-    * A table's column metadata or stats, answered by another server: the
-    * `publisher` type forwards both to its remote connection. Absent on a
-    * direct connection, which Publisher's own catalog reads answer
-    * (`materialization/run/table_metadata_read.ts`).
+    * A table's stats, answered by another server: the `publisher` type
+    * forwards the connection resource's `stats` route to its remote
+    * connection. Absent on a direct connection, which Publisher's own
+    * catalog reads answer (`materialization/run/table_metadata_read.ts`).
     */
-   tableMetadata?(
+   tableStats?(
       connection: ApiConnection,
       schemaName: string,
       tablePath: string,
-      operation: TableMetadataOperation,
-   ): Promise<ApiTableColumnMetadata | ApiTableStats>;
+   ): Promise<ApiTableStats>;
+   /**
+    * A table's columns with their native types and collations, answered by
+    * another server: the `publisher` type reads its remote's table with
+    * `include=collations`. Absent on a direct connection.
+    */
+   tableCollations?(
+      connection: ApiConnection,
+      schemaName: string,
+      tablePath: string,
+   ): Promise<ForwardedCollations>;
 }
-
-/** The connection resource's two metadata operations, by their route suffix. */
-export type TableMetadataOperation = "column-metadata" | "stats";
-
-/** A table's column metadata, as the API carries it. */
-export type ApiTableColumnMetadata =
-   components["schemas"]["TableColumnMetadata"];
 
 /** A table's stats, as the API carries it. */
 export type ApiTableStats = components["schemas"]["TableStats"];
+
+/**
+ * The collation fields a table read with `include=collations` carries, as a
+ * proxy relays them from its remote (`method: "host"`).
+ */
+export interface ForwardedCollations {
+   method: "host";
+   asOf: string;
+   columns?: {
+      name: string;
+      nativeType: string;
+      collation?: string | null;
+      storedAsDouble?: boolean;
+   }[];
+   defaultCollation?: string | null;
+   collationUnsupported?: string;
+}
 
 /** One connection type's entry in the registry. */
 export interface ConnectionDialect {

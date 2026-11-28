@@ -16,6 +16,7 @@
  *   the `environments`-keyed payload.
  */
 
+import { TABLE_INCLUDES } from "./controller/connection.controller";
 import type { Express, Request } from "express";
 import { CompileController } from "./controller/compile.controller";
 import { ConnectionController } from "./controller/connection.controller";
@@ -39,6 +40,7 @@ import {
 import type { QuerySlots } from "./query_concurrency";
 import { normalizeQueryArray } from "./query_param_utils";
 import {
+   includeParam,
    assertListingTakesNoVersionId,
    booleanParam,
    queryVersionRefOf,
@@ -247,34 +249,31 @@ export function registerLegacyRoutes(
                req.params.schemaName,
                req.params.tablePath,
                packageName(req),
+               undefined,
+               { include: includeParam(req, TABLE_INCLUDES) },
             ),
          ),
       );
-      // The metadata operations, on the path a `publisher` proxy connection
+      // The stats route, on the path a `publisher` proxy connection
       // whose connectionUri is a `/projects/...` one forwards to.
-      for (const [suffix, method] of [
-         ["column-metadata", "getColumnMetadata"],
-         ["stats", "getTableStats"],
-      ] as const) {
-         app.get(
-            `${prefix}/schemas/:schemaName/tables/:tablePath/${suffix}`,
-            querySlots.middleware,
-            apiRoute((req, res) =>
-               connectionController[method](
-                  req.params.projectName,
-                  req.params.connectionName,
-                  req.params.schemaName,
-                  req.params.tablePath,
-                  packageName(req),
-                  undefined,
-                  {
-                     identity: accessIdentityOf(req.headers),
-                     signal: disconnectSignal(res),
-                  },
-               ),
+      app.get(
+         `${prefix}/schemas/:schemaName/tables/:tablePath/stats`,
+         querySlots.middleware,
+         apiRoute((req, res) =>
+            connectionController.getTableStats(
+               req.params.projectName,
+               req.params.connectionName,
+               req.params.schemaName,
+               req.params.tablePath,
+               packageName(req),
+               undefined,
+               {
+                  identity: accessIdentityOf(req.headers),
+                  signal: disconnectSignal(res),
+               },
             ),
-         );
-      }
+         ),
+      );
       app.post(
          `${prefix}/sqlSource`,
          querySlots.middleware,

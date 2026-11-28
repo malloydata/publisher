@@ -188,13 +188,11 @@ describe("the concurrency gate guards exactly the routes that do database work",
                `POST ${project}/connections/:connectionName/${op}`,
                `POST ${projectPkg}/connections/:connectionName/${op}`,
             ]),
-            // A table's metadata reads its catalog and, on DuckDB, counts
-            // its rows: database work, admitted like a query.
-            ...["column-metadata", "stats"].flatMap((op) =>
-               [env, pkg, project, projectPkg].map(
-                  (prefix) =>
-                     `GET ${prefix}/connections/:connectionName/schemas/:schemaName/tables/:tablePath/${op}`,
-               ),
+            // A table's stats read its catalog and, on DuckDB, count its
+            // rows: database work, admitted like a query.
+            ...[env, pkg, project, projectPkg].map(
+               (prefix) =>
+                  `GET ${prefix}/connections/:connectionName/schemas/:schemaName/tables/:tablePath/stats`,
             ),
             // The report save compiles, then writes under the package lock
             // across a full reload. Its GET twin reads and is ungated.

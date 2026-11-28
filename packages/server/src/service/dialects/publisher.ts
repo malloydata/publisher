@@ -13,12 +13,11 @@ import type {
    ApiConnection,
    ApiSchema,
    ApiTable,
-   ApiTableColumnMetadata,
    ApiTableStats,
+   ForwardedCollations,
    ConnectionDialect,
    CoreConnectionEntry,
    NamedConnection,
-   TableMetadataOperation,
 } from "./types";
 
 export const PUBLISHER: ConnectionDialect = Object.freeze({
@@ -34,7 +33,8 @@ export const PUBLISHER: ConnectionDialect = Object.freeze({
          _malloyConnection: Connection,
          tableNames?: string[],
       ) => listTablesForPublisher(connection, schemaName, tableNames),
-      tableMetadata: tableMetadataForPublisher,
+      tableStats: tableStatsForPublisher,
+      tableCollations: tableCollationsForPublisher,
    }),
 });
 
@@ -248,31 +248,15 @@ function relayedColumn(value: unknown): Record<string, unknown> | undefined {
 }
 
 /**
- * A remote's metadata answer kept to the operation's documented fields, each
- * value type-checked (numbers as non-negative integers, strings bounded, the
- * band exactly `{low, high}`, `columns` an array of the documented column
- * shape): a field of another shape is dropped, so nothing the remote sends
- * can carry a row through.
+ * The collation fields of a remote's answer (`columns`, `defaultCollation`,
+ * `collationUnsupported`), each type-checked and bounded: `columns` an array
+ * of the documented column shape, strings cut. A field of another shape is
+ * dropped, so nothing the remote sends can carry a row through.
  */
-function relayedMetadata(
-   answer: unknown,
-   tablePath: string,
-): ApiTableColumnMetadata | ApiTableStats {
-   const a =
-      answer !== null && typeof answer === "object" && !Array.isArray(answer)
-         ? (answer as Record<string, unknown>)
-         : {};
-   const out: Record<string, unknown> = {
-      status:
-         typeof a.status === "string" && STATUSES.has(a.status)
-            ? a.status
-            : "answered",
-      resource: boundedString(a.resource) ?? tablePath,
-      method: "host",
-      asOf: instant(a.asOf) ?? new Date().toISOString(),
-   };
-   const reason = boundedString(a.reason);
-   if (reason !== undefined) out.reason = reason;
+function relayedCollationFields(
+   a: Record<string, unknown>,
+): Record<string, unknown> {
+   const out: Record<string, unknown> = {};
    const unsupportedCollation = boundedString(a.collationUnsupported);
    if (unsupportedCollation !== undefined) {
       out.collationUnsupported = unsupportedCollation;
@@ -287,6 +271,36 @@ function relayedMetadata(
          .map(relayedColumn)
          .filter((c) => c !== undefined);
    }
+   return out;
+}
+
+/** `answer` as an object, or an empty one. */
+function objectOf(answer: unknown): Record<string, unknown> {
+   return answer !== null &&
+      typeof answer === "object" &&
+      !Array.isArray(answer)
+      ? (answer as Record<string, unknown>)
+      : {};
+}
+
+/**
+ * A remote's stats answer kept to its documented fields, each value
+ * type-checked (counts as non-negative integers, strings bounded, the band
+ * exactly `{low, high}`); a field of another shape is dropped.
+ */
+function relayedStats(answer: unknown, tablePath: string): ApiTableStats {
+   const a = objectOf(answer);
+   const out: Record<string, unknown> = {
+      status:
+         typeof a.status === "string" && STATUSES.has(a.status)
+            ? a.status
+            : "answered",
+      resource: boundedString(a.resource) ?? tablePath,
+      method: "host",
+      asOf: instant(a.asOf) ?? new Date().toISOString(),
+   };
+   const reason = boundedString(a.reason);
+   if (reason !== undefined) out.reason = reason;
    for (const key of ["rowCount", "bytes"] as const) {
       if (a[key] === null) out[key] = null;
       else if (count(a[key]) !== undefined) out[key] = count(a[key]);
@@ -304,41 +318,39 @@ function relayedMetadata(
    ) {
       out.rowCountBand = { low: band.low, high: band.high };
    }
-   return out as ApiTableColumnMetadata | ApiTableStats;
+   return out as ApiTableStats;
+}
+
+/** The path of the remote's table resource, under its connection. */
+function remoteTablePath(schemaName: string, tablePath: string): string {
+   return `/schemas/${encodeURIComponent(schemaName)}/tables/${encodeURIComponent(tablePath)}`;
 }
 
 /**
- * A table's column metadata or stats, forwarded to the remote connection
- * over the same path shape (`.../schemas/{s}/tables/{t}/<operation>`): the
- * remote answers with its own credentials, and its answer, read up to
- * {@link METADATA_MAX_BYTES}, is relayed with `method: "host"`, kept to the
- * operation's fields with their documented types ({@link relayedMetadata}).
- * A remote that does not serve the operation (a 404 or 405 whose body is not
- * JSON, as an unmatched route answers) reads as `unsupported`; any other
- * failure is relayed as a listing's is.
+ * A table's stats, forwarded to the remote connection's `stats` route over
+ * the same path shape: the remote answers with its own credentials, and its
+ * answer, read up to {@link METADATA_MAX_BYTES}, is relayed with
+ * `method: "host"` ({@link relayedStats}). A remote that does not serve the
+ * route (a 404 or 405 whose body is not JSON, as an unmatched route answers)
+ * reads as `unsupported`; any other failure is relayed as a listing's is.
  */
-async function tableMetadataForPublisher(
+async function tableStatsForPublisher(
    connection: ApiConnection,
    schemaName: string,
    tablePath: string,
-   operation: TableMetadataOperation,
-): Promise<ApiTableColumnMetadata | ApiTableStats> {
+): Promise<ApiTableStats> {
    let answer: unknown;
    try {
       answer = await fetchFromPublisherDataplane<unknown>(
          connection,
-         `/schemas/${encodeURIComponent(schemaName)}/tables/${encodeURIComponent(tablePath)}/${operation}`,
+         `${remoteTablePath(schemaName, tablePath)}/stats`,
          METADATA_MAX_BYTES,
       );
    } catch (error) {
-      if (
-         error instanceof PublisherDataplaneError &&
-         (error.status === 404 || error.status === 405) &&
-         !isJson(error.body)
-      ) {
+      if (notServed(error)) {
          return {
             status: "unsupported",
-            reason: `The remote connection does not serve ${operation}`,
+            reason: "The remote connection does not serve stats",
             resource: tablePath,
             method: "host",
             asOf: new Date().toISOString(),
@@ -346,7 +358,52 @@ async function tableMetadataForPublisher(
       }
       throw error;
    }
-   return relayedMetadata(answer, tablePath);
+   return relayedStats(answer, tablePath);
+}
+
+/**
+ * A table's columns with their collations, read from the remote's own table
+ * route with `include=collations`, its answer read up to
+ * {@link METADATA_MAX_BYTES} and only its collation fields relayed
+ * ({@link relayedCollationFields}), with `method: "host"`. A remote whose
+ * answer carries no collation fields (one that does not read the parameter)
+ * reads as `collationUnsupported`.
+ */
+async function tableCollationsForPublisher(
+   connection: ApiConnection,
+   schemaName: string,
+   tablePath: string,
+): Promise<ForwardedCollations> {
+   const a = objectOf(
+      await fetchFromPublisherDataplane<unknown>(
+         connection,
+         `${remoteTablePath(schemaName, tablePath)}?include=collations`,
+         METADATA_MAX_BYTES,
+      ),
+   );
+   const fields = relayedCollationFields(a);
+   const reported =
+      fields.collationUnsupported !== undefined ||
+      Object.hasOwn(fields, "defaultCollation");
+   return {
+      ...(reported
+         ? fields
+         : {
+              collationUnsupported:
+                 "The remote connection does not report collations",
+           }),
+      method: "host",
+      asOf: instant(a.asOf) ?? new Date().toISOString(),
+   } as ForwardedCollations;
+}
+
+/** Whether `error` is a remote's answer that it does not serve a route. */
+function notServed(error: unknown): boolean {
+   return (
+      error instanceof PublisherDataplaneError &&
+      (error.status === 404 || error.status === 405) &&
+      !isJson(error.body)
+   );
 }
 
 /** Whether `text` parses as JSON. */

@@ -19,24 +19,28 @@ const fakeController = {
       controllerCalls.push("listTables");
       return tablesResult;
    },
-   async getColumnMetadata(...args: unknown[]) {
-      controllerCalls.push("getColumnMetadata");
+   async getTable(...args: unknown[]) {
+      controllerCalls.push("getTable");
       metadataArgs.push(args);
       if (metadataResult instanceof Error) throw metadataResult;
       return metadataResult;
    },
-   async getTableStats() {
+   async getTableStats(...args: unknown[]) {
       controllerCalls.push("getTableStats");
+      statsArgs.push(args);
       return statsResult;
    },
 } as unknown as ConnectionController;
 const metadataArgs: unknown[][] = [];
+const statsArgs: unknown[][] = [];
 let metadataResult: unknown = {
-   status: "answered",
    resource: "sales.customers",
+   source: "{}",
    method: "catalog",
    asOf: "2026-11-28T00:00:00.000Z",
-   columns: [{ name: "x", nativeType: "integer", collation: null }],
+   columns: [
+      { name: "x", type: "int", nativeType: "integer", collation: null },
+   ],
    defaultCollation: "binary",
 };
 const statsResult = {
@@ -420,7 +424,7 @@ describe("tiers 3, 4 and 5 through the handler", () => {
       expect(admitted).toEqual(["examples"]);
    });
 
-   it("tier 5 adds the table's column metadata and stats", async () => {
+   it("tier 5 adds the columns' collations and the table's stats", async () => {
       tablesResult = [
          { resource: "sales.customers", columns: [{ name: "x", type: "int" }] },
       ];
@@ -432,9 +436,13 @@ describe("tiers 3, 4 and 5 through the handler", () => {
             tableName: "customers",
          }),
       );
-      expect(payload.tables[0].columnMetadata.columns[0].nativeType).toBe(
-         "integer",
-      );
+      expect(payload.tables[0].columns[0]).toEqual({
+         name: "x",
+         type: "int",
+         nativeType: "integer",
+         collation: null,
+      });
+      expect(payload.tables[0].defaultCollation).toBe("binary");
       expect(payload.tables[0].stats).toMatchObject({
          method: "catalog",
          rowCount: 12,
@@ -446,8 +454,10 @@ describe("tiers 3, 4 and 5 through the handler", () => {
          "sales",
          "sales.customers",
       ]);
+      // Read with the collations included.
+      expect(metadataArgs[0][6]).toEqual({ include: new Set(["collations"]) });
       // Never counts rows here: the stats route counts on request.
-      expect(metadataArgs[0][6]).toEqual({ countRows: false });
+      expect(statsArgs.at(-1)?.[6]).toEqual({ countRows: false });
    });
 
    it("tier 5 holds a query slot for each metadata read", async () => {
@@ -492,10 +502,14 @@ describe("tiers 3, 4 and 5 through the handler", () => {
             }),
          );
          expect(payload.tables[0].tableName).toBe("customers");
-         expect(payload.tables[0].columnMetadata).toBeUndefined();
+         expect(payload.tables[0].columns[0]).toEqual({
+            name: "x",
+            type: "int",
+         });
+         expect(payload.tables[0].defaultCollation).toBeUndefined();
          expect(payload.tables[0].stats.rowCount).toBe(12);
          expect(payload.warnings.join(" ")).toContain(
-            "column metadata of sales.customers did not read",
+            "columns' collations of sales.customers did not read",
          );
          // A driver's text never reaches the warning.
          expect(payload.warnings.join(" ")).not.toContain("10.0.0.5");

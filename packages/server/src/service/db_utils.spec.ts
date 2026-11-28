@@ -9,7 +9,8 @@ import { logger } from "../logger";
 import { normalizeQueryArray } from "../query_param_utils";
 import {
    extractErrorDataFromError,
-   forwardedTableMetadata,
+   forwardedTableCollations,
+   forwardedTableStats,
    getSchemasForConnection,
    listTablesForSchema,
    sqlInFilter,
@@ -1254,15 +1255,15 @@ describe("publisher proxy introspection", () => {
       expect(result).toEqual(schemas);
    });
 
-   it("forwards column-metadata and stats on the same path shape, relayed as host", async () => {
+   it("reads the remote's table with include=collations, relaying only its collation fields as host", async () => {
       stubFetch({
-         status: "answered",
          resource: "sales.orders",
-         method: "catalog",
+         source: '{"fields":[]}',
          asOf: "2026-11-28T00:00:00.000Z",
          columns: [
             {
                name: "email",
+               type: "string",
                nativeType: "STRING",
                collation: "bigquery:und:ci",
                sample: "a-row-value",
@@ -1271,20 +1272,17 @@ describe("publisher proxy introspection", () => {
          defaultCollation: "binary",
          rows: [{ email: "a-row-value" }],
       });
-      const metadata = await forwardedTableMetadata(
+      const collations = await forwardedTableCollations(
          conn,
          "sales",
          "sales.orders",
-         "column-metadata",
       );
       expect(lastRequest?.url).toBe(
-         "https://org.data.example.com/api/v0/environments/proj/connections/analytics/schemas/sales/tables/sales.orders/column-metadata",
+         "https://org.data.example.com/api/v0/environments/proj/connections/analytics/schemas/sales/tables/sales.orders?include=collations",
       );
       expect(lastRequest?.headers["Authorization"]).toBe("Bearer jwt-token");
-      // The remote's own fields, and nothing else it sends.
-      expect(metadata).toEqual({
-         status: "answered",
-         resource: "sales.orders",
+      // The remote's collation fields, and nothing else it sends.
+      expect(collations).toEqual({
          method: "host",
          asOf: "2026-11-28T00:00:00.000Z",
          columns: [
@@ -1296,7 +1294,18 @@ describe("publisher proxy introspection", () => {
          ],
          defaultCollation: "binary",
       });
+   });
 
+   it("reads a remote table answer with no collation fields as collationUnsupported", async () => {
+      stubFetch({ resource: "s.t", columns: [{ name: "a", type: "int" }] });
+      expect(await forwardedTableCollations(conn, "s", "s.t")).toMatchObject({
+         method: "host",
+         collationUnsupported:
+            "The remote connection does not report collations",
+      });
+   });
+
+   it("forwards stats on the same path shape, relayed as host", async () => {
       stubFetch({
          status: "answered",
          resource: "sales.orders",
@@ -1306,12 +1315,7 @@ describe("publisher proxy introspection", () => {
          bytes: 100,
          lastModified: null,
       });
-      const stats = await forwardedTableMetadata(
-         conn,
-         "sales",
-         "sales.orders",
-         "stats",
-      );
+      const stats = await forwardedTableStats(conn, "sales", "sales.orders");
       expect(lastRequest?.url).toEndWith("/tables/sales.orders/stats");
       expect(stats).toMatchObject({ method: "host", rowCount: 5, bytes: 100 });
    });
@@ -1330,24 +1334,30 @@ describe("publisher proxy introspection", () => {
             "alice",
          ],
          reason: "R".repeat(5_000),
+         collationUnsupported: "not read here",
          extra: "dropped",
       });
-      const out = (await forwardedTableMetadata(
-         conn,
-         "s",
-         "t",
-         "stats",
-      )) as Record<string, unknown>;
+      const out = (await forwardedTableStats(conn, "s", "t")) as Record<
+         string,
+         unknown
+      >;
       expect(out.rowCount).toBeUndefined();
       expect(out.bytes).toBeUndefined();
       expect(out.lastModified).toBeUndefined();
-      expect(out.defaultCollation).toBeUndefined();
       expect(out.extra).toBeUndefined();
+      expect(out.columns).toBeUndefined();
       expect(out.rowCountBand).toEqual({ low: 1, high: 2 });
-      expect(out.columns).toEqual([{ name: "a", nativeType: "INT" }]);
       expect(String(out.reason).length).toBeLessThanOrEqual(1_000);
       expect(JSON.stringify(out)).not.toContain("alice");
       expect(out.method).toBe("host");
+      const collations = (await forwardedTableCollations(
+         conn,
+         "s",
+         "t",
+      )) as unknown as Record<string, unknown>;
+      expect(collations.defaultCollation).toBeUndefined();
+      expect(collations.columns).toEqual([{ name: "a", nativeType: "INT" }]);
+      expect(JSON.stringify(collations)).not.toContain("alice");
    });
 
    it("refuses a remote answer larger than a metadata answer can be", async () => {
@@ -1356,9 +1366,9 @@ describe("publisher proxy introspection", () => {
             status: 200,
             headers: { "Content-Type": "application/json" },
          })) as unknown as typeof fetch;
-      await expect(
-         forwardedTableMetadata(conn, "s", "t", "stats"),
-      ).rejects.toThrow("larger than");
+      await expect(forwardedTableStats(conn, "s", "t")).rejects.toThrow(
+         "larger than",
+      );
    });
 
    it("reads only the first bytes of a remote's error answer", async () => {
@@ -1373,9 +1383,9 @@ describe("publisher proxy introspection", () => {
       });
       globalThis.fetch = (async () =>
          new Response(body, { status: 500 })) as unknown as typeof fetch;
-      await expect(
-         forwardedTableMetadata(conn, "s", "t", "stats"),
-      ).rejects.toThrow("(500)");
+      await expect(forwardedTableStats(conn, "s", "t")).rejects.toThrow(
+         "(500)",
+      );
       // A 50 MB body stops after a chunk or two, not read whole.
       expect(pulled).toBeLessThan(1024 * 1024);
    });
@@ -1386,7 +1396,7 @@ describe("publisher proxy introspection", () => {
          status: 404,
          body: "<pre>Cannot GET /x</pre>",
       });
-      const answer = await forwardedTableMetadata(conn, "s", "s.t", "stats");
+      const answer = await forwardedTableStats(conn, "s", "s.t");
       expect(answer).toMatchObject({
          status: "unsupported",
          method: "host",
@@ -1400,18 +1410,24 @@ describe("publisher proxy introspection", () => {
          status: 404,
          body: '{"code":404,"message":"Table s.t not found"}',
       });
-      await expect(
-         forwardedTableMetadata(conn, "s", "s.t", "column-metadata"),
-      ).rejects.toThrow("(404)");
+      await expect(forwardedTableCollations(conn, "s", "s.t")).rejects.toThrow(
+         "(404)",
+      );
    });
 
    it("answers nothing for a direct connection", async () => {
       expect(
-         await forwardedTableMetadata(
+         await forwardedTableStats(
             { name: "pg", type: "postgres" },
             "s",
             "s.t",
-            "stats",
+         ),
+      ).toBeUndefined();
+      expect(
+         await forwardedTableCollations(
+            { name: "pg", type: "postgres" },
+            "s",
+            "s.t",
          ),
       ).toBeUndefined();
    });

@@ -26,6 +26,9 @@ import {
 } from "../../errors";
 import type { QuerySlotHandle, QuerySlots } from "../../query_concurrency";
 import { withoutCatalogSuggestions } from "../../service/managed_catalog_scope";
+import type { components } from "../../api";
+
+type ApiTable = components["schemas"]["Table"];
 
 /** Tables returned when the caller does not ask for a specific number. */
 const DEFAULT_LIMIT = 20;
@@ -239,9 +242,16 @@ interface ResponseTable {
    tableName: string;
    tablePath: string;
    malloySource?: string;
-   columns: { name: string; type?: string }[];
+   columns: {
+      name: string;
+      type?: string;
+      nativeType?: string;
+      collation?: string | null;
+   }[];
    columnCount: number;
    score?: number;
+   defaultCollation?: string | null;
+   collationUnsupported?: string;
 }
 
 function toResponseTable(
@@ -271,7 +281,7 @@ function toResponseTable(
 const SEARCH_DATABASE_SCHEMA_DESCRIPTION = `Find the tables in a database connection, by plain-English description. Use it to model a database, or to check schema, table and column names. To search an existing model, use get_context.
 
 ## Drill down, one level at a time
-Supply what you know, omit the rest. No arguments lists the environments and their connections; + connectionName lists its schemas; + schemaName lists its tables (up to ${MAX_COLUMNS_PER_TABLE} columns each; add searchQuery to rank them); + tableName returns that one table with every column, its columnMetadata (native types, collations) and stats (rows, bytes).
+Supply what you know, omit the rest. No arguments lists the environments and their connections; + connectionName lists its schemas; + schemaName lists its tables (up to ${MAX_COLUMNS_PER_TABLE} columns each; add searchQuery to rank them); + tableName returns that one table with every column (its nativeType and collation too) and its stats (rows, bytes).
 
 ## Contract rules
 - Use connectionName, tablePath and column names exactly as returned.
@@ -722,17 +732,16 @@ async function describeTableTier(
    const described = [];
    // One after the other: one connection runs one statement at a time.
    for (const e of entities) {
-      described.push({
-         // No column cap: asking for one table is how you get all its columns.
-         ...toResponseTable(e, { maxColumns: Number.MAX_SAFE_INTEGER }),
-         ...(await tableMetadataOf(
+      described.push(
+         await describedTable(
             deps,
             tier,
-            e.resource,
+            // No column cap: asking for one table is how you get all its columns.
+            toResponseTable(e, { maxColumns: Number.MAX_SAFE_INTEGER }),
             packageName,
             metadataWarnings,
-         )),
-      });
+         ),
+      );
    }
    return jsonResource(uri, {
       environmentName,
@@ -751,52 +760,98 @@ async function describeTableTier(
 }
 
 /**
- * One table's column metadata and stats, through the connection resource's
- * metadata operations, each holding a query slot as the HTTP routes do.
- * Rows are never counted here (a connection whose stats count answers
- * `unsupported`); the stats route counts on request. Each read that fails
- * is left out and named in `warnings`, by a caller-safe reason only; the
- * table's names and types still answer.
+ * One table, described in full: its columns with their native types and
+ * collations and its default collation (a table read with
+ * `include=collations`), and its stats, each read holding a query slot as
+ * the HTTP routes do. Rows are never counted here (a connection whose stats
+ * count answers `unsupported`); the stats route counts on request. Each read
+ * that fails is left out and named in `warnings`, by a caller-safe reason
+ * only; the table's listed names and types still answer.
  */
-async function tableMetadataOf(
+async function describedTable(
    { connectionController, querySlots }: TierDeps,
    {
       environmentName,
       connectionName,
       schemaName,
    }: Extract<Tier, { tier: "table" }>,
-   resource: string,
+   table: ResponseTable,
    packageName: string | undefined,
    warnings: string[],
-): Promise<{ columnMetadata?: unknown; stats?: unknown }> {
-   const out: { columnMetadata?: unknown; stats?: unknown } = {};
-   const reads = [
-      ["columnMetadata", "column metadata", "getColumnMetadata"],
-      ["stats", "stats", "getTableStats"],
-   ] as const;
-   // One after the other: one connection runs one statement at a time.
-   for (const [key, label, method] of reads) {
+): Promise<ResponseTable & { stats?: unknown }> {
+   const withSlot = async <T>(
+      label: string,
+      read: () => Promise<T>,
+   ): Promise<T | undefined> => {
       let slot: QuerySlotHandle | undefined;
       try {
          slot = querySlots?.tryAcquire("mcp:searchDatabaseSchema");
-         out[key] = await connectionController[method](
-            environmentName,
-            connectionName,
-            schemaName,
-            resource,
-            packageName,
-            undefined,
-            { countRows: false },
-         );
+         return await read();
       } catch (error) {
          warnings.push(
-            `The ${label} of ${resource} did not read: ${metadataFailure(error)}`,
+            `The ${label} of ${table.tablePath} did not read: ${metadataFailure(error)}`,
          );
+         return undefined;
       } finally {
          slot?.release();
       }
-   }
-   return out;
+   };
+   // One after the other: one connection runs one statement at a time.
+   const read = await withSlot("columns' collations", () =>
+      connectionController.getTable(
+         environmentName,
+         connectionName,
+         schemaName,
+         table.tablePath,
+         packageName,
+         undefined,
+         { include: new Set(["collations"] as const) },
+      ),
+   );
+   const stats = await withSlot("stats", () =>
+      connectionController.getTableStats(
+         environmentName,
+         connectionName,
+         schemaName,
+         table.tablePath,
+         packageName,
+         undefined,
+         { countRows: false },
+      ),
+   );
+   return {
+      ...(read ? withCollationsOf(table, read) : table),
+      ...(stats !== undefined ? { stats } : {}),
+   };
+}
+
+/**
+ * `table` with a table read's collation fields: each listed column the read
+ * names gains its `nativeType` and `collation`; the table gains
+ * `defaultCollation` or `collationUnsupported`.
+ */
+function withCollationsOf(table: ResponseTable, read: ApiTable): ResponseTable {
+   const readColumns = read.columns ?? [];
+   return {
+      ...table,
+      columns: table.columns.map((c) => {
+         const own = readColumns.find((r) => r.name === c.name);
+         return own?.nativeType === undefined
+            ? c
+            : {
+                 ...c,
+                 nativeType: own.nativeType,
+                 ...(own.collation !== undefined
+                    ? { collation: own.collation }
+                    : {}),
+              };
+      }),
+      ...(read.collationUnsupported !== undefined
+         ? { collationUnsupported: read.collationUnsupported }
+         : read.defaultCollation !== undefined
+           ? { defaultCollation: read.defaultCollation }
+           : {}),
+   };
 }
 
 /** Most characters of a failure's reason a warning carries. */

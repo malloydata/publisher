@@ -3,7 +3,7 @@
 
 import { DuckDBInstance } from "@duckdb/node-api";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import type { Connection } from "@malloydata/malloy";
+import type { Connection, RunSQLOptions } from "@malloydata/malloy";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
@@ -62,6 +62,32 @@ async function thrown(run: () => Promise<unknown>): Promise<unknown> {
    }
 }
 
+const COLLATIONS = { include: new Set(["collations"] as const) };
+
+/**
+ * Whether a table read with `include=collations` gave no collations: it was
+ * refused, or it answered `collationUnsupported` with no column carrying a
+ * collation or a native type.
+ */
+async function noCollations(
+   read: () => Promise<{
+      collationUnsupported?: string;
+      columns?: { collation?: unknown; nativeType?: unknown }[];
+   }>,
+): Promise<boolean> {
+   try {
+      const table = await read();
+      return (
+         typeof table.collationUnsupported === "string" &&
+         (table.columns ?? []).every(
+            (c) => c.collation === undefined && c.nativeType === undefined,
+         )
+      );
+   } catch {
+      return true;
+   }
+}
+
 describe("ConnectionController metadata operations", () => {
    let duckdb: DuckDBConnection;
    // In-memory DuckDB instances are shared in process: a schema of its own.
@@ -83,26 +109,60 @@ describe("ConnectionController metadata operations", () => {
       setAccessRecordSink(undefined);
    });
 
-   it("qualifies a bare table name by its schema on a direct connection", async () => {
+   it("adds collations to a table read only when asked, and reads nothing more without", async () => {
       const { controller } = controllerOn(
          { name: "warehouse", type: "duckdb" },
          duckdb,
       );
-      const metadata = await controller.getColumnMetadata(
+      const sent: string[] = [];
+      const runSQL = duckdb.runSQL.bind(duckdb);
+      const spy = sinon
+         .stub(duckdb, "runSQL")
+         .callsFake(async (sql: string, options?: RunSQLOptions) => {
+            sent.push(sql);
+            return runSQL(sql, options);
+         });
+      const plain = await controller.getTable("e", "warehouse", S, `${S}.t`);
+      expect(plain).not.toHaveProperty("method");
+      expect(plain).not.toHaveProperty("defaultCollation");
+      expect(plain.columns?.[0]).not.toHaveProperty("nativeType");
+      expect(sent.some((q) => /duckdb_tables|duckdb_views/.test(q))).toBe(
+         false,
+      );
+      const withCollations = await controller.getTable(
          "e",
          "warehouse",
          S,
-         "t",
+         `${S}.t`,
+         undefined,
+         undefined,
+         { include: new Set(["collations"] as const) },
       );
-      expect(metadata).toMatchObject({
-         status: "answered",
+      spy.restore();
+      expect(withCollations).toMatchObject({
          resource: `${S}.t`,
          method: "catalog",
-         columns: [
-            { name: "id", nativeType: "INTEGER", collation: null },
-            { name: "name", nativeType: "VARCHAR", collation: "binary" },
-         ],
+         defaultCollation: "binary",
       });
+      expect(withCollations.columns).toEqual([
+         expect.objectContaining({
+            name: "id",
+            type: plain.columns?.[0].type,
+            nativeType: "INTEGER",
+            collation: null,
+         }),
+         expect.objectContaining({
+            name: "name",
+            nativeType: "VARCHAR",
+            collation: "binary",
+         }),
+      ]);
+      // Without the include, the table is the plain read, field for field.
+      const { method, asOf, defaultCollation, ...rest } = withCollations;
+      void method;
+      void asOf;
+      void defaultCollation;
+      expect(rest.source).toBe(plain.source);
    });
 
    it("writes an ungated access record for a counted stats answer only", async () => {
@@ -124,7 +184,15 @@ describe("ConnectionController metadata operations", () => {
          { identity: { caller: "alice" } },
       );
       expect(stats).toMatchObject({ method: "counted", rowCount: 2 });
-      await controller.getColumnMetadata("e", "warehouse", S, `${S}.t`);
+      await controller.getTable(
+         "e",
+         "warehouse",
+         S,
+         `${S}.t`,
+         undefined,
+         undefined,
+         { include: new Set(["collations"] as const) },
+      );
       const declined = await controller.getTableStats(
          "e",
          "warehouse",
@@ -250,25 +318,49 @@ describe("a locked environment DuckDB connection's metadata reads", () => {
          await controller.getTableStats("e", "shared_duckdb", "main", "t1"),
       ).toMatchObject({ status: "answered", method: "counted", rowCount: 1 });
       expect(
-         await controller.getColumnMetadata("e", "shared_duckdb", "main", "v1"),
-      ).toMatchObject({ status: "answered" });
+         await controller.getTable(
+            "e",
+            "shared_duckdb",
+            "main",
+            "v1",
+            undefined,
+            undefined,
+            COLLATIONS,
+         ),
+      ).toMatchObject({
+         method: "catalog",
+         collationUnsupported: "Collations are not read for a view",
+         columns: [{ name: "x", nativeType: "INTEGER" }],
+      });
       expect(
          await controller.getTableStats("e", "shared_duckdb", "main", "v1"),
       ).toMatchObject({ status: "unsupported" });
    });
 
-   it("never reads a file, inside or outside the root, by a path", async () => {
+   it("never reads a file's stats or collations, inside or outside the root, by a path", async () => {
       for (const path of [
          "inside.csv",
          `"${join(envRootOf(root), "inside")}".csv`,
          `"${join(outside, "secret")}".csv`,
       ]) {
-         for (const read of ["getTableStats", "getColumnMetadata"] as const) {
-            const error = await thrown(() =>
-               controller[read]("e", "shared_duckdb", "main", path),
-            );
-            expect(error).toBeInstanceOf(TableNotFoundError);
-         }
+         expect(
+            await thrown(() =>
+               controller.getTableStats("e", "shared_duckdb", "main", path),
+            ),
+         ).toBeInstanceOf(TableNotFoundError);
+         expect(
+            await noCollations(() =>
+               controller.getTable(
+                  "e",
+                  "shared_duckdb",
+                  "main",
+                  path,
+                  undefined,
+                  undefined,
+                  COLLATIONS,
+               ),
+            ),
+         ).toBe(true);
       }
    });
 
@@ -278,15 +370,26 @@ describe("a locked environment DuckDB connection's metadata reads", () => {
          "information_schema.tables",
          "duckdb_settings",
       ]) {
-         for (const read of ["getTableStats", "getColumnMetadata"] as const) {
-            const error = await thrown(() =>
-               controller[read]("e", "shared_duckdb", "main", path),
-            );
-            expect(
-               error instanceof BadRequestError ||
-                  error instanceof TableNotFoundError,
-            ).toBe(true);
-         }
+         const error = await thrown(() =>
+            controller.getTableStats("e", "shared_duckdb", "main", path),
+         );
+         expect(
+            error instanceof BadRequestError ||
+               error instanceof TableNotFoundError,
+         ).toBe(true);
+         expect(
+            await noCollations(() =>
+               controller.getTable(
+                  "e",
+                  "shared_duckdb",
+                  "main",
+                  path,
+                  undefined,
+                  undefined,
+                  COLLATIONS,
+               ),
+            ),
+         ).toBe(true);
       }
    });
 });
@@ -369,7 +472,18 @@ describe.skipIf(!PG_URL)(
          rmSync(root, { recursive: true, force: true });
       });
 
-      it("answers a table in main", async () => {
+      it("answers a table in main, with collations when asked", async () => {
+         expect(
+            await controller.getTable(
+               "e",
+               "lake",
+               "main",
+               "orders",
+               undefined,
+               undefined,
+               COLLATIONS,
+            ),
+         ).toMatchObject({ method: "catalog", defaultCollation: "binary" });
          expect(
             await controller.getTableStats("e", "lake", "main", "orders"),
          ).toMatchObject({ status: "answered", rowCount: 40 });
@@ -381,27 +495,46 @@ describe.skipIf(!PG_URL)(
                controller.getTable("e", "lake", "materialized", "gated"),
             ),
          ).toBeDefined();
-         for (const read of ["getTableStats", "getColumnMetadata"] as const) {
-            const error = await thrown(() =>
-               controller[read]("e", "lake", "materialized", "gated"),
-            );
-            expect(error).toBeInstanceOf(BadRequestError);
-            expect(String((error as Error).message)).not.toContain("1713");
-         }
+         const error = await thrown(() =>
+            controller.getTableStats("e", "lake", "materialized", "gated"),
+         );
+         expect(error).toBeInstanceOf(BadRequestError);
+         expect(String((error as Error).message)).not.toContain("1713");
+         expect(
+            await noCollations(() =>
+               controller.getTable(
+                  "e",
+                  "lake",
+                  "materialized",
+                  "gated",
+                  undefined,
+                  undefined,
+                  COLLATIONS,
+               ),
+            ),
+         ).toBe(true);
       });
 
       it("refuses the DuckLake metadata catalog", async () => {
-         for (const read of ["getTableStats", "getColumnMetadata"] as const) {
-            const error = await thrown(() =>
-               controller[read](
+         const path = `__ducklake_metadata_lake.${schema}.ducklake_table`;
+         expect(
+            await thrown(() =>
+               controller.getTableStats("e", "lake", "x", path),
+            ),
+         ).toBeInstanceOf(BadRequestError);
+         expect(
+            await noCollations(() =>
+               controller.getTable(
                   "e",
                   "lake",
                   "x",
-                  `__ducklake_metadata_lake.${schema}.ducklake_table`,
+                  path,
+                  undefined,
+                  undefined,
+                  COLLATIONS,
                ),
-            );
-            expect(error).toBeInstanceOf(BadRequestError);
-         }
+            ),
+         ).toBe(true);
       });
    },
 );

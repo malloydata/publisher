@@ -7,10 +7,9 @@ import { BadRequestError } from "../errors";
 import { logger } from "../logger";
 import { CONNECTION_DIALECTS } from "./dialects";
 import type {
-   ApiTableColumnMetadata,
    ApiTableStats,
+   ForwardedCollations,
    Introspector,
-   TableMetadataOperation,
 } from "./dialects/types";
 import {
    assertSafeSqlIdentifier,
@@ -395,20 +394,30 @@ export async function listTablesForSchema(
 }
 
 /**
- * A table's column metadata or stats from the server a connection forwards
- * to (the `publisher` type), or undefined for a direct connection, which
- * Publisher's own catalog reads answer.
+ * A table's stats from the server a connection forwards to (the `publisher`
+ * type), or undefined for a direct connection, which Publisher's own catalog
+ * reads answer.
  */
-export async function forwardedTableMetadata(
+export async function forwardedTableStats(
    connection: ApiConnection,
    schemaName: string,
    tablePath: string,
-   operation: TableMetadataOperation,
-): Promise<ApiTableColumnMetadata | ApiTableStats | undefined> {
-   const forward = introspectorFor(connection).tableMetadata;
-   return forward
-      ? forward(connection, schemaName, tablePath, operation)
-      : undefined;
+): Promise<ApiTableStats | undefined> {
+   const forward = introspectorFor(connection).tableStats;
+   return forward ? forward(connection, schemaName, tablePath) : undefined;
+}
+
+/**
+ * A table's columns with their collations from the server a connection
+ * forwards to, or undefined for a direct connection.
+ */
+export async function forwardedTableCollations(
+   connection: ApiConnection,
+   schemaName: string,
+   tablePath: string,
+): Promise<ForwardedCollations | undefined> {
+   const forward = introspectorFor(connection).tableCollations;
+   return forward ? forward(connection, schemaName, tablePath) : undefined;
 }
 
 const AZURE_SUPPORTED_SCHEMES = ["https://", "http://", "abfss://", "az://"];
