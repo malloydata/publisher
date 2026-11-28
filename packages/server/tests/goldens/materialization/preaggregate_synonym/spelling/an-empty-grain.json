@@ -1,0 +1,8 @@
+{
+  "rollups": [],
+  "refused": [],
+  "gate": [
+    "m.malloy: Measure `total` declares `#@ preaggregate` with an empty grain (`grain=\"\"`). Name at least one dimension, or remove the annotation. [rollup-invalid]"
+  ],
+  "findings": []
+}

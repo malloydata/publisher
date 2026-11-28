@@ -18,6 +18,7 @@ import type { components } from "../../../api";
 import type { IncrementalDeclaration } from "./incremental";
 import type { MaterializePlan, TablePlan } from "./table_plans";
 import type { BuildPlan } from "./types";
+import type { UpstreamSchemaReadings } from "./upstream_schemas";
 
 type RefusedReason = components["schemas"]["RefusedSource"]["reason"];
 
@@ -46,11 +47,12 @@ export interface SourceBuild {
 /**
  * A planned table as plain data: its {@link TablePlan} less the compiled
  * source, its build target and the rollup's over-stored-base compile, which
- * hold the compiler that planned them.
+ * hold the compiler that planned them, and its column origins, which only a
+ * build on the planning thread reads.
  */
 export type TablePlanData = DistributiveOmit<
    TablePlan,
-   "source" | "target" | "overStoredBase"
+   "source" | "target" | "overStoredBase" | "columnOrigins"
 > & {
    /** The planned source's name: the author's, for a `#(materialize)` table. */
    name: string;
@@ -178,6 +180,8 @@ export interface PackagePlan<Finding = unknown> {
    connectionDigests: Record<string, string>;
    /** Each connection's configured type, by name (see `CompiledBuildPlan`). */
    connectionTypes: Record<string, string>;
+   /** The connections configured `managed` (see `CompiledBuildPlan`). */
+   managedConnections: string[];
    /**
     * Every connection a persist source builds on, including sources the plan
     * skipped (a connection that did not resolve) or refused, so a connection
@@ -188,6 +192,13 @@ export interface PackagePlan<Finding = unknown> {
    versionScoped: boolean;
    /** What each moved source's address folds in, by sourceID. */
    tableFolds: Record<string, string>;
+   /**
+    * Each table the plan's sources read with its columns' native types, as
+    * this plan's load read them (see `CompiledBuildPlan.upstreamSchemas`):
+    * every address folds them in, and a run reuses them so its addresses
+    * are its load's. Empty: none read.
+    */
+   upstreamSchemas: UpstreamSchemaReadings;
    /** Each planned source's content address, or why it has none, by sourceID. */
    addresses: Record<string, string | { unaddressable: string }>;
    /**
@@ -214,10 +225,28 @@ export interface PackagePlan<Finding = unknown> {
    /** The `#(materialize)` plans, by the author's sourceID. */
    materializePlans: Record<string, MaterializePlan>;
    /**
+    * The planned tables stored as of their build (`storedAsOfBuild`: a v1
+    * `#@ persist`, persisted view or query whose build reads the current
+    * time), by sourceID: each one's name, model and where it reads the clock.
+    */
+   asOfBuild?: Record<string, AsOfBuildSource>;
+   /** See `CompiledBuildPlan.accessReads`. */
+   accessReads?: readonly string[];
+   /** See `CompiledBuildPlan.stringCapabilityReads`. */
+   stringCapabilityReads?: Readonly<Record<string, string>>;
+   /**
     * The declarations this derivation refused for eligibility, counted by
     * reason, for the caller to record: deriving a plan counts nothing.
     */
    eligibilityRefused: EligibilityRefusals;
+}
+
+/** A planned table stored as of its build: see {@link PackagePlan.asOfBuild}. */
+export interface AsOfBuildSource {
+   name: string;
+   modelPath?: string;
+   /** Where its build reads the current time, in the author's words. */
+   reads: string[];
 }
 
 /** Eligibility refusals, counted by reason. */

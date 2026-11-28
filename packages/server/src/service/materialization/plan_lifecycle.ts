@@ -15,6 +15,7 @@
 import type { PackageAnnotationFinding } from "../annotation_reader";
 import { components } from "../../api";
 import { getPersistCollisionEnforce } from "../../config";
+import { errorCodeOf } from "../../error_code";
 import { BuildPlanRefreshingError } from "../../errors";
 import { logger } from "../../logger";
 import {
@@ -25,6 +26,7 @@ import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
 import { errMessage } from "../../utils";
 import type { BuildPlanPackage } from "./plan/build_plan";
 import type {
+   AsOfBuildSource,
    DatabaseSourceEligibility,
    PackagePlan,
    PersistedViewName,
@@ -45,6 +47,7 @@ import type { IncrementalPolicySource } from "./plan/incremental_policy";
 import type { MaterializePlan } from "./domain/table_plans";
 import type { IncrementalDeclaration } from "./domain/incremental";
 import type { BuildPlan } from "./domain/types";
+import type { UpstreamSchemaReadings } from "./domain/upstream_schemas";
 
 type ApiPackage = components["schemas"]["Package"];
 
@@ -89,6 +92,20 @@ interface PlanRecord {
     * sources' included.
     */
    buildConnectionNames: ReadonlySet<string>;
+   /** See PackagePlan.asOfBuild. */
+   asOfBuild: Readonly<Record<string, AsOfBuildSource>>;
+   /** See PackagePlan.upstreamSchemas. */
+   upstreamSchemas: UpstreamSchemaReadings;
+   /** Addresses not served while this record serves (see withdraw). */
+   withdrawn: ReadonlySet<string>;
+   /**
+    * The addresses in `withdrawn` taken out because a read of an upstream
+    * they are built from failed, so whether it changed is not known (see
+    * withdraw).
+    */
+   withdrawnUnread: ReadonlySet<string>;
+   /** See PackagePlan.stringCapabilityReads. */
+   stringCapabilityReads: Readonly<Record<string, string>>;
 }
 
 /** A record holding nothing: no plan, both eligibilities unknown. */
@@ -106,6 +123,11 @@ const EMPTY_RECORD: PlanRecord = {
    incrementalDeclarations: {},
    persistedViews: {},
    buildConnectionNames: new Set(),
+   asOfBuild: {},
+   upstreamSchemas: {},
+   withdrawn: new Set(),
+   withdrawnUnread: new Set(),
+   stringCapabilityReads: {},
 };
 
 /**
@@ -152,6 +174,10 @@ export class PlanLifecycle {
     * or crash), which a retry can clear, rather than in the plan compute.
     */
    private refreshFailedTransiently = false;
+   /** Addresses every derived record starts withdrawn (see {@link holdWithdrawn}). */
+   private heldWithdrawn: ReadonlySet<string> = new Set();
+   /** The held addresses withdrawn as unread (see {@link holdWithdrawn}). */
+   private heldWithdrawnUnread: ReadonlySet<string> = new Set();
    /**
     * Set when a connection edit makes the plan stale, and resolved once a
     * re-derivation started after the latest edit has finished.
@@ -232,6 +258,26 @@ export class PlanLifecycle {
    get persistedViews(): Record<string, PersistedViewName> {
       return this.serving().persistedViews;
    }
+   /**
+    * The readings of the tables the plan's sources read, as its load read
+    * them (PackagePlan.upstreamSchemas): a run reuses them, so it addresses
+    * each source as the load did.
+    */
+   get upstreamSchemas(): UpstreamSchemaReadings {
+      return this.serving().upstreamSchemas;
+   }
+   /**
+    * What the plan in force judged each unbound upstream's compared strings
+    * by (PackagePlan.stringCapabilityReads), the same object until the plan
+    * is derived again.
+    */
+   get stringCapabilityReads(): Readonly<Record<string, string>> {
+      return this.serving().stringCapabilityReads;
+   }
+   /** See PackagePlan.asOfBuild. */
+   get asOfBuild(): Readonly<Record<string, AsOfBuildSource>> {
+      return this.serving().asOfBuild;
+   }
 
    // Test seams, and `Package`'s own setters for a spec that isolates a
    // filter: each replaces the record in force with one changed field.
@@ -257,6 +303,97 @@ export class PlanLifecycle {
       databaseSourceEligibility: DatabaseSourceEligibility | undefined,
    ) {
       this.patch({ databaseSourceEligibility });
+   }
+
+   /**
+    * Stop serving the stored tables of `sourceIDs` (the addresses they are
+    * at) while this record keeps serving, so their queries answer live. For
+    * a failed reload whose refetch found these sources' upstream columns
+    * changed (`Package.withdrawChangedUpstreams`); the next derivation
+    * replaces the record, unless {@link holdWithdrawn} carries them into it. The bindings stay as they are, so the served copy
+    * is not recompiled (its files no longer compile against the refetched
+    * schemas): each query's pin leaves the withdrawn tables out
+    * (`domain/binding.ts`, `Snapshot.withdrawn`).
+    *
+    * `unread` are the sources whose upstream that refetch could not read,
+    * so whether it changed is not known: withdrawn too, and recorded as
+    * unread ({@link withdrawnUnread}). They REPLACE the unread set the
+    * record held, so a later refetch that reads an upstream and finds it
+    * unchanged returns its tables to serving; an address withdrawn as
+    * changed stays withdrawn as changed, and a source in both is withdrawn
+    * as changed.
+    */
+   withdraw(
+      sourceIDs: readonly string[],
+      unread: readonly string[] = [],
+   ): void {
+      const record = this.state.serving;
+      if (!record) return;
+      if (
+         sourceIDs.length === 0 &&
+         unread.length === 0 &&
+         record.withdrawnUnread.size === 0
+      ) {
+         return;
+      }
+      const addresses = (ids: readonly string[]) =>
+         ids.flatMap((id) => {
+            const address = record.plan?.sources[id]?.sourceEntityId;
+            return address ? [address] : [];
+         });
+      // Withdrawn as changed, before or now: stays so, whatever is unread.
+      const changed = new Set([
+         ...[...record.withdrawn].filter((a) => !record.withdrawnUnread.has(a)),
+         ...addresses(sourceIDs),
+      ]);
+      const withdrawnUnread = new Set(
+         addresses(unread).filter((a) => !changed.has(a)),
+      );
+      const withdrawn = new Set([...changed, ...withdrawnUnread]);
+      const serving: PlanRecord = { ...record, withdrawn, withdrawnUnread };
+      this.state = {
+         ...this.state,
+         serving,
+         ...(this.state.current === record ? { current: serving } : {}),
+         ...(this.state.lastGood === record ? { lastGood: serving } : {}),
+      };
+   }
+
+   /** The addresses {@link withdraw} took out of serving. */
+   get withdrawn(): ReadonlySet<string> {
+      return this.serving().withdrawn;
+   }
+
+   /**
+    * The addresses in {@link withdrawn} taken out because their upstream
+    * could not be read, so whether it changed is not known.
+    */
+   get withdrawnUnread(): ReadonlySet<string> {
+      return this.serving().withdrawnUnread;
+   }
+
+   /** Whether {@link holdWithdrawn} holds anything now. */
+   get holdingWithdrawn(): boolean {
+      return this.heldWithdrawn.size > 0;
+   }
+
+   /**
+    * Carry the addresses withdrawn now into every record derived from here
+    * on (`hold` true), or stop carrying them (`hold` false). A package that
+    * serves a model kept over an upstream table that changed
+    * (`Package.keepLastGoodModels`) holds them, so a derivation in the
+    * meantime (a connection edit, a rebind's incompatibility) cannot hand
+    * the stored tables built from that upstream back to serving while it is
+    * still changed (or, for one withdrawn as unread, still not known to be
+    * unchanged). Released only once nothing it protects remains: every
+    * file compiles again and a read of the upstream succeeds
+    * (`Package.reloadAllModels`).
+    */
+   holdWithdrawn(hold: boolean): void {
+      this.heldWithdrawn = hold ? new Set(this.withdrawn) : new Set();
+      this.heldWithdrawnUnread = hold
+         ? new Set(this.withdrawnUnread)
+         : new Set();
    }
 
    /** The plan bindings are matched against: the current one, else the last good one. */
@@ -322,7 +459,7 @@ export class PlanLifecycle {
             `Failed to compute build plan for package ${this.owner.packageName()}`,
             {
                packageName: this.owner.packageName(),
-               error: errMessage(err),
+               code: errorCodeOf(err),
             },
          );
          return undefined;
@@ -354,6 +491,11 @@ export class PlanLifecycle {
          incrementalDeclarations: outcome.incrementalDeclarations,
          persistedViews: outcome.persistedViews,
          buildConnectionNames: new Set(outcome.buildConnectionNames),
+         asOfBuild: outcome.asOfBuild ?? {},
+         upstreamSchemas: outcome.upstreamSchemas ?? {},
+         withdrawn: new Set(this.heldWithdrawn),
+         withdrawnUnread: new Set(this.heldWithdrawnUnread),
+         stringCapabilityReads: outcome.stringCapabilityReads ?? {},
       };
    }
 

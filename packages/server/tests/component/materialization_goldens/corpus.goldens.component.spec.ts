@@ -26,24 +26,15 @@
  *    UPDATE_GOLDENS=1 bun test --timeout 200000 tests/component/materialization_goldens
  */
 
-import {
-   FixedConnectionMap,
-   Runtime,
-   type URLReader,
-} from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { pathToFileURL } from "url";
 import {
-   collectModelBuildPlan,
    derivePackagePlan,
-   finishBuildPlan,
-   emptyBuildPlanParts,
    type FinishedBuildPlan,
 } from "../../../src/service/materialization/plan/build_plan";
-import { overlayKey } from "../../../src/service/overlay_key";
+import { planCorpusModel } from "../../../src/test_helpers/corpus_plan";
 import {
    closeCorpus,
    type CorpusModel,
@@ -68,90 +59,43 @@ import {
 } from "./golden_files";
 import { Normalizer } from "./normalize";
 
-/** The prefix the corpus gives a hammer model's in-memory URL. */
-const HAMMER_URL = "file:///hammer/";
+/** A compile error's first diagnostic line (`line 3: …`), if it has one. */
+function firstDiagnostic(message: string): string | undefined {
+   return message.split("\n").find((l) => /^line \d+:/.test(l));
+}
 
 interface Planned {
    plan: string;
    build: string | undefined;
 }
 
-/** A reader over `files`, with `overlay` (keyed by `overlayKey`) in front. */
-function readerOf(
-   files: ReadonlyMap<string, string>,
-   overlay: ReadonlyMap<string, string> = new Map(),
-): URLReader {
-   return {
-      readURL: async (url: URL) => {
-         const text = overlay.get(overlayKey(url)) ?? files.get(url.href);
-         if (text === undefined) throw new Error(`not found: ${url.href}`);
-         return text;
-      },
-   };
-}
-
 /**
- * Plan one corpus model as a package load plans a model, under `root`: its
- * files are rehomed from the corpus's `file:///hammer/` URLs to real paths,
- * so the companion URLs the planner derives from a package path agree on
- * every platform.
+ * Plan one corpus model as a package load plans a model, under `root`
+ * (`planCorpusModel`), and render its goldens.
  */
 async function planModel(model: CorpusModel, root: string): Promise<Planned> {
    const normalizer = new Normalizer().addRoot(root, "<hammer>");
-   const rehome = (url: string) =>
-      pathToFileURL(path.join(root, ...url.slice(HAMMER_URL.length).split("/")))
-         .href;
-   const files = new Map(
-      [...model.files].map(([url, text]) => [rehome(url), text] as const),
-   );
-   const relative = model.entry.slice(HAMMER_URL.length).split("/");
-   const packagePath = path.join(root, relative[0]);
-   const modelPath = relative.slice(1).join("/");
-   const entry = new URL(rehome(model.entry));
-   const connections = new FixedConnectionMap(
-      new Map([...model.connections]),
-      [...model.connections.keys()][0],
-   );
    const generated = new GeneratedFiles();
-   const runtimeOver = (overlay?: ReadonlyMap<string, string>) =>
-      new Runtime({ urlReader: readerOf(files, overlay), connections });
    let compiled: FinishedBuildPlan;
    try {
-      const runtime = runtimeOver();
-      const materializer = runtime.loadModel(entry);
-      const malloyModel = await materializer.getModel();
-      const parts = emptyBuildPlanParts();
-      await collectModelBuildPlan(parts, {
-         modelPath,
-         packagePath,
-         materializer,
-         malloyModel,
-         runtime,
-         getRuntime: async (overlay) => {
-            generated.addAll(overlay);
-            return {
-               runtime: runtimeOver(overlay),
-               importBaseURL: new URL(".", entry),
-            };
-         },
-      });
-      const connectionDigests: Record<string, string> = {};
-      for (const [name, c] of model.connections) {
-         connectionDigests[name] = await c.getDigest();
-      }
-      // As a package's plan is: each `name=` its own table, before anything
-      // reads an address, and every author collision refused.
-      compiled = finishBuildPlan(parts, {
-         connectionDigests,
-         connections: new Map([...model.connections]),
-         versionScoped: false,
-         keepIncrementalUnbuildable: true,
-      });
+      compiled = await planCorpusModel(model, root, (overlay) =>
+         generated.addAll(overlay),
+      );
    } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return {
          plan: JSON.stringify(
-            { compileError: normalizer.text(message.split("\n")[0]) },
+            {
+               compileError: normalizer.text(message.split("\n")[0]),
+               // The first diagnostic, so a change of cause is a golden diff.
+               ...(firstDiagnostic(message)
+                  ? {
+                       firstDiagnostic: normalizer.text(
+                          firstDiagnostic(message)!,
+                       ),
+                    }
+                  : {}),
+            },
             null,
             2,
          ),

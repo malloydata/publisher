@@ -1,0 +1,498 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The BigQuery dialect's collation reads: a project's collated datasets
+ * (read region-qualified from `INFORMATION_SCHEMA`), the types of the tables
+ * a query reads, and a dataset's tables with their collated columns and
+ * `STRUCT` fields, each through the CatalogIO. A column's collation is read
+ * from the catalog, never from a query, so BigQuery is read query-wide.
+ *
+ * The reads are kept in a map the caller holds per loaded model's runtime
+ * and bind (`admission_lookup.ts`, `source_capability.ts`), for as long as
+ * that bind serves; nothing expires on a clock. This module keeps none.
+ */
+
+import { quoteIdentifier } from "../../../quoting";
+import {
+   type BigQueryBuildUnread,
+   bigqueryCollatedSql,
+} from "../../domain/collation";
+import type { CatalogIO } from "./catalog_io";
+
+/**
+ * `run`'s answer, read once per `parts` in `byKey` (the reads of one runtime
+ * and bind, which the caller keeps); a failed read is kept too, and answers
+ * live until the next bind. Nothing expires on a clock: a catalog changed in
+ * place is read again at the next bind (`source_capability.ts` reads it at
+ * every bind for the lookups).
+ */
+function bigqueryProbeOnce<T>(
+   byKey: Map<string, Promise<unknown>>,
+   parts: readonly (string | undefined)[],
+   run: () => Promise<T>,
+): Promise<T> {
+   const key = JSON.stringify(parts);
+   let p = byKey.get(key) as Promise<T> | undefined;
+   if (!p) {
+      // Bounded: at most this many entries per bind.
+      if (byKey.size >= 1000) byKey.clear();
+      p = run();
+      p.catch(() => undefined);
+      byKey.set(key, p);
+   }
+   return p;
+}
+
+/** A name segment quoted as `io`'s dialect quotes it (BigQuery's backquotes). */
+function bqName(io: CatalogIO, segment: string): string {
+   return quoteIdentifier(segment, io.dialectName);
+}
+
+/**
+ * A BigQuery catalog predicate: `collation_name` names a collation. BigQuery
+ * reports an uncollated column's as the string `'NULL'`, not as NULL, so
+ * that (and NULL and `''`) reads as none: the same rule a build's contract
+ * capture records by (`bigqueryColumnCollation`).
+ */
+const BQ_COLLATED = bigqueryCollatedSql("collation_name");
+
+/** Most datasets one project-wide read lists before it proves nothing. */
+const MAX_PROJECT_DATASETS = 10000;
+
+/**
+ * The datasets of BigQuery project `project` in region `location` that hold
+ * a table with a collated column or `STRUCT` field (an empty set: none
+ * does), or undefined when there are more than {@link MAX_PROJECT_DATASETS}.
+ * One region-qualified `INFORMATION_SCHEMA` query over `COLUMNS` and
+ * `COLUMN_FIELD_PATHS` (the region in lower case, as BigQuery's
+ * documentation writes it: `region-us`), billed on demand at least 10 MB for
+ * each view it reads, run in that region.
+ */
+async function bigqueryCollatedDatasets(
+   io: CatalogIO,
+   project: string,
+   location: string,
+): Promise<ReadonlySet<string> | undefined> {
+   const schema = `${bqName(io, project)}.${bqName(io, `region-${location.toLowerCase()}`)}.INFORMATION_SCHEMA`;
+   const found = await io.completeRows(
+      `SELECT DISTINCT table_schema FROM (SELECT table_schema FROM ${schema}.COLUMNS WHERE ${BQ_COLLATED} UNION ALL SELECT table_schema FROM ${schema}.COLUMN_FIELD_PATHS WHERE ${BQ_COLLATED}) LIMIT ${MAX_PROJECT_DATASETS + 1}`,
+   );
+   if (found.length > MAX_PROJECT_DATASETS) return undefined;
+   return new Set(found.map((r) => String(r.table_schema)));
+}
+
+/** A string literal for BigQuery SQL. */
+function bqString(s: string): string {
+   return `'${s.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+}
+
+/**
+ * The type (`BASE TABLE`, `VIEW`, …) of each of `tables` (dataset, name) that
+ * a region-qualified `INFORMATION_SCHEMA.TABLES` read of `project` in
+ * `location` sees, by `dataset.name`; a table it does not see is absent.
+ * One query, filtered to those tables, billed at least 10 MB.
+ */
+async function bigqueryTableTypes(
+   io: CatalogIO,
+   project: string,
+   location: string,
+   tables: readonly { dataset: string; name: string }[],
+): Promise<ReadonlyMap<string, string>> {
+   const schema = `${bqName(io, project)}.${bqName(io, `region-${location.toLowerCase()}`)}.INFORMATION_SCHEMA`;
+   // A dataset or table name holds no dot, so `dataset.table` names one.
+   const wanted = tables
+      .map((t) => bqString(`${t.dataset}.${t.name}`))
+      .join(", ");
+   const found = await io.completeRows(
+      `SELECT table_schema, table_name, table_type FROM ${schema}.TABLES WHERE CONCAT(table_schema, '.', table_name) IN (${wanted})`,
+   );
+   return new Map(
+      found.map((r) => [
+         `${String(r.table_schema)}.${String(r.table_name)}`,
+         String(r.table_type),
+      ]),
+   );
+}
+
+/** What one dataset's read sees of a table: its type and collated paths. */
+interface DatasetTable {
+   readonly type: string;
+   readonly collated: ReadonlyMap<string, string>;
+}
+
+/**
+ * Every table of BigQuery dataset `dataset` (`project.dataset`, or a dataset
+ * of the job's own project) the read sees, with its type and its collated
+ * columns and `STRUCT` fields by path. One `INFORMATION_SCHEMA` query over
+ * `TABLES`, `COLUMNS` and `COLUMN_FIELD_PATHS`, billed at least 10 MB for
+ * each.
+ */
+async function bigqueryDatasetTables(
+   io: CatalogIO,
+   dataset: string,
+): Promise<ReadonlyMap<string, DatasetTable>> {
+   const parts = bqPathSegments(dataset);
+   if (parts.length > 2 || parts.some((p) => p === "")) {
+      throw new Error("not a dataset");
+   }
+   const schema = `${parts.map((p) => bqName(io, p)).join(".")}.INFORMATION_SCHEMA`;
+   const found = await io.completeRows(
+      `SELECT table_name, table_type, '' AS path, '' AS collation_name FROM ${schema}.TABLES UNION ALL SELECT table_name, '' AS table_type, column_name AS path, collation_name FROM ${schema}.COLUMNS WHERE ${BQ_COLLATED} UNION ALL SELECT table_name, '' AS table_type, field_path AS path, collation_name FROM ${schema}.COLUMN_FIELD_PATHS WHERE ${BQ_COLLATED}`,
+   );
+   const types = new Map<string, string>();
+   const collated = new Map<string, Map<string, string>>();
+   for (const r of found) {
+      const table = String(r.table_name);
+      const path = String(r.path ?? "");
+      if (path === "") {
+         types.set(table, String(r.table_type));
+         continue;
+      }
+      let cols = collated.get(table);
+      if (!cols) {
+         cols = new Map();
+         collated.set(table, cols);
+      }
+      cols.set(path, String(r.collation_name));
+   }
+   const out = new Map<string, DatasetTable>();
+   for (const [table, type] of types) {
+      out.set(table, { type, collated: collated.get(table) ?? new Map() });
+   }
+   return out;
+}
+
+/**
+ * Most distinct datasets whose own `INFORMATION_SCHEMA` is read, one query
+ * each, in place of the project-wide region reads (two queries per project
+ * and region however many datasets) when those are refused the caller and
+ * every table read is known up front (a build's, or a model's `.table()`
+ * sources at bind). Past it, a refused project-wide read answers live.
+ */
+export const MAX_DATASET_READS = 20;
+
+/**
+ * `unread` with the connection's project and location where it names none:
+ * what a failed catalog read reports, never a driver's text.
+ */
+export function withJobContext(
+   unread: BigQueryBuildUnread,
+   io: CatalogIO,
+): BigQueryBuildUnread {
+   let job: { projects: string[]; location: string | undefined } = {
+      projects: [],
+      location: undefined,
+   };
+   try {
+      job = io.jobContext();
+   } catch {
+      // Nothing more to name.
+   }
+   const project = unread.project ?? job.projects[0];
+   return {
+      ...unread,
+      ...(project !== undefined ? { project } : {}),
+      ...(job.location !== undefined ? { location: job.location } : {}),
+   };
+}
+
+/** BigQuery's error reasons for a caller refused a read for want of a permission. */
+const PERMISSION_REASONS = new Set(["accessDenied", "forbidden"]);
+
+/**
+ * BigQuery's error reasons for a failure that passes, which it may also
+ * answer with an HTTP 403: never a refusal.
+ */
+const TRANSIENT_REASONS = new Set([
+   "rateLimitExceeded",
+   "quotaExceeded",
+   "backendError",
+   "internalError",
+]);
+
+/**
+ * Whether `err`, a catalog read's failure, is BigQuery refusing the caller
+ * the read, as a dataset-scoped account is refused the project-wide region
+ * views: `refused` when its reason is a permission one (`accessDenied`);
+ * `likely` when it names no reason but reads as one (an HTTP 403, "Access
+ * Denied", a missing permission); otherwise undefined, including a 403 for
+ * a rate limit or a quota, and any other failure (a timeout, a bad
+ * request). Each dataset's own catalog is worth reading instead either
+ * way; only a `refused` read settles what it leaves unproved, since a
+ * rebuild reads the same until a grant.
+ */
+function accessRefusal(err: unknown): "refused" | "likely" | undefined {
+   const e = err as {
+      code?: unknown;
+      reason?: unknown;
+      errors?: { reason?: unknown }[];
+      message?: unknown;
+   } | null;
+   if (e === null || typeof e !== "object") return undefined;
+   const reasons = [e.reason, ...(e.errors ?? []).map((x) => x?.reason)].filter(
+      (r): r is string => typeof r === "string" && r !== "",
+   );
+   if (reasons.some((r) => TRANSIENT_REASONS.has(r))) return undefined;
+   if (reasons.some((r) => PERMISSION_REASONS.has(r))) return "refused";
+   if (reasons.length > 0) return undefined;
+   if (e.code === 403 || e.code === "403") return "likely";
+   const message = typeof e.message === "string" ? e.message.toLowerCase() : "";
+   return message.includes("access denied") ||
+      message.includes("permission denied") ||
+      /does not have (the )?(permission|\S+ permission)/.test(message) ||
+      /permission [\w.]+ denied/.test(message)
+      ? "likely"
+      : undefined;
+}
+
+/**
+ * The table types whose columns hold their own collation in the catalog.
+ * A view's (or a materialized view's, an external table's) columns are not
+ * documented to carry the collation of what it reads.
+ */
+export const TABLE_TYPES = new Set(["BASE TABLE", "CLONE", "SNAPSHOT"]);
+
+/** A string that can be a BigQuery project ID (a domain-scoped one too). */
+const PROJECT_ID = /^(?:[a-z0-9.-]+:)?[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
+
+/**
+ * The projects SQL text may read a table of: the first segment of every
+ * name of three or more dotted segments that can be a project ID. Over-reads
+ * on purpose (a dotted literal, a struct path whose alias looks like a
+ * project): each one is then checked too, and one that cannot be read
+ * answers live.
+ */
+export function sqlProjects(sql: string): string[] {
+   const unquoted = sql.split("`").join("");
+   const out = new Set<string>();
+   for (const [token] of unquoted.matchAll(/[A-Za-z0-9_:.$*-]+/g)) {
+      const segments = bqPathSegments(token);
+      if (segments.length >= 3 && PROJECT_ID.test(segments[0])) {
+         out.add(segments[0]);
+      }
+   }
+   return [...out];
+}
+
+/** A BigQuery table path placed: the projects it may be in, its dataset, its name. */
+export interface PlacedTable {
+   readonly projects: readonly string[];
+   /** As written: `dataset` or `project.dataset`. */
+   readonly dataset: string;
+   /** The dataset's own name. */
+   readonly datasetName: string;
+   readonly name: string;
+}
+
+/**
+ * A BigQuery path's dotted segments, backquotes removed. A domain-scoped
+ * project ID (`example.com:proj`, written `` `example.com:proj`.ds.t ``)
+ * holds dots of its own: the segment holding the colon runs to the first dot
+ * after it.
+ */
+export function bqPathSegments(path: string): string[] {
+   const text = path.split("`").join("");
+   const colon = text.indexOf(":");
+   if (colon < 0) return text.split(".");
+   const dot = text.indexOf(".", colon);
+   if (dot < 0) return [text];
+   return [text.slice(0, dot), ...text.slice(dot + 1).split(".")];
+}
+
+/** `path` placed under the job's `projects`, or undefined when it cannot be. */
+export function placeTable(
+   path: string,
+   projects: readonly string[],
+): PlacedTable | undefined {
+   const segments = bqPathSegments(path);
+   if (segments.length < 2 || segments.length > 3) return undefined;
+   // Only a project ID holds a colon, and it is only ever the first of three.
+   if (
+      segments.slice(segments.length === 3 ? 1 : 0).some((s) => s.includes(":"))
+   ) {
+      return undefined;
+   }
+   const name = segments[segments.length - 1];
+   // A wildcard (`events_*`) names no one table the catalog lists.
+   if (name.includes("*")) return undefined;
+   return {
+      projects: segments.length === 3 ? [segments[0]] : projects,
+      dataset: segments.slice(0, -1).join("."),
+      datasetName: segments[segments.length - 2],
+      name,
+   };
+}
+
+/**
+ * The catalog reads one BigQuery query's checks go through: its
+ * connection, and each project's regions and collated datasets, read once
+ * per loaded model.
+ */
+export class BigQueryCatalog {
+   readonly job: ReturnType<CatalogIO["jobContext"]>;
+   /** Each project whose project-wide read was refused the caller ({@link accessRefusal}). */
+   private readonly refused = new Map<string, "refused" | "likely">();
+
+   /** The project whose project-wide table-type read failed last. */
+   tableTypesFailedOn: string | undefined;
+
+   /**
+    * Whether a project-wide region read so far was refused the caller, or
+    * reads as refused: each dataset's own catalog is worth reading instead.
+    */
+   get projectReadDenied(): boolean {
+      return this.refused.size > 0;
+   }
+
+   /**
+    * Whether `project`'s project-wide read was refused for want of a
+    * permission (a permission reason, not a bare 403), so a rebuild reads
+    * the same until a grant.
+    */
+   projectReadRefused(project: string | undefined): boolean {
+      return project !== undefined && this.refused.get(project) === "refused";
+   }
+
+   /** Records `err`, a failed project-wide read of `project`, when it is a refusal. */
+   private noteRefusal(project: string, err: unknown): void {
+      const refusal = accessRefusal(err);
+      if (refusal === undefined || this.refused.get(project) === "refused") {
+         return;
+      }
+      this.refused.set(project, refusal);
+   }
+
+   /**
+    * The projects whose project-wide region read listed more than
+    * {@link MAX_PROJECT_DATASETS} collated datasets, so proved nothing.
+    */
+   private readonly overflowed = new Set<string>();
+
+   /** Whether `project`'s region read listed too many datasets to prove anything. */
+   projectReadOverflowed(project: string | undefined): boolean {
+      return project !== undefined && this.overflowed.has(project);
+   }
+
+   constructor(
+      /** The reads of one runtime and bind, which the caller keeps. */
+      private readonly reads: Map<string, Promise<unknown>>,
+      readonly io: CatalogIO,
+      private readonly connectionName: string | undefined,
+   ) {
+      this.job = io.jobContext();
+   }
+
+   /**
+    * `project`'s regions: the connection's `location`, or each location
+    * `datasets.list` names; undefined when neither can be read, or when it
+    * lists no dataset (no region to prove anything in).
+    */
+   async regions(project: string): Promise<string[] | undefined> {
+      if (this.job.location !== undefined) return [this.job.location];
+      try {
+         const regions = await bigqueryProbeOnce(
+            this.reads,
+            [this.connectionName, "locations", project],
+            () => this.io.datasetLocations(project),
+         );
+         return regions.length > 0 ? regions : undefined;
+      } catch {
+         return undefined;
+      }
+   }
+
+   /**
+    * `project`'s collated datasets, across its regions; undefined when they
+    * cannot be read or proved (a failed read, too many datasets, no region).
+    */
+   async collatedDatasets(
+      project: string,
+   ): Promise<ReadonlySet<string> | undefined> {
+      const regions = await this.regions(project);
+      if (regions === undefined) return undefined;
+      const out = new Set<string>();
+      for (const region of regions) {
+         let r: ReadonlySet<string> | undefined;
+         try {
+            r = await bigqueryProbeOnce(
+               this.reads,
+               [this.connectionName, "project", project, region],
+               () => bigqueryCollatedDatasets(this.io, project, region),
+            );
+         } catch (err) {
+            this.noteRefusal(project, err);
+            return undefined;
+         }
+         if (r === undefined) {
+            this.overflowed.add(project);
+            return undefined;
+         }
+         for (const d of r) out.add(d);
+      }
+      return out;
+   }
+
+   /**
+    * Each of `tables`' type, read project-wide in each of its projects'
+    * regions, by `project.dataset.name`; `no_region` when a project has no
+    * region to read; undefined when a read fails.
+    */
+   async tableTypes(
+      tables: readonly PlacedTable[],
+   ): Promise<Map<string, string> | "no_region" | undefined> {
+      const out = new Map<string, string>();
+      const byProject = new Map<string, PlacedTable[]>();
+      for (const t of tables) {
+         for (const p of t.projects) {
+            byProject.set(p, [...(byProject.get(p) ?? []), t]);
+         }
+      }
+      for (const [project, list] of byProject) {
+         const regions = await this.regions(project);
+         if (regions === undefined) return "no_region";
+         const wanted = list
+            .map((t) => ({ dataset: t.datasetName, name: t.name }))
+            .sort((a, b) =>
+               `${a.dataset}.${a.name}` < `${b.dataset}.${b.name}` ? -1 : 1,
+            );
+         for (const region of regions) {
+            let types: ReadonlyMap<string, string>;
+            try {
+               types = await bigqueryProbeOnce(
+                  this.reads,
+                  [
+                     this.connectionName,
+                     "tables",
+                     project,
+                     region,
+                     ...wanted.map((w) => `${w.dataset}.${w.name}`),
+                  ],
+                  () => bigqueryTableTypes(this.io, project, region, wanted),
+               );
+            } catch (err) {
+               this.noteRefusal(project, err);
+               this.tableTypesFailedOn = project;
+               return undefined;
+            }
+            for (const [k, v] of types) out.set(`${project}.${k}`, v);
+         }
+      }
+      return out;
+   }
+
+   /** Dataset `dataset`'s tables, read once per loaded model. */
+   datasetTables(dataset: string): Promise<ReadonlyMap<string, DatasetTable>> {
+      return bigqueryProbeOnce(
+         this.reads,
+         [this.connectionName, "dataset", dataset],
+         () => bigqueryDatasetTables(this.io, dataset),
+      );
+   }
+}
+
+/**
+ * The BigQuery dialect's reader: read query-wide from the catalog
+ * ({@link BigQueryCatalog}); it has no per-column or per-table read.
+ */
+export const BIGQUERY_COLLATION = Object.freeze({ scope: "dataset" as const });

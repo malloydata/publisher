@@ -9,10 +9,13 @@
  * text, which differs by dialect, is warehouse_sql.ts's.
  */
 
+import type { ColumnContract } from "../domain/column_contract";
+import { captureDatabaseContract } from "./column_contract_capture";
+import { persistSourceDeclaredColumns } from "../stored_column_types";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import { logger } from "../../../logger";
-import { errorCodeOf } from "./error_code";
+import { errorCodeOf } from "../../../error_code";
 import { errMessage } from "../../../utils";
 import { quoteRenameTarget, quoteTablePath } from "../../quoting";
 import { storedColumnsOfOutput } from "../stored_column_types";
@@ -27,10 +30,11 @@ import type {
    KeyCheckRecord,
    TierAdapter,
 } from "./tier";
-import { runRollupKeyCheck } from "./inline_uniqueness";
+import { runKeyCheck } from "./inline_uniqueness";
 import { buildDatabaseDelta } from "./incremental_delta_strategy";
 import {
    advanceLedgerAfterSeed,
+   ledgerExtensionKeys,
    ledgerFields,
    refreshFields,
    resetLedger,
@@ -38,6 +42,41 @@ import {
 import { backupSuffix, stagingSuffix } from "./build_table_names";
 import { transactionalSwapSql } from "./warehouse_sql";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
+import { ContainerNotFoundError } from "../../../errors";
+import {
+   containerOfTableName,
+   missingContainerReason,
+} from "../domain/target_containers";
+import { readTargetContainerOrUnread } from "./target_container_read";
+
+/**
+ * Throw {@link ContainerNotFoundError} when the table's `name=` places it in
+ * a container (a BigQuery dataset, a schema) its warehouse does not hold, or
+ * holds in another location than the connection declares, as the plan's
+ * `container_not_found` refusal says. A read that fails stops nothing.
+ */
+async function assertContainerExists(args: {
+   connection: MalloyConnection;
+   physicalTableName: string;
+   connectionName: string;
+   sourceName: string;
+   runOptions: DatabaseBuildRequest["runOptions"];
+}): Promise<void> {
+   const container = containerOfTableName(args.physicalTableName);
+   if (container === undefined) return;
+   const target = { connectionName: args.connectionName, container };
+   const reading = await readTargetContainerOrUnread(
+      async () => args.connection,
+      target,
+      { runOptions: args.runOptions },
+   );
+   if ("notFound" in reading || "otherLocation" in reading) {
+      throw new ContainerNotFoundError(
+         `Source '${args.sourceName}' cannot be built: ` +
+            `${missingContainerReason(target, args.connection.dialectName, reading)}.`,
+      );
+   }
+}
 
 /**
  * A full rebuild of a database table in the source's own warehouse: COPY into
@@ -109,9 +148,8 @@ export class DatabaseTier
    checkKey(
       site: DatabaseSite,
       check: KeyCheck,
-      table: string,
    ): Promise<KeyCheckRecord | undefined> {
-      return runRollupKeyCheck(check, site.connection, table);
+      return runKeyCheck(check, site.connection);
    }
 
    /** The staging CTAS and the swap onto the served name. */
@@ -148,6 +186,17 @@ export class DatabaseTier
          );
       }
 
+      // Before any statement: a container the warehouse does not hold fails
+      // every attempt the same way, and the plan's read of it may have
+      // failed open, or it was dropped since.
+      await assertContainerExists({
+         connection,
+         physicalTableName,
+         connectionName: persistSource.connectionName,
+         sourceName: persistSource.name,
+         runOptions,
+      });
+
       const startTime = performance.now();
       await connection.runSQL(
          `DROP TABLE IF EXISTS ${quotedStaging}`,
@@ -178,6 +227,30 @@ export class DatabaseTier
          });
          throw err;
       }
+      // The column contract, read over the staging table before the swap:
+      // a capture that fails drops it and leaves the previous table serving.
+      let contract: ColumnContract;
+      try {
+         contract = await captureDatabaseContract({
+            connection: {
+               dialectName: dialect,
+               runSQL: (sql, options) =>
+                  connection.runSQL(sql, { ...runOptions, ...options }),
+            },
+            tableName: stagingTableName,
+            physicalTableName,
+            declared: persistSourceDeclaredColumns(persistSource),
+         });
+      } catch (err) {
+         await dropStagingAfterFailure({
+            connection,
+            runOptions,
+            dialect,
+            stagingTableName,
+            connectionName: persistSource.connectionName,
+         });
+         throw err;
+      }
       await swapIntoPlace({
          connection,
          runOptions,
@@ -197,7 +270,7 @@ export class DatabaseTier
       const durationMs = Math.round(performance.now() - startTime);
       // A database `#@ persist` table is bound on the served copy with the
       // columns its build wrote, captured here as a `storage=` build captures
-      // them (the v1 cutover's G1).
+      // them (the v1 cutover's).
       const schema = await capturedDatabaseSchema({
          connection,
          physicalTableName,
@@ -207,7 +280,7 @@ export class DatabaseTier
 
       // Each column's type as the warehouse names it, so the served copy
       // reads a big-integer column through a cast to exactly that type and
-      // never narrows one (known limitation 12). Captured on every build: a
+      // never narrows one. Captured on every build: a
       // `#(materialize)` table records no other schema.
       const nativeSchema = await capturedNativeSchema({
          run: (sql, options) =>
@@ -236,7 +309,16 @@ export class DatabaseTier
          physicalTableName,
          connectionName: persistSource.connectionName,
          realization: "COPY",
-         ...ledgerFields(incrementalRefresh?.lineage, seededThrough),
+         ...ledgerFields(
+            incrementalRefresh?.lineage,
+            seededThrough,
+            ledgerExtensionKeys(
+               incrementalRefresh,
+               instruction.reseed,
+               incrementalRefresh?.context.materializationId,
+               incrementalRefresh ? "full" : undefined,
+            ),
+         ),
          // Reported for any incremental source that rebuilt, so a full rebuild
          // is distinguishable from a delta.
          ...refreshFields(incrementalRefresh ? "full" : undefined),
@@ -247,6 +329,7 @@ export class DatabaseTier
          ...(schema?.length ? { schema } : {}),
          ...(nativeSchema?.length ? { nativeSchema } : {}),
          ...request.upstreamReuse,
+         contract,
       };
    }
 }

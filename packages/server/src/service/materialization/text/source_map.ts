@@ -22,6 +22,7 @@
  */
 
 import { isSourceDef, type ModelDef, type SourceDef } from "@malloydata/malloy";
+import { embeddedStructs } from "../../governance/ir/sql_embeds";
 import {
    fieldJoinUsage,
    filterJoinReads,
@@ -314,6 +315,31 @@ export class SourceMap {
    }
 }
 
+/**
+ * A declaration another model compiled, read without that model, as a node:
+ * the hop its own definition records (a rename, an `extends`, a query's
+ * base), by sourceID. Never a base the map would infer for an extension of a
+ * table-backed source, which needs the declaring model's sources, so such a
+ * node has none. For a walk that reaches past this model's declarations
+ * (`declarationOf` across the package's models). Undefined for anything
+ * that is not a source definition.
+ */
+export function detachedNode(def: unknown): SourceNode | undefined {
+   const d = def as MappedSourceDef | undefined;
+   if (!d || typeof d !== "object" || typeof d.sourceID !== "string") {
+      return undefined;
+   }
+   const base = baseEdgeOf(d, undefined);
+   return {
+      sourceID: d.sourceID,
+      name: undefined,
+      kind: kindOf(d, base),
+      base,
+      members: compositeMemberIds(d),
+      def: d,
+   };
+}
+
 /** The `sourceID`s `struct` derives from, itself first (see {@link SourceMap.chainOf}). */
 export function sourceChain(struct: unknown, modelDef: unknown): string[] {
    return SourceMap.of(modelDef).chainOf(struct);
@@ -478,6 +504,12 @@ export function reachableSourceIDs(
          visit(resolveQuerySourceBase(struct, model));
          visit(resolveCompositeResolvedBase(struct));
       }
+      // A `.sql()` source's `%{ x -> … }` (or `%{ x }`): each embed reads
+      // its source, read as the load's gate check reads it.
+      const segments = (def as { selectSegments?: unknown }).selectSegments;
+      if (Array.isArray(segments)) {
+         for (const segment of segments) visitEmbed(segment);
+      }
       for (const field of def.fields ?? []) {
          const f = field as {
             join?: unknown;
@@ -491,6 +523,25 @@ export function reachableSourceIDs(
             visitPipeline(f.pipeline);
          }
       }
+   };
+   const visitEmbed = (segment: unknown): void => {
+      if (segment === null || typeof segment !== "object") return;
+      const embed = segment as Record<string, unknown>;
+      // Plain SQL text.
+      if ("sql" in embed && embed.type === undefined) return;
+      add(structRefSourceId(embed.structRef));
+      const read =
+         modelDef !== undefined
+            ? embeddedStructs(embed, modelDef as ModelDef)
+            : undefined;
+      if (read !== undefined && "structs" in read) {
+         for (const struct of read.structs) visit(struct);
+      } else {
+         // Unreadable here: scan it whole, so a wrong `unreachable` is never
+         // said of what it reads.
+         scanWhole(embed, 0);
+      }
+      visitPipeline(embed.pipeline);
    };
    for (const root of roots) visit(root);
    return ids;
@@ -556,10 +607,10 @@ function fieldKey(field: unknown): string {
  * as itself; only a reference with no identity, or to a name the model lacks,
  * is raw.
  *
- * A chained build's refusal turns on this: a stored table not bound is an
- * upstream `strictUpstreams` refuses; a raw path can only be recomputed from
- * the warehouse; a source reaching neither that still cannot be carried is a
- * carrying limit, which strict must not treat as licence to recompute.
+ * A chained build's refusal turns on this: a stored table not bound is a
+ * missing upstream; a raw path reads the warehouse, which no stored table
+ * stands in for; a source reaching neither that still cannot be carried is a
+ * carrying limit. Each is refused with its own reason.
  */
 export function reachPersisted(
    ctx: ReachContext,
@@ -671,6 +722,21 @@ export function reachPersisted(
               ? def.query?.structRef
               : undefined;
       if (base === undefined) {
+         // An extension of a table-backed source records no `extends`: its
+         // base as the compiler's shared structure names it, and only the
+         // joins it adds.
+         const inferred = inferredExtendedSource(def, ctx) as
+            | MappedSourceDef
+            | undefined;
+         if (inferred) {
+            follow(inferred, label);
+            const baseFields = new Set((inferred.fields ?? []).map(fieldKey));
+            followJoins(
+               (def.fields ?? []).filter((f) => !baseFields.has(fieldKey(f))),
+               label,
+            );
+            return;
+         }
          // A table or a SQL source: nothing stored stands behind it.
          reachRaw(label, via);
          return;

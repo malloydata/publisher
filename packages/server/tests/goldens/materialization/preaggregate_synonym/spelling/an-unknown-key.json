@@ -1,0 +1,8 @@
+{
+  "rollups": [],
+  "refused": [],
+  "gate": [
+    "m.malloy: Measure `total` declares `#@ preaggregate` with `colour=`, which is not a key it reads. Use grain=, name=, storage= or freshness.window= / freshness.fallback=. [rollup-unknown-key]"
+  ],
+  "findings": []
+}

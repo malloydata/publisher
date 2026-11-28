@@ -16,9 +16,16 @@ import { Environment } from "./environment";
 // first and learn from the reload. scope "file" validates the edit pre-save at
 // true coordinates; scope "package" is a dry-run with reload's reach (imports
 // across files) and none of its effects on the served model.
-import { listDashboards } from "./legacy_report_views";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { parsePackageName } from "./identity";
+import type { Package } from "./package";
+
+/** The names of the grid reports a package lists. */
+const gridReportNames = (pkg: Package) =>
+   pkg
+      .listReports()
+      .filter((report) => report.layout === "grid")
+      .map((report) => report.name);
 
 const BASE_MODEL = `source: base_source is duckdb.sql("select 1 as id, 5 as n") extend {
   measure: c is count()
@@ -561,6 +568,24 @@ query: x is sales -> by_n
       await expectSameAsReload(result.problems);
    });
 
+   it("reload: each render-tag finding is a package warning with code render-tag", async () => {
+      await writeDashboard(
+         `source: s is duckdb.sql("select 1 as x") extend {\n` +
+            `  measure: c is count()\n` +
+            `  # big_value { value=missing }\n` +
+            `  view: v is { aggregate: c }\n` +
+            `}\n`,
+      );
+      const reloaded = await env.getPackage(parsePackageName("pkg"), true);
+      const findings = (reloaded.getPackageMetadata().warnings ?? []).filter(
+         (w) => w.model === "dashboards/x.malloy",
+      );
+      expect(findings.length).toBeGreaterThan(0);
+      expect(findings.map((w) => w.code)).toEqual(
+         findings.map(() => "render-tag"),
+      );
+   });
+
    it("package: a file that does not compile is reported, not logged as a reload", async () => {
       await writeDashboard(
          `## artifact { title="X" tiles=["a -> v"] }\n` +
@@ -589,7 +614,7 @@ query: x is sales -> by_n
       const pkg = await env.getPackage(parsePackageName("pkg"), true);
       const before = pkg.getPackageMetadata().warnings;
       const servedModel = pkg.getModel("dashboards/x.malloy");
-      expect(listDashboards(pkg, "env").map((d) => d.name)).toEqual(["x"]);
+      expect(gridReportNames(pkg)).toEqual(["x"]);
 
       // A what-if that breaks the dashboard: compile reports it, and the
       // served package keeps its models, dashboards and warnings as they were.
@@ -602,7 +627,7 @@ query: x is sales -> by_n
       expect(await env.getPackage(parsePackageName("pkg"))).toBe(pkg);
       expect(pkg.getModel("dashboards/x.malloy")).toBe(servedModel);
       expect(pkg.getPackageMetadata().warnings).toEqual(before);
-      expect(listDashboards(pkg, "env").map((d) => d.name)).toEqual(["x"]);
+      expect(gridReportNames(pkg)).toEqual(["x"]);
       expect(env.getFailedPackages().size).toBe(0);
    });
 

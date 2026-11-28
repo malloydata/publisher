@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { readTargetContainers, readUpstreamSchemas } from "./materialization";
 import type {
    GivenValue,
    LogMessage,
@@ -65,7 +66,7 @@ import {
    type MalloyGiven,
 } from "./given";
 import { VersionRef } from "./identity";
-import { Model } from "./model";
+import { Model, RENDER_TAG_CODE } from "./model";
 import { ModelPolicy } from "./model_policy";
 import { notebookLintProblems, reportedByDashboardLint } from "./notebook_lint";
 import {
@@ -516,7 +517,10 @@ async function openCompileContext(
    // past its window that execution no longer reads. The package dry-run
    // keeps the bound entries, as the reload it mirrors does.
    const boundManifestEntries = pkg.materialization().getBuildManifestEntries();
-   const freshManifestEntries = pkg.materialization().getFreshBuildManifest();
+   // As Malloy reads them: each also under its compiler key.
+   const freshManifestEntries = pkg
+      .materialization()
+      .getFreshCompilerManifest();
    const runtime = new Runtime({
       urlReader: interceptingReader,
       config: pkg.getMalloyConfig(),
@@ -610,6 +614,9 @@ async function appendToSavedModel(
       // 0-based: the appended text starts on the line after the model's.
       fromLine: modelContent ? modelContent.split("\n").length : 0,
       text: source ?? "",
+      ...(modelContent
+         ? { savedUrl: pathToFileURL(modelPath).toString() }
+         : {}),
    };
    return { fullSource, callerRegion };
 }
@@ -1322,7 +1329,10 @@ async function compilePackageDryRun(
       }
    }
    for (const warning of renderTagWarnings) {
-      collect([warningAsProblem(warning, "render-tag")], warning.model);
+      collect(
+         [warningAsProblem(warning, warning.code ?? RENDER_TAG_CODE)],
+         warning.model,
+      );
    }
    for (const warning of reportWarnings) {
       collect(
@@ -1395,6 +1405,8 @@ async function loadPackageInWorker(ctx: CompileContext) {
    const { source, modelName } = ctx;
    try {
       return await getPackageLoadPool().loadPackage({
+         upstreamSchemas: readUpstreamSchemas,
+         targetContainers: readTargetContainers,
          packagePath: ctx.packagePath,
          packageName: ctx.packageName,
          environmentName: ctx.environmentName,

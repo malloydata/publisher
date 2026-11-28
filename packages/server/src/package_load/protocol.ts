@@ -49,6 +49,14 @@ import type {
 import type { PackageRetrievalSettings } from "../service/package_retrieval_settings";
 import type { DeprecatedManifestKey } from "../service/deprecated/manifest_keys";
 import type { ModelEntitiesPlan } from "../service/entities/plan";
+import type {
+   UpstreamSchemaReadings,
+   UpstreamTable,
+} from "../service/materialization/domain/upstream_schemas";
+import type {
+   TargetContainer,
+   TargetContainerReadings,
+} from "../service/materialization/domain/target_containers";
 
 /**
  * Version of this wire protocol. The worker stamps it on every
@@ -70,8 +78,20 @@ import type { ModelEntitiesPlan } from "../service/entities/plan";
  *
  * 6: the build plan is sent as its `PackagePlan` (its tables, builds and
  * addresses as data), and the pre-aggregation companion fields are gone.
+ *
+ * 7: a refreshing load (`LoadPackageRequest.refreshTimestamp`), the schema
+ * keys it refetched (`LoadPackageResult.refreshedSchemaKeys`), and
+ * {@link ForgetSchemasMessage}.
+ *
+ * 8: the upstream-schema read ({@link UpstreamSchemasRequest}), and a build
+ * plan's `upstreamSchemas`.
+ *
+ * 9: the target-container read ({@link TargetContainersRequest}).
+ *
+ * 10: a served-copy compile's `virtualMap`
+ * ({@link CompileServedCopyRequest.virtualMap}).
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 6;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 10;
 
 // ──────────────────────────────────────────────────────────────────────
 // Direction: main ──▶ worker (load-package job)
@@ -91,6 +111,8 @@ export interface ConnectionMetadata {
     * thread recorded none.
     */
    connectionType?: string;
+   /** The schemas SQL on the connection may name; present only when it is configured `managed`. */
+   managedSchemas?: string[];
    digest: string;
    /**
     * Identifies the main thread's connection instance, so the worker's schema
@@ -157,6 +179,13 @@ export interface LoadPackageRequest {
     * entities: a load that serves it, and the package-scope compile.
     */
    withEntities?: boolean;
+   /**
+    * Set by an explicit refresh (a reload, a publish): every table and SQL
+    * schema the load reads is fetched again, once, with this stamp as its
+    * `refreshTimestamp`, replacing the worker's cached entry and the main
+    * thread connection's. Absent, the load reads cached schemas.
+    */
+   refreshTimestamp?: number;
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -268,6 +297,19 @@ export interface LoadPackageResult {
    models: SerializedModel[];
    /** Whether the replacement path exactly matched an enumerated package file. */
    replacementMatchedExisting?: boolean;
+   /**
+    * A refreshing load's refetched schema-cache keys, which the pool tells
+    * the other workers to forget (see {@link ForgetSchemasMessage}).
+    */
+   refreshedSchemaKeys?: string[];
+   /**
+    * The sha256 of every `file:` text this load's compiles read, failed
+    * compiles' included, by normalized URL (`job_files.ts` `urlKey`). A
+    * reload keeps a file's last good model only when every file that model
+    * read is unchanged since it compiled, so a recompile that fails on an
+    * author's edit is never mistaken for one that failed on a dropped table.
+    */
+   fileDigests?: Record<string, string>;
    /** Wall-clock ms inside the worker for the full package load. */
    loadDurationMs: number;
    /**
@@ -409,6 +451,11 @@ export interface CompileServedCopyRequest {
    defaultConnectionName: string | null;
    /** The re-rooted files, each keyed by its overlay key (`overlay_key.ts`). */
    files: [string, string][];
+   /**
+    * The copy's `virtualMap` (connection -> handle -> table path), which a
+    * `.sql()` source's `%{}` of a re-rooted source reads at compile time.
+    */
+   virtualMap?: [string, [string, string][]][];
 }
 
 /**
@@ -491,6 +538,47 @@ export interface SchemaForSqlResponse {
    error?: string;
 }
 
+// ──────────────────────────────────────────────────────────────────────
+// Direction: worker ──▶ main (the build plan's upstream column types)
+// ──────────────────────────────────────────────────────────────────────
+
+/**
+ * Read the native column types of the tables a build plan's sources read,
+ * through the main thread's connections (a worker runs no SQL), refetched
+ * under a refreshing load.
+ */
+export interface UpstreamSchemasRequest {
+   type: "upstream-schemas";
+   requestId: string;
+   jobId: string;
+   tables: UpstreamTable[];
+}
+
+export interface UpstreamSchemasResponse {
+   type: "upstream-schemas-response";
+   requestId: string;
+   ok: true;
+   readings: UpstreamSchemaReadings;
+}
+
+/**
+ * Read whether the containers a build plan's database tables are placed in
+ * exist, through the main thread's connections (a worker runs no SQL).
+ */
+export interface TargetContainersRequest {
+   type: "target-containers";
+   requestId: string;
+   jobId: string;
+   containers: TargetContainer[];
+}
+
+export interface TargetContainersResponse {
+   type: "target-containers-response";
+   requestId: string;
+   ok: true;
+   readings: TargetContainerReadings;
+}
+
 export interface RpcErrorResponse {
    type: "rpc-error";
    requestId: string;
@@ -529,6 +617,15 @@ export interface ShutdownRequest {
    type: "shutdown";
 }
 
+/**
+ * Drop these schema-cache entries: another worker refetched them for a
+ * refreshing load, so this worker's copies may be stale.
+ */
+export interface ForgetSchemasMessage {
+   type: "forget-schemas";
+   keys: string[];
+}
+
 export interface ReadyMessage {
    type: "ready";
 }
@@ -543,9 +640,12 @@ export type MainToWorkerMessage =
    | ConnectionMetadataResponse
    | SchemaForTablesResponse
    | SchemaForSqlResponse
+   | UpstreamSchemasResponse
+   | TargetContainersResponse
    | ReadUrlResponse
    | RpcErrorResponse
-   | ShutdownRequest;
+   | ShutdownRequest
+   | ForgetSchemasMessage;
 
 export type WorkerToMainMessage =
    | LoadPackageResult
@@ -554,6 +654,8 @@ export type WorkerToMainMessage =
    | ConnectionMetadataRequest
    | SchemaForTablesRequest
    | SchemaForSqlRequest
+   | UpstreamSchemasRequest
+   | TargetContainersRequest
    | ReadUrlRequest
    | WorkerLogMessage
    | WorkerUnhandledRejectionMessage

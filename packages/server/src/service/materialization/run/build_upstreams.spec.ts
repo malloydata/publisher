@@ -5,6 +5,7 @@ import { Manifest } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
 import type { ManifestEntry } from "../domain/types";
 import {
+   builtFromOf,
    ChainedPackageStaleError,
    chainedPlanFacts,
    currentUpstreamEntries,
@@ -12,7 +13,6 @@ import {
    manifestExcludingStorage,
    manifestForCompiler,
    normalizedTier,
-   noteWrongTierRecompute,
    PACKAGE_STALE_MARKER,
    strictMissSourceId,
    upstreamEntryIsCurrent,
@@ -29,9 +29,7 @@ import {
    persistTables,
 } from "../../../test_helpers/materialization_test_fixtures";
 import { installSettings } from "../../../test_helpers/settings_env";
-import { logger } from "../../../logger";
-import * as sinon from "sinon";
-import { errorCodeOf } from "./error_code";
+import { errorCodeOf } from "../../../error_code";
 
 /**
  * The pure helpers behind a materialization run (build_upstreams.ts),
@@ -305,6 +303,7 @@ describe("upstreamReuseFromManifest", () => {
          fields: { upstreamReuse: "reused" },
          inManifestOnly: [],
          missing: [],
+         inlined: [],
       });
    });
 
@@ -328,7 +327,7 @@ describe("upstreamReuseFromManifest", () => {
       expect(out.fields).toEqual({ upstreamReuse: "reused" });
    });
 
-   it("a database build recomputes a storage-tier upstream and says which destination holds it", () => {
+   it("a database build that inlines a storage-tier upstream says which destination holds it", () => {
       const out = upstreamReuseFromManifest({
          reached: [daily],
          addressBySourceId,
@@ -340,8 +339,8 @@ describe("upstreamReuseFromManifest", () => {
          tier: "database",
       });
       expect(out.inManifestOnly).toEqual(["daily"]);
-      expect(out.fields.upstreamReuse).toBe("recomputed");
-      expect(out.fields.upstreamRecomputeReason).toMatch(
+      expect(out.fields.upstreamReuse).toBe("reused");
+      expect(out.inlined.join("; ")).toMatch(
          /'daily' is materialized in storage destination 'lake'/,
       );
    });
@@ -362,7 +361,7 @@ describe("upstreamReuseFromManifest", () => {
       expect(out.fields).toEqual({ upstreamReuse: "reused" });
    });
 
-   it("an upstream the compiler misses is missing, and the reason says what would have supplied it", () => {
+   it("an upstream the compiler misses is missing, refused as such, not inlined", () => {
       const out = upstreamReuseFromManifest({
          reached: [daily],
          addressBySourceId,
@@ -374,10 +373,7 @@ describe("upstreamReuseFromManifest", () => {
          tier: "storage",
       });
       expect(out.missing).toEqual(["daily"]);
-      expect(out.fields.upstreamReuse).toBe("recomputed");
-      expect(out.fields.upstreamRecomputeReason).toMatch(
-         /neither built in this run nor supplied by reference/,
-      );
+      expect(out.inlined).toEqual([]);
    });
 
    it("a source with no stored upstream reports nothing", () => {
@@ -395,26 +391,29 @@ describe("upstreamReuseFromManifest", () => {
       ).toEqual({});
    });
 
-   it("the compiler's reach is the floor: a stored table inlined past the walk is recomputed, with a reason", () => {
+   it("the compiler's reach is the floor: a stored table inlined past the walk is inlined for a database build, with a reason", () => {
       // Every upstream the walk named was read from its table, but the build
       // SQL differs from the SQL rendered with every stored entry available:
       // a join declared on a stored stop reached a storage-tier table.
-      const out = upstreamReuseFromManifest({
-         reached: [daily],
-         addressBySourceId,
-         substituted: { "addr-daily": {} },
-         full: { "addr-daily": {} },
-         builtEntries: {},
-         tier: "storage",
-         sqlInlinesStored: true,
-         compilerMissing: [],
-      });
+      const of = (tier: "database" | "storage") =>
+         upstreamReuseFromManifest({
+            reached: [daily],
+            addressBySourceId,
+            substituted: { "addr-daily": {} },
+            full: { "addr-daily": {} },
+            builtEntries: {},
+            tier,
+            sqlInlinesStored: true,
+            compilerMissing: [],
+         });
+      const out = of("database");
       expect(out.inManifestOnly).toEqual([]);
       expect(out.missing).toEqual([]);
-      expect(out.fields.upstreamReuse).toBe("recomputed");
-      expect(out.fields.upstreamRecomputeReason).toMatch(
+      expect(out.inlined.join("; ")).toMatch(
          /^the build SQL inlines a stored table reached through a refinement declared on a stored upstream/,
       );
+      // A `storage=` build reads it by stacking on its stored parents.
+      expect(of("storage").inlined).toEqual([]);
    });
 
    it("the floor reports even when the walk named nothing", () => {
@@ -428,7 +427,7 @@ describe("upstreamReuseFromManifest", () => {
          sqlInlinesStored: true,
          compilerMissing: [],
       });
-      expect(out.fields.upstreamReuse).toBe("recomputed");
+      expect(out.fields.upstreamReuse).toBe("reused");
    });
 
    it("an upstream with no content address is reached but unread: not missing, not a reason, not reported", () => {
@@ -445,7 +444,12 @@ describe("upstreamReuseFromManifest", () => {
          sqlInlinesStored: false,
          compilerMissing: [],
       });
-      expect(out).toEqual({ fields: {}, inManifestOnly: [], missing: [] });
+      expect(out).toEqual({
+         fields: {},
+         inManifestOnly: [],
+         missing: [],
+         inlined: [],
+      });
    });
 
    it("two models' same-named sources resolve by id, not by name", () => {
@@ -463,7 +467,7 @@ describe("upstreamReuseFromManifest", () => {
          compilerMissing: [{ name: "daily", sourceID: "daily@b" }],
       });
       expect(out.missing).toEqual(["daily"]);
-      expect(out.fields.upstreamReuse).toBe("recomputed");
+      expect(out.fields.upstreamReuse).toBe("reused");
    });
 
    it("a walk stop in no manifest that the compiler did not miss is a join the SQL never reads: not missing, not a reason", () => {
@@ -511,10 +515,7 @@ describe("upstreamReuseFromManifest", () => {
          compilerMissing: [{ name: "counts", sourceID: "counts@m" }],
       });
       expect(out.missing).toEqual(["counts"]);
-      expect(out.fields.upstreamReuse).toBe("recomputed");
-      expect(out.fields.upstreamRecomputeReason).toMatch(
-         /'counts' is not in this build's manifest/,
-      );
+      expect(out.inlined).toEqual([]);
    });
 
    it("a stop sharing the root's address is the table being built, not an upstream", () => {
@@ -529,7 +530,12 @@ describe("upstreamReuseFromManifest", () => {
          compilerMissing: [],
          rootAddress: "addr-daily",
       });
-      expect(out).toEqual({ fields: {}, inManifestOnly: [], missing: [] });
+      expect(out).toEqual({
+         fields: {},
+         inManifestOnly: [],
+         missing: [],
+         inlined: [],
+      });
    });
 });
 
@@ -656,6 +662,7 @@ describe("current tiers (implied destinations, the source's own connection)", ()
             persistTables({ tier_up: up, tier_stored: stored }),
             { duckdb: "dig" },
             undefined,
+            undefined,
             (sourceID) =>
                sourceID === "tier_up" ? { destination: "lake2" } : undefined,
          ),
@@ -672,6 +679,7 @@ describe("current tiers (implied destinations, the source's own connection)", ()
          chainedPlanFacts(
             persistTables({ tier_own: up }),
             { duckdb: "dig" },
+            undefined,
             undefined,
             () => ({
                destination: "duckdb",
@@ -692,6 +700,7 @@ describe("current tiers (implied destinations, the source's own connection)", ()
             persistTables({ tier_mode: stored }),
             { duckdb: "dig" },
             undefined,
+            undefined,
          ),
       );
       expect(off.declaredTiersByAddress?.tiermode).toEqual([null]);
@@ -699,6 +708,7 @@ describe("current tiers (implied destinations, the source's own connection)", ()
          chainedPlanFacts(
             persistTables({ tier_mode: stored }),
             { duckdb: "dig" },
+            undefined,
             undefined,
          ),
       );
@@ -719,6 +729,7 @@ describe("current tiers (implied destinations, the source's own connection)", ()
          chainedPlanFacts(
             persistTables({ split_base: base, split_ext: ext }),
             { duckdb: "dig" },
+            undefined,
             undefined,
          ),
       );
@@ -794,36 +805,6 @@ describe("the stacking filter (currentUpstreamEntries)", () => {
    });
 });
 
-describe("noteWrongTierRecompute", () => {
-   it("warns once per run per upstream", () => {
-      const warn = sinon.stub(logger, "warn");
-      try {
-         const run = {};
-         const note = (upstream: string) =>
-            noteWrongTierRecompute({
-               planFacts: run,
-               build: "database",
-               sourceName: "down",
-               upstream,
-               detail: "d",
-            });
-         note("up");
-         note("up");
-         note("other");
-         noteWrongTierRecompute({
-            planFacts: {},
-            build: "database",
-            sourceName: "down",
-            upstream: "up",
-            detail: "d",
-         });
-         expect(warn.callCount).toBe(3);
-      } finally {
-         warn.restore();
-      }
-   });
-});
-
 describe("withChainBuildText", () => {
    const request = {
       downstream: { sourceID: "d@m", name: "d" },
@@ -867,5 +848,35 @@ describe("withChainBuildText", () => {
       expect(errorCodeOf(new ChainedPackageStaleError("x"))).toBe(
          "package_stale",
       );
+   });
+});
+
+describe("builtFromOf", () => {
+   it("names no upstream for a build given no manifest", () => {
+      expect(builtFromOf("SELECT 1", undefined, {}, "a")).toBeUndefined();
+   });
+
+   it("names each stored table the build SQL reads, but its own", () => {
+      const built = builtFromOf(
+         'SELECT * FROM "up_t"',
+         {
+            entries: { u1: { tableName: '"up_t"' }, me: { tableName: '"me"' } },
+         } as never,
+         {
+            u1: {
+               sourceEntityId: "u1",
+               physicalTableName: "up_t",
+               builtAt: "2026-11-01T00:00:00.000Z",
+            } as never,
+         },
+         "me",
+      );
+      expect(built).toEqual([
+         {
+            sourceEntityId: "u1",
+            physicalTableName: "up_t",
+            builtAt: "2026-11-01T00:00:00.000Z",
+         },
+      ]);
    });
 });

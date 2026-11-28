@@ -1,10 +1,41 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   bigqueryBuildCompareBinary,
+   chainBuildStringReads,
+   planChainBuildText,
+} from "./materialization";
+import type {
+   BoundStorageColumns,
+   BoundStorageContract,
+   BoundTableContract,
+   PlanChainBuildText,
+   PlanChainStringReads,
+   UpstreamStringCapabilityOf,
+} from "./materialization/domain/chain_build";
 import { quotedIdentifier, quotedPath, stringLiteral } from "./malloy_text";
 import { INCREMENTAL_NO_MERGE_KEY_CODE } from "./materialization/plan/incremental_policy";
-import { recordConnectionType } from "./connection_type";
-import { withNameProblems, withRetainedAliases } from "./materialization";
+import {
+   managedSchemas,
+   managedSchemasOf,
+   recordConnectionType,
+} from "./connection_type";
+import {
+   readTargetContainers,
+   readUpstreamSchemas,
+   withNameProblems,
+} from "./materialization";
+import {
+   type UpstreamSchemaReadings,
+   type UpstreamTable,
+   upstreamSchemaFold,
+   upstreamTableKey,
+} from "./materialization/domain/upstream_schemas";
+import type {
+   TargetContainer,
+   TargetContainerReadings,
+} from "./materialization/domain/target_containers";
 import * as fs from "fs/promises";
 import * as path from "path";
 import { pathToFileURL } from "url";
@@ -42,6 +73,8 @@ import {
    type LoadPackageOutcome,
 } from "../package_load/package_load_pool";
 import type { LoadPackageRequest } from "../package_load/protocol";
+import { modelReadKeys } from "../package_load/job_files";
+import type { StaleCompileError } from "./package_lifecycle";
 import { queryBoundaryActive } from "./package_manifest";
 import {
    DEFAULT_PACKAGE_RETRIEVAL,
@@ -61,7 +94,7 @@ import {
    PackageNotFoundError,
    ServiceUnavailableError,
 } from "../errors";
-import { applyExtensionSessionSettings } from "./connection";
+import { applyExtensionSessionSettings } from "./duckdb_session_setup";
 import { authorSqlRefusals, sandboxedDuckDBOptions } from "./duckdb_lockdown";
 import { closeMalloyConfig, ownDuckDBConnection } from "./duckdb_hard_close";
 import { formatDuration, logger } from "../logger";
@@ -100,12 +133,19 @@ import {
    BuildManifest,
    BuildPlan,
    FreshnessManifest,
+   ManifestEntry,
 } from "./materialization/domain/types";
 import type {
    ChainBuildRequest,
    ChainBuildText,
 } from "./materialization/domain/chain_build";
 import type { KeptTable, LateRows } from "./materialization/domain/types";
+import type {
+   IncrementalCheckFinding,
+   LedgerParent,
+   UnprovenGeneration,
+} from "./materialization/domain/incremental";
+import { underCompilerKeys } from "./materialization/domain/binding";
 import {
    confinedPackagePath,
    errMessage,
@@ -157,12 +197,15 @@ import {
    JOIN_BYPASS,
    joinBypasses,
 } from "./join_bypass";
-import {
-   ambiguousDashboardNameWarnings,
-   type ReportViewPackage,
-} from "./legacy_report_views";
+import { type ReportViewPackage } from "./legacy_report_views";
 import { recordDeprecatedManifestKeys } from "./deprecated/manifest_keys";
-import { isMalloynbPath } from "./deprecated/malloynb";
+import {
+   isMalloynbPath,
+   listMalloynbCellFindings,
+   MALLOYNB_CELL_CHECK_FAILED,
+   MALLOYNB_CELL_REFUSED,
+   MALLOYNB_CELLS_LISTED,
+} from "./deprecated/malloynb";
 import {
    EXPLORES_IMPORTER,
    exploresSurfaceFiles,
@@ -174,7 +217,6 @@ import {
    buildReportManifest,
    dropGridTileLayoutFindings,
    factsReportTag,
-   matchesDocumentedReportName,
    lintReport,
    lintDrillTargets,
    lintGivenTags,
@@ -195,7 +237,7 @@ import {
 } from "./report";
 import { sqlLiteral } from "./introspection_sql";
 import { quoteManifestTablePath, UnquotableIdentifierError } from "./quoting";
-import { Model } from "./model";
+import { Model, RENDER_TAG_CHECK_FAILED_CODE, RENDER_TAG_CODE } from "./model";
 import {
    callerVisibleText,
    rewriteErrorMessage,
@@ -223,7 +265,7 @@ type ApiDatabase = components["schemas"]["Database"];
 type ApiModel = components["schemas"]["Model"];
 type ApiReport = components["schemas"]["Report"];
 type ApiReportManifest = components["schemas"]["ReportManifest"];
-type ApiRawNotebook = components["schemas"]["RawNotebook"];
+type ApiReportCells = components["schemas"]["ReportCells"];
 
 /** One report discovery found and serves, keyed by its path. */
 interface ServedReport {
@@ -278,7 +320,97 @@ interface ReportDiscovery {
 export type ApiPackage = components["schemas"]["Package"];
 type ApiModelEntities = components["schemas"]["ModelEntities"];
 type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
+
+/** A file a reload could not recompile and kept serving from its last good model. */
+interface KeptModel {
+   modelPath: string;
+   /** The recompile's error, package-relative. */
+   error: string;
+   /** The sources the kept model declares, sorted. */
+   sources: string[];
+}
+
+/** The package's warning code for a {@link KeptModel}. */
+export const MODEL_RECOMPILE_FAILED = "model-recompile-failed";
+
+/**
+ * What {@link Package.withdrawChangedUpstreams} took out of serving: the
+ * sources whose upstream changed, with the tables that changed, and the
+ * sources whose upstream could not be read, with the tables it could not
+ * read (`undefined` when the read failed before it could tell which).
+ */
+export interface UpstreamWithdrawal {
+   sources: string[];
+   tables: string[];
+   unread: { sources: string[]; tables: string[] | undefined };
+}
+
+const NOTHING_WITHDRAWN: UpstreamWithdrawal = {
+   sources: [],
+   tables: [],
+   unread: { sources: [], tables: [] },
+};
+
+/**
+ * The sentences that say what `withdrawn` took out of serving, of the
+ * sources `among` (every source when absent): those whose upstream changed,
+ * then those whose upstream could not be read. Empty when it took nothing.
+ */
+export function upstreamWithdrawalSentences(
+   withdrawn: UpstreamWithdrawal,
+   among?: readonly string[],
+): string[] {
+   const pick = (sources: string[]) =>
+      among ? sources.filter((s) => among.includes(s)) : sources;
+   const changed = pick(withdrawn.sources);
+   const unread = pick(withdrawn.unread.sources);
+   const out: string[] = [];
+   if (changed.length > 0) {
+      out.push(
+         `Upstream table ${withdrawn.tables.join(", ")} changed since the ` +
+            `last build, so ${changed.join(", ")} answer live until a reload ` +
+            `compiles and a run rebuilds them.`,
+      );
+   }
+   if (unread.length > 0) {
+      const tables = withdrawn.unread.tables;
+      out.push(
+         (tables && tables.length > 0
+            ? `Upstream table ${tables.join(", ")} could not be read`
+            : `The upstream tables of ${unread.join(", ")} could not be read`) +
+            `, so whether it changed since the last build is not known: ` +
+            `${unread.join(", ")} answer live until a read of it succeeds ` +
+            `and finds it unchanged (the package's next manifest bind or ` +
+            `rebind reads it again) or a reload plans it afresh.`,
+      );
+   }
+   return out;
+}
+
+/**
+ * The `model-recompile-failed` warning for `kept`, naming its sources and
+ * which of them `withdrawn` took out of serving (they answer live).
+ */
+function recompileFailedWarning(
+   kept: KeptModel,
+   withdrawn: UpstreamWithdrawal,
+): ApiPackageWarning {
+   const parts = [
+      `${kept.modelPath} did not recompile, so its sources ` +
+         `(${kept.sources.join(", ") || "none"}) are served from the model ` +
+         `it last compiled: ${kept.error}`,
+      ...upstreamWithdrawalSentences(withdrawn, kept.sources),
+   ];
+   return {
+      code: MODEL_RECOMPILE_FAILED,
+      model: kept.modelPath,
+      reason: "compile_failed",
+      message: parts.join(" "),
+      severity: "warn",
+   };
+}
 type ApiServeVerdict = components["schemas"]["ServeVerdict"];
+type PersistSourcePlan = components["schemas"]["PersistSourcePlan"];
 
 interface ClassificationMemo {
    forModels: Map<string, Model>;
@@ -401,6 +533,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    private dryRun = false;
    /**
+    * This load is an explicit refresh (a reload, a publish): it reads its
+    * upstream tables' column types from their catalogs again rather than
+    * keep this process's readings (readUpstreamSchemas).
+    */
+   private refreshesUpstreamSchemas = false;
+   /**
     * The package's materialization state: build plan, eligibility, bound
     * manifest, serve routing and persistence-policy findings.
     */
@@ -443,6 +581,33 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    // the load, so this is its signal.
    private renderTagWarnings: ApiPackageWarning[] = [];
    /**
+    * `model-recompile-failed`: each file the last {@link reloadAllModels}
+    * could not recompile and kept serving from its last good model.
+    */
+   private recompileFailedWarnings: ApiPackageWarning[] = [];
+   /**
+    * Why this package serves a model kept from before a failed recompile
+    * ({@link keepLastGoodModels}), reported as a `stale: true` load error;
+    * undefined while every installed model is its files' latest compile.
+    */
+   private keptModelStaleness: StaleCompileError | undefined;
+   /**
+    * The files {@link reloadAllModels} kept, and what it withdrew for them
+    * ({@link withdrawChangedUpstreams}), so a rebind that does not recompile
+    * can read an unread upstream again and say what is still withdrawn.
+    */
+   private kept: { models: KeptModel[]; withdrawn: UpstreamWithdrawal } = {
+      models: [],
+      withdrawn: NOTHING_WITHDRAWN,
+   };
+   /**
+    * For each installed model that compiled, the digest of every file it read
+    * at that compile, by URL (see {@link compiledFromOf}): what tells a
+    * recompile that failed on an unchanged file (a table dropped under it)
+    * from one that failed on an author's edit.
+    */
+   private compiledFrom = new Map<string, ReadonlyMap<string, string>>();
+   /**
     * What the models were last compiled against (by {@link reloadAllModels},
     * or by a load given its manifest), so a rebind can skip the compile.
     * `compiledFor` is the part of the entries a compile reads
@@ -469,6 +634,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** The annotations the entities extraction left out, as warnings. */
    private entitiesWarnings: ApiPackageWarning[] = [];
    private reportWarnings: ApiPackageWarning[] = [];
+   /** Refused `.malloynb` cells the last lint named only in a summary warning. */
+   private malloynbCellsUnlisted = 0;
    /** Linear reports whose cells the reader refused; set with the reports. */
    private readerWarnings: ApiPackageWarning[] = [];
    // Every served report keyed by path, in path order, computed per load (the
@@ -954,6 +1121,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
           * bound until that bind.
           */
          database?: Promise<FreshnessManifest | undefined>;
+         /**
+          * An explicit refresh (a reload, a publish): every table and SQL
+          * schema the package reads is fetched again rather than read from
+          * the schema caches, which keep it after.
+          */
+         refreshSchemas?: boolean;
       } = {},
    ): Promise<Package> {
       return withSpan(
@@ -976,6 +1149,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   options.dryRun === true,
                   options.versionId,
                   options.database,
+                  options.refreshSchemas === true,
                ),
             ),
       );
@@ -990,6 +1164,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       dryRun: boolean,
       versionId?: string,
       database?: Promise<FreshnessManifest | undefined>,
+      refreshSchemas: boolean = false,
    ): Promise<Package> {
       assertSafeEnvironmentPath(packagePath);
       const startTime = performance.now();
@@ -1023,6 +1198,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             dryRun,
             versionId,
             database,
+            refreshSchemas,
          );
       } catch (error) {
          // No caller ever holds a package whose load failed, so its own
@@ -1252,6 +1428,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   `(${errMessage(hydrateErr)}), so its render-tag and dashboard findings ` +
                   `are unknown rather than clean.`,
                severity: "error",
+               code: RENDER_TAG_CHECK_FAILED_CODE,
             });
             models.set(
                sm.modelPath,
@@ -1298,6 +1475,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                      `The render-tag check did not finish for this model, so ` +
                      `its render-tag findings are unknown rather than clean.`,
                   severity: "warn",
+                  code: RENDER_TAG_CHECK_FAILED_CODE,
                });
             }
             models.set(sm.modelPath, placeholder(sm, err));
@@ -1313,6 +1491,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                subject: w.subject,
                message: w.message,
                severity: w.severity,
+               code: RENDER_TAG_CODE,
             });
          }
          const afterHydrateStart = performance.now();
@@ -1466,12 +1645,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       dryRun: boolean,
       versionId?: string,
       database?: Promise<FreshnessManifest | undefined>,
+      refreshSchemas: boolean = false,
    ): Promise<Package> {
       const pool = getPackageLoadPool();
       const dispatchTime = performance.now();
       // Wrapped on its own so the 503 mapping never touches readDatabases' errors.
       const workerOutcome = loadOutcomeOrThrow(
          pool.loadPackage({
+            upstreamSchemas: readUpstreamSchemas,
+            targetContainers: readTargetContainers,
             packagePath,
             packageName,
             environmentName,
@@ -1480,6 +1662,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             computeBuildPlan: true,
             withEntities: true,
             ...(versionId !== undefined ? { publishedVersion: true } : {}),
+            ...(refreshSchemas ? { refreshSchemas: true } : {}),
          }),
       );
       const [outcome, databases, databaseEntries] = await Promise.all([
@@ -1518,8 +1701,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             ),
          };
       }
+      // As Malloy reads it: each entry also under its compiler key.
       const buildManifest = compiledFor
-         ? toTableNameManifest(compiledFor.quoted)
+         ? underCompilerKeys(
+              { entries: toTableNameManifest(compiledFor.quoted) },
+              outcome.buildPlan?.ok
+                 ? outcome.buildPlan.packagePlan.compilerKeys
+                 : undefined,
+           ).entries
          : undefined;
       logger.info("Package load via worker pool completed", {
          packageName,
@@ -1608,6 +1797,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          modelPolicy,
       );
       pkg.dryRun = dryRun;
+      pkg.compiledFrom = pkg.compiledFromOf(models, outcome.fileDigests);
+      pkg.refreshesUpstreamSchemas = refreshSchemas;
       pkg.persistNameProblems = nameProblems;
       let reportTimings: Awaited<ReturnType<Package["discoverReports"]>>;
       let buildPlanMs: Awaited<
@@ -1631,6 +1822,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          buildPlanMs = await pkg.mz.applyLoadBuildPlan(outcome.buildPlan);
          // Before any bind, so a database rollup bound later is routed.
          pkg.mz.pushServedCopyContextToModels();
+         void pkg.mz.recordStringCapabilitiesAtLoad();
 
          await applyLoadGates(pkg);
          const entitiesStarted = performance.now();
@@ -1709,16 +1901,34 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return this.packageName;
    }
 
-   /**
-    * The host port's `forgetKeyUniqueness`: a run about to write these
-    * tables drops their bound key checks first (see
-    * PackageMaterialization.forgetKeyUniqueness).
-    */
    /** The host port's `boundLateRows` (PackageMaterialization.boundLateRows). */
    public boundLateRows(): ReadonlyMap<string, LateRows> {
       return this.mz.boundLateRows();
    }
 
+   /** The host port's `boundParentReads` (PackageMaterialization.boundParentReads). */
+   public boundParentReads(): ReadonlyMap<string, readonly LedgerParent[]> {
+      return this.mz.boundParentReads();
+   }
+
+   /** The host port's `boundIncrementalEntries` (PackageMaterialization.boundIncrementalEntries). */
+   public boundIncrementalEntries(): ReadonlyMap<
+      string,
+      Pick<ManifestEntry, "builtAt" | "ledger">
+   > {
+      return this.mz.boundIncrementalEntries();
+   }
+
+   /** The host port's `setUnprovenGenerations`. */
+   public setUnprovenGenerations(list: readonly UnprovenGeneration[]): void {
+      this.mz.setUnprovenGenerations(list);
+   }
+
+   /**
+    * The host port's `forgetKeyUniqueness`: a run about to write these
+    * tables drops their passed key checks first (see
+    * PackageMaterialization.forgetKeyUniqueness).
+    */
    public forgetKeyUniqueness(sourceEntityIds: Iterable<string>): void {
       this.mz.forgetKeyUniqueness(sourceEntityIds);
    }
@@ -1738,6 +1948,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
+    * The host port's `noteIncrementalCheck`: what a run found of a source's
+    * incremental checks (see PackageMaterialization.noteIncrementalCheck).
+    */
+   public noteIncrementalCheck(
+      sourceEntityId: string,
+      finding: IncrementalCheckFinding,
+   ): void {
+      this.mz.noteIncrementalCheck(sourceEntityId, finding);
+   }
+
+   /**
     * The host port's `setKeptTables`: the tables the newest auto-run lists as
     * kept after a rename (see PackageMaterialization.setKeptTables).
     */
@@ -1745,10 +1966,34 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       this.mz.setKeptTables(tables);
    }
 
+   /** The host port's `incompatibleTables` (see PackageMaterialization.incompatibleTables). */
+   public incompatibleTables(
+      prior?: Readonly<Record<string, ManifestEntry>>,
+   ): ReadonlySet<string> {
+      return this.mz.incompatibleTables(prior);
+   }
+
+   /** The host port's `holdCarriedToContracts` (see PackageMaterialization.holdCarriedToContracts). */
+   public holdCarriedToContracts(
+      prior: Readonly<Record<string, ManifestEntry>>,
+      site?: Parameters<PackageMaterialization["holdCarriedToContracts"]>[1],
+      options?: Parameters<PackageMaterialization["holdCarriedToContracts"]>[2],
+   ): ReturnType<PackageMaterialization["holdCarriedToContracts"]> {
+      return this.mz.holdCarriedToContracts(prior, site, options);
+   }
+
    /** The host port's `chainBuildText` (see PackageMaterialization.chainBuildText). */
+   /** See {@link BuildEnvironment.reportIncompatible}. */
+   public reportIncompatible(handles: readonly string[]): void {
+      this.mz.reportIncompatible(handles);
+   }
+
    public chainBuildText(request: ChainBuildRequest): ChainBuildText {
       return this.mz.chainBuildText(request);
    }
+
+   /** See {@link BuildEnvironment.bigqueryBuildCompareBinary}. */
+   public readonly bigqueryBuildCompareBinary = bigqueryBuildCompareBinary;
 
    /** The persist build plan, or null when the package declares no persist source. */
    public getBuildPlan(): BuildPlan | null {
@@ -2171,6 +2416,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // API because the load tolerates it, so otherwise only the log says so.
       const allWarnings = [
          ...this.renderTagWarnings,
+         ...this.recompileFailedWarnings,
          ...this.entitiesWarnings,
          ...this.readerWarnings,
          ...this.reportWarnings,
@@ -2183,16 +2429,20 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             severity: "warn" as const,
          })),
          ...this.mz.storageWarnings(),
+         ...this.mz.dataInliningWarnings(),
          ...this.mz.storedColumnTypeWarnings(),
          ...this.mz.nativeSchemaWarnings(),
          ...this.mz.databaseTableUnreadWarnings(),
          ...this.mz.servedCopyWarnings(),
          ...this.mz.repeatedJoinOneKeyWarnings(),
          ...this.mz.lateRowWarnings(),
+         ...this.mz.incrementalCheckWarnings(),
+         ...this.mz.unprovenGenerationWarnings(),
          ...this.mz.keptTableWarnings(),
          ...this.mz.annotationFindingWarnings(),
          ...this.annotationNearMissWarnings(),
          ...this.mz.persistRefusalWarnings(),
+         ...this.mz.asOfBuildWarnings(),
          // One verdict pass: unreachable, and the deployment facts (P13).
          ...this.mz.verdictWarnings(),
          // Not in exploresWarnings: an import-only file must not block publish.
@@ -2201,7 +2451,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ...this.classificationWarningsMemoized(),
          ...this.joinBypassWarnings(),
          ...this.gateLoadWarnings(),
-         ...ambiguousDashboardNameWarnings(this),
          // The 404s a broken surface causes name models that are not broken.
          ...this.brokenSurfaceWarnings(),
          ...(this.surfaceWidenedWarning !== undefined
@@ -2220,9 +2469,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          }),
       ];
       if (allWarnings.length > 0) {
-         // A renamed code is repeated under the code 0.14.0 shipped, this
-         // release only.
-         metadata.warnings = withRetainedAliases(allWarnings);
+         metadata.warnings = allWarnings;
       }
       return metadata;
    }
@@ -2276,6 +2523,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return this.mz.refreshBuildPlan(async () => {
          const outcome = await loadOutcomeOrThrow(
             getPackageLoadPool().loadPackage({
+               upstreamSchemas: readUpstreamSchemas,
+               targetContainers: readTargetContainers,
                packagePath: this.packagePath,
                packageName: this.packageName,
                environmentName: this.environmentName,
@@ -2423,9 +2672,18 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    public async formatAuthorSqlRefusals(): Promise<string> {
       const lines: string[] = [];
+      // A connection the model compiled against resolves; one that no longer
+      // does is held to the narrowest managed scope, failing closed.
+      const schemasOf = (connectionName: string) =>
+         this.getMalloyConnection(connectionName).then(
+            (connection) => managedSchemasOf(connection),
+            () => managedSchemas(),
+         );
       for (const [modelPath, model] of this.models) {
          lines.push(
-            ...(await authorSqlRefusals(modelPath, model.getModelDef())),
+            ...(await authorSqlRefusals(modelPath, model.getModelDef(), {
+               managedSchemas: schemasOf,
+            })),
          );
       }
       return lines.join("\n");
@@ -2740,6 +2998,215 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
+    * After a reload or publish of this package failed to compile, so this
+    * copy keeps serving: read again the tables its plan's sources read, and
+    * stop serving the stored tables of every source a column of whose
+    * tables that its build SQL names changed or is gone (its address would
+    * move), so they answer live as the warehouse now stands. A source whose
+    * tables did not change, or whose tables cannot be known (no `reads`),
+    * keeps serving.
+    *
+    * Fails closed: a table whose read fails is not known to be unchanged,
+    * so every source that reads it stops serving too, as unread
+    * (`upstream_unread`), until a later call reads it and finds it
+    * unchanged, which returns it to serving. A failure that leaves it unable
+    * to tell which tables (anything thrown) withdraws, as unread, every
+    * source of `modelPaths` (every source when absent) and keeps every
+    * source already withdrawn as unread. Never throws.
+    *
+    * `onlyUnread` reads again only the sources withdrawn as unread now: a
+    * rebind that did not recompile, or whose models all compiled again.
+    * `hold` holds what is withdrawn across a plan derivation
+    * (`PlanLifecycle.holdWithdrawn`), for a failed reload or publish that
+    * keeps this package serving, until a reload replaces it or a rebind
+    * compiles every file.
+    */
+   public async withdrawChangedUpstreams(
+      options: {
+         modelPaths?: readonly string[];
+         onlyUnread?: boolean;
+         hold?: boolean;
+      } = {},
+   ): Promise<UpstreamWithdrawal> {
+      const plan = this.mz.plan;
+      const unreadBefore = plan.withdrawnUnread;
+      if (options.onlyUnread && unreadBefore.size === 0) {
+         return NOTHING_WITHDRAWN;
+      }
+      let inScope: [string, PersistSourcePlan][] = [];
+      let found: {
+         changed: [string, PersistSourcePlan][];
+         changedTables: string[];
+         unread: [string, PersistSourcePlan][];
+         unreadTables: string[] | undefined;
+      };
+      try {
+         inScope = Object.entries(plan.servingPlan()?.sources ?? {}).filter(
+            ([, source]) =>
+               !options.onlyUnread ||
+               (source.sourceEntityId !== undefined &&
+                  unreadBefore.has(source.sourceEntityId)),
+         );
+         found = await this.readChangedUpstreams(inScope);
+      } catch (error) {
+         logger.warn(
+            "Could not read the upstream tables of a model kept from before a failed recompile; its stored tables answer live until a read succeeds",
+            { packageName: this.packageName, error: errMessage(error) },
+         );
+         // Already withdrawn as changed: it stays so.
+         const changedBefore = (id: string | undefined) =>
+            id !== undefined && plan.withdrawn.has(id) && !unreadBefore.has(id);
+         const unread = inScope.filter(
+            ([, source]) =>
+               !changedBefore(source.sourceEntityId) &&
+               ((source.sourceEntityId !== undefined &&
+                  unreadBefore.has(source.sourceEntityId)) ||
+                  options.modelPaths === undefined ||
+                  (source.modelPath !== undefined &&
+                     options.modelPaths.includes(source.modelPath))),
+         );
+         found = {
+            changed: [],
+            changedTables: [],
+            unread,
+            unreadTables: undefined,
+         };
+         // Nothing in scope to name (the plan itself could not be read):
+         // what is withdrawn now stays withdrawn.
+         if (unread.length === 0) return NOTHING_WITHDRAWN;
+      }
+      plan.withdraw(
+         found.changed.map(([id]) => id),
+         found.unread.map(([id]) => id),
+      );
+      if (options.hold && plan.withdrawn.size > 0) plan.holdWithdrawn(true);
+      const names = (sources: [string, PersistSourcePlan][]) =>
+         [...new Set(sources.map(([, s]) => s.name))].sort();
+      return {
+         sources: names(found.changed),
+         tables: found.changedTables,
+         unread: { sources: names(found.unread), tables: found.unreadTables },
+      };
+   }
+
+   /**
+    * Of `sources`, those a column of whose tables changed or is gone since
+    * the plan read them, and those a table of whose could not be read now
+    * (and did not change otherwise), each with its tables. See
+    * {@link withdrawChangedUpstreams}.
+    */
+   private async readChangedUpstreams(
+      sources: [string, PersistSourcePlan][],
+   ): Promise<{
+      changed: [string, PersistSourcePlan][];
+      changedTables: string[];
+      unread: [string, PersistSourcePlan][];
+      unreadTables: string[];
+   }> {
+      const known = this.mz.plan.upstreamSchemas;
+      const keys = new Set(
+         sources.flatMap(([, s]) =>
+            (s.reads ?? []).map(upstreamTableKey).filter((key) => key in known),
+         ),
+      );
+      const tables = [...keys].map((key) => {
+         const [connectionName, table] = JSON.parse(key) as [string, string];
+         return { connectionName, table };
+      });
+      // A failed read reads as failed, never as the last reading: that
+      // would say an upstream nobody could read is unchanged.
+      const now =
+         tables.length === 0
+            ? {}
+            : await readUpstreamSchemas({
+                 tables,
+                 connection: (name) => this.getMalloyConnection(name),
+                 refresh: true,
+                 keepLastOnFailure: false,
+              });
+      const unreadNow = (t: UpstreamTable) => {
+         const key = upstreamTableKey(t);
+         if (!(key in known)) return false;
+         const reading = now[key];
+         return (
+            reading === undefined ||
+            ("unread" in reading && reading.unread === "read_failed")
+         );
+      };
+      // A source moves when a column its build SQL names changed or is
+      // gone, as its address would (upstreamSchemaFold).
+      const moved = (reads: UpstreamTable[], sql: string) =>
+         upstreamSchemaFold(reads, known, sql) !==
+         upstreamSchemaFold(reads, now, sql);
+      const changed: [string, PersistSourcePlan][] = [];
+      const unread: [string, PersistSourcePlan][] = [];
+      const changedTables = new Set<string>();
+      const unreadTables = new Set<string>();
+      for (const entry of sources) {
+         const [, source] = entry;
+         if (source.reads === undefined) continue;
+         const failed = source.reads.filter(unreadNow);
+         const read = source.reads.filter((t) => !unreadNow(t));
+         const movedTables = read.filter((t) => moved([t], source.sql));
+         if (read.length > 0 && moved(read, source.sql)) {
+            changed.push(entry);
+            for (const t of movedTables) changedTables.add(t.table);
+         } else if (failed.length > 0) {
+            unread.push(entry);
+            for (const t of failed) unreadTables.add(t.table);
+         }
+      }
+      return {
+         changed,
+         changedTables: [...changedTables].sort(),
+         unread,
+         unreadTables: [...unreadTables].sort(),
+      };
+   }
+
+   /** See {@link BuildPlanPackage.readTargetContainers}. */
+   public readTargetContainers(
+      containers: TargetContainer[],
+   ): Promise<TargetContainerReadings> {
+      return readTargetContainers({
+         containers,
+         connection: (name) => this.getMalloyConnection(name),
+      });
+   }
+
+   /** See {@link BuildPlanPackage.readUpstreamSchemas}. */
+   public async readUpstreamSchemas(
+      tables: UpstreamTable[],
+      use: "load" | "run",
+   ): Promise<UpstreamSchemaReadings> {
+      const connection = (name: string) => this.getMalloyConnection(name);
+      if (use === "load") {
+         return readUpstreamSchemas({
+            tables,
+            connection,
+            refresh: this.refreshesUpstreamSchemas,
+         });
+      }
+      // A run addresses each source as the plan in force does: its load's
+      // readings, and a reading only of a table that plan did not read.
+      const known = this.mz.plan.upstreamSchemas;
+      const unknown = tables.filter((t) => !(upstreamTableKey(t) in known));
+      const read = unknown.length
+         ? await readUpstreamSchemas({
+              tables: unknown,
+              connection,
+              refresh: false,
+           })
+         : {};
+      return Object.fromEntries(
+         tables.map((t) => {
+            const key = upstreamTableKey(t);
+            return [key, known[key] ?? read[key]];
+         }),
+      );
+   }
+
+   /**
     * Quote each manifest table path for its connection's dialect, mirroring how
     * the builder CREATEs it: Malloy pastes `tableName` into `FROM` verbatim, so
     * on a case-folding engine the case-preserved name is reachable only quoted.
@@ -2860,6 +3327,40 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return this.malloyConfig;
    }
 
+   /** See {@link BuildPlanPackage.boundStorageColumns}. */
+   public readonly boundStorageColumns: BoundStorageColumns = (
+      sourceID,
+      destination,
+   ) => this.mz.boundStorageColumns(sourceID, destination);
+
+   /** See {@link BuildPlanPackage.boundStorageContract}. */
+   public readonly boundStorageContract: BoundStorageContract = (
+      sourceID,
+      destination,
+   ) => this.mz.boundStorageContract(sourceID, destination);
+
+   /** See {@link BuildPlanPackage.upstreamStringCapability}. */
+   public readonly upstreamStringCapability: UpstreamStringCapabilityOf = (
+      sourceID,
+   ) => this.mz.upstreamStringCapability(sourceID);
+
+   /** See {@link BuildPlanPackage.boundTableContract}. */
+   public readonly boundTableContract: BoundTableContract = (
+      sourceID,
+      storage,
+   ) => this.mz.boundTableContract(sourceID, storage);
+
+   /** See {@link BuildPlanPackage.planChainStringReads}. */
+   public readonly planChainStringReads: PlanChainStringReads =
+      chainBuildStringReads;
+
+   /** See {@link BuildPlanPackage.planChainBuildText}. */
+   public readonly planChainBuildText: PlanChainBuildText = (request, model) =>
+      planChainBuildText(this.getPackagePath(), this.getMalloyConfig())(
+         request,
+         model,
+      );
+
    public getPackagePath(): string {
       return this.packagePath;
    }
@@ -2889,8 +3390,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       if (options.ifChanged && this.isCompiledFor(compiledFor)) {
          const last = this.reloadedFor!;
          // Unchanged, but a table the last bind could not read answers live
-         // until one reads it: bind again, which reads it again.
-         if (last.bound === requested && !this.mz.hasUnreadDatabaseTables()) {
+         // until one reads it: bind again, which reads it again. So does a
+         // stored table withdrawn while its upstream is unread.
+         if (
+            last.bound === requested &&
+            !this.mz.hasUnreadDatabaseTables() &&
+            this.mz.plan.withdrawnUnread.size === 0
+         ) {
             logger.debug(
                "Skipped reloading models: the manifest is unchanged",
                {
@@ -2906,7 +3412,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             last.quotedFrom === requested
                ? last.quoted
                : await this.quoteBoundTableNames(entries);
-         this.mz.bind({
+         await this.rereadWithdrawnUpstreams();
+         await this.mz.bindCompiled({
             database: quoted,
             databaseAsGiven: true,
             // Each table's columns as its warehouse holds them now.
@@ -2929,7 +3436,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // Each table's columns as its warehouse holds them now, read once for
       // this bind (one schema read per table), before the models move.
       const observed = await this.mz.readDatabaseColumns(entries);
-      const buildManifest = toTableNameManifest(entries);
+      // As Malloy reads it: each entry also under its compiler key.
+      const buildManifest = underCompilerKeys(
+         { entries: toTableNameManifest(entries) },
+         this.mz.plan.compilerKeys,
+      ).entries;
       const modelPaths = Array.from(this.models.keys());
       logger.info("Reloading all models with build manifest", {
          packageName: this.packageName,
@@ -2939,6 +3450,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
 
       const outcome = await loadOutcomeOrThrow(
          getPackageLoadPool().loadPackage({
+            upstreamSchemas: readUpstreamSchemas,
             packagePath: this.packagePath,
             packageName: this.packageName,
             environmentName: this.environmentName,
@@ -2965,13 +3477,63 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             },
             "placeholder",
          );
+      // A file that compiled before and does not now (most often a table it
+      // reads directly was dropped) keeps its last good model, as a failed
+      // package reload keeps the package: one table must not take every
+      // source in the file to a 424. Its sources whose upstream changed stop
+      // serving their stored tables, so they answer live, as the warehouse
+      // now stands; the rest keep serving.
+      // An upstream that could not be read is not known to be unchanged:
+      // its sources stop serving too, until a read finds it unchanged (this
+      // call on a later rebind, the files compiling again included).
+      // A withdrawal held for a failed reload or publish this package
+      // survived (it kept no file itself) is read again in full: it is
+      // released only once every file compiles and that read succeeds.
+      const kept = this.keepLastGoodModels(nextModels, outcome.fileDigests);
+      const withdrawn =
+         kept.length > 0
+            ? await this.withdrawChangedUpstreams({
+                 modelPaths: kept.map((k) => k.modelPath),
+              })
+            : await this.withdrawChangedUpstreams(
+                 this.mz.plan.holdingWithdrawn ? {} : { onlyUnread: true },
+              );
       // Discover before installing, then install models and reports in one
       // synchronous step: a query must never see one without the other.
       const discoveryStarted = performance.now();
       const discovery = await this.discoverReportsIn(nextModels, "reload");
       const discoveryMs = performance.now() - discoveryStarted;
       this.models = nextModels;
+      // A kept model was hydrated under the policy being replaced.
+      this.modelPolicy.handOffTo(nextModelPolicy);
       this.modelPolicy = nextModelPolicy;
+      this.kept = { models: kept, withdrawn };
+      this.recompileFailedWarnings = kept.map((k) =>
+         recompileFailedWarning(k, withdrawn),
+      );
+      // While a kept model stands, or an upstream is unread, no derivation
+      // serves what was withdrawn. Released only once every file compiles
+      // and every upstream read succeeds, never because this package kept
+      // no file of its own.
+      this.mz.plan.holdWithdrawn(
+         kept.length > 0 || this.mz.plan.withdrawnUnread.size > 0,
+      );
+      // A kept model keeps the digests of the compile it came from.
+      const compiledFrom = this.compiledFromOf(nextModels, outcome.fileDigests);
+      for (const { modelPath } of kept) {
+         const prior = this.compiledFrom.get(modelPath);
+         if (prior) compiledFrom.set(modelPath, prior);
+      }
+      this.compiledFrom = compiledFrom;
+      this.keptModelStaleness =
+         kept.length > 0
+            ? {
+                 message: this.recompileFailedWarnings
+                    .map((w) => w.message)
+                    .join(" "),
+                 failedAt: new Date().toISOString(),
+              }
+            : undefined;
       this.adoptOutcomeMetadata(outcome);
       // Move the identity as soon as the new models are installed.
       this.refreshServingIdentity();
@@ -2998,7 +3560,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // publish starts is not invalidated and started again.
       this.mz.wireServingResolvers();
       this.mz.pushServeDestinationConfigToModels();
-      this.mz.bind({
+      await this.mz.bindCompiled({
          database: entries,
          databaseAsGiven: true,
          observed,
@@ -3022,6 +3584,126 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       warnInvalidExplores(this);
       this.logEmptyDiscoveryWarnings();
       return true;
+   }
+
+   /**
+    * Read again the upstream tables of the stored tables withdrawn as unread
+    * ({@link withdrawChangedUpstreams}), for a bind that does not recompile
+    * (an unchanged manifest's, or one that binds only `storage=` tables):
+    * each found unchanged serves again, each found changed stays withdrawn
+    * as changed, and the `model-recompile-failed` warnings and the stale
+    * report say what is still withdrawn. Nothing compiled, so a hold in
+    * force stays (on what is still withdrawn).
+    */
+   public async rereadWithdrawnUpstreams(): Promise<void> {
+      if (this.mz.plan.withdrawnUnread.size === 0) return;
+      const holding = this.mz.plan.holdingWithdrawn;
+      const reread = await this.withdrawChangedUpstreams({ onlyUnread: true });
+      const before = this.kept.withdrawn;
+      const withdrawn: UpstreamWithdrawal = {
+         sources: [...new Set([...before.sources, ...reread.sources])].sort(),
+         tables: [...new Set([...before.tables, ...reread.tables])].sort(),
+         unread: reread.unread,
+      };
+      const models = this.kept.models;
+      this.kept = { models, withdrawn };
+      this.recompileFailedWarnings = models.map((k) =>
+         recompileFailedWarning(k, withdrawn),
+      );
+      this.mz.plan.holdWithdrawn(
+         (holding || models.length > 0) && this.mz.plan.withdrawn.size > 0,
+      );
+      if (this.keptModelStaleness) {
+         this.keptModelStaleness = {
+            ...this.keptModelStaleness,
+            message: this.recompileFailedWarnings
+               .map((w) => w.message)
+               .join(" "),
+         };
+      }
+   }
+
+   /**
+    * Put back, in `nextModels`, the last good model of each file whose
+    * recompile failed although neither its text nor the text of any file it
+    * imports changed since that model compiled (`digests`, what this
+    * recompile read), so the failure came from outside the package, most
+    * often a table dropped under it. Returns those files, with the compile
+    * error and the sources the kept model declares.
+    *
+    * An author's edit that fails to compile is never kept: its error
+    * replaces the model exactly as it did before, so a removed source stops
+    * answering, a broken report is listed with its error, and a gate the
+    * edit tightened is never bypassed by the model compiled before it.
+    */
+   private keepLastGoodModels(
+      nextModels: Map<string, Model>,
+      digests: Readonly<Record<string, string>> | undefined,
+   ): KeptModel[] {
+      const kept: KeptModel[] = [];
+      for (const [modelPath, next] of nextModels) {
+         const error = next.getCompilationError();
+         const prior = this.models.get(modelPath);
+         if (!error || !prior || prior.getCompilationError()) continue;
+         const compiledFrom = this.compiledFrom.get(modelPath);
+         if (
+            !compiledFrom ||
+            !digests ||
+            [...compiledFrom].some(([url, digest]) => digests[url] !== digest)
+         ) {
+            continue;
+         }
+         nextModels.set(modelPath, prior);
+         const sources = (prior.getSources() ?? [])
+            .map((s) => s.name)
+            .filter((name): name is string => typeof name === "string")
+            .sort();
+         kept.push({ modelPath, error: error.message, sources });
+         logger.warn("A model did not recompile; serving its last good model", {
+            packageName: this.packageName,
+            modelPath,
+            error: error.message,
+         });
+      }
+      return kept;
+   }
+
+   /**
+    * For each model in `models` that compiled, the digest (from `digests`,
+    * what the compile read) of its own file and of every file it imports.
+    * A model with any of those unread is left out, so it is never kept.
+    */
+   private compiledFromOf(
+      models: ReadonlyMap<string, Model>,
+      digests: Readonly<Record<string, string>> | undefined,
+   ): Map<string, ReadonlyMap<string, string>> {
+      const compiledFrom = new Map<string, ReadonlyMap<string, string>>();
+      if (!digests) return compiledFrom;
+      for (const [modelPath, model] of models) {
+         const modelDef = model.getModelDef();
+         if (model.getCompilationError() || !modelDef) continue;
+         const urls = modelReadKeys(
+            pathToFileURL(path.join(this.packagePath, modelPath)).href,
+            modelDef.dependencies,
+         );
+         const read = new Map<string, string>();
+         for (const url of urls) {
+            const digest = digests[url];
+            if (digest === undefined) break;
+            read.set(url, digest);
+         }
+         if (read.size === urls.length) compiledFrom.set(modelPath, read);
+      }
+      return compiledFrom;
+   }
+
+   /**
+    * Why this package serves a model its last {@link reloadAllModels} kept
+    * from before a failed recompile (a `stale: true` load error on
+    * `/status`), or undefined when it serves none.
+    */
+   public getKeptModelStaleness(): StaleCompileError | undefined {
+      return this.keptModelStaleness;
    }
 
    /**
@@ -3256,7 +3938,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             status,
             layout: report?.layout,
          })),
-         findings,
+         [
+            ...findings,
+            // Each refused cell counts once, listed or only named in a summary.
+            ...Array.from({ length: this.malloynbCellsUnlisted }, () => ({
+               code: MALLOYNB_CELL_REFUSED,
+               severity: "warn",
+            })),
+         ],
       );
       recordReportDiscovery(summary);
       logger.info("Report discovery", {
@@ -3493,9 +4182,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
-    * Read each linear report's definition cells, for the deprecated notebook
-    * route. A reader refusal is returned as a finding, since the model still
-    * compiles and nothing else would say so.
+    * Read each linear report's definition cells. A reader refusal is returned
+    * as a finding, since the model still compiles and nothing else would say
+    * so.
     */
    private attachNotebookCells(
       models: ReadonlyMap<string, Model>,
@@ -3536,6 +4225,153 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
+    * How a surface refusal is explained, and its fix, under the surface this
+    * package declares: `index.malloy`, or the deprecated `explores`. `source`
+    * is absent when the refusal would not name it (a gated model).
+    */
+   private surfaceFix(): {
+      unexported: string;
+      fixFor: (source: string | undefined) => string;
+   } {
+      return this.surfaceIsIndexModel()
+         ? {
+              unexported: `which ${INDEX_MODEL_NAME} doesn't export`,
+              fixFor: (source: string | undefined) =>
+                 `Fix: add ${source ?? "the source it reads"} to the ` +
+                 `export { ... } in ${INDEX_MODEL_NAME}.`,
+           }
+         : exploresSurfaceFix(this.packageMetadata.explores, (entry) =>
+              this.isServedReport(entry),
+           );
+   }
+
+   /**
+    * DEPRECATED (`.malloynb` only; deleted with the format). One finding per
+    * `.malloynb` code cell the query route refuses for every reader in the
+    * Console ({@link Model.malloynbCellRefusals}, which runs the route's own
+    * checks), since a cell's errors otherwise show only when a reader opens
+    * it. A cell only a reader's givens refuse (`#(authorize)`, a row-level
+    * gate) is not reported. One yielder spans every notebook, so the event
+    * loop gets a turn between cells. A notebook whose check throws gets one
+    * finding saying so, and the other notebooks and lints are unaffected.
+    * The findings are bounded by {@link listMalloynbCellFindings}, and the
+    * cells it names only in a summary are kept in
+    * {@link malloynbCellsUnlisted} so the lint metric counts every one.
+    */
+   private async lintMalloynbCells(): Promise<ApiPackageWarning[]> {
+      const findings: ApiPackageWarning[] = [];
+      const curated = this.queryBoundaryActive();
+      const { unexported, fixFor } = this.surfaceFix();
+      const home = !curated
+         ? "a source the notebook declares"
+         : this.surfaceIsIndexModel()
+           ? `a model file that ${INDEX_MODEL_NAME} exports`
+           : "a source the package surface publishes";
+      const restrictedFix =
+         `Fix: declare the table, or a dimension over the sql_* ` +
+         `expression, in ${home}, and run that source.`;
+      const yielder = createEventLoopYielder();
+      const notebooks: {
+         model: string;
+         refusals: { cell: number; finding: ApiPackageWarning }[];
+      }[] = [];
+      for (const [modelPath, model] of this.models) {
+         if (!isMalloynbPath(modelPath)) continue;
+         let refusals: Awaited<ReturnType<Model["malloynbCellRefusals"]>>;
+         try {
+            refusals = await model.malloynbCellRefusals(yielder);
+         } catch (err) {
+            logger.warn(".malloynb cell check failed", {
+               packageName: this.packageName,
+               modelPath,
+               error: errMessage(err),
+            });
+            findings.push({
+               model: modelPath,
+               code: MALLOYNB_CELL_CHECK_FAILED,
+               severity: "warn",
+               message:
+                  `The .malloynb cell check could not run for ${modelPath}, ` +
+                  `so a cell the query route refuses may have no warning ` +
+                  `here. An operator can find the cause in the server log ` +
+                  `under ".malloynb cell check failed".`,
+            });
+            continue;
+         }
+         const cells: { cell: number; finding: ApiPackageWarning }[] = [];
+         for (const refusal of refusals) {
+            const { source, problem } = refusal;
+            let why: string;
+            if (refusal.reason === "off_surface") {
+               if (problem) {
+                  why =
+                     `the package surface refuses it (404), and restricted ` +
+                     `mode refuses it too: ${problem} ${restrictedFix}`;
+               } else if (source === undefined) {
+                  why =
+                     `it reads a source the package surface does not ` +
+                     `publish, or one the notebook declares (404). ` +
+                     `${fixFor(undefined).replace(/\.$/, "")}, declaring ` +
+                     `it in a model file first if the notebook declares it.`;
+               } else if (refusal.via) {
+                  why =
+                     `it runs the query ${refusal.via}, and ${refusal.via} ` +
+                     `reads ${source}, ${unexported} (404). ${fixFor(source)}`;
+               } else if (refusal.declared) {
+                  why =
+                     `it reads ${source}, a source the notebook declares, and ` +
+                     `the query route takes only a source the package ` +
+                     `surface publishes (404). Declare ${source} in a model ` +
+                     `file instead. ${fixFor(source)}`;
+               } else {
+                  why = `it reads ${source}, ${unexported} (404). ${fixFor(source)}`;
+               }
+            } else if (refusal.reason === "caller_annotation") {
+               why =
+                  `the query route refuses query text that carries an ` +
+                  `annotation only the model author may write (400): ` +
+                  `${problem} Fix: remove the annotation, or the text that ` +
+                  `spells it, from the cell's run: statement, comments ` +
+                  `included.`;
+            } else if (refusal.reason === "required_filter") {
+               why =
+                  `the source it runs declares a required #(filter), and the ` +
+                  `Console sends no filter value for a notebook cell (400): ` +
+                  `${problem}. Fix: move the filter to a given: declaration, ` +
+                  `as docs/givens.md#coming-from-filter describes.`;
+            } else if (refusal.reason === "restricted_mode") {
+               why =
+                  `the query route runs its run: statement in restricted ` +
+                  `mode, which refuses it (400): ${problem} ${restrictedFix}`;
+            } else {
+               why =
+                  `its run: statement does not compile on its own (400): ` +
+                  `${problem}`;
+            }
+            cells.push({
+               cell: refusal.cell,
+               finding: {
+                  model: modelPath,
+                  code: MALLOYNB_CELL_REFUSED,
+                  reason: refusal.reason,
+                  severity: "warn",
+                  message:
+                     `Cell ${refusal.cell} of ${modelPath} won't run for any ` +
+                     `reader in the Console: ${why}`,
+               },
+            });
+         }
+         notebooks.push({ model: modelPath, refusals: cells });
+      }
+      const { warnings, unlisted } = listMalloynbCellFindings(
+         notebooks,
+         MALLOYNB_CELLS_LISTED,
+      );
+      this.malloynbCellsUnlisted = unlisted;
+      return [...findings, ...warnings];
+   }
+
+   /**
     * One finding per tile or filter suggest the query route will refuse as
     * off-surface (/compile is exempt, so nothing else would say so). Uses the
     * query route's own check ({@link Model.surfaceRefusal}), so they cannot
@@ -3547,17 +4383,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    ): Promise<ApiPackageWarning[]> {
       const model = this.models.get(modelPath);
       if (!model || !this.queryBoundaryActive()) return [];
-      // `source` is absent when the refusal would not name it (a gated model).
-      const { unexported, fixFor } = this.surfaceIsIndexModel()
-         ? {
-              unexported: `which ${INDEX_MODEL_NAME} doesn't export`,
-              fixFor: (source: string | undefined) =>
-                 `Fix: add ${source ?? "the source it reads"} to the ` +
-                 `export { ... } in ${INDEX_MODEL_NAME}.`,
-           }
-         : exploresSurfaceFix(this.packageMetadata.explores, (entry) =>
-              this.isServedReport(entry),
-           );
+      const { unexported, fixFor } = this.surfaceFix();
       const checks: {
          request: { queryName?: string; query?: string };
          describe: (source: string) => string;
@@ -3616,6 +4442,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       discovery: ReportDiscovery,
       textLint: boolean,
    ): Promise<ApiPackageWarning[]> {
+      // Set again by the cell check; a pass that stops before it names none.
+      this.malloynbCellsUnlisted = 0;
       const warnings: ApiPackageWarning[] = [];
       const files = Array.from(discovery.files).filter(([modelPath]) =>
          modelPath.endsWith(MODEL_FILE_SUFFIX),
@@ -3633,24 +4461,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   `that path. The cause is in the server log. Reload the ` +
                   `package to try again.`,
                severity: "error",
-            });
-         }
-         for (const [modelPath, { report, name }] of files) {
-            // Served and only noted: the by-name route still works, encoded.
-            if (report?.layout !== "grid" || matchesDocumentedReportName(name))
-               continue;
-            warnings.push({
-               model: modelPath,
-               subject: name,
-               message:
-                  `is served, but "${name}" is outside the conventional ` +
-                  `dashboard name shape (letters, digits, "-" and "_"). This ` +
-                  `server routes it and its published URL carries the name ` +
-                  `encoded, so the dashboard works. The convention is worth ` +
-                  `keeping anyway: a name outside it has to be percent-encoded ` +
-                  `by every caller that builds the URL by hand. Rename the ` +
-                  `file if that matters to yours.`,
-               severity: "warn",
             });
          }
          for (const finding of this.curationWarnings(discovery)) {
@@ -3718,6 +4528,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          for (const finding of lintGivenTags(drillFacts)) {
             warnings.push(finding);
          }
+         // Last, and isolated per notebook: a throw there costs no other finding.
+         warnings.push(...(await this.lintMalloynbCells()));
       } catch (err) {
          logger.warn("Report lint failed", {
             packageName: this.packageName,
@@ -3728,8 +4540,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          warnings.push({
             message:
                `Report lint stopped early, so this list is incomplete: an ` +
-               `unknown subset of the tile, report, drill, given and curation ` +
-               `checks did not run. Treat a missing ` +
+               `unknown subset of the tile, report, drill, given, curation ` +
+               `and .malloynb cell checks did not run. Treat a missing ` +
                `finding of any of those kinds as unknown rather than clean. ` +
                `Reload the package to run the lint again. The ` +
                `reports themselves are unaffected, because they are ` +
@@ -3904,7 +4716,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       if (!report) return undefined;
       const entry = this.reportEntry(report);
       const manifest = report.manifest;
-      let notebook: ApiRawNotebook | undefined;
+      let notebook: ApiReportCells | undefined;
       if (
          !manifest &&
          report.layout === "linear" &&

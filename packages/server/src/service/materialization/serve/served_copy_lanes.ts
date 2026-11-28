@@ -9,12 +9,18 @@
  * not read, joins a compile in flight for the same tables, or starts one.
  * Each request has a turn, so an older request's compile, finishing last,
  * never replaces the copy a newer one kept; an invalidation starts a new
- * generation, so a compile it overtook is never kept.
+ * generation, so a compile it overtook is never kept. A freshness edge
+ * orders copies before turns do: a copy over a table that had stopped being
+ * read at the kept copy's pin never replaces it, and a kept copy over a
+ * table that has stopped being read at a newer copy's pin is always
+ * replaced, whatever their turns (a query pinned just before the edge must
+ * not re-keep the copy the commit at that edge replaced).
  *
  * The compile itself is the served copy's, handed in.
  */
 
 import type { Binding } from "../domain/binding";
+import { stopsReadAt } from "../domain/freshness";
 
 /** What the cache reads of a compiled copy. */
 export interface LaneCompiled {
@@ -26,6 +32,14 @@ export interface LaneCompiled {
    /** Bindings actually re-rooted, with their destination under its alias. */
    rerooted: Binding[];
    aliased: Binding[];
+   /**
+    * A compile that threw rather than recording why: kept, so a verdict
+    * judges it, but never reused by a request, which compiles again (the
+    * failure may be transient).
+    */
+   escaped?: boolean;
+   /** Set by the served copy's backoff timer: a verdict read retries it. */
+   retryDue?: boolean;
 }
 
 /** Compile a copy of `bindings` for `lane`, under `generation`. */
@@ -58,6 +72,7 @@ export function compileInputOf(b: Binding): string {
          holdsOnlyUngatedRows: _ungated,
          retypedColumns: _retyped,
          rollupKey: _rollupKey,
+         grainJoinKeys: _grainJoinKeys,
          ...read
       } = b;
       input = JSON.stringify(read);
@@ -69,6 +84,24 @@ export function compileInputOf(b: Binding): string {
 /** The compile key of the bindings a copy is compiled over, in any order. */
 function compileKeyOf(bindings: readonly Binding[]): string {
    return bindings.map(compileInputOf).sort().join("\u0000");
+}
+
+/**
+ * Whether `bindings` include a table that is no longer read at `atMs`: its
+ * window lapsed, and its fallback does not serve stale.
+ */
+export function readsLapsedAt(
+   bindings: readonly Binding[],
+   atMs: number,
+): boolean {
+   return bindings.some((b) => {
+      const at = stopsReadAt({
+         dataAsOf: b.freshAsOf,
+         freshnessWindowSeconds: b.freshnessWindowSeconds,
+         freshnessFallback: b.freshnessFallback,
+      });
+      return at !== undefined && at <= atMs;
+   });
 }
 
 /** Whether two binding lists are the same bindings, by identity, in order. */
@@ -115,15 +148,35 @@ export class CompiledCopyLanes<C extends LaneCompiled> {
    >();
    /** Bumped on every invalidation, so a compile started before it is never kept. */
    private generation = 0;
-   /** Requests for a compiled copy so far, and the latest whose copy each lane keeps. */
+   /**
+    * Requests for a compiled copy so far, and, per lane, the turn and pin
+    * instant of the request whose copy it keeps.
+    */
    private turns = 0;
-   private keptTurn = new Map<number, number>();
+   private keptBy = new Map<number, { turn: number; asOfMs: number }>();
 
    constructor(private readonly compile: CompileCopy<C>) {}
 
    /** The copy `lane` keeps, if any. */
    kept(lane: number): C | undefined {
       return this.compiled.get(lane);
+   }
+
+   /**
+    * Whether `lane`'s kept copy is the one a request over `bindings` reads
+    * now ({@link ensure}'s reuse rule): compiled under this generation over
+    * the same bindings, or over ones that read alike. A copy compiled over a
+    * previous bind's bindings is not, until a compile over these replaces it.
+    */
+   keepsFor(lane: number, bindings: readonly Binding[]): boolean {
+      const current = this.compiled.get(lane);
+      return (
+         !!current &&
+         !current.retryDue &&
+         current.generation === this.generation &&
+         (sameBindings(current.over, bindings) ||
+            current.key === compileKeyOf(bindings))
+      );
    }
 
    /** Drop every kept copy and every compile in flight. */
@@ -143,8 +196,15 @@ export class CompiledCopyLanes<C extends LaneCompiled> {
       // replaces the copy a newer one kept.
       const turn = ++this.turns;
       const keep = (compiled: C): void => {
-         if ((this.keptTurn.get(lane) ?? 0) > turn) return;
-         this.keptTurn.set(lane, turn);
+         const by = this.keptBy.get(lane);
+         const kept = this.compiled.get(lane);
+         if (by && kept) {
+            // A freshness edge between the two pins decides, before turns:
+            // the copy over the table that lapsed is the outdated one.
+            if (readsLapsedAt(compiled.over, by.asOfMs)) return;
+            if (!readsLapsedAt(kept.over, asOfMs) && by.turn > turn) return;
+         }
+         this.keptBy.set(lane, { turn, asOfMs });
          this.compiled.set(lane, compiled);
       };
       const generation = this.generation;
@@ -153,6 +213,7 @@ export class CompiledCopyLanes<C extends LaneCompiled> {
       // read (a query's usual case).
       if (
          current &&
+         !current.escaped &&
          current.generation === generation &&
          sameBindings(current.over, bindings)
       ) {
@@ -162,7 +223,12 @@ export class CompiledCopyLanes<C extends LaneCompiled> {
          return current;
       }
       const key = compileKeyOf(bindings);
-      if (current && current.key === key && current.generation === generation) {
+      if (
+         current &&
+         !current.escaped &&
+         current.key === key &&
+         current.generation === generation
+      ) {
          const reused = reboundTo(current, bindings);
          if (reused) {
             keep(reused);

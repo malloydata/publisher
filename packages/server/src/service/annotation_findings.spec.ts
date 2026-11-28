@@ -42,7 +42,11 @@ import {
 import type { PackageAnnotationFinding } from "./annotation_reader";
 import { installSettings } from "../test_helpers/settings_env";
 import { BadRequestError } from "../errors";
-import { recordConnectionsAsForTests } from "./connection_type";
+import { unrecordedAudit } from "./access_record";
+import {
+   recordConnectionsAsForTests,
+   recordConnectionsManagedForTests,
+} from "./connection_type";
 
 // The package sandbox stands in for a warehouse in these fixtures: a
 // `storage=` build cannot read the sandbox, and the plan refuses a `storage=`
@@ -281,6 +285,165 @@ source: daily is raw -> { where: category = $CAT; group_by: category; aggregate:
       },
       { timeout: 30000 },
    );
+
+   it(
+      "names #(materialize) as the fix with materialization v2 on, and not with it off",
+      async () => {
+         const model = `${RAW}#@ persist\nsource: passthrough is duckdb.table('rows.csv') extend { where: a > 0 }\n`;
+         const on = await withMaterialize(() => loadError(model));
+         expect(on).toContain(
+            "Mark a table-shaped source `#(materialize)` instead, which stores a table-shaped source as well as a query-shaped one",
+         );
+         expect(on).toContain("[persist-not-materializable]");
+         const off = await withMaterialize(() => loadError(model), {
+            PUBLISHER_MATERIALIZE: "false",
+         });
+         expect(off).not.toContain("#(materialize)");
+         expect(off).toContain("Persist a query source over it");
+         expect(off).toContain("[persist-not-materializable]");
+      },
+      { timeout: 60000 },
+   );
+});
+
+describe("a storage= source on a DuckLake catalog that carries author SQL", () => {
+   // The sandbox stands in for a DuckLake catalog: its build runs inside the
+   // catalog, on a session that runs only SQL Malloy generated.
+   let restore: () => void;
+   beforeAll(() => {
+      restore = recordConnectionsAsForTests({ duckdb: "ducklake" });
+   });
+   afterAll(() => restore());
+
+   it(
+      "is refused at load with persist-not-built, not left to fail at build",
+      async () => {
+         const pkg = await loadPackage(
+            `${RAW}#@ persist name="t" storage=lake\n${ROLLUP}\n`,
+         );
+         const [warning] = coded(pkg, "persist-not-built");
+         expect(warning).toMatchObject({ severity: "warn", subject: "daily" });
+         const refused = Object.values(
+            pkg.getBuildPlan()?.refusedSources ?? {},
+         );
+         expect(refused.map((r) => [r.name, r.tier, r.reason])).toEqual([
+            ["daily", "storage", "storage_source_unsupported"],
+         ]);
+         expect(refused[0].message).toContain(
+            "cannot be materialized: it reads source 'raw', which is an .sql() source, and its connection 'duckdb' is a DuckLake catalog",
+         );
+         expect(Object.keys(pkg.getBuildPlan()?.sources ?? {})).toEqual([]);
+      },
+      { timeout: 30000 },
+   );
+});
+
+describe("a source over author SQL on a managed connection", () => {
+   // The sandbox stands in for a managed DuckLake catalog: every table built
+   // on one is built inside the catalog, by SQL Malloy generated only.
+   let restoreType: () => void;
+   let restoreManaged: (() => void) | undefined;
+   beforeAll(() => {
+      restoreType = recordConnectionsAsForTests({ duckdb: "ducklake" });
+   });
+   afterAll(() => restoreType());
+   afterEach(() => {
+      restoreManaged?.();
+      restoreManaged = undefined;
+   });
+   const managed = () => {
+      restoreManaged = recordConnectionsManagedForTests(["duckdb"]);
+   };
+   const refusals = (pkg: Package) =>
+      Object.values(pkg.getBuildPlan()?.refusedSources ?? {}).map((r) => [
+         r.name,
+         r.tier,
+         r.reason,
+      ]);
+
+   it(
+      "is refused at load in the database tier, with persist-not-built",
+      async () => {
+         managed();
+         const pkg = await loadPackage(
+            `${RAW}#@ persist name="t"\n${ROLLUP}\n`,
+         );
+         const [warning] = coded(pkg, "persist-not-built");
+         expect(warning).toMatchObject({ severity: "warn", subject: "daily" });
+         expect(warning.message).toContain(
+            "it reads source 'raw', which is an .sql() source, and its connection 'duckdb' is a managed database",
+         );
+         expect(refusals(pkg)).toEqual([
+            ["daily", "database", "storage_source_unsupported"],
+         ]);
+         expect(Object.keys(pkg.getBuildPlan()?.sources ?? {})).toEqual([]);
+         // Answered live: no table is bound, and the query reads the source.
+         const result = await pkg
+            .getModel("model.malloy")!
+            .runQuery(unrecordedAudit(), {
+               query: "run: daily -> { select: * }",
+               filterParams: {},
+               givens: {},
+               responseShape: "compact",
+            });
+         expect(result.servedFrom ?? null).toBeNull();
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "names a source's own .sql() as its cause",
+      async () => {
+         managed();
+         const pkg = await loadPackage(
+            `${RAW}#@ persist name="s"
+source: lab_sql is duckdb.sql("""SELECT 'A' AS category""")
+`,
+         );
+         const [warning] = coded(pkg, "persist-not-built");
+         expect(warning.subject).toBe("lab_sql");
+         expect(warning.message).toContain(
+            "cannot be materialized: it is an .sql() source, and its connection",
+         );
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "is refused at load as a #(materialize) source, with materialize-not-built",
+      async () => {
+         managed();
+         await withMaterialize(async () => {
+            const pkg = await loadPackage(
+               `${RAW}#(materialize)\nsource: kept is raw extend { where: amount > 0 }\n`,
+            );
+            const [warning] = coded(pkg, "materialize-not-built");
+            expect(warning).toMatchObject({
+               severity: "warn",
+               subject: "kept",
+            });
+            expect(refusals(pkg)).toEqual([
+               ["kept", "database", "storage_source_unsupported"],
+            ]);
+         });
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "still plans the same source on a connection that is not managed",
+      async () => {
+         const pkg = await loadPackage(
+            `${RAW}#@ persist name="t"\n${ROLLUP}\n`,
+         );
+         expect(coded(pkg, "persist-not-built")).toEqual([]);
+         expect(refusals(pkg)).toEqual([]);
+         expect(
+            Object.values(pkg.getBuildPlan()?.sources ?? {}).map((s) => s.name),
+         ).toEqual(["daily"]);
+      },
+      { timeout: 30000 },
+   );
 });
 
 describe("annotation findings on a loaded package", () => {
@@ -343,7 +506,7 @@ describe("annotation findings on a loaded package", () => {
                   [{ materialization: { scope: "version" } }, ""],
                ] as const) {
                   for (const [name, written] of [
-                     [' name="analytics.orders_t"', "analytics.orders_t"],
+                     [' name="main.orders_t"', "main.orders_t"],
                      ["", "orders"],
                   ] as const) {
                      await fs.rm(path.join(envPath, "pkg"), {

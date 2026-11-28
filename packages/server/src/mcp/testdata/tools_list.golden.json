@@ -593,7 +593,7 @@
     },
     {
       "name": "list_reports",
-      "description": "List the reports in one package: each one's path (its identity, for show_report), layout (grid, a dashboard; linear, a story read top to bottom), title and description. A report is a .malloy file with an ## artifact tag, wherever it lives in the package. Takes the environment and package names list_packages gives.",
+      "description": "List the reports in one package: each one's path (its identity, for show_report), layout (grid, a dashboard; linear, a story read top to bottom), title and description. A report is a .malloy file with an ## artifact tag, wherever it lives in the package, or a legacy .malloynb notebook, which is linear. Takes the environment and package names list_packages gives.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -634,7 +634,7 @@
           },
           "path": {
             "type": "string",
-            "description": "The report's path in the package, including `.malloy`, exactly as list_reports gives it: `sales/q3.malloy`."
+            "description": "The report's path in the package, with its extension, exactly as list_reports gives it: `sales/q3.malloy`."
           },
           "givens": {
             "type": "object",
@@ -974,8 +974,20 @@
       "description": "Build or modify an in-package HTML data app for a Malloy Publisher package (a public/ directory the package serves): design it, write its Publisher.query code, embed it. Hand-authored, no build step."
     },
     {
+      "name": "malloy-html-data-apps/app-frame",
+      "description": "The data app kit. Reference detail for the malloy-html-data-apps skill."
+    },
+    {
       "name": "malloy-html-data-apps/archetypes",
       "description": "The five archetypes. Reference detail for the malloy-html-data-apps skill."
+    },
+    {
+      "name": "malloy-html-data-apps/charts",
+      "description": "The d3 Chart Module. Reference detail for the malloy-html-data-apps skill."
+    },
+    {
+      "name": "malloy-html-data-apps/data-app-design",
+      "description": "How a data app built on the kit looks and works, and why. Reference detail for the malloy-html-data-apps skill."
     },
     {
       "name": "malloy-html-data-apps/depth-patterns",
@@ -992,6 +1004,10 @@
     {
       "name": "malloy-html-data-apps/lazy-load",
       "description": "Lazy-Loading Tiles Below the Fold. Reference detail for the malloy-html-data-apps skill."
+    },
+    {
+      "name": "malloy-html-data-apps/maps",
+      "description": "Maps With the d3 Chart Module. Reference detail for the malloy-html-data-apps skill."
     },
     {
       "name": "malloy-html-data-apps/overlays",
@@ -1187,7 +1203,7 @@
     },
     {
       "name": "malloy-reports",
-      "description": "Build or modify a Malloy Publisher report: a .malloy file with an ## artifact tag, written at the package root unless asked otherwise, laid out as a grid (a dashboard, scanned at a glance) or linear (a notebook or data story, read top to bottom), with filter controls rendered from givens and # drill click-through. Use when the user asks for a dashboard, a notebook, a report, a data story, a filterable view, or drill-through between views, and no code is wanted. Legacy .malloynb files are read, not authored."
+      "description": "Build or modify a Malloy Publisher report: a .malloy file with an ## artifact tag, written at the package root unless asked otherwise, laid out as a grid (a dashboard, scanned at a glance) or linear (a notebook or data story, read top to bottom), with filter controls rendered from givens and # drill click-through. Use when the user asks for a dashboard, a notebook, a report, a data story, a filterable view, or drill-through between views, and no code is wanted."
     },
     {
       "name": "malloy-reports/grid",

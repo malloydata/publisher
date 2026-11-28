@@ -41,6 +41,7 @@ import {
    type CorpusModel,
    fixtureModels,
    hammerModels,
+   HAMMER_URL,
 } from "../../../test_helpers/persist_corpus";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { storageDestinationRoot } from "../../connection_config";
@@ -88,17 +89,17 @@ afterAll(async () => {
  */
 function onDisk(model: CorpusModel): { root: string; entry: string } {
    const entryPath = fileURLToPath(model.entry);
-   if (!model.entry.startsWith("file:///hammer/")) {
+   if (!model.entry.startsWith(HAMMER_URL)) {
       return { root: path.dirname(entryPath), entry: entryPath };
    }
    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "chained-corpus-"));
    scratch.push(dir);
    for (const [url, text] of model.files) {
-      const rel = url.slice("file:///hammer/".length);
+      const rel = url.slice(HAMMER_URL.length);
       fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
       fs.writeFileSync(path.join(dir, rel), text);
    }
-   const rel = model.entry.slice("file:///hammer/".length);
+   const rel = model.entry.slice(HAMMER_URL.length);
    const entry = path.join(dir, rel);
    return { root: path.dirname(entry), entry };
 }
@@ -231,7 +232,7 @@ async function chainedRows(model: CorpusModel): Promise<ChainedRow[]> {
    const digests = Object.fromEntries(
       [...model.connections.keys()].map((n) => [n, `${n}-digest`]),
    );
-   const facts = chainedPlanFacts(parts.tables, digests, undefined);
+   const facts = chainedPlanFacts(parts.tables, digests, undefined, undefined);
 
    // Each storage= source, with what it reaches.
    const storage = Object.entries(sourcesIn(parts)).flatMap(([id, source]) => {
@@ -310,6 +311,11 @@ async function chainedRows(model: CorpusModel): Promise<ChainedRow[]> {
                   facts,
                   s.address ?? "",
                   s.lift,
+                  // The corpus's DuckDB sources name no collation: no string
+                  // it compares needs a contract to judge it
+                  // (stacked_storage_collation.component.spec.ts judges a
+                  // collated one).
+                  { stringReads: { reads: [] } },
                );
                outcome = `stacked (${result.upstreamReuse})`;
                schema = result.schema.map((c) => ({

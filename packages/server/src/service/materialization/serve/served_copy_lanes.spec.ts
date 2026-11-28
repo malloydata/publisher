@@ -92,6 +92,15 @@ function servedCopy() {
    return { serve: lanes, calls, compiled, kept };
 }
 
+/** A pin at `asOfMs` that reads `bindings`. */
+function pinnedAt(bindings: readonly Binding[], asOfMs: number): Pinned {
+   return {
+      snapshot: makeSnapshot(bindings),
+      asOf: new Date(asOfMs),
+      fresh: bindings,
+   } as unknown as Pinned;
+}
+
 /** Let the queued microtasks run. */
 async function ticks(): Promise<void> {
    for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -195,6 +204,59 @@ describe("CompiledCopyLanes", () => {
       expect(kept()).toEqual(["a"]);
    });
 
+   describe("across a freshness edge", () => {
+      const T0 = Date.parse("2026-11-01T00:00:00Z");
+      // Read until T0 + 60 s; `b` has no window.
+      const lapsing = {
+         ...binding("a", "2026-11-01T00:00:00Z"),
+         freshnessWindowSeconds: 60,
+         freshnessFallback: "live",
+      } as Binding;
+      const steady = binding("b");
+      const before = [lapsing, steady];
+      const after = [steady];
+      const PRE = T0 + 50_000;
+      const POST = T0 + 61_000;
+
+      it("keeps the copy compiled at the edge when a query pinned before it re-keeps the old copy meanwhile", async () => {
+         const { calls, compiled, kept } = servedCopy();
+         const first = compiled(pinnedAt(before, T0 + 10_000));
+         await ticks();
+         calls[0].finish("old");
+         await first;
+         // The commit at the edge starts its compile...
+         const lapse = compiled(pinnedAt(after, POST));
+         await ticks();
+         expect(calls).toHaveLength(2);
+         // ...then a query pinned just before the edge asks, with a later
+         // turn, and is answered from the old copy by identity.
+         expect(await compiled(pinnedAt(before, PRE))).toBe("old");
+         calls[1].finish("lapsed");
+         expect(await lapse).toBe("lapsed");
+         expect(kept()).toEqual(["lapsed"]);
+      });
+
+      it("never lets a query pinned before the edge replace the copy compiled after it", async () => {
+         const { calls, compiled, kept } = servedCopy();
+         const first = compiled(pinnedAt(before, T0 + 10_000));
+         await ticks();
+         calls[0].finish("old");
+         await first;
+         const lapse = compiled(pinnedAt(after, POST));
+         await ticks();
+         calls[1].finish("lapsed");
+         await lapse;
+         // A query pinned before the edge, asking after the commit kept its
+         // copy, compiles its own over the lapsing table.
+         const late = compiled(pinnedAt(before, PRE));
+         await ticks();
+         expect(calls).toHaveLength(3);
+         calls[2].finish("pre-edge");
+         expect(await late).toBe("pre-edge");
+         expect(kept()).toEqual(["lapsed"]);
+      });
+   });
+
    it("keeps no compile that an invalidation overtook, and starts a fresh one after it", async () => {
       const { serve, calls, compiled, kept } = servedCopy();
       const pin = pinned([binding("a")]);
@@ -227,6 +289,69 @@ describe("CompiledCopyLanes", () => {
       expect(await compiled(pin, 1)).toBe("lane 1");
       expect(calls).toHaveLength(2);
       expect(kept()).toEqual(["lane 0"]);
+   });
+
+   it("says the kept copy is current only for the bindings it would answer a request over", async () => {
+      const { serve, calls, compiled } = servedCopy();
+      const a = [binding("a", "2026-11-01T00:00:00Z")];
+      expect(serve.keepsFor(0, a)).toBe(false);
+      const first = compiled(pinned(a));
+      await ticks();
+      calls[0].finish("a");
+      await first;
+      expect(serve.keepsFor(0, a)).toBe(true);
+      // Freshness alone moved: the copy is reused, so it is current.
+      expect(serve.keepsFor(0, [binding("a", "2026-11-02T00:00:00Z")])).toBe(
+         true,
+      );
+      // A bind added a table: the kept copy is the previous bindings'.
+      expect(serve.keepsFor(0, [...a, binding("b")])).toBe(false);
+      expect(serve.keepsFor(0, [])).toBe(false);
+      serve.invalidate();
+      expect(serve.keepsFor(0, a)).toBe(false);
+   });
+
+   it("keeps a compile that threw for the verdict, but never reuses it, and is not current once its backoff passes", async () => {
+      const calls: Array<() => void> = [];
+      let escaped = true;
+      const lanes = new CompiledCopyLanes<LaneCompiled>(
+         (key, generation, bindings) =>
+            new Promise((resolve) => {
+               calls.push(() =>
+                  resolve({
+                     key,
+                     generation,
+                     over: bindings,
+                     rerooted: [],
+                     aliased: [],
+                     ...(escaped ? { escaped: true } : {}),
+                  }),
+               );
+            }),
+      );
+      const a = [binding("a")];
+      const first = lanes.ensure(a, 0, 0);
+      await ticks();
+      calls[0]();
+      const failed = await first;
+      expect(lanes.keepsFor(0, a)).toBe(true);
+      escaped = false;
+      const second = lanes.ensure(a, 0, 0);
+      await ticks();
+      expect(calls).toHaveLength(2);
+      calls[1]();
+      expect((await second).escaped).toBeUndefined();
+      // A failed copy whose backoff passed is not current.
+      failed.retryDue = true;
+      expect(lanes.kept(0)).not.toBe(failed);
+      const third = lanes.ensure([binding("b")], 0, 0);
+      await ticks();
+      escaped = true;
+      calls[2]();
+      const again = await third;
+      expect(lanes.keepsFor(0, [binding("b")])).toBe(true);
+      again.retryDue = true;
+      expect(lanes.keepsFor(0, [binding("b")])).toBe(false);
    });
 
    it("drops a failed compile from the in-flight set, so the next request compiles again", async () => {

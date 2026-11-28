@@ -35,6 +35,7 @@ every doc below points back to one of them, and each example's README points bac
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
 | [architecture.md](architecture.md)         | Understand how Malloy, Render, Publisher, and the SDK fit together.                                      |
 | [api-overview.md](api-overview.md)         | Understand the REST + MCP surfaces and the resource hierarchy.                                           |
+| [api-v1-overview.md](api-v1-overview.md)   | _Planned:_ the `/api/v1` surface the v1 plan designs; no release serves it yet.                          |
 | [packages.md](packages.md)                 | Understand the package format: `publisher.json`, models, data files, and how a package gets served.      |
 | [package-versions.md](package-versions.md) | Publish immutable versions, read one by `versionId`, move `latest`, archive, and build per version.      |
 | [scaffolding.md](scaffolding.md)           | Scaffold a package with `npm create` — the `@latest` rule, the workspace it writes, seeding from a file. |
@@ -49,7 +50,7 @@ every doc below points back to one of them, and each example's README points bac
 | [choosing-a-surface.md](choosing-a-surface.md) | Pick between a report (and its layout, linear or grid) and an HTML data app.                       |
 | [reports.md](reports.md)                       | Build a report, linear or grid, by dragging tiles in the Console or by writing its `.malloy` file. |
 | [ai-agents.md](ai-agents.md)                   | Connect an AI agent, over MCP or (unattended) over REST, and ground it in your models.             |
-| [html-data-apps.md](html-data-apps.md)         | Ship a no-build HTML dashboard **inside a package**, hosted by Publisher.                          |
+| [html-data-apps.md](html-data-apps.md)         | Ship a no-build HTML data app **inside a package**, hosted by Publisher.                           |
 | [embedded-data-apps.md](embedded-data-apps.md) | _Advanced/internal:_ the React SDK the Console is built from.                                      |
 
 ## Model & govern
@@ -93,7 +94,7 @@ there for the primitive, then follow the application you need.
 | [performance-profile.md](performance-profile.md)               | Where package-load and query time goes, profiled against the baseline, and a ranked list of optimizations.                                                                                         |
 | [agent-skills/](agent-skills/)                                 | Author or contribute the bundled agent skills.                                                                                                                               |
 | [../SECURITY.md](../SECURITY.md)                               | Report a security vulnerability, or check what's in scope.                                                                                                                   |
-| [configuration-design.md](configuration-design.md)             | _Design doc (proposed):_ one registry for every setting, each available in the config file, as an environment variable and as a flag.                                        |
+| [publisher-v1.md](publisher-v1.md)                             | _Plan of record (proposed):_ Publisher v1, the first major release: the new API (`/api/v1`), the storage rebuilt under it, and the removal of `/api/v0` and every deprecated feature in 1.0.0, in one ordered sequence.                              |
 | [malloyyo-dashboards-design.md](malloyyo-dashboards-design.md) | _Design doc:_ the grammar and architecture behind Publisher's dashboards, now grid reports.                                                                                  |
 | [dashboard-builder-plan.md](dashboard-builder-plan.md)         | _Plan:_ reports and their builder — what is built, how the builder is put together, how it compares with the state of the art, and the improvements still to make, in order. |
 | [reports-design.md](reports-design.md)                         | _Design doc:_ dashboards and notebooks as one document type, the report, with a linear or grid layout, anywhere in a package.                                                |

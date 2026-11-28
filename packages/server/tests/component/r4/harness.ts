@@ -15,13 +15,31 @@
  *
  * Today the served side is the v1 storage serve shape; materialization v2's
  * rewriter is checked against the same scenarios when it lands (phase 3).
+ *
+ * Strict-origin mode (`PUBLISHER_TEST_STRICT_ORIGIN=1`, off by default;
+ * src/test_helpers/conformance/strict_origin.ts has the whole contract): the
+ * scenario's origin DuckDB (and each extra origin) compares strings under
+ * `default_collation='nocase'`, the storage destination becomes a byte-exact
+ * DuckDB of its own (`storage=` tables computed on the origin and copied in
+ * through Parquet), a database table's schema and native-schema captures are
+ * read as failed, and every {@link R4Fixture.run} is recorded and held to one
+ * invariant: served equals live as strings. A spec reaching the destination
+ * through {@link R4Fixture.duckdb} reaches the origin instead under the switch.
  */
 
+import { captureTableContract } from "../../../src/service/materialization/run/column_contract_capture";
+import {
+   type ColumnContract,
+   parseContract,
+} from "../../../src/service/materialization/domain/column_contract";
+import { refreshStringCapabilities } from "../../../src/service/materialization/serve/source_capability";
+import { recordScopeFacts } from "../../../src/service/materialization/serve/scope_facts";
 import { storedKeyCheckSql } from "../../../src/service/materialization/text/key_check_text";
 import { expect, it } from "bun:test";
 import { tryCompileMaterializeCompanion } from "../../../src/service/materialization/plan/materialize_compile";
 import { assertInlinedJoinsUnique } from "../../../src/service/materialization/run/inline_uniqueness";
 import {
+   compileGrainJoinKeyChecks,
    compileParentKeyChecks,
    parentKeyCheckCompiler,
    tryCompileRollupCompanion,
@@ -34,9 +52,10 @@ import {
    storedKeyChecksOf,
 } from "../../../src/service/materialization/plan/rollup_plan";
 import { SourceMap } from "../../../src/service/materialization/text/source_map";
+import type { RollupVariantPlan } from "../../../src/service/materialization/domain/table_plans";
 import {
    pairLeafKeyChecksOf,
-   runRollupKeyCheck,
+   runKeyCheck,
 } from "../../../src/service/materialization/run/inline_uniqueness";
 import { createModelRuntime } from "../../../src/service/model_runtime";
 import { tryCompilePersistedViewCompanion } from "../../../src/service/materialization/plan/persisted_view_compile";
@@ -52,7 +71,6 @@ import {
    applyObservedColumns,
    deriveDatabaseServeBindings,
    kindFromPlan,
-   type ObservedDrift,
    v1StoredColumnsOf,
 } from "../../../src/service/materialization/serve/bind";
 import { capturedNativeSchema } from "../../../src/service/materialization/run/database_native_types";
@@ -120,6 +138,12 @@ import {
    withOrdering,
 } from "../../../src/test_helpers/conformance/answer_difference";
 import { QueryPrivileges } from "../../../src/service/model_query_request";
+import {
+   declinesOf,
+   recordStrictCase,
+   STRICT_ORIGIN,
+   STRICT_ORIGIN_SETUP_SQL,
+} from "../../../src/test_helpers/conformance/strict_origin";
 
 /**
  * The storage destination every scenario builds into: the scenario's own
@@ -291,6 +315,11 @@ export interface R4Fixture {
    /** The scenario's database: its source tables and its stored ones. */
    duckdb: DuckDBConnection;
    /**
+    * The storage destination its `storage=` tables are built in: the
+    * scenario's database, or under strict-origin mode a database of its own.
+    */
+   destination: DuckDBConnection;
+   /**
     * With {@link R4Scenario.preaggregate}: each database `#(rollup)`
     * rollup built, by its generated source name, to the table it was built
     * into in the scenario's database.
@@ -336,6 +365,12 @@ export interface R4Fixture {
    rollupRefusals: { reason: string; sourceName: string }[];
    /** For a `#(materialize)` scenario: each source's plan, by its name. */
    materializePlans: Record<string, MaterializePlan>;
+   /** For a `#(materialize)` scenario: each source the plan refused, and why. */
+   materializeRefusals: {
+      sourceName: string;
+      reason: string;
+      message: string;
+   }[];
    /**
     * Read every database table's columns from the scenario's database, as a
     * package's bind reads them, and hold the bindings and the build manifest
@@ -343,8 +378,13 @@ export interface R4Fixture {
     * its build. Returns what the read found.
     */
    observeDatabaseColumns(): Promise<{
-      drifted: ObservedDrift[];
       unread: { sourceEntityId: string; reason: string }[];
+      /** Tables that no longer match their column contracts, left out. */
+      incompatible: {
+         sourceEntityId: string;
+         code: string;
+         columns: string[];
+      }[];
    }>;
    /** Rows of a stored table, by its physical name, with SQL over it. */
    storedSQL(
@@ -362,7 +402,13 @@ export function freshDuckDB(
    name: string,
    dir: string = scratchDir(),
 ): DuckDBConnection {
-   const connection = new DuckDBConnection(name, path.join(dir, `${name}.db`));
+   const connection = STRICT_ORIGIN
+      ? new DuckDBConnection({
+           name,
+           databasePath: path.join(dir, `${name}.db`),
+           setupSQL: STRICT_ORIGIN_SETUP_SQL,
+        })
+      : new DuckDBConnection(name, path.join(dir, `${name}.db`));
    opened.push(connection);
    return connection;
 }
@@ -458,12 +504,35 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
    let duckdb: DuckDBConnection;
    let pinned: PinnedClockDuckDB | undefined;
    if (scenario.clock !== undefined) {
-      pinned = new PinnedClockDuckDB("duckdb", path.join(dir, "duckdb.db"));
+      pinned = STRICT_ORIGIN
+         ? new PinnedClockDuckDB({
+              name: "duckdb",
+              databasePath: path.join(dir, "duckdb.db"),
+              setupSQL: STRICT_ORIGIN_SETUP_SQL,
+           })
+         : new PinnedClockDuckDB("duckdb", path.join(dir, "duckdb.db"));
       pinned.clock = scenario.clock;
       opened.push(pinned);
       duckdb = pinned;
    } else {
       duckdb = freshDuckDB("duckdb", dir);
+   }
+   // The storage destination: the scenario's own database, or under strict
+   // mode a byte-exact DuckDB of its own (its catalog named `duckdb` too).
+   // A pinned clock pins the destination's too, which a served read runs on.
+   let dest: DuckDBConnection = duckdb;
+   let pinnedDest: PinnedClockDuckDB | undefined;
+   if (STRICT_ORIGIN) {
+      fs.mkdirSync(path.join(dir, "dest"));
+      const destPath = path.join(dir, "dest", `${DESTINATION}.db`);
+      if (pinned) {
+         pinnedDest = new PinnedClockDuckDB(DESTINATION, destPath);
+         pinnedDest.clock = scenario.clock;
+         dest = pinnedDest;
+      } else {
+         dest = new DuckDBConnection(DESTINATION, destPath);
+      }
+      opened.push(dest);
    }
    const warehouse = scenario.warehouse;
    if (warehouse) {
@@ -514,6 +583,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
    const plan: Record<string, { name: string; sourceEntityId: string }> = {};
    // eslint-disable-next-line @typescript-eslint/no-explicit-any
    const authorDef = (compiled as any)._modelDef;
+   const materializeRefusals: R4Fixture["materializeRefusals"] = [];
    const companion = scenario.materialize
       ? await tryCompileMaterializeCompanion({
            packagePath: dir,
@@ -536,7 +606,19 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
            }),
            // P9's probes, against the author's model, as the build plan runs them.
            probe: materializer,
-        }).then((c) => c.generated)
+        }).then((c) => {
+           for (const r of c.refused) {
+              materializeRefusals.push({
+                 sourceName: r.sourceName,
+                 reason:
+                    "refused" in r.outcome
+                       ? r.outcome.refused.reason
+                       : r.outcome.malformed,
+                 message: r.reason,
+              });
+           }
+           return c.generated;
+        })
       : undefined;
    if (scenario.materialize && !companion) {
       throw new Error("the #(materialize) companion did not compile");
@@ -607,6 +689,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          schema?: { name: string; type: string }[];
          heldRead?: FreshnessAwareManifestEntry["heldRead"];
          leftOutColumns?: string[];
+         contract?: unknown;
       }
    > = {};
    // The join_ones a package's build reads the rollups' key checks for.
@@ -625,7 +708,48 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
             compile: parentKeyCheckCompiler(materializer),
          })),
       );
+      // The grain join key checks, as a run's plan compiles them: over the
+      // joined source by its name in the author's model. No source here is
+      // stored upstream of a rollup's join.
+      const authorMap = SourceMap.of(authorDef);
+      await compileGrainJoinKeyChecks(
+         rollups.generated.plans,
+         (sourceID) => authorMap.joinsOf(sourceID),
+         (sourceID) => {
+            const node = authorMap.node(sourceID);
+            if (node?.name === undefined) return undefined;
+            return {
+               name: node.name,
+               connectionName: "duckdb",
+               reads: () => [sourceID],
+               compile: parentKeyCheckCompiler(materializer),
+            };
+         },
+         new Set(),
+      );
    }
+   // A rollup's grain join key checks run once its table is built, as an
+   // auto-run runs them (`checkRollupKeys`), by `<join>.<keyColumn>`.
+   const grainJoinKeysOf = async (
+      plan: RollupVariantPlan | undefined,
+   ): Promise<Record<string, boolean> | undefined> => {
+      const checks = scenario.rollupKeyChecks ?? true;
+      if (checks === false || !plan?.grainJoinKeyChecks?.length) {
+         return undefined;
+      }
+      const out: Record<string, boolean> = {};
+      for (const check of plan.grainJoinKeyChecks) {
+         const record =
+            checks === "unique"
+               ? { unique: true }
+               : await runKeyCheck(
+                    check,
+                    connections.get(check.connectionName ?? "duckdb") ?? duckdb,
+                 );
+         if (record) out[`${check.join}.${check.keyColumn}`] = record.unique;
+      }
+      return out;
+   };
    const rollupPlanned: [
       string,
       {
@@ -645,7 +769,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
             `CREATE TABLE ${table} AS ${target.buildSQL({ entries: {} })}`,
          );
          // Its columns, captured as a database build captures them.
-         const rollupSchema = await capturedDatabaseSchema({
+         const rollupSchema = await strictCapture(capturedDatabaseSchema, {
             connection: duckdb,
             physicalTableName: table,
             dialect: duckdb.dialectName,
@@ -654,6 +778,12 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          databaseEntries[target.buildId] = {
             tableName: table,
             ...(rollupSchema ? { schema: rollupSchema } : {}),
+            // Its column contract, as a build records it.
+            contract: await captureTableContract({
+               connection: duckdb,
+               tableName: table,
+               tier: "database",
+            }),
          };
          const check = plan.keyCheck;
          const checks = scenario.rollupKeyChecks ?? true;
@@ -665,7 +795,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
             const record =
                checks === "unique"
                   ? { keyColumn: check.keyColumn, unique: true }
-                  : await runRollupKeyCheck(check, duckdb, table);
+                  : await runKeyCheck(check, duckdb);
             if (record) {
                databaseEntries[target.buildId].keyUniqueness = {
                   keyColumn: record.keyColumn,
@@ -675,16 +805,28 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          }
          if (checks !== false && (plan.parentKeyChecks ?? []).length > 0) {
             const parentKeys: Record<string, boolean> = {};
+            const parentKeyColumns: Record<string, string> = {};
             for (const parent of plan.parentKeyChecks ?? []) {
                const record =
                   checks === "unique"
                      ? { unique: true }
-                     : await runRollupKeyCheck(parent, duckdb, table);
-               if (record) parentKeys[parent.sourceID] = record.unique;
+                     : await runKeyCheck(parent, duckdb);
+               if (record) {
+                  parentKeys[parent.sourceID] = record.unique;
+                  parentKeyColumns[parent.sourceID] = parent.keyColumn;
+               }
             }
             databaseEntries[target.buildId].keyUniqueness = {
                ...databaseEntries[target.buildId].keyUniqueness,
                parentKeys,
+               parentKeyColumns,
+            };
+         }
+         const grainJoinKeys = await grainJoinKeysOf(plan);
+         if (grainJoinKeys) {
+            databaseEntries[target.buildId].keyUniqueness = {
+               ...databaseEntries[target.buildId].keyUniqueness,
+               grainJoinKeys,
             };
          }
          rollupPlanned.push([
@@ -813,23 +955,28 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          schema?: { name: string; type: string }[];
          nativeSchema?: { name: string; type: string }[];
          keyUniqueness?: KeyUniqueness;
+         contract?: unknown;
       }
    > = {};
    // A pair table's leaf key checks, run on the source's own connection once
    // its table is built, as an auto-run runs them: by the leaf's sourceID.
    const pairLeafKeys = async (
       source: (typeof sources)[number],
-   ): Promise<Record<string, boolean> | undefined> => {
+   ): Promise<KeyUniqueness | undefined> => {
       if (scenario.pairLeafKeyChecks === false) return undefined;
       const checks = pairLeafKeyChecksOf(materializePlans[source.sourceID]);
       if (checks.length === 0) return undefined;
       const on = connections.get(source.connectionName) ?? duckdb;
-      const out: Record<string, boolean> = {};
+      const parentKeys: Record<string, boolean> = {};
+      const parentKeyColumns: Record<string, string> = {};
       for (const check of checks) {
-         const record = await runRollupKeyCheck(check, on, "pair");
-         if (record) out[check.sourceID] = record.unique;
+         const record = await runKeyCheck(check, on);
+         if (record) {
+            parentKeys[check.sourceID] = record.unique;
+            parentKeyColumns[check.sourceID] = check.keyColumn;
+         }
       }
-      return out;
+      return { parentKeys, parentKeyColumns };
    };
    const builtSQL: Record<string, string> = {};
    const checkFailures: Record<string, string> = {};
@@ -877,7 +1024,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          databaseEntries[entityIdOf(source, i)] = { tableName: table };
          // The warehouse's own column types, captured as a database build
          // captures them (database_native_types.ts).
-         const nativeSchema = await capturedNativeSchema({
+         const nativeSchema = await strictCapture(capturedNativeSchema, {
             run: (sql) => builder.runSQL(sql, { rowLimit: 100_000 }),
             physicalTableName: table,
             dialect: builder.dialectName,
@@ -885,7 +1032,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          });
          // And its columns, read back as a database build reads them
          // (database_build_strategy.ts), which its binding declares.
-         const schema = await capturedDatabaseSchema({
+         const schema = await strictCapture(capturedDatabaseSchema, {
             connection: builder,
             physicalTableName: table,
             dialect: builder.dialectName,
@@ -897,7 +1044,13 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
             connectionName: source.connectionName,
             ...(schema ? { schema } : {}),
             ...(nativeSchema ? { nativeSchema } : {}),
-            ...(leafKeys ? { keyUniqueness: { parentKeys: leafKeys } } : {}),
+            ...(leafKeys ? { keyUniqueness: leafKeys } : {}),
+            // Its column contract, as a build records it.
+            contract: await captureTableContract({
+               connection: builder,
+               tableName: table,
+               tier: "database",
+            }),
          };
          continue;
       }
@@ -910,13 +1063,13 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          // Its columns and their warehouse types, captured as a database
          // build captures them (database_build_strategy.ts), which the
          // served copy's binding of a `#@ persist` table declares.
-         const schema = await capturedDatabaseSchema({
+         const schema = await strictCapture(capturedDatabaseSchema, {
             connection: duckdb,
             physicalTableName: table,
             dialect: duckdb.dialectName,
             sourceName: source.name,
          });
-         const nativeSchema = await capturedNativeSchema({
+         const nativeSchema = await strictCapture(capturedNativeSchema, {
             run: (sql) => duckdb.runSQL(sql, { rowLimit: 100_000 }),
             physicalTableName: table,
             dialect: duckdb.dialectName,
@@ -924,6 +1077,12 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          });
          databaseServeEntries[entityIdOf(source, i)] = {
             tableName: table,
+            // Its column contract, as a build records it.
+            contract: await captureTableContract({
+               connection: duckdb,
+               tableName: table,
+               tier: "database",
+            }),
             // The connection the build wrote it on, as a build's entry
             // records it, so the bind's connection check runs.
             connectionName: source.connectionName,
@@ -978,7 +1137,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
                },
             ]),
             connections: new FixedConnectionMap(
-               new Map([[DESTINATION, duckdb]]),
+               new Map([[DESTINATION, dest]]),
                DESTINATION,
             ),
          });
@@ -986,6 +1145,12 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          storedBuildSQL[source.name] = planned.sql;
       }
       const origin = connections.get(source.connectionName);
+      // Where the SELECT runs: an extension table's over its parent's stored
+      // table in the destination, any other on its origin. Under strict mode
+      // the destination is a database of its own, so an origin's rows are
+      // copied in through Parquet, as from any other origin.
+      const builder =
+         over?.overStored && parentEntry ? dest : (origin ?? duckdb);
       // Cast to the declared types as the storage build does, a 128-bit
       // integer computed in DuckDB stored as DECIMAL(38,0) (P4-01).
       const computedInDuckDB = !origin || origin === duckdb;
@@ -999,9 +1164,10 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
                  exactIntegers: computedInDuckDB
                     ? wideIntegerColumns(
                          (
-                            await duckdb.runSQL(`DESCRIBE (${built.sql})`, {
-                               rowLimit: 10_000,
-                            })
+                            await (builder === dest ? dest : duckdb).runSQL(
+                               `DESCRIBE (${built.sql})`,
+                               { rowLimit: 10_000 },
+                            )
                          ).rows.map((r) => ({
                             name: String(r.column_name),
                             type: String(r.column_type),
@@ -1011,16 +1177,26 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
               },
            );
       builtSQL[source.name] = select;
-      if (origin && origin !== duckdb) {
+      if (builder !== dest) {
          // Built on its origin, its rows copied into the destination.
          const file = path.join(dir, `${table}.parquet`);
-         await origin.runSQL(`COPY (${select}) TO '${file}' (FORMAT parquet)`);
-         await duckdb.runSQL(
+         const copy = (sql: string) =>
+            builder.runSQL(`COPY (${sql}) TO '${file}' (FORMAT parquet)`);
+         try {
+            await copy(select);
+         } catch (err) {
+            // Strict mode only, as below: a value the casts cannot convert
+            // stores the computed types instead.
+            if (!STRICT_ORIGIN || !isCastConversionError(err)) throw err;
+            builtSQL[source.name] = built.sql;
+            await copy(built.sql);
+         }
+         await dest.runSQL(
             `CREATE TABLE ${DESTINATION}.${table} AS SELECT * FROM read_parquet('${file}')`,
          );
       } else {
          try {
-            await duckdb.runSQL(
+            await dest.runSQL(
                `CREATE TABLE ${DESTINATION}.${table} AS ${select}`,
             );
          } catch (err) {
@@ -1028,16 +1204,15 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
             // stores the computed types instead.
             if (!isCastConversionError(err)) throw err;
             builtSQL[source.name] = built.sql;
-            await duckdb.runSQL(
+            await dest.runSQL(
                `CREATE TABLE ${DESTINATION}.${table} AS ${built.sql}`,
             );
          }
       }
       // runSQL returns 10 rows unless told otherwise: one per column here.
-      const described = await duckdb.runSQL(
-         `DESCRIBE ${DESTINATION}.${table}`,
-         { rowLimit: 10_000 },
-      );
+      const described = await dest.runSQL(`DESCRIBE ${DESTINATION}.${table}`, {
+         rowLimit: 10_000,
+      });
       entries[`h${i}`] = {
          sourceEntityId: `h${i}`,
          sourceName: source.name,
@@ -1050,6 +1225,13 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          realization: "COPY",
          rowCount: null,
          ...(rollupOrigin.has(source.sourceID) ? { origin: "rollup" } : {}),
+         // Its column contract's stored side, as a build records it (the
+         // live side is the source probe's here).
+         contract: await captureTableContract({
+            connection: dest,
+            tableName: `${DESTINATION}.${table}`,
+            tier: "storage",
+         }).catch(() => undefined),
       } as ManifestEntry;
       const leafKeys = await pairLeafKeys(source);
       if (leafKeys) {
@@ -1057,7 +1239,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
             entries[`h${i}`] as ManifestEntry & {
                keyUniqueness?: KeyUniqueness;
             }
-         ).keyUniqueness = { parentKeys: leafKeys };
+         ).keyUniqueness = leafKeys;
       }
       // A stored source's primary key, checked over its table as its build
       // checks it, when a storage rollup is read through a join on it.
@@ -1071,7 +1253,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          const record =
             checks === "unique"
                ? { unique: true }
-               : await runRollupKeyCheck(
+               : await runKeyCheck(
                     {
                        keyColumn: storedKey,
                        sql: storedKeyCheckSql(
@@ -1079,8 +1261,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
                           storedKey,
                        ),
                     },
-                    duckdb,
-                    table,
+                    dest,
                  );
          if (record) {
             const entry = entries[`h${i}`] as ManifestEntry & {
@@ -1090,6 +1271,10 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
                parentKeys: {
                   ...entry.keyUniqueness?.parentKeys,
                   [source.sourceID]: record.unique,
+               },
+               parentKeyColumns: {
+                  ...entry.keyUniqueness?.parentKeyColumns,
+                  [source.sourceID]: storedKey,
                },
             };
          }
@@ -1101,17 +1286,20 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          : [];
       if (rollupChecks.length > 0 && checks !== false) {
          const parentKeys: Record<string, boolean> = {};
+         const parentKeyColumns: Record<string, string> = {};
          for (const parent of rollupChecks) {
             const record =
                checks === "unique"
                   ? { unique: true }
-                  : await runRollupKeyCheck(
+                  : await runKeyCheck(
                        parent,
                        connections.get(parent.connectionName ?? "duckdb") ??
                           duckdb,
-                       table,
                     );
-            if (record) parentKeys[parent.sourceID] = record.unique;
+            if (record) {
+               parentKeys[parent.sourceID] = record.unique;
+               parentKeyColumns[parent.sourceID] = parent.keyColumn;
+            }
          }
          const entry = entries[`h${i}`] as ManifestEntry & {
             keyUniqueness?: KeyUniqueness;
@@ -1119,6 +1307,10 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          entry.keyUniqueness = {
             ...entry.keyUniqueness,
             parentKeys: { ...entry.keyUniqueness?.parentKeys, ...parentKeys },
+            parentKeyColumns: {
+               ...entry.keyUniqueness?.parentKeyColumns,
+               ...parentKeyColumns,
+            },
          };
       }
       // A storage rollup's own key check (known limitation 29), run on its
@@ -1140,10 +1332,9 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          const record =
             checks === "unique"
                ? { keyColumn: rollupKey.keyColumn, unique: true }
-               : await runRollupKeyCheck(
+               : await runKeyCheck(
                     rollupKey,
                     connections.get(source.connectionName) ?? duckdb,
-                    table,
                  );
          if (record) {
             const entry = entries[`h${i}`] as ManifestEntry & {
@@ -1155,6 +1346,15 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
                unique: record.unique,
             };
          }
+      }
+      const grainJoinKeys = rollupOrigin.has(source.sourceID)
+         ? await grainJoinKeysOf(rollupPlanByName.get(source.name))
+         : undefined;
+      if (grainJoinKeys) {
+         const entry = entries[`h${i}`] as ManifestEntry & {
+            keyUniqueness?: KeyUniqueness;
+         };
+         entry.keyUniqueness = { ...entry.keyUniqueness, grainJoinKeys };
       }
       entryBySourceID.set(source.sourceID, entries[`h${i}`]);
    }
@@ -1266,13 +1466,36 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
    });
    const serveConfig = new MalloyConfig({ connections: {} });
    serveConfig.wrapConnections(
-      () =>
-         new FixedConnectionMap(new Map([[DESTINATION, duckdb]]), DESTINATION),
+      () => new FixedConnectionMap(new Map([[DESTINATION, dest]]), DESTINATION),
    );
    model.setServeDestinationConfig(() => serveConfig);
    // The served copy (materialization v2) compiles the author's own files with
    // the package's connections; only routed when its setting is on.
    model.setServedCopyContext(dir, connections, materializePlans);
+   // What a bind records for read admission's lookups: each table's column
+   // contract, and how each source compares its strings.
+   const contracts = new Map<string, ColumnContract>();
+   for (const [id, e] of [
+      ...Object.entries(entries),
+      ...Object.entries(databaseServeEntries),
+      ...Object.entries(databaseEntries),
+   ]) {
+      const contract = parseContract((e as { contract?: unknown }).contract);
+      if (contract) contracts.set(id, contract);
+   }
+   model.setServeBindings([], contracts);
+   model.setStringCapabilityReader(refreshStringCapabilities);
+   model.setScopeFactsRecorder(recordScopeFacts);
+   await model.refreshStringCapabilities();
+   // And, as the bind commit that serves these tables does, what each
+   // source's gates and row scope read over them (a run sets the bindings
+   // beside the package, with no commit). The served copy is not compiled
+   // here, so a scenario that alters a table first still compiles over it:
+   // its lane is recorded after the first served run compiles it.
+   model.setServeBindings(bindings);
+   await model.recordScopeFactsOver();
+   model.setServeBindings([]);
+   let laneRecorded = false;
 
    // The ordering the author's query asks for, from compiling it against the
    // author's model: the served answer is held to it, not to its own.
@@ -1340,6 +1563,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
       builtSQL,
       checkFailures,
       duckdb,
+      destination: dest,
       model,
       viewRefusals,
       rollupRefusals: (rollups?.refused ?? []).map((r) => ({
@@ -1349,9 +1573,11 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
       materializePlans: Object.fromEntries(
          Object.values(materializePlans).map((p) => [p.sourceName, p]),
       ),
+      materializeRefusals,
       setClock(at) {
          if (!pinned) throw new Error("the scenario's clock is not pinned");
          pinned.clock = at;
+         if (pinnedDest) pinnedDest.clock = at;
       },
       async observeDatabaseColumns() {
          // Each entry with what its build captured and its connection, as a
@@ -1388,7 +1614,10 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
                ...(leftOutColumns ? { leftOutColumns } : {}),
             });
          }
-         return { drifted: applied.drifted, unread: applied.unread };
+         return {
+            unread: applied.unread,
+            incompatible: applied.incompatible,
+         };
       },
       async storedSQL(sql) {
          const text = sql((sourceName) => {
@@ -1396,7 +1625,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
             if (!table) throw new Error(`no stored table for ${sourceName}`);
             return `${DESTINATION}.${table}`;
          });
-         return (await duckdb.runSQL(text)).rows as Row[];
+         return (await dest.runSQL(text)).rows as Row[];
       },
       setBindings(next) {
          model.setServeBindings(next);
@@ -1461,11 +1690,37 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          const live = await runOnce(query.malloy, query.givens);
          model.setServeBindings(bindings);
          manifestOn = true;
-         const served = await runOnce(query.malloy, query.givens);
+         const served = await runOnce(query.malloy, query.givens).catch(
+            (err: unknown) => {
+               recordStrictCase({
+                  harness: "r4",
+                  malloy: query.malloy,
+                  ...(query.givens ? { givens: query.givens } : {}),
+                  live: live.rows,
+                  servedError: err instanceof Error ? err.message : String(err),
+               });
+               throw err;
+            },
+         );
+         if (!laneRecorded) {
+            // The first served run compiled the served copy: record its lane.
+            laneRecorded = true;
+            await model.recordScopeFactsOver();
+         }
          const truth = query.truthSql
             ? ((await duckdb.runSQL(query.truthSql, { rowLimit: 10_000 }))
                  .rows as Row[])
             : undefined;
+         recordStrictCase({
+            harness: "r4",
+            malloy: query.malloy,
+            ...(query.givens ? { givens: query.givens } : {}),
+            live: live.rows,
+            served: served.rows,
+            servedFrom: served.servedFrom,
+            servedBy: served.path?.servedBy,
+            declines: declinesOf(served.path?.considered),
+         });
          return {
             malloy: query.malloy,
             live: live.rows,
@@ -1489,6 +1744,18 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          };
       },
    };
+}
+
+/**
+ * A build-time schema capture, read as failed under strict mode (as a
+ * Postgres capture fails on an unqualified name), so the bind takes its
+ * fallback; the capture itself otherwise.
+ */
+async function strictCapture<A, R>(
+   capture: (args: A) => Promise<R | undefined>,
+   args: A,
+): Promise<R | undefined> {
+   return STRICT_ORIGIN ? undefined : capture(args);
 }
 
 /**

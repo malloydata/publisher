@@ -141,10 +141,8 @@ async function scenario() {
          instructions,
          seedEntries: {},
          signal: new AbortController().signal,
-         strict: false,
          priorRefusals: [],
          hostInstructed: false,
-         warehouseReach: "recompute",
       });
    const columns = async (table: string) =>
       (

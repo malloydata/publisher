@@ -1,0 +1,22 @@
+{
+  "rollups": [
+    {
+      "sourceID": "orders__rollup__category__539f9f39@<root>/pa/m.malloy.preaggregate.malloy",
+      "name": "orders__rollup__category__539f9f39",
+      "base": "orders",
+      "grain": [
+        "category"
+      ],
+      "measures": [
+        "total"
+      ],
+      "namespace": "warehouse",
+      "address": "dba88a663ad10e8b56943c6f26ea3706e471918e2d497f9e370cbe89d7dfbb4d",
+      "key": "dba88a663ad10e8b56943c6f26ea3706e471918e2d497f9e370cbe89d7dfbb4d",
+      "table": "warehouse.pa__m__orders_by_category__p863d6c30"
+    }
+  ],
+  "refused": [],
+  "gate": [],
+  "findings": []
+}

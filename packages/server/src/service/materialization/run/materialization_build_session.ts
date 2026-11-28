@@ -10,10 +10,10 @@
  * {@link createTableWithDeclaredTypes}), the chained build that stacks a
  * downstream on stored parents ({@link planChainedDownstream},
  * {@link buildDownstreamIntoStorage}), and the destination sessions the
- * destination's admin operations (storage_admin.ts) run on. The read's
- * attribution and cost are build_attribution.ts's. Read by the `storage=` tier,
- * incremental storage, table sites, storage admin, table loads and
- * catalog_admin.ts.
+ * destination's admin operations (storage_admin.ts) run on. Each source
+ * type's part in the read is its passthrough build's (passthrough_build.ts).
+ * Read by the `storage=` tier, incremental storage, table sites, storage
+ * admin, table loads and catalog_admin.ts.
  *
  * Effects: SQL in the source warehouse (through the passthrough) and in the
  * destination; logs and counts.
@@ -30,18 +30,39 @@ import {
 } from "@malloydata/malloy";
 import { leaveOutDefinitionAt } from "../text/declarations_kept";
 import { inMemoryRuntime } from "../text/generated_files";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import {
+   existsSync,
+   mkdirSync,
+   mkdtempSync,
+   readdirSync,
+   rmSync,
+   statSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { components } from "../../../api";
+import { duckDBByteSize, getDuckDBMemoryLimit } from "../../../config";
+import { settings } from "../../../settings";
 import {
    BadRequestError,
    MaterializationEligibilityError,
 } from "../../../errors";
 import { logger } from "../../../logger";
-import { errorCodeOf } from "./error_code";
+import { errorCodeOf } from "../../../error_code";
 import { errMessage } from "../../../utils";
-import { quoteIdentifier, quoteManifestTablePath } from "../../quoting";
+import {
+   quoteIdentifier,
+   quoteManifestTablePath,
+   tablePathParts,
+} from "../../quoting";
+import type { TableCollations } from "../domain/collation";
+import { collationCatalogBatches } from "./warehouse_sql";
+import { ContractCaptureFailedError } from "../../../errors";
+import {
+   classifySelect,
+   containsStatementSeparator,
+} from "../../single_select";
+import { fakedCollations } from "./column_contract_capture";
 import { fromSubselect } from "../subselect";
 import {
    type BuildCastOptions,
@@ -61,57 +82,49 @@ import {
    projectToStoredColumns,
    storedColumnNames,
 } from "./run_plan";
-import { bigQueryQueryLabelValue } from "./build_query_tag";
+import { resultRows, type BuildReadCost } from "./build_read_cost";
 import {
-   bigQueryReadCost,
-   resultRows,
-   str,
-   type BuildReadCost,
-} from "./build_read_cost";
-import {
-   BilledReadNotCapturedError,
-   canSplitBigQueryRead,
-   clearSnowflakeSessionTag,
-   snowflakeReadCostAfterBuild,
-   tagSnowflakeSession,
-   withBigQueryLookupRetry,
-} from "./build_attribution";
-import { BIGQUERY_COST_COLUMNS } from "./warehouse_sql";
-import {
-   bigQueryJobLister,
-   markBigQueryRead,
-   trackBigQueryJobs,
-   type BigQueryJobListerFactory,
-} from "./bigquery_job_cancel";
+   passthroughBuildOf,
+   type PassthroughDeps,
+   type PassthroughRead,
+} from "./passthrough_build";
 import type { QueryMetadata } from "../../query_metadata";
 import {
-   applySessionResourceLimits,
+   attachDuckLakeReadOnlyIfPresent,
    attachDuckLakeReadWrite,
-   escapeSQL,
-   managedSearchPathSql,
+} from "../../connection";
+import { managedSearchPathSql } from "../../dialects/ducklake";
+import { serializeSQL } from "../../single_select";
+import { fileOutsideScope } from "../../same_catalog_tables";
+import type { PartitionKey } from "../../dialects/ducklake_catalog";
+import {
+   connectionDialectOf,
    federateSourceForPassthrough,
    type FederatedSourceType,
-   type PartitionKey,
-} from "../../connection";
+} from "../../dialects";
+import type { DestinationDialect } from "../../dialects/types";
+import {
+   applySessionResourceLimits,
+   escapeSQL,
+} from "../../duckdb_session_setup";
 import type { WatermarkBound } from "./incremental_apply";
 import type { LateRows } from "../domain/types";
-import { storageDestinationRoot } from "../../connection_config";
+import {
+   storageDestinationFile,
+   storageDestinationRoot,
+} from "../../connection_config";
 import {
    allowedForLockdown,
    hasUrlScheme,
    lockDownDuckDBSession,
+   runInternalSQL,
 } from "../../duckdb_lockdown";
 import {
    DEFAULT_DESTINATION_SCHEMA,
    destinationSchemaOf,
    storageTablePath,
 } from "../domain/storage_table_path";
-import { carriesAuthorSql, isSameCatalog } from "./same_catalog_build";
-import {
-   numericAsTextSQL,
-   postgresNumericColumns,
-   stageNumericColumns,
-} from "./postgres_numeric_precision";
+import { authorSqlCause, isSameCatalog } from "../domain/same_catalog_build";
 import { PASSTHROUGH_SOURCE_TYPES } from "../domain/source_connection_type";
 import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
 
@@ -139,26 +152,13 @@ export function wrapPassthrough(
    handle: string,
    innerSQL: string,
 ): string {
-   const sql = `'${escapeSQL(innerSQL)}'`;
-   const h = `'${escapeSQL(handle)}'`;
-   switch (sourceType) {
-      case "bigquery":
-         // bigquery_query(<project/db>, <sql>) — secret resolved by bq:// scope.
-         return `SELECT * FROM bigquery_query(${h}, ${sql})`;
-      case "postgres":
-         // postgres_query(<attached-db alias>, <sql>).
-         return `SELECT * FROM postgres_query(${h}, ${sql})`;
-      case "snowflake":
-         // snowflake_query(<sql>, <secret name>) — SQL FIRST for this engine.
-         return `SELECT * FROM snowflake_query(${sql}, ${h})`;
-      default: {
-         // Exhaustiveness: a new FederatedSourceType must add a case above.
-         const exhaustive: never = sourceType;
-         throw new BadRequestError(
-            `Unsupported passthrough source type: ${String(exhaustive)}`,
-         );
-      }
+   const passthrough = connectionDialectOf(sourceType)?.passthrough;
+   if (passthrough === undefined) {
+      throw new BadRequestError(
+         `Unsupported passthrough source type: ${String(sourceType)}`,
+      );
    }
+   return passthrough.wrap(handle, innerSQL);
 }
 
 /**
@@ -179,24 +179,6 @@ function orderByExpressions(
       return selectSQL;
    }
    return `SELECT * ${fromSubselect(selectSQL, "partitioned_build")} ORDER BY ${expressions.join(", ")}`;
-}
-
-/**
- * What the CTAS reads from, plus the warehouse's id for the read when its shape
- * yields one. `jobId` lets a build's cost be recovered by exact key rather than
- * by matching query text.
- */
-interface PassthroughRead {
-   /** The SELECT the CTAS wraps. */
-   selectSQL: string;
-   /** The warehouse's id for the read, null when this shape does not produce one. */
-   jobId: string | null;
-   /**
-    * What the read cost, when the shape that issued it also reported it. Read
-    * from the same job record that located the result table: a script's child
-    * job is reachable only through its parent, so no later lookup can find it.
-    */
-   cost: BuildReadCost | null;
 }
 
 /**
@@ -224,81 +206,21 @@ export async function issuePassthroughRead(
    buildSQL: string,
    queryMetadata: QueryMetadata | undefined,
 ): Promise<PassthroughRead> {
-   // Marked so a cancelled build can find its job and cancel it
-   // (bigquery_job_cancel.ts); unchanged for any other engine.
-   if (sourceType === "bigquery") {
-      buildSQL = markBigQueryRead(session, buildSQL);
-   }
-   const label =
-      sourceType === "bigquery"
-         ? bigQueryQueryLabelValue(queryMetadata)
-         : undefined;
-   // Probed BEFORE anything runs: past this point the read is billed, and an
-   // unusable split could only be recovered by billing the read twice.
-   if (label === undefined || !(await canSplitBigQueryRead(session, handle))) {
+   // The engine's own preparation: BigQuery marks the read so a cancelled
+   // build can find its job, and labels it when it can split
+   // (passthrough/bigquery.ts); any other engine reads it as written.
+   const build = passthroughBuildOf(sourceType);
+   const prepared = build
+      ? await build.prepareRead(session, handle, buildSQL, queryMetadata)
+      : { sql: buildSQL };
+   if (prepared.label === undefined || build?.splitRead === undefined) {
       return {
-         selectSQL: wrapPassthrough(sourceType, handle, buildSQL),
+         selectSQL: wrapPassthrough(sourceType, handle, prepared.sql),
          jobId: null,
          cost: null,
       };
    }
-
-   // BigQuery creates a parent job for the script and one child per statement;
-   // the child that ran the SELECT carries both the label and the cost.
-   const script = `SET @@query_label = "${label}";\n${buildSQL};`;
-   const executed = await session.runSQL(
-      `SELECT * FROM bigquery_execute('${escapeSQL(handle)}', '${escapeSQL(script)}')`,
-   );
-   const parentJobId = firstColumn(executed, "job_id");
-   if (parentJobId === null) {
-      throw new BilledReadNotCapturedError(
-         "bigquery_execute returned no job_id for the build's read, so its " +
-            "result table cannot be located",
-      );
-   }
-
-   // The result table is anonymous, so its name comes from the job record.
-   // Newest first, because the listing order is undocumented and the SELECT is
-   // the script's last statement; `SET @@query_label` is not observed to produce
-   // a child with a destination table, but that is not guaranteed.
-   const located = await withBigQueryLookupRetry(async () => {
-      const child = await session.runSQL(`
-      SELECT job_id,
-             json_extract_string(configuration, '$.query.destinationTable.projectId') AS project,
-             json_extract_string(configuration, '$.query.destinationTable.datasetId') AS dataset,
-             json_extract_string(configuration, '$.query.destinationTable.tableId')   AS table,
-             ${BIGQUERY_COST_COLUMNS}
-      FROM (SELECT * FROM bigquery_jobs('${escapeSQL(handle)}',
-                                        parentJobId := '${escapeSQL(parentJobId)}')
-            WHERE job_type = 'QUERY')
-      ORDER BY creation_time DESC`);
-      const row = resultRows(child).find((r) => str(r.dataset) && str(r.table));
-      if (row === undefined) {
-         // Retried: a listing can answer 200 before it enumerates the child.
-         throw new Error(
-            `no child job with a result table under parent ${parentJobId}`,
-         );
-      }
-      return row;
-   }, parentJobId);
-
-   const path = [
-      str(located.project) ?? handle,
-      str(located.dataset),
-      str(located.table),
-   ].join(".");
-   const jobId = str(located.job_id);
-   return {
-      selectSQL: `SELECT * FROM bigquery_scan('${escapeSQL(path)}')`,
-      jobId,
-      cost: bigQueryReadCost(located, jobId, parentJobId),
-   };
-}
-
-/** One named column from the first row, or null when it is absent or empty. */
-function firstColumn(result: unknown, column: string): string | null {
-   const rows = resultRows(result);
-   return rows.length > 0 ? str(rows[0][column]) : null;
+   return build.splitRead(session, handle, prepared.sql, prepared.label);
 }
 
 /** Narrow a connection's declared type to a supported passthrough source type. */
@@ -309,10 +231,10 @@ export function passthroughSourceType(
    if ((PASSTHROUGH_SOURCE_TYPES as readonly string[]).includes(type ?? "")) {
       return type as FederatedSourceType;
    }
-   if (type === "ducklake") {
+   if (isCatalogDestination(sourceConnection)) {
       // Reached only when isSameCatalog said no: say why, not just "unsupported".
       throw new BadRequestError(
-         `Cannot materialize a 'ducklake' source into a storage destination ` +
+         `Cannot materialize a '${type}' source into a storage destination ` +
             `that is a different catalog. A DuckLake source builds only into its ` +
             `own catalog, matched by the catalog database's host, port and ` +
             `databaseName (a connectionString is never matched), its ` +
@@ -324,6 +246,74 @@ export function passthroughSourceType(
          `native query-passthrough build supports source connections of type ` +
          `${PASSTHROUGH_SOURCE_TYPES.join(", ")} only.`,
    );
+}
+
+const BUILD_DIR_PREFIX = "malloy-build-";
+
+/** Whether a process with `pid` exists; EPERM is one this process may not signal. */
+function processAlive(pid: number): boolean {
+   try {
+      process.kill(pid, 0);
+      return true;
+   } catch (err) {
+      return (err as NodeJS.ErrnoException).code === "EPERM";
+   }
+}
+
+/**
+ * Removes the working directories of sessions an earlier process never
+ * disposed: an OOM kill restarts the container with its emptyDir, so their
+ * spill still counts against the ephemeral-storage limit. A directory is named
+ * for its process (`malloy-build-<pid>-…`), and goes when that process is gone.
+ * One named for this process's own pid goes only if it predates this process,
+ * since a restarted container reuses its pids (pid 1); a directory of another
+ * live process is never touched, nor a live session's. One with no pid in its
+ * name (an earlier release's) is left alone. Liveness is by pid, so the temp
+ * root must not be shared across PID namespaces. Returns how many it removed.
+ */
+export function removeStaleBuildDirs(
+   root: string = os.tmpdir(),
+   startedAtMs: number = Date.now() - process.uptime() * 1000,
+   ownPid: number = process.pid,
+): number {
+   let removed = 0;
+   try {
+      for (const entry of readdirSync(root, { withFileTypes: true })) {
+         if (!entry.isDirectory() || !entry.name.startsWith(BUILD_DIR_PREFIX)) {
+            continue;
+         }
+         const dir = path.join(root, entry.name);
+         const owner = /^malloy-build-(\d+)-/.exec(entry.name)?.[1];
+         // With no pid there is no telling whether an older publisher sharing this temp root still uses it.
+         if (owner === undefined) continue;
+         const pid = Number(owner);
+         try {
+            if (
+               pid !== ownPid
+                  ? processAlive(pid)
+                  : statSync(dir).mtimeMs >= startedAtMs
+            ) {
+               continue;
+            }
+            rmSync(dir, { recursive: true, force: true });
+            removed += 1;
+         } catch (err) {
+            logger.warn("Failed to remove a stale build working directory", {
+               dir,
+               code: errorCodeOf(err),
+            });
+         }
+      }
+   } catch (err) {
+      logger.warn("Failed to list stale build working directories", {
+         root,
+         code: errorCodeOf(err),
+      });
+   }
+   if (removed > 0) {
+      logger.info("Removed stale build working directories", { removed });
+   }
+   return removed;
 }
 
 /**
@@ -355,7 +345,9 @@ export function createIsolatedBuildSession(sessionName: string): {
     */
    workDir: string;
 } {
-   const workDir = mkdtempSync(path.join(os.tmpdir(), "malloy-build-"));
+   const workDir = mkdtempSync(
+      path.join(os.tmpdir(), `${BUILD_DIR_PREFIX}${process.pid}-`),
+   );
    // The disposer that owns removing workDir does not exist until this function
    // returns, so a throw from the constructor would strand the directory with
    // nothing left holding a reference to it.
@@ -488,6 +480,22 @@ export async function withDestinationSession<T>(
        * session is confined to the destination before `fn` runs.
        */
       lockdown?: "caller";
+      /**
+       * Attach the destination read-only, for a read that only looks (a
+       * bind's read of its tables). Never with `build`.
+       */
+      readOnly?: boolean;
+      /**
+       * Other destinations attached read-only beside this one, before the
+       * session is confined, each under its own name: a build that reads a
+       * table in another destination. Never written: their attach is
+       * read-only, and the confinement allows only their own paths besides
+       * this destination's.
+       */
+      alsoRead?: readonly {
+         destinationName: string;
+         destinationConnection: ApiConnection;
+      }[];
    },
    fn: (session: DuckDBConnection) => Promise<T>,
 ): Promise<T> {
@@ -508,12 +516,21 @@ export async function withDestinationSession<T>(
    );
 
    async function onDestinationSession(session: DuckDBConnection): Promise<T> {
-      await attachDestinationReadWrite(
-         session,
-         alias,
-         destinationConnection,
-         environmentPath,
-      );
+      if (options.readOnly) {
+         await attachDestinationReadOnly(
+            session,
+            { alias, destinationName },
+            destinationConnection,
+            environmentPath,
+         );
+      } else {
+         await attachDestinationReadWrite(
+            session,
+            { alias, destinationName },
+            destinationConnection,
+            environmentPath,
+         );
+      }
       if (options.build) {
          await assertDestinationSchemaExists(
             session,
@@ -521,10 +538,9 @@ export async function withDestinationSession<T>(
             destinationName,
             destinationConnection,
          );
-         if (destinationConnection.type === "ducklake") {
-            await session.runSQL(
-               "SET ducklake_default_data_inlining_row_limit=0",
-            );
+         for (const setting of catalogDestinationOf(destinationConnection)
+            ?.buildSettings ?? []) {
+            await session.runSQL(setting);
          }
          await pinSessionToUTC(session);
       }
@@ -533,15 +549,97 @@ export async function withDestinationSession<T>(
          // before the session is locked, whoever locks it.
          createLocalDataPaths(session, destinationAllowlist(destination));
       }
-      if (options.lockdown !== "caller") {
-         // Setup done (the destination attached): confine the session to it
-         // (duckdb_lockdown.ts) before any of its work runs.
-         await lockDownDestinationSession(
+      const others = options.alsoRead ?? [];
+      for (const other of others) {
+         assertSupportedDestination(
+            other.destinationName,
+            other.destinationConnection,
+         );
+         await attachDestinationReadOnly(
             session,
-            destinationAllowlist(destination),
+            {
+               alias: other.destinationName,
+               destinationName: other.destinationName,
+            },
+            other.destinationConnection,
+            environmentPath,
          );
       }
+      if (options.lockdown !== "caller") {
+         // Setup done (the destinations attached): confine the session to
+         // them (duckdb_lockdown.ts) before any of its work runs. Each
+         // `alsoRead` destination's data path is allowed too, so the build
+         // can read its files: DuckDB's `allowed_directories` cannot allow a
+         // path for reading alone, so writes there are kept out by the
+         // catalog's READ_ONLY attach and by the one statement such a build
+         // runs that a model shapes, which must be a single SELECT
+         // ({@link assertSingleSelect}): a SELECT cannot `COPY ... TO`. That
+         // SELECT is compiled in a session without them
+         // (buildDownstreamIntoStorage), so the compile's reads never run
+         // with them attached either.
+         await lockDownDestinationSession(session, [
+            ...destinationAllowlist(destination),
+            ...others.flatMap((other) =>
+               destinationAllowlist({
+                  destinationConnection: other.destinationConnection,
+                  environmentPath,
+               }),
+            ),
+         ]);
+      }
       return fn(session);
+   }
+}
+
+/**
+ * The bounds for an admin table load or copy, which runs beside the server's
+ * other work in a pod sized for it: a memory cap below the pod's (the
+ * operator's own `duckdb.memoryLimit` when that is lower), a spill cap under
+ * its ephemeral storage, unordered output (so the writer streams), and
+ * the HTTP metadata cache for the many small reads of a remote scan.
+ */
+export async function applyLoadSessionSettings(
+   session: DuckDBConnection,
+): Promise<void> {
+   const cap = settings.get("admin.memoryLimit");
+   const configured = getDuckDBMemoryLimit();
+   const memoryLimit =
+      configured !== undefined &&
+      duckDBByteSize(configured) < duckDBByteSize(cap)
+         ? configured
+         : cap;
+   for (const setting of [
+      `memory_limit='${escapeSQL(memoryLimit)}'`,
+      `max_temp_directory_size='${escapeSQL(settings.get("admin.maxTempDirectorySize"))}'`,
+      "preserve_insertion_order=false",
+      // No parquet_metadata_cache: DuckDB 1.5.5 fails the second read of an encrypted file it cached.
+      "enable_http_metadata_cache=true",
+   ]) {
+      await session.runSQL(`SET ${setting}`);
+   }
+}
+
+/**
+ * Throws unless `sql` is exactly one SELECT, by DuckDB's own parser and as
+ * the connector would split it: what a build in a session that also reads
+ * another destination may run from a model. Its data path is in the
+ * session's allowlist, which DuckDB cannot make read-only, so a statement
+ * that writes files (`COPY ... TO`, `EXPORT DATABASE`) must never reach the
+ * session; one SELECT writes nothing.
+ */
+export async function assertSingleSelect(sql: string): Promise<void> {
+   const verdict = containsStatementSeparator(sql)
+      ? { refused: "it holds the connector's statement separator" }
+      : await classifySelect(sql);
+   if ("refused" in verdict || verdict.selects !== 1) {
+      throw new Error(
+         `A build that reads another storage destination runs one SELECT ` +
+            `from its model, and this SQL is not one (${
+               "refused" in verdict
+                  ? verdict.refused
+                  : `${verdict.selects} statements`
+            }), so it is not run`,
+      );
    }
 }
 
@@ -601,7 +699,7 @@ export function createLocalDataPaths(
  * lands while the session is idle (between the federation and the CTAS, say)
  * is not lost. A read DuckDB makes through a warehouse extension
  * (BigQuery's) is not cancelled in the warehouse by the interrupt: a
- * BigQuery build cancels its jobs itself (bigquery_job_cancel.ts).
+ * BigQuery build cancels its jobs itself (passthrough/bigquery.ts).
  */
 export function interruptOnAbort(
    session: DuckDBConnection,
@@ -646,6 +744,19 @@ export interface StorageBuildResult {
    /** Authoritative DuckDB column schema, captured post-build via DESCRIBE. */
    schema: WireColumn[];
    /**
+    * The table's column collations, read from its definition in the same
+    * session ({@link storedCollations}), for its column contract. Undefined
+    * when the read failed.
+    */
+   collations?: TableCollations;
+   /**
+    * The addresses of the stored tables a build stacked on read in place of
+    * its source: what its entry's `builtFrom` names, and whose contracts
+    * bound how its strings compare. Absent for a build that read its
+    * source's warehouse.
+    */
+   readFrom?: string[];
+   /**
     * Rows in the table after the build, counted in the destination (cheap in
     * DuckDB and DuckLake, which keep row counts with their files), and
     * recorded as the manifest entry's `rowCount`. Null when the count could
@@ -666,15 +777,12 @@ export interface StorageBuildResult {
     */
    seededThrough?: WatermarkBound;
    /**
-    * For a source that reads a persisted upstream: whether its rows were
-    * computed from the upstream's STORED table in the destination (`reused`),
-    * or by recomputing the upstream from the source warehouse with it inlined
-    * (`recomputed`). Absent for a source with no persisted upstream, whose only
-    * build reads the warehouse.
+    * For a source that reads a persisted upstream: its rows were computed
+    * from the upstream's STORED table in the destination (`reused`). Absent
+    * for a source with no persisted upstream, whose only build reads the
+    * warehouse.
     */
-   upstreamReuse?: "reused" | "recomputed";
-   /** Why the stored upstream was not read, when `upstreamReuse` is `recomputed`. */
-   upstreamRecomputeReason?: string;
+   upstreamReuse?: "reused";
 }
 
 /** What an in-place refresh did, for the manifest entry to report. */
@@ -722,14 +830,30 @@ export interface StorageIncrementalRefresh {
    }) => Promise<WatermarkBound | undefined>;
 }
 
+/**
+ * {@link StorageIncrementalRefresh} for a table stacked on stored upstreams
+ * in its own destination (an incremental extension table over its parent's
+ * table): the session holds the destination alone, and the rows a delta
+ * reads are the stacked build's own SQL (`storedSQL`) run there.
+ */
+export interface StackedIncrementalRefresh {
+   plan: (deps: {
+      session: DuckDBConnection;
+      quotedTablePath: string;
+      /** The stacked build's SQL, projected to the stored columns. */
+      storedSQL: string;
+   }) => Promise<StorageRefreshOutcome | undefined>;
+   afterSeed: StorageIncrementalRefresh["afterSeed"];
+}
+
 /** See `buildSourceIntoStorage`'s `deps`. */
 export interface BuildSessionDeps {
    federate?: typeof federateSourceForPassthrough;
    read?: typeof issuePassthroughRead;
    /** The Postgres column-type read a build stores exact numerics by. */
-   numericColumns?: typeof postgresNumericColumns;
+   numericColumns?: PassthroughDeps["numericColumns"];
    /** The BigQuery jobs API a cancelled build cancels its reads through. */
-   bigQueryJobs?: BigQueryJobListerFactory;
+   bigQueryJobs?: PassthroughDeps["bigQueryJobs"];
 }
 
 /**
@@ -758,6 +882,11 @@ async function refreshInPlace(
          // leave the source unservable until its next full build.
          schema: await describeTable(session, target),
          rowCount: await countStoredRows(session, target),
+         // A delta wrote in place, outside any transaction, and never
+         // changes the column set: read again, a failure fails the source
+         // after the write (its previous entry understates the table's
+         // freshness, never its rows).
+         collations: await readCollationsOrFail(session, target),
          readCost: refreshed.readCost,
          refresh: refreshed,
       };
@@ -786,10 +915,17 @@ export async function buildSourceIntoStorage(params: {
    buildSQL: string;
    /**
     * Whether the source's compiled definition carries SQL its author wrote
-    * ({@link carriesAuthorSql}). Read only for a same-catalog build, which runs
+    * ({@link authorSqlCause}). Read only for a same-catalog build, which runs
     * on a read-write session and must refuse author SQL; absent counts as true.
     */
    sourceCarriesAuthorSql?: boolean;
+   /**
+    * The scope a `managed` source connection's storage secret was built with
+    * when it attached (`managedScopeOf`), which a same-catalog build holds
+    * the files it reads to. Absent, or resolving undefined, a managed source
+    * is refused.
+    */
+   managedScope?: () => Promise<readonly string[] | undefined>;
    /** Logical, unquoted physical table path (may carry a container path). */
    physicalTableName: string;
    /**
@@ -854,15 +990,13 @@ export async function buildSourceIntoStorage(params: {
             // A BigQuery read outlives DuckDB's interrupt, so a cancel also
             // cancels the build's jobs in BigQuery, under the read's own key.
             const stopTrackingJobs =
-               sourceType === "bigquery"
-                  ? trackBigQueryJobs(session, params.signal, () =>
-                       (params.deps?.bigQueryJobs ?? bigQueryJobLister)(
-                          federated.handle,
-                          sourceConnection.bigqueryConnection
-                             ?.serviceAccountKeyJson,
-                       ),
-                    )
-                  : async () => {};
+               passthroughBuildOf(sourceType)?.trackJobs?.(
+                  session,
+                  params.signal,
+                  federated.handle,
+                  sourceConnection,
+                  params.deps ?? {},
+               ) ?? (async () => {});
             // Setup done (the destination attached, the source federated):
             // confine the session to them (duckdb_lockdown.ts). The
             // configuration is left unlocked because the build itself sets
@@ -882,9 +1016,8 @@ export async function buildSourceIntoStorage(params: {
                );
             } finally {
                await stopTrackingJobs();
-               await clearSnowflakeSessionTag(
+               await passthroughBuildOf(sourceType)?.release?.(
                   session,
-                  sourceType,
                   federated.handle,
                );
             }
@@ -923,7 +1056,8 @@ async function buildOnFederatedSession(
       queryMetadata,
    } = params;
    const read = params.deps?.read ?? issuePassthroughRead;
-   await tagSnowflakeSession(session, sourceType, handle, queryMetadata);
+   const build = passthroughBuildOf(sourceType);
+   await build?.beforeRead?.(session, handle, queryMetadata);
 
    // Qualified with the destination catalog: an unqualified name would land
    // in the session's throwaway in-memory catalog and vanish with it.
@@ -955,38 +1089,24 @@ async function buildOnFederatedSession(
 
    // A Postgres numeric DuckDB would read as DOUBLE is read as its exact
    // text instead, staged, and stored as the DECIMAL that holds it
-   // (postgres_numeric_precision.ts).
-   const numeric = capabilitiesOf(sourceType).passthroughNumericAsDouble
-      ? await (params.deps?.numericColumns ?? postgresNumericColumns)(
+   // (passthrough/postgres.ts).
+   const recast = capabilitiesOf(sourceType).passthroughNumericAsDouble
+      ? await build?.recastColumns?.(
            session,
            handle,
            buildSQL,
            sourceType,
+           params.deps ?? {},
         )
-      : { columns: [], numeric: [] };
+      : undefined;
    const passthrough = await read(
       session,
       sourceType,
       handle,
-      numeric.numeric.length > 0
-         ? numericAsTextSQL(
-              buildSQL,
-              numeric.columns,
-              numeric.numeric,
-              sourceType,
-           )
-         : buildSQL,
+      recast?.readSQL ?? buildSQL,
       queryMetadata,
    );
-   const staged =
-      numeric.numeric.length > 0
-         ? await stageNumericColumns(
-              session,
-              passthrough.selectSQL,
-              numeric.numeric,
-              { table: target },
-           )
-         : undefined;
+   const staged = await recast?.stage?.(passthrough.selectSQL, target);
 
    // The serve transform declares exactly this schema, and the compiler does
    // not type-check a virtual source's declared columns.
@@ -994,6 +1114,7 @@ async function buildOnFederatedSession(
    // SQL (at most reading a numeric as its text), and only the stored types
    // change.
    let schema: WireColumn[];
+   const captured: { collations?: TableCollations } = {};
    try {
       schema = await createTableWithDeclaredTypes(
          session,
@@ -1001,8 +1122,9 @@ async function buildOnFederatedSession(
          staged?.selectSQL ?? passthrough.selectSQL,
          { columns: params.declaredColumns ?? [], ...params.castOptions },
          {
+            captured,
             sourceType,
-            ...(numeric.described ? { described: numeric.described } : {}),
+            ...(recast?.described ? { described: recast.described } : {}),
             ...(params.replacesView
                ? { replacesView: params.replacesView }
                : {}),
@@ -1023,18 +1145,19 @@ async function buildOnFederatedSession(
       storageDestinationName: destinationName,
       schema,
       rowCount: await countStoredRows(session, target),
+      ...(captured.collations ? { collations: captured.collations } : {}),
       // BigQuery's labelled read reports its cost; Snowflake's must be asked
       // after the read, while the session still holds the credentials.
       readCost:
          passthrough.cost ??
-         (await snowflakeReadCostAfterBuild(
+         (await build?.readCost?.(
             session,
-            sourceType,
             handle,
             buildSQL,
             queryMetadata,
-            sourceConnection.snowflakeConnection?.database,
-         )),
+            sourceConnection,
+         )) ??
+         null,
    };
 }
 
@@ -1066,6 +1189,13 @@ async function buildSameCatalogIntoStorage(params: {
    sourceConnection: ApiConnection;
    buildSQL: string;
    sourceCarriesAuthorSql?: boolean;
+   /**
+    * The scope a `managed` source connection's storage secret was built with
+    * when it attached (`managedScopeOf`), which a same-catalog build holds
+    * the files it reads to. Absent, or resolving undefined, a managed source
+    * is refused.
+    */
+   managedScope?: () => Promise<readonly string[] | undefined>;
    physicalTableName: string;
    declaredColumns?: readonly DeclaredColumn[];
    castOptions?: BuildCastOptions;
@@ -1098,22 +1228,165 @@ async function buildSameCatalogIntoStorage(params: {
             ),
             STORAGE_DIALECT,
          );
+         const captured: { collations?: TableCollations } = {};
          const schema = await createTableWithDeclaredTypes(
             session,
             target,
             params.buildSQL,
             { columns: params.declaredColumns ?? [], ...params.castOptions },
-            params.replacesView ? { replacesView: params.replacesView } : {},
+            {
+               captured,
+               ...(params.replacesView
+                  ? { replacesView: params.replacesView }
+                  : {}),
+               // A managed connection reads only its scope; the destination's
+               // credential reads the whole catalog. An unmanaged one reads the
+               // whole catalog itself, so its views and files have no scope to
+               // leave.
+               ...(params.sourceConnection.managed === true
+                  ? {
+                       beforeCreate: () =>
+                          refuseOutOfScopeReads(session, params.buildSQL, {
+                             alias,
+                             destinationName,
+                             sourceConnection: params.sourceConnection,
+                             managedScope: params.managedScope,
+                          }),
+                    }
+                  : {}),
+            },
          );
          // Reads no warehouse, as a chained build does: nothing was charged.
          return {
             storageDestinationName: destinationName,
             schema,
             rowCount: await countStoredRows(session, target),
+            ...(captured.collations ? { collations: captured.collations } : {}),
             readCost: null,
          };
       },
    );
+}
+
+/**
+ * Each `[schema, table]` (lower case) a reference in DuckDB's parse of
+ * `selectSQL` may resolve to in catalog `alias`, whose search path is its
+ * `main`: a bare name is `main`'s; `s.t` is schema `s`'s, or `main`'s when
+ * `s` is the catalog; `<alias>.s.t` is `s`'s. A name a CTE gives is listed
+ * too, which only widens the check. Undefined when DuckDB does not parse it
+ * as SELECT statements.
+ */
+async function namesReadIn(
+   selectSQL: string,
+   alias: string,
+): Promise<[string, string][] | undefined> {
+   const parsed = await serializeSQL(selectSQL);
+   if (parsed.error || !Array.isArray(parsed.statements)) return undefined;
+   const catalog = alias.toLowerCase();
+   const names: [string, string][] = [];
+   const str = (v: unknown) => (typeof v === "string" ? v.toLowerCase() : "");
+   const walk = (node: unknown): void => {
+      if (node === null || typeof node !== "object") return;
+      if (Array.isArray(node)) {
+         node.forEach(walk);
+         return;
+      }
+      const record = node as Record<string, unknown>;
+      if (record.type === "BASE_TABLE") {
+         const [c, s, t] = [
+            str(record.catalog_name),
+            str(record.schema_name),
+            str(record.table_name),
+         ];
+         if (c) {
+            if (c === catalog) names.push([s || "main", t]);
+         } else if (s) {
+            names.push([s, t]);
+            if (s === catalog) names.push(["main", t]);
+         } else {
+            names.push(["main", t]);
+         }
+      }
+      Object.values(record).forEach(walk);
+   };
+   walk(parsed.statements);
+   return names;
+}
+
+/**
+ * Refuse a same-catalog build from a `managed` connection whose SQL reads
+ * what that connection could not: a view of the catalog, or a base table
+ * holding a file outside the connection's storage scope
+ * (`fileOutsideScope`). The build's session reads with the destination's
+ * credential, which reaches the whole catalog; a view's body is not held to
+ * the managed connection's scope, and a catalog writer can register any file
+ * into a table. A served copy holds to the same rule (same_catalog_tables.ts).
+ * Run in the build's transaction (`beforeCreate`), so the CREATE reads the
+ * snapshot this read. SQL it cannot parse, or a catalog it cannot read, is
+ * refused.
+ */
+async function refuseOutOfScopeReads(
+   session: DuckDBConnection,
+   selectSQL: string,
+   params: {
+      alias: string;
+      destinationName: string;
+      sourceConnection: ApiConnection;
+      managedScope?: () => Promise<readonly string[] | undefined>;
+   },
+): Promise<void> {
+   const { alias, destinationName, sourceConnection } = params;
+   const names = await namesReadIn(selectSQL, alias);
+   const refuse = (why: string) =>
+      new BadRequestError(
+         `Cannot materialize a source from managed connection '${sourceConnection.name}' ` +
+            `into storage destination '${destinationName}' that ${why}: the build ` +
+            `reads the catalog with the destination's credential, so it reads only ` +
+            `base tables whose files the connection's own storage scope reaches.`,
+      );
+   if (!names) throw refuse("reads SQL it cannot parse");
+   if (names.length === 0) return;
+   const run = async (sql: string) =>
+      (await runInternalSQL(session, sql)).rows as Record<string, unknown>[];
+   let outside: string | undefined;
+   try {
+      const types = await run(
+         "SELECT lower(table_schema) AS s, lower(table_name) AS t, table_type " +
+            "FROM information_schema.tables " +
+            `WHERE lower(table_catalog) = '${alias.toLowerCase().replace(/'/g, "''")}'`,
+      );
+      const typeOf = new Map(
+         types.map((r) => [`${String(r.s)}.${String(r.t)}`, r.table_type]),
+      );
+      const read = names.filter(([s, t]) => typeOf.has(`${s}.${t}`));
+      if (read.some(([s, t]) => typeOf.get(`${s}.${t}`) !== "BASE TABLE")) {
+         throw refuse("reads a view");
+      }
+      if (read.length === 0) return;
+      const [snapshot] = await run(
+         `SELECT id FROM ${quoteIdentifier(alias, STORAGE_DIALECT)}.current_snapshot()`,
+      );
+      const distinct = [...new Map(read.map((r) => [r.join("."), r])).values()];
+      const prefixes = await params.managedScope?.();
+      if (!prefixes) {
+         throw refuse(
+            "reads tables while its storage scope is not known (the connection is not attached)",
+         );
+      }
+      outside = await fileOutsideScope(
+         run,
+         alias,
+         String(snapshot?.id),
+         distinct,
+         prefixes,
+      );
+   } catch (error) {
+      if (error instanceof BadRequestError) throw error;
+      throw refuse(
+         "reads tables whose files could not be checked against its storage scope",
+      );
+   }
+   if (outside) throw refuse(`reads ${outside}`);
 }
 
 /**
@@ -1195,16 +1468,16 @@ export async function planChainedDownstream(params: {
    virtualMap: ReadonlyMap<string, ReadonlyMap<string, string>>;
    connections: FixedConnectionMap;
    /**
-    * The planned source a recompute of the downstream builds. A chained
+    * The planned source, as a build from its definition would write it. A chained
     * build whose downstream lacks one of its stored columns (a column read
     * through a definition left out of a stored upstream, as a `select: *`
     * does) is a shape it could not carry: stored, the table would answer
     * with fewer columns than live. Absent: not checked.
     */
-   recomputes?: PersistSource;
+   plannedSource?: PersistSource;
    /**
-    * With `recomputes`: every column must also be declared as the type the
-    * recompute declares it, or the build is a shape it could not carry (a
+    * With `plannedSource`: every column must also be declared as the type the
+    * planned source declares it, or the build is a shape it could not carry (a
     * rollup over a stored base, whose aggregates could type otherwise).
     */
    sameDeclaredTypes?: boolean;
@@ -1276,11 +1549,11 @@ export async function planChainedDownstream(params: {
             `rebound parents don't provide).`,
       });
    }
-   if (params.recomputes) {
+   if (params.plannedSource) {
       let expected: string[] = [];
       let built: string[] = [];
       try {
-         expected = storedColumnNames(params.recomputes);
+         expected = storedColumnNames(params.plannedSource);
          built = storedColumnNames(downstream);
       } catch {
          // An unknown surface is refused where the table is projected to it.
@@ -1306,7 +1579,7 @@ export async function planChainedDownstream(params: {
             );
          let same = false;
          try {
-            same = typed(params.recomputes) === typed(downstream);
+            same = typed(params.plannedSource) === typed(downstream);
          } catch {
             // An unreadable surface is not proven the same.
          }
@@ -1335,19 +1608,18 @@ export async function planChainedDownstream(params: {
    // The CTAS runs on a read-write session on the destination, as a
    // same-catalog build does, so the same rule holds: only SQL Malloy
    // generated. The rebound parents are virtual, so this reads the
-   // downstream's own definition. Marked eligible, so the caller recomputes
-   // from raw, where author SQL runs in the source warehouse (or a
-   // same-catalog source is refused).
-   if (carriesAuthorSql(sourceDefOf(downstream))) {
+   // downstream's own definition. Refused as ineligible.
+   const cause = authorSqlCause(sourceDefOf(downstream));
+   if (cause !== undefined) {
       throw new MaterializationEligibilityError({
          message:
             `Chained source '${downstreamName}' carries SQL its author wrote ` +
-            `(an .sql() source, a sql_* expression, or a file or URL table), ` +
-            `which does not run on the destination's read-write session.`,
+            `(${cause}), which does not run on the destination's read-write ` +
+            `session.`,
       });
    }
    // Projected to the columns the source declares, hidden ones included, as
-   // a recompute writes them; a column `except:` drops is left out.
+   // a build from the definition writes them; a column `except:` drops is left out.
    const sql = projectToStoredColumns(
       downstream,
       buildSQLOf(downstream, { entries: {} }),
@@ -1378,8 +1650,8 @@ export async function buildDownstreamIntoStorage(params: {
    connectionName?: string;
    /** The downstream source's Malloy name, to locate it in the transient plan. */
    downstreamName: string;
-   /** See planChainedDownstream's `recomputes`. */
-   recomputes?: PersistSource;
+   /** See planChainedDownstream's `plannedSource`. */
+   plannedSource?: PersistSource;
    /** See planChainedDownstream's `sameDeclaredTypes`. */
    sameDeclaredTypes?: boolean;
    /** See planChainedDownstream's `givenFree`. */
@@ -1391,6 +1663,19 @@ export async function buildDownstreamIntoStorage(params: {
    environmentPath: string;
    /** See StorageBuildRequest.replacesView. */
    replacesView?: string[];
+   /**
+    * Other destinations the build reads (an extension's parent in another
+    * destination), each attached read-only under its own name.
+    */
+   readOnly?: readonly {
+      destinationName: string;
+      destinationConnection: ApiConnection;
+   }[];
+   /**
+    * An incremental table's in-place refresh: a delta of the stacked SQL in
+    * the destination, or undefined to have it rebuilt.
+    */
+   incremental?: StackedIncrementalRefresh;
 }): Promise<StorageBuildResult> {
    const {
       destinationName,
@@ -1398,57 +1683,195 @@ export async function buildDownstreamIntoStorage(params: {
       model,
       downstreamName,
       virtualMap,
-      physicalTableName,
       environmentPath,
    } = params;
 
+   const connectionName = params.connectionName ?? destinationName;
+   const compile = (session: DuckDBConnection) =>
+      planChainedDownstream({
+         model,
+         downstreamName,
+         virtualMap,
+         ...(params.plannedSource
+            ? { plannedSource: params.plannedSource }
+            : {}),
+         ...(params.sameDeclaredTypes ? { sameDeclaredTypes: true } : {}),
+         ...(params.givenFree ? { givenFree: true } : {}),
+         connections: new FixedConnectionMap(
+            new Map([[connectionName, session]]),
+            connectionName,
+         ),
+      });
+   // A build that reads another destination compiles first, in a session of
+   // its own destination alone (confined to it), so
+   // nothing the compile reads ever runs with the other destination
+   // attached; the session that attaches it runs only the checked SELECT.
+   const precompiled = params.readOnly?.length
+      ? await withDestinationSession(
+           { destinationName, destinationConnection, environmentPath },
+           { purpose: "build_compile" },
+           compile,
+        )
+      : undefined;
+   if (precompiled) await assertSingleSelect(precompiled.sql);
+
    return withDestinationSession(
       { destinationName, destinationConnection, environmentPath },
-      { purpose: "build", build: true },
+      {
+         purpose: "build",
+         build: true,
+         ...(params.readOnly ? { alsoRead: params.readOnly } : {}),
+      },
       async (session) => {
-         const connectionName = params.connectionName ?? destinationName;
-         const { sql, downstream } = await planChainedDownstream({
-            model,
-            downstreamName,
-            virtualMap,
-            ...(params.recomputes ? { recomputes: params.recomputes } : {}),
-            ...(params.sameDeclaredTypes ? { sameDeclaredTypes: true } : {}),
-            ...(params.givenFree ? { givenFree: true } : {}),
-            connections: new FixedConnectionMap(
-               new Map([[connectionName, session]]),
-               connectionName,
-            ),
-         });
-
-         // Quoted as in buildSourceIntoStorage, to match the serve side.
+         const { sql, downstream } = precompiled ?? (await compile(session));
+         const incremental = params.incremental;
+         if (!incremental) {
+            return writeStackedTable(session, params, sql, downstream);
+         }
          const target = quoteManifestTablePath(
             storageTablePath(
                destinationName,
-               physicalTableName,
+               params.physicalTableName,
                destinationSchemaOf(destinationConnection),
             ),
             STORAGE_DIALECT,
          );
-         // The downstream's own declared types, as for a recompute.
-         const casts = storageBuildCasts(downstream);
-         const schema = await createTableWithDeclaredTypes(
+         const refreshed = await incremental.plan({
             session,
-            target,
+            quotedTablePath: target,
+            storedSQL: sql,
+         });
+         if (refreshed) {
+            return {
+               storageDestinationName: destinationName,
+               schema: await describeTable(session, target),
+               rowCount: await countStoredRows(session, target),
+               collations: await readCollationsOrFail(session, target),
+               readCost: null,
+               upstreamReuse: "reused",
+               refresh: refreshed,
+            };
+         }
+         const written = await writeStackedTable(
+            session,
+            params,
             sql,
-            { columns: casts.declaredColumns, ...casts.castOptions },
-            params.replacesView ? { replacesView: params.replacesView } : {},
+            downstream,
          );
-
-         return {
-            storageDestinationName: destinationName,
-            schema,
-            rowCount: await countStoredRows(session, target),
-            // Reads no source warehouse: here, uniquely, null means "spent nothing".
-            readCost: null,
-            upstreamReuse: "reused",
-         };
+         const seededThrough = await incremental.afterSeed({
+            session,
+            quotedTablePath: target,
+         });
+         return { ...written, seededThrough };
       },
    );
+}
+
+/**
+ * Build a `storage=` source whose definition runs the same query as a stored
+ * upstream's (one compiler key: an `extend` of it that adds no query of its
+ * own, folded onto a table of its own by a `name=` or a projection of its
+ * own) as a projection of that upstream's table: the same rows a build from the definition
+ * writes, the columns the source stores, cast to its declared types. The
+ * caller proves the two builds are one; nothing is compiled here.
+ */
+export async function buildProjectionIntoStorage(params: {
+   destinationName: string;
+   destinationConnection: ApiConnection;
+   /** The source being built: its declared types. */
+   downstream: PersistSource;
+   /** The columns it stores (storedColumnNames), each one the upstream's table holds. */
+   columns: readonly string[];
+   /** The upstream's stored table, quoted, as the build session reads it. */
+   upstreamTable: string;
+   /** Logical, unquoted physical table path for the downstream's own table. */
+   physicalTableName: string;
+   environmentPath: string;
+   /** See StorageBuildRequest.replacesView. */
+   replacesView?: string[];
+}): Promise<StorageBuildResult> {
+   const { destinationName, destinationConnection, environmentPath } = params;
+   return withDestinationSession(
+      { destinationName, destinationConnection, environmentPath },
+      { purpose: "build", build: true },
+      async (session) =>
+         writeStackedTable(
+            session,
+            params,
+            `SELECT ${params.columns
+               .map((c) => quoteIdentifier(c, STORAGE_DIALECT))
+               .join(", ")} FROM ${params.upstreamTable}`,
+            params.downstream,
+         ),
+   );
+}
+
+/** CTAS a stacked build's SQL into the destination, typed as a build from the definition types it. */
+async function writeStackedTable(
+   session: DuckDBConnection,
+   params: {
+      destinationName: string;
+      destinationConnection: ApiConnection;
+      physicalTableName: string;
+      replacesView?: string[];
+   },
+   sql: string,
+   downstream: PersistSource,
+): Promise<StorageBuildResult> {
+   const { destinationName, destinationConnection, physicalTableName } = params;
+   // Quoted as in buildSourceIntoStorage, to match the serve side.
+   const target = quoteManifestTablePath(
+      storageTablePath(
+         destinationName,
+         physicalTableName,
+         destinationSchemaOf(destinationConnection),
+      ),
+      STORAGE_DIALECT,
+   );
+   // The downstream's own declared types, as for a build from the definition.
+   const casts = storageBuildCasts(downstream);
+   const captured: { collations?: TableCollations } = {};
+   const schema = await createTableWithDeclaredTypes(
+      session,
+      target,
+      sql,
+      { columns: casts.declaredColumns, ...casts.castOptions },
+      {
+         captured,
+         ...(params.replacesView ? { replacesView: params.replacesView } : {}),
+      },
+   );
+   return {
+      storageDestinationName: destinationName,
+      schema,
+      rowCount: await countStoredRows(session, target),
+      ...(captured.collations ? { collations: captured.collations } : {}),
+      // Reads no source warehouse: here, uniquely, null means "spent nothing".
+      readCost: null,
+      upstreamReuse: "reused",
+   };
+}
+
+/**
+ * How a catalog of `connection`'s type is attached and set up for a build
+ * (its type's registry entry: DuckLake's), or undefined for a type that is
+ * no catalog, which a plain DuckDB file destination is not.
+ */
+function catalogDestinationOf(
+   connection: ApiConnection | undefined,
+): DestinationDialect | undefined {
+   return connectionDialectOf(connection?.type)?.destination;
+}
+
+/**
+ * Whether `connection` is a catalog a build writes into and a serve reads
+ * from (DuckLake's), rather than a plain DuckDB file destination or no
+ * destination at all.
+ */
+export function isCatalogDestination(
+   connection: ApiConnection | undefined,
+): boolean {
+   return catalogDestinationOf(connection) !== undefined;
 }
 
 /** A DuckLake destination's catalog config, or a clean 400 when it has none. */
@@ -1466,36 +1889,61 @@ export function requireDuckLakeConfig(
    return cfg;
 }
 
-/** Where a plain DuckDB destination's database file lives. */
-function destinationDatabasePath(
+/**
+ * {@link attachDestinationReadWrite}, read-only: a DuckLake catalog through
+ * its read-only attach, a plain DuckDB destination's file `READ_ONLY`. A
+ * destination nothing has written yet attaches nothing (its tables then
+ * read as not found).
+ */
+async function attachDestinationReadOnly(
+   session: DuckDBConnection,
+   /**
+    * What it is attached as, and the configured destination whose file or
+    * catalog it is: the file's path is derived from the destination's own
+    * name (storageDestinationFile), never from the alias.
+    */
+   names: { alias: string; destinationName: string },
+   destinationConnection: ApiConnection,
    environmentPath: string,
-   destinationName: string,
-): string {
-   return path.join(
-      storageDestinationRoot(environmentPath),
-      `${destinationName}.duckdb`,
+): Promise<void> {
+   const { alias, destinationName } = names;
+   if (isCatalogDestination(destinationConnection)) {
+      const cfg = requireDuckLakeConfig(destinationName, destinationConnection);
+      await attachDuckLakeReadOnlyIfPresent(session, alias, cfg);
+      return;
+   }
+   const dbPath = storageDestinationFile(environmentPath, destinationName);
+   if (!existsSync(dbPath)) return;
+   await session.runSQL(
+      `ATTACH '${escapeSQL(dbPath)}' AS ${quoteIdentifier(alias, STORAGE_DIALECT)} (READ_ONLY)`,
    );
 }
 
 /** Attach the destination connection read-write on the build session. */
 async function attachDestinationReadWrite(
    session: DuckDBConnection,
-   destinationName: string,
+   /**
+    * What it is attached as, and the configured destination whose file or
+    * catalog it is: the file's path is derived from the destination's own
+    * name (storageDestinationFile), never from the alias.
+    */
+   names: { alias: string; destinationName: string },
    destinationConnection: ApiConnection,
    environmentPath: string,
 ): Promise<void> {
-   if (destinationConnection.type === "ducklake") {
+   const { alias, destinationName } = names;
+   if (isCatalogDestination(destinationConnection)) {
       const cfg = requireDuckLakeConfig(destinationName, destinationConnection);
-      await attachDuckLakeReadWrite(session, destinationName, cfg);
+      await attachDuckLakeReadWrite(session, alias, cfg);
       return;
    }
    // Plain DuckDB: the file lives under the destinations root (as connection
    // assembly derives it) so it cannot collide with a same-named connection.
    // Created here because a build may be the first thing to touch it.
    mkdirSync(storageDestinationRoot(environmentPath), { recursive: true });
-   const dbPath = destinationDatabasePath(environmentPath, destinationName);
+   const dbPath = storageDestinationFile(environmentPath, destinationName);
    await session.runSQL(
-      `ATTACH '${escapeSQL(dbPath)}' AS ${quoteIdentifier(destinationName, STORAGE_DIALECT)}`,
+      `ATTACH '${escapeSQL(dbPath)}' AS ${quoteIdentifier(alias, STORAGE_DIALECT)}`,
    );
 }
 
@@ -1667,7 +2115,7 @@ export async function createTableWithDeclaredTypes(
 /**
  * The output columns a DuckDB-computed build (same-catalog or chained: no
  * passthrough `sourceType`) produces as a 128-bit integer, which DuckLake
- * would store as a DOUBLE (P4-01): stored as `DECIMAL(38,0)` instead
+ * would store as a DOUBLE: stored as `DECIMAL(38,0)` instead
  * ({@link wideIntegerColumns}). Read by describing the SELECT in the
  * destination's session, which prepares it and runs nothing: the SELECT
  * reads only the destination's own tables. A passthrough's columns arrive
@@ -1701,9 +2149,9 @@ async function computedWideIntegers(
  * `bytea` or `interval`, which the dialect declares `string`).
  *
  * The warehouse's types are read by describing the SELECT in the destination's
- * session, for a Postgres source only: there the describe prepares the
- * statement and runs nothing, and only Postgres's dialect declares such a
- * column `string`. No other passthrough is described: whether it runs (and
+ * session, for a source whose passthrough build keeps them (Postgres's) only:
+ * there the describe prepares the statement and runs nothing, and only
+ * Postgres's dialect declares such a column `string`. No other passthrough is described: whether it runs (and
  * bills) the query is not known. A describe that fails changes nothing: every
  * column is cast, and the build itself reports the error.
  */
@@ -1714,7 +2162,12 @@ async function columnsToCast(
    sourceType: FederatedSourceType | undefined,
    alreadyDescribed?: readonly { name: string; type: string }[],
 ): Promise<readonly DeclaredColumn[]> {
-   if (sourceType !== "postgres") return declared;
+   if (
+      sourceType === undefined ||
+      passthroughBuildOf(sourceType)?.keepsWarehouseTypes !== true
+   ) {
+      return declared;
+   }
    if (!declared.some((d) => d.type === "string")) return declared;
    let described: readonly WireColumn[];
    try {
@@ -1762,11 +2215,24 @@ export async function createTableAndDescribe(
        */
       replacesView?: string[];
       /**
+       * Run first in the same transaction, after `replacesView`: what it
+       * reads of the catalog is the snapshot the CREATE reads. It throws to
+       * refuse the build, which rolls back.
+       */
+      beforeCreate?: () => Promise<void>;
+      /**
        * The column names the build source declares: a stored column that
        * matches one only by a unique case fold is renamed to it, in the same
        * transaction ({@link canonicalRenames}).
        */
       declaredNames?: readonly string[];
+      /**
+       * Filled with the table's column collations, read in the same
+       * transaction: one that does not read rolls the build back
+       * ({@link readCollationsOrFail}), so the previous generation keeps
+       * serving.
+       */
+      captured?: { collations?: TableCollations };
    } = {},
 ): Promise<WireColumn[]> {
    // In the transaction, not create-then-drop-on-failure: a DROP after the
@@ -1776,18 +2242,27 @@ export async function createTableAndDescribe(
       for (const sql of options.replacesView ?? []) {
          await session.runSQL(sql);
       }
+      await options.beforeCreate?.();
       await session.runSQL(
          `CREATE OR REPLACE TABLE ${quotedTablePath} AS (${selectSQL})`,
       );
-      const described = await describeTable(session, quotedTablePath);
+      let described = await describeTable(session, quotedTablePath);
       const renames = canonicalRenames(described, options.declaredNames ?? []);
-      if (renames.length === 0) return described;
       for (const { from, to } of renames) {
          await session.runSQL(
             `ALTER TABLE ${quotedTablePath} RENAME COLUMN ${quoteIdentifier(from, STORAGE_DIALECT)} TO ${quoteIdentifier(to, STORAGE_DIALECT)}`,
          );
       }
-      return await describeTable(session, quotedTablePath);
+      if (renames.length > 0) {
+         described = await describeTable(session, quotedTablePath);
+      }
+      if (options.captured) {
+         options.captured.collations = await readCollationsOrFail(
+            session,
+            quotedTablePath,
+         );
+      }
+      return described;
    });
 }
 
@@ -1915,13 +2390,14 @@ export async function writePartitionedTable(
 /**
  * Run a build's statements as one transaction: COMMIT when `body` returns,
  * ROLLBACK when it throws, which restores the previous generation of the
- * table. A failed rollback is logged, never raised over the error that caused
- * it.
+ * table. A failed rollback is logged as `rollbackFailure`, never raised over
+ * the error that caused it.
  */
-async function inTransaction<T>(
+export async function inTransaction<T>(
    session: DuckDBConnection,
    quotedTablePath: string,
    body: () => Promise<T>,
+   rollbackFailure = "Failed to roll back a storage build; the served generation may have been replaced",
 ): Promise<T> {
    await session.runSQL("BEGIN TRANSACTION");
    let result: T;
@@ -1932,21 +2408,52 @@ async function inTransaction<T>(
       try {
          await session.runSQL("ROLLBACK");
       } catch (rollbackErr) {
-         logger.warn(
-            "Failed to roll back a storage build; the served generation may " +
-               "have been replaced",
-            {
-               table: quotedTablePath,
-               code: errorCodeOf(rollbackErr),
-               // The build's error can quote its SQL or a value; it is
-               // rethrown to the run's record.
-               causeCode: errorCodeOf(buildErr),
-            },
-         );
+         logger.warn(rollbackFailure, {
+            table: quotedTablePath,
+            code: errorCodeOf(rollbackErr),
+            // The build's error can quote its SQL or a value; it is
+            // rethrown to the run's record.
+            causeCode: errorCodeOf(buildErr),
+         });
       }
       throw buildErr;
    }
    return result;
+}
+
+/**
+ * The column collations of the table at `target` (quoted), as the bind's
+ * read finds them (`collationCatalogBatches`, from its definition), in the
+ * session that wrote it: so a stored table's contract records what a bind
+ * will read. Throws {@link ContractCaptureFailedError} when they do not read.
+ */
+async function readCollationsOrFail(
+   session: DuckDBConnection,
+   target: string,
+): Promise<TableCollations> {
+   const faked = fakedCollations();
+   if (faked) return faked;
+   const parts = tablePathParts(target, STORAGE_DIALECT);
+   const [batch] = parts
+      ? collationCatalogBatches([{ key: "t", parts }], STORAGE_DIALECT)
+      : [];
+   let read: TableCollations | undefined;
+   if (batch) {
+      try {
+         const result = await session.runSQL(batch.sql);
+         const rows = Array.isArray(result) ? result : (result.rows ?? []);
+         read = batch.collationsOf(rows as Record<string, unknown>[]).get("t");
+      } catch {
+         read = undefined;
+      }
+   }
+   if (!read) {
+      throw new ContractCaptureFailedError(
+         target,
+         "its column collations did not read",
+      );
+   }
+   return read;
 }
 
 /**

@@ -49,12 +49,15 @@ import {
    createTableWithDeclaredTypes,
    issuePassthroughRead,
 } from "./run/materialization_build_session";
-import { noteWrongTierRecompute } from "./run/build_upstreams";
 import { MaterializationScheduler } from "./run/materialization_scheduler";
 import {
    MaterializationService,
    type RunBuildOptions,
 } from "./run/materialization_service";
+import { fakeContractReads } from "../../test_helpers/contract_fixture";
+
+// Builds over fake connections, which answer no catalog query.
+fakeContractReads();
 
 /**
  * Each materialization instrument below, by name, emitted from the code that
@@ -89,9 +92,13 @@ afterAll(() => packages.cleanup());
  */
 const ELIGIBILITY_REFUSALS_PER_REFUSED_SOURCE = 1;
 
-const NOW_SOURCE = `##! experimental.persistence
+// Refused as current_time: its build reads the clock, and a given scopes it
+// (an access input), so a table as of its build would keep a grant past its
+// time.
+const NOW_SOURCE = `##! experimental { persistence givens }
+given: ORG :: number is 1
 #@ persist
-source: recent is duckdb.sql("select 1 as id, now() as at") -> { where: at > now() - 1 day; select: id }
+source: recent is duckdb.sql("select 1 as id, now() as at") -> { where: at > now() - 1 day; select: id } extend { where: id = $ORG }
 `;
 
 const BLANK_STORAGE_SOURCE = `##! experimental.persistence
@@ -400,41 +407,6 @@ describe("the build loop's instruments", () => {
       expect(
          await harness.collectCounter(
             "publisher_materialization_manifest_bind_degraded_total",
-         ),
-      ).toBe(1);
-   });
-
-   it("publisher_materialization_stale_upstream_entry_total: once per run per upstream, by the recomputing build's tier", async () => {
-      const planFacts = {};
-      const note = (upstream: string, build: "database" | "storage") =>
-         noteWrongTierRecompute({
-            planFacts,
-            build,
-            sourceName: "down",
-            upstream,
-            detail: "moved",
-         });
-      note("up_a", "storage");
-      note("up_a", "storage");
-      note("up_b", "database");
-      // Another run (its own plan facts) counts the same upstream again.
-      noteWrongTierRecompute({
-         planFacts: {},
-         build: "storage",
-         sourceName: "down",
-         upstream: "up_a",
-         detail: "moved",
-      });
-      expect(
-         await harness.collectCounter(
-            "publisher_materialization_stale_upstream_entry_total",
-            { tier: "storage" },
-         ),
-      ).toBe(2);
-      expect(
-         await harness.collectCounter(
-            "publisher_materialization_stale_upstream_entry_total",
-            { tier: "database" },
          ),
       ).toBe(1);
    });

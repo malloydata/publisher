@@ -8,6 +8,7 @@
  */
 
 import { refusalKey, tierOf } from "./refusal_key";
+import { errorCodeOf } from "../../../error_code";
 import { components } from "../../../api";
 import { MaterializationEligibilityError } from "../../../errors";
 import { tableNamesFoldCase } from "../domain/storage_table_path";
@@ -72,6 +73,10 @@ interface EligibilityPlan {
    addresses: PlanAddresses;
    /** See `CompiledBuildPlan.connectionTypes`. */
    connectionTypes?: Record<string, string>;
+   /** See `CompiledBuildPlan.managedConnections`. */
+   managedConnections?: readonly string[];
+   /** See `CompiledBuildPlan.accessReads`. */
+   accessReads?: readonly string[];
    /** See `CompiledBuildPlan.versionScoped` ({@link persistTableTarget}). */
    versionScoped?: boolean;
 }
@@ -406,7 +411,7 @@ export function refuseCollidingMaterialize<
  * author wrote it, lowercased, and one the name would otherwise change (a
  * space, punctuation, a leading digit, `__`) is refused rather than changed
  * without notice, as a rollup's `name=` leaf is in any package
- * (preaggregation_namespace.ts). Elsewhere a `name=` is the table's exact
+ * (rollup_container.ts). Elsewhere a `name=` is the table's exact
  * name and is not rewritten.
  */
 export function refuseRewrittenNames<
@@ -420,7 +425,7 @@ export function refuseRewrittenNames<
    const drop = new Set<string>();
    for (const [sourceID, table] of Object.entries(compiled.tables)) {
       // A rollup's `name=` leaf is checked where it is read
-      // (preaggregation_namespace.ts); a pair table's `name=` is its
+      // (rollup_container.ts); a pair table's `name=` is its
       // `#(materialize)`'s, so it is checked here.
       if (table.kind === "rollup") continue;
       if (table.materialize?.nameDefaulted) continue;
@@ -528,11 +533,16 @@ export function withoutSources<
 
 /** A compiled plan as the tier gate reads it. */
 export function tierGateInputs(
-   compiled: Pick<EligibilityPlan, "tables" | "connectionTypes">,
+   compiled: Pick<
+      EligibilityPlan,
+      "tables" | "connectionTypes" | "managedConnections" | "accessReads"
+   >,
 ): TierGateInputs {
    return {
       tables: compiled.tables,
       connectionTypes: compiled.connectionTypes,
+      managedConnections: compiled.managedConnections,
+      accessReads: compiled.accessReads,
    };
 }
 
@@ -582,8 +592,8 @@ export function collectDatabaseSourceEligibility(
                {
                   sourceID,
                   sourceName: source.name,
-                  refusal: errMessage(err),
-                  error: errMessage(idErr),
+                  reason: errorCodeOf(err),
+                  code: errorCodeOf(idErr),
                },
             );
             continue;
@@ -601,7 +611,7 @@ export function collectDatabaseSourceEligibility(
       } catch (err) {
          logger.warn(
             "Dropping an eligible database source: its content address could not be computed",
-            { sourceID, sourceName: source.name, error: errMessage(err) },
+            { sourceID, sourceName: source.name, code: errorCodeOf(err) },
          );
          continue;
       }

@@ -7,8 +7,8 @@ runs: on the package-load worker its connection refuses SQL.
 
 ## What it produces
 
-One `TablePlan` per planned table (`domain/table_plans.ts`), in
-`CompiledBuildPlan.tables`, keyed by `sourceID`: the planned source, its
+One `TablePlan` per planned table (`domain/table_plans.ts`), in the compiled
+plan's `tables`, keyed by `sourceID`: the planned source, its
 build target, its declaring model, its classified gate, its stored-table key
 check, and its kind, fixed by the planner that made it:
 
@@ -28,7 +28,13 @@ tables into the wire `BuildPlan`; `derivePackagePlan` into the
 `PackagePlan` (`domain/package_plan.ts`): every planned table as data, the
 wire plan and what serving and the load gate read beside it, the one plan
 shape that crosses the load worker. The worker and the main thread finish a
-package's parts through the one tail (`finishPackagePlan`).
+package's parts through the one tail (`finishPackagePlan`). The facade holds
+the adopted plan as one immutable record (`PlanState`, in `plan_lifecycle.ts`),
+and a load, a re-derivation, a run and a package compile read one load-gate
+text off it (`load_gate_text.ts`). A run reads the plan only through
+`run/run_plan.ts`, which compiles the package and derives its `PackagePlan`
+as a load does; only a run's plan compiles the key checks its builds run
+(`compileRunKeyChecks`).
 
 ## The build path
 
@@ -48,12 +54,18 @@ package's parts through the one tail (`finishPackagePlan`).
 | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
 | `build_plan.ts`                        | The package's build plan: one `TablePlan` per planned table, collected model by model, its eligibility, and the wire projection (`deriveBuildPlan`)                                                                                                        | the load worker, `package.ts`, `model.ts`, the facade, most of `run/`            |
 | `build_plan_compile.ts`                | A run's build plan compiled on the main thread against live connections, its key checks included (`compileRunKeyChecks`); a load's `PackagePlan` when the worker left it (`computeLoadPlan`); reporting skipped digests and recording eligibility refusals | the facade (`plan_lifecycle.ts`), the materialization service                    |
+| `leg_containment.ts`                   | Per-leg failure containment: a leg's throw is rolled back and costs only its own sources in that file, reported as omitted                                                                                                                                 | `build_plan.ts`                                                                  |
 | `addressing.ts`                        | A persist source's content address and the SQL it is keyed by                                                                                                                                                                                              | the build plan, eligibility, the instructed build                                |
 | `declaration.ts`                       | The one reader of materialization's annotations, and the one placement rule (`storage=` and `name=`, beside a route's key or inside it; an empty one refused)                                                                                              | every planner here                                                               |
+| `downstream_upstreams.ts`              | The persisted sources a downstream (view, query, rollup) reaches and where each is stored, and the plan-time refusal of one whose upstream table a database build cannot read                                                                              | the persisted-view and rollup companions                                         |
+| `over_stored_proof.ts`                 | The plan-time proof that a downstream compiled over its upstream's stored table builds its planned table, which the plan records                                                                                                                           | the build plan                                                                   |
+| `storage_over_stored.ts`               | The text a `storage=` view or query builds from over upstreams stored in its own destination, compiled at plan over stand-ins of their tables                                                                                                              | the persisted-view companion, the build plan                                     |
+| `stored_base_copy.ts`                  | The database `#(materialize)` upstream a rollup, view or query builds from the table of, and the copy of its model re-rooted on its build source                                                                                                           | the rollup and persisted-view companions                                         |
 | `eligibility_collect.ts`               | Which planned sources may build and serve, decided where the compiled sources exist                                                                                                                                                                        | the build plan, the facade                                                       |
 | `materialization_eligibility.ts`       | What an eligible source carries into the build                                                                                                                                                                                                             | the build plan, eligibility, the run's instructions                              |
 | `persist_source_fields.ts`             | Leaf readers of one compiled persist source (its storage, its columns)                                                                                                                                                                                     | the planners, the run's support and table ownership                              |
 | `persist_dynamic_terms.ts`             | Where a source's givens sit, and whether it may be stored and served per caller                                                                                                                                                                            | the planners, the served copy                                                    |
+| `access_closure.ts`                    | The relations an access decision reads (a gated or given-reading definition's dependencies), which a relation that reads the current time may not be stored as of its build for                                                                            | the eligibility gate (via the plan's `accessReads`)                              |
 | `persist_annotation_validation.ts`     | Publish-time checks of `#@ persist` lines                                                                                                                                                                                                                  | `package.ts`                                                                     |
 | `freshness_declaration.ts`             | A rollup's `freshness` group, read strictly, and one rollup's freshness from its measures and base                                                                                                                                                         | the rollup planners and v1 validation                                            |
 | `plan_layers.ts`                       | The layered settings (freshness, query metadata) a plan entry resolves                                                                                                                                                                                     | the build plan                                                                   |
@@ -70,6 +82,7 @@ package's parts through the one tail (`finishPackagePlan`).
 | `materialize_compile.ts`               | Compiling the `#(materialize)` companion and judging each declaration                                                                                                                                                                                      | the build plan                                                                   |
 | `v1_build_companion.ts`                | The build copy for a v1 `#@ persist` model without the persistence flag                                                                                                                                                                                    | the build plan                                                                   |
 | `persisted_view.ts`                    | `#@ persist` on a view or a named query: its declaration, refusals and companion text                                                                                                                                                                      | the build plan, `model.ts` (for the view and query legs), run telemetry          |
+| `pair_reroot.ts`                       | A pair table's source re-rooted as a join over its one stored table, for a view or query built over it, and the leaf keys that build relies on                                                                                                             | `materialize_build_copy.ts`, `persisted_view_compile.ts`                         |
 | `persisted_query.ts`                   | `#@ persist` on a named query: reading the declarations, its key findings and its warning                                                                                                                                                                  | the build plan, `persisted_view.ts`                                              |
 | `persisted_view_compile.ts`            | Compiling the persisted-view companion, and judging each view and named query                                                                                                                                                                              | the build plan                                                                   |
 | `rollup_plan.ts`                       | `#(rollup)` rollups: grain, measures, key checks                                                                                                                                                                                                           | the build plan, `model.ts` (for the rollup leg), the instructed build            |
@@ -78,7 +91,8 @@ package's parts through the one tail (`finishPackagePlan`).
 | `rollup_measure_grammar.ts`            | Which measures a rollup can store and merge                                                                                                                                                                                                                | the rollup plan                                                                  |
 | `preaggregation_annotation.ts`         | Reading the v1 `#@ preaggregate` annotation                                                                                                                                                                                                                | the v1 rollup planner and validation                                             |
 | `preaggregation_classifier.ts`         | Additivity of a v1 pre-aggregated measure                                                                                                                                                                                                                  | the v1 rollup planner and validation                                             |
-| `preaggregation_namespace.ts`          | Which rollup namespaces may be spliced into a table name                                                                                                                                                                                                   | the v1 rollup planner, the rollup plan                                           |
+| `rollup_container.ts`                  | Which rollup containers (a `name=`'s schema or dataset) may be spliced into a table name                                                                                                                                                                   | both rollup readers, the rollup plan                                             |
+| `rollup_base.ts`                       | What the rollup planners read off a base: a fan-out join, and the container its database `name=` lends its rollups                                                                                                                                         | the rollup plan, the v1 rollup planner                                           |
 | `preaggregation_synthesis.ts`          | The v1 `#@ preaggregate` planner                                                                                                                                                                                                                           | the build plan, eligibility, the rollup plan                                     |
 | `preaggregation_validation.ts`         | Publish-time validation of `#@ preaggregate`                                                                                                                                                                                                               | `model.ts`, the facade                                                           |
 
@@ -88,8 +102,9 @@ Of materialization's layers, it may import `domain/`, `text/` and
 `governance/ir`; it also reads server modules outside materialization (the
 configuration, the annotation reader, the gate classification and the like).
 It must not import `run/`, `serve/` or `service/model.ts` (rule R7), and
-plan, run and serve never import one another (R8); its logging and metrics
-are being moved out (H5). The edges that remain are listed, each with the step
+plan, run and serve never import one another (R8); the planners that still
+log or count are listed (H5), and each logs an error by its code, never its
+text (`never_log_rule.spec.ts`). The edges that remain are listed, each with the step
 that removes it, in `materialization_allowlists.mjs`.
 
 ## Where things are added

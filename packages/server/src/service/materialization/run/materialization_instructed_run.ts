@@ -21,6 +21,10 @@ import {
    BadRequestError,
    MaterializationEligibilityError,
    TableOwnershipError,
+   ContractCaptureFailedError,
+   SchemaIncompatibleError,
+   UpstreamContractInsufficientError,
+   UpstreamContractUnreadError,
 } from "../../../errors";
 import { logger } from "../../../logger";
 import type {
@@ -54,6 +58,7 @@ import {
 import { sourcesInBuildOrder } from "../domain/compiled_build_plan";
 import {
    classifySourceFailure,
+   strictMissReason,
    failedUpstreamsOf,
    type FailedUpstream,
 } from "./build_failure_class";
@@ -61,7 +66,6 @@ import { redactConnectionSecrets } from "./connection_redaction";
 import {
    type BuildEnvironment,
    type ChainedPlanFacts,
-   type WarehouseReach,
 } from "./build_upstreams";
 import { type BuildQueryMetadata } from "./build_query_tag";
 import type { IncrementalRunContext } from "./incremental_build";
@@ -92,7 +96,6 @@ export interface InstructedBuildOptions {
    instructions: BuildInstruction[];
    seedEntries: Record<string, ManifestEntry>;
    signal: AbortSignal;
-   strict?: boolean;
    /** Used only to reclaim this run's storage tables on failure. */
    owner?: { environmentId: string; packageName: string };
    buildMetadata?: BuildQueryMetadata;
@@ -109,13 +112,27 @@ export interface InstructedBuildOptions {
     */
    clearedTiers?: ReadonlyMap<string, EligibilityTier>;
    /**
+    * The plan's own refusal of an instructed source the run's plan holds no
+    * table for: the plan refused it (for example `upstream_table_unusable`,
+    * judged against an upstream table the package had bound), so the build
+    * loop never meets it. Its failure carries this refusal. An instruction
+    * that matches no planned source and no refusal fails as
+    * `instruction_unresolved`; none is dropped.
+    */
+   refusedAtPlan?: (instruction: BuildInstruction) => RefusedSource | undefined;
+   /**
     * The host instructed this run (orchestrated): a host-supplied upstream
     * entry at the wrong tier is refused, not recomputed (see
     * ChainedPlanFacts.hostInstructed).
     */
    hostInstructed?: boolean;
-   /** What a strict build does with the warehouse recompute. */
-   warehouseReach?: WarehouseReach;
+   /**
+    * Auto-run only: the pair tables this run rebuilds to run a leaf key
+    * check their last build could not run, by content address
+    * (deriveSelfInstructions). A check such a rebuild still cannot run is
+    * recorded `rebuiltToVerify`, so the table is not rebuilt for it again.
+    */
+   rebuiltToVerify?: ReadonlySet<string>;
    /**
     * Auto-run only: the inline uniqueness checks' passes, read from the run
     * before and recorded for the run after (inline_uniqueness.ts). Undefined
@@ -128,6 +145,16 @@ export interface InstructedBuildOptions {
     * Absent: no such table is ever recognized, and every one refuses.
     */
    packageRuns?: () => Promise<Materialization[]>;
+   /**
+    * Told each instruction whose build is about to write its table, before
+    * the build starts, and whether the author chose its name (`name=`): a
+    * run cancelled because its package is retiring gives back the tables
+    * these builds may have written (Reclaimer.reclaimRetiredRunTables).
+    */
+   onBuildStarted?: (
+      instruction: BuildInstruction,
+      authorNamed: boolean,
+   ) => void;
 }
 
 /** The eligibility gate a source was cleared by. */
@@ -150,6 +177,8 @@ export interface InstructedRun
       | "packageRuns"
       | "uniqueness"
       | "freshness"
+      | "onBuildStarted"
+      | "rebuiltToVerify"
    > {
    planFacts: ChainedPlanFacts;
    index: InstructionIndex;
@@ -165,6 +194,12 @@ export interface InstructedRun
    // cannot say which of them is actually unreferenced.
    retainedThisRun: ManifestEntry[];
    failures: Record<string, SourceFailure>;
+   /**
+    * The instructions a planned source resolved to in the loop: every other
+    * instruction is failed when the loop ends (recordUnresolvedInstructions),
+    * so each instructed source ends in `entries` or `failures`.
+    */
+   resolvedInstructions: Set<BuildInstruction>;
    // The sources that failed (or were refused) so far, by sourceID, so a
    // dependent refused for want of one inherits its classification.
    failedBySourceID: Map<string, FailedUpstream>;
@@ -258,6 +293,8 @@ export interface PendingRefusal {
 interface InstructionIndex {
    bySourceID: Map<string, BuildInstruction>;
    bySourceEntityId: Map<string, BuildInstruction>;
+   /** The run's planned sources, when known, so a sourceID is judged by it. */
+   planned?: Readonly<Record<string, unknown>>;
 }
 
 /** The instruction one source builds under, and how it was found. */
@@ -271,6 +308,7 @@ export interface ResolvedInstruction {
 
 export function indexInstructions(
    instructions: BuildInstruction[],
+   planned?: Readonly<Record<string, unknown>>,
 ): InstructionIndex {
    // Indexed by sourceID first: sourceEntityId is opaque, caller-assigned
    // identity, and matching on a recomputed content hash would silently skip
@@ -309,7 +347,7 @@ export function indexInstructions(
       }
       bySourceEntityId.set(instruction.sourceEntityId, instruction);
    }
-   return { bySourceID, bySourceEntityId };
+   return { bySourceID, bySourceEntityId, ...(planned ? { planned } : {}) };
 }
 
 /**
@@ -321,6 +359,7 @@ export function resolveInstruction(
    persistSource: PersistSource,
    connectionDigests: RunPlan["connectionDigests"],
    tableFolds?: RunPlan["tableFolds"],
+   upstreamSchemas?: RunPlan["upstreamSchemas"],
 ): ResolvedInstruction | undefined {
    // sourceID first, so the caller's sourceEntityId scheme stays opaque; the
    // sourceEntityId lookup is the fallback for instructions without one.
@@ -343,13 +382,54 @@ export function resolveInstruction(
          connectionDigests,
          undefined,
          tableFolds,
+         upstreamSchemas,
       );
    } catch {
       return undefined;
    }
    const instruction = index.bySourceEntityId.get(sourceEntityId);
    if (!instruction) return undefined;
+   // The address is the fallback for an instruction WITHOUT a sourceID. One
+   // that names another planned source was the host's for that source alone:
+   // this one (an extension sharing its address) was not instructed, so it is
+   // skipped. Its table is the named source's, which it reads by address
+   // through its own gate; serving judges it from the plan, not this run.
+   if (
+      instruction.sourceID !== undefined &&
+      instruction.sourceID !== persistSource.sourceID &&
+      index.planned?.[instruction.sourceID] !== undefined
+   ) {
+      return undefined;
+   }
    return { instruction, orchestrated: false, sourceEntityId };
+}
+
+/**
+ * The plan's refusal of the source an instruction names: by its `sourceID`
+ * when it carries one, else by its content address through the plan the
+ * caller read (`served`), where a base and its `extend` share one address,
+ * so every source on it is consulted, in sourceID order.
+ */
+export function planRefusalOf(
+   served: Readonly<Record<string, { sourceEntityId: string }>>,
+   refusals: Readonly<Record<string, RefusedSource>>,
+): (instruction: BuildInstruction) => RefusedSource | undefined {
+   const sourceIDsByAddress = new Map<string, string[]>();
+   for (const [sourceID, source] of Object.entries(served)) {
+      const ids = sourceIDsByAddress.get(source.sourceEntityId) ?? [];
+      ids.push(sourceID);
+      sourceIDsByAddress.set(source.sourceEntityId, ids);
+   }
+   return (instruction) => {
+      if (instruction.sourceID !== undefined) {
+         return refusals[instruction.sourceID];
+      }
+      const ids = sourceIDsByAddress.get(instruction.sourceEntityId) ?? [];
+      for (const sourceID of [...ids].sort()) {
+         if (refusals[sourceID]) return refusals[sourceID];
+      }
+      return undefined;
+   };
 }
 
 /**
@@ -369,6 +449,7 @@ export function assertNoTableCollisions(
    connectionDigests: RunPlan["connectionDigests"],
    index: InstructionIndex,
    tableFolds?: RunPlan["tableFolds"],
+   upstreamSchemas?: RunPlan["upstreamSchemas"],
 ): void {
    // Keyed by the table segment on its connection or destination: `main.t`
    // and `t` may be one table, as the plan's collision check reads them
@@ -405,6 +486,7 @@ export function assertNoTableCollisions(
                connectionDigests,
                undefined,
                tableFolds,
+               upstreamSchemas,
             );
          } catch {
             // getSQL() throws for a source the eligibility gate is about to
@@ -515,25 +597,73 @@ export function assertInstructedDestinationWritable(
    // sources too.
    const declared = declaredStorage(persistSource);
    if (declared && !instruction.destination) {
-      // A rollup's source name and `#@ persist storage=` line are
-      // synthesized, so it is named by its base and grain, which the author
-      // wrote. The grain renders as a set: the wire plan sorts and dedupes
-      // dimensions, so quoting it would misrepresent the author's order.
-      const rollup = compiled.tables[persistSource.sourceID]?.rollup;
       throw new BadRequestError(
-         (rollup
-            ? `Measures of \`${rollup.baseSourceName}\` ` +
-              `pre-aggregated at grain ` +
-              `(${rollup.grainDimensions.join(", ")}) declare ` +
-              `\`storage=${declared}\``
-            : `Source '${persistSource.name}' declares ` +
-              `\`#@ persist storage=${declared}\``) +
+         `${declaredStorageSubject(persistSource, compiled, declared)}` +
             `, but the build was instructed with no storage ` +
             `destination, so there is nowhere it may be written. ` +
             `Refusing rather than building the table into the source ` +
             `warehouse, which the annotation asked it not to be ` +
             `written to.`,
       );
+   }
+}
+
+/**
+ * What declared a source's `storage=`, in the words its author wrote: the
+ * planned table's `origin` decides it, never the `#@ persist storage=` line
+ * the planner reads, which a `#(materialize)` source's build source and a
+ * rollup carry synthesized. A rollup is named by its base and grain, as
+ * `#(rollup)` (or v1's `#@ preaggregate`), whose grain renders as a set: the
+ * wire plan sorts and dedupes dimensions, so quoting it would misrepresent the
+ * author's order. A `#(materialize)` source by its own name, not its build
+ * source's.
+ */
+function declaredStorageSubject(
+   persistSource: PersistSource,
+   compiled: RunPlan,
+   declared: string,
+): string {
+   const table = compiled.tables[persistSource.sourceID];
+   const origin = table
+      ? originOfTable(table.kind, persistSource.sourceID)
+      : "persist";
+   switch (origin) {
+      case "rollup": {
+         const rollup = table?.rollup;
+         const at = rollup
+            ? `Measures of \`${rollup.baseSourceName}\` pre-aggregated at ` +
+              `grain (${rollup.grainDimensions.join(", ")})`
+            : `Rollup '${persistSource.name}'`;
+         return (
+            `${at} declare \`storage=${declared}\` on ` +
+            `\`#(rollup)\` (or v1's \`#@ preaggregate\`)`
+         );
+      }
+      case "materialize":
+         return (
+            `Source '${table?.materialize?.sourceName ?? persistSource.name}' ` +
+            `declares \`#(materialize) storage=${declared}\``
+         );
+      case "view": {
+         // A persisted view's build source is `<source>__<view>__view`.
+         const [, source, view] =
+            /^(.+)__(.+)__view$/.exec(persistSource.name) ?? [];
+         return view
+            ? `\`#@ persist storage=${declared}\` on view '${view}' of ` +
+                 `source '${source}'`
+            : `View source '${persistSource.name}' declares ` +
+                 `\`#@ persist storage=${declared}\``;
+      }
+      case "query": {
+         // A persisted named query's build source is `<query>__query`.
+         const [, query] = /^(.+)__query$/.exec(persistSource.name) ?? [];
+         return `\`#@ persist storage=${declared}\` on query '${query ?? persistSource.name}'`;
+      }
+      default:
+         return (
+            `Source '${persistSource.name}' declares ` +
+            `\`#@ persist storage=${declared}\``
+         );
    }
 }
 
@@ -575,16 +705,28 @@ export function recordInstructedBuildFailure(
    // Classified against the upstreams that already failed in this run: a
    // dependent refused because its upstream failed fails for the upstream's
    // reason, which it names, and inherits the upstream's classification.
+   const failedUpstreams = failedUpstreamsOf(
+      persistSource.sourceID,
+      buildErr,
+      run.upstreamsBySourceID,
+      run.failedBySourceID,
+   );
    const { retryable, upstreamDetail } = classifySourceFailure(
       buildErr,
-      failedUpstreamsOf(
-         persistSource.sourceID,
-         buildErr,
-         run.upstreamsBySourceID,
-         run.failedBySourceID,
-      ),
+      failedUpstreams,
    );
-   if (upstreamDetail) reason = `${reason}; ${upstreamDetail}`;
+   // Malloy's strict manifest miss is the compiler's wording (a source id, a
+   // build id): said instead as the upstream by name and file, and why it has
+   // no table, with what Malloy adds after it read from the redacted
+   // message. The upstreams' reasons were redacted when recorded.
+   const missReason = strictMissReason(
+      persistSource.name,
+      buildErr,
+      failedUpstreams,
+      { message: reason, packagePath: run.environment.getPackagePath?.() },
+   );
+   if (missReason !== undefined) reason = missReason;
+   else if (upstreamDetail) reason = `${reason}; ${upstreamDetail}`;
    run.failedBySourceID.set(persistSource.sourceID, {
       name: persistSource.name,
       reason,
@@ -631,8 +773,16 @@ export function recordInstructedBuildFailure(
          ? { storageDestinationName: instruction.destination }
          : {}),
       // A bounded code beside the prose, for a refusal a client branches on.
-      ...(buildErr instanceof TableOwnershipError
+      ...(buildErr instanceof TableOwnershipError ||
+      buildErr instanceof ContractCaptureFailedError ||
+      buildErr instanceof SchemaIncompatibleError ||
+      buildErr instanceof UpstreamContractInsufficientError ||
+      buildErr instanceof UpstreamContractUnreadError
          ? { code: buildErr.code }
+         : {}),
+      ...(buildErr instanceof UpstreamContractInsufficientError ||
+      buildErr instanceof UpstreamContractUnreadError
+         ? { staleUpstreams: [...buildErr.staleUpstreams] }
          : {}),
    };
    // Deprecated mirror into `entries` for consumers that read the failure

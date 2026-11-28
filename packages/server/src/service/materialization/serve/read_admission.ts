@@ -6,8 +6,8 @@
  * (`domain/admission.ts`) decides a stored answer by, and turns its verdict
  * into the router's terms. The decision itself is pure; this module reads
  * the author's compile for the gates', the row scope's, the query filters'
- * and the result's reads, the bind's stored types, and the collation probes through
- * the {@link CollationProbe} port, each only when the decision needs it.
+ * and the result's reads, the bind's stored types, and collation through
+ * {@link CollationLookup}, each only when the decision needs it.
  *
  * One {@link ReadAdmission} per query: what it reads of the author's compile
  * is read once per set of stored sources an answer read, and each answer's
@@ -18,9 +18,13 @@
 
 import type { QueryMaterializer } from "@malloydata/malloy";
 import {
+   preparedQueryView,
+   queryGivenUsageIds,
    readPreparedQuery,
    resolveStructRefSource,
+   sqlTargetRef,
 } from "../../governance/ir/prepared_query";
+import { readsAGiven } from "../../governance/ir/compiled_model";
 import { rowFilterOnComposite } from "../../composite_row_filter";
 import { extractRunQueryCall, extractRunViewCall } from "../../query_text";
 import {
@@ -34,25 +38,30 @@ import {
    type ReadFacts,
    type ResultOrderFacts,
 } from "../domain/admission";
-import type { Binding } from "../domain/binding";
+import type { Binding, Snapshot } from "../domain/binding";
+import type { ColumnContract } from "../domain/column_contract";
 import type { GateSwitches, TableRead } from "../domain/gate_policy";
 import { LegDecline } from "../domain/leg_decline";
 import {
-   gateColumnTypesOf,
+   gateColumnsExactOf,
    gateReadsOfQuery,
    queryFilterReadsOfQuery,
 } from "./gate_reads";
-import type {
-   CollationProbe,
-   GateReads,
-   ProbedTable,
-} from "./gate_reads_types";
+import type { GateReads, ProbedTable } from "./gate_reads_types";
+import { type CollationLookup, collationLookup } from "./admission_lookup";
 import type { LegAnswer, LegKind, QueryFacts } from "./leg";
 import { type ResultReads, resultReadsOfQuery } from "./result_reads";
+import { type QueryWalkSite, reportQueryWalk } from "./query_walks";
 
-// The port, and its implementation for the query pipeline to hand in.
-export type { CollationProbe } from "./gate_reads_types";
-export { collationProbe } from "./gate_collation";
+import {
+   carriesAGate,
+   type RecordedScope,
+   recordedReads,
+   scopeFactsOf,
+} from "./scope_facts";
+
+export type { CollationLookup } from "./admission_lookup";
+export { observeAdmission, reportQueryWalk } from "./query_walks";
 
 /** What admission decided about one answer, in the router's terms. */
 type AdmissionOutcome =
@@ -71,8 +80,14 @@ interface Gathered {
    readonly filterTables: readonly TableRead[];
    /** What the result orders and groups strings by, when it is judged. */
    readonly resultReads?: ResultReads;
-   /** The `storage=` tables the result is read from. */
+   /** The stored tables the result is read from. */
    readonly resultTables: readonly TableRead[];
+   /**
+    * The stored side's warehouse reads for this answer, shared by every
+    * comparison's stored probe, so the result's adds none the gates' or the
+    * filters' already made.
+    */
+   readonly storedReads: Map<string, Promise<unknown>>;
    /** The probes' answers so far, kept across this answer's decisions. */
    probes: NonNullable<ReadFacts["probes"]>;
 }
@@ -81,13 +96,17 @@ interface Gathered {
 export class ReadAdmission {
    private readonly reads = new Map<string, Promise<GateReads | undefined>>();
    private composite: Promise<boolean> | undefined;
+   private access: Promise<boolean> | undefined;
    private readonly gathered = new WeakMap<LegAnswer, Promise<Gathered>>();
    private readonly givens: Record<string, unknown> | undefined;
+   private entry: Promise<EntryRef> | undefined;
 
    constructor(
       private readonly query: QueryFacts,
       private readonly switches: GateSwitches,
-      private readonly probe: CollationProbe,
+      /** The bind the query was pinned to (its serving snapshot). */
+      private readonly bind?: object,
+      private readonly collation: CollationLookup = collationLookup,
    ) {
       this.givens = query.givens as Record<string, unknown> | undefined;
    }
@@ -166,23 +185,128 @@ export class ReadAdmission {
       }
    }
 
-   /** What the gates and row scope read, given the tables an answer read. */
+   /**
+    * What the gates and row scope read, given the tables an answer read and
+    * the sources its compile re-rooted on their tables (see
+    * `gateReadsOfQuery`). Looked up under the answer's own two sets, never
+    * the served copy's lane's: an answer that re-roots what the lane does
+    * may still read other stored tables, and a stored source's build
+    * decides what of its scope is left to judge.
+    */
    private gateReadsFor(
       tables: readonly TableRead[],
+      onTables: ReadonlySet<string> = new Set(),
    ): Promise<GateReads | undefined> {
       const stored = storedSourceIDs(tables);
-      const key = [...stored].sort().join("\n");
+      const key = [[...stored].sort(), [...onTables].sort()].join("\n\n");
       let r = this.reads.get(key);
       if (r === undefined) {
-         r = gateReadsOfQuery(this.query.authorRunnable, stored);
+         r = this.fact(
+            "scope",
+            async () => {
+               const facts = this.scopeFacts();
+               const { name } = await this.entryRef();
+               if (facts === undefined || name === undefined) {
+                  return "unrecorded";
+               }
+               return recordedReads(facts, name, stored, onTables);
+            },
+            () => gateReadsOfQuery(this.query.authorRunnable, stored, onTables),
+         );
          this.reads.set(key, r);
       }
       return r;
    }
 
-   private compositeOnce(): Promise<boolean> {
-      return (this.composite ??= entryRowFilterOnComposite(
+   /**
+    * A fact a bind records: looked up, and walked only when nothing
+    * recorded it (the walk counted at `site`).
+    */
+   private async fact<T>(
+      site: QueryWalkSite,
+      recorded: () => Promise<T | "unrecorded">,
+      walk: () => Promise<T> | T,
+   ): Promise<T> {
+      const r = await recorded();
+      if (r !== "unrecorded") return r;
+      reportQueryWalk(site);
+      return walk();
+   }
+
+   /** What the bind commit recorded for this query's model and snapshot. */
+   private scopeFacts(): RecordedScope | undefined {
+      const runtime = (
+         this.query.authorRunnable as unknown as { runtime?: object }
+      ).runtime;
+      return scopeFactsOf(runtime, this.bind);
+   }
+
+   /**
+    * The named source the query runs on (its compiled `structRef`), and the
+    * one its SQL is generated from: undefined for a source written inline,
+    * whose facts are walked.
+    */
+   private entryRef(): Promise<EntryRef> {
+      return (this.entry ??= readPreparedQuery(this.query.authorRunnable).then(
+         (p) => ({
+            name: typeof p.structRef === "string" ? p.structRef : undefined,
+            sqlTarget: (() => {
+               const ref = sqlTargetRef(p as never);
+               return typeof ref === "string" ? ref : undefined;
+            })(),
+         }),
+         () => ({ name: undefined, sqlTarget: undefined }),
+      ));
+   }
+
+   /**
+    * The tables an answer read, each with what the gate policy judges its
+    * gate columns by: their stored types and exactness from each table's
+    * column contract, recorded at build and held at bind
+    * ({@link withRecordedGateColumns}).
+    */
+   private gateColumnsOf(
+      tables: readonly TableRead[],
+      readsOf: () => Promise<GateReads | undefined>,
+   ): Promise<readonly TableRead[]> {
+      return withRecordedGateColumns(
+         tables,
+         readsOf,
+         (this.bind as Snapshot | undefined)?.contracts,
+      );
+   }
+
+   /** See {@link queryReadsAccess}; read once per query. */
+   private readsAccessOnce(): Promise<boolean> {
+      return (this.access ??= queryReadsAccess(
          this.query.authorRunnable,
+         (walk) =>
+            this.fact(
+               "scope",
+               async () => {
+                  const facts = this.scopeFacts();
+                  const { sqlTarget } = await this.entryRef();
+                  const f =
+                     sqlTarget === undefined
+                        ? undefined
+                        : facts?.flags.get(sqlTarget);
+                  return f === undefined ? "unrecorded" : f.carriesGate;
+               },
+               walk,
+            ),
+      ));
+   }
+
+   private compositeOnce(): Promise<boolean> {
+      return (this.composite ??= this.fact(
+         "scope",
+         async () => {
+            const facts = this.scopeFacts();
+            const { name } = await this.entryRef();
+            const f = name === undefined ? undefined : facts?.flags.get(name);
+            return f === undefined ? "unrecorded" : f.compositeRowFilter;
+         },
+         () => entryRowFilterOnComposite(this.query.authorRunnable),
       ));
    }
 
@@ -197,15 +321,23 @@ export class ReadAdmission {
 
    private async gatherNow(leg: LegKind, answer: LegAnswer): Promise<Gathered> {
       const read = answer.gateTablesRead ?? answer.tablesRead ?? [];
-      const scopeReads = () => this.gateReadsFor(read);
+      // The served copy reads each source it re-rooted from its table, so a
+      // join to one never re-applies that source's own query.
+      const rerooted = leg === "served" ? answer.rerootedSourceIDs : undefined;
+      const scopeReads = () => this.gateReadsFor(read, rerooted);
       // Only the served copy and a rollup re-apply a row scope, and only
       // past a gate is the scope's reads needed otherwise; both read through
       // the one memo.
-      const judged = await withGateColumnTypes(read, scopeReads);
+      const judged = await this.gateColumnsOf(read, scopeReads);
       const reads =
          leg === "served" || leg === "rollup" ? await scopeReads() : undefined;
       const filters = await this.queryFilters(leg, answer);
       const result = await this.resultOrder(leg, answer);
+      const readsAsOfBuild = [
+         ...read,
+         ...(answer.tablesRead ?? []),
+         ...(answer.resultTableRead ? [answer.resultTableRead] : []),
+      ].some((t) => (t as { asOfBuild?: unknown }).asOfBuild === true);
       return {
          tables: judged,
          scopeReads,
@@ -213,6 +345,7 @@ export class ReadAdmission {
          filterTables: filters.facts.applies ? filters.facts.tables : [],
          ...(result.reads ? { resultReads: result.reads } : {}),
          resultTables: result.tables,
+         storedReads: new Map(),
          probes: {},
          facts: {
             pastEntryPointGate: false,
@@ -224,6 +357,12 @@ export class ReadAdmission {
             columnsListed: judged !== read,
             queryFilters: filters.facts,
             resultOrder: result.facts,
+            ...(readsAsOfBuild
+               ? {
+                    readsAsOfBuild,
+                    readsAccess: await this.readsAccessOnce(),
+                 }
+               : {}),
          },
       };
    }
@@ -284,11 +423,12 @@ export class ReadAdmission {
    }
 
    /**
-    * What the query's result orders and groups strings by, over the
-    * `storage=` tables the answer reads (a database table sits in its
-    * source's warehouse and compares as its source does), when the source's
-    * dialect's collation is read (Postgres per column, DuckDB per
-    * instance). Which stages count: every one on the served copy and a
+    * What the query's result orders and groups strings by, over the stored
+    * tables the answer reads, when the source's dialect's collation is read
+    * (Postgres per column, DuckDB per instance, BigQuery per project). A `storage=` table compares
+    * bytes, so the source's collation is judged against that; a database
+    * table sits in its source's warehouse, so its stored columns are judged
+    * against the source's (an `ALTER` after the build changes them). Which stages count: every one on the served copy and a
     * rollup; on a persisted view or named query, the later stages, and the
     * ordering its read applies again to its own last stage's stored rows.
     */
@@ -302,10 +442,18 @@ export class ReadAdmission {
    }> {
       const { queryString, authorRunnable } = this.query;
       const persisted = leg === "view" || leg === "query";
-      const read = persisted
-         ? (answer.tablesRead ?? [])
+      // A database view's or query's own table is its result's table.
+      const read: readonly TableRead[] = persisted
+         ? [
+              ...(answer.tablesRead ?? []),
+              ...(answer.resultTableRead ? [answer.resultTableRead] : []),
+           ]
          : (answer.gateTablesRead ?? answer.tablesRead ?? []);
-      const tables = read.filter((t) => t.tier === "storage");
+      // A stored table, of either tier: what a result is judged on, as the
+      // `storage=`-only rule before it was (a read naming no tier is not one).
+      const tables = read.filter(
+         (t) => t.tier === "storage" || t.tier === "database",
+      );
       if (tables.length === 0) return { facts: { applies: false }, tables };
       let fromStage = 0;
       let orderOnly: number | undefined;
@@ -324,19 +472,31 @@ export class ReadAdmission {
             fromStage = orderOnly + 1;
          }
       }
-      const reads = await resultReadsOfQuery(
-         authorRunnable,
-         storedSourceIDs(read),
-         { fromStage, ...(orderOnly !== undefined ? { orderOnly } : {}) },
-      );
+      // The sources whose tables the answer reads, by ID, for telling a
+      // read of a live source from one of a stored table: a database
+      // rollup's table names its base only through the answer.
+      const storedIDs = storedSourceIDs(read);
+      const storedSources = new Set(storedIDs);
+      if (answer.rollupBaseSourceID !== undefined) {
+         storedSources.add(answer.rollupBaseSourceID);
+      }
+      const reads = await resultReadsOfQuery(authorRunnable, storedIDs, {
+         fromStage,
+         ...(orderOnly !== undefined ? { orderOnly } : {}),
+         storedSources,
+      });
       if (reads === undefined) {
-         return { facts: { applies: true, reads: "unread" }, tables };
+         return { facts: { applies: true, reads: "unread", tables }, tables };
       }
       const collation = reads.stringCollation;
-      if (collation !== "column" && collation !== "instance") {
+      if (
+         collation !== "column" &&
+         collation !== "instance" &&
+         collation !== "dataset"
+      ) {
          return { facts: { applies: false }, tables };
       }
-      return { facts: { applies: true, reads: "read" }, reads, tables };
+      return { facts: { applies: true, reads: "read", tables }, reads, tables };
    }
 
    /** `facts` with the answer to `request`, from the probe port. */
@@ -354,21 +514,34 @@ export class ReadAdmission {
               : request.comparison === "result_ordered"
                 ? g.resultReads?.ordered
                 : g.resultReads?.grouped;
-      const tables = request.comparison === "scope" ? g.tables : g.filterTables;
-      const givens = this.givens ? { givens: this.givens } : {};
+      const tables =
+         request.comparison === "scope"
+            ? g.tables
+            : request.comparison === "filters"
+              ? g.filterTables
+              : g.resultTables.filter((t) => t.tier === "database");
+      const givens = {
+         ...(this.givens ? { givens: this.givens } : {}),
+         ...(this.bind ? { bind: this.bind } : {}),
+      };
       const refusal =
          request.side === "source"
-            ? await this.probe.sourceRefusal({
+            ? await this.collation.sourceRefusal({
                  authorRunnable: this.query.authorRunnable,
                  reads,
                  ...givens,
               })
-            : await this.probe.storedRefusal({
+            : await this.collation.storedRefusal({
                  tables: tables as readonly ProbedTable[],
                  answerRunnable: answer.runnable,
                  virtualMap: answer.virtualMap,
                  authorRunnable: this.query.authorRunnable,
                  reads,
+                 storedReads: g.storedReads,
+                 ...(request.comparison === "result_ordered" ||
+                 request.comparison === "result_grouped"
+                    ? { unlistedPasses: true }
+                    : {}),
                  ...givens,
               });
       const probes: Partial<Record<Comparison, ComparisonProbes>> = {
@@ -380,6 +553,12 @@ export class ReadAdmission {
       };
       return { ...facts, probes };
    }
+}
+
+/** The query's named source, and the one its SQL is generated from. */
+interface EntryRef {
+   readonly name: string | undefined;
+   readonly sqlTarget: string | undefined;
 }
 
 /** The leg's own decline for an answer admission declined. */
@@ -400,6 +579,35 @@ function legDecline(
          return new LegDecline("view_missing_field", message);
       case "query":
          return new LegDecline("query_missing_field", message);
+   }
+}
+
+/**
+ * Whether a query is an access decision: it reads a given (Malloy's own
+ * given-usage summary of the query, or a `{node: "given"}` anywhere in it),
+ * or the source it runs carries an
+ * `#(authorize)` or `#(access_filter)` gate anywhere beneath it. Fails
+ * closed: a query that cannot be read counts.
+ */
+async function queryReadsAccess(
+   runnable: QueryMaterializer,
+   /** The source's half, recorded at bind: `walk` reads it from the IR. */
+   sourceCarriesGate: (walk: () => boolean) => Promise<boolean>,
+): Promise<boolean> {
+   try {
+      const prepared = await runnable.getPreparedQuery();
+      const usage = queryGivenUsageIds(prepared);
+      if (usage === undefined || usage.length > 0) return true;
+      const view = preparedQueryView(prepared);
+      if (readsAGiven(view.query)) return true;
+      if (carriesAGate(view.query)) return true;
+      return await sourceCarriesGate(() =>
+         carriesAGate(
+            resolveStructRefSource<unknown>(sqlTargetRef(view), view.modelDef),
+         ),
+      );
+   } catch {
+      return true;
    }
 }
 
@@ -424,34 +632,36 @@ function storedSourceIDs(tables: readonly TableRead[]): Set<string> {
 }
 
 /**
- * Each `storage=` table an answer read, with the stored types of the columns
- * the entry point's gates read (`gateColumnTypes`), for the gate policy's
- * exactness rule: a gate column stored as a float, which an exact number
- * rounds to, admits a neighbour's rows. A database table is built in the
- * source's own types and is left as it is. Returns `tables` itself when no
- * table's columns are listed.
+ * Each table an answer read, with what the gate policy judges its gate
+ * columns by, from what each table's build recorded: a gate column's stored
+ * type and its exactness (`gateExact`) are read from the table's column
+ * contract, which the bind holds the table to. A gate column stored as a
+ * float, which an exact number rounds to, admits a neighbour's rows unless
+ * its build recorded it exact. Fail closed: a `storage=` table with no
+ * contract, or whose gates cannot be read or name a column no table read
+ * holds, keeps no gate.
  */
-async function withGateColumnTypes(
+async function withRecordedGateColumns(
    tables: readonly TableRead[],
    readsOf: () => Promise<GateReads | undefined>,
+   contracts: ReadonlyMap<string, ColumnContract> | undefined,
 ): Promise<readonly TableRead[]> {
-   const retyped = (t: TableRead) =>
-      (t as Partial<Pick<Binding, "retypedColumns">>).retypedColumns ?? [];
+   const contractOf = (t: TableRead) => {
+      const handle = (t as { virtualHandle?: unknown }).virtualHandle;
+      return typeof handle === "string" ? contracts?.get(handle) : undefined;
+   };
+   const inexact = (t: TableRead) =>
+      (contractOf(t)?.columns ?? []).filter((c) => !c.gateExact);
    const storage = tables.filter((t) => t.tier === "storage");
-   if (storage.length === 0 && !tables.some((t) => retyped(t).length > 0)) {
+   if (
+      storage.length === 0 &&
+      !tables.some((t) => t.tier === "database" && inexact(t).length > 0)
+   ) {
       return tables;
    }
    const reads = await readsOf();
-   // Judged together: a gate column held by none of the storage tables the
-   // answer read leaves every one of them unproven.
-   const types = gateColumnTypesOf(
-      reads,
-      storage.map((t) => (t as Partial<Pick<Binding, "schema">>).schema),
-   );
-   const typeOf = new Map(storage.map((t, i) => [t, types[i]]));
+   const { types, exact } = gateColumnsExactOf(reads, storage.map(contractOf));
    const held = new Set((reads?.columns ?? []).flat());
-   // Locks only: the gates name no field at all, so no stored row can change
-   // their outcome (the gate policy's `gatesReadNoColumn`).
    const readsNoColumn =
       reads !== undefined &&
       !reads.unresolved &&
@@ -459,24 +669,28 @@ async function withGateColumnTypes(
       reads.names.size === 0;
    return tables.map((t) => {
       if (t.tier === "storage") {
+         const i = storage.indexOf(t);
          return {
             ...t,
-            gateColumnTypes: typeOf.get(t),
+            gateColumnTypes: types[i],
+            ...(exact[i] !== undefined
+               ? { gateColumnsExactRecorded: exact[i] }
+               : {}),
             ...(readsNoColumn ? { gatesReadNoColumn: true } : {}),
          };
       }
-      // A database table is built in the source's own types, so only a
-      // column the bind found moved since then (altered in the warehouse, or
-      // a 128-bit integer its DuckLake catalog holds as a DOUBLE) is judged,
-      // by the type it holds now. Unreadable gates judge every such column.
-      const moved = retyped(t);
+      // A database table holds the source's own types; only a column its
+      // contract records as not exact (a DuckLake double) is judged.
+      const moved = inexact(t);
       if (moved.length === 0) return t;
+      const judged =
+         reads === undefined || reads.unresolved
+            ? moved
+            : moved.filter((c) => held.has(c.name));
       return {
          ...t,
-         gateColumnTypes: (reads === undefined || reads.unresolved
-            ? moved
-            : moved.filter((c) => held.has(c.name))
-         ).map((c) => c.type),
+         gateColumnTypes: judged.map((c) => c.nativeType),
+         gateColumnsExactRecorded: judged.length === 0,
       };
    });
 }

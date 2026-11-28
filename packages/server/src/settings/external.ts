@@ -14,7 +14,17 @@ export type ExternalVariable =
    | "OTEL_EXPORTER_OTLP_ENDPOINT"
    | "GOOGLE_APPLICATION_CREDENTIALS"
    | "PGSSLMODE"
+   | "PGSSLROOTCERT"
+   | "PGSSLCERT"
+   | "PGSSLKEY"
    | "PGSERVICE"
+   | "PGHOSTADDR"
+   | "PGCHANNELBINDING"
+   | "PGREQUIREAUTH"
+   | "PGGSSENCMODE"
+   | "PGSSLCRL"
+   | "PGSSLCRLDIR"
+   | "PGSSLMINPROTOCOLVERSION"
    // Set by GitHub Actions; check mode then also prints workflow commands.
    | "GITHUB_ACTIONS";
 

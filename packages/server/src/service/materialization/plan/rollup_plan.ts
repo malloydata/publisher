@@ -23,24 +23,24 @@
  * and Malloy's own persistence planner builds on v1's pipeline. The serve side
  * (serve/rollup_variants.ts) offers it to the router as a variant.
  *
- * - **A1, on the measure.** A declaration belongs to the source that wrote it:
+ * - **On the measure.** A declaration belongs to the source that wrote it:
  *   a tag at the declaring site is inherited by reference onto every
  *   extension's field, so a note an extension inherits from its base (the same
  *   note, by position) is the base's, and an include-list item's note is the
  *   including source's own. A source therefore has its rollups once, wherever
  *   it is imported.
- * - **A2, qualifying measures.** The measure grammar (rollup_measure_grammar.ts)
+ * - **Qualifying measures.** The measure grammar (rollup_measure_grammar.ts)
  *   over the measure's own text, checked against the compiled expression
  *   (governance/ir/measure_aggregates.ts): the leaves must be exactly the
  *   aggregates the compiler computes, or the measure is not stored. The text
  *   is read because the build re-emits each leaf as Malloy text, which the
  *   compiled IR cannot give back. A join-level aggregate is stored only when
  *   the join's key is in the grain, so each joined row falls in one group.
- * - **A3, grain dimensions.** Dimensions the source declares, by name. The
+ * - **Grain dimensions.** Dimensions the source declares, by name. The
  *   rollup's name carries its declaring model: a digest of the base's
  *   package-relative `sourceID`, so same-named bases in two models never
  *   share a table, and every model that imports the base plans the same name.
- * - **A4, access filters.** The base's entry-point gates, as the governor
+ * - **Access filters.** The base's entry-point gates, as the governor
  *   walks them (`collectEntryPointGates`: own, inherited, a derivation's
  *   base), so the build and the read-time proof never disagree about which
  *   gates a rollup covers. A gate is exact on a rollup only when every field
@@ -48,7 +48,7 @@
  *   fields the grain does not keep, that reads through a join, or a base that
  *   joins a gated source, is a publish warning and the rollup is not built.
  *   A gated base's rollups are built only when a query can read them past
- *   their gate ({@link rollupGateEnforcedAtRead}); otherwise none is (row 21).
+ *   their gate ({@link rollupGateEnforcedAtRead}); otherwise none is.
  *   A hidden grain dimension is stored, redeclared with its modifier on
  *   the variant (a `private` one only when the base itself declares it,
  *   read through its build copy).
@@ -60,7 +60,7 @@
  *   for an inherited one, `given_where_over_unstored_field` for one over a
  *   field the grain drops, `reads_given` for one the build
  *   would read.
- * - **A6, fan-out grains.** A grain dimension read through a join_many or
+ * - **Fan-out grains.** A grain dimension read through a join_many or
  *   join_cross is recorded as a fan-out dimension; the serve side reads the
  *   rollup only for a query that fixes it at every aggregating level.
  *
@@ -79,6 +79,7 @@ import { keyCheckPipeline } from "../text/key_check_text";
 import {
    primaryKeyOf,
    recordedTimezoneOf,
+   stageZonedTruncations,
    timezoneOf,
 } from "../../governance/ir/compiled_model";
 import type { ModelDef, SourceDef } from "@malloydata/malloy";
@@ -90,8 +91,7 @@ import {
 } from "../domain/gate_refusal";
 import { byReadCost } from "../domain/read_cost";
 import { readPreaggregateAnnotation } from "./preaggregation_annotation";
-import { hasFanoutJoin } from "./preaggregation_validation";
-import { basePersistNamespace } from "./preaggregation_synthesis";
+import { basePersistNamespace, hasFanoutJoin } from "./rollup_base";
 import { rowFilterOnComposite } from "../../composite_row_filter";
 import { collectEntryPointGates } from "../../gate_classification";
 import { createHash } from "node:crypto";
@@ -148,10 +148,7 @@ import {
 import { declarationOf, readTimeTermsOf } from "./materialize_read_time";
 import type { SourceDefLike } from "./build_file_generator";
 import type { GivenReadTerm, TermUse } from "../domain/read_time_terms";
-import {
-   namespaceRewrite,
-   readRollupContainer,
-} from "./preaggregation_namespace";
+import { namespaceRewrite, readRollupContainer } from "./rollup_container";
 import {
    measureAggregates,
    type MeasureAggregate,
@@ -162,12 +159,18 @@ import {
    type DecomposedMeasure,
    type MeasureRefusal,
 } from "./rollup_measure_grammar";
-import type { AggregateLeaf, Reaggregate } from "../domain/rollup_measures";
+import {
+   rollupLabel,
+   type AggregateLeaf,
+   type Reaggregate,
+} from "../domain/rollup_measures";
 import {
    splitSourceID,
+   type GrainJoinKeyCheck,
    type ParentKeyCheck,
    type RollupKeyCheck,
    type RollupMeasure,
+   type RollupPathColumn,
    type RollupVariantPlan,
 } from "../domain/table_plans";
 import {
@@ -176,8 +179,14 @@ import {
    rollupCompanionURLOf,
 } from "../text/read_text";
 
-export type { ParentKeyCheck, RollupKeyCheck };
+export type { GrainJoinKeyCheck, ParentKeyCheck, RollupKeyCheck };
 import type { SourceMap, SourceNode } from "../text/source_map";
+import {
+   filterJoinReads,
+   joinedSourceReads,
+} from "../../governance/ir/source_graph";
+import { fieldNotes } from "../text/field_notes";
+import { grainColumnOf, grainPathOf } from "../domain/rollup_grain";
 
 /** The route `#(rollup)` is on. */
 const ROLLUP_ROUTE = "rollup";
@@ -216,8 +225,8 @@ export interface ParentKeyNeed {
 /**
  * Whether a rollup at `placement` over a gated base may be read past its
  * base's gate (and so is worth building), by the gate policy: on either
- * tier, under `materialize.gatedSources` or, with it off, under G3 when every
- * gate is the base's `own`, or a lock reading no row field.
+ * tier, under `materialize.gatedSources` or, with it off, under own-gate
+ * keeping when every gate is the base's `own`, or a lock reading no row field.
  */
 function rollupsServeGatedBases(
    placement: { storage?: string },
@@ -238,7 +247,7 @@ function rollupsServeGatedBases(
 
 /**
  * A rollup base's gates as the gate policy reads them: row-level, and
- * `attributed` when every one is the base's own (G3 for rollups); `lockOnly`
+ * `attributed` when every one is the base's own (for rollups); `lockOnly`
  * when every one is a lock reading no row field.
  */
 function baseGateOf(
@@ -271,18 +280,17 @@ function isRollupVariantPlan(plan: unknown): plan is RollupVariantPlan {
 }
 
 /**
- * Whether a planned rollup's base gate is enforced when it is read (R3 for
- * rollups): `govern()` grafts and proves the base's gates on the rollup
- * variant, so the tier checks that refuse a gated build (the database and
- * storage `authorize` refusals) do not apply to it. True only for a rollup
- * the rollup leg planned (a `#(rollup)` one, or a v1 `#@ preaggregate`
- * line read as one) over a gated base, whose every gate the
- * planner proved exact on the rollup (table 1: each field a grain dimension,
- * no gated join), at a
- * placement the gate policy allows (`domain/gate_policy.ts`). The build plan, the
- * host-instructed build and the serve bind all ask this one question, through
- * `gateEnforcedAtRead`, so a rollup is never built that cannot be read, nor
- * read because it was built.
+ * Whether a planned rollup's base gate is enforced when it is read (route, then
+ * govern, for rollups): `govern()` grafts and proves the base's gates on the
+ * rollup variant, so the tier checks that refuse a gated build (the database
+ * and storage `authorize` refusals) do not apply to it. True only for a rollup
+ * the rollup leg planned (a `#(rollup)` one, or a v1 `#@ preaggregate` line
+ * read as one) over a gated base, whose every gate the planner proved exact on
+ * the rollup (table 1: each field a grain dimension, no gated join), at a
+ * placement the gate policy allows (`domain/gate_policy.ts`). The build plan,
+ * the host-instructed build and the serve bind all ask this one question,
+ * through `gateEnforcedAtRead`, so a rollup is never built that cannot be read,
+ * nor read because it was built.
  */
 export function rollupGateEnforcedAtRead(plan: unknown): boolean {
    if (typeof plan !== "object" || plan === null) return false;
@@ -427,7 +435,7 @@ function privateLifts(
    return at < 0 ? undefined : facts.ancestors.slice(0, at + 1);
 }
 
-/** Every compiled source of `map`, once per map: what A1's reader looks among. */
+/** Every compiled source of `map`, once per map: what the on-the-measure reader looks among. */
 const scopes = new WeakMap<SourceMap, unknown[]>();
 function scopeOf(map: SourceMap): unknown[] {
    let scope = scopes.get(map);
@@ -439,7 +447,7 @@ function scopeOf(map: SourceMap): unknown[] {
 }
 
 /**
- * The `#(rollup)` notes `def`'s own statement declared on `field` (A1),
+ * The `#(rollup)` notes `def`'s own statement declared on `field`,
  * by the shared rule (`declaredFieldNotes`): a note a source inherited from
  * the source it extends, renames or imports is that source's, and an
  * include-list item's note is the including source's own.
@@ -989,6 +997,11 @@ interface RollupFacts {
    /** The time zone the source sets, and whether a source in it joins it. */
    zone: ReturnType<typeof timezoneOf>;
    joinedInZone: boolean;
+   /**
+    * The timestamp truncations the source's query computed in a zone of its
+    * own ({@link stageZonedTruncations}).
+    */
+   stageZoned: ReadonlySet<string>;
    /** Whether a same-zone joiner reads a rollup placed in `storage` (none: database). */
    readInZone(storage: string | undefined): boolean;
    scope: Parameters<typeof decomposeMeasure>[1];
@@ -1034,7 +1047,7 @@ function rollupFactsOf(
    const timeFields = currentTimeFields(def.fields);
    // A given-reading `where:` of the base's own, over its dimensions, is left
    // out of the build and written again on the variant, as the served copy
-   // re-applies one (P2); an inherited one (`inherited_where_with_given`), one
+   // re-applies one; an inherited one (`inherited_where_with_given`), one
    // over a field that is not a dimension (`given_where_over_unstored_field`),
    // or one the build would read (`reads_given`), is refused by
    // the one classifier `#(materialize)` reads, with its reason.
@@ -1062,7 +1075,7 @@ function rollupFactsOf(
    // A source that sets its own `timezone:` (or inherits one) built its
    // times in that zone, and the base branch reads no query on it from a
    // rollup (`TIME_ZONE`), whose variant is redeclared without the zone. The
-   // only reader left is the join branch (A7): through a join from a source
+   // only reader left is the join branch: through a join from a source
    // in the same zone, to a database rollup or to one in a `storage=`
    // destination the joining source is stored in too (the branch reads no
    // other: `CROSS_CONNECTION`). Anything else is never read.
@@ -1140,6 +1153,7 @@ function rollupFactsOf(
       timeFields,
       zone,
       joinedInZone: joinersInZone.length > 0,
+      stageZoned: stageZonedTruncations(def),
       readInZone,
       scope,
       joinsRead,
@@ -1172,18 +1186,7 @@ function declarationRefusal(
          "the measure is not public, and a rollup would publish it",
       );
    }
-   const grainProblem = decl.grain
-      .map((g) => {
-         const f = byName.get(g);
-         if (g.includes(".")) {
-            return `the grain names \`${g}\`, a path; declare a dimension on the source that reads it, and name that`;
-         }
-         if (!f || !isDimension(f)) {
-            return `the grain names \`${g}\`, which is not a dimension of the source`;
-         }
-         return undefined;
-      })
-      .find((p) => p !== undefined);
+   const grainProblem = grainProblemOf(decl.grain, facts);
    if (grainProblem) {
       // v1's validation fails the load for its own line, in its words.
       if (decl.v1) return "skip";
@@ -1196,14 +1199,14 @@ function declarationRefusal(
       };
    }
    const timeRead = facts.windowed
-      ? "the source's rows read the current time (a `where:` with `now`, a rolling window)"
+      ? "the source's rows read the current time (a `where:` with `now` or a relative time filter such as `f'last 7 days'`, a rolling window)"
       : timeFields.has(decl.measure)
-        ? "the measure reads the current time (`now`)"
+        ? "the measure reads the current time (`now`, or a relative time filter)"
         : decl.grain
-             .filter((g) => timeFields.has(g))
+             .filter((g) => timeFields.has(g) || pathReadsCurrentTime(g, facts))
              .map(
                 (g) =>
-                   `its grain dimension \`${g}\` reads the current time (\`now\`)`,
+                   `its grain dimension \`${g}\` reads the current time (\`now\`, or a relative time filter)`,
              )[0];
    if (timeRead) {
       return unservable(
@@ -1221,6 +1224,22 @@ function declarationRefusal(
          "time_zone",
          decl,
          `the source sets its own time zone (\`timezone: '${zone}'\`), and a query on it is never read from a rollup, whose stored times would be read in another zone, nor through a join (${noJoin}), so its table would cost a build no query reads`,
+      );
+   }
+   // A `storage=` rollup is read through a declaration that restates each
+   // timestamp truncation over its stored value in the reading query's zone,
+   // which truncates one its source's query computed in a zone of its own
+   // again and serves a wrong value, so such a rollup is not planned and its
+   // reads are answered live.
+   const stageZoned =
+      decl.storage === undefined
+         ? undefined
+         : decl.grain.find((g) => facts.stageZoned.has(g));
+   if (stageZoned !== undefined) {
+      return unservable(
+         "time_zone",
+         decl,
+         `its grain dimension \`${stageZoned}\` is a truncation its source's query computed in a zone of its own, which a \`storage=\` rollup would truncate again in the reading query's zone`,
       );
    }
    // A hidden grain dimension is stored and redeclared with its modifier on
@@ -1248,7 +1267,15 @@ function declarationRefusal(
    const unreadableGrain =
       decl.storage === undefined
          ? undefined
-         : unreadableStoredGrain(decl.grain, byName, facts.dialect);
+         : unreadableStoredGrain(
+              decl.grain,
+              (g) => {
+                 if (!g.includes(".")) return byName.get(g);
+                 const path = pathGrainOf(g, facts);
+                 return "problem" in path ? undefined : path.joined;
+              },
+              facts.dialect,
+           );
    if (unreadableGrain) {
       return unservable(
          "unreadable_grain",
@@ -1299,7 +1326,7 @@ function declarationRefusal(
       );
    }
    // A gate on a source the base joins is not the base's to graft: the
-   // rollup is not built (A4, fail closed).
+   // rollup is not built (fail closed).
    if (gate.declared && gate.joinGated) {
       return unservable(
          gate.reason.joined,
@@ -1307,9 +1334,9 @@ function declarationRefusal(
          "a source it joins has a row-level gate, which a rollup cannot re-apply to its rows",
       );
    }
-   // A4: a gate's fields must be in the grain for its rows to be filtered;
-   // a gate that reads through a join (or anything but a dimension) can
-   // never be re-applied to a rollup's rows.
+   // Access filters: a gate's fields must be in the grain for its rows to be
+   // filtered; a gate that reads through a join (or anything but a dimension)
+   // can never be re-applied to a rollup's rows.
    const ungated = [
       ...gate.unkeepable,
       ...gate.dimensions.filter((g) => !decl.grain.includes(g)),
@@ -1326,6 +1353,245 @@ function declarationRefusal(
 }
 
 /**
+ * Why `grain` does not name the source's grain, or undefined: each entry a
+ * dimension of the source, or a one-hop path ({@link pathGrainOf}) whose
+ * stored column (`account__region`) no field of the source and no other
+ * entry already has.
+ */
+function grainProblemOf(
+   grain: readonly string[],
+   facts: Pick<RollupFacts, "byName" | "joins">,
+): string | undefined {
+   const { byName } = facts;
+   const columns = new Map<string, string>();
+   return grain
+      .map((g) => {
+         const f = byName.get(g);
+         if (g.includes(".")) {
+            const path = pathGrainOf(g, facts);
+            if ("problem" in path) return path.problem;
+            // Stored under the `inline=` naming, which no field of the
+            // source and no other grain entry may already have.
+            const column = grainColumnOf(g);
+            if (byName.has(column) || columns.has(column)) {
+               // malloy-text: a refusal message for a person, not Malloy
+               return `the grain names \`${g}\`, stored as \`${column}\`, which is already the name of ${byName.has(column) ? "a field of the source" : `\`${columns.get(column)}\``}`;
+            }
+            columns.set(column, g);
+            return undefined;
+         }
+         if (!f || !isDimension(f)) {
+            return `the grain names \`${g}\`, which is not a dimension of the source`;
+         }
+         columns.set(g, g);
+         return undefined;
+      })
+      .find((p) => p !== undefined);
+}
+
+/**
+ * A path grain entry (`account.region`) resolved: `join` a join_one or
+ * join_many of the source, one hop, and `field` a public dimension of the
+ * joined source, with the joined field itself; else why it is refused, in
+ * words that name what was written. A path through a hidden join, or to a
+ * field that is not public, is refused too: the build reads the base from
+ * outside it, where neither is readable.
+ */
+function pathGrainOf(
+   grain: string,
+   facts: Pick<RollupFacts, "byName" | "joins">,
+):
+   | { join: string; field: string; joined: FieldLike; relationship: string }
+   | { problem: string } {
+   const [head, second, ...rest] = grain.split(".");
+   const join = facts.joins.get(head as string);
+   const joinField = facts.byName.get(head as string);
+   if (!join || !joinField) {
+      return {
+         problem: `the grain names \`${grain}\`, which reads no join of the source; a truncation or a field of a record is named through a dimension on the source that reads it`,
+      };
+   }
+   const joinedFields = new Map(
+      (((joinField as { fields?: unknown[] }).fields ?? []) as FieldLike[]).map(
+         (f) => [fieldNameOf(f), f],
+      ),
+   );
+   const joined = joinedFields.get(second);
+   if (rest.length > 0) {
+      return {
+         problem:
+            joined?.join !== undefined
+               ? `the grain names \`${grain}\`, a path through more than one join; a grain reads one join, so declare a dimension on \`${head}\`'s source that reads the rest, and name \`${head}.<that dimension>\``
+               : `the grain names \`${grain}\`, a truncation through a join; declare the truncated dimension on \`${head}\`'s source, and name \`${head}.<that dimension>\``,
+      };
+   }
+   if (join.relationship === "cross") {
+      return {
+         problem: `the grain names \`${grain}\`, through \`${head}\`, a join_cross; a path grain reads a join_one or a join_many`,
+      };
+   }
+   if (!joined || !isDimension(joined)) {
+      return {
+         problem: `the grain names \`${grain}\`, but \`${second}\` is not a dimension of \`${head}\`'s source`,
+      };
+   }
+   if (isHidden(joinField) || isHidden(joined)) {
+      return {
+         problem: `the grain names \`${grain}\`, which is not public (${isHidden(joinField) ? `the join \`${head}\`` : `\`${second}\` on its source`} is not), so a rollup's build cannot read it`,
+      };
+   }
+   return {
+      join: head as string,
+      field: second as string,
+      joined,
+      relationship: join.relationship,
+   };
+}
+
+/**
+ * The stored columns of `grain` that hold a one-hop join path's value
+ * (`RollupVariantPlan.pathColumns`): each path entry, and each dimension
+ * whose compiled definition is exactly a read of one (`region is
+ * account.region`), matched on the compiler's expression, never its text.
+ */
+function pathColumnsOf(
+   grain: readonly string[],
+   facts: Pick<RollupFacts, "byName" | "joins">,
+): RollupPathColumn[] {
+   const out: RollupPathColumn[] = [];
+   const add = (
+      entry: string,
+      column: string,
+      join: string,
+      joined: FieldLike,
+   ) => {
+      const field = fieldNameOf(joined) as string;
+      const timeframe = (joined as { timeframe?: unknown }).timeframe;
+      out.push({
+         grain: entry,
+         column,
+         join,
+         field,
+         ...(typeof timeframe === "string" ? { timeframe } : {}),
+         ...(fieldNotes(joined).length > 0 ? { annotated: true as const } : {}),
+      });
+   };
+   for (const g of grain) {
+      if (g.includes(".")) {
+         const path = pathGrainOf(g, facts);
+         if (!("problem" in path))
+            add(g, grainColumnOf(g), path.join, path.joined);
+         continue;
+      }
+      const read = exactPathRead(facts.byName.get(g)?.e);
+      if (!read) continue;
+      const path = pathGrainOf(read.join("."), facts);
+      if ("problem" in path) continue;
+      add(g, g, path.join, path.joined);
+   }
+   return out;
+}
+
+/** Whether the path grain entry `g` names a joined dimension that reads the current time. */
+function pathReadsCurrentTime(
+   g: string,
+   facts: Pick<RollupFacts, "byName" | "joins">,
+): boolean {
+   const path = grainPathOf(g);
+   if (!path || !facts.joins.has(path.join)) return false;
+   const joinField = facts.byName.get(path.join) as
+      | { fields?: unknown[] }
+      | undefined;
+   return currentTimeFields(joinField?.fields as never).has(path.field);
+}
+
+/**
+ * The join_ones the grain reads through, each with the entries that read it
+ * (`RollupVariantPlan.joinOneGrain`): a path entry's join, and each join_one
+ * a dimension's definition reads, whatever the expression. A join is marked
+ * `uncovered` when the build joins more than that one hop for the grain:
+ * the join's condition or its source's own `where:` reads another join, a
+ * path's joined field reads a join of the joined source
+ * (`account.owner_region` over `accounts`' own `owner`), a dimension reads
+ * past the join (`nested`) or through a join that is not a join_one, or
+ * the compiler did not record what any of these reads. A key check of the
+ * one join cannot prove the rows those other joins repeat, so no check is
+ * planned for it, and no verdict serves it.
+ */
+function joinOneGrainOf(
+   grain: readonly string[],
+   facts: Pick<RollupFacts, "joins" | "joinUsage" | "byName">,
+): Pick<RollupVariantPlan, "joinOneGrain"> {
+   const byJoin = new Map<string, string[]>();
+   const uncovered = new Set<string>();
+   const add = (join: string, entry: string) => {
+      if (facts.joins.get(join)?.relationship !== "one") return;
+      const entries = byJoin.get(join) ?? [];
+      if (!entries.includes(entry)) entries.push(entry);
+      byJoin.set(join, entries);
+   };
+   for (const g of grain) {
+      const path = grainPathOf(g);
+      if (path) {
+         add(path.join, g);
+         const join = facts.joins.get(path.join);
+         if (!join) continue;
+         const field = joinedSourceReads(join).fieldJoins.get(path.field);
+         if (field === undefined || field.joins.size > 0 || field.nested) {
+            uncovered.add(path.join);
+         }
+         continue;
+      }
+      const usage = facts.joinUsage.get(g);
+      for (const j of usage?.joins ?? []) add(j, g);
+      const onlyOnes = [...(usage?.joins ?? [])].every(
+         (j) => facts.joins.get(j)?.relationship === "one",
+      );
+      if (usage === undefined || usage.nested || !onlyOnes) {
+         for (const j of usage?.joins ?? []) uncovered.add(j);
+      }
+   }
+   for (const join of byJoin.keys()) {
+      const condition = facts.joins.get(join)?.condition;
+      const filter = filterJoinReads(facts.byName.get(join));
+      if (
+         condition === undefined ||
+         condition.joins.size > 0 ||
+         condition.nested ||
+         filter === undefined ||
+         filter.joins.size > 0 ||
+         filter.nested
+      ) {
+         uncovered.add(join);
+      }
+   }
+   if (byJoin.size === 0) return {};
+   return {
+      joinOneGrain: [...byJoin]
+         .sort(([a], [b]) => byCodepoint(a, b))
+         .map(([join, entries]) => ({
+            join,
+            grain: entries,
+            ...(uncovered.has(join) ? { uncovered: true as const } : {}),
+         })),
+   };
+}
+
+/** The two-part field path `e` is exactly a read of, or undefined. */
+function exactPathRead(e: unknown): [string, string] | undefined {
+   const n = e as { node?: unknown; path?: unknown } | undefined;
+   if (
+      n?.node !== "field" ||
+      !Array.isArray(n.path) ||
+      n.path.length !== 2 ||
+      !n.path.every((p) => typeof p === "string")
+   ) {
+      return undefined;
+   }
+   return n.path as [string, string];
+}
+
+/**
  * The first grain dimension a `storage=` rollup's table would store as a type
  * no stored read declares ({@link storedMalloyType}: a BLOB, an INTERVAL, a
  * MAP or a JSON), with that type. Every read of the rollup groups by its
@@ -1335,12 +1601,12 @@ function declarationRefusal(
  */
 function unreadableStoredGrain(
    grain: readonly string[],
-   byName: ReadonlyMap<string, FieldLike>,
+   fieldOf: (grain: string) => FieldLike | undefined,
    dialect: string | undefined,
 ): { name: string; storedType: string } | undefined {
    if (dialect !== STORAGE_DIALECT) return undefined;
    for (const name of grain) {
-      const f = byName.get(name);
+      const f = fieldOf(name);
       if (f?.type !== "sql native" || typeof f.rawType !== "string") continue;
       const storedType = f.rawType.toUpperCase();
       if (storedMalloyType(storedType) === undefined) {
@@ -1376,7 +1642,7 @@ function rollupMeasureOf(
               `its definition is outside what #(rollup) reads (${d.detail})`,
            );
    }
-   // A2: a join-level aggregate merges only when each joined row falls in
+   // A join-level aggregate merges only when each joined row falls in
    // one group, which the join's key in the grain guarantees.
    let joinProblem: string | undefined;
    const measureFanOut = new Set<string>();
@@ -1471,6 +1737,7 @@ function rollupPlanOf(
          );
       }
    }
+   const pathColumns = pathColumnsOf(decl.grain, facts);
    const liftedAncestors = [...inherited.values()].sort(
       (a, b) =>
          a.range.start.line - b.range.start.line ||
@@ -1511,7 +1778,11 @@ function rollupPlanOf(
       facts.declaration
          ? { declaration: facts.declaration }
          : {}),
+      ...(pathColumns.length > 0 ? { pathColumns } : {}),
+      ...joinOneGrainOf(decl.grain, facts),
       fanOutDimensions: decl.grain.filter((g) => {
+         const path = grainPathOf(g);
+         if (path) return joins.get(path.join)?.relationship !== "one";
          const usage = joinUsage.get(g);
          if (usage === undefined) return joinUsage.has(g);
          return (
@@ -1572,7 +1843,7 @@ function reaggregateOf(leaf: AggregateLeaf | undefined): Reaggregate {
  * them (`collectEntryPointGates`: own, inherited, a derivation's base), so
  * the build and the read-time proof walk the same gates. `unkeepable` holds
  * what a grain can never keep: a join, a measure, a view, a dimension read
- * through a join (a fan-out grain is not fixed by a grafted filter, A6), or a
+ * through a join (a fan-out grain is not fixed by a grafted filter), or a
  * gate the walk could not read. `joinGated`: a source the base joins carries
  * a gate, which is not the base's to graft.
  */
@@ -1617,6 +1888,7 @@ function gateFieldNames(
             exprs: ["false"],
             route: "authorize",
             selfContained: true,
+            baseHops: 0,
          },
       ];
       unkeepable.add("(an unreadable gate)");
@@ -1624,6 +1896,15 @@ function gateFieldNames(
    for (const entry of entries) {
       // The walk's fail-closed deny: no entry point to graft on.
       if (!entry.struct) unkeepable.add("(an unreadable gate)");
+      // A row filter read through a `->` derivation filters the derivation's
+      // base before the derivation runs; the rollup's rows are the
+      // derivation's output, so no grain proves it exact there.
+      if (
+         entry.baseHops > 0 &&
+         canonicalAuthorizeRoute(entry.route) !== AUTHORIZE_ROUTE
+      ) {
+         unkeepable.add("(a row filter on a derivation's base)");
+      }
       for (const expr of entry.exprs) {
          for (const id of malloyIdentifiers(expr)) {
             const f = byName.get(id);
@@ -1681,9 +1962,9 @@ function lockOnlyAt(
  * Whether every gate in `entries` is an `#(authorize)` lock that reads no row
  * field: each was read off a resolved entry point, is on the lock route,
  * names no field of `def` (`dimensions` and `unkeepable` empty: the same
- * identifier walk the A4 check runs), and its text holds nothing but givens,
- * literals and the lock grammar's words. A row filter always reads a field,
- * so it is never lock-only.
+ * identifier walk the access-filter check runs), and its text holds nothing but
+ * givens, literals and the lock grammar's words. A row filter always reads a
+ * field, so it is never lock-only.
  */
 function locksReadNoRowField(
    entries: ReturnType<typeof collectEntryPointGates>,
@@ -1730,7 +2011,7 @@ function readsOnlyGivensAndLiterals(expr: string): boolean {
  * Whether every gate note on `def`'s own level is one its own statement
  * declared ({@link declaredNotes}): Malloy copies a base's notes onto a source
  * that extends it, so a gate the walk reads as the entry point's may be
- * inherited. Only a base's own gate is kept under G3.
+ * inherited. Only a base's own gate is kept under own-gate keeping.
  */
 function gateNotesDeclaredBy(def: SourceLike, scope: SourceScope): boolean {
    const gates = ownLevelNotes(def.annotations).filter(
@@ -1786,6 +2067,37 @@ export function planModelRollups(
    return { plans, refused };
 }
 
+/**
+ * The refusal of a planned rollup whose build reads a given: its table would
+ * hold one given value's rows, served to every caller.
+ */
+export function rollupReadsGivenRefusal(
+   plan: {
+      baseSourceName: string;
+      grainDimensions: readonly string[];
+      storage?: string;
+   },
+   source: { sourceID: string; name: string },
+): RollupRefusal {
+   return {
+      tier: "unservable",
+      code: ROLLUP_NOT_BUILT_CODE,
+      message:
+         `${rollupLabel(plan)} is not built, so its measures ` +
+         "are served live: its rows read a given, and a table holds one " +
+         "value's rows.",
+      sourceName: plan.baseSourceName,
+      // A given read while the stored relation is built, as every other
+      // mechanism names it.
+      refused: refusalKey(
+         source.sourceID,
+         source.name,
+         "reads_given",
+         tierOf(plan.storage),
+      ),
+   };
+}
+
 /** A refusal as a package finding. */
 export function rollupRefusalFinding(
    refusal: RollupRefusal,
@@ -1836,7 +2148,7 @@ function storedDestinationsOf(map: SourceMap, struct: unknown): Set<string> {
 }
 
 /**
- * The Malloy text of a rollup's key check (known limitation 29), or undefined
+ * The Malloy text of a rollup's key check, or undefined
  * when the rollup's grain is not one dimension. Run against the rollup
  * companion, which imports the base under {@link rollupBaseAlias}, so it reads
  * exactly the rows the rollup's build groups: the base's, on its own
@@ -1847,7 +2159,10 @@ export function rollupKeyCheckQuery(
    plan: RollupVariantPlan,
 ): string | undefined {
    const [key, ...rest] = plan.grainDimensions;
-   if (key === undefined || rest.length > 0) return undefined;
+   // A path grain is never a join's key column: no join reads it as one.
+   if (key === undefined || rest.length > 0 || grainPathOf(key)) {
+      return undefined;
+   }
    // malloy-text: keyCheckPipeline writes its names through identifier
    return `run: ${keyCheckPipeline("rollup_key", rollupBaseAlias(plan.baseDeclaredName), key)}`;
 }
@@ -2006,6 +2321,20 @@ export function storedKeyChecksOf(
 export function parentKeyCheckQuery(name: string, keyColumn: string): string {
    // malloy-text: keyCheckPipeline writes its names through identifier
    return `run: ${keyCheckPipeline("parent_key", name, keyColumn)}`;
+}
+
+/**
+ * The Malloy text of the key check of a join_one a rollup's grain reads
+ * (`GrainJoinKeyCheck`), run against the author's model that names the
+ * joined source `name`: one row when a non-NULL value of `keyColumn` is held
+ * by more than one of its rows, as a query of it reads them.
+ */
+export function grainJoinKeyCheckQuery(
+   name: string,
+   keyColumn: string,
+): string {
+   // malloy-text: keyCheckPipeline writes its names through identifier
+   return `run: ${keyCheckPipeline("grain_join_key", name, keyColumn)}`;
 }
 
 /** The key {@link joinOneKeysOf} holds for a join_one on `keyColumn` of `sourceID`. */

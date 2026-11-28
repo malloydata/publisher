@@ -19,7 +19,7 @@
  *
  * **Built over a database base's stored table when a run holds it.** A
  * database rollup over a database `#@ persist` base has a second compile,
- * made only when a run asks ({@link GeneratedRollups.overStoredBases}), with
+ * made at plan time ({@link GeneratedRollups.overStoredBases}), with
  * the base's own `#@ persist` kept: the run builds the rollup from that
  * source, at the same address, only when its build manifest holds the base's
  * table (instructed_build.ts), so the build reads the table, not the
@@ -29,7 +29,7 @@
  * same, in the same second compile: Malloy sees no `#@ persist` on the base,
  * so the companion imports the base from a copy of its file that re-roots it
  * on its generated build source (as an extension's build copy re-roots its
- * parent, P10), beside the `#(materialize)` companion's own files. The
+ * parent), beside the `#(materialize)` companion's own files. The
  * build source is persisted, so the build reads the base's table through the
  * run's build manifest. The re-root moves the rollup's SQL, so the run checks
  * the build source, not the rollup, against the plan's addresses.
@@ -40,6 +40,8 @@ import type {
    ModelMaterializer,
    Runtime,
 } from "@malloydata/malloy";
+import { rollupLabel } from "../domain/rollup_measures";
+import { errorCodeOf } from "../../../error_code";
 import * as path from "path";
 import { getMaterializeEnabled } from "../../../config";
 import { pathToFileURL } from "url";
@@ -56,6 +58,7 @@ import {
 import {
    measureRefusalKey,
    planModelRollups,
+   grainJoinKeyCheckQuery,
    parentKeyCheckQuery,
    readsAsJoinMany,
    rollupKeyCheckQuery,
@@ -91,39 +94,25 @@ import { SourceMap } from "../text/source_map";
 import type { Omission } from "../domain/omitted_sources";
 import {
    splitSourceID,
-   type MaterializePlan,
+   type GrainJoinKeyCheck,
    type OverStoredBase,
    type ParentKeyCheck,
    type RollupVariantPlan,
 } from "../domain/table_plans";
-import type { TermUse } from "../domain/read_time_terms";
-import { declarationOf } from "./materialize_read_time";
-import { storedSourceCopyText } from "./materialize_build_copy";
+import type { SourceJoin } from "../../governance/ir/source_graph";
 import {
-   chainLevels,
-   levelFileName,
-   MATERIALIZE_COMPANION_SUFFIX,
-} from "./build_file_generator";
-import { rollupStoredBaseCopyName } from "../text/read_text";
-
-/**
- * A model's `#(materialize)` companion, as rollup_compile reads it: its plans
- * and its generated files, which a rollup over one of its sources imports to
- * build from that source's stored table.
- */
-export interface MaterializedBases {
-   plans: readonly MaterializePlan[];
-   files: ReadonlyMap<string, string>;
-}
-
-/** A `#(materialize)` base a rollup may build from the stored table of. */
-interface StoredMaterializeBase {
-   plan: MaterializePlan;
-   /** The base's declaration in the author's model: what the copy re-roots. */
-   declaration: TermUse;
-   /** The generated file that declares its build source, beside the model. */
-   importFrom: string;
-}
+   storedBaseCopies,
+   storedMaterializeUpstream,
+   type MaterializedBases,
+   type StoredMaterializeBase,
+} from "./stored_base_copy";
+export type { MaterializedBases } from "./stored_base_copy";
+import type { RefusedReason } from "../domain/types";
+import {
+   reachedUpstreams,
+   storedElsewhereReason,
+   UPSTREAM_TABLE_UNUSABLE_REASON,
+} from "./downstream_upstreams";
 
 interface GeneratedRollups {
    /** The rollups the companion declares. Never empty. */
@@ -136,12 +125,12 @@ interface GeneratedRollups {
     * The rollups that may be built over their base's stored table, by sourceID,
     * each as the companion compiled over the author's files with its base's
     * own `#@ persist` kept ({@link overStoredBaseNotes}), so Malloy's planner
-    * reads the base's table through a run's build manifest. Compiled once, on
-    * the first call: a plan never builds, so only a run pays for it. Empty
-    * when no rollup qualifies or the compile fails (each rollup then builds
-    * from the warehouse, as it is planned).
+    * reads the base's table through a run's build manifest. Compiled at plan
+    * time, so the plan records the decision (build_plan.ts proves each
+    * against its planned table). Empty when no rollup qualifies or the
+    * compile fails (each rollup then builds from the warehouse, as planned).
     */
-   overStoredBases(): Promise<ReadonlyMap<string, OverStoredBase>>;
+   overStoredBases: ReadonlyMap<string, OverStoredBase>;
    /** The sourceIDs {@link overStoredBases} may hold: the reuse candidates. */
    overStoredCandidates: ReadonlySet<string>;
    /**
@@ -167,7 +156,7 @@ interface StoredBaseBuild {
  * The `storage=` rollups that may build over their base's stored table: a
  * rollup over a base stored in the same destination, read from the base
  * itself (no build copy, so no given-reading term is left out of the base's
- * rows), and with no gate. The base's own notes declare `#@ persist` there, or a
+ * rows). The base's own notes declare `#@ persist` there, or a
  * `#(materialize)` there that `materialized` planned as a plain table (not a
  * pair table, which holds a row per pair, and with no read-time term, whose
  * rows its source filters again at read). Each with the one-rollup build
@@ -184,16 +173,19 @@ function storedBaseBuildsOf(
    const out = new Map<string, StoredBaseBuild>();
    for (const plan of plans) {
       if (plan.storage === undefined || readsBuildCopy(plan)) continue;
-      // A gated base's table holds every caller's rows: a rollup grouped
-      // from it is never offered, whatever the gate policy plans.
-      if (plan.baseGated) continue;
+      // A gated base's table holds every caller's rows, as its source's do:
+      // the gates apply at read, so a rollup grouped from it holds what one
+      // grouped from the warehouse would.
       const def = map.node(plan.baseSourceID)?.def as
-         | { annotations?: AnnotationsDef }
+         | { annotations?: AnnotationsDef; type?: unknown }
          | undefined;
       const notes = ownLevelNotes(def?.annotations);
       const own = notes.filter((n) => routeOfNote(n.text) === "@");
+      // A `#@ persist` on a source that is not a query builds no table.
       const stored = notesDeclarePersist(own)
-         ? persistStoredIn(own)
+         ? def?.type === "query_source"
+            ? persistStoredIn(own)
+            : undefined
          : materializeStoredIn(notes, plan.baseSourceID, materialized);
       if (stored === undefined || stored !== plan.storage) continue;
       const text = generateRollupBuildFile([plan], modelFileName);
@@ -249,12 +241,13 @@ function materializeStoredIn(
  * compile needs: a database rollup over a base whose own notes declare a
  * database `#@ persist` (its notes kept, `keep`), or a database
  * `#(materialize)` that `materialized` planned as a plain table (its copy,
- * `stored`, by the base's declared name). A rollup in a `storage=`
- * destination, or over a base built into one, reads the author's rows as
- * planned: a destination cannot be read from the base's warehouse.
+ * `stored`, by the base's declared name), in either tier. A rollup over a
+ * base built into a `storage=` destination is not offered it: the
+ * destination cannot be read from the base's warehouse.
  */
 function overStoredBaseNotes(
    map: SourceMap,
+   modelDef: unknown,
    plans: readonly RollupVariantPlan[],
    companionHref: string,
    modelFile: string,
@@ -269,21 +262,25 @@ function overStoredBaseNotes(
    const rollups = new Set<string>();
    const stored = new Map<string, StoredMaterializeBase>();
    for (const plan of plans) {
-      // A base read from its build copy is never its stored table.
-      if (plan.storage !== undefined || readsBuildCopy(plan)) continue;
+      // A base read from its build copy is never its stored table. A
+      // `storage=` rollup's build runs in the warehouse too, so it reads a
+      // database base's table as a database rollup does.
+      if (readsBuildCopy(plan)) continue;
       const node = map.node(plan.baseSourceID);
       const def = node?.def as { annotations?: AnnotationsDef } | undefined;
       const notes = ownLevelNotes(def?.annotations);
       const own = notes.filter((n) => routeOfNote(n.text) === "@");
       if (!notesDeclarePersist(own)) {
-         const base = storedMaterializeBase(
-            notes,
+         // The base's own `#(materialize)`, or the one source it extends
+         // that declares one, in this model.
+         const base = storedMaterializeUpstream(
+            map,
             def,
-            plan.baseSourceID,
+            modelDef,
             modelFile,
             materialized,
          );
-         if (!base) continue;
+         if (!base || "unusable" in base) continue;
          stored.set(plan.baseDeclaredName, base);
          rollups.add(`${plan.rollupSourceName}@${companionHref}`);
          continue;
@@ -301,94 +298,6 @@ function overStoredBaseNotes(
       rollups.add(`${plan.rollupSourceName}@${companionHref}`);
    }
    return { keep, rollups, stored };
-}
-
-/**
- * The base `baseSourceID` as a `#(materialize)` base whose stored table a
- * rollup may build from, or undefined: its own notes declare a database
- * `#(materialize)` (read by declaration.ts), and the companion planned it as
- * a plain table in its own warehouse, declared in this model. A pair table
- * holds a row per pair, not the base's rows, and a table with read-time
- * terms holds rows its source filters again at read: neither is read.
- */
-function storedMaterializeBase(
-   notes: readonly { text: string }[],
-   def: unknown,
-   baseSourceID: string,
-   modelFile: string,
-   materialized: MaterializedBases | undefined,
-): StoredMaterializeBase | undefined {
-   if (!materialized) return undefined;
-   const own = notes.filter((n) => routeOfNote(n.text) === "materialize");
-   if (own.length === 0) return undefined;
-   const tag = readNotesIfAny(own, "materialize");
-   const placed = tag ? placementOf(tag) : undefined;
-   if (!placed || !("placement" in placed)) return undefined;
-   if (placed.placement.tier !== "database") return undefined;
-   const plan = materialized.plans.find((p) => p.sourceID === baseSourceID);
-   if (
-      !plan ||
-      plan.pair ||
-      plan.pairBlocks ||
-      plan.persist.storage !== undefined ||
-      (plan.readTimeTerms ?? []).length > 0
-   ) {
-      return undefined;
-   }
-   const declaration = declarationOf(
-      def as Parameters<typeof declarationOf>[0],
-   );
-   const modelHref = pathToFileURL(modelFile).href;
-   if (!declaration || overlayKey(declaration.url) !== overlayKey(modelHref)) {
-      return undefined;
-   }
-   // Where the build source is declared: the companion, or, with a chain
-   // (P10), its level's file (build_file_generator.ts).
-   const levels = chainLevels(materialized.plans);
-   const modelName = path.basename(modelFile);
-   const importFrom = [...levels.values()].some((level) => level > 0)
-      ? levelFileName(modelName, levels.get(plan.sourceID) ?? 0)
-      : `${modelName}${MATERIALIZE_COMPANION_SUFFIX}`;
-   const declaring = pathToFileURL(
-      path.join(path.dirname(modelFile), importFrom),
-   ).href;
-   if (!materialized.files.has(declaring)) return undefined;
-   return { plan, declaration, importFrom };
-}
-
-/**
- * The copy each stored `#(materialize)` base is imported from by the second
- * compile, by the base's declared name: `text`, the model as the companion
- * reads it, with the base re-rooted on its build source
- * ({@link storedSourceCopyText}), at its URL beside the model. A base whose
- * copy cannot be made is left out, so its rollups build from the warehouse.
- */
-function storedBaseCopies(
-   bases: ReadonlyMap<string, StoredMaterializeBase>,
-   text: string | undefined,
-   modelFile: string,
-): Map<string, { url: string; text: string }> {
-   const out = new Map<string, { url: string; text: string }>();
-   if (text === undefined) return out;
-   for (const [name, base] of bases) {
-      const copy = storedSourceCopyText(
-         text,
-         base.plan,
-         base.declaration,
-         base.importFrom,
-      );
-      if (copy === undefined) continue;
-      out.set(name, {
-         url: pathToFileURL(
-            path.join(
-               path.dirname(modelFile),
-               rollupStoredBaseCopyName(path.basename(modelFile), name),
-            ),
-         ).href,
-         text: copy,
-      });
-   }
-   return out;
 }
 
 /**
@@ -438,7 +347,7 @@ function rollupBuildCopies(
             plan,
             tier: "unservable",
             code: ROLLUP_NOT_BUILT_CODE,
-            message: `#(rollup) rollup of source "${plan.baseSourceName}" at (${plan.grainDimensions.join(", ")}) is not built, so its measures are served live: ${made.reason}.`,
+            message: `${rollupLabel(plan)} is not built, so its measures are served live: ${made.reason}.`,
             sourceName: plan.baseSourceName,
             refused: measureRefusalKey(
                plan.baseSourceID,
@@ -453,6 +362,76 @@ function rollupBuildCopies(
       }
    }
    return { files, refused };
+}
+
+/**
+ * The database rollups whose base is persisted and whose base's table they
+ * cannot be built from, each refused at plan time with which upstream and
+ * why, since a rollup is never built by recomputing its base from raw, in
+ * any build:
+ *
+ *  - an upstream declared `storage=`, whose table lives in a storage
+ *    destination a build in the warehouse cannot read
+ *    (`upstream_table_unusable`);
+ *  - a base read through a build copy ({@link readsBuildCopy}): a
+ *    given-reading term the base re-applies at read (`reads_given` on the
+ *    base's rows, refused as `inherited_where_with_given`) or a private
+ *    grain dimension (`hidden_field`), which the base's table cannot serve
+ *    a rollup grouped from it exactly.
+ *
+ * A rollup over a base no persisted source is under is not a downstream,
+ * and builds from its rows as planned. A `storage=` rollup is unchanged.
+ */
+function strictRollupRefusals(
+   plans: readonly RollupVariantPlan[],
+   modelDef: unknown,
+): (RollupRefusal & { plan: RollupVariantPlan })[] {
+   const map = SourceMap.of(modelDef);
+   const out: (RollupRefusal & { plan: RollupVariantPlan })[] = [];
+   for (const plan of plans) {
+      if (plan.storage !== undefined) continue;
+      const base = map.node(plan.baseSourceID)?.def;
+      if (base === undefined) continue;
+      const upstreams = reachedUpstreams(base, modelDef, map);
+      if (upstreams.length === 0) continue;
+      const stored = storedElsewhereReason(upstreams);
+      let why: string | undefined;
+      let reason: RefusedReason | undefined;
+      if (stored !== undefined) {
+         why = stored;
+         reason = UPSTREAM_TABLE_UNUSABLE_REASON;
+      } else if ((plan.readTimeTerms ?? []).length > 0) {
+         why =
+            `its base reads a given in a term it re-applies at read, so its ` +
+            `upstream '${upstreams[0].name}''s table holds rows the rollup ` +
+            `cannot be grouped from exactly, and a rollup is never built by ` +
+            `recomputing its base from raw`;
+         reason = "inherited_where_with_given";
+      } else if ((plan.privateGrain ?? []).length > 0) {
+         why =
+            `its grain reads ${plan.privateGrain!.map((g) => `'${g}'`).join(", ")}, ` +
+            `which its upstream '${upstreams[0].name}' keeps private, so ` +
+            `its table cannot be grouped from exactly, and a rollup is never ` +
+            `built by recomputing its base from raw`;
+         reason = "hidden_field";
+      }
+      if (why === undefined || reason === undefined) continue;
+      out.push({
+         plan,
+         tier: "unservable",
+         code: ROLLUP_NOT_BUILT_CODE,
+         message: `${rollupLabel(plan)} is not built, so its measures are served live: ${why}.`,
+         sourceName: plan.baseSourceName,
+         refused: measureRefusalKey(
+            plan.baseSourceID,
+            plan.baseDeclaredName,
+            undefined,
+            reason,
+            { grain: plan.grainDimensions, storage: plan.storage },
+         ),
+      });
+   }
+   return out;
 }
 
 /** Where the rollup companion for `modelPath` lives, as an absolute URL. */
@@ -526,6 +505,13 @@ export async function tryCompileRollupCompanion(args: {
       planned.plans = planned.plans.filter(
          (p) => !copies.refused.some((r) => r.plan === p),
       );
+      // Classified once, here: a database rollup over a persisted base is
+      // built from its base's table, or refused, in every build.
+      const strict = strictRollupRefusals(planned.plans, args.modelDef);
+      refused = [...refused, ...strict];
+      planned.plans = planned.plans.filter(
+         (p) => !strict.some((r) => r.plan === p),
+      );
       const text = generateRollupBuildFile(
          planned.plans,
          path.basename(args.modelPath),
@@ -555,14 +541,24 @@ export async function tryCompileRollupCompanion(args: {
       await compileRollupKeyChecks(planned.plans, materializer, args.modelPath);
       const overStored = overStoredBaseNotes(
          SourceMap.of(args.modelDef),
+         args.modelDef,
          planned.plans,
          url.href,
          modelFile,
          args.materialized,
       );
-      let overStoredBases:
-         | Promise<ReadonlyMap<string, OverStoredBase>>
-         | undefined;
+      const overStoredBases = await compileOverStoredBases({
+         files,
+         modelDef: args.modelDef,
+         modelPath: args.modelPath,
+         modelFile,
+         companionURL: url,
+         text,
+         plans: planned.plans,
+         copies: copies.files,
+         overStored,
+         materialized: args.materialized,
+      });
       return {
          generated: {
             plans: planned.plans,
@@ -570,19 +566,7 @@ export async function tryCompileRollupCompanion(args: {
             materializer,
             runtime,
             text,
-            overStoredBases: () =>
-               (overStoredBases ??= compileOverStoredBases({
-                  files,
-                  modelDef: args.modelDef,
-                  modelPath: args.modelPath,
-                  modelFile,
-                  companionURL: url,
-                  text,
-                  plans: planned.plans,
-                  copies: copies.files,
-                  overStored,
-                  materialized: args.materialized,
-               })),
+            overStoredBases,
             overStoredCandidates: overStored.rollups,
             storedBaseBuilds: storedBaseBuildsOf(
                SourceMap.of(args.modelDef),
@@ -670,7 +654,7 @@ async function compileOverStoredBases(args: {
             {
                modelPath: args.modelPath,
                base: name,
-               error: error instanceof Error ? error.message : String(error),
+               code: errorCodeOf(error),
             },
          );
          stored.delete(name);
@@ -689,7 +673,7 @@ async function compileOverStoredBases(args: {
          "The rollups over #(materialize) bases build from the warehouse: their companion over the bases' stored tables did not compile",
          {
             modelPath: args.modelPath,
-            error: error instanceof Error ? error.message : String(error),
+            code: errorCodeOf(error),
          },
       );
       out.clear();
@@ -745,18 +729,33 @@ async function compileOverStoredBases(args: {
             p.baseDeclaredName,
          ]),
       );
+      const baseIDOf = new Map(
+         args.plans.map((p) => [
+            `${p.rollupSourceName}@${url.href}`,
+            p.baseSourceID,
+         ]),
+      );
       for (const source of sources) {
          if (!overStored.rollups.has(source.sourceID)) continue;
          const base = baseOf.get(source.sourceID) as string;
          if (!overStored.stored.has(base)) {
-            out.set(source.sourceID, { source });
+            out.set(source.sourceID, {
+               source,
+               upstreamSourceIDs: [baseIDOf.get(source.sourceID) as string],
+            });
             continue;
          }
          const baseBuildSource = copies.has(base)
             ? buildSources.get(base)
             : undefined;
          if (baseBuildSource) {
-            out.set(source.sourceID, { source, baseBuildSource });
+            const rerootedSourceID = overStored.stored.get(base)!.plan.sourceID;
+            out.set(source.sourceID, {
+               source,
+               baseBuildSource,
+               rerootedSourceID,
+               upstreamSourceIDs: [rerootedSourceID],
+            });
          }
       }
    }
@@ -768,7 +767,7 @@ function warnWarehouse(modelPath: string, error: unknown): void {
       "The rollups of a model build from the warehouse: their companion over the bases' stored tables did not compile",
       {
          modelPath,
-         error: error instanceof Error ? error.message : String(error),
+         code: errorCodeOf(error),
       },
    );
 }
@@ -840,7 +839,7 @@ export async function compileParentKeyChecks(
                {
                   source: name,
                   keyColumn,
-                  error: error instanceof Error ? error.message : String(error),
+                  code: errorCodeOf(error),
                },
             );
             return undefined;
@@ -898,8 +897,113 @@ export async function compileParentKeyChecks(
    }
 }
 
+/** A joined source a grain join key check can read by name (see {@link compileGrainJoinKeyChecks}). */
+export interface GrainJoinKeySource {
+   /** Its name in the model `compile` compiles against. */
+   name: string;
+   connectionName: string | undefined;
+   /** Every sourceID it reads (`reachableSourceIDs`), itself included. */
+   reads(): Iterable<string>;
+   compile: (text: string) => Promise<string>;
+}
+
 /**
- * Compile each rollup's key check (known limitation 29, see
+ * Attach to each rollup in `plans` the key check of each join_one its grain
+ * reads (`RollupVariantPlan.joinOneGrain`, `grainJoinKeyChecks`), compiled
+ * once per joined source and key by its `compile` (the author's model that
+ * names the source), so it reads the joined source as a query of it does,
+ * its own `where:` included. No check, and a query that reads none of the
+ * join's fields answers live, for a join that is:
+ *
+ *  - `uncovered` (`joinOneGrain`): the build joins past it for the grain,
+ *    through another join no check of this one covers;
+ *  - keyed on anything but one column of the joined source, or on a source
+ *    no model names (an inline `extend`), which a query by name would not
+ *    read as the join does;
+ *  - over a source that reads a table the run stores (`stored`), whose rows
+ *    the build may have joined at another time than the check reads;
+ *  - one whose check does not compile, or reads a given (the compiler
+ *    refuses it), logged.
+ */
+export async function compileGrainJoinKeyChecks(
+   plans: Iterable<RollupVariantPlan>,
+   joinsOf: (baseSourceID: string) => readonly SourceJoin[],
+   sourceOf: (sourceID: string) => GrainJoinKeySource | undefined,
+   stored: ReadonlySet<string>,
+): Promise<void> {
+   const compiled = new Map<string, Promise<string | undefined>>();
+   for (const plan of plans) {
+      if (plan.variant !== true) continue;
+      const checks: GrainJoinKeyCheck[] = [];
+      for (const { join, uncovered } of plan.joinOneGrain ?? []) {
+         if (uncovered) {
+            logger.info(
+               "A #(rollup) rollup's grain join key is not checked; queries that read nothing through the join are answered live",
+               {
+                  rollup: plan.rollupSourceName,
+                  join,
+                  reason: "the build joins past it, through another join",
+               },
+            );
+            continue;
+         }
+         const j = joinsOf(plan.baseSourceID).find(
+            (x) => x.name === join && x.relationship === "one",
+         );
+         const source = j?.sourceID ? sourceOf(j.sourceID) : undefined;
+         const why =
+            j?.sourceID === undefined || j.keyColumn === undefined
+               ? "its join is not keyed on one column of a declared source"
+               : source === undefined
+                 ? "no model names the joined source"
+                 : [...source.reads()].some((id) => stored.has(id))
+                   ? "the joined source reads a table the run stores"
+                   : undefined;
+         if (why !== undefined || !j?.sourceID || !j.keyColumn || !source) {
+            logger.info(
+               "A #(rollup) rollup's grain join key is not checked; queries that read nothing through the join are answered live",
+               { rollup: plan.rollupSourceName, join, reason: why },
+            );
+            continue;
+         }
+         const { sourceID, keyColumn } = j;
+         const key = `${sourceID}\u0000${keyColumn}`;
+         let sql = compiled.get(key);
+         if (sql === undefined) {
+            sql = source
+               .compile(grainJoinKeyCheckQuery(source.name, keyColumn))
+               .catch((error) => {
+                  logger.warn(
+                     "A #(rollup) rollup's grain join key check did not compile; queries that read nothing through the join are answered live",
+                     {
+                        rollup: plan.rollupSourceName,
+                        join,
+                        source: source.name,
+                        keyColumn,
+                        code: errorCodeOf(error),
+                     },
+                  );
+                  return undefined;
+               });
+            compiled.set(key, sql);
+         }
+         const text = await sql;
+         if (text === undefined) continue;
+         checks.push({
+            join,
+            sourceID,
+            keyColumn,
+            connectionName: source.connectionName,
+            sql: text,
+         });
+      }
+      if (checks.length > 0) plan.grainJoinKeyChecks = checks;
+      else delete plan.grainJoinKeyChecks;
+   }
+}
+
+/**
+ * Compile each rollup's key check (see
  * `rollupKeyCheckQuery`) against the companion, onto its plan. A check that
  * does not compile is left off, logged: its rollup's join_one is then never
  * known unique, and the join-to-rollup branch declines it.
@@ -920,7 +1024,7 @@ async function compileRollupKeyChecks(
          logger.warn("A #(rollup) rollup's key check did not compile", {
             modelPath,
             rollup: plan.rollupSourceName,
-            error: error instanceof Error ? error.message : String(error),
+            code: errorCodeOf(error),
          });
       }
    }
