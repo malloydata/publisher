@@ -824,6 +824,7 @@ export class ServedCopyServe {
          !gateDeclaringSourceResolves(
             copyStruct as never,
             compiled.modelDef as never,
+            (url) => this.host.siblingModelDef?.(url) as ModelDef | undefined,
          )
       );
    }
