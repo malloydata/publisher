@@ -67,6 +67,7 @@ import {
 import { fileURLToPath, pathToFileURL } from "url";
 import { findSourceByOwnAnnotationIdentity } from "./gate_classification";
 import { parseAuthorizeAnnotation } from "./authorize";
+import { ACCESS_FILTER_ROUTE } from "./authorize_routes";
 import { sameNotePosition } from "./annotations";
 import { hiddenAccess } from "./governance/ir/compiled_model";
 import type { InheritedFilterReason } from "./inherited_filter_reasons";
@@ -829,23 +830,27 @@ function findNoteOwner(
 }
 
 /**
- * Whether `note` is an `#(access_filter)`/`#(authorize)` gate annotation, the
- * only kind the owner search may consider: a derived source's own render tag
- * or `#(doc)` would otherwise resolve as the "owner" and make a cross-file
- * misbind look self-contained. A malformed annotation is just not a gate note
- * here; load-time validation refuses it elsewhere.
+ * Whether `note` is an `#(access_filter)` row-filter annotation, the only kind
+ * the owner search may consider, because the owner it finds is where a
+ * grafted ROW FILTER was written. A derived source's own render tag or
+ * `#(doc)` would otherwise resolve as the "owner" and make a cross-file
+ * misbind look self-contained, and so would an `#(authorize)` lock: a lock
+ * written on the entry point, or on any source nearer than the filter, is not
+ * where the filter was written, and taking it as the owner compares a rebound
+ * source with itself. A malformed annotation is just not a gate note here;
+ * load-time validation refuses it elsewhere.
  */
-function isGateNote(note: NoteLike): boolean {
+function isRowFilterNote(note: NoteLike): boolean {
    try {
-      return parseAuthorizeAnnotation(note.text) !== null;
+      return parseAuthorizeAnnotation(note.text)?.route === ACCESS_FILTER_ROUTE;
    } catch {
       return false;
    }
 }
 
 /**
- * The struct that declared `struct`'s gate: {@link findNoteOwner} over its
- * gate notes at every level, then the structural walk
+ * The struct that declared `struct`'s row filter: {@link findNoteOwner} over its
+ * row-filter notes at every level, then the structural walk
  * ({@link nextDerivationLink}; a `query_source` has no `annotations` at all),
  * then a sibling compile ({@link findSiblingAnnotationDeclaringSource}), then the
  * composite member Malloy resolved.
@@ -855,10 +860,14 @@ function findAnnotationDeclaringSource(
    modelDef: ModelDef,
    resolveSibling?: SiblingModelDefResolver,
 ): SourceDef | undefined {
-   const notes = allAnnotationNotes(struct.annotations).filter(isGateNote);
+   const notes = allAnnotationNotes(struct.annotations).filter(isRowFilterNote);
    const viaNotes = findNoteOwner(notes, modelDef);
    if (viaNotes) return viaNotes;
-   const ancestor = firstDerivationAncestor(struct, modelDef, ownsGateNote);
+   const ancestor = firstDerivationAncestor(
+      struct,
+      modelDef,
+      ownsRowFilterNote,
+   );
    if (ancestor) return ancestor;
    for (const note of notes) {
       const sibling = findSiblingAnnotationDeclaringSource(
@@ -874,7 +883,7 @@ function findAnnotationDeclaringSource(
 }
 
 /**
- * Whether the struct that declared `struct`'s gate can be resolved in
+ * Whether the struct that declared `struct`'s row filter can be resolved in
  * `modelDef`, without a sibling compile: the check
  * {@link assertGraftedGateBindsToDeclaringSource} makes before it grafts, so a
  * candidate compile (the served copy) can decline a query whose gate would
@@ -887,9 +896,9 @@ export function gateDeclaringSourceResolves(
    return findAnnotationDeclaringSource(struct, modelDef) !== undefined;
 }
 
-/** Whether `struct` itself, not an ancestor, carries a gate note. */
-function ownsGateNote(struct: SourceDef): boolean {
-   return ownLevelNotes(struct.annotations).some(isGateNote);
+/** Whether `struct` itself, not an ancestor, carries a row-filter note. */
+function ownsRowFilterNote(struct: SourceDef): boolean {
+   return ownLevelNotes(struct.annotations).some(isRowFilterNote);
 }
 
 /**
@@ -904,8 +913,8 @@ function findCompositeMemberDeclaringSource(
 ): SourceDef | undefined {
    const member = resolveCompositeResolvedBase(struct);
    if (!member) return undefined;
-   if (ownsGateNote(member)) return member;
-   return firstDerivationAncestor(member, modelDef, ownsGateNote);
+   if (ownsRowFilterNote(member)) return member;
+   return firstDerivationAncestor(member, modelDef, ownsRowFilterNote);
 }
 
 /**
