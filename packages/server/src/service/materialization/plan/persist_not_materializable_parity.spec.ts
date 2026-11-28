@@ -303,7 +303,7 @@ describe("persist-not-materializable: parameterized sources are never malformed"
       });
    });
 
-   it("#(materialize) on an unbound parameterized table source: refused at plan, not malformed", async () => {
+   it("#(materialize) on an unbound parameterized table source: refused free_parameter, not malformed", async () => {
       expect(
          outcome(
             await plan(
@@ -315,7 +315,7 @@ describe("persist-not-materializable: parameterized sources are never malformed"
          findings: [],
          gate: "",
          planned: [],
-         refused: ["s: generated_build_failed"],
+         refused: ["s: free_parameter"],
          omitted: [],
       });
    });

@@ -21,6 +21,10 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — `#(materialize)` on a parameterized source is refused `free_parameter`
+
+**[fix] A `#(materialize)` on a source with an unbound parameter is refused `free_parameter`, which says why.** For example, `#(materialize) source: s(x::number) is duckdb.table('t.csv')`. Such a source is a template instantiated per query, so there is no single relation to store. It was refused `generated_build_failed`, which reads as a Publisher failure, after its build companion failed to compile. It is now refused at plan, before anything compiles, as `free_parameter`, the reason a `storage=` `#@ persist` on an unbound parameterized source already uses. The source still answers live, as before, and the load does not fail. **Who is affected:** a `#(materialize)` on a parameterized source; its entry in `refusedSources` changes reason. **What to do:** to store it, bind the parameter in a source that extends it, and put `#(materialize)` on that source.
+
 ## [Unreleased] — one model file's planning failure no longer blanks the package's build plan
 
 **[fix] A failure while planning one model file now costs only what that file plans in the leg that failed.** A package's build plan is collected model file by model file, and each file is planned by several legs: the `#(materialize)` companion, persisted views and queries, rollups, and the `#@ persist` sources. Until now an unexpected error in one file's legs (the `#@ persist` leg had no containment at all) failed the whole package's plan: nothing in the package was built or bound, and the build-plan endpoint answered 409 `BUILD_PLAN_UNAVAILABLE`. Every leg is now contained:

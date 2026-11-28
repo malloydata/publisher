@@ -44,6 +44,7 @@ import {
    ENV_REFERENCE_REASON,
    tableNameProblem,
 } from "./persist_annotation_validation";
+import { unboundParameterNamesOf } from "./persist_source_fields";
 import { declaredNotes } from "../../governance/ir/declared_notes";
 import {
    routeOfNote,
@@ -1354,6 +1355,8 @@ function planSource(
    }
    const invalid = invalidValuesOf(declaration);
    if (invalid) return invalid;
+   const free = freeParameterRefusal(def);
+   if (free) return free;
    const inlined = inlinedJoinsOf(def, declaration, ctx.map);
    if (inlined instanceof Declined) return inlined;
    const stored = storedColumnsOf(def, inlined, ctx);
@@ -1548,6 +1551,34 @@ function invalidValuesOf(declaration: ReadDeclaration): Declined | undefined {
       });
    }
    return undefined;
+}
+
+/**
+ * The refusal of a source with a parameter left unbound (`free_parameter`):
+ * a parameterized source is a template instantiated per query, so there is
+ * no single relation to store. Fail-closed: a parameter surface that cannot
+ * be read refuses it too. A valid declaration that cannot be built, so it is
+ * refused, never malformed.
+ */
+function freeParameterRefusal(def: PlannedDef): Declined | undefined {
+   let unbound: string[];
+   try {
+      unbound = unboundParameterNamesOf(def);
+   } catch (error) {
+      return new Declined(
+         `its parameter surface could not be determined (${error instanceof Error ? error.message : String(error)}), ` +
+            "so it cannot be proven to have no free parameter",
+         { refused: "free_parameter" },
+      );
+   }
+   if (unbound.length === 0) return undefined;
+   return new Declined(
+      `it has unbound parameter(s) ${unbound.map((p) => `'${p}'`).join(", ")}: ` +
+         "a source with a free parameter is a template instantiated per query, " +
+         "so there is no single relation to store; bind the parameter to a " +
+         "constant in a source that extends it, and materialize that source",
+      { refused: "free_parameter" },
+   );
 }
 
 /** The joins a declaration's `inline=` names, resolved against the source. */
