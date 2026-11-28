@@ -51,7 +51,8 @@ two unrelated sources that compile to one address never pass as E1.
    {
       "sourceID": "ext@<pkg>/m.malloy",
       "class": "E1_inherited_only_left_plan",
-      "detail": "…"
+      "detail": "…",
+      "digest": "<sha256 of the whole difference>"
    }
 ]
 ```
@@ -64,19 +65,19 @@ releases. Log lines go to stderr.
 **Classes.** Each difference is one of the changes the native `#@ persist`
 planner is expected to make, or `unexpected`:
 
-| `class`                                  | The expected difference                                                                                                                     |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `E1_inherited_only_left_plan`            | a base-only `persist` source that extends a source both plans hold at its address; or a downstream's edge to it that moved to that source   |
-| `E2_materialize_on_inherited_planned`    | an `inherited_persist` refusal now planned as a `#(materialize)` chain over its base's table                                                |
-| `E3_shared_address_advisory_gone`        | `persist-incremental-shared-address` gone for an address an E1 source shared                                                                |
-| `E4_omission_code_renamed`               | `v1_build_companion_failed` now reported as `persist_companion_failed`                                                                      |
-| `E5_not_materializable_on_declarer_only` | a `persist-not-materializable` finding gone from a source that extends a declarer whose finding is unchanged, the load failing either way   |
-| `E6_base_unrefused`                      | a source refused only for another source at its address with the same reason (the refusal's `sharedWith`), which left the plan; now planned |
-| `E7_persist_over_materialize_planned`    | a `storage=` `#@ persist` over a `#(materialize)` table, once refused `upstream_table_unusable`, now planned                                |
-| `E8_sql_upstream_stored`                 | a new edge to a persisted `.sql()` source, or a refusal at plan whose message names one the candidate plans                                 |
-| `E9_preaggregate_warning_text`           | only the text of a `deprecated-preaggregate-annotation` warning changed: same code, subject and tier                                        |
-| `E10_declaring_file_layers`              | a source another file imports whose freshness, `queryMetadata` or gate outcome moved (to its declaring file's `##` layers)                  |
-| `unexpected`                             | anything else: a moved address, key, SQL, name or edge, a changed reason, a new or missing finding, a one-sided load failure                |
+| `class`                                  | The expected difference                                                                                                                                                                                                        |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `E1_inherited_only_left_plan`            | a base-only `persist` source that extends a source both plans hold at its address; or a downstream's edge to it that moved to that source                                                                                      |
+| `E2_materialize_on_inherited_planned`    | an `inherited_persist` refusal now planned as a `#(materialize)` chain over its base's table                                                                                                                                   |
+| `E3_shared_address_advisory_gone`        | `persist-incremental-shared-address` gone for an address an E1 source shared                                                                                                                                                   |
+| `E4_omission_code_renamed`               | `v1_build_companion_failed` now reported as `persist_companion_failed`                                                                                                                                                         |
+| `E5_not_materializable_on_declarer_only` | a `persist-not-materializable` finding gone from a source that extends a declarer whose finding is unchanged, the load failing either way                                                                                      |
+| `E6_base_unrefused`                      | a source refused only for another source at its address with the same reason (the refusal's `sharedWith`), which left the plan; now planned                                                                                    |
+| `E7_persist_over_materialize_planned`    | a `storage=` `#@ persist` over a `#(materialize)` table, once refused `upstream_table_unusable`, now planned                                                                                                                   |
+| `E8_sql_upstream_stored`                 | a new edge to a persisted `.sql()` source, or a refusal at plan whose message names one the candidate plans                                                                                                                    |
+| `E9_preaggregate_warning_text`           | only the text of a `deprecated-preaggregate-annotation` warning changed: same code, subject and tier                                                                                                                           |
+| `E10_declaring_file_layers`              | a persisted source another file imports whose freshness or `queryMetadata` moved, where that importer's `##` layer text for the fact differs from the declaring file's; never a gate move, and never a freshness that loosened |
+| `unexpected`                             | anything else: a moved address, key, SQL, name or edge, a changed reason, a new or missing finding, a one-sided load failure                                                                                                   |
 
 **Only across the planner change.** Each snapshot records `persistLeg`, the
 planner that planned its `#@ persist` sources (`v1`, Malloy core's walk; `v2`,
@@ -91,8 +92,12 @@ which tables are planned and how they are addressed, so a flip gate runs the
 diff once per profile.
 
 **Hand-accepted rows.** `--allow` names a JSON list of
-`{sourceID, class, detail}`. A row that matches an entry exactly is printed with
-`"accepted": true` and does not fail the diff: a reviewed change that no class
+`{package, sourceID, class, digest}` (`package` is the fixture's
+`publisher.json` name, `digest` as the row prints it; a `detail` may be kept
+for the reader and is not matched). A row matching an entry on all four is
+printed with `"accepted": true` and does not fail the diff. The digest covers
+the whole difference, not the cut detail, and the package keeps one fixture's
+acceptance from matching another's row: a reviewed change that no class
 describes, such as a refusal reason that moved between a pinned release and the
 base commit.
 

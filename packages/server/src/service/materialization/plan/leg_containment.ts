@@ -54,6 +54,8 @@ interface ContainedParts {
 function journaled<T>(record: Record<string, T>): {
    proxy: Record<string, T>;
    undo(): void;
+   /** Each key written, with the value the leg left there. */
+   written(): Record<string, T>;
 } {
    const prior = new Map<string, { had: boolean; value: T | undefined }>();
    const note = (key: string | symbol) => {
@@ -79,6 +81,14 @@ function journaled<T>(record: Record<string, T>): {
    });
    return {
       proxy,
+      written: () =>
+         Object.fromEntries(
+            [...prior.keys()]
+               .filter((key) =>
+                  Object.prototype.hasOwnProperty.call(record, key),
+               )
+               .map((key) => [key, record[key]]),
+         ),
       undo: () => {
          for (const [key, { had, value }] of prior) {
             if (had) record[key] = value as T;
@@ -96,7 +106,7 @@ interface Checkpoint {
     * that read it went on to plan), the dropped `#@ persist` sources that go
     * with those findings, and the model's load-failure lines.
     */
-   restore(): void;
+   restore(): Record<string, unknown>;
    /** Keep what the leg wrote. */
    release(): void;
 }
@@ -134,6 +144,7 @@ export function checkpointParts(parts: ContainedParts): Checkpoint {
       release,
       restore: () => {
          release();
+         const planned = tables.written();
          tables.undo();
          persistedViews.undo();
          stringCapabilityReads.undo();
@@ -146,6 +157,7 @@ export function checkpointParts(parts: ContainedParts): Checkpoint {
             ...findings.filter((f) => f.tier === "malformed"),
          );
          parts.accessReads = accessReads;
+         return planned;
       },
    };
 }
@@ -176,7 +188,16 @@ interface PlanLeg {
 /** How a contained leg came out. */
 export type LegOutcome<T> =
    | { ok: true; value: T }
-   | { ok: false; failure: CompanionFailure; omitted: Omission[] };
+   | {
+        ok: false;
+        failure: CompanionFailure;
+        omitted: Omission[];
+        /**
+         * The tables the leg had planned when it threw, taken back: what an
+         * invalid declaration on one of them is still read from.
+         */
+        rolledBack: Record<string, unknown>;
+     };
 
 /**
  * Run `leg` over `parts`. When it throws, `parts` is restored to the
@@ -195,7 +216,7 @@ export async function runContainedLeg<T>(
       checkpoint.release();
       return { ok: true, value };
    } catch (error) {
-      checkpoint.restore();
+      const rolledBack = checkpoint.restore();
       (leg.caches ?? []).forEach((cache, i) => {
          for (const key of [...cache.keys()]) {
             if (!cached[i].has(key)) cache.delete(key);
@@ -216,6 +237,11 @@ export async function runContainedLeg<T>(
             names: undefined,
          });
       }
-      return { ok: false, failure: companionFailure(leg.kind, error), omitted };
+      return {
+         ok: false,
+         failure: companionFailure(leg.kind, error),
+         omitted,
+         rolledBack,
+      };
    }
 }

@@ -18,6 +18,7 @@
  * changes a clean diff is the empty list.
  */
 
+import { createHash } from "crypto";
 import type {
    PlanSnapshot,
    SnapshotFinding,
@@ -45,8 +46,18 @@ export type DiffClass = (typeof DIFF_CLASSES)[number];
 export interface DiffRow {
    sourceID: string;
    class: DiffClass;
+   /** What differs, for a person: long values are cut. */
    detail: string;
+   /**
+    * A digest of the whole difference (sourceID, class and the detail with
+    * no value cut), which a hand-accepted row matches: two differences that
+    * share a cut detail never share a digest.
+    */
+   digest?: string;
 }
+
+/** A row while it is built: its detail with no value cut, for its digest. */
+type BuildingRow = DiffRow & { full?: string };
 
 /** The facts compared on a source both plans hold, each a move when it differs. */
 const SOURCE_FACTS: (keyof SnapshotSource)[] = [
@@ -77,7 +88,6 @@ const SOURCE_FACTS: (keyof SnapshotSource)[] = [
 const LAYERED_FACTS = new Set<keyof SnapshotSource>([
    "freshness",
    "queryMetadata",
-   "gate",
 ]);
 
 const same = (a: unknown, b: unknown) =>
@@ -88,7 +98,7 @@ export function diffPlans(
    base: PlanSnapshot,
    candidate: PlanSnapshot,
 ): DiffRow[] {
-   const rows: DiffRow[] = [];
+   const rows: BuildingRow[] = [];
    if (base.loadFailed !== candidate.loadFailed) {
       rows.push({
          sourceID: "",
@@ -121,12 +131,21 @@ export function diffPlans(
          row.class = "unexpected";
       }
    }
-   return rows.sort(
-      (a, b) =>
-         a.sourceID.localeCompare(b.sourceID) ||
-         a.class.localeCompare(b.class) ||
-         a.detail.localeCompare(b.detail),
-   );
+   return rows
+      .map(({ full, ...row }) => ({
+         ...row,
+         digest: createHash("sha256")
+            .update(
+               JSON.stringify([row.sourceID, row.class, full ?? row.detail]),
+            )
+            .digest("hex"),
+      }))
+      .sort(
+         (a, b) =>
+            a.sourceID.localeCompare(b.sourceID) ||
+            a.class.localeCompare(b.class) ||
+            a.detail.localeCompare(b.detail),
+      );
 }
 
 /** Whether `rows` holds only expected classes. */
@@ -145,14 +164,28 @@ function extendsChain(
    name: string,
 ): string[] {
    const declarations = s.declarations ?? {};
-   const baseOf = (n: string, f: string | undefined) =>
-      (f !== undefined ? declarations[`${f}#${n}`] : undefined) ??
-      Object.entries(declarations).find(([k]) => k.endsWith(`#${n}`))?.[1];
+   const imports = s.imports ?? {};
+   // A name resolves in the file that uses it, else in a file it imports
+   // (transitively), never in an unrelated file.
+   const baseOf = (n: string, f: string) => {
+      const seen = new Set<string>();
+      const queue = [f];
+      while (queue.length > 0) {
+         const g = queue.shift()!;
+         if (seen.has(g)) continue;
+         seen.add(g);
+         const found = declarations[`${g}#${n}`];
+         if (found !== undefined) return { base: found, file: g };
+         queue.push(...(imports[g] ?? []));
+      }
+      return undefined;
+   };
+   if (file === undefined) return [];
    const chain: string[] = [];
-   let at: string | undefined = baseOf(name, file);
-   while (at !== undefined && !chain.includes(at) && at !== name) {
-      chain.push(at);
-      at = baseOf(at, undefined);
+   let at = baseOf(name, file);
+   while (at !== undefined && !chain.includes(at.base) && at.base !== name) {
+      chain.push(at.base);
+      at = baseOf(at.base, at.file);
    }
    return chain;
 }
@@ -278,24 +311,22 @@ function diffSource(
    c: SnapshotSource,
    base: PlanSnapshot,
    candidate: PlanSnapshot,
-   rows: DiffRow[],
+   rows: BuildingRow[],
    e1: InheritedOnly,
 ): void {
    // A source another file imports: under the native planner it takes its
    // declaring file's layers, not the last importer's.
-   const imported =
-      b.origin === "persist" &&
-      b.modelPath !== undefined &&
-      (base.importedFiles ?? []).includes(b.modelPath);
    for (const fact of SOURCE_FACTS) {
       if (!same(b[fact], c[fact])) {
          rows.push({
             sourceID: id,
             class:
-               imported && LAYERED_FACTS.has(fact)
+               LAYERED_FACTS.has(fact) &&
+               movedToDeclaringLayers(base, b, c, fact)
                   ? "E10_declaring_file_layers"
                   : "unexpected",
             detail: `${fact} moved: ${short(b[fact])} -> ${short(c[fact])}`,
+            full: `${fact} moved: ${whole(b[fact])} -> ${whole(c[fact])}`,
          });
       }
    }
@@ -477,7 +508,7 @@ const modelOf = (f: SnapshotFinding) =>
 function diffFindings(
    base: PlanSnapshot,
    candidate: PlanSnapshot,
-   rows: DiffRow[],
+   rows: BuildingRow[],
    e1: InheritedOnly,
 ): void {
    const b = new Map(base.findings.map((f) => [findingKey(f), f]));
@@ -532,6 +563,7 @@ function diffFindings(
          sourceID: subjectOf(f),
          class: "unexpected",
          detail: `finding on the base only: [${f.code}] ${short(f.message)}`,
+         full: `finding on the base only: [${f.code}] ${f.message}`,
       });
    }
    for (const f of onlyCandidate) {
@@ -540,6 +572,7 @@ function diffFindings(
          sourceID: subjectOf(f),
          class: "unexpected",
          detail: `finding on the candidate only: [${f.code}] ${short(f.message)}`,
+         full: `finding on the candidate only: [${f.code}] ${f.message}`,
       });
    }
 }
@@ -589,6 +622,73 @@ function storageOf(s: SnapshotSource): string | undefined {
    return fields?.storage;
 }
 
+/** A value whole, for a row's digest. */
+function whole(value: unknown): string {
+   return typeof value === "string"
+      ? value
+      : (JSON.stringify(value) ?? "absent");
+}
+
+/**
+ * E10: `fact` (freshness or queryMetadata) moved on a persisted source that
+ * another file imports, and that importer's `##` layer text for the fact
+ * differs from the declaring file's, so the native planner reading the
+ * declaring file's layers rather than the importer's explains the move. A
+ * freshness that loosened is never explained this way.
+ */
+function movedToDeclaringLayers(
+   base: PlanSnapshot,
+   b: SnapshotSource,
+   c: SnapshotSource,
+   fact: keyof SnapshotSource,
+): boolean {
+   const declaring = b.modelPath;
+   if (b.origin !== "persist" || declaring === undefined) return false;
+   const layers = base.layers ?? {};
+   const own = layers[declaring]?.[fact as "freshness" | "queryMetadata"];
+   if (own === undefined) return false;
+   const importerDiffers = Object.entries(base.imports ?? {}).some(
+      ([importer, imported]) =>
+         importer !== declaring &&
+         imported.includes(declaring) &&
+         layers[importer]?.[fact as "freshness" | "queryMetadata"] !== own,
+   );
+   if (!importerDiffers) return false;
+   return fact !== "freshness" || !freshnessLoosened(b.freshness, c.freshness);
+}
+
+/** A duration string (`90s`, `15m`, `24h`, `7d`, `2w`) in seconds, or undefined. */
+function durationSeconds(text: unknown): number | undefined {
+   const m = /^\s*(\d+(?:\.\d+)?)\s*([smhdw])\s*$/.exec(String(text ?? ""));
+   if (!m) return undefined;
+   const unit = { s: 1, m: 60, h: 3600, d: 86400, w: 604800 }[m[2]]!;
+   return Number(m[1]) * unit;
+}
+
+/**
+ * Whether a freshness moved looser: a window that grew or was dropped (or
+ * cannot be compared), or a fallback that serves staler answers
+ * (`fail` and `live` never serve stale rows; `stale_ok` does).
+ */
+function freshnessLoosened(before: unknown, after: unknown): boolean {
+   const b = (before ?? {}) as { window?: string; fallback?: string };
+   const a = (after ?? {}) as { window?: string; fallback?: string };
+   if (b.window !== undefined) {
+      const was = durationSeconds(b.window);
+      const now = durationSeconds(a.window);
+      if (was === undefined || now === undefined || now > was) return true;
+   }
+   const rank = (f: string | undefined) =>
+      f === undefined ? undefined : f === "stale_ok" ? 0 : 1;
+   if (b.fallback !== undefined && a.fallback === undefined) return true;
+   if (a.fallback !== undefined) {
+      const was = rank(b.fallback);
+      const now = rank(a.fallback)!;
+      if (was === undefined ? now === 0 : now < was) return true;
+   }
+   return false;
+}
+
 /** A value for a detail line: short, and never a whole SQL text. */
 function short(value: unknown): string {
    const text = typeof value === "string" ? value : JSON.stringify(value);
@@ -598,26 +698,36 @@ function short(value: unknown): string {
 
 /** A row someone reviewed and accepted by hand, matched exactly. */
 export interface AcceptedRow {
+   /** The package the row is about (its `publisher.json` name). */
+   package: string;
    sourceID: string;
    class: string;
-   detail: string;
+   /** The row's `digest`: the whole difference, not its cut detail. */
+   digest: string;
+   /** The row's detail, for the person reading the file; not matched. */
+   detail?: string;
 }
 
 /**
- * `rows`, each one an `accepted` entry matches exactly (sourceID, class and
- * detail) marked `accepted`: a hand-reviewed difference, such as a planned
- * change between a pinned release and the base commit that no class
- * describes. An accepted row does not fail the diff.
+ * `rows`, each one an `accepted` entry matches exactly (the package, sourceID,
+ * class and digest) marked `accepted`: a hand-reviewed difference, such as a
+ * planned change between a pinned release and the base commit that no class
+ * describes. An accepted row does not fail the diff. The digest covers the
+ * whole difference, and the package keeps one fixture's acceptance from
+ * matching another's row of the same `<pkg>` sourceID.
  */
 export function withAccepted(
    rows: readonly DiffRow[],
    accepted: readonly AcceptedRow[],
+   packageName: string,
 ): (DiffRow & { accepted?: true })[] {
    const keys = new Set(
-      accepted.map((a) => JSON.stringify([a.sourceID, a.class, a.detail])),
+      accepted.map((a) =>
+         JSON.stringify([a.package, a.sourceID, a.class, a.digest]),
+      ),
    );
    return rows.map((r) =>
-      keys.has(JSON.stringify([r.sourceID, r.class, r.detail]))
+      keys.has(JSON.stringify([packageName, r.sourceID, r.class, r.digest]))
          ? { ...r, accepted: true as const }
          : r,
    );
