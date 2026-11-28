@@ -25,7 +25,7 @@
  */
 
 import { declarationSpans, declaredBaseName } from "./declaration_text";
-import { lexAll } from "../../malloy_lexer_core";
+import { lexAll, type Token } from "../../malloy_lexer_core";
 import { doubleQuotedString, identifier } from "../../malloy_text";
 import { offsetOf } from "./malloy_lexer";
 import { detachedNode, type SourceMap, type SourceNode } from "./source_map";
@@ -43,8 +43,8 @@ const MAX_HOPS = 64;
  * A declaration's definition from whichever package model holds it, by
  * sourceID: how the walk reaches an ancestor this model's compiled IR does
  * not hold (a base declared in a file the declaring file imports, which a
- * model importing the declaring file does not see, as Malloy imports are not
- * transitive).
+ * model importing the declaring file does not see unless that file exports
+ * it).
  */
 type DeclarationLookup = (sourceID: string) => unknown;
 
@@ -402,24 +402,25 @@ export function confirmedAncestors(
  * the same way compiled in the file at `ownURL`, and the selective imports
  * that make it so; undefined when it is not proven (review).
  *
- * Each file's top-level names are read exactly ({@link fileBindings}): the
- * sources, queries and givens it declares, each a selective import binds,
- * and each one a whole import's file declares itself (Malloy imports are not
- * transitive, so a name that file imported in turn is not one of them). For
- * every word of the run (a backticked name included):
+ * Each file's top-level names are read exactly ({@link fileScope}): the
+ * sources, queries, givens and types it declares, each a selective import
+ * binds, and each a whole import's file exports, every one followed through
+ * any `export` that re-exports it to the file that declares it. For every
+ * word of the run (a backticked name included):
  *
  *  - a name the ancestor's file binds must bind in the own file to the same
  *    declaration (the same declaring file and declared name), or not at all,
  *    and then the re-root imports it there selectively from the file that
  *    declares it (`import { users } from "users.malloy"`, renamed as the
- *    ancestor's file renames it). The own file declares or imports no such
- *    name anywhere, so the import collides with nothing, and Malloy imports
- *    are not transitive, so no file importing the own file sees it;
+ *    ancestor's file renames it), which must export it. The own file binds
+ *    no such name, so the import collides with nothing, and an imported name
+ *    is exported only by an `export` listing it, which the re-root does not
+ *    write, so no file importing the own file sees it;
  *  - any other word must bind to nothing in the own file either: a field
  *    name the own file happened to declare as a source is refused rather
  *    than reasoned about.
  *
- * A file that does not lex, or that a whole import names and cannot be read,
+ * A file that does not lex, or that an import names and cannot be read,
  * proves nothing. Unproven, the blocks are not carried and the source is
  * served as before (or answers live): a join in the run that bound to
  * another source in the own file would read a table curation or a gate
@@ -433,8 +434,11 @@ function keptRunImports(
    runText: string,
    fileText: (url: string) => string | undefined,
 ): string[] | undefined {
-   const theirs = fileBindings(ancestorText, ancestorURL, fileText);
-   const ours = fileBindings(ownText, ownURL, fileText);
+   const memo = new Map<string, FileScope | undefined>();
+   const scopeOf = (text: string | undefined, url: string) =>
+      text === undefined ? undefined : fileScope(text, url, fileText, memo);
+   const theirs = scopeOf(ancestorText, ancestorURL)?.bindings;
+   const ours = scopeOf(ownText, ownURL)?.bindings;
    if (!theirs || !ours) return undefined;
    const runTokens = lexAll(runText);
    if (!runTokens) return undefined;
@@ -461,6 +465,12 @@ function keptRunImports(
          }
          continue;
       }
+      // The declaring file must offer it, or the import binds nothing.
+      const offered = scopeOf(fileText(want.file), want.file)?.exports;
+      const at = offered?.get(want.name);
+      if (!at || !sameFile(at.file, want.file) || at.name !== want.name) {
+         return undefined;
+      }
       const list = needed.get(want.file) ?? [];
       list.push(
          want.name === word
@@ -483,47 +493,111 @@ interface Binding {
 }
 
 /**
- * Every top-level name the file at `url` binds, to the declaration it reads
- * ({@link keptRunImports}). Undefined when the file, or a file it imports
- * whole, cannot be read or lexed, or one name binds two ways.
+ * What the file at `url` reads and what it gives its importers, each
+ * top-level name to the declaration it reads, as Malloy binds them:
+ *
+ *  - `bindings`: the sources, queries, givens and types it declares; each
+ *    name a selective import takes from its file's exports (renamed as the
+ *    import renames it); and every name a whole import's file exports;
+ *  - `exports`: with an `export { … }` statement, exactly the names it lists,
+ *    each read as the file binds it, so a re-exported import resolves to the
+ *    file that declares it, through any chain of re-exports; without one,
+ *    the names it declares (an imported name is not exported: imports are
+ *    transitive only through an `export`).
  */
-function fileBindings(
+interface FileScope {
+   bindings: Map<string, Binding>;
+   exports: Map<string, Binding>;
+}
+
+/**
+ * The {@link FileScope} of the file at `url`. Undefined when it, or a file it
+ * imports (transitively), cannot be read or lexed, an import takes a name its
+ * file does not export, an export lists a name the file does not bind, the
+ * imports cycle, or one name binds two ways: not proven.
+ */
+function fileScope(
    text: string,
    url: string,
    fileText: (url: string) => string | undefined,
-): Map<string, Binding> | undefined {
+   memo: Map<string, FileScope | undefined> = new Map(),
+): FileScope | undefined {
+   if (memo.has(url)) return memo.get(url);
+   // A file still being read is an import cycle: not proven.
+   memo.set(url, undefined);
+   const scope = readFileScope(text, url, fileText, memo);
+   memo.set(url, scope);
+   return scope;
+}
+
+function readFileScope(
+   text: string,
+   url: string,
+   fileText: (url: string) => string | undefined,
+   memo: Map<string, FileScope | undefined>,
+): FileScope | undefined {
+   const tokens = lexAll(text);
    const imports = topLevelImports(text, url);
-   const declared = namesDeclaredOrImported(text, []);
-   if (!imports || !declared) return undefined;
-   const out = new Map<string, Binding>();
-   const bind = (local: string, b: Binding): boolean => {
-      const had = out.get(local);
-      if (had && (!sameFile(had.file, b.file) || had.name !== b.name)) {
+   if (!tokens || !imports) return undefined;
+   const declared = namesDeclared(tokens);
+   const exported = exportedNames(tokens);
+   if (exported === null) return undefined;
+   const bindings = new Map<string, Binding>();
+   const bind = (local: string, b: Binding | undefined): boolean => {
+      const had = bindings.get(local);
+      if (!b || (had && (!sameFile(had.file, b.file) || had.name !== b.name))) {
          return false;
       }
-      out.set(local, b);
+      bindings.set(local, b);
       return true;
    };
    for (const name of declared)
       if (!bind(name, { file: url, name })) return undefined;
    for (const i of imports) {
-      if (!i.whole) {
-         for (const p of i.pairs) {
-            if (!bind(p.local, { file: i.resolved, name: p.original })) {
-               return undefined;
-            }
-         }
-         continue;
-      }
-      const imported = fileText(i.resolved);
-      const own =
-         imported === undefined
+      const importedText = fileText(i.resolved);
+      const theirs =
+         importedText === undefined
             ? undefined
-            : namesDeclaredOrImported(imported, []);
-      if (!own) return undefined;
-      for (const name of own) {
-         if (!bind(name, { file: i.resolved, name })) return undefined;
+            : fileScope(importedText, i.resolved, fileText, memo);
+      if (!theirs) return undefined;
+      const taken: [string, Binding | undefined][] = i.whole
+         ? [...theirs.exports]
+         : i.pairs.map((p) => [p.local, theirs.exports.get(p.original)]);
+      for (const [local, b] of taken) if (!bind(local, b)) return undefined;
+   }
+   const exports = new Map<string, Binding>();
+   for (const name of exported ?? declared) {
+      const b = bindings.get(name);
+      if (!b) return undefined;
+      exports.set(name, b);
+   }
+   return { bindings, exports };
+}
+
+/**
+ * The names the file's top-level `export { … }` statements list: undefined
+ * when it has none, null when one does not read as a list of names.
+ */
+function exportedNames(tokens: readonly Token[]): string[] | undefined | null {
+   let out: string[] | undefined;
+   for (let k = 0; k < tokens.length; k++) {
+      const t = tokens[k];
+      if (t.kind !== "word" || t.text !== "export" || t.depth !== 0) continue;
+      if (tokens[k + 1]?.text !== "{") return null;
+      out ??= [];
+      let expectName = true;
+      for (k += 2; k < tokens.length && tokens[k].text !== "}"; k++) {
+         const w = tokens[k];
+         if (w.text === "," && !expectName) {
+            expectName = true;
+         } else if (expectName && isName(w)) {
+            out.push(unquote(w.text));
+            expectName = false;
+         } else {
+            return null;
+         }
       }
+      if (k >= tokens.length) return null;
    }
    return out;
 }
@@ -551,8 +625,6 @@ function relativeImportPath(from: string, to: string): string {
 interface FileImport {
    resolved: string;
    whole: boolean;
-   /** A selective import's local names. */
-   names: string[];
    /** A selective import's names, each local and as its file declares it. */
    pairs: { local: string; original: string }[];
 }
@@ -565,7 +637,6 @@ function topLevelImports(text: string, url: string): FileImport[] | undefined {
    for (let k = 0; k < tokens.length; k++) {
       const t = tokens[k];
       if (t.kind !== "word" || t.text !== "import" || t.depth !== 0) continue;
-      const names: string[] = [];
       const pairs: { local: string; original: string }[] = [];
       let whole = true;
       let j = k + 1;
@@ -584,7 +655,6 @@ function topLevelImports(text: string, url: string): FileImport[] | undefined {
                continue;
             }
             if (expectName && isName(w)) {
-               names.push(unquote(w.text));
                pairs.push({
                   local: unquote(w.text),
                   original: unquote(w.text),
@@ -616,24 +686,18 @@ function topLevelImports(text: string, url: string): FileImport[] | undefined {
       } catch {
          return undefined;
       }
-      out.push({ resolved, whole, names, pairs });
+      out.push({ resolved, whole, pairs });
    }
    return out;
 }
 
 /**
- * The names the file declares at top level (`source:`, `query:`, `given:`
- * statements, each item of one), and the local names its selective imports
- * bind. Undefined when the text does not lex.
+ * The names the file declares at top level: each item of a `source:`,
+ * `query:`, `given:` or `type:` statement, or the name a `run:` names.
  */
-function namesDeclaredOrImported(
-   text: string,
-   imports: readonly FileImport[],
-): Set<string> | undefined {
-   const tokens = lexAll(text);
-   if (!tokens) return undefined;
-   const names = new Set(imports.flatMap((i) => i.names));
-   const declaring = new Set(["source", "query", "given", "run"]);
+function namesDeclared(tokens: readonly Token[]): Set<string> {
+   const names = new Set<string>();
+   const declaring = new Set(["source", "query", "given", "type", "run"]);
    let inStatement = false;
    for (let k = 0; k < tokens.length; k++) {
       const t = tokens[k];

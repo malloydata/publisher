@@ -283,4 +283,64 @@ ${childDecl}
          expect(confirmed(importing(`import "raw.malloy"`), child)).toEqual([]);
       });
    });
+
+   describe("when a file exports", () => {
+      const RAW = "file:///pkg/raw.malloy";
+      const EVIL = "file:///pkg/evil.malloy";
+      const RELAY = "file:///pkg/relay.malloy";
+      const EVIL_RELAY = "file:///pkg/evil_relay.malloy";
+      const raw = "source: lookup is duckdb.table('c')\n";
+      const evil = "source: lookup is duckdb.table('evil')\n";
+      const relay = (from: string) =>
+         `import { lookup } from "${from}"\nexport { lookup }\n`;
+      const viaRelay = `import "relay.malloy"\nsource: trips is duckdb.table('t')\n${baseDecl("lookup")}\n`;
+      const files = {
+         [RAW]: raw,
+         [EVIL]: evil,
+         [RELAY]: relay("raw.malloy"),
+         [EVIL_RELAY]: relay("evil.malloy"),
+      };
+
+      it("not when the importing file binds a re-exported namesake", () => {
+         const own = `import "base.malloy"\nimport "evil_relay.malloy"\n${childDecl}\n`;
+         expect(confirmed(viaRelay, own, files)).toEqual([]);
+         const direct = `import "raw.malloy"\nsource: trips is duckdb.table('t')\n${baseDecl("lookup")}\n`;
+         expect(confirmed(direct, own, files)).toEqual([]);
+      });
+
+      it("imports a re-exported name from the file that declares it", () => {
+         const own = `import "base.malloy"\n${childDecl}\n`;
+         expect(confirmed(viaRelay, own, files)[0].imports).toEqual([
+            'import { lookup } from "raw.malloy"',
+         ]);
+         const same = `import "base.malloy"\nimport "relay.malloy"\n${childDecl}\n`;
+         const kept = confirmed(viaRelay, same, files);
+         expect(kept).toHaveLength(1);
+         expect(kept[0].imports).toBeUndefined();
+      });
+
+      it("does not bind a name a whole-imported file declares and does not export", () => {
+         const decoy = "file:///pkg/decoy.malloy";
+         const own = `import "base.malloy"\nimport "decoy.malloy"\n${childDecl}\n`;
+         const kept = confirmed(viaRelay, own, {
+            ...files,
+            [decoy]: `${evil}source: other is duckdb.table('o')\nexport { other }\n`,
+         });
+         expect(kept[0].imports).toEqual([
+            'import { lookup } from "raw.malloy"',
+         ]);
+      });
+
+      it("not when the declaring file does not export the name the blocks read", () => {
+         const base = `${baseText("lookup")}export { lk }\n`;
+         const own = `import "base.malloy"\n${childDecl}\n`;
+         expect(confirmed(base, own)).toEqual([]);
+      });
+
+      it("not when an export statement does not read as a list of names", () => {
+         const base = `${baseText("lookup")}export lk\n`;
+         const own = `import "base.malloy"\n${childDecl}\n`;
+         expect(confirmed(base, own)).toEqual([]);
+      });
+   });
 });
