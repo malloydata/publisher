@@ -548,10 +548,11 @@ paths:
         it is still in doubt. A `500` before the commit writes nothing, and one
         from the commit's or the flush's reply being lost can follow a load that
         committed. A load whose commit, or flush, may have gone through answers
-        by what committed: its normal answer when it did and the files are
-        present, **`500 LOAD_FILES_LOST`** when it did and DuckLake then
-        deleted the files (DuckLake issue 1985), or a plain `500` when that
-        cannot be told yet. A table whose files are missing answers `LOAD_FILES_LOST`
+        by what committed: its normal answer for a commit that landed with its
+        files present, **`500 LOAD_FILES_LOST`** when DuckLake then deleted the
+        files (DuckLake issue 1985), or a plain `500` otherwise, including a
+        failed flush whose files are present (the retry flushes what it left
+        inlined). A table whose files are missing answers `LOAD_FILES_LOST`
         to every load of it until it is rebuilt: `DELETE` it, and load it again
         from its sources. Until then `GET …/loads/{id}` still shows the load as
         committed, and snapshots before its `snapshotId` should not be expired.

@@ -1693,8 +1693,10 @@ describe("a load whose commit or flush outcome is unknown", () => {
    const flushLost = (committed = true) =>
       new FlushOutcomeUnknownError(
          new Error("IO Error: flush reply lost"),
-         committed ? 5 : 0,
-         committed ? { result: RESULT, committedAfter: 5 } : { result: NOOP },
+         5,
+         committed
+            ? { result: RESULT, committedAfter: 5 }
+            : { result: NOOP, readAt: 5 },
       );
 
    interface Scenario {
@@ -1988,7 +1990,7 @@ describe("a load whose commit or flush outcome is unknown", () => {
       }
    });
 
-   it("answers a flush whose reply was lost by the files it left: LOAD_FILES_LOST with the load, or the load's own answer", async () => {
+   it("answers a flush whose reply was lost by the files it left: LOAD_FILES_LOST with the load, or its post-commit 500 when they are present", async () => {
       const lost = await run({
          merge: async () => {
             throw flushLost();
@@ -2007,12 +2009,14 @@ describe("a load whose commit or flush outcome is unknown", () => {
             throw flushLost();
          },
       });
-      expect(present.outcome.created).toBe(true);
-      expect(present.outcome.load.snapshotId).toBe(6);
-      expect(present.order).not.toContain("flush");
+      // The retry flushes what is still inlined, so a failed flush with its files present stays a 500.
+      expect(present.outcome).toBeInstanceOf(CommittedLoadError);
+      expect(present.outcome).not.toBeInstanceOf(CatalogAdminError);
+      expect(present.outcome.message).toContain("flush reply lost");
+      expect(after(present.order)).toEqual(["fence", "files(5)", "check"]);
    });
 
-   it("answers a lost flush after a load that changed nothing: LOAD_FILES_LOST with no detail, or 200 with its counts", async () => {
+   it("answers a lost flush after a load that changed nothing: LOAD_FILES_LOST with no detail, or its post-apply 500 when they are present", async () => {
       const lost = await run({
          merge: async () => {
             throw flushLost(false);
@@ -2024,16 +2028,15 @@ describe("a load whose commit or flush outcome is unknown", () => {
          "LOAD_FILES_LOST",
       ]);
       expect(lost.outcome.detail).toBeUndefined();
-      expect(lost.order).toContain("files(0)");
+      expect(lost.order).toContain("files(5)");
       const present = await run({
          merge: async () => {
             throw flushLost(false);
          },
       });
-      expect(present.outcome).toEqual({
-         created: false,
-         load: { mode: "merge", ...NOOP },
-      });
+      expect(present.outcome).toBeInstanceOf(PostApplyError);
+      expect(present.outcome).not.toBeInstanceOf(CommittedLoadError);
+      expect(present.outcome).not.toBeInstanceOf(CatalogAdminError);
    });
 
    it("answers a lost flush's own post-commit 500 when the files cannot be confirmed", async () => {

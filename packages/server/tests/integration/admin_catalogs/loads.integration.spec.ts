@@ -2993,6 +2993,65 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             ).rejects.toThrow(/No such file or directory/);
          }, 60_000);
 
+         it("a flush that failed with its files present stays a 500, and the keyed retry flushes the rows it left inlined", async () => {
+            const inlining = join(root, "lc_flush");
+            await admin.createCatalog({
+               name: "lc_flush",
+               dataPath: inlining,
+               encrypted: false,
+               dataInliningRowLimit: 100,
+               schemas: ["s"],
+            });
+            const above = await seeded("f", "lc_flush", inlining);
+            const more = await parquet(
+               "SELECT * FROM (VALUES (4, 'd'), (5, 'e')) t(id, v)",
+               inlining,
+            );
+            const original = DuckDBConnection.prototype.runSQL;
+            const spy = spyOn(
+               DuckDBConnection.prototype,
+               "runSQL",
+            ).mockImplementation(function (
+               this: DuckDBConnection,
+               ...args: Parameters<typeof original>
+            ) {
+               return args[0].startsWith("CALL ducklake_flush_inlined_data")
+                  ? Promise.reject(new Error("IO Error: flush failed"))
+                  : original.apply(this, args);
+            });
+            const first = await failure(
+               admin.loadTable("lc_flush", "s", "f", body([more]), "K"),
+            );
+            spy.mockRestore();
+            expect(first).toBeInstanceOf(CommittedLoadError);
+            expect(first).not.toBeInstanceOf(CatalogAdminError);
+            expect(first!.message).toContain("flush failed");
+            expect(await changesSince(above, "lc_flush")).toEqual([
+               "inlined_insert",
+            ]);
+            expect(await inlinedRows("lc_flush", "f")).toBe(2);
+            const retry = await admin.loadTable(
+               "lc_flush",
+               "s",
+               "f",
+               body([more]),
+               "K",
+            );
+            expect(retry.created).toBe(true);
+            expect(await inlinedRows("lc_flush", "f")).toBe(0);
+            const session = await attached(
+               "loads_lc_flush",
+               "read",
+               "lc_flush",
+            );
+            expect(
+               await sql(
+                  session,
+                  "SELECT id::INTEGER AS id, v FROM lc_flush.s.f ORDER BY id",
+               ),
+            ).toEqual(ALL);
+         }, 60_000);
+
          it("two databases with same-named catalogs: a fence in one leaves the other's load running", async () => {
             await withDeadCatalog("_fence", async (other) => {
                const tag = await admin.withTableLock(
@@ -3596,7 +3655,6 @@ describe.skipIf(!SUPERUSER)("loads", () => {
       });
 
       it("answers an out-of-memory in the flush after the commit as a 500, not as a load that wrote nothing", async () => {
-         // The files check that follows a failed flush cannot read the store either; with it passing, the load answers as written (a 201).
          const original = DuckDBConnection.prototype.runSQL;
          const spy = spyOn(
             DuckDBConnection.prototype,
@@ -3611,9 +3669,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                        "Out of Memory Error: failed to pin block of size 256.0 KiB",
                     ),
                  )
-               : args[0].includes("read_blob(")
-                 ? Promise.reject(new Error("HTTP Error: HTTP 403 (Forbidden)"))
-                 : original.apply(this, args);
+               : original.apply(this, args);
          });
          const error = await merge("oom_flush", [
             await parquet("SELECT 1 AS id, 'a' AS v"),
@@ -3622,9 +3678,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             (e) => e,
          );
          spy.mockRestore();
-         expect(error).toBeInstanceOf(FlushOutcomeUnknownError);
-         expect(error.outcome.committedAfter).toBeGreaterThan(0);
-         expect(error.fromSnapshot).toBe(error.outcome.committedAfter);
+         expect(error).toBeInstanceOf(CommittedLoadError);
          expect(error).not.toBeInstanceOf(CatalogAdminError);
          expect(error.message).toContain("failed to pin block");
          expect(await rowsOf("oom_flush")).toEqual([{ id: 1, v: "a" }]);
@@ -3643,9 +3697,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          ) {
             return args[0].startsWith("CALL ducklake_flush_inlined_data")
                ? Promise.reject(new Error("IO Error: flush failed"))
-               : args[0].includes("read_blob(")
-                 ? Promise.reject(new Error("HTTP Error: HTTP 403 (Forbidden)"))
-                 : original.apply(this, args);
+               : original.apply(this, args);
          });
          const snapshot = await snapshotId();
          const error = await merge("noop_flush", [object]).then(
@@ -3653,13 +3705,41 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             (e) => e,
          );
          spy.mockRestore();
-         expect(error).toBeInstanceOf(FlushOutcomeUnknownError);
-         expect(error.outcome.committedAfter).toBeUndefined();
-         expect(error.fromSnapshot).toBe(0);
+         expect(error).toBeInstanceOf(Error);
          expect(error).not.toBeInstanceOf(CommittedLoadError);
          expect(error).not.toBeInstanceOf(CatalogAdminError);
          expect(error.message).toContain("flush failed");
          expect(await snapshotId()).toBe(snapshot);
+      });
+
+      it("carries the snapshot a load that changed nothing read, as the floor of the check of its flush", async () => {
+         const object = await parquet("SELECT 1 AS id, 'a' AS v");
+         await merge("noop_floor", [object]);
+         const original = DuckDBConnection.prototype.runSQL;
+         const spy = spyOn(
+            DuckDBConnection.prototype,
+            "runSQL",
+         ).mockImplementation(function (
+            this: DuckDBConnection,
+            ...args: Parameters<typeof original>
+         ) {
+            return args[0].startsWith("CALL ducklake_flush_inlined_data")
+               ? Promise.reject(new Error("IO Error: flush failed"))
+               : original.apply(this, args);
+         });
+         const read = await snapshotId();
+         const error = await direct("noop_floor", {
+            mode: "merge",
+            key: ["id"],
+            objects: [object],
+         }).then(
+            () => undefined,
+            (e) => e,
+         );
+         spy.mockRestore();
+         expect(error).toBeInstanceOf(FlushOutcomeUnknownError);
+         expect(error.outcome.committedAfter).toBeUndefined();
+         expect(error.fromSnapshot).toBe(read);
       });
 
       it("answers an out-of-memory in the flush after a load that changed nothing as a 500, not a 422 whose advice is for the load", async () => {
@@ -3679,9 +3759,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                        "Out of Memory Error: failed to pin block of size 256.0 KiB",
                     ),
                  )
-               : args[0].includes("read_blob(")
-                 ? Promise.reject(new Error("HTTP Error: HTTP 403 (Forbidden)"))
-                 : original.apply(this, args);
+               : original.apply(this, args);
          });
          const error = await merge("noop_oom_flush", [object]).then(
             () => undefined,

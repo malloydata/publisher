@@ -1225,15 +1225,20 @@ export class CatalogAdmin {
                      };
                   }
                   if (error instanceof FlushOutcomeUnknownError) {
-                     if (!(await confirmed())) throw error;
+                     // A flush that failed leaves rows inlined: the caller's retry (a keyed replay) flushes them, so only lost files change the answer.
+                     const failed = () =>
+                        error.outcome.committedAfter === undefined
+                           ? new PostApplyError(error.cause)
+                           : new CommittedLoadError(error.cause);
+                     if (!(await confirmed())) throw failed();
                      let files: "present" | "missing";
                      try {
                         files = await checkFiles(error.fromSnapshot);
                      } catch (checkError) {
                         unconfirmed(errMessage(checkError));
-                        throw error;
+                        throw failed();
                      }
-                     if (files === "present") return { outcome: error.outcome };
+                     if (files === "present") throw failed();
                      const [found] =
                         error.outcome.committedAfter === undefined
                            ? []

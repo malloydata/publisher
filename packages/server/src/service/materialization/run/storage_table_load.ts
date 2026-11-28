@@ -612,6 +612,8 @@ export interface LoadOutcome {
    result: LoadResult;
    /** Present when the load committed: the snapshot its transaction read, a floor below its own snapshot for finding its record. */
    committedAfter?: number;
+   /** Present when the load committed nothing: the snapshot its transaction read, the floor of any file its flush writes. */
+   readAt?: number;
 }
 
 type LoadRefusalReason =
@@ -1538,12 +1540,12 @@ export class CommittedLoadError extends PostApplyError {}
 /**
  * A load's flush of inlined rows failed, which may have written files whose
  * reply was lost (DuckLake issue 1985 then deletes them). A post-apply 500
- * unless the caller checks the files written above `fromSnapshot`.
+ * unless the caller finds the files written above `fromSnapshot` missing.
  */
 export class FlushOutcomeUnknownError extends PostApplyError {
    constructor(
       cause: unknown,
-      /** The snapshot the load read, or 0 for a load that read none: every file of the table is then checked. */
+      /** The snapshot the load read: the floor of every file its commit or flush wrote. */
       readonly fromSnapshot: number,
       /** What the load applied before its flush; `committedAfter` is absent for a load that changed nothing. */
       readonly outcome: LoadOutcome,
@@ -1717,10 +1719,10 @@ export async function mergeStorageTable(
             schemaName,
             tableName,
          ).catch((error: unknown) => {
-            // A load that changed nothing committed nothing, but its flush may have written files: 0 checks them all.
+            // A load that changed nothing committed nothing, but its flush may have written files.
             throw new FlushOutcomeUnknownError(
                error,
-               outcome.committedAfter ?? 0,
+               (outcome.committedAfter ?? outcome.readAt)!,
                outcome,
             );
          });
@@ -1955,7 +1957,13 @@ async function planAndApply(
          ),
       };
    }
-   return { result };
+   const [snapshot] = rows(
+      await runInternalSQL(
+         session,
+         `SELECT id FROM ${q(params.destinationName)}.current_snapshot()`,
+      ),
+   );
+   return { result, readAt: Number(snapshot.id) };
 }
 
 /**
