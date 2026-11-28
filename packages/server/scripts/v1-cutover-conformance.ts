@@ -49,7 +49,7 @@ const USAGE = `usage:
       Answer each query live and served; one row per query.
   bun scripts/v1-cutover-conformance.ts --plan-diff --base-publisher <root> --package <dir> [--json]
       Plan the package with the base Publisher checkout at <root> and with this
-      one, and class each difference (E1..E9 expected, or unexpected). Exits 0
+      one, and class each difference (E1..E10 expected from a v1 to a v2 planner, or unexpected). Exits 0
       when only expected classes differ, 1 on an unexpected difference, 2 when
       the diff could not run. --json prints a list of {sourceID, class, detail}.
   bun scripts/v1-cutover-conformance.ts --plan-snapshot --package <dir> --stage <dir>

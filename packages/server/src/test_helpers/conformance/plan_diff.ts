@@ -35,6 +35,7 @@ export const DIFF_CLASSES = [
    "E7_persist_over_materialize_planned",
    "E8_sql_upstream_stored",
    "E9_preaggregate_warning_text",
+   "E10_declaring_file_layers",
    "unexpected",
 ] as const;
 
@@ -59,8 +60,20 @@ const SOURCE_FACTS: (keyof SnapshotSource)[] = [
    "annotationFields",
    "freshness",
    "refresh",
+   "queryMetadata",
    "gate",
 ];
+
+/**
+ * The facts an imported source takes from its declaring file's `##` layers
+ * under the native planner, rather than from the last importing model's
+ * (E10).
+ */
+const LAYERED_FACTS = new Set<keyof SnapshotSource>([
+   "freshness",
+   "queryMetadata",
+   "gate",
+]);
 
 const same = (a: unknown, b: unknown) =>
    JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
@@ -90,6 +103,17 @@ export function diffPlans(
    diffRefusals(base, candidate, rows);
    diffOmissions(base, candidate, rows);
    diffFindings(base, candidate, rows, e1);
+   // The expected classes describe the move from Malloy core's walk to the
+   // native persist leg, and hold across that move only.
+   const acrossTheFlip =
+      base.persistLeg === "v1" && candidate.persistLeg === "v2";
+   if (!acrossTheFlip) {
+      for (const row of rows) {
+         if (row.class === "unexpected") continue;
+         row.detail = `${row.detail} (looks like ${row.class}, which holds only from a v1 base to a v2 candidate; this diff is ${base.persistLeg ?? "unknown"} to ${candidate.persistLeg ?? "unknown"})`;
+         row.class = "unexpected";
+      }
+   }
    return rows.sort(
       (a, b) =>
          a.sourceID.localeCompare(b.sourceID) ||
@@ -187,7 +211,7 @@ function diffSources(
    }
    for (const [id, c] of Object.entries(candidate.sources)) {
       if (id in base.sources) continue;
-      rows.push(newlyPlanned(id, c, base));
+      rows.push(newlyPlanned(id, c, base, candidate));
    }
 }
 
@@ -196,6 +220,7 @@ function newlyPlanned(
    id: string,
    c: SnapshotSource,
    base: PlanSnapshot,
+   candidate: PlanSnapshot,
 ): DiffRow {
    const refusal = base.refused[id];
    if (refusal?.reason === "inherited_persist" && c.origin !== "persist") {
@@ -216,11 +241,18 @@ function newlyPlanned(
          detail: `refused upstream_table_unusable on the base, planned over its upstream's table on the candidate (reads ${c.dependsOn.join(", ") || "nothing"})`,
       };
    }
-   if (refusal?.message?.includes("it shares its table with")) {
+   // Refused only for a source sharing its table, which then left the plan.
+   if (
+      refusal?.sharedWith?.length &&
+      refusal.sharedWith.every(
+         (sibling) =>
+            !(sibling in candidate.sources) && !(sibling in candidate.refused),
+      )
+   ) {
       return {
          sourceID: id,
          class: "E6_base_unrefused",
-         detail: `refused on the base only through a source sharing its table (${refusal.reason}), planned on the candidate`,
+         detail: `refused on the base only through ${refusal.sharedWith.join(", ")}, which shares its table and left the plan (${refusal.reason}); planned on the candidate`,
       };
    }
    return {
@@ -242,11 +274,20 @@ function diffSource(
    rows: DiffRow[],
    e1: InheritedOnly,
 ): void {
+   // A source another file imports: under the native planner it takes its
+   // declaring file's layers, not the last importer's.
+   const imported =
+      b.origin === "persist" &&
+      b.modelPath !== undefined &&
+      (base.importedFiles ?? []).includes(b.modelPath);
    for (const fact of SOURCE_FACTS) {
       if (!same(b[fact], c[fact])) {
          rows.push({
             sourceID: id,
-            class: "unexpected",
+            class:
+               imported && LAYERED_FACTS.has(fact)
+                  ? "E10_declaring_file_layers"
+                  : "unexpected",
             detail: `${fact} moved: ${short(b[fact])} -> ${short(c[fact])}`,
          });
       }

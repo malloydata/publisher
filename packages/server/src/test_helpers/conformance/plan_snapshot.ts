@@ -24,6 +24,7 @@ import { recordConnectionsAsForConformanceHarness } from "../../service/connecti
 import { Environment } from "../../service/environment";
 import { parsePackageName } from "../../service/identity";
 import { compilerBuildId } from "../../service/materialization/plan/addressing";
+import { PERSIST_LEG } from "../../service/materialization/plan/build_plan";
 import { compileRunPlan } from "../../service/materialization/run/run_plan";
 import { deriveSelfInstructions } from "../../service/materialization/run/run_instructions";
 import { installSettings } from "../settings_env";
@@ -45,13 +46,30 @@ export interface SnapshotSource {
    freshness?: unknown;
    refresh?: unknown;
    /** The gate classification. */
-   gate?: string;
+   /** The gate outcome: classification, `attributed`, `inheritedRowFilter`. */
+   gate?: unknown;
+   /** The wire `queryMetadata`. */
+   queryMetadata?: unknown;
    /** Whether the planned source is a `.sql()` source (`sql_select`). */
    sqlSelect?: boolean;
    /** The table an auto-run with no prior entry names it. */
    tableName?: string;
    /** The planned sources its build reads (the wire graph's `dependsOn`). */
    dependsOn: string[];
+}
+
+/** A refused source, as the diff compares it. */
+export interface SnapshotRefusal {
+   name: string;
+   reason: string;
+   tier?: string;
+   message?: string;
+   /**
+    * The other refused sources at its address with the same reason, for a
+    * database table: the refusal it shares (its table is served to every
+    * source on it).
+    */
+   sharedWith?: string[];
 }
 
 /** A finding or warning, as the diff compares it. */
@@ -66,12 +84,18 @@ export interface SnapshotFinding {
 export interface PlanSnapshot {
    /** The Publisher release that planned it. */
    publisherVersion: string;
+   /**
+    * The planner that planned `#@ persist` sources: `v1`, Malloy core's
+    * persistence walk, or `v2`, the native persist leg. The plan-diff's
+    * expected classes hold only from a `v1` base to a `v2` candidate.
+    */
+   persistLeg: "v1" | "v2";
    /** The load failed: its malformed findings are in `findings`. */
    loadFailed: boolean;
    /** The package loaded, and no build plan could be derived. */
    planUnavailable: boolean;
    sources: Record<string, SnapshotSource>;
-   refused: Record<string, { name: string; reason: string; message?: string }>;
+   refused: Record<string, SnapshotRefusal>;
    omittedSources: { sourceID: string; reason: string }[];
    omittedFiles: { file: string; reason: string }[];
    findings: SnapshotFinding[];
@@ -83,6 +107,8 @@ export interface PlanSnapshot {
     * an extension from an unrelated source that shares an address.
     */
    declarations?: Record<string, string>;
+   /** The model files another file of the package imports, by model path. */
+   importedFiles?: string[];
 }
 
 /** The label a staged path is written as in a snapshot. */
@@ -150,6 +176,7 @@ export async function planSnapshot(args: {
    let env: Environment | undefined;
    const snapshot: PlanSnapshot = {
       publisherVersion: publisherVersion(),
+      persistLeg: PERSIST_LEG,
       loadFailed: false,
       planUnavailable: false,
       sources: {},
@@ -158,6 +185,7 @@ export async function planSnapshot(args: {
       omittedFiles: [],
       findings: [],
       declarations: declarationsIn(pkgDir),
+      importedFiles: importedFilesIn(pkgDir),
    };
    try {
       await freshLoadPool();
@@ -217,7 +245,17 @@ export async function planSnapshot(args: {
                : {}),
             freshness: s.freshness ?? null,
             refresh: s.refresh ?? null,
-            ...(table?.gate ? { gate: table.gate.classification } : {}),
+            ...(table?.gate
+               ? {
+                    gate: {
+                       classification: table.gate.classification,
+                       attributed: table.gate.attributed,
+                       inheritedRowFilter:
+                          table.gate.inheritedRowFilter ?? false,
+                    },
+                 }
+               : {}),
+            queryMetadata: s.queryMetadata ?? null,
             ...(table
                ? {
                     sqlSelect:
@@ -238,9 +276,11 @@ export async function planSnapshot(args: {
          snapshot.refused[norm(sourceID)] = {
             name: r.name,
             reason: r.reason,
+            ...(r.tier ? { tier: r.tier } : {}),
             ...(r.message ? { message: norm(r.message) } : {}),
          };
       }
+      addSharedRefusals(snapshot, wire.refusedSources ?? {}, runPlan, norm);
       snapshot.omittedSources = (wire.omittedSources ?? []).map((o) => ({
          sourceID: norm(o.sourceID),
          reason: o.reason,
@@ -288,29 +328,80 @@ function autoRunTableNames(
    }
 }
 
-/** Each extension a `.malloy` file under `pkgDir` declares (see `declarations`). */
-function declarationsIn(pkgDir: string): Record<string, string> {
-   const out: Record<string, string> = {};
-   const declaration =
-      /^\s*source:\s*([A-Za-z_]\w*)\s*(?:\([^)]*\))?\s+is\s+([A-Za-z_]\w*)\s*(?:extend\b|$)/gm;
+/** Each `.malloy` file under `pkgDir`: its model path and text. */
+function modelFiles(pkgDir: string): { modelPath: string; text: string }[] {
+   const out: { modelPath: string; text: string }[] = [];
    const walk = (dir: string) => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
          const full = path.join(dir, entry.name);
-         if (entry.isDirectory()) {
-            walk(full);
-         } else if (entry.name.endsWith(".malloy")) {
-            const modelPath = path
-               .relative(pkgDir, full)
-               .split(path.sep)
-               .join("/");
-            for (const m of fs
-               .readFileSync(full, "utf8")
-               .matchAll(declaration)) {
-               out[`${modelPath}#${m[1]}`] = m[2];
-            }
+         if (entry.isDirectory()) walk(full);
+         else if (entry.name.endsWith(".malloy")) {
+            out.push({
+               modelPath: path.relative(pkgDir, full).split(path.sep).join("/"),
+               text: fs.readFileSync(full, "utf8"),
+            });
          }
       }
    };
    walk(pkgDir);
    return out;
+}
+
+/** The model paths another file imports (see `importedFiles`). */
+function importedFilesIn(pkgDir: string): string[] {
+   const imported = new Set<string>();
+   for (const { modelPath, text } of modelFiles(pkgDir)) {
+      for (const m of text.matchAll(/^\s*import\s+"([^"]+\.malloy)"/gm)) {
+         imported.add(
+            path.posix.normalize(
+               path.posix.join(path.posix.dirname(modelPath), m[1]),
+            ),
+         );
+      }
+   }
+   return [...imported].sort();
+}
+
+/** Each extension a `.malloy` file under `pkgDir` declares (see `declarations`). */
+function declarationsIn(pkgDir: string): Record<string, string> {
+   const out: Record<string, string> = {};
+   const declaration =
+      /^\s*source:\s*([A-Za-z_]\w*)\s*(?:\([^)]*\))?\s+is\s+([A-Za-z_]\w*)\s*(?:extend\b|$)/gm;
+   for (const { modelPath, text } of modelFiles(pkgDir)) {
+      for (const m of text.matchAll(declaration)) {
+         out[`${modelPath}#${m[1]}`] = m[2];
+      }
+   }
+   return out;
+}
+
+/**
+ * Each database-tier refusal's `sharedWith`: the other refused sources at
+ * the same address with the same reason (`refuseDatabaseTablesSharedWithARefusal`
+ * refuses a source for its table's other source's refusal).
+ */
+function addSharedRefusals(
+   snapshot: PlanSnapshot,
+   refused: Record<string, { reason: string; tier?: string }>,
+   runPlan: { addresses?: Record<string, string | { unaddressable: string }> },
+   norm: (text: string) => string,
+): void {
+   const addressOf = (id: string) => {
+      const a = runPlan.addresses?.[id];
+      return typeof a === "string" ? a : undefined;
+   };
+   for (const [id, r] of Object.entries(refused)) {
+      const address = addressOf(id);
+      if (r.tier !== "database" || address === undefined) continue;
+      const siblings = Object.entries(refused)
+         .filter(
+            ([other, o]) =>
+               other !== id &&
+               o.reason === r.reason &&
+               addressOf(other) === address,
+         )
+         .map(([other]) => norm(other))
+         .sort();
+      if (siblings.length > 0) snapshot.refused[norm(id)].sharedWith = siblings;
+   }
 }

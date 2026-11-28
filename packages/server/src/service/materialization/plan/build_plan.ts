@@ -353,6 +353,14 @@ export type { BuildPlanPackage };
 export type CompiledBuildPlan = PlannedBuild<PackageAnnotationFinding>;
 
 /**
+ * Which planner plans `#@ persist` sources: `v1`, Malloy core's persistence
+ * walk ({@link collectModelBuildPlan}'s `#@ persist` leg). Reported by the
+ * conformance runner's plan snapshot, so a plan-diff knows which pair of
+ * planners it compares.
+ */
+export const PERSIST_LEG = "v1" as const;
+
+/**
  * A compiled build plan {@link finishBuildPlan} finished: its folds and
  * addresses decided, its sources refused alone, and every part a plan's
  * outcome reads present.
