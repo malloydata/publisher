@@ -194,14 +194,15 @@ The function reads only the source's **own** notes, through `declaredNotes` (gov
 `declared_notes.ts`). It reads the shape with core's own predicate: `query_source` or
 `sql_select`, as `isPersistableSourceDef` does.
 
-| Own notes on the source                        | Shape        | Owner and outcome                                                                                                    |
-| ---------------------------------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------- |
-| `#@ persist`                                   | query-shaped | persist leg                                                                                                          |
-| `#@ persist`                                   | table-shaped | malformed `persist-not-materializable`, which fails the load (unchanged)                                             |
-| `#(materialize)`                               | any          | materialize leg (unchanged)                                                                                          |
-| both                                           | any          | malformed `materialize-invalid` ("declare one or the other", `plan/materialize_plan.ts:1482-1486`, unchanged)        |
-| neither, and the chain reaches a stored source | any          | no table. The source is a chain over that table, served by the served copy re-rooting the stored source in its chain |
-| own and inherited cannot be told apart         | any          | refused alone, answered live (see decision [D5](#decisions-kyle-2026-11-28))                                         |
+| Own `#@` notes and resolved route                                                                                                              | Shape        | Owner and outcome                                                                                                                                                             |
+| ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| resolved route declares `persist`, and an own note writes `persist` or a table-changing key (`name`, `storage`, `refresh`, an incremental key) | query-shaped | persist leg                                                                                                                                                                   |
+| the same                                                                                                                                       | table-shaped | malformed `persist-not-materializable`, which fails the load (unchanged)                                                                                                      |
+| `#(materialize)`, and no own note writing the word `persist`                                                                                   | any          | materialize leg (unchanged), whatever other own `#@` keys it carries (`queryMetadata`, `name=`)                                                                               |
+| `#(materialize)` and an own note writing the word `persist`                                                                                    | any          | malformed `materialize-invalid` ("declare one or the other", `plan/materialize_plan.ts:1482-1486`), keyed on the word `persist`, unchanged                                    |
+| own notes write only `queryMetadata`, or nothing; the resolved route does not declare `persist`                                                | any          | not a table: no leg claims it, and it loads unchanged. `queryMetadata` is read off the author's source on live queries (`composeDeclaredQueryMetadata` in `service/model.ts`) |
+| no own table-changing note, and the chain reaches a stored source                                                                              | any          | no table. The source is a chain over that table, served by the served copy re-rooting the stored source in its chain                                                          |
+| own and inherited cannot be told apart                                                                                                         | any          | refused alone, answered live (see decision [D5](#decisions-kyle-2026-11-28))                                                                                                  |
 
 The last row is the only "genuinely ambiguous" case. It happens when an annotation can be read but
 its notes cannot be attributed to the source's own statement. That is the identity rule in
@@ -215,13 +216,29 @@ declaring. `tableOwnerOf` therefore needs a three-way attribution from `declared
 source's own statement nor a declaring source's, and a read that throws. A throw no longer counts as
 "declares".
 
-**An own `#@` note counts as own whether or not it says `persist`.** Route keys written without the
-word, `#@ name=x` or `#@ storage=y`, are top-level sibling tags on the `#@` route. In v1 they
-override the name and placement the source inherits (`readRouteIfAny` reads the whole route). So
-`tableOwnerOf` treats an own `#@` note carrying **any** persist route key (`persist`, `name`,
-`storage`, `refresh`, the incremental keys, `queryMetadata`) as an own declaration. An extension
-that writes `#@ name=x` under an inherited `#@ persist` keeps its own table, exactly as in v1. A
-parity case pins it (4.1, item 6).
+**What makes a source own.** A source is **own**, and so the persist leg's, when both hold:
+
+- its resolved `#@` route declares `persist`. Negations such as `#@ -persist` are read off the
+  resolved route, as `readRouteIfAny` resolves it, never by whether a key is present;
+- an own `#@` note writes `persist` or a key that changes the table: `name`, `storage`, `refresh`
+  or an incremental key.
+
+Route keys written without the word `persist` (`#@ name=x`, `#@ storage=y`) are top-level sibling
+tags on the `#@` route, and in v1 they override the name and placement a source inherits. So an
+extension that writes `#@ name=x` under an inherited `#@ persist` is own and keeps its own table,
+exactly as in v1. `queryMetadata` never counts. Any source may carry `#@ queryMetadata`
+(`docs/query-metadata.md`). It is read off the author's source on live queries and moves no
+address, so writing it claims no table:
+
+- a table-shaped source with `#@ queryMetadata.team=…` and no `persist` loads unchanged, and is never
+  `persist-not-materializable`;
+- a query-shaped source with only `#@ queryMetadata` gets no table;
+- a `#(materialize)` source with an own `#@ queryMetadata` or `#@ name=` stays the materialize leg's.
+  The "both" row stays keyed on the word `persist`, as `declaresOwnPersist` in
+  `plan/materialize_plan.ts` keys it today.
+
+E1's "no own `#@` note" uses this same test: an extension is inherited-only when `tableOwnerOf` does
+not find it own. Parity cases pin each bullet above, plus the `#@ name=x` extension (4.1, item 6).
 
 **"Refused alone" must hold against address dominance (D5).** An unattributable source can share
 its base's address. The database tier refuses an address any source on it is refused for
@@ -305,13 +322,14 @@ The address-parity corpus gains such a case.
      fails with "Argument not provided". The parameterized case is in the address-parity corpus;
      §3.4 already requires it to plan.
    - **It carries `s`'s full effective `#@` note chain** above `s__persist`, inherited notes first and
-     then own, each note verbatim and in order. Only the `BuildTarget` depends on it. Core reads the
-     chain when it computes the target, and the blanked files leave `s__persist` inheriting nothing.
-     Take a base with `#@ persist storage=lake name=…` and an extension with its own
-     `#@ persist name=…`: the build source must still read `storage=lake`. As a defensive check, the
-     companion's resolved `#@` route must equal the author's source's resolved route, compared over
-     `deriveAnnotationFields` and `declaredStorage` in `plan/persist_source_fields.ts`. If they
-     differ, the source is omitted as `persist_companion_failed`.
+     then own, each note verbatim and in order. This does **not** affect the address. Core reads
+     only whether `persist` is present (`checkPersistAnnotation`), so a bare `#@ persist` gives the
+     same `buildId` and SQL. Every fact the route carries (`name=`, `storage=`, `refresh=`,
+     incremental keys) is read off the author's source (step 5). The copy and a route-equality
+     check are a **defensive check against a generator copy error**. The companion's resolved `#@`
+     route must equal the author's source's, compared over `deriveAnnotationFields` and
+     `declaredStorage` in `plan/persist_source_fields.ts`. If they differ, the source is omitted as
+     `persist_companion_failed`.
    - **Per-source isolation (decision A).** Most per-source failures never reach a compile error.
      `getBuildTargets()` reports a source it cannot key (an unbound parameter, a given with no
      value) in `unbuildable`, which the wire omits as `unkeyable`, as today. The leave-out loop
@@ -320,10 +338,13 @@ The address-parity corpus gains such a case.
      left out and the companion is compiled again. This is the loop the chained build already uses
      (`materialization_build_session.ts`, `leaveOutFailing`), with the same bound. The source left
      out is omitted as `persist_companion_failed`, and its siblings plan.
-   - **Every build source is accounted for.** Each appended build source must come back as a target
-     or as `unbuildable`. One that comes back as neither is omitted as `persist_companion_failed`.
-     This invariant replaces the deleted backstop, `detectDroppedPersistSources`: rather than
-     guessing what core dropped, the leg checks what it asked for.
+   - **Every build source is accounted for, both ways.** Each appended build source must come back
+     as a target or as `unbuildable`; one that comes back as neither is omitted as
+     `persist_companion_failed`. And every target must be an appended build source. A target that
+     is not one means a source-level `#@` line the blanking missed, and the whole companion fails
+     closed (`persist_companion_failed` for the file's persist-leg sources). This invariant replaces
+     the deleted backstop, `detectDroppedPersistSources`: rather than guessing what core dropped,
+     the leg checks what it asked for, and that it got nothing else.
    - **What still fails closed:**
      - an author file that does not compile: nothing in it plans, as today, and the load reports
        the compile error;
@@ -358,6 +379,10 @@ The address-parity corpus gains such a case.
    compiled, with its notes and positions intact. The leg builds a `PersistSource` view of the
    author's source def there, and attaches the companion's `BuildTarget` to it for addressing.
    `presentAs` already does the reverse for `#(materialize)`'s build sources (`plan/addressing.ts`).
+   Attaching registers the author's source in `addressing.ts`'s `buildTargets` and `unkeyable`
+   WeakMaps, which `plannedSources` fills for the sources core returns. So `buildTargetOf`'s fallback
+   lookup holds for it, and so does `isUnkeyable` for a source the companion reported
+   `unbuildable`.
    Placement, eligibility, gates, string reads, findings and edges all read that view, never
    `s__persist`. The readers depend on the source's own position and node:
    - `inheritedGivenTerm` and `persistAnnotationAt` (`plan/persist_dynamic_terms.ts`) anchor on the
@@ -569,10 +594,11 @@ fleet and re-seeds every incremental source on it.
    (`deriveAnnotationFields`), its stored projection ("an extension that inherits a declaration is
    on its table", `:782-801`) and its tier all from its base's declaration. Its key therefore always
    equals its base's key, so removing it never changes whether the group folds or what any other
-   member folds to. An extension whose own `#@` note carries a route key without the word `persist`
-   (`#@ name=x`, `#@ storage=y`) is **not** inherited-only (3.1). Its key can differ from its base's,
-   and it keeps its own table and its own fold, as in v1. So this argument covers only extensions
-   with no own `#@` note at all, the ones v2 drops.
+   member folds to. An extension whose own `#@` note writes a table-changing key without the word
+   `persist` (`#@ name=x`, `#@ storage=y`) is **not** inherited-only (3.1). Its key can differ from
+   its base's, and it keeps its own table and its own fold, as in v1. So this argument covers only
+   the extensions `tableOwnerOf` does not find own, the ones v2 drops. An own `#@ queryMetadata`
+   alone does not make an extension own, and it moves no address.
 3. **Upstream-schema folds** are per source (`upstreamFoldOf`), so a retained source is unaffected.
 4. **Physical names.**
    - A retained source's readable name hashes (environment, package, declaring model path, source
@@ -628,8 +654,10 @@ fleet and re-seeds every incremental source on it.
      - `queryMetadata`, as a fact of its own. It is resolved by `resolveQueryMetadata`
        (`plan/plan_layers.ts`), not held in `annotationFields`.
 
-     Phase 2 also adds three corpus cases: a parameterized source (3.2, step 3), an extension with an
-     own `#@ name=x` and no `persist` word (3.1), and a dot-directory declaring file (3.2).
+     Phase 2 also adds these corpus cases: a parameterized source (3.2, step 3); an extension with an
+     own `#@ name=x` and no `persist` word (3.1); a table-shaped source with `#@ queryMetadata`, which
+     loads unchanged; a `#(materialize)` source with an own `#@ queryMetadata`, which is unchanged;
+     and a dot-directory declaring file (3.2).
 
    - **Chained-build parity** (`plan/persist_chained_build_parity.spec.ts`). As built, it checks 43
      chained persist sources in 35 scenarios for the same build edges and the same chained build SQL
@@ -747,7 +775,7 @@ match:
 
 | Class                                    | What it matches                                                                                                                                                                                                                                                                                                                                                                                                                                           | Verdict  |
 | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| `E1_inherited_only_left_plan`            | A base-only `sourceID` that is an inherited-only extension (no own `#@` note) whose address equals a retained source's address. Its edges are mapped onto that retained source, and must be in the candidate                                                                                                                                                                                                                                              | expected |
+| `E1_inherited_only_left_plan`            | A base-only `sourceID` that is an inherited-only extension (not own by `tableOwnerOf`'s test, 3.1) whose address equals a retained source's address. Its edges are mapped onto that retained source, and must be in the candidate                                                                                                                                                                                                                         | expected |
 | `E2_materialize_on_inherited_planned`    | An `inherited_persist` refusal replaced by a planned `#(materialize)` chain over the base's table                                                                                                                                                                                                                                                                                                                                                         | expected |
 | `E3_shared_address_advisory_gone`        | `persist-incremental-shared-address` gone where the only other sharer was an inherited-only extension at the **same** address                                                                                                                                                                                                                                                                                                                             | expected |
 | `E4_omission_code_renamed`               | `v1_build_companion_failed` reported as `persist_companion_failed`                                                                                                                                                                                                                                                                                                                                                                                        | expected |
