@@ -58,6 +58,7 @@ import {
 } from "./materialize_stored_chain";
 import {
    chainVerdict,
+   storedParentOf,
    extensionRefusal,
    chainReachesPersisted,
    chainThroughFile,
@@ -65,6 +66,8 @@ import {
    crossFileEntries,
    type ModelContext,
    planModelMaterialize,
+   materializedWithFreeParameter,
+   UNBUILT_PARENT,
    type MaterializeRefusal,
 } from "./materialize_plan";
 import { splitSourceID, type MaterializePlan } from "../domain/table_plans";
@@ -2140,16 +2143,36 @@ function chainOver(
    | { refuse: MaterializeRefusal }
    | undefined {
    const generated = companion.generated;
-   if (!generated) return undefined;
    for (const candidate of chainWithinFile(
       companion.modelDef as { contents?: unknown; sourceRegistry?: unknown },
       entryID,
    )) {
-      const parent = generated.plans.find(
+      const parent = generated?.plans.find(
          (p: MaterializePlan) => p.sourceID === candidate.sourceID,
       );
-      if (!parent) continue;
-      const verdict = chainVerdict(plan, parent);
+      if (!parent || !generated) {
+         // A parent refused for an unbound parameter builds no table: its
+         // extension is refused, never built over the raw chain.
+         if (
+            materializedWithFreeParameter(
+               companion.modelDef as {
+                  contents?: unknown;
+                  sourceRegistry?: unknown;
+               },
+               candidate.sourceID,
+            )
+         ) {
+            return {
+               refuse: extensionRefusal(
+                  plan,
+                  splitSourceID(candidate.sourceID)?.name,
+                  UNBUILT_PARENT,
+               ),
+            };
+         }
+         continue;
+      }
+      const verdict = chainVerdict(plan, storedParentOf(parent));
       if ("refuse" in verdict) {
          return {
             refuse: extensionRefusal(plan, parent.sourceName, verdict.refuse),

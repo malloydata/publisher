@@ -1,0 +1,8 @@
+{
+  "rollups": [],
+  "refused": [],
+  "gate": [
+    "m.malloy: The join `c` on `orders` carries `#@ preaggregate`, which applies to measures, not to joins. Move it onto the measures that should be pre-aggregated. [rollup-not-a-measure]"
+  ],
+  "findings": []
+}

@@ -1,0 +1,8 @@
+{
+  "rollups": [],
+  "refused": [],
+  "gate": [
+    "m.malloy: Measure `total` declares a grain naming `by_cat`, which is a view, not a dimension. A grain must list dimensions to group by. [rollup-unknown-grain]"
+  ],
+  "findings": []
+}

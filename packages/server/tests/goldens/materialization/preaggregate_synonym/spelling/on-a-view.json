@@ -1,0 +1,8 @@
+{
+  "rollups": [],
+  "refused": [],
+  "gate": [
+    "m.malloy: The view `by_cat` on `orders` carries `#@ preaggregate`, which applies to measures, not to views. Annotate the measures the view aggregates instead; a rollup serves a view through its measures. [rollup-not-a-measure]"
+  ],
+  "findings": []
+}
