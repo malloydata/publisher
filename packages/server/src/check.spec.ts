@@ -11,20 +11,19 @@ import {
    type CheckReport,
    checkConfigPath,
    checkExitCode,
-   checkSettings,
    checkSummaryLine,
    couldNotCheck,
    displayPath,
    formatFinding,
    githubAnnotation,
    problemFinding,
-   sweepStaleCheckRoots,
 } from "./check";
 import {
    checkErrorLine,
    checkRequested,
    githubErrorCommand,
 } from "./check_signals";
+import { pinnedLoadSettings, sweepStaleRoots } from "./load_and_exit";
 import { Settings } from "./settings";
 
 const report = (over: Partial<CheckReport> = {}): CheckReport => ({
@@ -196,7 +195,7 @@ describe("the config check mode reads", () => {
    it("loads under a temporary root, pinned to that config, with no stored state or symlinks", () => {
       const file = path.join(dir, "publisher.config.json");
       fs.writeFileSync(file, JSON.stringify({ environments: [] }));
-      const pinned = checkSettings(
+      const pinned = pinnedLoadSettings(
          load(["--check", "--init", "--watch-env", "e", "--root", dir]),
          "/tmp/check-root",
          file,
@@ -218,7 +217,7 @@ describe("stale temporary roots", () => {
       const live = path.join(dir, `publisher-check-${process.ppid}-abc`);
       const other = path.join(dir, "unrelated-123-abc");
       for (const d of [dead, live, other]) fs.mkdirSync(d);
-      expect(sweepStaleCheckRoots(dir)).toEqual([
+      expect(sweepStaleRoots("publisher-check-", dir)).toEqual([
          "publisher-check-2147483646-abc",
       ]);
       expect(fs.existsSync(dead)).toBe(false);

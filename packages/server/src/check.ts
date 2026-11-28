@@ -26,8 +26,6 @@
  *   not check.
  */
 
-import fs from "fs";
-import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import type { components } from "./api";
@@ -36,6 +34,7 @@ import {
    checkErrorLine,
    redactCheckText,
 } from "./check_signals";
+import { type TemporaryLoadMode, withTemporaryLoad } from "./load_and_exit";
 import { logger } from "./logger";
 import { externalEnv, Settings } from "./settings";
 import type { EnvironmentStore } from "./service/environment_store";
@@ -452,42 +451,6 @@ export async function printCheckReport(
 }
 
 /**
- * The settings check mode loads under: the startup's, with the server root
- * moved to `root` (a fresh temporary directory), the config pinned to the
- * file the startup found, and nothing that would read state or touch the
- * source (the bundled default, `--init`, watch-mode symlinks) on.
- */
-export function checkSettings(
-   loaded: Settings,
-   root: string,
-   configPath: string,
-): Settings {
-   const data = loaded.toWorkerData();
-   const pinned: Record<string, unknown> = {
-      root,
-      config: configPath,
-      useBundledDefault: false,
-      initializeStorage: false,
-      watchEnvironments: [],
-   };
-   return Settings.fromWorkerData({
-      ...data,
-      slots: data.slots.map(([key, slot]) =>
-         key in pinned
-            ? [
-                 key,
-                 {
-                    value: pinned[key],
-                    source: { kind: "default" },
-                    shadowed: [],
-                 },
-              ]
-            : [key, slot],
-      ),
-   });
-}
-
-/**
  * The config check mode reads, or why there is none: the `--config` file,
  * else the server root's `publisher.config.json`. Never the bundled samples.
  */
@@ -511,96 +474,13 @@ export function checkConfigPath(
    };
 }
 
-const TEMP_ROOT_PREFIX = "publisher-check-";
-
-/** Whether `pid` names a live process (one this user may signal or not). */
-function alive(pid: number): boolean {
-   try {
-      process.kill(pid, 0);
-      return true;
-   } catch (error) {
-      return (error as NodeJS.ErrnoException).code === "EPERM";
-   }
-}
-
-/**
- * Remove the temporary roots of earlier checks whose process is gone, a
- * SIGKILL or a power cut having skipped their cleanup. A root is named
- * `publisher-check-<pid>-…`, so one whose pid is alive is left alone.
- */
-export function sweepStaleCheckRoots(dir: string = os.tmpdir()): string[] {
-   const removed: string[] = [];
-   let names: string[];
-   try {
-      names = fs.readdirSync(dir);
-   } catch {
-      return removed;
-   }
-   for (const name of names) {
-      const match = /^publisher-check-(\d+)-/.exec(name);
-      if (!match) continue;
-      const pid = Number(match[1]);
-      if (pid === process.pid || alive(pid)) continue;
-      try {
-         fs.rmSync(path.join(dir, name), { recursive: true, force: true });
-         removed.push(name);
-      } catch {
-         // Another sweep got there first, or it is not ours to remove.
-      }
-   }
-   return removed;
-}
-
-const EXIT_SIGNALS = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 } as const;
-
-/**
- * Remove `root` however check mode ends: on SIGHUP, SIGINT or SIGTERM it is
- * removed synchronously and the process exits 128 + the signal's number, as
- * a shell reports it; on an uncaught exception it is removed and the process
- * exits 2, could not check. On any other exit it is removed too. Returns the uninstaller
- * for the normal path, which removes the root itself.
- */
-export function guardTempRoot(root: string): () => void {
-   const remove = () => {
-      try {
-         fs.rmSync(root, { recursive: true, force: true });
-      } catch {
-         // Exiting either way; the next check's sweep removes what is left.
-      }
-   };
-   const fail = (reason: string, code: number) => {
-      remove();
-      try {
-         process.stderr.write(checkErrorLine(reason));
-      } catch {
-         // stderr may be gone with the terminal.
-      }
-      process.exit(code);
-   };
-   const handlers = Object.entries(EXIT_SIGNALS).map(
-      ([signal, number]) =>
-         [
-            signal as NodeJS.Signals,
-            () => fail(`Interrupted by ${signal}.`, 128 + number),
-         ] as const,
-   );
-   const onCrash = (error: unknown) =>
-      fail(
-         `Check mode crashed: ${error instanceof Error ? error.message : String(error)}`,
-         CHECK_COULD_NOT_RUN,
-      );
-   for (const [signal, handler] of handlers) process.on(signal, handler);
-   // Only a synchronous throw is fatal. A stray rejection (a driver's,
-   // say) is left to process_safety's backstop, which logs it, rather than
-   // turned into a flaky exit 2.
-   process.on("uncaughtException", onCrash);
-   process.on("exit", remove);
-   return () => {
-      for (const [signal, handler] of handlers) process.off(signal, handler);
-      process.off("uncaughtException", onCrash);
-      process.off("exit", remove);
-   };
-}
+/** Check mode, as the load-report-exit seam runs it. */
+const CHECK_MODE: TemporaryLoadMode = {
+   name: "Check mode",
+   prefix: "publisher-check-",
+   errorLine: checkErrorLine,
+   crashCode: CHECK_COULD_NOT_RUN,
+};
 
 /**
  * What server.ts runs when `check` is on: find the config, load it into a
@@ -615,50 +495,21 @@ export async function runCheck(loaded: Settings): Promise<CheckExitCode> {
    if ("missing" in config) {
       return printCheckReport(couldNotCheck(config.missing), options);
    }
-   let root: string | undefined;
-   let unguard = () => {};
    try {
-      sweepStaleCheckRoots();
-      root = fs.mkdtempSync(
-         path.join(os.tmpdir(), `${TEMP_ROOT_PREFIX}${process.pid}-`),
-      );
-      unguard = guardTempRoot(root);
-      Settings.install(checkSettings(loaded, root, config.path));
-      const { prepareBoot } = await import("./main_server");
-      const { assertDuckDBResourceConfig } = await import("./config");
-      const { EnvironmentStore } = await import("./service/environment_store");
-      prepareBoot();
-      assertDuckDBResourceConfig();
-      const store = new EnvironmentStore(root);
-      const report = await collectCheckReport(
-         store,
-         process.cwd(),
+      return await withTemporaryLoad(
+         loaded,
          config.path,
+         CHECK_MODE,
+         async (store) =>
+            printCheckReport(
+               await collectCheckReport(store, process.cwd(), config.path),
+               options,
+            ),
       );
-      return await printCheckReport(report, options);
    } catch (error) {
       return printCheckReport(
          couldNotCheck(error instanceof Error ? error.message : String(error)),
          options,
       );
-   } finally {
-      try {
-         const { getPackageLoadPool } = await import(
-            "./package_load/package_load_pool"
-         );
-         await getPackageLoadPool().shutdown();
-      } catch {
-         // The process exits next either way.
-      }
-      unguard();
-      if (root !== undefined) {
-         try {
-            fs.rmSync(root, { recursive: true, force: true });
-         } catch (error) {
-            logger.warn(`Check: could not remove its temporary root ${root}`, {
-               error: error instanceof Error ? error.message : String(error),
-            });
-         }
-      }
    }
 }
