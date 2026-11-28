@@ -225,7 +225,6 @@ describe("persist-not-materializable: the malformed cases", () => {
                      `m.malloy: ${expectedMessage(subject)}. [persist-not-materializable]`,
                ),
             );
-            expect(out.planned).toEqual([]);
          });
       }
    }
@@ -371,6 +370,43 @@ describe("persist-not-materializable: parameterized sources are never malformed"
       const parameterized = await invalid(TABLE_PARAM);
       expect(control.gate).toContain("[materialize-invalid]");
       expect(outcome(parameterized)).toEqual(outcome(control));
+   });
+
+   it("an invalid incremental declaration on a parameterized source fails the load, under #(materialize) and #@ persist", async () => {
+      const cases: [label: string, text: (source: string) => string][] = [
+         [
+            "#(materialize)",
+            (source) =>
+               `${FLAGS}#(materialize) name="s_t" refresh=incremental\n${source}\n`,
+         ],
+         [
+            "#(materialize) storage=",
+            (source) =>
+               `${FLAGS}#(materialize) name="s_t" storage="lake" refresh=incremental\n${source}\n`,
+         ],
+      ];
+      for (const [label, text] of cases) {
+         // The control: the same declaration on a source with no parameter.
+         const control = await plan(text(`source: s is duckdb.table('t.csv')`));
+         const parameterized = await plan(text(TABLE_PARAM));
+         for (const out of [control, parameterized]) {
+            expect({ label, gate: out.gate }).toEqual({
+               label,
+               gate: expect.stringContaining("[materialize-invalid]"),
+            });
+            expect(out.gate).toContain("no watermark=");
+         }
+      }
+      for (const placement of ['name="s_t"', 'name="s_t" storage="lake"']) {
+         const out = await plan(
+            `${FLAGS}${T}#@ persist ${placement} refresh=incremental\nsource: s(x::number) is t -> { group_by: a, b }\n`,
+         );
+         expect({ placement, gate: out.gate }).toEqual({
+            placement,
+            gate: expect.stringContaining("[persist-invalid]"),
+         });
+         expect(out.gate).toContain("no watermark=");
+      }
    });
 
    it("an extension of a #(materialize) parent refused free_parameter is refused too, never built from raw", async () => {

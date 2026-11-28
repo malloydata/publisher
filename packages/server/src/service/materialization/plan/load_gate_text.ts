@@ -52,6 +52,7 @@ import type {
 import type { RefusedReason } from "../domain/types";
 import {
    incrementalPolicyRejections,
+   writtenDeclarationRejections,
    type IncrementalPolicySource,
 } from "./incremental_policy";
 
@@ -247,7 +248,57 @@ export function incrementalPolicySourcesOf(
    materializePlans: Readonly<Record<string, MaterializePlan>> | undefined,
    persistedViews: Readonly<Record<string, PersistedViewName>> = {},
 ): IncrementalPolicySource[] {
-   return Object.entries(plan?.sources ?? {})
+   return policySourcesOf(
+      plan?.sources ?? {},
+      declarations,
+      materializePlans,
+      persistedViews,
+   );
+}
+
+/**
+ * The gate's inputs for the sources a plan refuses that declare one: a
+ * refused source is not built, so only its declaration's own keys are
+ * judged ({@link writtenDeclarationRejections}), and an incoherent one fails
+ * the load whatever refused the source.
+ */
+function refusedPolicySourcesOf(
+   plan: BuildPlan | null,
+   declarations: Readonly<Record<string, IncrementalDeclaration>>,
+   materializePlans: Readonly<Record<string, MaterializePlan>> | undefined,
+   persistedViews: Readonly<Record<string, PersistedViewName>> = {},
+): IncrementalPolicySource[] {
+   return policySourcesOf(
+      Object.fromEntries(
+         Object.entries(plan?.refusedSources ?? {}).filter(
+            ([sourceID]) => !plan?.sources?.[sourceID],
+         ),
+      ),
+      declarations,
+      materializePlans,
+      persistedViews,
+   );
+}
+
+/** {@link IncrementalPolicySource} of each of `sources` that declares one. */
+function policySourcesOf(
+   sources: Readonly<
+      Record<
+         string,
+         {
+            name: string;
+            modelPath?: string;
+            dialect?: string;
+            annotationFields?: Record<string, string>;
+            sourceEntityId?: string;
+         }
+      >
+   >,
+   declarations: Readonly<Record<string, IncrementalDeclaration>>,
+   materializePlans: Readonly<Record<string, MaterializePlan>> | undefined,
+   persistedViews: Readonly<Record<string, PersistedViewName>>,
+): IncrementalPolicySource[] {
+   return Object.entries(sources)
       .filter(([sourceID]) => declarations[sourceID])
       .map(([sourceID, source]) => ({
          ...(persistedViews[sourceID] ?? { sourceName: source.name }),
@@ -262,20 +313,32 @@ export function incrementalPolicySourcesOf(
             ? { storageDestination: source.annotationFields.storage }
             : {}),
          // So the gate can spot two sources resolving to one table.
-         sourceEntityId: source.sourceEntityId,
+         ...(source.sourceEntityId !== undefined
+            ? { sourceEntityId: source.sourceEntityId }
+            : {}),
          declaration: declarations[sourceID],
       }));
 }
 
-/** The invalid incremental declarations, one line each with its route's code. */
+/**
+ * The invalid incremental declarations, one line each with its route's code:
+ * every rule for a planned source, and the declaration's own keys for a
+ * refused one.
+ */
 function incrementalGateLines(
    sources: readonly IncrementalPolicySource[],
+   refused: readonly IncrementalPolicySource[] = [],
 ): string[] {
-   return sources.flatMap((source) =>
-      incrementalPolicyRejections([source]).map((m) =>
-         codedLine(m, source.invalidCode ?? PERSIST_INVALID_CODE),
+   const coded = (source: IncrementalPolicySource) => (m: string) =>
+      codedLine(m, source.invalidCode ?? PERSIST_INVALID_CODE);
+   return [
+      ...sources.flatMap((source) =>
+         incrementalPolicyRejections([source]).map(coded(source)),
       ),
-   );
+      ...refused.flatMap((source) =>
+         writtenDeclarationRejections(source).map(coded(source)),
+      ),
+   ];
 }
 
 /** The collisions as load-failure lines, each ending with its code. */
@@ -315,6 +378,12 @@ export function loadGateText(
          : []),
       ...incrementalGateLines(
          incrementalPolicySourcesOf(
+            gated.plan,
+            gated.incrementalDeclarations,
+            gated.materializePlans,
+            gated.persistedViews,
+         ),
+         refusedPolicySourcesOf(
             gated.plan,
             gated.incrementalDeclarations,
             gated.materializePlans,
