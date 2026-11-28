@@ -1353,7 +1353,10 @@ This is a cost guard on the run target's **own** declaration, not a guarantee fo
 of the same data. An import rename (`import { pub is orders } from "…"`) keeps the source's
 identity and is refused like the source itself. These still run live, built or not: a rename in a
 model file (`source: renamed is orders`), an inline extension in the query
-(`run: orders extend { … } -> { index: * }`), and a `compose(…)` that resolves to a stored member.
+(`run: orders extend { … } -> { index: * }`), a `compose(…)` that resolves to a stored member, and
+an index through a join into a stored source (`run: joiner -> { index: lk.* }`, with `lk` joined to
+a source that declares `#(materialize)`): the guard reads the run target's own declaration, and
+`index: *` does not descend into joins.
 
 ## Freshness: a window and a fallback
 

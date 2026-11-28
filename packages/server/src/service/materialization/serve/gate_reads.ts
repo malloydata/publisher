@@ -172,6 +172,15 @@ export function equalityOnlyExpr(e: unknown, depth = 0): boolean {
    return Object.values(e).every((v) => equalityOnlyExpr(v, depth + 1));
 }
 
+/** Scalar types whose equality no collation decides. */
+const BYTE_EXACT_TYPES = new Set([
+   "number",
+   "boolean",
+   "date",
+   "timestamp",
+   "timestamptz",
+]);
+
 interface FieldLike {
    name?: unknown;
    as?: unknown;
@@ -785,10 +794,40 @@ class GateReadWalk {
       }
       if (!this.equalityOrNotString(on, source)) this.equalityOnly = false;
       for (const p of fieldPathsIn(on)) {
-         if (entry) this.entryPaths.push([...joins, ...p]);
-         else this.entryPathsComplete = false;
+         // A key no collation compares (a number column, or a stored
+         // source's number stage output) matches byte for byte, live and
+         // stored alike: it has no collation to judge.
+         if (!this.byteExactKey(source, p)) {
+            if (entry) this.entryPaths.push([...joins, ...p]);
+            else this.entryPathsComplete = false;
+         }
          this.resolve(source, p, chain, joins, entry);
       }
+   }
+
+   /**
+    * Whether the join key `path` of `source` is a column whose equality is
+    * byte-exact: a field of a non-string scalar type with no expression,
+    * whose owner is table-backed or has its own table stored. A stage
+    * output computed when the table is read may be computed from strings
+    * no path names, so it is not.
+    */
+   private byteExactKey(source: unknown, path: readonly string[]): boolean {
+      let owner = source;
+      let f: FieldLike | undefined;
+      for (const [i, name] of path.entries()) {
+         f = fieldsOf(owner).get(name);
+         if (f === undefined) return false;
+         if (i < path.length - 1) owner = f;
+      }
+      if (f === undefined || f.e !== undefined || f.join !== undefined) {
+         return false;
+      }
+      if (!BYTE_EXACT_TYPES.has(String(f.type))) return false;
+      return (
+         (owner as { query?: unknown } | undefined)?.query === undefined ||
+         this.isStored(owner)
+      );
    }
 
    /** Follow one field: a rename, an expression, a stage output or a column. */

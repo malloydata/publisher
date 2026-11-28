@@ -1053,7 +1053,11 @@ source: W is X extend { except: org_id } -> { group_by: id, val; aggregate: n is
          const message = String((err as Error).message);
          expect(message).not.toContain("org_id");
          expect(message).not.toContain("GROUPS");
-         expect(message).not.toContain("except");
+         // The model's own `except:` moved the gated column, so the denial
+         // says a field was defined again, in its fixed wording, and never
+         // quotes the model's text.
+         expect(message).not.toContain("except: org_id");
+         expect(message).toContain("reason: redefined_field");
       } finally {
          await duckdb.close();
       }

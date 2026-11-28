@@ -51,30 +51,34 @@ const model = (ci: boolean, shape: "query" | "table") => {
    const key = ci ? "(data->>'id') COLLATE ci" : "data->>'id'";
    const base =
       shape === "query"
-         ? `events -> { group_by: deal_id }`
-         : `pg.sql("""SELECT ${ci ? "id COLLATE ci" : "id"} AS deal_id FROM (VALUES ('D1'), ('d2'), ('d3')) AS t(id)""")`;
+         ? `events -> { group_by: deal_id, v is 1 }`
+         : `pg.sql("""SELECT ${ci ? "id COLLATE ci" : "id"} AS deal_id, 1 AS v FROM (VALUES ('D1'), ('d2'), ('d3')) AS t(id)""")`;
    return `##! experimental.persistence
 source: events is pg.sql("""SELECT ${key} AS deal_id, stage FROM ${DATA}""")
 
 #(materialize) name="jk_first_close" storage="lake"
 source: deal_first_close is events -> {
   where: stage = 'won' or stage = 'lost'
-  group_by: deal_id, close_type is stage
+  group_by: deal_id, close_type is stage, v is 1
 }
 
 #(materialize) name="jk_deals" storage="lake"
 source: deals is ${base} extend {
   join_one: deal_first_close on deal_id = deal_first_close.deal_id
+  join_one: dfc_mix is deal_first_close on deal_id = dfc_mix.deal_id and v = dfc_mix.v
   dimension: is_open is deal_first_close.close_type is null
+  dimension: is_open_mix is dfc_mix.close_type is null
 }
 
 source: pipeline_now is deals extend { where: is_open }
+source: pipeline_mix is deals extend { where: is_open_mix }
 source: funnel is deals extend { measure: c is count() }
 `;
 };
 
 const QUERIES = {
    open: "run: pipeline_now -> { aggregate: n is count() }",
+   open_mixed_key: "run: pipeline_mix -> { aggregate: n is count() }",
    all: "run: funnel -> { aggregate: c }",
    joined_count: "run: deals -> { aggregate: k is deal_first_close.count() }",
 };
@@ -230,6 +234,14 @@ for (const shape of ["query", "table"] as const) {
             it(`answers the null test ${ci ? "live" : "from the tables"}, equal to live`, async () => {
                const served = await query(QUERIES.open);
                expect<string | undefined>(served.rows).toBe(live.open.rows);
+               expect(served.kind).toBe(ci ? "live" : "materialized");
+            });
+
+            it(`answers the null test through a string and number key ${ci ? "live" : "from the tables"}, equal to live`, async () => {
+               const served = await query(QUERIES.open_mixed_key);
+               expect<string | undefined>(served.rows).toBe(
+                  live.open_mixed_key.rows,
+               );
                expect(served.kind).toBe(ci ? "live" : "materialized");
             });
 

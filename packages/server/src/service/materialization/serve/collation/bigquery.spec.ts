@@ -26,7 +26,9 @@ import {
    SingleConnectionRuntime,
 } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
+import { BigQueryCatalog } from "./bigquery";
 import { bigqueryBuildCompareBinary } from "./bigquery_build";
+import { catalogIO } from "./catalog_io";
 import type { GateReads } from "../gate_reads_types";
 import { resultReadsOfQuery } from "../result_reads";
 import { lookupSourceRefusal, lookupStoredRefusal } from "../admission_lookup";
@@ -799,6 +801,64 @@ describe("a BigQuery storage= build's live string comparison, for its contract",
       expect(datasetReads(other.sent)[0]).toContain(
          "FROM `ds2`.INFORMATION_SCHEMA.TABLES",
       );
+   });
+
+   it("records a region read that lists too many datasets against its own project only", async () => {
+      const { connection } = stubBigQuery({
+         location: "US",
+         projects: {
+            proj: Array.from({ length: 10_001 }, (_, i) => `d${i}`),
+            "other-project": [],
+         },
+      });
+      const catalog = new BigQueryCatalog(
+         new Map(),
+         catalogIO(connection),
+         "bq",
+      );
+      expect(await catalog.collatedDatasets("proj")).toBeUndefined();
+      expect(await catalog.collatedDatasets("other-project")).toEqual(
+         new Set(),
+      );
+      expect(catalog.projectReadOverflowed("proj")).toBe(true);
+      expect(catalog.projectReadOverflowed("other-project")).toBe(false);
+      expect(catalog.projectReadOverflowed(undefined)).toBe(false);
+   });
+
+   it("reads a .table() build's datasets when the region views read whole but prove nothing of its tables", async () => {
+      const datasetReads = (sent: string[]) =>
+         sent.filter((q) => !q.includes("region-"));
+      // The project-wide TABLES read does not list the table.
+      const unlisted = await buildBinary(
+         { location: "US", unseen: ["ds.plain_t"] },
+         "plain",
+      );
+      expect(unlisted.binary).toBe(true);
+      expect(datasetReads(unlisted.sent)).toHaveLength(1);
+      // The project holds more collated datasets than one read proves.
+      const many = {
+         location: "US",
+         projects: {
+            proj: Array.from({ length: 10_001 }, (_, i) => `d${i}`),
+         },
+         datasets: { "proj.ds": CI_DS },
+      };
+      const plain = await buildBinary(many, "plain");
+      expect(plain.binary).toBe(true);
+      expect(datasetReads(plain.sent)[0]).toContain(
+         "`proj`.`ds`.INFORMATION_SCHEMA.TABLES",
+      );
+      // The dataset's own read still finds a collated column.
+      expect((await buildBinary(many, "ci")).binary).toBe(false);
+      // A view is still proved only project-wide, which proved nothing.
+      expect(
+         (
+            await buildBinary(
+               { ...many, types: { "ds.plain_t": "VIEW" } },
+               "plain",
+            )
+         ).binary,
+      ).toBe(false);
    });
 
    it("answers not binary when the region views fail other than by a refusal: no dataset is read", async () => {

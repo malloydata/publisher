@@ -169,7 +169,9 @@ async function expectDenied(model: Model, queryText: string): Promise<void> {
             debug.mock.calls.some(
                (call) =>
                   String(call[0]) ===
-                  "Inherited where: could not be verified; denying",
+                     "Inherited where: could not be verified; denying" ||
+                  String(call[0]) ===
+                     "Inherited access filter could not be verified; denying",
             ),
          ).toBe(true);
          return;

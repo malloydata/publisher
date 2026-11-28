@@ -10286,21 +10286,29 @@ components:
             source or connection the caller read and no storage path.
 
             ACCESS_DENIED, on a 403, means a gate (`#(authorize)` or
-            `#(access_filter)`) refused the caller. Every gate 403 carries it,
-            including a gate that could not be decided, which fails closed and
-            answers the same: only the server's metrics and log tell those
-            apart. A 403 with any other reason is not a gate's.
+            `#(access_filter)`) refused the caller. Every gate refusal carries
+            it, including a gate that could not be decided, which fails closed
+            and answers the same: only the server's metrics and log tell those
+            apart. The one 403 an `#(access_filter)` answers with another reason
+            is INHERITED_FILTER_UNVERIFIED, below, when the model's own text
+            moved a field the filter reads: that is no refusal of the caller.
+            A 403 with any other reason is not a gate's.
 
             INHERITED_FILTER_UNVERIFIED, on a 403, means a `where:` the queried
             source inherits from a source it is built from could not be
             verified to read the fields it was written against there: a field
             it reads is defined again on the way (`rename:`, `except:`, a new
-            definition), or the check could not follow it. It is the model's
-            own text, not a permission rule, so givens and a rewritten query do
-            not help. The message names the source and the reason class
+            definition), or the check could not follow it. It also answers an
+            inherited `#(access_filter)` whose condition the model's own text
+            moved (`rename:`, `except:`, a new definition) once the caller has
+            supplied every given it reads; a caller missing one gets
+            ACCESS_DENIED, and so does a rebind written in the caller's own
+            query. It is the model's own text, not a permission rule, so givens
+            and a rewritten query do not help. The message names the source and the reason class
             (`redefined_field`, `unrecorded_join`, `unresolved_declaration`,
-            `resolution_bound`), never the filter or the file; the server log
-            names both.
+            `resolution_bound`, or `check_failed` when the check itself failed
+            unexpectedly), never the filter or the file; the server log names
+            both.
 
             INDEX_SOURCE_UNBUILT, on a 409 from a model query, means a query
             with `queryClass: index` was refused because the source it queries
