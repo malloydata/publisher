@@ -189,6 +189,98 @@ describe("diffPlans", () => {
       ).toContain("unexpected");
    });
 
+   it("E7: a storage= persist source's refusal finding and its new storage advisories, once planned over a #(materialize) table", () => {
+      const p = "p@<pkg>/m.malloy";
+      const m = "m@<pkg>/m.malloy";
+      const mat = source({
+         name: "m",
+         origin: "materialize",
+         kind: "materialize",
+         sourceEntityId: "d".repeat(64),
+      });
+      const base = snapshot({
+         sources: { [m]: mat },
+         refused: { [p]: { name: "p", reason: "upstream_table_unusable" } },
+         findings: [
+            {
+               code: "persist-not-built",
+               subject: "p",
+               message: "p is not built",
+               tier: "unservable",
+            },
+         ],
+      });
+      const candidate = snapshot({
+         sources: {
+            [m]: mat,
+            [p]: source({
+               name: "p",
+               annotationFields: { storage: "lake" },
+               dependsOn: [m],
+            }),
+         },
+         findings: [
+            {
+               code: "materialization-storage-mode",
+               subject: "p",
+               message: "p storage mode",
+               tier: "warn",
+            },
+         ],
+      });
+      expect(
+         classes(diffPlans(base, candidate)).filter((c) => c === "unexpected"),
+      ).toEqual([]);
+   });
+
+   it("E8: string reads newly recorded over a persisted .sql() upstream", () => {
+      const s2 = "s@<pkg>/m.malloy";
+      const v = "v@<pkg>/m.malloy";
+      const reads = {
+         reads: [{ upstream: "s@file:///tmp/x/env/pkg/m.malloy" }],
+      };
+      const base = snapshot({
+         sources: {
+            [s2]: source({ name: "s", sqlSelect: true }),
+            [v]: source({
+               name: "v",
+               kind: "view",
+               origin: "view",
+               sourceEntityId: "e".repeat(64),
+            }),
+         },
+      });
+      const candidate = snapshot({
+         sources: {
+            [s2]: source({ name: "s", sqlSelect: true }),
+            [v]: source({
+               name: "v",
+               kind: "view",
+               origin: "view",
+               sourceEntityId: "e".repeat(64),
+               stringReads: reads,
+            }),
+         },
+      });
+      expect(classes(diffPlans(base, candidate))).toEqual([
+         "E8_sql_upstream_stored",
+      ]);
+      // Over an upstream that is not a .sql() source, it is unexpected.
+      const notSql = snapshot({
+         sources: {
+            [s2]: source({ name: "s" }),
+            [v]: source({
+               name: "v",
+               kind: "view",
+               origin: "view",
+               sourceEntityId: "e".repeat(64),
+               stringReads: reads,
+            }),
+         },
+      });
+      expect(classes(diffPlans(base, notSql))).toContain("unexpected");
+   });
+
    it("E1: an inherited-only source's own copy of its base's advisory leaves with it", () => {
       const advisory = (subject: string) => ({
          code: "materialization-storage-mode",

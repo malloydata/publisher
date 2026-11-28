@@ -403,7 +403,11 @@ function diffSource(
                   : fact === "stringReads" &&
                       same(withE1Mapped(b[fact], e1), c[fact])
                     ? "E1_inherited_only_left_plan"
-                    : "unexpected",
+                    : fact === "stringReads" &&
+                        b[fact] == null &&
+                        readsOnlySqlUpstreams(c[fact], candidate)
+                      ? "E8_sql_upstream_stored"
+                      : "unexpected",
             detail: `${fact} moved: ${short(b[fact])} -> ${short(c[fact])}`,
             full: `${fact} moved: ${whole(b[fact])} -> ${whole(c[fact])}`,
          });
@@ -667,6 +671,18 @@ function diffFindings(
          });
          continue;
       }
+      if (
+         f.code === "persist-not-built" &&
+         newlyOverMaterialized(base, candidate, f)
+      ) {
+         rows.push({
+            sourceID: subjectOf(f),
+            class: "E7_persist_over_materialize_planned",
+            detail:
+               "its refusal over a #(materialize) table in its destination is gone; it is planned over that table",
+         });
+         continue;
+      }
       const keptOnBase = e1Advisory(f, candidate, e1);
       if (keptOnBase) {
          rows.push({
@@ -697,6 +713,17 @@ function diffFindings(
    }
    for (const f of onlyCandidate) {
       if (rewordedPreaggregate.has(f)) continue;
+      if (
+         STORAGE_ADVISORIES.has(f.code) &&
+         newlyOverMaterialized(base, candidate, f)
+      ) {
+         rows.push({
+            sourceID: subjectOf(f),
+            class: "E7_persist_over_materialize_planned",
+            detail: `its [${f.code}] advisory comes with its table, now planned over a #(materialize) table in its destination`,
+         });
+         continue;
+      }
       rows.push({
          sourceID: subjectOf(f),
          class: "unexpected",
@@ -704,6 +731,59 @@ function diffFindings(
          full: `finding on the candidate only: [${f.code}] ${f.message}`,
       });
    }
+}
+
+/** The advisories a planned `storage=` table carries for its placement. */
+const STORAGE_ADVISORIES = new Set([
+   "materialization-storage-mode",
+   "materialization-destination-missing",
+]);
+
+/**
+ * Whether `f`'s subject is a `storage=` `#@ persist` source the base refused
+ * `upstream_table_unusable` and the candidate plans with an edge to a
+ * `#(materialize)` table (E7).
+ */
+function newlyOverMaterialized(
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+   f: SnapshotFinding,
+): boolean {
+   return Object.entries(candidate.sources).some(
+      ([id, c]) =>
+         splitLabel(id)[0] === subjectOf(f) &&
+         c.origin === "persist" &&
+         storageOf(c) !== undefined &&
+         base.refused[id]?.reason === "upstream_table_unusable" &&
+         c.dependsOn.some(
+            (edge) => candidate.sources[edge]?.origin === "materialize",
+         ),
+   );
+}
+
+/**
+ * Whether every string read `reads` records names, as its upstream, a
+ * persisted `.sql()` source of the candidate (E8): a read recorded where
+ * the base recorded none because it did not count that upstream as stored.
+ */
+function readsOnlySqlUpstreams(
+   reads: unknown,
+   candidate: PlanSnapshot,
+): boolean {
+   const list = (reads as { reads?: { upstream?: unknown }[] } | null)?.reads;
+   if (!Array.isArray(list) || list.length === 0) return false;
+   return list.every((r) => {
+      const upstream = typeof r.upstream === "string" ? r.upstream : "";
+      const name = upstream.slice(0, upstream.indexOf("@"));
+      const file = upstream.slice(upstream.indexOf("@") + 1);
+      return Object.entries(candidate.sources).some(
+         ([id, c]) =>
+            c.name === name &&
+            c.sqlSelect &&
+            c.origin === "persist" &&
+            file.endsWith(`/${splitLabel(id)[1].replace(/^<pkg>\//, "")}`),
+      );
+   });
 }
 
 /**
