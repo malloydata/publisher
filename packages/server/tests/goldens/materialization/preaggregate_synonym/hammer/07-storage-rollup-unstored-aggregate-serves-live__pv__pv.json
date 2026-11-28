@@ -1,0 +1,23 @@
+{
+  "rollups": [
+    {
+      "sourceID": "orders__rollup__category_qty__3eb75032@<root>/pv/pv.malloy.preaggregate.malloy",
+      "name": "orders__rollup__category_qty__3eb75032",
+      "base": "orders",
+      "grain": [
+        "category",
+        "qty"
+      ],
+      "measures": [
+        "total"
+      ],
+      "storage": "lake",
+      "address": "068a7a95c90d97a93a56ecc6dd01c907558c76bc520e060c6f16e07b9893109b",
+      "key": "068a7a95c90d97a93a56ecc6dd01c907558c76bc520e060c6f16e07b9893109b",
+      "table": "pa__pv__orders_by_category_qty__pdedd98d4"
+    }
+  ],
+  "refused": [],
+  "gate": [],
+  "findings": []
+}

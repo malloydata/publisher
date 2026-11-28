@@ -614,6 +614,9 @@ async function appendToSavedModel(
       // 0-based: the appended text starts on the line after the model's.
       fromLine: modelContent ? modelContent.split("\n").length : 0,
       text: source ?? "",
+      ...(modelContent
+         ? { savedUrl: pathToFileURL(modelPath).toString() }
+         : {}),
    };
    return { fullSource, callerRegion };
 }

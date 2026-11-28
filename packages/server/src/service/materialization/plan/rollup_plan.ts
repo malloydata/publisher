@@ -91,8 +91,7 @@ import {
 } from "../domain/gate_refusal";
 import { byReadCost } from "../domain/read_cost";
 import { readPreaggregateAnnotation } from "./preaggregation_annotation";
-import { hasFanoutJoin } from "./preaggregation_validation";
-import { basePersistNamespace } from "./preaggregation_synthesis";
+import { basePersistNamespace, hasFanoutJoin } from "./rollup_base";
 import { rowFilterOnComposite } from "../../composite_row_filter";
 import { collectEntryPointGates } from "../../gate_classification";
 import { createHash } from "node:crypto";
@@ -149,10 +148,7 @@ import {
 import { declarationOf, readTimeTermsOf } from "./materialize_read_time";
 import type { SourceDefLike } from "./build_file_generator";
 import type { GivenReadTerm, TermUse } from "../domain/read_time_terms";
-import {
-   namespaceRewrite,
-   readRollupContainer,
-} from "./preaggregation_namespace";
+import { namespaceRewrite, readRollupContainer } from "./rollup_container";
 import {
    measureAggregates,
    type MeasureAggregate,
