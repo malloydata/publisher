@@ -1300,6 +1300,34 @@ export class UpstreamContractInsufficientError extends Error {
 }
 
 /**
+ * A chained build compares a string over a stored upstream whose column
+ * contract records it compared unlike live only as the fallback of a catalog
+ * read that did not complete when that upstream was built (`compareFrom:
+ * unread`, or such a verdict recorded by a release before 0.18.5, before
+ * `compareFrom` was recorded). The source fails with SourceFailure code
+ * `upstream_contract_unread` (non-terminal, not a refusal), naming the
+ * upstreams to rebuild in `staleUpstreams`; a rebuild reads the catalog
+ * again, and once it records a verdict the build can use, it builds.
+ */
+export class UpstreamContractUnreadError extends Error {
+   get kind(): "upstream_contract_unread" {
+      return "upstream_contract_unread";
+   }
+
+   /** The SourceFailure `code`. */
+   readonly code = "upstream_contract_unread";
+
+   constructor(
+      message: string,
+      /** The upstreams to rebuild, by content address (`sourceEntityId`). */
+      readonly staleUpstreams: readonly string[],
+   ) {
+      super(message);
+      this.name = "UpstreamContractUnreadError";
+   }
+}
+
+/**
  * The config file exists but cannot be read (malformed JSON, a rejected shape,
  * an unset `${VAR}`). Unlike an absent file, which falls back to the bundled
  * default, this must not degrade to serving nothing while reporting healthy.
@@ -1929,6 +1957,7 @@ interface ErrorByKind {
    contract_capture_failed: ContractCaptureFailedError;
    schema_incompatible: SchemaIncompatibleError;
    upstream_contract_insufficient: UpstreamContractInsufficientError;
+   upstream_contract_unread: UpstreamContractUnreadError;
    publisher_config: PublisherConfigError;
    server_configuration: ServerConfigurationError;
    frozen_config: FrozenConfigError;
@@ -2023,6 +2052,7 @@ const ERROR_CLASSES: {
    contract_capture_failed: ContractCaptureFailedError,
    schema_incompatible: SchemaIncompatibleError,
    upstream_contract_insufficient: UpstreamContractInsufficientError,
+   upstream_contract_unread: UpstreamContractUnreadError,
    publisher_config: PublisherConfigError,
    server_configuration: ServerConfigurationError,
    frozen_config: FrozenConfigError,
@@ -2595,6 +2625,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    contract_capture_failed: UNHANDLED,
    schema_incompatible: UNHANDLED,
    upstream_contract_insufficient: UNHANDLED,
+   upstream_contract_unread: UNHANDLED,
    publisher_config: UNHANDLED,
    write_verify: UNHANDLED,
    unknown: UNHANDLED,
