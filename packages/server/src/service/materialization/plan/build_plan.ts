@@ -122,6 +122,12 @@ import {
    extensionKeepsMovedRowsFinding,
 } from "./materialize_plan";
 import { pairKeyColumns, pairLevelRowColumn } from "./build_file_generator";
+import { runContainedLeg, type LegOutcome } from "./leg_containment";
+import {
+   persistedViewCompanionHref,
+   ROLLUP_COMPANION_SUFFIX,
+   rollupCompanionURLOf,
+} from "../text/read_text";
 import {
    logCompanionFailure,
    tryCompileMaterializeCompanion,
@@ -2048,6 +2054,53 @@ export async function collectModelBuildPlan(
 ): Promise<void> {
    addAccessReads(parts, args.malloyModel);
    await collectGeneratedTables(parts, args);
+   // Contained like every other leg: a throw costs this file's `#@ persist`
+   // sources, never the package's plan.
+   recordLegOutcome(
+      parts,
+      await runContainedLeg(
+         parts,
+         {
+            kind: "persist",
+            file: authorModelHref(args),
+            sourceIDs: () => declaredPersistSourceIDs(args.malloyModel),
+         },
+         () => collectPersistWalk(parts, args),
+      ),
+      args.modelPath,
+   );
+}
+
+type CollectArgs = Parameters<typeof collectModelBuildPlan>[1];
+
+/** The URL every source the model file declares carries after its `@`. */
+function authorModelHref(
+   args: Pick<CollectArgs, "packagePath" | "modelPath">,
+): string {
+   return pathToFileURL(path.resolve(args.packagePath, args.modelPath)).href;
+}
+
+/** Record a contained leg's failure: its omissions, and the failure logged once. */
+function recordLegOutcome(
+   parts: BuildPlanParts,
+   outcome: LegOutcome<unknown>,
+   modelPath: string,
+): void {
+   if (outcome.ok) return;
+   addCompanionOutcome(parts, [], outcome.omitted, {
+      failure: outcome.failure,
+      modelPath,
+   });
+}
+
+/**
+ * The `#@ persist` walk over one model: Malloy's build targets, the findings
+ * on their lines, and one `persist` table per planned source.
+ */
+async function collectPersistWalk(
+   parts: BuildPlanParts,
+   args: CollectArgs,
+): Promise<void> {
    const plannable = await v1PlanModel(parts, args);
    if (!plannable) return;
    const targets = await plannable.runtime.getBuildTargets(plannable.model);
@@ -2062,8 +2115,6 @@ export async function collectModelBuildPlan(
    parts.builds.push(...sourceBuildsOf(targets));
    await planV1PersistSources(parts, planned, args);
 }
-
-type CollectArgs = Parameters<typeof collectModelBuildPlan>[1];
 
 /**
  * The tables a model's generated companions plan: `#(materialize)` sources
@@ -2140,47 +2191,82 @@ async function collectGeneratedTables(
          malloyModel,
       });
    }
+   // Each leg is contained: its throw costs its own sources in this file.
+   // The view and rollup legs read the materialize leg's stored bases, so
+   // when it fails they are left out too, rather than planned as though
+   // nothing were stored (which would build them from raw).
+   const modelHref = authorModelHref(args);
+   const leg = <T>(
+      kind: "materialize" | "persisted_view" | "rollup",
+      file: string,
+      run: () => Promise<T>,
+   ) => runContainedLeg(parts, { kind, file }, run);
+   const viewFile = persistedViewCompanionHref(modelHref);
+   const rollupFile =
+      rollupCompanionURLOf(modelHref)?.href ??
+      `${modelHref}${ROLLUP_COMPANION_SUFFIX}`;
    let materialized: MaterializedBases | undefined;
    if (materializeOn) {
-      materialized = await collectGeneratedMaterialize(parts, {
-         modelPath,
-         packagePath,
-         getRuntime,
-         malloyModel,
-         materializer,
-         keyCheckCompilers,
-         crossFileCompanions,
-         ...(args.boundTableContract
-            ? { boundTableContract: args.boundTableContract }
-            : {}),
-      });
+      const mat = await leg("materialize", modelHref, () =>
+         collectGeneratedMaterialize(parts, {
+            modelPath,
+            packagePath,
+            getRuntime,
+            malloyModel,
+            materializer,
+            keyCheckCompilers,
+            crossFileCompanions,
+            ...(args.boundTableContract
+               ? { boundTableContract: args.boundTableContract }
+               : {}),
+         }),
+      );
+      recordLegOutcome(parts, mat, modelPath);
+      if (!mat.ok) {
+         for (const [kind, file] of [
+            ["persisted_view", viewFile],
+            ["rollup", rollupFile],
+         ] as const) {
+            parts.omittedSources.push(
+               ...companionOmissions(kind, { file, names: undefined }),
+            );
+         }
+         return;
+      }
+      materialized = mat.value;
       // `#@ persist` on a view, under the same switch.
-      await collectGeneratedPersistedViews(parts, {
-         modelPath,
-         packagePath,
-         getRuntime,
-         malloyModel,
-         materializer,
-         ...(materialized ? { materialized } : {}),
-         ...(chainBuildText ? { chainBuildText } : {}),
-         ...(boundStorageColumns ? { boundStorageColumns } : {}),
-         ...(args.stringReads ? { stringReads: args.stringReads } : {}),
-      });
+      const views = await leg("persisted_view", viewFile, () =>
+         collectGeneratedPersistedViews(parts, {
+            modelPath,
+            packagePath,
+            getRuntime,
+            malloyModel,
+            materializer,
+            ...(materialized ? { materialized } : {}),
+            ...(chainBuildText ? { chainBuildText } : {}),
+            ...(boundStorageColumns ? { boundStorageColumns } : {}),
+            ...(args.stringReads ? { stringReads: args.stringReads } : {}),
+         }),
+      );
+      recordLegOutcome(parts, views, modelPath);
    }
    // Rollups: v1 `#@ preaggregate` lines are read as their declarations, and
    // `#(rollup)` with PUBLISHER_MATERIALIZE. A model declaring only rollups needs no
    // persistence flag.
-   await collectGeneratedRollups(parts, {
-      modelPath,
-      packagePath,
-      getRuntime,
-      modelDef: modelDefOf(malloyModel),
-      materialized,
-      materializer,
-      ...(args.stringReads ? { stringReads: args.stringReads } : {}),
-      ...(chainBuildText ? { chainBuildText } : {}),
-      ...(boundStorageColumns ? { boundStorageColumns } : {}),
-   });
+   const rollups = await leg("rollup", rollupFile, () =>
+      collectGeneratedRollups(parts, {
+         modelPath,
+         packagePath,
+         getRuntime,
+         modelDef: modelDefOf(malloyModel),
+         materialized,
+         materializer,
+         ...(args.stringReads ? { stringReads: args.stringReads } : {}),
+         ...(chainBuildText ? { chainBuildText } : {}),
+         ...(boundStorageColumns ? { boundStorageColumns } : {}),
+      }),
+   );
+   recordLegOutcome(parts, rollups, modelPath);
 }
 
 /**

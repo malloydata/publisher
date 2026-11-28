@@ -36,6 +36,18 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — one model file's planning failure no longer blanks the package's build plan
+
+**[fix] A failure while planning one model file now costs only what that file plans in the leg that failed.** A package's build plan is collected model file by model file, and each file is planned by several legs: the `#(materialize)` companion, persisted views and queries, rollups, and the `#@ persist` sources. Until now an unexpected error in one file's legs (the `#@ persist` leg had no containment at all) failed the whole package's plan: nothing in the package was built or bound, and the build-plan endpoint answered 409 `BUILD_PLAN_UNAVAILABLE`. Every leg is now contained:
+
+- The leg's sources in that file are left out of the plan, and the plan lists them in `omittedSources` (or the file in `omittedFiles`) under the leg's code. The error is logged once, at `error`, by its code.
+- Every other leg of that file, and every other file, still plans, builds and serves.
+- When the `#(materialize)` leg fails, the file's persisted views and rollups are left out with it (`persisted_view_companion_failed`, `rollup_companion_failed`), because they read its stored tables and must never be built from raw.
+
+**[new] A new omission code, `persist_companion_failed`:** planning a model file's `#@ persist` sources failed, so none of the ones it declares were planned. `OmittedSource.reason` is an open set, so a host that reads an unknown code as a failure needs no change.
+
+**Who is affected:** nobody whose plans succeed today. A package that hit such an error now serves everything but the failed leg's sources, instead of nothing. **What to do:** nothing. Report a `persist_companion_failed` omission with the logged error code: it is a Publisher bug.
+
 ## [Unreleased] — an inherited `where:` that cannot be verified says so
 
 **[new] A query denied because a `where:` its source inherits could not be verified now answers with its own reason and says why.** Publisher checks, on every query, that a `where:` a source inherits from a source it is built from still reads the fields it was written against. Until now a failed check answered `403`, `reason: ACCESS_DENIED`, `Access denied for source "…"`, exactly like a gate's denial, and logged its reason only at debug level. An author whose model was denied this way could not tell it from a permission rule. The deny itself is unchanged, and it still fails closed with the same status. Two things change:
