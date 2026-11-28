@@ -90,16 +90,13 @@ in `bigquery_build.ts`, fixed by #2049), the contract capture
 (`mat/run/warehouse_sql.ts:1135`). That code moves behind the connection resource, and the build and
 simulation both call it **[sign-off]**.
 
-**Three operations**, in the `/api/v1` connection resource (`api-doc.v1.yaml`, from #1563):
+**Two operations**, in the `/api/v1` connection resource (`api-doc.v1.yaml`, from #1563). Both are
+GETs; a SQL cost estimate is [deferred](#later-out-of-scope).
 
-| Operation         | Route                                                          | Returns                                                                                                                                      |
-| ----------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Column metadata   | `GET …/connections/{c}/schemas/{s}/tables/{t}/column-metadata` | each column's native type and collation, and the database default collation                                                                  |
-| SQL cost estimate | `POST …/connections/{c}:estimate-sql`, body `{ statement }`    | `valid`, or the warehouse's error; bytes scanned where the warehouse reports it; the statement's output schema. Never executes the statement |
-| Table stats       | `GET …/connections/{c}/schemas/{s}/tables/{t}/stats`           | row count, bytes, last modified. Partitioning and clustering are left out of the first cut                                                   |
-
-The estimate is a BigQuery dry run, or `EXPLAIN` on Snowflake, Postgres and DuckDB; Malloy's
-`Connection` already carries `estimateQueryCost` (stubbed at `server/service/connection.ts:1095`).
+| Operation       | Route                                                          | Returns                                                                                    |
+| --------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Column metadata | `GET …/connections/{c}/schemas/{s}/tables/{t}/column-metadata` | each column's native type and collation, and the database default collation                |
+| Table stats     | `GET …/connections/{c}/schemas/{s}/tables/{t}/stats`           | row count, bytes, last modified. Partitioning and clustering are left out of the first cut |
 
 **The response envelope [sign-off]:** every response carries `method` (`catalog`, `counted`,
 `sampled`, `history`, `host`) and `asOf`; a band only where the number is approximate (Postgres
@@ -109,17 +106,16 @@ The estimate is a BigQuery dry run, or `EXPLAIN` on Snowflake, Postgres and Duck
 **Who answers:**
 
 - **A direct connection** answers from Publisher's own per-warehouse code.
-- **A `type: "publisher"` proxy connection** forwards the call to Credible, which answers with the
-  host's credentials and may serve cached or fleet statistics (`method: "host"`), so simulation's
+- **A `type: "publisher"` proxy connection** forwards both GETs to Credible, which implements only those, answering with the
+  host's credentials, possibly from cached or fleet statistics (`method: "host"`), so simulation's
   inputs equal the host's. Collation needs it: the host's account can see another default collation.
-- **Metadata and aggregates only, never rows.** No operation has a field that can hold a row, which is
-  also why the estimate is not a mode of `run-sql`, which returns rows and is recorded as `ungated`
-  (`api-doc.v1.yaml:3297-3310`).
+- **Metadata and aggregates only, never rows.** Neither operation has a field that can hold a row,
+  unlike `run-sql`, which returns rows and is recorded as `ungated` (`api-doc.v1.yaml:3297-3310`).
 
 **v0.** The local Publisher calls these in-process. A v0 route is needed only if the proxy forwards
 to a Credible host that does not serve `/api/v1` yet **[sign-off]**. **The agent's entry point** is
 `search_database_schema`, extended, not a new tool: with `tableName` it also returns column metadata
-and table stats, and an `estimateSql` argument runs the estimate **[sign-off]**.
+and table stats **[sign-off]**.
 
 **Deferred, and what covers each meanwhile:** cardinality at a grain (`approx_count_distinct` through
 `execute_query`); cost basis (the skill asks the author); query history (Credible's workload log, with
@@ -156,13 +152,10 @@ contract writer (`compareFrom` lands with #2077); and the manifest entry `Manife
 of a real one, with the real address and physical name; only the dry run's placeholder binding uses a
 `preview_` name (`mat/serve_verdicts.ts:726-729`), and that name never reaches an entry.
 
-Each build SQL is validated with the cost-estimate operation. That catches SQL, permission and
-dialect failures before publish, and returns bytes for step 3. A failure gives `state: "failed"` with
-the warehouse's message, coded as a real build failure would be (`mat/run/build_failure_class.ts`).
-
-**Through a proxy**, validation forwards to Credible, which implements `estimate-sql` with the host's
-credentials. That is a Credible ask **[sign-off]**: until it lands, a proxy source's build SQL is
-`unvalidated`, never `valid`.
+**Build SQL is not validated against the warehouse.** Simulation compiles it, and the plan's checks
+run over it, but no dry run or `EXPLAIN` runs, so each item's build SQL is reported `unvalidated`
+until its first real build. A warehouse-side failure (a permission, a dialect gap, a statement limit)
+first shows in a draft or a publish.
 
 ### 3. Bind the simulated manifest and serve through the real router
 
@@ -203,13 +196,13 @@ API and the host snapshot, and labels each fact with `basis` (`exact`, `predicte
 `not_knowable_locally`), `method` and, where approximate, a band **[sign-off]**. Nothing is guessed
 silently.
 
-| Gap                        | How it is filled                                                                                                                                                                                            | Basis                                                          |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| Stored types               | The destination's type mapping, run statically with the build's rules (`mat/stored_column_types.ts:116`, `:149`; `live_float4.ts:49`; `lossless_widening.ts:108`).                                          | `predicted` (storage); `exact` (database tier, same warehouse) |
-| Collation                  | Source side from column metadata, destination side from the descriptor (DuckLake binary, database tier the warehouse's own), judged by `mat/domain/collation.ts`.                                           | `exact` given the descriptor                                   |
-| Row counts                 | Table stats for base tables; the estimating skill's counts at the grain; the snapshot manifest's `rowCount` for a published package.                                                                        | per method, with a band where approximate                      |
-| Build time, cost, limits   | Estimated bytes times throughput from the snapshot's build records gives a band; rows × width against the snapshot's limits, where an overrun is a predicted refusal.                                       | `predicted`                                                    |
-| Tables already on the host | The snapshot's manifest, as a reference: reuse against rebuild and address changes (as #2078's `--plan-diff`), and upstream contracts, so a stale one (#2076, #2077) shows as "this deploy will rebuild X". | `exact` as of the snapshot's `takenAt`                         |
+| Gap                        | How it is filled                                                                                                                                                                                                                                     | Basis                                     |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| Stored types               | The destination's type mapping alone, run statically with the build's rules (`mat/stored_column_types.ts:116`, `:149`; `live_float4.ts:49`; `lossless_widening.ts:108`); no warehouse confirms the output types.                                     | `predicted`                               |
+| Collation                  | Source side from column metadata, destination side from the descriptor (DuckLake binary, database tier the warehouse's own), judged by `mat/domain/collation.ts`.                                                                                    | `exact` given the descriptor              |
+| Row counts                 | Table stats for base tables; the estimating skill's counts at the grain; the snapshot manifest's `rowCount` for a published package.                                                                                                                 | per method, with a band where approximate |
+| Build time, cost, limits   | The bytes of the tables the build reads, from table stats, times throughput from the snapshot's build records: a wide band, labelled as an upper bound on bytes read. Rows × width against the snapshot's limits; an overrun is a predicted refusal. | `predicted`, wide band                    |
+| Tables already on the host | The snapshot's manifest, as a reference: reuse against rebuild and address changes (as #2078's `--plan-diff`), and upstream contracts, so a stale one (#2076, #2077) shows as "this deploy will rebuild X".                                          | `exact` as of the snapshot's `takenAt`    |
 
 **Without a snapshot** (OSS, direct connections): the first three rows work from the connection stats
 API, with the destination descriptor taken from the local `storageDestinations` config. Build time,
@@ -244,8 +237,8 @@ compiles re-runs plan, simulated build and rebind, so every surface reflects the
 that fails to compile keeps the previous simulation and marks the package `stale: true`, as watch mode
 does for models (AGENTS.md section 6).
 
-**Caching and freshness.** Cost estimates and column metadata are cached in memory by build SQL text
-and table address, so a save calls the warehouse only for changed build SQL. A watch save reuses the
+**Caching and freshness.** Column metadata and table stats are cached in memory by table address,
+so a save calls the warehouse only for tables it has not read. A watch save reuses the
 warehouse columns it has; only a reload reads them again (AGENTS.md line 240). So a warehouse schema
 or permission change needs an explicit `reload_package`, which also clears the cache and re-reads the
 snapshot.
@@ -286,9 +279,10 @@ local build restarts with `--no-simulate-materialization`, which is today's beha
 
 **Failure modes, and what each reports:**
 
-- **Warehouse or proxy unreachable:** the item is `unvalidated` with the cause; a reload retries.
-- **Direct connection:** validation proves the SQL runs as the author, not production's account:
-  `validatedAs: "author"` (`"host"` through a proxy).
+- **Warehouse or proxy unreachable:** the facts that need metadata are `not_knowable_locally` with
+  the cause; a reload retries.
+- **Direct connection:** metadata is read with the author's credentials, not production's account,
+  and each fact's `method` says so.
 - **Collation `unsupported`** (Snowflake today): collation facts are `not_knowable_locally`, and a
   string read over them is judged as an unread contract is.
 - **Snapshot for another package, or of an unknown format:** ignored with a warning, as if absent.
@@ -308,8 +302,7 @@ and its binding declared from Malloy types are rewritten into this mode, and it 
 **An `estimating` skill reference, and no new estimation tools.** The agent estimates from
 `execute_query` aggregates (counts, `approx_count_distinct` at a grain, one scan with many filtered
 `count()`s; no `count(distinct)` on a first pass), table stats and column metadata through
-`search_database_schema`, bytes from the cost estimate (the simulation's, or `estimateSql` on a
-candidate's SQL), and the simulation's path reports for the queries the author cares about.
+`search_database_schema`, and the simulation's path reports for the queries the author cares about.
 
 **The tradeoff table.** Before proposing any annotation, the agent shows one row per candidate shape:
 shapes served (which of the author's queries route to it), rows, size (rows × width), fan-out (pairs
@@ -332,7 +325,7 @@ actual). Dropped: its v1 tag placement and its probe package, which the stats AP
 
 **Rules the skill states:** aggregates and metadata only, never rows, so an estimate query returning
 more than one row is a smell; and `conn.sql()` and table functions such as BigQuery's job history are
-unreachable through a proxy, so build cost comes from the cost estimate.
+unreachable through a proxy, so build cost comes from table stats, as a wide band, labelled so.
 
 ---
 
@@ -468,6 +461,13 @@ estimating skill against actuals. It is hosted and post-publish, reading Credibl
 it is not part of this plan. #1607 (stats on built tables, not the connection's table stats) stays
 parked until `compare` is picked up.
 
+**`estimate-sql` (deferred from the stats API).** A dry run (BigQuery) or `EXPLAIN` (Snowflake,
+Postgres, DuckDB) of a build's SQL, for validation and billed bytes; Malloy's `Connection` already
+carries `estimateQueryCost` (stubbed at `server/service/connection.ts:1095`). It would add back three
+things: catching warehouse-side build failures before publishing, real build bytes in place of the
+table-stats band, and confirmed output types in place of predicted ones. Through a proxy, Credible
+would implement it with host credentials.
+
 **Ideas for the draft rung:** draft previews of reports and data apps at a shareable URL for
 reviewers; a git PR opening a draft automatically; cost and TTL caps on drafts, with cleanup of
 abandoned branches; draft access only for the author and reviewers, through the gateway; and the
@@ -481,18 +481,18 @@ plan-diff between draft and main shown in review.
 #1934 + summary ─────────────────────────────┐
   (one seam with #1577)                      │
 execute_query servedFrom + compact path ─────┼──> simulation over direct connections ──> skills with #2065
-stats API: column metadata ──> cost estimate ┘      (plan, simulated build, bind,         (estimating.md,
+stats API: column metadata ───────────────────┘      (plan, simulated build, bind,         (estimating.md,
              ──> table stats                         live rows, watch mode, guard)         workflow, ladder)
                     │
-                    └──> Credible: forwarded stats operations + host snapshot ──> predicting the host
+                    └──> Credible: the two GETs for proxy connections + host snapshot ──> predicting the host
 ```
 
-- **Critical path:** column metadata (the build moves onto it), the cost estimate, simulation over
-  direct connections (which ships first, needing nothing from Credible), then the skills.
+- **Critical path:** column metadata (the build moves onto it), simulation over direct connections
+  (which ships first, needing nothing from Credible), then the skills.
 - **Predicting the host** depends first on Credible answering column metadata for a proxy connection,
-  then on the forwarded estimate and the snapshot; until each lands, its facts say
-  `not_knowable_locally` or `unvalidated`.
-- `servedFrom` in `execute_query` lands before simulation. Table stats can follow simulation. The
+  then on table stats and the snapshot; until each lands, its facts say `not_knowable_locally`.
+- `servedFrom` in `execute_query` lands before simulation. Table stats can follow simulation; build
+  cost and row facts wait on them. The
   refusal-message, `not_rerooted` and CLI items have no dependency. The draft rung depends on all of
   this and on DuckLake branches.
 
@@ -501,58 +501,53 @@ stats API: column metadata ──> cost estimate ┘      (plan, simulated build
 ## Decisions for Kyle
 
 The recommendation is in bold. Already decided, so not listed: validating instead of materializing,
-predicting the host, live rows, refusing every build on a watched package, caching by build SQL, no
-new estimation tools, and the draft-rung constraints.
+predicting the host, live rows, refusing every build on a watched package, caching warehouse
+metadata, no new estimation tools, the draft-rung constraints, and the stats API's shape (two GET
+operations, `column-metadata` and `stats`, with `estimate-sql` deferred).
 
 1. **The per-source summary's fields** (name, tier, destination, state, serves, reason, fix, facts).
    - (a) **As listed, in `--check`, `compile_model` (package scope), `reload_package`, and counts in
      `get_status`.** (b) Only `--check` and `reload_package`.
 2. **The `--check` / `--compile-package` seam.**
    - (a) **#1934 lands first and owns the seam; #1577 rebases onto it.** (b) #1577 first.
-3. **The connection stats API's shape.**
-   - (a) **Three operations: `…/tables/{t}/column-metadata`, `…/tables/{t}/stats`, and
-     `…/connections/{c}:estimate-sql`, each with `method`, `asOf`, a band only where approximate, and
-     `unsupported` with a reason.**
-   - (b) Fold column metadata and stats into the existing `get-table` read, and the estimate into
-     `run-sql` as a mode.
-4. **Proxy forwarding.**
-   - (a) **Forward all three to Credible, answered with host credentials (`method: "host"`); a v0 route
+3. **The stats envelope and proxy forwarding.**
+   - (a) **`method`, `asOf`, a band only where approximate, and `unsupported` with a reason; a proxy
+     forwards both GETs to Credible, answered with host credentials (`method: "host"`); a v0 route
      only if Credible lacks `/api/v1`.**
    - (b) The local Publisher answers through the proxy's `sqlQuery` with its own catalog SQL.
-5. **The agent entry point.**
+4. **The agent entry point.**
    - (a) **Extend `search_database_schema`: with `tableName` it returns column metadata and table
-     stats; `estimateSql` runs the cost estimate.**
-   - (b) Column metadata and stats only, and the estimate reached through simulation alone.
-6. **The host snapshot** (fields above).
+     stats.** (b) A separate stats tool.
+5. **The host snapshot** (fields above).
    - (a) **A JSON file written by the dev command, named by `hostSnapshot`, read at startup and on
      reload, with manifest entries in `ManifestReference` shape.**
    - (b) A Publisher route the dev command POSTs it to.
    - (c) Publisher fetches it from a host URL.
-7. **The settings and the guard's codes.**
+6. **The settings and the guard's codes.**
    - (a) **`simulateMaterialization` and `hostSnapshot` via a new `fileForbidden` property;
      `simulation-manifest-bound`; 409 `SIMULATION_ACTIVE`; startup refusal with `frozenConfig` or no
      watched environment; no loopback check.**
    - (b) The same, filed under `kind: "launch"`, widening its meaning.
    - (c) Simulation implied by `--watch-env`, with no setting.
-8. **Scaffolded `npm start`.**
+7. **Scaffolded `npm start`.**
    - (a) **Turns simulation on: it writes nothing and acts only on watched packages.** (b) Off, keeping
      local builds by default.
-9. **The simulated answer's fields, on every surface.**
+8. **The simulated answer's fields, on every surface.**
    - (a) **One `mode` field (`simulated | local | draft | published`; `local` for real tables a watched package builds with simulation off, decided) on `servedBy`, entries, verdicts and each
      `/status` package, with shapes otherwise identical across modes; `tableSql` and `measuredOn`
-     (`table | live`) in every mode; each gap fact with `basis`, `method` and a band where approximate; `validatedAs` on build-SQL validation; and MCP
+     (`table | live`) in every mode; each gap fact with `basis`, `method` and a band where approximate; build SQL reported `unvalidated` until a real build; and MCP
      `execute_query` returning `servedFrom` and a compact `path` (`servedBy`, `mode`, first
      skipped reason).**
    - (b) A simulation-only flag and `/status` block, and the full path report on MCP.
-10. **An estimate query that returns more than one row.**
-    - (a) **A skill rule only.** (b) Also an optional warning on the reply when the caller marks the
-      query as an estimate.
-11. **Where the validate-before-publish workflow lives.**
+9. **An estimate query that returns more than one row.**
+   - (a) **A skill rule only.** (b) Also an optional warning on the reply when the caller marks the
+     query as an estimate.
+10. **Where the validate-before-publish workflow lives.**
     - (a) **A section of `malloy-materialization`, entered from `malloy-modeling` and
       `malloy-publish`; the scaffolder writes no workflow entry.**
     - (b) The same, and the scaffolder also declares a `validate-materializations` package workflow.
-12. **CLI "built but not served".**
+11. **CLI "built but not served".**
     - (a) **Exit 2 when an item the run built answers `live`.** (b) A new exit code 3.
-13. **Dry run on a frozen server.**
+12. **Dry run on a frozen server.**
     - (a) **A setting lets a frozen server answer `?dryRun=true`.** (b) Keep refusing; the control
       plane dry-runs on an unfrozen worker.
