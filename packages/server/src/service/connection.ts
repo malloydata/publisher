@@ -97,8 +97,10 @@ import {
    isManagedConnection,
    managedSchemas,
    managedSchemasOf,
+   proxyRemoteTypeOf,
    recordConnectionType,
 } from "./connection_type";
+import { PUBLISHER } from "./dialects/publisher";
 import {
    managedCatalogMessage,
    managedCatalogRefusal,
@@ -1454,6 +1456,20 @@ const managedSearchPathSet = new WeakSet<Connection>();
 let environmentConfigGenerations = 0;
 
 /**
+ * A `publisher` proxy's remote connection type, as `recordConnectionType`
+ * takes it, for every proxy, a source's or a destination's alike; nothing for
+ * any other connection.
+ */
+function proxyRemoteType(
+   connection: object,
+   type: string | undefined,
+): { remoteType?: string } {
+   return type === PUBLISHER.type
+      ? { remoteType: proxyRemoteTypeOf(connection) }
+      : {};
+}
+
+/**
  * @param isUpdateConnectionRequest Forces a DuckLake re-ATTACH even when the
  *   catalog is already attached, so a generation replacing one after a config
  *   change rebinds to the new catalog DSN and storage secrets rather than the
@@ -2037,6 +2053,7 @@ export function buildEnvironmentMalloyConfig(
                         ?.readableSchemas,
                   ),
                   config: metadata?.apiConnection,
+                  ...proxyRemoteType(connection, metadata?.apiConnection.type),
                });
                return applyConnectionFingerprint(connection, metadata);
             },
