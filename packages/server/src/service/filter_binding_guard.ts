@@ -2353,6 +2353,8 @@ export class InheritedFilterUnverifiedError extends Error {
          text?: string;
          declaringSource?: string;
          declaringFile?: string;
+         /** 0-based: the line of {@link declaringFile} the declaration starts on. */
+         declaringLine?: number;
       } = {},
    ) {
       super(message);
@@ -2368,6 +2370,8 @@ export class InheritedFilterUnverifiedError extends Error {
       const at = firstFieldUsageLocation(condition);
       const sourceID = (declaring as { sourceID?: unknown } | undefined)
          ?.sourceID;
+      const where = declaring?.location ?? at;
+      const line = where?.range?.start?.line;
       return new InheritedFilterUnverifiedError(
          message,
          inheritedFilterReasonOf(message),
@@ -2381,6 +2385,7 @@ export class InheritedFilterUnverifiedError extends Error {
             ...((declaring?.location?.url ?? at?.url)
                ? { declaringFile: declaring?.location?.url ?? at?.url }
                : {}),
+            ...(typeof line === "number" ? { declaringLine: line } : {}),
          },
       );
    }

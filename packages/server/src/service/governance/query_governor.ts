@@ -412,6 +412,30 @@ export interface GovernorHost {
    ): Promise<void>;
 }
 
+/**
+ * The file an unverified filter's declaration is in, for the log: `/compile`
+ * append scope compiles the saved model and the caller's text as one virtual
+ * file (`__compile_check.malloy`), so a declaration there is the saved
+ * model's when it starts before the caller's text, and the request's own
+ * otherwise. Empty when it cannot be told.
+ */
+export function declaringFileOf(
+   filter: { declaringFile?: string; declaringLine?: number } | undefined,
+   region: CallerRegion | undefined,
+): { declaringFile?: string } {
+   const file = filter?.declaringFile;
+   if (file === undefined) return {};
+   if (region?.kind !== "span" || file !== region.url) {
+      return { declaringFile: file };
+   }
+   const line = filter?.declaringLine;
+   if (line === undefined) return {};
+   if (line >= region.fromLine) return { declaringFile: "<request text>" };
+   return region.savedUrl !== undefined
+      ? { declaringFile: region.savedUrl }
+      : {};
+}
+
 export class QueryGovernor {
    private get packageName(): string {
       return this.host.packageName;
@@ -3348,9 +3372,7 @@ export class QueryGovernor {
             ...(unverified?.filter.declaringSource !== undefined
                ? { declaringSource: unverified.filter.declaringSource }
                : {}),
-            ...(unverified?.filter.declaringFile !== undefined
-               ? { declaringFile: unverified.filter.declaringFile }
-               : {}),
+            ...declaringFileOf(unverified?.filter, callerRegion),
             error: message,
          });
          throw AccessDeniedError.inheritedFilterUnverified(label, reason);
