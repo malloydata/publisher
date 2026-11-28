@@ -127,6 +127,8 @@ source: broken is duckdb.sql("select 1 as id") extend { dimension: x is no_such_
 });
 
 describe("compilePackageBuildPlan", () => {
+   const flagPackages = tempBuildPlanPackages();
+   afterEach(() => flagPackages.cleanup());
    // DEPRECATED FEATURE COVERAGE — delete together with
    // `.malloynb` notebooks (see RELEASE_NOTES deprecations).
    describe("deprecated: .malloynb notebooks", () => {
@@ -183,81 +185,21 @@ describe("compilePackageBuildPlan", () => {
       }
    });
 
-   it("skips a model lacking ##! experimental.persistence instead of aborting the package", async () => {
-      // getBuildTargets() THROWS on a model without the flag (it does not
-      // return empty), so a header-less non-persist model — e.g. an imported
-      // base that only defines raw sources — must be skipped, or it would abort
-      // the whole package plan and drop the persist source in the sibling model.
-      const fakeModel = (hasFlag: boolean, sourceIDs: string[]) => ({
-         hasFlag,
-         sourceIDs,
-         modelAnnotations: {
-            forRoute: () => [],
-            parseAsTag: () => ({ tag: { has: () => hasFlag } }),
-         },
-         givens: new Map(),
-         _modelDef: { contents: {} },
+   it("plans a #@ persist source whatever the files declare about the persistence flag", async () => {
+      // The persist leg's companion carries the flag, so neither a base that
+      // declares no flag nor a declaring file without one costs the plan a
+      // source.
+      const pkg = await flagPackages.create({
+         "base.malloy": `source: raw is duckdb.sql("select 1 as a")\n`,
+         "agg.malloy": `import "base.malloy"
+#@ persist name="daily_t"
+source: daily is raw -> { group_by: a }
+`,
       });
-      const models: Record<string, ReturnType<typeof fakeModel>> = {
-         "base.malloy": fakeModel(false, []), // header-less: must be skipped
-         "agg.malloy": fakeModel(true, ["daily@agg"]),
-      };
-      const getBuildTargets = async (model: ReturnType<typeof fakeModel>) => {
-         if (!model.hasFlag) {
-            throw new Error(
-               "Model must have ##! experimental.persistence to use _walkPersistSources()",
-            );
-         }
-         const sources = model.sourceIDs.map((sourceID) => ({
-            sourceID,
-            name: sourceID.split("@")[0],
-            connectionName: "duckdb",
-         }));
-         return {
-            connections: [
-               {
-                  connectionName: "duckdb",
-                  targets: [{ buildId: "b", dependsOn: [], sources }],
-               },
-            ],
-            tagParseLog: [],
-            unbuildable: [],
-         };
-      };
-      const getModelRuntime = spyOn(
-         modelRuntime,
-         "createModelRuntime",
-      ).mockImplementation((async (_path: unknown, modelPath: unknown) => ({
-         runtime: {
-            loadModel: () => ({
-               getModel: async () => models[modelPath as string],
-            }),
-            getBuildTargets,
-         },
-         modelURL: new URL(`file:///${modelPath}`),
-         importBaseURL: new URL("file:///"),
-         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      })) as any);
-      try {
-         const pkg = {
-            getModelPaths: () => ["base.malloy", "agg.malloy"],
-            getMaterializationConfig: () => null,
-            getPackageMetadata: () => ({}),
-            getVersionId: () => undefined,
-            getPackagePath: () => "/test",
-            getMalloyConfig: () => ({}),
-            getMalloyConnection: async () => ({ getDigest: async () => "dig" }),
-         } as unknown as Parameters<typeof compilePackageBuildPlan>[0];
-
-         // Would throw here before the guard (base.malloy's getBuildTargets).
-         const compiled = await compilePackageBuildPlan(pkg);
-
-         // The header-less model is skipped; the persist source in agg survives.
-         expect(compiled.builds).toHaveLength(1);
-         expect(compiled.builds[0].order).toEqual(["daily@agg"]);
-      } finally {
-         getModelRuntime.mockRestore();
-      }
+      const compiled = await compilePackageBuildPlan(pkg);
+      expect(compiled.builds.flatMap((b) => b.order)).toEqual([
+         expect.stringMatching(/^daily@.*agg\.malloy$/),
+      ]);
    });
 });
 
