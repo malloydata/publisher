@@ -57,7 +57,7 @@ type ContractCompare = "exact" | "equality" | "none";
  * `unread`, the fail-closed `none` recorded because a catalog read failed,
  * was refused or saw too little, which a rebuild may read.
  */
-export type CompareFrom = "read" | "unread";
+type CompareFrom = "read" | "unread";
 
 /** One column a build recorded. */
 type ContractColumn = {
@@ -346,6 +346,32 @@ export function parseContract(raw: unknown): ColumnContract | undefined {
       columns,
       ...(Object.keys(keys).length > 0 ? { keys } : {}),
    };
+}
+
+/**
+ * Why {@link parseContract} reads no contract from `raw`, naming the check
+ * it failed: absent, text that is not JSON, not an object, or without a
+ * numeric `v` (naming what `v` is instead). Undefined when it reads one.
+ */
+export function contractDefect(raw: unknown): string | undefined {
+   if (raw === undefined || raw === null) return "it is absent";
+   let value = raw;
+   if (typeof value === "string") {
+      try {
+         value = JSON.parse(value);
+      } catch {
+         return "it is text that does not parse as JSON";
+      }
+   }
+   if (!isRecord(value)) {
+      return `it is ${Array.isArray(value) ? "an array" : `a ${typeof value}`}, not an object`;
+   }
+   if (typeof value.v !== "number") {
+      return value.v === undefined
+         ? "it has no version (`v`)"
+         : `its version (\`v\`) is a ${typeof value.v}, not a number`;
+   }
+   return undefined;
 }
 
 /** A column's `compareFrom` and `unreadUpstreams`, as {@link parseContract} reads them. */
@@ -705,7 +731,7 @@ export function deriveContract(args: {
  * A string compare and how it was obtained ({@link CompareFrom}), with the
  * upstreams an unread one inherited from tables it stacked on.
  */
-export type StackedVerdict = {
+type StackedVerdict = {
    compare: ContractCompare;
    from: CompareFrom;
    unreadUpstreams?: readonly string[];

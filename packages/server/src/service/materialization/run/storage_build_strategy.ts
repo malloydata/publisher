@@ -136,7 +136,11 @@ import {
    storageTablePath,
 } from "../domain/storage_table_path";
 import { STORAGE_DIALECT } from "../domain/dialect";
-import { type ColumnContract, parseContract } from "../domain/column_contract";
+import {
+   type ColumnContract,
+   contractDefect,
+   parseContract,
+} from "../domain/column_contract";
 import type { ChainBuildRequest } from "../domain/chain_build";
 import type { Collation } from "../domain/collation";
 import { storageContract } from "./column_contract_capture";
@@ -715,12 +719,20 @@ function assertUpstreamContracts(
    );
    if (stale.length === 0) return;
    const names = stale.map((u) => `'${u.entry!.sourceName ?? "?"}'`).join(", ");
+   // Which check failed, per upstream: an absent contract, or which field
+   // made a present one invalid, so a host that always sends it can tell.
+   const why = stale
+      .map(
+         (u) =>
+            `'${u.entry!.sourceName ?? "?"}': ${contractDefect(u.entry!.contract)}`,
+      )
+      .join("; ");
    throw new UpstreamContractInsufficientError(
       `'${sourceName}' compares strings over its stored upstreams, judged by ` +
          `each upstream's recorded column contract, and the entry for ${names} ` +
          `carries none this build can read (its table was built before ` +
          `contracts were recorded, or the entry supplied for it holds no ` +
-         `valid contract): rebuild it, or supply its entry with its ` +
+         `valid contract; ${why}): rebuild it, or supply its entry with its ` +
          `contract, and this source builds over it`,
       stale.map((u) => u.entry!.sourceEntityId),
    );

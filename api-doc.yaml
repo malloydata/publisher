@@ -12697,7 +12697,11 @@ components:
             upstreams). It is non-terminal, never a refusal: once each is
             rebuilt, or supplied with its contract, the source builds over
             them, and it is `retryable`. A host that retries it without
-            rebuilding or re-supplying them gets the same failure.
+            rebuilding or re-supplying them gets the same failure. Its
+            `reason` names, per upstream, the check its contract failed: `it
+            is absent`, or which field made a contract that is present
+            invalid (text that does not parse as JSON, not an object, no
+            version `v`, or a `v` that is not a number).
             `upstream_contract_unread` (a chained `storage=` build compares a
             string over a stored upstream whose column contract records it
             compared `none` only as the fail-closed fallback of a catalog read
@@ -12714,7 +12718,12 @@ components:
             needs leaves the source refused at plan (`upstream_table_unusable`),
             as a `none` a read recorded always is; one whose catalog read
             fails again fails it the same way. Reported only when no string the
-            build compares is refused for any other reason.
+            build compares is refused for any other reason. Both
+            `upstream_contract_insufficient` and `upstream_contract_unread`
+            have one shape: on a run's `SourceFailure` only (never a plan's
+            `RefusedSource`, which does not list the source), the value in
+            this `code` field, with the upstreams in `staleUpstreams`,
+            `retryable: true`, and `refused` and `refusalReason` absent.
             `instruction_unresolved` (an instruction no source in the run's
             build plan resolves to, so nothing was built for it; not
             `retryable` until the caller reads the plan again). Every

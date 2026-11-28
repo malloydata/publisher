@@ -93,7 +93,7 @@ export function unstoredReadRefusal(
  * of the tables in `alsoStale` (by `sourceEntityId`) its unread verdict came
  * from, records a real one.
  */
-export type UnreadStringRead = {
+type UnreadStringRead = {
    upstream: string;
    name: string;
    alsoStale: readonly string[];

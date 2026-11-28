@@ -792,6 +792,7 @@ describe.skipIf(process.platform === "win32")(
             nativeType: "VARCHAR",
             collation: "binary",
             compare: "exact",
+            compareFrom: "read",
             gateExact: true,
             declaredType: "string",
          });
@@ -1336,6 +1337,8 @@ source: monthly_live is raw -> {
          );
          expect(unjudged.status).toBe("FAILED");
          expect(unjudged.error).toContain("carries none this build can read");
+         // It names the check that failed: here, no contract at all.
+         expect(unjudged.error).toContain("'daily': it is absent");
          const failure = Object.values(
             ((unjudged as { manifest?: { failures?: Record<string, unknown> } })
                .manifest?.failures ?? {}) as Record<
@@ -1347,6 +1350,14 @@ source: monthly_live is raw -> {
          expect(failure?.staleUpstreams).toEqual([daily.sourceEntityId]);
          expect(failure?.retryable).toBe(true);
          expect(failure?.refused).toBeUndefined();
+         // A contract the host sent that the reader rejects names which
+         // field made it insufficient, under the same code.
+         const invalid = await host(
+            "host_monthly_invalid_contract_t",
+            daily.schema,
+            { columns: [] },
+         );
+         expect(invalid.error).toContain("'daily': it has no version (`v`)");
          // With the schema and the contract the host stored, it stacks.
          const stacked = await host(
             "host_monthly_schema_t",
