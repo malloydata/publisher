@@ -40,7 +40,10 @@ as a load does; only a run's plan compiles the key checks its builds run
 
 1. Each model's declarations are read (`declaration.ts`) and each generated
    companion is planned and compiled: `#(materialize)`, persisted views and
-   rollups, then the v1 walk over the author's model or its build copy.
+   rollups, then the persist leg, through each declaring file's own
+   `#@ persist` companion. One leg owns each source (`tableOwnerOf`, in
+   `declaration.ts`), and a source that only inherits `#@ persist` has no
+   table of its own.
 2. Each planned table's gate is classified where the model compiled.
 3. Per package: rollup key checks, stored-table key checks, connection
    digests, and the refusal of `#(materialize)` tables that would share a

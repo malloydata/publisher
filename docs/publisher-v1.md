@@ -1046,7 +1046,7 @@ Two facts shape it:
 | Input | Today | Plan |
 |---|---|---|
 | Retired per-source `#@ persist sharing=`/`schedule=`, invalid cron, `schedule` without `scope: version`, `schedule` together with freshness | Logged only at load (`package_load_gates.ts:92`), not in `Package.warnings`; refused at publish; the scheduler stays disarmed | Put it in `Package.warnings` with a code now |
-| `#@ persist` on a source that cannot be materialized | `droppedPersistWarnings` (`package.ts:2148`); no metric | Unservable: code and metric, a publish warning, and the source serves live; never refused |
+| `#@ persist` on a source that cannot be materialized | Malformed since the persist flip: an own `#@ persist` on a table-shaped source is `persist-not-materializable`, which fails publish and load (an extension that only inherits it gets no finding of its own) | Done: an invalid annotation fails publish and load |
 | `partition=` on `#@ persist` or `#(materialize)` | Retired (#1759): `persist-retired-key` or `materialize-retired-key`, severity `error`, refused at publish; a loaded package keeps loading | Done: `partition=` is no longer supported |
 | Unknown `#@ persist` key (e.g. a misspelled `merge_key`) | Advisory (`incremental_policy.ts:389`); no metric; silently changes merge to range replace | Code and metric now, so the change of merge is no longer silent. On the legacy `#@ persist` it then follows the deprecation rule: a warning until the 1.0.0 release, refused from it. On materialization v2's new routes an unknown key is refused from the start |
 | A `#@ persist` tag that fails to parse; an invalid `freshness.fallback` | Silently treated as `{}` or dropped (`build_plan.ts:302,320`, `package_manifest.ts:228`) | Coded warning, then refuse |
