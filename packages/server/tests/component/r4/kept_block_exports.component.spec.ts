@@ -55,6 +55,7 @@ const QUERIES = {
    "the join":
       "run: activity -> { group_by: users.name; aggregate: n; order_by: name }",
 };
+const NO_JOIN: readonly string[] = ["measure only", "no join"];
 
 function answer(o: Outcome | undefined): { servedBy: string; rows: string } {
    if (!o) return { servedBy: "missing", rows: "" };
@@ -178,6 +179,26 @@ const SHAPES: Record<string, Shape> = {
          "activity.malloy": ACTIVITY_OVER(`import "base.malloy"`),
       },
       queries: Object.keys(QUERIES),
+      expect: "served_copy",
+   },
+   // `decoy.malloy` declares a `trips` it does not export, so `trips` in
+   // the stored source's file is the one `relay.malloy` re-exports.
+   "a declared base whose namesake the importing file does not export": {
+      files: {
+         "real.malloy": `source: trips is duckdb.table('activity.csv') extend { measure: n is count() }\n`,
+         "relay.malloy": `import { trips } from "real.malloy"\nexport { trips }\n`,
+         "decoy.malloy": `source: trips is duckdb.table('activity.csv') extend { measure: n is count() * 100 }
+source: other is duckdb.table('users.csv')
+export { other }
+`,
+         "activity.malloy": `import "relay.malloy"
+import "decoy.malloy"
+
+#(materialize) name="activity_t"
+source: activity is trips extend { except: user_id }
+`,
+      },
+      queries: NO_JOIN,
       expect: "served_copy",
    },
 };

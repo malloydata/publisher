@@ -253,7 +253,7 @@ function declaredTableBase(
    if (text === undefined || !range) return undefined;
    const name = declaredBaseName(text, range);
    if (name === undefined) return undefined;
-   const parentID = declaredBaseID(name, url, text, nodeOf);
+   const parentID = declaredBaseID(name, url, text, fileText, nodeOf);
    const parent = parentID ? nodeOf(parentID) : undefined;
    const base = parent?.def as TableDef | undefined;
    if (
@@ -277,28 +277,25 @@ function declaredTableBase(
 }
 
 /**
- * The sourceID `name` reads in the file at `url`, by that file's own scope,
- * never the compiled model's namespace (the entry file's: Malloy imports are
- * not transitive, and the entry may declare a namesake): a source the file
- * declares (`name@url`), or one a whole import brings (`name@<imported
- * file>`). A sourceID names the file that declares it, so a name an imported
- * file imported in turn is not found. Exactly one the package declares, or
- * undefined: a selective import (whose text {@link confirmedAncestors} would
- * not confirm either), or text that does not lex, answers live as before.
+ * The sourceID `name` reads in the file at `url`, by that file's own scope
+ * ({@link fileScope}), never the compiled model's namespace (the entry
+ * file's, which may declare a namesake): the source it binds, named by the
+ * file that declares it (`name@<file>`), so a name an import brings is
+ * followed through any re-exports to its declaration, and a namesake a
+ * whole-imported file declares and does not export is not it. Undefined when
+ * the scope is not proven or the package declares no such source: it answers
+ * live as before.
  */
 function declaredBaseID(
    name: string,
    url: string,
    text: string,
+   fileText: (url: string) => string | undefined,
    nodeOf: (sourceID: string) => SourceNode | undefined,
 ): string | undefined {
-   const imports = topLevelImports(text, url);
-   if (!imports) return undefined;
-   const found = [
-      `${name}@${url}`,
-      ...imports.filter((i) => i.whole).map((i) => `${name}@${i.resolved}`),
-   ].filter((id) => nodeOf(id) !== undefined);
-   return found.length === 1 ? found[0] : undefined;
+   const bound = fileScope(text, url, fileText)?.bindings.get(name);
+   const id = bound ? `${bound.name}@${bound.file}` : undefined;
+   return id !== undefined && nodeOf(id) !== undefined ? id : undefined;
 }
 
 function fieldList(def: TableDef): unknown[] {
