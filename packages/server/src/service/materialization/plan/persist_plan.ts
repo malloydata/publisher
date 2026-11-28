@@ -27,7 +27,7 @@ import { reachPersisted, SourceMap } from "../text/source_map";
 import { authorModelReachContext } from "../text/author_model";
 
 /** The message `persist-not-materializable` carries for `name`. */
-export function notMaterializableMessage(name: string): string {
+function notMaterializableMessage(name: string): string {
    return (
       `#@ persist source "${name}" is not a source Malloy can ` +
       `materialize: only a query or aggregate source builds, and a ` +
@@ -44,14 +44,14 @@ export function notMaterializableMessage(name: string): string {
 }
 
 /** One source the persist leg owns, declared in the file planned. */
-export interface SelectedPersistSource {
+interface SelectedPersistSource {
    sourceID: string;
    sourceName: string;
    def: Record<string, unknown>;
 }
 
 /** What selection decided for one declaring file. */
-export interface PersistSelection {
+interface PersistSelection {
    selected: SelectedPersistSource[];
    /** Findings selection alone raises: malformed, unparseable, ambiguous. */
    findings: PackageAnnotationFinding[];

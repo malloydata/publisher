@@ -67,7 +67,7 @@ export interface PersistLegSource {
 }
 
 /** What the companion gave each source. */
-export interface CompanionTargets {
+interface CompanionTargets {
    /** A target, or why the compile could not key it, by sourceID. */
    built: Map<string, { target: BuildTarget } | { unkeyable: string }>;
    /** Why each source left out was left out, by sourceID. */
@@ -262,45 +262,62 @@ async function compileLeavingOut(args: {
    return { failed: "too many build sources failed to compile" };
 }
 
-/** Each appended build source's outcome, the two-way invariant applied. */
+/**
+ * Each appended build source's outcome, by its author's sourceID, the
+ * two-way invariant applied: undefined when a target is not an appended
+ * build source of this file.
+ */
 function collectTargets(
    targets: CompiledTargets,
    appended: ReturnType<typeof persistCompanionText>["appended"],
    href: string,
+   sources: readonly PersistLegSource[],
 ):
    | Map<
         string,
         { target: BuildTarget; source: PersistSource } | { unkeyable: string }
      >
    | undefined {
-   const byBuild = new Map(appended.map((a) => [a.buildSourceName, a]));
    const out = new Map<
       string,
       { target: BuildTarget; source: PersistSource } | { unkeyable: string }
    >();
+   // A build source is ours by its sourceID: an appended name, in this file.
    const ours = (source: PersistSource): string | undefined => {
       const at = source.sourceID.lastIndexOf("@");
-      const url = at < 0 ? "" : source.sourceID.slice(at + 1);
-      const a = byBuild.get(source.name);
-      return a && overlayKey(url) === overlayKey(href)
-         ? a.sourceName
-         : undefined;
+      if (at < 0) return undefined;
+      if (overlayKey(source.sourceID.slice(at + 1)) !== overlayKey(href)) {
+         return undefined;
+      }
+      const buildName = source.sourceID.slice(0, at);
+      const a = appended.find((x) => x.buildSourceName === buildName);
+      return sources.find((x) => x.sourceName === a?.sourceName)?.sourceID;
    };
    for (const connection of targets.connections) {
       for (const target of connection.targets) {
          for (const source of target.sources) {
-            const name = ours(source);
-            if (name === undefined) return undefined;
-            out.set(name, { target, source });
+            const id = ours(source);
+            if (id === undefined) return undefined;
+            out.set(id, { target, source });
          }
       }
    }
    for (const { source, problem } of targets.unbuildable) {
-      const name = ours(source);
-      if (name === undefined) return undefined;
-      out.set(name, { unkeyable: problem.message });
+      const id = ours(source);
+      if (id === undefined) return undefined;
+      out.set(id, { unkeyable: problem.message });
    }
    return out;
+}
+
+/** Whether `sourceID` names the source `name` declared in the file at `href`. */
+function sameSourceID(sourceID: string, name: string, href: string): boolean {
+   const at = sourceID.lastIndexOf("@");
+   return (
+      at >= 0 &&
+      sourceID.slice(0, at) === name &&
+      overlayKey(sourceID.slice(at + 1)) === overlayKey(href)
+   );
 }
 
 /** Whether a build source's resolved `#@` route is its author's source's. */
@@ -355,7 +372,12 @@ export async function companionTargets(args: {
    });
    if ("failed" in first)
       return failAll(`the persist companion did not compile (${first.failed})`);
-   const outcomes = collectTargets(first.targets, first.appended, args.href);
+   const outcomes = collectTargets(
+      first.targets,
+      first.appended,
+      args.href,
+      args.sources,
+   );
    if (!outcomes) {
       return failAll(
          "the persist companion planned a source it did not append",
@@ -363,7 +385,7 @@ export async function companionTargets(args: {
    }
    for (const s of args.sources) {
       if (omitted.has(s.sourceID)) continue;
-      const o = outcomes.get(s.sourceName);
+      const o = outcomes.get(s.sourceID);
       if (!o) {
          omitted.set(
             s.sourceID,
@@ -438,20 +460,24 @@ async function chainedTargets(
          `the persist companion over its stored upstreams did not compile (${second.failed})`,
       );
    }
-   const byName = new Map<string, BuildTarget>();
-   for (const connection of second.targets.connections) {
-      for (const target of connection.targets) {
-         for (const source of target.sources) byName.set(source.name, target);
+   // The target whose sources include a build source of this name.
+   const targetOf = (buildSourceName: string): BuildTarget | undefined => {
+      for (const connection of second.targets.connections) {
+         for (const target of connection.targets) {
+            const hit = target.sources.some((source) =>
+               sameSourceID(source.sourceID, buildSourceName, args.href),
+            );
+            if (hit) return target;
+         }
       }
-   }
+      return undefined;
+   };
    for (const s of chained) {
       const first = built.get(s.sourceID);
       const appended = second.appended.find(
          (a) => a.sourceName === s.sourceName,
       );
-      const target = appended
-         ? byName.get(appended.buildSourceName)
-         : undefined;
+      const target = appended ? targetOf(appended.buildSourceName) : undefined;
       if (
          !first ||
          !("target" in first) ||
