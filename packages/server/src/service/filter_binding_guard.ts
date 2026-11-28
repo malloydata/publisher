@@ -854,7 +854,7 @@ function noteWriter(
       // That file's compile holds no note here: this compile read another
       // text of it (a served copy's or a rollup's rewrite). The writer is
       // read from the local holder's namesake there.
-      return local ? namesakeWriter(local, note, modelDef, sibling) : undefined;
+      return local ? namesakeWriter(local, note, sibling) : undefined;
    }
    // No compile of that file (a Model outside a Package): the earliest local
    // holder, only when it provably did not take the note from its base.
@@ -872,14 +872,21 @@ function noteWriter(
 function namesakeWriter(
    struct: SourceDef,
    note: NoteLike,
-   modelDef: ModelDef,
    fileModelDef: ModelDef,
 ): SourceDef | undefined {
-   const name = Object.entries(modelDef.contents).find(
-      ([, value]) => value === struct,
-   )?.[0];
+   // By the name the source was DECLARED under in its own file, never the
+   // key this compile holds it under: an importer may alias a derivation to
+   // the name of the source that wrote its filter.
+   const name = declaredName(struct);
    const twin = name === undefined ? undefined : fileModelDef.contents[name];
-   if (!twin || !isSourceDef(twin) || !twin.location) return undefined;
+   if (
+      !twin ||
+      !isSourceDef(twin) ||
+      !twin.location ||
+      twin.sourceID !== struct.sourceID
+   ) {
+      return undefined;
+   }
    const url = canonicalUrl(twin.location.url);
    const same = ownLevelNotes(twin.annotations).filter(
       (own) => own.text === note.text,
@@ -890,6 +897,17 @@ function namesakeWriter(
       ownLevelNotes(value.annotations).includes(same[0]),
    );
    return writer === twin ? struct : writer;
+}
+
+/**
+ * The name `struct` was declared under in its own file, read from its
+ * `sourceID` (`name@url`); undefined when it carries none.
+ */
+function declaredName(struct: SourceDef): string | undefined {
+   const id = struct.sourceID;
+   const url = struct.location?.url;
+   if (!id || !url || !id.endsWith(`@${url}`)) return undefined;
+   return id.slice(0, id.length - url.length - 1) || undefined;
 }
 
 /**
@@ -1300,10 +1318,15 @@ function findSiblingAnnotationDeclaringSource(
    const url = canonicalUrl(at.url);
    const siblingModelDef = resolveSibling(url);
    if (!siblingModelDef) return undefined;
-   // The earliest holder: a derivation in that file shares the note too.
+   // The earliest holder: a derivation in that file shares the note too. The
+   // same text as well as the same position, so a compile of another layout
+   // of the file cannot match an unrelated note that lands there.
    return earliestSource(siblingModelDef, url, (value) =>
       ownLevelNotes(value.annotations).some(
-         (candidate) => !!candidate.at && samePosition(candidate.at, at),
+         (candidate) =>
+            candidate.text === note.text &&
+            !!candidate.at &&
+            samePosition(candidate.at, at),
       ),
    );
 }

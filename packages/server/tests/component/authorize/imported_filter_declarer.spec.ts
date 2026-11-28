@@ -99,6 +99,19 @@ import { GROUPS, ROLE, redef_doc } from "a.malloy"
 import { redef_other } from "b.malloy"
 import { GROUPS, ROLE } from "a.malloy"
 `,
+   // The rebinding derivation under the name of the filter's writer.
+   "alias_writer.malloy": `##! experimental.givens
+import { GROUPS, ROLE, g is redef_same } from "a.malloy"
+#(authorize) 'analyst' = $ROLE
+source: alias_locked is g extend {}
+`,
+   // The writer renamed; the writer and the derivation swapped by name.
+   "alias_base.malloy": `##! experimental.givens
+import { GROUPS, ROLE, base is g, redef_same } from "a.malloy"
+`,
+   "swapped.malloy": `##! experimental.givens
+import { GROUPS, ROLE, redef_same is g, g is redef_same } from "a.malloy"
+`,
    "controls.malloy": `##! experimental.givens
 import { GROUPS, ROLE, plain, near } from "a.malloy"
 #(authorize) 'analyst' = $ROLE
@@ -169,6 +182,13 @@ describe("a row filter reached through a selective import is proven against its 
       }
    });
 
+   it("aliasing the rebinding derivation, the writer, or both by each other's name denies the derivation", async () => {
+      await expectDenied("alias_writer.malloy", "g");
+      await expectDenied("alias_writer.malloy", "alias_locked");
+      await expectDenied("alias_base.malloy", "redef_same");
+      await expectDenied("swapped.malloy", "g");
+   });
+
    it("the shapes that already denied still deny: whole import, base imported alongside, own #(doc), rebinding in another file", async () => {
       for (const s of ["redef_same", "locked_redef", "inh", "e_src"]) {
          await expectDenied("whole.malloy", s);
@@ -191,6 +211,11 @@ describe("selective imports without a rebinding answer, bound", () => {
 
    it("the gated source imported with a derivation answers the filter's rows", async () => {
       await expectIds("with_base.malloy", "g", [1, 2]);
+   });
+
+   it("the gated source imported under another name, even the derivation's, answers the filter's rows", async () => {
+      await expectIds("alias_base.malloy", "base", [1, 2]);
+      await expectIds("swapped.malloy", "redef_same", [1, 2]);
    });
 });
 
