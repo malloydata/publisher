@@ -1,0 +1,9 @@
+{
+  "rollups": [],
+  "refused": [],
+  "gate": [
+    "m.malloy: Measure `avg_amount` uses `avg`, which cannot be re-aggregated from a stored partial; only `sum`, `count`, `min` and `max` can. Pre-aggregate a `sum` and a `count` instead, and divide them in a view. [rollup-not-mergeable]",
+    "m.malloy: Measure `customers` uses `distinct`, which cannot be re-aggregated from a stored partial; only `sum`, `count`, `min` and `max` can. A distinct count cannot be merged from per-group partials. [rollup-not-mergeable]"
+  ],
+  "findings": []
+}

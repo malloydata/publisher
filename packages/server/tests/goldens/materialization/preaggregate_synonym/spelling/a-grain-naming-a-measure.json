@@ -1,0 +1,8 @@
+{
+  "rollups": [],
+  "refused": [],
+  "gate": [
+    "m.malloy: Measure `total` declares a grain naming `n`, which is itself a measure. A grain lists the dimensions the rollup groups by, not the values it aggregates. [rollup-unknown-grain]"
+  ],
+  "findings": []
+}

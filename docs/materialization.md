@@ -1099,6 +1099,16 @@ at plan. One table generation never fails `schema_incompatible` twice in a row. 
 extension holds its parent's table to the parent's recorded columns as any chained build does, and a
 `storage=` upstream's table is held to its contract as its destination reads it.
 
+Two more failures name the upstreams that clear them, in `staleUpstreams`:
+`upstream_contract_insufficient` (an upstream's entry carries no contract this build can read) and
+`upstream_contract_unread` (an upstream's contract records a string verdict its build's catalog
+read never obtained). Both are `retryable` and not `refused`: the source builds once those upstreams
+are rebuilt. A control plane rebuilds them for you. A standalone server does not rebuild them on
+its own: run the named upstreams with `forceRefresh` (`POST …/materializations` with
+`{"forceRefresh": true, "sourceNames": [...]}`, the names of the sources `staleUpstreams` lists),
+then build the downstream again. If an upstream's rebuild still cannot read its catalog, the
+downstream keeps failing `upstream_contract_unread`, and the upstream's build log says why.
+
 A standalone run of named sources (`sourceNames`) also takes in every persisted upstream they read,
 through the plan's edges. It carries each upstream whose table it can serve and rebuilds the rest:
 a missing table, one at another tier or destination, one past its freshness window, one with no
@@ -1343,7 +1353,10 @@ This is a cost guard on the run target's **own** declaration, not a guarantee fo
 of the same data. An import rename (`import { pub is orders } from "…"`) keeps the source's
 identity and is refused like the source itself. These still run live, built or not: a rename in a
 model file (`source: renamed is orders`), an inline extension in the query
-(`run: orders extend { … } -> { index: * }`), and a `compose(…)` that resolves to a stored member.
+(`run: orders extend { … } -> { index: * }`), a `compose(…)` that resolves to a stored member, and
+an index through a join into a stored source (`run: joiner -> { index: lk.* }`, with `lk` joined to
+a source that declares `#(materialize)`): the guard reads the run target's own declaration, and
+`index: *` does not descend into joins.
 
 ## Freshness: a window and a fallback
 
@@ -1579,19 +1592,20 @@ A host that retires a table when its source leaves a version's build plan (a v1 
 
 In both lists `reason` is a code, never the failure's message (which could quote SQL or a value; the message is logged at the Publisher with the model it was planned from), and the set of codes is open, so read an unknown one as a failure:
 
-| `reason`                           | What failed                                                                                                                                                       |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `unkeyable`                        | Malloy could not key the source's build (an unbound parameter, a given with no value) and no eligibility gate refused it first.                                   |
-| `eligibility_check_failed`         | An eligibility gate failed with an error rather than a refusal.                                                                                                   |
-| `projection_failed`                | The source's plan entry could not otherwise be computed.                                                                                                          |
-| `rollup_companion_failed`          | The rollup companion (`<model>.preaggregate.malloy`: `#(rollup)`, and v1 `#@ preaggregate`) did not plan or compile.                                              |
-| `rollup_companion_blanking_failed` | That companion was not built because a `#@` line of the author's files could not be set aside.                                                                    |
-| `materialize_companion_failed`     | The generated `#(materialize)` companion did not plan or compile.                                                                                                 |
-| `persisted_view_companion_failed`  | The persisted-view companion did not plan or compile.                                                                                                             |
-| `v1_build_companion_failed`        | The build copy of a model file without `##! experimental.persistence` could not be read or did not compile, so none of its `#@ persist` sources were planned.     |
-| `persist_annotation_unparseable`   | Retained in the API, no longer produced: a `#@` line that does not parse now fails the load (`persist-unparseable`), so no plan is derived to list the source in. |
+| `reason`                           | What failed                                                                                                                                                                                            |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `unkeyable`                        | Malloy could not key the source's build (an unbound parameter, a given with no value) and no eligibility gate refused it first.                                                                        |
+| `eligibility_check_failed`         | An eligibility gate failed with an error rather than a refusal.                                                                                                                                        |
+| `projection_failed`                | The source's plan entry could not otherwise be computed.                                                                                                                                               |
+| `rollup_companion_failed`          | The rollup companion (`<model>.preaggregate.malloy`: `#(rollup)`, and v1 `#@ preaggregate`) did not plan or compile.                                                                                   |
+| `rollup_companion_blanking_failed` | That companion was not built because a `#@` line of the author's files could not be set aside.                                                                                                         |
+| `materialize_companion_failed`     | The generated `#(materialize)` companion did not plan or compile.                                                                                                                                      |
+| `persisted_view_companion_failed`  | The persisted-view companion did not plan or compile.                                                                                                                                                  |
+| `v1_build_companion_failed`        | The build copy of a model file without `##! experimental.persistence` could not be read or did not compile, so none of its `#@ persist` sources were planned.                                          |
+| `persist_companion_failed`         | Planning a model file's `#@ persist` sources failed, so none of the ones it declares were planned. The model's other legs (`#(materialize)`, views, rollups) and the package's other files still plan. |
+| `persist_annotation_unparseable`   | Retained in the API, no longer produced: a `#@` line that does not parse now fails the load (`persist-unparseable`), so no plan is derived to list the source in.                                      |
 
-So: retire an anchor whose source is absent from `sources` and `refusedSources` only when no `omittedSources` entry names the source and no `omittedFiles` entry names the file it is declared in. A plan from a Publisher that predates the fields carries neither; read their absence as "completeness unknown", not as empty. Both fields are on every surface that returns a build plan, `[]` when nothing was lost: `GET …/packages/{pkg}/build-plan`, the dry run (`POST …/packages?dryRun=true`) and the deprecated `Package.buildPlan`. A plan that could not be derived at all (a model that does not compile, an import cycle) still answers 409 `BUILD_PLAN_UNAVAILABLE` rather than a partial plan.
+So: retire an anchor whose source is absent from `sources` and `refusedSources` only when no `omittedSources` entry names the source and no `omittedFiles` entry names the file it is declared in. A plan from a Publisher that predates the fields carries neither; read their absence as "completeness unknown", not as empty. Both fields are on every surface that returns a build plan, `[]` when nothing was lost: `GET …/packages/{pkg}/build-plan`, the dry run (`POST …/packages?dryRun=true`) and the deprecated `Package.buildPlan`. A plan that could not be derived at all (a model that does not compile, an import cycle) still answers 409 `BUILD_PLAN_UNAVAILABLE` rather than a partial plan. A failure while planning one model file is contained to the leg that failed (the `#(materialize)` companion, persisted views and queries, rollups, or the `#@ persist` sources): that leg's sources in that file are reported here, and every other leg and file still plans. When the `#(materialize)` leg fails, the file's views and rollups are reported too, since they read its stored tables. A source in another file built over one the failed leg would have stored (a `#(materialize)` extension, a chained `#@ persist`) is refused `upstream_table_unusable`, never built over a table no build writes, and a `#@ persist` source whose declaring file's leg failed stays omitted even where another file imports it. An invalid annotation the failed leg read still fails the load.
 
 **A mixed fleet mid-rollout** (some workers on a release where the v1 cutover is the only path, some on a release before 0.13.0, which shipped it) is safe to bind one manifest to: each worker matches a manifest entry only against its own plan, by `sourceEntityId` (a current worker matches a `storage=` entry by source name and `sourceEntityId` together, never by name alone). An entry built on the other side matches nothing and is ignored, so its source answers live until this side builds its own table: it costs a rebuild, never an answer from the other side's table.
 

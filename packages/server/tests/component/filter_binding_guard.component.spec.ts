@@ -153,7 +153,9 @@ async function expectBindingDeniedViaPackage(
          .filter(
             (c) =>
                String(c[0]) ===
-               "Inherited where: could not be verified; denying",
+                  "Inherited where: could not be verified; denying" ||
+               String(c[0]) ===
+                  "Inherited access filter could not be verified; denying",
          )
          .map((c) =>
             String(

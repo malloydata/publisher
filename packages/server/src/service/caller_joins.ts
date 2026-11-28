@@ -35,11 +35,18 @@ import {
  * `query`: the ad-hoc query path, where the caller's text is the whole query
  * and compiles under its own `internal://query/<uuid>` URL. `span`: `/compile`
  * append scope, where the caller's text is appended to the model's in one
- * virtual file and starts at 0-based line `fromLine`.
+ * virtual file and starts at 0-based line `fromLine`; `savedUrl` is the saved
+ * model file whose text fills the lines before it.
  */
 export type CallerRegion =
    | { kind: "query"; text: string }
-   | { kind: "span"; url: string; fromLine: number; text: string };
+   | {
+        kind: "span";
+        url: string;
+        fromLine: number;
+        text: string;
+        savedUrl?: string;
+     };
 
 /** A deterministic locator into a prepared query; see {@link locateCallerJoin}. */
 export type CallerJoinPath = ReadonlyArray<string | number>;

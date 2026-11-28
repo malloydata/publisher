@@ -1,0 +1,8 @@
+{
+  "rollups": [],
+  "refused": [],
+  "gate": [
+    "m.malloy: Source `orders` carries `#@ preaggregate`, which applies to measures, not to sources. Move it onto each measure that should be pre-aggregated. [rollup-not-a-measure]"
+  ],
+  "findings": []
+}
