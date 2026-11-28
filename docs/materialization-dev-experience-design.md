@@ -353,8 +353,11 @@ the `Reclaimer` (`mat/run/reclaimer.ts`) drops tables at startup and on delete. 
   `server/controller/storage_destination.controller.ts`) answer 409 `SIMULATION_ACTIVE`;
 - all admin catalog API writes (`server/routes/admin.ts`, `server/service/catalog_admin.ts`) answer
   409 `SIMULATION_ACTIVE`;
-- a version delete or archive (`DELETE …/versions/{v}`, `PATCH …/versions/{v}` with `archiveStatus`)
-  answers 409 `SIMULATION_ACTIVE`, since the reclaimer is skipped and its debt would be orphaned;
+- a version delete or archive (`DELETE …/versions/{v}`, `PATCH …/versions/{v}` with `archiveStatus`),
+  a package delete of a package with versions (`DELETE …/packages/{pkg}`, which calls the
+  version-deleted hook for each version it removes), and an environment delete (whose cascade drops
+  its packages' rows) answer 409 `SIMULATION_ACTIVE`, since the reclaimer is skipped and its debt
+  would be orphaned;
 - a runtime watch-mode change (`PUT` and `DELETE /watch-mode` on the admin API, and the deprecated
   `…/watch-mode/start` and `…/watch-mode/stop` on the main API) answers 409 `SIMULATION_ACTIVE`,
   since the watched set is fixed at startup;
@@ -625,8 +628,8 @@ estimation tools, the draft-rung constraints. Then:
    at the service and reclaimer seam (no scheduler, no reclaim, no host-manifest bind or run-store
    rebind anywhere on the server); the refusals above, including destination and admin writes and
    queries through a destination's proxy; kept off hosted workers by being an explicit opt-in, with no
-   loopback check, since it makes no materialization write; version delete and archive and runtime
-   watch-mode changes refused.
+   loopback check, since it makes no materialization write; version, package and environment deletes,
+   version archive and runtime watch-mode changes refused.
 7. **Scaffolded `npm start`:** simulation on.
 8. **Answer fields:** one `mode`; a new `tableSql`, and `measuredOn`, in every mode, also in the
    access record, metrics and workload log; `basis` on gap facts; build SQL `unvalidated`;
