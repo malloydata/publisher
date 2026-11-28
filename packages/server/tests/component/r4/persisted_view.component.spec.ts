@@ -248,7 +248,6 @@ for (const gatedSwitch of [true, false]) {
          restore = installSettings({
             env: {
                PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
                PUBLISHER_MATERIALIZE_GATED_SOURCES: gatedSwitch
                   ? "true"
                   : "false",
@@ -346,7 +345,6 @@ describe("R4: a persisted view on an extension with an inherited lock and its ow
       restore = installSettings({
          env: {
             PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
             PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
          },
       }).restore;
@@ -508,7 +506,6 @@ for (const gatedSwitch of [true, false]) {
          restore = installSettings({
             env: {
                PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
                PUBLISHER_MATERIALIZE_GATED_SOURCES: gatedSwitch
                   ? "true"
                   : "false",

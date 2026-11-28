@@ -292,7 +292,6 @@ describe("L2: a gate over a column stored inexactly is never read from the table
       restore = installSettings({
          env: {
             PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
             PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
          },
       }).restore;
@@ -392,7 +391,6 @@ describe("L2: a gate over a column stored inexactly is never read from the table
             const { restore: undo } = installSettings({
                env: {
                   PERSIST_STORAGE_MODE: "on",
-                  PUBLISHER_MATERIALIZE: "true",
                   ...env,
                },
             });

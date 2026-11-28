@@ -5063,10 +5063,10 @@ components:
             `connection_cannot_hold_table` (database, on a connection whose
             type creates no tables), `types_unrecorded` (retained, no longer
             produced: an entry with no recorded types reads
-            `contract_missing` now), `materialization_off` (a `#(materialize)`
-            source, which only the served copy reads, and the served copy is
-            off: `PUBLISHER_MATERIALIZE`, and for `storage=`
-            `PERSIST_STORAGE_MODE`), `served_copy` (a source the served copy
+            `contract_missing` now), `materialization_off` (a
+            `#(materialize)` source, which only the served copy reads, in a
+            package none of whose model files has a served copy: every one
+            is a notebook or a report), `served_copy` (a source the served copy
             reads, `#(materialize)` or `#@ persist`, whose table is bound and
             built, but no model's served copy re-roots it, so its queries are
             answered live; `notServedIn` says where and why),
@@ -5985,8 +5985,7 @@ components:
                   `#@ preaggregate` or the deprecated alias `#(preaggregate)`,
                   whose v2 spelling is `#(rollup)`; the message names the
                   spelling it found (one per measure, `model` its file, `subject` the source and the
-                  message the measure; `warn`; only while
-                  `PUBLISHER_MATERIALIZE` is on).
+                  message the measure; `warn`).
                   `deprecated-rollup-namespace`: a rollup line placed with
                   `namespace=`, the deprecated spelling of its `name=`
                   container; still read, in that container under the readable
@@ -8902,8 +8901,8 @@ components:
             source of the same name), `destination_missing` (`storage=` names
             a destination the environment does not configure),
             `connection_cannot_hold_table` (its connection creates no tables),
-            `materialization_off` (only the served copy reads it, and the
-            served copy is off), `served_copy` (only the served copy reads
+            `materialization_off` (only the served copy reads it, and no
+            model file of the package has a served copy), `served_copy` (only the served copy reads
             it, and the served copy does not re-root it), `incompatible` (the
             table no longer matches the column contract its build recorded) or
             `contract_missing` (its build recorded no usable contract); a
@@ -8997,8 +8996,8 @@ components:
           description: >-
             How a `materialized` table was read, when it was not today's serve
             shape: `served_copy` means the model's served copy answered (the
-            author's own files with each stored source re-rooted on its table,
-            behind `PUBLISHER_MATERIALIZE`). An open string; absent
+            author's own files with each stored source re-rooted on its
+            table). An open string; absent
             otherwise.
 
     QueryPathCandidate:
@@ -11381,8 +11380,8 @@ components:
             the container; `storage=` declarations are never checked).
 
 
-            A persisted view or named query: `materialization_off` (persisted
-            named queries are built only with `PUBLISHER_MATERIALIZE` on),
+            A persisted view or named query: `materialization_off` (retained,
+            no longer produced: materialization v2 is always on),
             `multi_line_annotation` (its `#@` line spans more than one line),
             `build_name_collision` (its generated build source's name is one
             the model, or another persisted view, already takes),

@@ -655,7 +655,6 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
          const inner = installSettings({
             env: {
                PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
                PUBLISHER_MATERIALIZE_GATED_SOURCES: gatedSwitch
                   ? "true"
                   : "false",

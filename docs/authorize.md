@@ -302,7 +302,7 @@ through a join, and a gate over a source whose build would substitute a given st
 tier. A v1 `#@ preaggregate` rollup over a gated source is never read past a gate, and a `storage=`
 rollup over one waits for that review.
 
-**Database `#(rollup)` rollups.** With `PUBLISHER_MATERIALIZE` (on by default) and
+**Database `#(rollup)` rollups.** With
 `PUBLISHER_MATERIALIZE_GATED_SOURCES` on, a materialization v2 `#(rollup)` rollup over a gated
 source is built in the source's own warehouse and read past the gate, the same way: the queried source
 is redeclared over the rollup with its own gates and keeps its identity, so this section's rules hold
@@ -313,7 +313,7 @@ read only when the gates on the rollup equal the live entry point's; otherwise t
 or the query is answered live. One table holds every caller's groups, filtered per caller at read, so the
 staleness contract above applies to it as to any database table. A rollup in a `storage=` destination
 is built and read on the same terms, when every column the gate reads is stored exactly and compared
-as its source compares it; a v1 `#@ preaggregate` rollup is never read past a gate. See [preaggregation.md](preaggregation.md#rollup-materialization-v2-behind-publisher_materialize).
+as its source compares it; a v1 `#@ preaggregate` rollup is never read past a gate. See [preaggregation.md](preaggregation.md#rollup-materialization-v2).
 
 Declare the gate the same way as on any other source — directly above the `source:` line, whether or
 not that line is also tagged `#@ persist`:

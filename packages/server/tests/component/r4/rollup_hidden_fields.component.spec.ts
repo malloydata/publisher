@@ -126,7 +126,6 @@ for (const mechanism of ["v2", "v1"] as const) {
          beforeAll(async () => {
             restore = installSettings({
                env: {
-                  PUBLISHER_MATERIALIZE: "true",
                   PERSIST_STORAGE_MODE: "on",
                },
             }).restore;

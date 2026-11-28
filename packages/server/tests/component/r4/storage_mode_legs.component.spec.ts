@@ -181,7 +181,6 @@ async function loadAndBind(mode: string): Promise<{
       env: {
          PERSIST_STORAGE_MODE: mode,
          PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
-         PUBLISHER_MATERIALIZE: "true",
       },
    });
    await __setPackageLoadPoolForTests(null);

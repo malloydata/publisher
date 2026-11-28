@@ -40,7 +40,6 @@ async function refusedOf(
 describe("a database view, query or rollup over a storage= source", () => {
    it("is refused at plan, naming the upstream and its destination", async () => {
       packages.settings({
-         PUBLISHER_MATERIALIZE: "true",
          PERSIST_STORAGE_MODE: "on",
       });
       const { refused, names, kinds } = await refusedOf({
@@ -79,7 +78,6 @@ source: rolled is a extend {
 
    it("is refused whatever PERSIST_STORAGE_MODE says, from the declaration alone", async () => {
       packages.settings({
-         PUBLISHER_MATERIALIZE: "true",
          PERSIST_STORAGE_MODE: "off",
       });
       const { names, refused } = await refusedOf({
@@ -208,7 +206,6 @@ source: s is a extend {
 describe("a table whose build reads an upstream's table it cannot read where it is built", () => {
    it("is refused at plan: a storage= table over one in another destination, and a database table over a storage= one, each naming the upstream and both placements", async () => {
       packages.settings({
-         PUBLISHER_MATERIALIZE: "true",
          PERSIST_STORAGE_MODE: "on",
       });
       const { refused, names } = await refusedOf({
@@ -278,7 +275,6 @@ source: rolled is a extend {
    ] as const) {
       it(`is refused at plan as upstream_table_unusable, naming the base (${label})`, async () => {
          packages.settings({
-            PUBLISHER_MATERIALIZE: "true",
             PERSIST_STORAGE_MODE: env,
          });
          const { refused, kinds } = await refusedOf(files(rollup));

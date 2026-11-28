@@ -508,7 +508,6 @@ describe("R4: join-to-rollup in a storage destination on a gated source", () => 
       restore = installSettings({
          env: {
             PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
             PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
          },
       }).restore;

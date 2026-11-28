@@ -134,7 +134,7 @@ export async function planSnapshot(args: {
    fs.cpSync(args.packageDir, pkgDir, { recursive: true });
    const norm = normalizer(pkgDir);
    const restoreSettings = installSettings({
-      env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+      env: { PERSIST_STORAGE_MODE: "on" },
    }).restore;
    const restoreTypes = recordConnectionsAsForConformanceHarness({
       duckdb: "postgres",

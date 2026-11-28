@@ -353,7 +353,6 @@ const ORDER = [
 
 const G3_ONLY = {
    PERSIST_STORAGE_MODE: "on",
-   PUBLISHER_MATERIALIZE: "true",
    PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
 };
 

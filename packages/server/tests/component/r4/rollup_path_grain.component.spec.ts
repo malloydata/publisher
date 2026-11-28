@@ -43,7 +43,7 @@ const PLACEMENTS = [
 ] as const;
 
 const SETTINGS = {
-   env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+   env: { PERSIST_STORAGE_MODE: "on" },
 };
 
 function expectRollup(run: R4Run): void {

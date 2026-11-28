@@ -204,7 +204,7 @@ describe.skipIf(!url)(
                   },
                ],
             },
-            env: { PUBLISHER_MATERIALIZE: "true" },
+            env: {},
          });
          await server.waitUntilServing();
          const created = (await (

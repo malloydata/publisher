@@ -320,7 +320,7 @@ describe("persist-not-materializable: a real package load", () => {
       "fails, with each finding's line in the error, for every malformed case",
       async () => {
          const { restore } = installSettings({
-            env: { PUBLISHER_MATERIALIZE: "true", PERSIST_STORAGE_MODE: "on" },
+            env: { PERSIST_STORAGE_MODE: "on" },
          });
          // The load worker reads its settings when it starts.
          await __setPackageLoadPoolForTests(new PackageLoadPool(1));

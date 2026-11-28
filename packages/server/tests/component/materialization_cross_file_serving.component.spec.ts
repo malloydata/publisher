@@ -263,7 +263,7 @@ describe("sources in an importing file, served from their bases' file's tables",
          name: ENV,
       }));
       restore = installSettings({
-         env: { PUBLISHER_MATERIALIZE: "true" },
+         env: {},
       }).restore;
       await __setPackageLoadPoolForTests(null);
       writePackageFiles(path.join(envPath, PKG), FILES, {

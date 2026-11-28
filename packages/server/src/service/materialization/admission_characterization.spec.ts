@@ -401,7 +401,6 @@ async function withSwitches<T>(
 ): Promise<T> {
    const { restore } = installSettings({
       env: {
-         PUBLISHER_MATERIALIZE: "true",
          PUBLISHER_MATERIALIZE_GATED_SOURCES: String(gatedSources),
       },
    });

@@ -945,7 +945,7 @@ function verdictWarningMessage(reason: string): string {
       case "served_copy":
          return "Only the served copy reads this table, and it does not answer from it here, so its queries are answered live.";
       case "materialization_off":
-         return "Only the served copy reads this table, and the served copy is off on this server, so its queries are answered live.";
+         return "Only the served copy reads this table, and no model file of the package has a served copy, so its queries are answered live.";
       case "stale":
          return "This table is past its freshness window, so its queries are answered live until a build refreshes it.";
       case "destination_missing":

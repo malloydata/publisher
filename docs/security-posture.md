@@ -314,7 +314,7 @@ a source that should not answer schema questions to outsiders wants a lock as we
   a `storage=` destination, with every row, and the gate is re-applied each time Publisher reads
   the table. Only reads through Publisher are gated. Anyone who reads the table directly reads
   every row: in the author's own warehouse for a database table, in the destination for a
-  `storage=` one ([materialization.md](materialization.md#the-served-copy-materialization-v2-publisher_materialize)).
+  `storage=` one ([materialization.md](materialization.md#the-served-copy-materialization-v2)).
   Tables are named predictably, by package and source. So **never configure a storage
   destination's catalog, schema, data path or DuckDB file as an environment connection that models
   can name**: through it, any package could read another package's gated rows by table name.

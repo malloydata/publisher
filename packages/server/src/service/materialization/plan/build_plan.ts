@@ -2033,9 +2033,8 @@ async function collectPersistWalk(
 }
 
 /**
- * The tables a model's generated companions plan: `#(materialize)` sources
- * and `#@ persist` views behind PUBLISHER_MATERIALIZE (off, nothing here
- * runs and the plan is exactly what it was), and rollups. Before the v1
+ * The tables a model's generated companions plan: `#(materialize)` sources,
+ * `#@ persist` views and named queries, and rollups. Before the v1
  * walk's early returns: the author's model needs no persistence flag, since
  * each generated companion carries it.
  */
@@ -2087,9 +2086,8 @@ async function collectGeneratedTables(
          );
       }
    }
-   // `#@ persist` on a named query: its key findings always, and, with
-   // PUBLISHER_MATERIALIZE off, the warning that it is not built. A query
-   // needs no persistence flag.
+   // `#@ persist` on a named query: its key findings. A query needs no
+   // persistence flag.
    collectPersistQueryFindings(parts, {
       modelPath,
       packagePath,
@@ -2154,9 +2152,8 @@ async function collectGeneratedTables(
       );
       recordLegOutcome(parts, views, modelPath);
    }
-   // Rollups: v1 `#@ preaggregate` lines are read as their declarations, and
-   // `#(rollup)` with PUBLISHER_MATERIALIZE. A model declaring only rollups needs no
-   // persistence flag.
+   // Rollups: `#(rollup)`, and v1 `#@ preaggregate` lines read as their
+   // declarations. A model declaring only rollups needs no persistence flag.
    const rollups = await leg("rollup", rollupFile, () =>
       collectGeneratedRollups(parts, {
          modelPath,

@@ -64,10 +64,9 @@ afterEach(async () => {
    await fs.rm(rootDir, { recursive: true, force: true }).catch(() => {});
 });
 
-function switchOn(on: boolean): void {
+function switchOn(_on: boolean): void {
    restore = installSettings({
       env: {
-         PUBLISHER_MATERIALIZE: on ? "true" : "false",
          PERSIST_STORAGE_MODE: "on",
       },
    }).restore;

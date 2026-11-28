@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, describe, expect, it } from "bun:test";
+import fs from "fs";
+import os from "os";
 import path from "path";
 import { PROBES } from "../test_helpers/settings_probes";
 import { withSettings } from "../test_helpers/settings_env";
@@ -408,6 +410,30 @@ describe("flags", () => {
          "Unknown flag --mcp_prot, so it is ignored. Did you mean --mcp-port?",
          "Unknown flag --server-root, so it is ignored.",
       ]);
+   });
+
+   it("warns that a removed setting is ignored, by each name still set, and not as unknown", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      try {
+         fs.writeFileSync(
+            path.join(dir, "publisher.config.json"),
+            JSON.stringify({ materialize: { enabled: false } }),
+         );
+         const warnings = Settings.load({
+            argv: ["--no-materialize-enabled"],
+            env: { PUBLISHER_MATERIALIZE: "false" },
+            cwd: dir,
+         }).warnings.map((warning) => warning.message);
+         const why =
+            "is ignored, removed in 0.18.7: materialize.enabled no longer exists, and materialization v2 is always on.";
+         expect(warnings).toEqual([
+            `PUBLISHER_MATERIALIZE ${why}`,
+            `--no-materialize-enabled ${why}`,
+            `"materialize.enabled" in ${path.join(dir, "publisher.config.json")} ${why}`,
+         ]);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
    });
 
    it("warns about a flag given without its value", () => {

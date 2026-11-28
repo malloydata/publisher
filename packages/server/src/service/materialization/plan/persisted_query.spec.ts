@@ -31,11 +31,10 @@ const BASE = `source: base is ${TABLE} extend { measure: n is count() }\n`;
 const packages = tempBuildPlanPackages();
 let restore: (() => void) | undefined;
 
-function enable(on: boolean, gated = false) {
+function enable(_on: boolean, gated = false) {
    restore?.();
    restore = installSettings({
       env: {
-         PUBLISHER_MATERIALIZE: on ? "true" : "false",
          PUBLISHER_MATERIALIZE_GATED_SOURCES: gated ? "true" : "false",
       },
    }).restore;

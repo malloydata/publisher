@@ -383,7 +383,7 @@ describe("#@ preaggregate parity: every case plans the rollups v1's reader plann
    let restore: (() => void) | undefined;
    beforeAll(() => {
       restore = installSettings({
-         env: { PUBLISHER_MATERIALIZE: "true", PERSIST_STORAGE_MODE: "on" },
+         env: { PERSIST_STORAGE_MODE: "on" },
       }).restore;
    });
    afterAll(() => restore?.());

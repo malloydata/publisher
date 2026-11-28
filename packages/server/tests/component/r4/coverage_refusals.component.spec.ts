@@ -85,7 +85,6 @@ async function load(s: Scenario, probes: Probe[]): Promise<Loaded> {
    const restore = installSettings({
       env: {
          PERSIST_STORAGE_MODE: "on",
-         PUBLISHER_MATERIALIZE: "true",
          ...s.env,
       },
    }).restore;
@@ -524,7 +523,7 @@ for (const materialize of ["true", "false"]) {
    scenario(
       `a v1 storage= rollup over a storage= base, PUBLISHER_MATERIALIZE=${materialize}`,
       {
-         env: { PUBLISHER_MATERIALIZE: materialize },
+         env: {},
          files: {
             "m.malloy": `${HEADER}
 import "raw.malloy"
@@ -909,7 +908,7 @@ source: tagged_join is orders_raw extend {
 describe("a v1 #@ preaggregate base with an array column", () => {
    it("refuses its rollups alone, naming the array as a fan-out join, and the package loads", async () => {
       const restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+         env: { PERSIST_STORAGE_MODE: "on" },
       }).restore;
       try {
          await freshLoadPool();

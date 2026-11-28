@@ -24,7 +24,6 @@ source: a is raw -> { select: cat, region, amt }
 `;
 
 const packages = planPackages({
-   PUBLISHER_MATERIALIZE: "true",
    PERSIST_STORAGE_MODE: "on",
 });
 

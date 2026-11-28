@@ -187,13 +187,9 @@ with the line and the spelling it meant:
   attempt at a route Publisher reads (`#(doc)`, `#(markdown)`, `#(classification)`, `#(carries)`,
   `#(secure)`, `#(index)`, `#(dbmeta)`) but does not reach it.
 - `materialization-near-miss` (a load failure): a near miss of a materialization route or directive,
-  `#@ persist`, `#@ preaggregate`, and, with `PUBLISHER_MATERIALIZE` on, `#(materialize)` and
-  `#(rollup)`, so `#(materialise)`, `#(Materialize)` and `#(preaggregates)` are caught. A
+  `#@ persist`, `#@ preaggregate`, `#(materialize)` and `#(rollup)`, so `#(materialise)`, `#(Materialize)` and `#(preaggregates)` are caught. A
   declaration that silently builds nothing is a mistake in the model, so it fails the publish and
-  the load ([materialization.md](materialization.md#fails-the-load-or-refused-alone)). With
-  `PUBLISHER_MATERIALIZE` off, `#(materialize)` and `#(rollup)` spelled exactly are not read,
-  which is the deployment's choice rather than a mistake: `#(rollup)` is then an
-  `annotation-near-miss` warning reaching for `#@ preaggregate`.
+  the load ([materialization.md](materialization.md#fails-the-load-or-refused-alone)).
 - `annotation-malformed-route`: a prefix Malloy cannot route at all, such as `#percent` (write
   `# percent` for a tag, or `#(name)` for an app route). Malloy warns about these when it compiles,
   and the package now carries the warning.

@@ -251,9 +251,8 @@ export function annotationNearMisses(
       }
       // A near miss of a materialization route or directive fails the load,
       // as a misspelled gate does: a declaration that silently does nothing
-      // is an invalid annotation. Not when the route is spelled exactly but
-      // switched off (`#(rollup)` with PUBLISHER_MATERIALIZE=false):
-      // that is the deployment's choice, not the author's mistake.
+      // is an invalid annotation. A v2 route spelled exactly is read, so it
+      // is never a near miss.
       const materialization =
          MATERIALIZATION_ROUTES.has(intended.route) &&
          !MATERIALIZE_V2_ROUTES.has(routeOfNote(note.text.trimStart()) ?? "");

@@ -219,7 +219,7 @@ export function planPackages(
    const settings = (more: Record<string, string> = env) => {
       restore?.();
       restore = installSettings({
-         env: { PUBLISHER_MATERIALIZE: "true", ...more },
+         env: { ...more },
       }).restore;
    };
    beforeEach(() => settings());

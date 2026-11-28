@@ -102,10 +102,10 @@ describe("deprecation warnings for #@ preaggregate, and none for #@ -persist", (
       fs.writeFileSync(target, text);
    }
 
-   async function load(materialize: boolean): Promise<Package> {
+   async function load(_materialize: boolean): Promise<Package> {
       restore?.();
       restore = installSettings({
-         env: { PUBLISHER_MATERIALIZE: materialize ? "true" : "false" },
+         env: {},
       }).restore;
       const config = new MalloyConfig({ connections: {} });
       config.wrapConnections(

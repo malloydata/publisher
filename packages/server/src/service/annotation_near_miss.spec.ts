@@ -19,7 +19,7 @@ import { MATERIALIZATION_NEAR_MISS_CODE } from "./annotation_reader";
 import { nearMissLogMessages } from "./compile_source";
 import { withSettings } from "../test_helpers/settings_env";
 
-const MATERIALIZE_ON = { env: { PUBLISHER_MATERIALIZE: "true" } };
+const MATERIALIZE_ON = { env: {} };
 
 function scan(text: string) {
    return annotationNearMisses([{ text }]);

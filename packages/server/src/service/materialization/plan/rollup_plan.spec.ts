@@ -782,7 +782,6 @@ describe("#(rollup) over a gated source with gated sources on (row 1)", () => {
    beforeEach(() => {
       restore = installSettings({
          env: {
-            PUBLISHER_MATERIALIZE: "true",
             PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
          },
       }).restore;

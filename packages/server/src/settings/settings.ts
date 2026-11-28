@@ -19,6 +19,7 @@ import {
    type Setting,
 } from "./setting";
 import { BooleanType, ListType, Mismatch } from "./types";
+import { RETIRED_SETTINGS, retiredSettingWarning } from "./registry/retired";
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
@@ -359,6 +360,7 @@ class Loader {
       for (const entry of this.registry) this.resolve(entry);
       this.warnAboutFlags();
       this.warnAboutFileKeys();
+      this.warnAboutRetired();
       return {
          slots: this.slots,
          configPath: this.configPath,
@@ -414,7 +416,12 @@ class Loader {
          const name = this.argv[i];
          const flag = this.byFlag.get(name);
          if (!flag) {
-            if (name.startsWith("-") && name !== "--help" && name !== "-h") {
+            if (
+               name.startsWith("-") &&
+               name !== "--help" &&
+               name !== "-h" &&
+               !RETIRED_SETTINGS.some((r) => r.flags.includes(name))
+            ) {
                this.unknownFlags.push(name);
             }
             continue;
@@ -479,6 +486,39 @@ class Loader {
     * in each section that holds settings; a structured setting's own keys are
     * its parser's to check.
     */
+   /**
+    * Each name of a removed setting that is still set, as a variable, a flag
+    * or a file key: ignored, and said so, rather than dropped in silence.
+    */
+   private warnAboutRetired(): void {
+      const fileHas = (key: string): boolean => {
+         let node: unknown = this.file;
+         for (const part of key.split(".")) {
+            if (!node || typeof node !== "object" || !(part in node)) {
+               return false;
+            }
+            node = (node as Record<string, unknown>)[part];
+         }
+         return true;
+      };
+      for (const retired of RETIRED_SETTINGS) {
+         const names = [
+            ...retired.env.filter((name) => this.env[name] !== undefined),
+            ...retired.flags.filter((flag) => this.argv.includes(flag)),
+            ...(fileHas(retired.file)
+               ? [
+                    `"${retired.file}" in ${this.configPath ?? PUBLISHER_CONFIG_NAME}`,
+                 ]
+               : []),
+         ];
+         for (const name of names) {
+            this.warnings.push({
+               message: retiredSettingWarning(name, retired),
+            });
+         }
+      }
+   }
+
    private warnAboutFileKeys(): void {
       const read = this.registry.flatMap((entry) =>
          this.filePaths(entry).map(({ path }) => path),
@@ -493,6 +533,7 @@ class Loader {
          for (const [name, value] of Object.entries(node)) {
             const key = prefix ? `${prefix}.${name}` : name;
             if (whole.has(key) || read.includes(key)) continue;
+            if (RETIRED_SETTINGS.some((r) => r.file === key)) continue;
             if (read.some((path) => path.startsWith(`${key}.`))) {
                if (
                   value &&

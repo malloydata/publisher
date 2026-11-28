@@ -115,7 +115,7 @@ async function withMaterialize<T>(
    env: Record<string, string> = {},
 ): Promise<T> {
    const { restore } = installSettings({
-      env: { PUBLISHER_MATERIALIZE: "true", ...env },
+      env: { ...env },
    });
    // The load worker reads its settings when it starts.
    await __setPackageLoadPoolForTests(new PackageLoadPool(1));

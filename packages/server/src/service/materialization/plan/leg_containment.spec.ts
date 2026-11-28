@@ -70,7 +70,7 @@ async function planPackage(
       fs.writeFileSync(path.join(dir, p), text);
    }
    const { restore } = installSettings({
-      env: { PUBLISHER_MATERIALIZE: "true" },
+      env: {},
    });
    try {
       const base = pathToFileURL(dir + "/");

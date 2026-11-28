@@ -537,7 +537,6 @@ describe("a table past its freshness window, bound by a host's reload", () => {
       restore = installSettings({
          env: {
             PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
          },
       }).restore;
       // A worker reads its settings at spawn, and the plan is made there.

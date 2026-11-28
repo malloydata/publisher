@@ -46,7 +46,7 @@ const packages = tempBuildPlanPackages();
 let restore: (() => void) | undefined;
 beforeEach(() => {
    restore = installSettings({
-      env: { PUBLISHER_MATERIALIZE: "true" },
+      env: {},
    }).restore;
 });
 afterEach(async () => {

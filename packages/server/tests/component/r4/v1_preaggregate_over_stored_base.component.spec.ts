@@ -93,7 +93,7 @@ for (const [shape, { text, baseStored }] of Object.entries(SHAPES)) {
       let fixture: R4Fixture;
       beforeAll(async () => {
          restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "false" },
+            env: { PERSIST_STORAGE_MODE: "on" },
          }).restore;
          fixture = await buildScenario({
             files: { "m.malloy": text },
