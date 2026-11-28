@@ -322,3 +322,34 @@ source: p is m -> { group_by: region; aggregate: n is count() }
       }
    });
 });
+
+describe("a storage= view or query over a persisted .sql() source in its own destination", () => {
+   it("is planned over the .sql() source's table, the upstream stood in by its output", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `##! experimental { persistence }
+#@ persist storage="lake"
+source: raw is duckdb.sql("""
+  select * from (values (1, 'a', 'x', 1.5), (2, 'b', 'y', 2.5)) as t(id, cat, region, amt)
+""")
+
+source: s is raw extend {
+  #@ persist storage="lake"
+  view: by_cat is { group_by: cat; aggregate: total is amt.sum() }
+}
+
+#@ persist storage="lake"
+query: q is raw -> { group_by: region; aggregate: n is count() }
+`,
+      });
+      for (const name of ["s__by_cat__view", "q__query"]) {
+         const table = Object.values(c.tables).find(
+            (t) => t.source.name === name,
+         ) as { storedInDestination?: Stored } | undefined;
+         const stored = table?.storedInDestination;
+         expect(stored?.downstreamName).toBe(name);
+         expect(stored?.upstreams.map((u) => u.sourceID.split("@")[0])).toEqual(
+            ["raw"],
+         );
+      }
+   });
+});

@@ -88,7 +88,8 @@ export async function compileStorageOverStored(args: {
       const destination = c.plan.storage;
       if (destination === undefined || c.root === undefined) continue;
       // An extension of a stored source reads its base's table: the base,
-      // a query, is the upstream re-rooted.
+      // a `#@ persist` source the persist leg owns (a query or a `.sql()`
+      // source), is the upstream re-rooted.
       // A `#(materialize)` upstream planned as a table is one too, unless
       // it is the parent an extension table reached here builds over: the
       // extension's table is read, not its parent's.
@@ -96,9 +97,7 @@ export async function compileStorageOverStored(args: {
       const reached = reachedUpstreams(c.root, args.modelDef, map).filter(
          (u) =>
             u.storage === destination &&
-            (materialized[u.sourceID] !== undefined ||
-               (map.node(u.sourceID)?.def as { type?: unknown } | undefined)
-                  ?.type === "query_source"),
+            (!u.materialize || materialized[u.sourceID] !== undefined),
       );
       const parents = new Set(
          reached.flatMap((u) => {
@@ -360,7 +359,13 @@ export function storedColumnsOf(
    def: unknown,
 ): { name: string; type: string }[] | undefined {
    const d = def as { type?: unknown; fields?: unknown } | undefined;
-   if (d?.type !== "query_source" || !Array.isArray(d.fields)) return undefined;
+   // A query's or a `.sql()` source's output: what its table holds.
+   if (
+      (d?.type !== "query_source" && d?.type !== "sql_select") ||
+      !Array.isArray(d.fields)
+   ) {
+      return undefined;
+   }
    const out: { name: string; type: string }[] = [];
    for (const f of d.fields as {
       name?: unknown;
