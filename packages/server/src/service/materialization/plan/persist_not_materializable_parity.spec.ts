@@ -319,6 +319,108 @@ describe("persist-not-materializable: parameterized sources are never malformed"
          omitted: [],
       });
    });
+
+   const TABLE_PARAM = `source: s(x::number) is duckdb.table('t.csv')`;
+
+   it("#(materialize) storage= on an unbound parameterized table source: refused free_parameter", async () => {
+      expect(
+         outcome(
+            await plan(
+               `${FLAGS}#(materialize) storage="lake"\n${TABLE_PARAM}\n`,
+               true,
+            ),
+         ),
+      ).toEqual({
+         findings: [],
+         gate: "",
+         planned: [],
+         refused: ["s: free_parameter"],
+         omitted: [],
+      });
+   });
+
+   it("#(materialize) on a query-shaped source with an unbound parameter it does not read: refused free_parameter", async () => {
+      expect(
+         outcome(
+            await plan(
+               `${FLAGS}${T}#(materialize) name="s_t"\nsource: s(x::number) is t -> { group_by: a, b }\n`,
+               true,
+            ),
+         ),
+      ).toEqual({
+         findings: [],
+         gate: "",
+         planned: [],
+         refused: ["s: free_parameter"],
+         omitted: [],
+      });
+   });
+
+   it("#(materialize) on an extension that forwards a parameter: refused free_parameter", async () => {
+      expect(
+         outcome(
+            await plan(
+               `${FLAGS}source: s(x::number) is duckdb.table('t.csv') extend { where: a > x }\n#(materialize) name="s2_t"\nsource: s2(y::number) is s(x is y)\n`,
+               true,
+            ),
+         ),
+      ).toEqual({
+         findings: [],
+         gate: "",
+         planned: [],
+         refused: ["s2: free_parameter"],
+         omitted: [],
+      });
+   });
+
+   it("an invalid #(materialize) on a parameterized source still fails the load, word for word", async () => {
+      // The control: the same declaration on a source with no parameter.
+      const invalid = (source: string) =>
+         plan(`${FLAGS}#(materialize) inline=["nope"]\n${source}\n`, true);
+      const control = await invalid(`source: s is duckdb.table('t.csv')`);
+      const parameterized = await invalid(TABLE_PARAM);
+      expect(control.gate).toContain("[materialize-invalid]");
+      expect(outcome(parameterized)).toEqual(outcome(control));
+   });
+
+   it("an extension of a #(materialize) parent refused free_parameter is refused too, never built from raw", async () => {
+      for (const where of ["a > 1", "a > x"]) {
+         const out = await plan(
+            `${FLAGS}#(materialize) name="s_t"\nsource: s(x::number) is duckdb.table('t.csv')${where.includes("x") ? " extend { where: a > x }" : ""}\n#(materialize) name="s1_t"\nsource: s1 is s(x is 1) extend { where: a > 1 }\n`,
+            true,
+         );
+         expect(outcome(out)).toEqual({
+            findings: [],
+            gate: "",
+            planned: [],
+            refused: ["s1: upstream_table_unusable", "s: free_parameter"],
+            omitted: [],
+         });
+      }
+   });
+
+   it("the advised form, a query source over a bound invocation, plans under #(materialize) and #@ persist", async () => {
+      const BASE = `${FLAGS}source: s(x::number) is duckdb.table('t.csv') extend { where: a > x }\n`;
+      for (const line of [
+         '#(materialize) name="s1_t"',
+         '#@ persist name="s1_t"',
+      ]) {
+         expect(
+            outcome(
+               await plan(
+                  `${BASE}${line}\nsource: s1 is s(x is 1) -> { select: * }\n`,
+                  true,
+               ),
+            ),
+         ).toEqual({
+            findings: [],
+            gate: "",
+            planned: ["s1"],
+            refused: [],
+            omitted: [],
+         });
+      }
+   });
 });
 
 describe("persist-not-materializable: a real package load", () => {
