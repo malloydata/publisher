@@ -57,6 +57,23 @@ class Pick(unittest.TestCase):
                          [("t5", "correction"), ("t7", "asked_again")])
 
 
+    def test_a_correction_is_read_from_how_people_actually_push_back(self):
+        said = ["that doesn't look right, the dashboard shows something different",
+                "that seems off compared to our reporting. can you recheck?",
+                "still off, forget it", "That's gross. Net should take out cancels and returns.",
+                "Hmm, that looks like line items, not orders?", "That's all of Q4.",
+                "isn't that order growth? I asked about revenue", "close but not matching my report",
+                "that's too high, I think you're counting items not orders",
+                "That includes cancelled orders, doesn't it?", "I meant signup year, not first purchase",
+                "did you leave returns in?", "is that retail value? I need it at cost",
+                "way too many, that's inventory units not products", "hmm no, that's signups"]
+        agreed = ["that's right, matches the dashboard", "perfect, thanks", "great, that's what I expected",
+                  "and how about 2022?", "break that down by month", "ok good, same as our weekly report",
+                  "thanks, can you chart it?", "what about the women's department?"]
+        prev = {"question": "revenue in 2021"}
+        self.assertEqual([js.signal(prev, {"question": m}) for m in said], ["correction"] * len(said))
+        self.assertEqual([js.signal(prev, {"question": m}) for m in agreed], [""] * len(agreed))
+
     def test_up_to_three_turns_of_a_group_are_judged_and_share_out_the_rest(self):
         turns = [{**turn(f"t{i:02d}", q="Ray ban summer sales"), "session_id": f"s{i}"} for i in range(45)]
         got = js.pick(turns, set(), 10, "l", per_group=3)

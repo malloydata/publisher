@@ -99,10 +99,19 @@ MAX_EARLIER = 3
 EXCERPT = 300
 # What a person writes when the answer was wrong. Only a reason to judge the
 # turn first; the judge decides.
+# How a person says an answer was wrong. Most never say "wrong": they name
+# what the agent counted ("that's the gross number", "looks like line items"),
+# ask about a filter ("did you leave returns in?"), or say it is off ("seems
+# high", "way too many"). A reply that only asks for more, or agrees, is not one.
 CORRECTION = re.compile(
-    r"\b(wrong|incorrect|not (right|correct|what i)|doesn'?t (look right|match|add up|seem right)"
-    r"|that'?s not|is not right|isn'?t right|mistake|you missed|should (be|have)|are you sure)\b"
-    r"|^(no|nope|actually)\b", re.I)
+    r"\b(wrong|incorrect|not (right|correct|what i|matching|it)|doesn'?t (look right|match|add up|seem right)"
+    r"|isn'?t (right|that|it)|that'?s not|is not right|mistake|you missed|should (be|have)|are you sure"
+    r"|(seems?|looks?|sounds?) (off|high|low|too|a bit|like)|too (high|low|many|few|much)"
+    r"|(did|are|were) you (leave|left|include|exclude|count|use|using|counting|going by)"
+    r"|i (meant|asked (about|for))|close but|(doesn'?t|does|did) it(?=\?)"
+    r"|(that'?s|is that) (the )?(gross|whole|all of|everybody|everyone|catalog|per (order|item|customer)"
+    r"|orders|signups|revenue|shipping|inventory|retail|women|markup|most))\b"
+    r"|^(no|nope|actually|still)\b", re.I)
 
 
 def sessions(turns: list[dict[str, str]]) -> dict[str, list[dict[str, str]]]:
