@@ -27,3 +27,29 @@ SELECT
 FROM public.col_orders as base
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/col/col.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.col_orders')
+
+                                      
+source: alpha is orders -> {
+  group_by: order_date
+  aggregate: n is count()
+}
+
+                                      
+source: beta is orders -> {
+  group_by: region
+  aggregate: total is amount.sum()
+}
+
+#@ persist name="col_dup" storage=lake
+source: alpha__persist is alpha
+
+#@ persist name="col_dup" storage=lake
+source: beta__persist is beta

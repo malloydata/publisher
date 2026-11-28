@@ -3,17 +3,17 @@
     "buildErrors": {},
     "built": [
       {
-        "name": "order",
+        "name": "month",
         "tier": "storage"
       },
       {
-        "name": "month",
+        "name": "order",
         "tier": "storage"
       }
     ],
     "verdicts": [
-      "order:serves",
-      "month:serves"
+      "month:serves",
+      "order:serves"
     ],
     "warnings": []
   },

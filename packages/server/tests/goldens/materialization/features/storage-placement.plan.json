@@ -44,14 +44,13 @@
           "p_sibling@<pkg>/m.malloy": []
         },
         "order": [
-          "p_sibling@<pkg>/m.malloy",
-          "p_nested@<pkg>/m.malloy",
+          "p_named_nested@<pkg>/m.malloy",
           "p_named_sibling@<pkg>/m.malloy",
-          "p_named_nested@<pkg>/m.malloy"
+          "p_nested@<pkg>/m.malloy",
+          "p_sibling@<pkg>/m.malloy"
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "m_storage@<pkg>/m.malloy": "materialize",
       "p_named_nested@<pkg>/m.malloy": "persist",
@@ -450,11 +449,7 @@
           [
             {
               "dependsOn": [],
-              "sourceID": "p_sibling@<pkg>/m.malloy"
-            },
-            {
-              "dependsOn": [],
-              "sourceID": "p_nested@<pkg>/m.malloy"
+              "sourceID": "p_named_nested@<pkg>/m.malloy"
             },
             {
               "dependsOn": [],
@@ -462,7 +457,11 @@
             },
             {
               "dependsOn": [],
-              "sourceID": "p_named_nested@<pkg>/m.malloy"
+              "sourceID": "p_nested@<pkg>/m.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "p_sibling@<pkg>/m.malloy"
             }
           ]
         ]

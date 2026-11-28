@@ -12,7 +12,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "bestellungen__rollup______83ff97ff@<pkg>/m.malloy.preaggregate.malloy": "rollup"
     },

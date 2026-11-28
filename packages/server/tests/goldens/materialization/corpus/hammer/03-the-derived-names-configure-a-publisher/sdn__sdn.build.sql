@@ -27,3 +27,29 @@ SELECT
 FROM public.sdn_orders as base
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/sdn/sdn.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.sdn_orders')
+
+                                      
+source: alpha is orders -> {
+  group_by: order_date
+  aggregate: n is count()
+}
+
+                                      
+source: beta is orders -> {
+  group_by: region
+  aggregate: total is amount.sum()
+}
+
+#@ persist name="sdn_dup" storage=lake
+source: alpha__persist is alpha
+
+#@ persist name="sdn_dup" storage=lake
+source: beta__persist is beta

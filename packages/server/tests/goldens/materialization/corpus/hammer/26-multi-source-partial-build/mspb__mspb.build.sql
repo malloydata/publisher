@@ -27,3 +27,29 @@ SELECT
 FROM public.mspb_orders as base
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/mspb/mspb.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.mspb_orders')
+
+                                           
+source: by_date is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+}
+
+                                             
+source: by_region is orders -> {
+  group_by: region
+  aggregate: total_amount is amount.sum()
+}
+
+#@ persist name="mspb_by_date" storage=lake
+source: by_date__persist is by_date
+
+#@ persist name="mspb_by_region" storage=lake
+source: by_region__persist is by_region

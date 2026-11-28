@@ -27,102 +27,32 @@ FROM (
 GROUP BY 1,2,3,4
 ORDER BY 4 desc NULLS LAST
 
--- ==== source ext1
--- sourceID: ext1@<pkg>/m.malloy
--- connection: duckdb
--- sourceEntityId: 175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad
--- compiler key: 175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad (the sourceEntityId)
--- build SQL:
-SELECT 
-   base."customer_id" as "customer_id",
-   base."region" as "region",
-   base."status" as "status",
-   base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total",
-   COUNT(1) as "n"
-FROM (
-  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
-         region, status,
-         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
-         CAST(order_date AS DATE) AS order_date,
-         CAST(created_at AS TIMESTAMP) AS created_at,
-         CAST("order" AS BIGINT) AS "order"
-  FROM read_csv('data/orders.csv', header=true, all_varchar=true)
-) as base
-GROUP BY 1,2,3,4
-ORDER BY 4 desc NULLS LAST
+-- generated files
 
--- ==== source ext2
--- sourceID: ext2@<pkg>/m.malloy
--- connection: duckdb
--- sourceEntityId: 175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad
--- compiler key: 175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad (the sourceEntityId)
--- build SQL:
-SELECT 
-   base."customer_id" as "customer_id",
-   base."region" as "region",
-   base."status" as "status",
-   base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total",
-   COUNT(1) as "n"
-FROM (
-  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
-         region, status,
-         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
-         CAST(order_date AS DATE) AS order_date,
-         CAST(created_at AS TIMESTAMP) AS created_at,
-         CAST("order" AS BIGINT) AS "order"
-  FROM read_csv('data/orders.csv', header=true, all_varchar=true)
-) as base
-GROUP BY 1,2,3,4
-ORDER BY 4 desc NULLS LAST
+-- ==== <pkg>/m.malloy
+##! experimental.persistence
+##! experimental { persistence }
+import "raw.malloy"
 
--- ==== source ext_joined
--- sourceID: ext_joined@<pkg>/joined.malloy
--- connection: duckdb
--- sourceEntityId: 175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad
--- compiler key: 175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad (the sourceEntityId)
--- build SQL:
-SELECT 
-   base."customer_id" as "customer_id",
-   base."region" as "region",
-   base."status" as "status",
-   base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total",
-   COUNT(1) as "n"
-FROM (
-  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
-         region, status,
-         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
-         CAST(order_date AS DATE) AS order_date,
-         CAST(created_at AS TIMESTAMP) AS created_at,
-         CAST("order" AS BIGINT) AS "order"
-  FROM read_csv('data/orders.csv', header=true, all_varchar=true)
-) as base
-GROUP BY 1,2,3,4
-ORDER BY 4 desc NULLS LAST
+                            
+source: base_daily is orders_raw -> {
+  group_by: customer_id, region, status, order_date
+  aggregate: total is amount.sum(), n is count()
+}
 
--- ==== source ext_other
--- sourceID: ext_other@<pkg>/other.malloy
--- connection: duckdb
--- sourceEntityId: 175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad
--- compiler key: 175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad (the sourceEntityId)
--- build SQL:
-SELECT 
-   base."customer_id" as "customer_id",
-   base."region" as "region",
-   base."status" as "status",
-   base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total",
-   COUNT(1) as "n"
-FROM (
-  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
-         region, status,
-         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
-         CAST(order_date AS DATE) AS order_date,
-         CAST(created_at AS TIMESTAMP) AS created_at,
-         CAST("order" AS BIGINT) AS "order"
-  FROM read_csv('data/orders.csv', header=true, all_varchar=true)
-) as base
-GROUP BY 1,2,3,4
-ORDER BY 4 desc NULLS LAST
+source: ext1 is base_daily extend {
+  where: status != 'returned'
+  measure: grand is total.sum()
+}
+
+source: ext2 is ext1 extend {
+  dimension: winter is order_date.month = @2025-01 or order_date.month = @2024-12
+}
+
+source: ext2_rollup is ext2 -> {
+  group_by: region, winter
+  aggregate: g is grand
+}
+
+#@ persist name="base_daily"
+source: base_daily__persist is base_daily

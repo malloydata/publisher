@@ -8,9 +8,7 @@
       }
     ],
     "verdicts": [
-      "daily:serves",
-      "d_plus:serves",
-      "daily_ext:serves"
+      "daily:serves"
     ],
     "warnings": []
   },

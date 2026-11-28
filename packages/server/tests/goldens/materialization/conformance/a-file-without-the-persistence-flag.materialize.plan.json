@@ -12,7 +12,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "daily_nf@<pkg>/m.malloy": "materialize"
     },

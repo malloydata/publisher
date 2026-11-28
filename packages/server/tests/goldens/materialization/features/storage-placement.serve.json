@@ -39,10 +39,10 @@
       "m_storage:serves",
       "views__v_sibling__view:serves",
       "views__v_nested__view:serves",
-      "p_sibling:serves",
-      "p_nested:serves",
+      "p_named_nested:serves",
       "p_named_sibling:serves",
-      "p_named_nested:serves"
+      "p_nested:serves",
+      "p_sibling:serves"
     ],
     "warnings": [
       {

@@ -14,7 +14,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "inherits_zone@<pkg>/m.malloy": "materialize",
       "sets_zone@<pkg>/m.malloy": "materialize"

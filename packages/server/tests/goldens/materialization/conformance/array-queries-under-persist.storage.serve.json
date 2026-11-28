@@ -3,17 +3,17 @@
     "buildErrors": {},
     "built": [
       {
-        "name": "cart_totals",
+        "name": "cart_rows",
         "tier": "storage"
       },
       {
-        "name": "cart_rows",
+        "name": "cart_totals",
         "tier": "storage"
       }
     ],
     "verdicts": [
-      "cart_totals:serves",
-      "cart_rows:serves"
+      "cart_rows:serves",
+      "cart_totals:serves"
     ],
     "warnings": []
   },

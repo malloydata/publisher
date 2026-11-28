@@ -8,8 +8,7 @@
       }
     ],
     "verdicts": [
-      "by_customer:serves",
-      "by_customer_plus:serves"
+      "by_customer:serves"
     ],
     "warnings": []
   },

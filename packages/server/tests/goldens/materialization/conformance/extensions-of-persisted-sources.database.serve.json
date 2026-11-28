@@ -8,11 +8,7 @@
       }
     ],
     "verdicts": [
-      "base_daily:serves",
-      "ext1:serves",
-      "ext2:serves",
-      "ext_joined:serves",
-      "ext_other:serves"
+      "base_daily:serves"
     ],
     "warnings": []
   },

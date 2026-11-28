@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -17,7 +16,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "daily@<hammer>/cwos/cwos.malloy": "persist",
       "rollup@<hammer>/cwos/cwos.malloy": "persist"

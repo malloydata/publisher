@@ -16,3 +16,24 @@ FROM (
          CAST(signup_date AS DATE) AS signup_date
   FROM read_csv('data/customers.csv', header=true, all_varchar=true)
 ) as base
+
+-- generated files
+
+-- ==== <pkg>/m.malloy
+##! experimental.persistence
+##! experimental { persistence }
+import "raw.malloy"
+
+                                       
+source: cust_b is customers_raw -> {
+  select: id, segment
+} extend {
+  primary_key: id
+}
+
+source: orders_b is orders_raw extend {
+  join_one: c is cust_b with customer_id
+}
+
+#@ persist name="cust_b" storage="lake"
+source: cust_b__persist is cust_b

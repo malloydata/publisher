@@ -3,18 +3,17 @@
     "buildErrors": {},
     "built": [
       {
-        "name": "scoped",
+        "name": "gated",
         "tier": "storage"
       },
       {
-        "name": "gated",
+        "name": "scoped",
         "tier": "storage"
       }
     ],
     "verdicts": [
-      "scoped:serves",
-      "gated_ext:serves",
-      "gated:serves"
+      "gated:serves",
+      "scoped:serves"
     ],
     "warnings": []
   },

@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [
       {
@@ -18,7 +17,6 @@
       }
     ],
     "builds": [],
-    "droppedPersistSources": [],
     "kinds": {},
     "materializePlans": {},
     "rollupPlans": {},

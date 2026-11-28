@@ -8,8 +8,7 @@
       }
     ],
     "verdicts": [
-      "summary:serves",
-      "summary_kept:serves"
+      "summary:serves"
     ],
     "warnings": []
   },

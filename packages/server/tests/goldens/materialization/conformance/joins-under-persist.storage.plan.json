@@ -16,7 +16,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "line_totals@<pkg>/m.malloy": "persist",
       "segment_totals@<pkg>/m.malloy": "persist",
