@@ -25,14 +25,15 @@ function isFanoutJoin(f: { join?: string }): boolean {
 }
 
 /**
- * Whether a source joins anything with a fan-out join, the case in which its
+ * The names of the fan-out joins a source has, the case in which its
  * `#@ preaggregate` rollups are refused alone (`join_not_in_grain`): none is
  * planned, so its measures answer live.
  */
-export function hasFanoutJoin(source: { fields?: unknown[] }): boolean {
-   return (source.fields ?? []).some((f) =>
-      isFanoutJoin(f as { join?: string }),
-   );
+export function fanoutJoinsOf(source: { fields?: unknown[] }): string[] {
+   return (source.fields ?? [])
+      .map((f) => f as { join?: string; as?: unknown; name?: unknown })
+      .filter((f) => isFanoutJoin(f))
+      .map((f) => String(f.as ?? f.name ?? ""));
 }
 
 /**

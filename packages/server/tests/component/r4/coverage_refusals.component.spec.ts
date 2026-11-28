@@ -514,8 +514,9 @@ source: orders is orders_raw extend {
          error = e;
       }
       expect(error).toBeInstanceOf(Error);
-      expect((error as Error).message).toContain("`avg_amount` uses `avg`");
-      expect((error as Error).message).toContain("cannot be re-aggregated");
+      expect((error as Error).message).toContain('measure "avg_amount"');
+      expect((error as Error).message).toContain("cannot be merged (`avg`)");
+      expect((error as Error).message).toContain("[rollup-not-mergeable]");
    }, 120_000);
 });
 

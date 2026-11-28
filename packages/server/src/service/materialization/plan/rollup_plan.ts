@@ -91,7 +91,7 @@ import {
 } from "../domain/gate_refusal";
 import { byReadCost } from "../domain/read_cost";
 import { preaggregateLines } from "./preaggregate_synonym";
-import { basePersistNamespace, hasFanoutJoin } from "./rollup_base";
+import { basePersistNamespace, fanoutJoinsOf } from "./rollup_base";
 import { rowFilterOnComposite } from "../../composite_row_filter";
 import { collectEntryPointGates } from "../../gate_classification";
 import { createHash } from "node:crypto";
@@ -941,7 +941,8 @@ function preaggregateLineRules(
          sourceName,
          ...(measure !== undefined ? { measure } : {}),
       });
-   if (hasFanoutJoin(def)) {
+   const fanout = fanoutJoinsOf(def);
+   if (fanout.length > 0) {
       const tables = new Map<string, Declaration>();
       for (const d of read) {
          tables.set(`${d.grain.join("\u0000")}\u0001${d.storage ?? ""}`, d);
@@ -950,7 +951,7 @@ function preaggregateLineRules(
          refused.push({
             tier: "unservable",
             code: ROLLUP_NOT_BUILT_CODE,
-            message: `#@ preaggregate rollups of source "${sourceName}" are not built: it joins a source with a fan-out join (join_many or join_cross), which they do not read, so its measures are answered live; write #(rollup) to build them`,
+            message: `#@ preaggregate rollups of source "${sourceName}" are not built: it joins ${fanout.map((j) => `\`${j}\``).join(", ")} with a fan-out join (join_many, join_cross or a repeated record), which they do not read, so its measures are answered live; write #(rollup) to build them`,
             sourceName,
             refused: measureRefusalKey(
                typeof def.sourceID === "string" ? def.sourceID : "",
