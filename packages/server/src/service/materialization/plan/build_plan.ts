@@ -2068,7 +2068,12 @@ export async function collectModelBuildPlan(
          {
             kind: "persist",
             file: authorModelHref(args),
-            sourceIDs: () => declaredPersistSourceIDs(args.malloyModel),
+            // The file's own: an imported source is its declaring file's,
+            // which plans it whatever happens here.
+            sourceIDs: () =>
+               declaredPersistSourceIDs(args.malloyModel).filter(
+                  (id) => splitSourceID(id)?.url === authorModelHref(args),
+               ),
          },
          () => collectPersistWalk(parts, args),
       ),
@@ -2096,6 +2101,39 @@ function recordLegOutcome(
       failure: outcome.failure,
       modelPath,
    });
+}
+
+/**
+ * What a failed `#(materialize)` leg takes with it: the file's persisted views
+ * and rollups, which read its stored bases and would otherwise be planned as
+ * though nothing were stored (built from raw); and, for every later model
+ * that reaches this file as a cross-file parent's, a companion that says it
+ * is unplanned, so an extension there is refused at plan rather than chained
+ * over a table this plan never builds.
+ */
+function omitAfterMaterializeFailure(
+   parts: BuildPlanParts,
+   args: {
+      viewFile: string;
+      rollupFile: string;
+      modelFile: string;
+      crossFileCompanions: CrossFileCompanions | undefined;
+   },
+): void {
+   for (const [kind, file] of [
+      ["persisted_view", args.viewFile],
+      ["rollup", args.rollupFile],
+   ] as const) {
+      parts.omittedSources.push(
+         ...companionOmissions(kind, { file, names: undefined }),
+      );
+   }
+   args.crossFileCompanions?.set(
+      args.modelFile,
+      Promise.resolve({
+         unplanned: "planning its #(materialize) sources failed",
+      }),
+   );
 }
 
 /**
@@ -2205,7 +2243,18 @@ async function collectGeneratedTables(
       kind: "materialize" | "persisted_view" | "rollup",
       file: string,
       run: () => Promise<T>,
-   ) => runContainedLeg(parts, { kind, file }, run);
+   ) =>
+      runContainedLeg(
+         parts,
+         {
+            kind,
+            file,
+            caches: [crossFileCompanions, keyCheckCompilers].filter(
+               (c): c is Map<string, never> => c !== undefined,
+            ),
+         },
+         run,
+      );
    const viewFile = persistedViewCompanionHref(modelHref);
    const rollupFile =
       rollupCompanionURLOf(modelHref)?.href ??
@@ -2228,14 +2277,12 @@ async function collectGeneratedTables(
       );
       recordLegOutcome(parts, mat, modelPath);
       if (!mat.ok) {
-         for (const [kind, file] of [
-            ["persisted_view", viewFile],
-            ["rollup", rollupFile],
-         ] as const) {
-            parts.omittedSources.push(
-               ...companionOmissions(kind, { file, names: undefined }),
-            );
-         }
+         omitAfterMaterializeFailure(parts, {
+            viewFile,
+            rollupFile,
+            modelFile: path.resolve(packagePath, modelPath),
+            crossFileCompanions,
+         });
          return;
       }
       materialized = mat.value;
@@ -2905,7 +2952,7 @@ export function finishBuildPlan(
 ): FinishedBuildPlan {
    const plan = {
       ...(ctx.versionScoped ? { versionScoped: true } : {}),
-      ...parts,
+      ...withoutFailedPersistLegSources(parts),
       // A downstream's edges to the tables it is computed from, which its
       // companion's own targets do not name.
       builds: withDownstreamEdges(parts.builds, parts.tables),
@@ -3142,6 +3189,11 @@ function refuseOverMissingUpstreams<
    const gone = (id: string) =>
       dropped.has(id) ||
       (compiled.tables[id] === undefined && full.tables[id] !== undefined);
+   // Planned nowhere because planning it failed: its leg's omission names it
+   // or its file, and an edge to it is an edge to a table no build writes.
+   const omitted = omittedIn(full.omittedSources ?? []);
+   const failedUpstream = (id: string) =>
+      full.tables[id] === undefined && omitted(id);
    let changed = true;
    while (changed) {
       changed = false;
@@ -3151,6 +3203,7 @@ function refuseOverMissingUpstreams<
             table.kind === "view" || table.kind === "rollup"
                ? (table.overStoredBase?.upstreamSourceIDs ?? [])
                : (edges.get(sourceID) ?? []).filter((id) => {
+                    if (failedUpstream(id)) return true;
                     const wire = verdicts.get(id)?.wire;
                     const refused =
                        gone(id) ||
@@ -3205,6 +3258,63 @@ function refuseOverMissingUpstreams<
    return dropped.size === 0
       ? compiled
       : withoutSources(compiled, findings, dropped);
+}
+
+/**
+ * Whether `sourceID` is named by an omission: by itself, or by the file it is
+ * declared in (`omittedFiles`); with `reason`, only an omission for it.
+ */
+function omittedIn(
+   omissions: readonly Omission[],
+   reason?: string,
+): (sourceID: string) => boolean {
+   const ids = new Set<string>();
+   const files = new Set<string>();
+   for (const o of omissions) {
+      if (reason !== undefined && o.reason !== reason) continue;
+      if ("sourceID" in o) ids.add(o.sourceID);
+      else files.add(o.file);
+   }
+   return (sourceID) => {
+      if (ids.has(sourceID)) return true;
+      const url = splitSourceID(sourceID)?.url;
+      return url !== undefined && files.has(url);
+   };
+}
+
+/**
+ * `parts` less every `persist` table whose declaring file's `#@ persist` leg
+ * failed (`persist_companion_failed`): another model that imports the file
+ * walks those sources again, but without the declaring model's own reading
+ * (its string reads), so the source stays omitted, as its declaring file
+ * left it, rather than planned from the importer with no trace of the
+ * failure. Its downstreams keep their edges to it, and are refused as over
+ * an upstream that is not planned ({@link refuseOverMissingUpstreams}).
+ */
+function withoutFailedPersistLegSources(parts: BuildPlanParts): BuildPlanParts {
+   const failed = omittedIn(parts.omittedSources, "persist_companion_failed");
+   const drop = new Set(
+      Object.entries(parts.tables)
+         .filter(([id, t]) => t.kind === "persist" && failed(id))
+         .map(([id]) => id),
+   );
+   if (drop.size === 0) return parts;
+   const keep = (id: string) => !drop.has(id);
+   return {
+      ...parts,
+      builds: parts.builds
+         .map((build) => ({
+            ...build,
+            order: build.order.filter(keep),
+            dependsOn: Object.fromEntries(
+               Object.entries(build.dependsOn).filter(([id]) => keep(id)),
+            ),
+         }))
+         .filter((build) => build.order.length > 0),
+      tables: Object.fromEntries(
+         Object.entries(parts.tables).filter(([id]) => keep(id)),
+      ),
+   };
 }
 
 /**

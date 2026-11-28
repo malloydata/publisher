@@ -8,10 +8,12 @@
  * cost only that leg's sources in that file, never the package's whole plan.
  *
  * {@link runContainedLeg} runs a leg against a checkpoint of the plan parts:
- * when the leg throws, everything it added is taken back, so a half-planned
- * leg leaves nothing behind, and the sources it would have planned are
- * reported as omitted under the leg's code, which tells a host that the plan
- * is incomplete for them rather than that they left it.
+ * when the leg throws, what it planned is taken back, so a half-planned leg
+ * leaves no table behind, and the sources it would have planned are reported
+ * as omitted under the leg's code, which tells a host that the plan is
+ * incomplete for them rather than that they left it. A malformed finding the
+ * leg wrote before it threw is kept: an invalid annotation fails the load
+ * whatever happened to the leg that read it.
  *
  * A cancelled build is not a leg failure: it propagates.
  */
@@ -32,7 +34,7 @@ interface ContainedParts {
    builds: unknown[];
    tables: Record<string, unknown>;
    droppedPersistSources: unknown[];
-   annotationFindings: unknown[];
+   annotationFindings: { tier?: string }[];
    modelGateLines: {
       preaggregate: unknown[];
       nearMiss: unknown[];
@@ -45,44 +47,106 @@ interface ContainedParts {
 }
 
 /**
- * A checkpoint of `parts`: calling the result puts every field back as it
- * was, in place (callers hold `parts` itself). Arrays are only appended to
- * and objects only assigned to by a leg, so copying each is enough.
+ * `record`, behind a proxy that notes each key's value before its first
+ * write, so the writes can be taken back. `undo` restores those keys in the
+ * record itself: the proxy is only held while the leg runs.
  */
-export function checkpointParts(parts: ContainedParts): () => void {
-   const saved = {
-      builds: [...parts.builds],
-      tables: { ...parts.tables },
-      droppedPersistSources: [...parts.droppedPersistSources],
-      annotationFindings: [...parts.annotationFindings],
-      preaggregate: [...parts.modelGateLines.preaggregate],
-      nearMiss: [...parts.modelGateLines.nearMiss],
-      nameProblems: [...parts.modelGateLines.nameProblems],
-      persistedViews: { ...parts.persistedViews },
-      omittedSources: [...parts.omittedSources],
-      accessReads: parts.accessReads,
-      stringCapabilityReads: { ...parts.stringCapabilityReads },
+function journaled<T>(record: Record<string, T>): {
+   proxy: Record<string, T>;
+   undo(): void;
+} {
+   const prior = new Map<string, { had: boolean; value: T | undefined }>();
+   const note = (key: string | symbol) => {
+      if (typeof key !== "string" || prior.has(key)) return;
+      prior.set(key, {
+         had: Object.prototype.hasOwnProperty.call(record, key),
+         value: record[key],
+      });
    };
-   const refill = <T>(into: T[], from: T[]) => {
-      into.length = 0;
-      into.push(...from);
+   const proxy = new Proxy(record, {
+      set(target, key, value) {
+         note(key);
+         return Reflect.set(target, key, value);
+      },
+      deleteProperty(target, key) {
+         note(key);
+         return Reflect.deleteProperty(target, key);
+      },
+      defineProperty(target, key, descriptor) {
+         note(key);
+         return Reflect.defineProperty(target, key, descriptor);
+      },
+   });
+   return {
+      proxy,
+      undo: () => {
+         for (const [key, { had, value }] of prior) {
+            if (had) record[key] = value as T;
+            else delete record[key];
+         }
+      },
    };
-   const reassign = <T>(into: Record<string, T>, from: Record<string, T>) => {
-      for (const key of Object.keys(into)) delete into[key];
-      Object.assign(into, from);
+}
+
+/** What {@link checkpointParts} returns. */
+interface Checkpoint {
+   /**
+    * Take back what the leg wrote, except what must outlive it: a malformed
+    * finding (an invalid annotation fails the load whether or not the leg
+    * that read it went on to plan), the dropped `#@ persist` sources that go
+    * with those findings, and the model's load-failure lines.
+    */
+   restore(): void;
+   /** Keep what the leg wrote. */
+   release(): void;
+}
+
+/**
+ * A checkpoint of `parts`, by deltas: the lengths of its lists, which a leg
+ * only appends to, and a journal of the keys a leg writes in its records,
+ * which hold `parts`' records behind proxies until restored or released.
+ * Costs what the leg writes, not the size of the plan.
+ */
+export function checkpointParts(parts: ContainedParts): Checkpoint {
+   const lengths = {
+      builds: parts.builds.length,
+      annotationFindings: parts.annotationFindings.length,
+      omittedSources: parts.omittedSources.length,
    };
-   return () => {
-      refill(parts.builds, saved.builds);
-      reassign(parts.tables, saved.tables);
-      refill(parts.droppedPersistSources, saved.droppedPersistSources);
-      refill(parts.annotationFindings, saved.annotationFindings);
-      refill(parts.modelGateLines.preaggregate, saved.preaggregate);
-      refill(parts.modelGateLines.nearMiss, saved.nearMiss);
-      refill(parts.modelGateLines.nameProblems, saved.nameProblems);
-      reassign(parts.persistedViews, saved.persistedViews);
-      refill(parts.omittedSources, saved.omittedSources);
-      parts.accessReads = saved.accessReads;
-      reassign(parts.stringCapabilityReads, saved.stringCapabilityReads);
+   const accessReads = parts.accessReads;
+   const raw = {
+      tables: parts.tables,
+      persistedViews: parts.persistedViews,
+      stringCapabilityReads: parts.stringCapabilityReads,
+   };
+   const tables = journaled(raw.tables);
+   const persistedViews = journaled(raw.persistedViews);
+   const stringCapabilityReads = journaled(raw.stringCapabilityReads);
+   parts.tables = tables.proxy;
+   parts.persistedViews = persistedViews.proxy;
+   parts.stringCapabilityReads = stringCapabilityReads.proxy;
+   const release = () => {
+      parts.tables = raw.tables;
+      parts.persistedViews = raw.persistedViews;
+      parts.stringCapabilityReads = raw.stringCapabilityReads;
+   };
+   return {
+      release,
+      restore: () => {
+         release();
+         tables.undo();
+         persistedViews.undo();
+         stringCapabilityReads.undo();
+         parts.builds.length = lengths.builds;
+         parts.omittedSources.length = lengths.omittedSources;
+         const findings = parts.annotationFindings.splice(
+            lengths.annotationFindings,
+         );
+         parts.annotationFindings.push(
+            ...findings.filter((f) => f.tier === "malformed"),
+         );
+         parts.accessReads = accessReads;
+      },
    };
 }
 
@@ -101,6 +165,12 @@ interface PlanLeg {
     * Read only when the leg failed; a throw here falls back to `file`.
     */
    sourceIDs?: () => Iterable<string>;
+   /**
+    * Caches shared with the package's other models that the leg may fill
+    * (compiled companions, key-check compilers): an entry the leg added is
+    * dropped when it fails, so no later model reads what it half-planned.
+    */
+   caches?: Map<string, unknown>[];
 }
 
 /** How a contained leg came out. */
@@ -118,12 +188,20 @@ export async function runContainedLeg<T>(
    leg: PlanLeg,
    run: () => Promise<T>,
 ): Promise<LegOutcome<T>> {
-   const restore = checkpointParts(parts);
+   const checkpoint = checkpointParts(parts);
+   const cached = (leg.caches ?? []).map((cache) => new Set(cache.keys()));
    try {
-      return { ok: true, value: await run() };
+      const value = await run();
+      checkpoint.release();
+      return { ok: true, value };
    } catch (error) {
+      checkpoint.restore();
+      (leg.caches ?? []).forEach((cache, i) => {
+         for (const key of [...cache.keys()]) {
+            if (!cached[i].has(key)) cache.delete(key);
+         }
+      });
       if (error instanceof BuildCancelledError) throw error;
-      restore();
       let omitted: Omission[];
       try {
          omitted = leg.sourceIDs
