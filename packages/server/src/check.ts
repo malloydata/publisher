@@ -361,6 +361,24 @@ function warningFindings(
    }));
 }
 
+/** How a note says whether an item's queries are answered from its table. */
+const SERVES_TEXT: Record<
+   MaterializationSummary["items"][number]["serves"],
+   string
+> = {
+   serves: "served from its table",
+   after_build: "served from its table once built",
+   live: "answered live",
+   not_judged: "serving not judged",
+};
+
+/**
+ * How many notes get their own `::notice` annotation; past it, one notice
+ * says how many more are in the log, so a large package does not flood a
+ * pull request.
+ */
+export const MAX_NOTE_ANNOTATIONS = 10;
+
 /**
  * One `note` per materialized item of a loaded package: what it is, where its
  * table lives, its state and whether queries are answered from it, as
@@ -382,12 +400,7 @@ export function materializationNotes(
          item.kind === "view" && item.source
             ? `${item.source} -> ${item.name}`
             : item.name;
-      const serves =
-         item.serves === "serves"
-            ? "served from its table"
-            : item.serves === "live"
-              ? "answered live"
-              : "serving not judged";
+      const serves = SERVES_TEXT[item.serves];
       return {
          severity: "note",
          environment: environmentName,
@@ -398,7 +411,7 @@ export function materializationNotes(
                : item.modelPath,
          }),
          message:
-            `${item.kind} ${named} (${where}): ${item.state.replace("_", " ")}; ${serves}` +
+            `${item.kind} ${named} (${where}): ${item.state.replace(/_/g, " ")}; ${serves}` +
             (item.reason !== undefined ? `, reason ${item.reason}` : ""),
          code: "materialization-summary",
       };
@@ -496,9 +509,19 @@ export async function printCheckReport(
    options: CheckOptions,
    github: boolean = externalEnv("GITHUB_ACTIONS") === "true",
 ): Promise<CheckExitCode> {
-   const lines = report.findings.flatMap((f) =>
-      github ? [formatFinding(f), githubAnnotation(f)] : [formatFinding(f)],
-   );
+   let notes = 0;
+   const lines = report.findings.flatMap((f) => {
+      if (!github) return [formatFinding(f)];
+      if (f.severity === "note" && ++notes > MAX_NOTE_ANNOTATIONS) {
+         return [formatFinding(f)];
+      }
+      return [formatFinding(f), githubAnnotation(f)];
+   });
+   if (github && notes > MAX_NOTE_ANNOTATIONS) {
+      lines.push(
+         `::notice title=Malloy check::${notes - MAX_NOTE_ANNOTATIONS} more materialization notes are in the log.`,
+      );
+   }
    if (report.couldNotCheck !== undefined) {
       lines.push(`publisher: error: ${oneLine(report.couldNotCheck)}`);
       if (github) {

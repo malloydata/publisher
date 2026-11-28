@@ -60,6 +60,7 @@ import {
    getPersistStorageMode,
 } from "../../config";
 import { logger } from "../../logger";
+import { callerVisibleText } from "../../package_relative_text";
 import {
    recordIncompatibleDetected,
    recordSourceBound,
@@ -72,6 +73,7 @@ import {
    materializationDigest,
    materializationSummary,
    type MaterializationDigest,
+   type MaterializationItem,
    type MaterializationSummary,
    type MaterializationSummaryInput,
 } from "./materialization_summary";
@@ -974,6 +976,23 @@ export class PackageMaterialization {
    markManifestBound(uri: string): void {
       this.boundManifestUri = uri;
       this.manifestBindingStatus = "bound";
+      this.clearFailuresOfBoundTables();
+   }
+
+   /**
+    * Forget the recorded build failure of each address a host's manifest
+    * just bound a table for: that table is newer than the failed build.
+    */
+   private clearFailuresOfBoundTables(): void {
+      const bound = new Set(Object.keys(this.databaseEntries ?? {}));
+      const sources = this.plan.buildPlan?.sources ?? {};
+      for (const binding of this.storageBindings) {
+         for (const sourceID of binding.sourceIDs ?? []) {
+            const address = sources[sourceID]?.sourceEntityId;
+            if (address) bound.add(address);
+         }
+      }
+      this.noteRunOutcome(bound, {});
    }
 
    /**
@@ -2276,7 +2295,7 @@ export class PackageMaterialization {
     * Record a run's outcome for the summary: the addresses it built clear
     * any failure recorded for them, and its failures are recorded.
     */
-   recordBuildOutcome(
+   noteRunOutcome(
       built: Iterable<string>,
       failures: Readonly<Record<string, { reason: string }>>,
    ): void {
@@ -2320,7 +2339,7 @@ export class PackageMaterialization {
             });
          }
       }
-      return materializationSummary({
+      const summary = materializationSummary({
          plan: draft ?? {
             plan: this.plan.buildPlan,
             persistedViews: this.plan.persistedViews,
@@ -2331,6 +2350,60 @@ export class PackageMaterialization {
          bound: { database: this.databaseEntries ?? {}, storage },
          failures: this.buildFailures,
       });
+      return summary && this.callerVisible(summary);
+   }
+
+   /**
+    * `summary` as a caller may read it, on every surface: each `sourceID`
+    * package-relative, and every message, fix and fact naming the package's
+    * files package-relative and no other place the server keeps anything (a
+    * build failure's text can quote either).
+    */
+   private callerVisible(
+      summary: MaterializationSummary,
+   ): MaterializationSummary {
+      const packagePath = this.owner.packagePath();
+      const visible = (text: string) => callerVisibleText(text, packagePath);
+      return {
+         ...summary,
+         items: summary.items.map((item) => ({
+            ...item,
+            sourceID: visible(
+               packageRelativeSourceID(packagePath, item.sourceID),
+            ),
+            ...(item.message !== undefined && {
+               message: visible(item.message),
+            }),
+            ...(item.fixes && { fixes: item.fixes.map(visible) }),
+            ...(item.facts && {
+               facts: item.facts.map((f) => ({
+                  ...f,
+                  value: visible(f.value),
+               })),
+            }),
+         })),
+      };
+   }
+
+   /**
+    * Whether an item may be named to an unauthenticated `/status` poll: it is
+    * reached by a name on the package's published surface (a source, a
+    * view's source, a rollup's base, a named query). Everything is, when the
+    * package curates nothing.
+    */
+   private onPublishedSurface(): (item: MaterializationItem) => boolean {
+      const surface = this.owner.publishedSurface();
+      if (surface === undefined) return () => true;
+      const names = new Set(
+         surface.flatMap((model) => [...model.names, ...(model.queries ?? [])]),
+      );
+      return (item) => {
+         const root =
+            item.kind === "view" || item.kind === "rollup"
+               ? item.source
+               : item.name;
+         return root !== undefined && names.has(root);
+      };
    }
 
    /**
@@ -2350,7 +2423,9 @@ export class PackageMaterialization {
          return memo.digest;
       }
       const summary = this.materializationSummary();
-      const digest = summary ? materializationDigest(summary) : undefined;
+      const digest = summary
+         ? materializationDigest(summary, this.onPublishedSurface())
+         : undefined;
       this.digestMemo = { key, at: now, digest };
       return digest;
    }

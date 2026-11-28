@@ -1924,12 +1924,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       this.mz.setUnprovenGenerations(list);
    }
 
-   /** The host port's `recordBuildOutcome`. */
-   public recordBuildOutcome(
+   /** The host port's `noteRunOutcome`. */
+   public noteRunOutcome(
       built: Iterable<string>,
       failures: Readonly<Record<string, { reason: string }>>,
    ): void {
-      this.mz.recordBuildOutcome(built, failures);
+      this.mz.noteRunOutcome(built, failures);
    }
 
    /**

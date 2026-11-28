@@ -1197,7 +1197,8 @@ export class MaterializationService {
             state,
          );
          const committed = await this.commitRun(run, target, derived, built);
-         pkg.recordBuildOutcome?.(Object.keys(built.entries), built.failures);
+         // The failures as the run records them: package-relative, redacted.
+         pkg.noteRunOutcome?.(Object.keys(built.entries), committed.failures);
          // The extensions this run rebuilt for want of a record of their
          // parent's build, which the package warns about until a run proves
          // them again.
@@ -1227,7 +1228,8 @@ export class MaterializationService {
                   failures: relative.failures,
                   refusedSources: relative.refused,
                });
-               state.target?.pkg.recordBuildOutcome?.([], relative.failures);
+               // A failed run commits no table, so it clears no failure.
+               state.target?.pkg.noteRunOutcome?.([], relative.failures);
             }
          }
          if (state.markedShared && opts.version !== null) {

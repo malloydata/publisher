@@ -1115,11 +1115,12 @@ PUBLISHER_CHECK_FAILED environments=1 packages=1 load_errors=1 errors=2 warnings
   [materialization summary](materialization.md#the-materialization-summary) row for it:
   `<model>: note: <kind> <name> (<tier> on <destination>): <state>; <serving>[, reason <code>]
   (materialization-summary) [<environment>/<package>]`, for example
-  `models/sales/orders.malloy: note: materialize daily (storage on lake): awaiting build; served from its table (materialization-summary) [prod/sales]`.
+  `models/sales/orders.malloy: note: materialize daily (storage on lake): awaiting build; served from its table once built (materialization-summary) [prod/sales]`.
   A note never fails the check and is not counted: an item that is valid but will not be built is also a
   package warning (`materialize-not-built` and its siblings), which `--check-fail-on-warnings` fails
-  on. On GitHub Actions a note's workflow command is `::notice`. Nothing is built in check mode, so an
-  item reads `awaiting build` or `refused`, never `built` or `failed`.
+  on. On GitHub Actions a note's workflow command is `::notice`, for the first ten notes of a run;
+  past that, one `::notice` says how many more are in the log. Nothing is built in check mode, so an
+  item reads `awaiting build`, `not buildable` or `refused`, never `built` or `failed`.
 - **The summary line** is `PUBLISHER_CHECK_OK` or `PUBLISHER_CHECK_FAILED`, then `environments` and
   `packages` (what loaded), `load_errors` (what did not, as `PUBLISHER_READY` counts them), `errors`
   and `warnings` (problem lines by severity). When it could not check, it is

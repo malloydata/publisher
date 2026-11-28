@@ -98,6 +98,7 @@ describe("materializationSummary", () => {
       expect(summary?.counts).toEqual({
          built: 1,
          awaiting_build: 0,
+         not_buildable: 0,
          refused: 0,
          failed: 0,
       });
@@ -278,5 +279,91 @@ describe("materializationSummary", () => {
          reason: "build_failed",
          message: "The last build of it failed: out of disk",
       });
+   });
+
+   it("reads an item awaiting its build as served after the build, and a failed one with nothing bound as live", () => {
+      const orders = source({ name: "orders" });
+      const awaiting = verdict({
+         sourceID: orders.sourceID,
+         verdict: "awaiting_build",
+      });
+      const plan = { sources: { [orders.sourceID]: orders } };
+      expect(
+         materializationSummary(input(plan, { verdicts: [awaiting] }))
+            ?.items[0],
+      ).toMatchObject({ state: "awaiting_build", serves: "after_build" });
+      expect(
+         materializationSummary(
+            input(plan, {
+               verdicts: [awaiting],
+               failures: { addr_orders: { reason: "boom" } },
+            }),
+         )?.items[0],
+      ).toMatchObject({ state: "failed", serves: "live" });
+   });
+
+   it("counts an item a build skips as not_buildable, never awaiting_build", () => {
+      for (const reason of [
+         "storage_mode",
+         "destination_missing",
+         "connection_cannot_hold_table",
+         "materialization_off",
+         "upstream_unread",
+      ] as const) {
+         const orders = source({ name: "orders" });
+         const summary = materializationSummary(
+            input(
+               { sources: { [orders.sourceID]: orders } },
+               {
+                  verdicts: [
+                     verdict({
+                        sourceID: orders.sourceID,
+                        verdict: "live",
+                        reason,
+                     }),
+                  ],
+               },
+            ),
+         );
+         expect(summary?.items[0]).toMatchObject({
+            state: "not_buildable",
+            serves: "live",
+            reason,
+         });
+         expect(summary?.counts.not_buildable).toBe(1);
+      }
+      // A live verdict a build does not decide (nothing reaches it) still builds.
+      const orders = source({ name: "orders" });
+      expect(
+         materializationSummary(
+            input(
+               { sources: { [orders.sourceID]: orders } },
+               {
+                  verdicts: [
+                     verdict({
+                        sourceID: orders.sourceID,
+                        verdict: "live",
+                        reason: "unreachable",
+                     }),
+                  ],
+               },
+            ),
+         )?.items[0],
+      ).toMatchObject({ state: "awaiting_build", serves: "live" });
+   });
+
+   it("names in the digest only the items its caller may see, and counts the rest", () => {
+      const a = source({ name: "a" });
+      const b = source({ name: "b" });
+      const summary = materializationSummary(
+         input({ sources: { [a.sourceID]: a, [b.sourceID]: b } }),
+      )!;
+      const digest = materializationDigest(
+         summary,
+         (item) => item.name === "a",
+      );
+      expect(digest.notServed.map((item) => item.name)).toEqual(["a"]);
+      expect(digest.hiddenNotServed).toBe(1);
+      expect(digest.counts.awaiting_build).toBe(2);
    });
 });

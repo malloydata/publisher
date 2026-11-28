@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -17,6 +17,8 @@ import {
    formatFinding,
    githubAnnotation,
    materializationNotes,
+   MAX_NOTE_ANNOTATIONS,
+   printCheckReport,
    problemFinding,
 } from "./check";
 import {
@@ -355,7 +357,13 @@ describe("a Malloy problem as a finding", () => {
 describe("materialization notes", () => {
    const summary = {
       mode: "local" as const,
-      counts: { built: 0, awaiting_build: 1, refused: 1, failed: 0 },
+      counts: {
+         built: 0,
+         awaiting_build: 1,
+         not_buildable: 0,
+         refused: 1,
+         failed: 0,
+      },
       items: [
          {
             name: "orders",
@@ -366,7 +374,7 @@ describe("materialization notes", () => {
             destination: "lake",
             mode: "local" as const,
             state: "awaiting_build" as const,
-            serves: "serves" as const,
+            serves: "after_build" as const,
          },
          {
             name: "by_region",
@@ -393,7 +401,7 @@ describe("materialization notes", () => {
          cwd,
       );
       expect(notes.map(formatFinding)).toEqual([
-         "pkgs/p/orders.malloy: note: materialize orders (storage on lake): awaiting build; served from its table (materialization-summary) [e/p]",
+         "pkgs/p/orders.malloy: note: materialize orders (storage on lake): awaiting build; served from its table once built (materialization-summary) [e/p]",
          "pkgs/p/orders.malloy: note: view orders -> by_region (database): refused; serving not judged, reason given (materialization-summary) [e/p]",
       ]);
       expect(githubAnnotation(notes[0])).toStartWith(
@@ -402,5 +410,55 @@ describe("materialization notes", () => {
       expect(
          checkExitCode(report({ findings: notes }), { failOnWarnings: true }),
       ).toBe(0);
+   });
+
+   it("annotates at most MAX_NOTE_ANNOTATIONS notes on GitHub, then says how many more", async () => {
+      const many = Array.from({ length: MAX_NOTE_ANNOTATIONS + 3 }, (_, i) => ({
+         ...summary.items[0],
+         name: `t${i}`,
+      }));
+      const notes = materializationNotes(
+         "e",
+         "p",
+         { ...summary, items: many },
+         undefined,
+         "/repo",
+      );
+      const written: string[] = [];
+      const out = spyOn(process.stdout, "write").mockImplementation(((
+         text: string,
+         done?: () => void,
+      ) => {
+         written.push(text);
+         done?.();
+         return true;
+      }) as never);
+      const err = spyOn(process.stderr, "write").mockImplementation(((
+         _text: string,
+         done?: () => void,
+      ) => {
+         done?.();
+         return true;
+      }) as never);
+      try {
+         await printCheckReport(
+            report({ findings: notes }),
+            { failOnWarnings: false },
+            true,
+         );
+      } finally {
+         out.mockRestore();
+         err.mockRestore();
+      }
+      const lines = written.join("").split("\n");
+      expect(lines.filter((l) => l.startsWith("::notice file="))).toHaveLength(
+         MAX_NOTE_ANNOTATIONS,
+      );
+      expect(lines).toContain(
+         "::notice title=Malloy check::3 more materialization notes are in the log.",
+      );
+      expect(lines.filter((l) => l.includes(": note: "))).toHaveLength(
+         MAX_NOTE_ANNOTATIONS + 3,
+      );
    });
 });

@@ -291,7 +291,13 @@ source: events is duckdb.sql("select 1 as id") -> { select: id }
       );
       expect(materializationSummary).toMatchObject({
          mode: "local",
-         counts: { built: 0, awaiting_build: 1, refused: 0, failed: 0 },
+         counts: {
+            built: 0,
+            awaiting_build: 1,
+            not_buildable: 0,
+            refused: 0,
+            failed: 0,
+         },
       });
       expect(materializationSummary?.items).toEqual([
          {

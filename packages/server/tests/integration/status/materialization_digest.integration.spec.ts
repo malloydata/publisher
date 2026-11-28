@@ -92,9 +92,20 @@ for (const inline of ["on", "off"]) {
       it("counts a materializing package's items by state, and lists what is not served", async () => {
          const entry = await statusEntry(server, "persisted");
          expect(entry?.materializationDigest).toMatchObject({
-            counts: { built: 0, awaiting_build: 1, refused: 0, failed: 0 },
+            counts: {
+               built: 0,
+               awaiting_build: 1,
+               not_buildable: 0,
+               refused: 0,
+               failed: 0,
+            },
+            hiddenNotServed: 0,
             notServed: [
-               { name: "orders", state: "awaiting_build", serves: "serves" },
+               {
+                  name: "orders",
+                  state: "awaiting_build",
+                  serves: "after_build",
+               },
             ],
          });
       });
@@ -149,7 +160,7 @@ describe("the materialization summary on reload and compile", () => {
             name: "orders",
             kind: "persist",
             state: "awaiting_build",
-            serves: "serves",
+            serves: "after_build",
          }),
       ]);
    });

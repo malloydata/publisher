@@ -139,7 +139,7 @@ interface MaterializationPackage extends BuildPlanPackage {
     * A run's outcome, for the materialization summary: the addresses it
     * built, and the failures it reports, by sourceEntityId.
     */
-   recordBuildOutcome?(
+   noteRunOutcome?(
       built: Iterable<string>,
       failures: Readonly<Record<string, { reason: string }>>,
    ): void;

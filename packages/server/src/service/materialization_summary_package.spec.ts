@@ -12,6 +12,8 @@ import {
    usePackageLoadPool,
    type LoadedTempPackage,
 } from "../test_helpers/temp_package";
+import path from "path";
+import { OUTSIDE_PACKAGE } from "../package_relative_text";
 import { recordConnectionsAsForTests } from "./connection_type";
 
 let restoreConnectionTypes: () => void;
@@ -43,7 +45,7 @@ afterEach(async () => {
 describe("a package's materialization summary", () => {
    usePackageLoadPool();
 
-   it("joins each planned source with its serve verdict, and digests what is not served", async () => {
+   it("joins each planned source with its serve verdict, and names only published items in the digest", async () => {
       loaded = await loadTempPackage({
          "orders.malloy": ORDERS,
          "index.malloy": `import "orders.malloy"\nexport { orders_public }\n`,
@@ -56,10 +58,12 @@ describe("a package's materialization summary", () => {
       );
       expect(byName.orders).toMatchObject({
          kind: "persist",
+         // Package-relative: no place the server keeps files.
+         sourceID: "orders@orders.malloy",
          tier: "database",
          destination: "duckdb",
          state: "awaiting_build",
-         serves: "serves",
+         serves: "after_build",
          queries: ["orders"],
       });
       expect(byName.staging).toMatchObject({
@@ -72,17 +76,67 @@ describe("a package's materialization summary", () => {
 
       const digest = mz.materializationDigest();
       expect(digest?.counts).toEqual(summary?.counts);
-      // Nothing is built, so nothing is answered from a table yet.
-      expect(digest?.notServed.map((item) => item.name).sort()).toEqual(
-         Object.keys(byName).sort(),
-      );
-      expect(
-         digest?.notServed.find((item) => item.name === "staging"),
-      ).toMatchObject({
+      // Only orders_public is on the published surface; the sources behind
+      // it are counted, never named, on an unauthenticated poll.
+      expect(digest?.notServed.map((item) => item.name)).toEqual([
+         "orders_public",
+      ]);
+      expect(digest?.notServed[0]).toMatchObject({
+         sourceID: "orders_public@orders.malloy",
          state: "awaiting_build",
-         serves: "live",
-         reason: "unreachable",
+         serves: "after_build",
       });
+      expect(digest?.hiddenNotServed).toBe(2);
+   });
+
+   it("keeps the digest for a poll, and recomputes it when a run's outcome lands", async () => {
+      loaded = await loadTempPackage({ "orders.malloy": ORDERS });
+      const mz = loaded.pkg.materialization();
+      const first = mz.materializationDigest();
+      expect(mz.materializationDigest()).toBe(first);
+      const address = Object.values(
+         loaded.pkg.getBuildPlan()?.sources ?? {},
+      ).find((source) => source.name === "staging")?.sourceEntityId;
+      loaded.pkg.noteRunOutcome([], { [address!]: { reason: "boom" } });
+      const after = mz.materializationDigest();
+      expect(after).not.toBe(first);
+      expect(after?.counts.failed).toBe(1);
+   });
+
+   it("names no server path in a recorded failure", async () => {
+      loaded = await loadTempPackage({ "orders.malloy": ORDERS });
+      const mz = loaded.pkg.materialization();
+      const address = Object.values(
+         loaded.pkg.getBuildPlan()?.sources ?? {},
+      ).find((source) => source.name === "staging")?.sourceEntityId;
+      const packagePath = loaded.pkg.getPackagePath();
+      loaded.pkg.noteRunOutcome([], {
+         [address!]: {
+            reason: `${path.join(packagePath, "orders.malloy")}: cannot read /srv/secret/creds.json`,
+         },
+      });
+      const message = mz
+         .materializationSummary()
+         ?.items.find((item) => item.name === "staging")?.message;
+      expect(message).toContain("orders.malloy");
+      expect(message).not.toContain(packagePath);
+      expect(message).not.toContain("/srv/secret");
+      expect(message).toContain(OUTSIDE_PACKAGE);
+   });
+
+   it("counts a storage source with nowhere to build as not_buildable", async () => {
+      loaded = await loadTempPackage({
+         "orders.malloy": `##! experimental.persistence
+#@ persist name="lake_t" storage="lake"
+source: lakey is ${ROWS} -> { select: * }
+`,
+      });
+      const item = loaded.pkg
+         .materialization()
+         .materializationSummary()
+         ?.items.find((i) => i.name === "lakey");
+      expect(item).toMatchObject({ tier: "storage", serves: "live" });
+      expect(item?.state).toBe("not_buildable");
    });
 
    it("reports a source whose last build failed, until a build of it lands", async () => {
@@ -92,7 +146,7 @@ describe("a package's materialization summary", () => {
          loaded.pkg.getBuildPlan()?.sources ?? {},
       ).find((source) => source.name === "orders")?.sourceEntityId;
       expect(address).toBeDefined();
-      loaded.pkg.recordBuildOutcome([], {
+      loaded.pkg.noteRunOutcome([], {
          [address!]: { reason: "relation does not exist" },
       });
       const failed = mz
@@ -112,7 +166,7 @@ describe("a package's materialization summary", () => {
       expect(failedNames).toContain("orders");
       expect(failedNames).not.toContain("staging");
 
-      loaded.pkg.recordBuildOutcome([address!], {});
+      loaded.pkg.noteRunOutcome([address!], {});
       expect(mz.materializationSummary()?.counts.failed).toBe(0);
    });
 

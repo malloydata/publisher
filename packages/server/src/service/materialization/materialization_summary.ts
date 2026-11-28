@@ -23,7 +23,7 @@ import type { ServeVerdict } from "./serve/serve_verdict";
 
 export type MaterializationSummary =
    components["schemas"]["MaterializationSummary"];
-type MaterializationItem = components["schemas"]["MaterializationItem"];
+export type MaterializationItem = components["schemas"]["MaterializationItem"];
 export type MaterializationDigest =
    components["schemas"]["MaterializationDigest"];
 type MaterializationMode = components["schemas"]["MaterializationMode"];
@@ -61,10 +61,27 @@ export interface MaterializationSummaryInput {
    failures?: Readonly<Record<string, { reason: string }>>;
 }
 
+/**
+ * The `live` verdicts no build changes, judged on an item with no table: a
+ * destination or connection that cannot hold it, storage or the served copy
+ * switched off, an upstream that cannot be read. A run skips such an item,
+ * so it is `not_buildable`, never `awaiting_build`.
+ */
+const UNBUILDABLE_REASONS: ReadonlySet<string> = new Set([
+   "storage_mode",
+   "destination_missing",
+   "connection_cannot_hold_table",
+   "materialization_off",
+   "upstream_unread",
+]);
+
 const FAILED_FIX =
    "Fix what the failure names, then build again (POST …/materializations, or the CLI).";
 
-/** One summary row per planned and refused item, in plan order. */
+/**
+ * One summary row per item: the planned ones in the plan's order, then the
+ * refused ones in the order the plan lists its refusals.
+ */
 export function materializationSummary(
    input: MaterializationSummaryInput,
 ): MaterializationSummary | undefined {
@@ -87,25 +104,35 @@ export function materializationSummary(
    return { mode: input.mode, counts: countsOf(items), items };
 }
 
-/** The digest a `/status` poll carries: counts, and what is not served. */
+/**
+ * The digest a `/status` poll carries: counts of every item, and the items
+ * not answered from a table right now (any not `built`, or built and
+ * answered live). `visible` says whether an item may be named to an
+ * unauthenticated poll (it is on the package's published surface); one that
+ * may not is counted in `hiddenNotServed` instead.
+ */
 export function materializationDigest(
    summary: MaterializationSummary,
+   visible: (item: MaterializationItem) => boolean = () => true,
 ): MaterializationDigest {
+   const notServed = summary.items.filter(
+      (item) => item.state !== "built" || item.serves !== "serves",
+   );
+   const named = notServed.filter(visible);
    return {
       mode: summary.mode,
       counts: summary.counts,
-      notServed: summary.items
-         .filter((item) => item.state !== "built" || item.serves !== "serves")
-         .map((item) => ({
-            name: item.name,
-            kind: item.kind,
-            sourceID: item.sourceID,
-            ...(item.modelPath !== undefined && { modelPath: item.modelPath }),
-            tier: item.tier,
-            state: item.state,
-            serves: item.serves,
-            ...(item.reason !== undefined && { reason: item.reason }),
-         })),
+      hiddenNotServed: notServed.length - named.length,
+      notServed: named.map((item) => ({
+         name: item.name,
+         kind: item.kind,
+         sourceID: item.sourceID,
+         ...(item.modelPath !== undefined && { modelPath: item.modelPath }),
+         tier: item.tier,
+         state: item.state,
+         serves: item.serves,
+         ...(item.reason !== undefined && { reason: item.reason }),
+      })),
    };
 }
 
@@ -129,7 +156,13 @@ function unjudgedTier(storageBound: boolean, declaredStorage: boolean) {
 function countsOf(
    items: readonly MaterializationItem[],
 ): MaterializationSummary["counts"] {
-   const counts = { built: 0, awaiting_build: 0, refused: 0, failed: 0 };
+   const counts = {
+      built: 0,
+      awaiting_build: 0,
+      not_buildable: 0,
+      refused: 0,
+      failed: 0,
+   };
    for (const item of items) counts[item.state] += 1;
    return counts;
 }
@@ -206,14 +239,10 @@ function plannedItem(
    const failure = input.failures?.[source.sourceEntityId];
    const refusedAtBind =
       verdict?.verdict === "live" && verdict.reason === "refused";
-   const state: MaterializationItem["state"] = refusedAtBind
-      ? "refused"
-      : failure
-        ? "failed"
-        : verdict?.verdict === "serves" ||
-            (verdict?.verdict !== "awaiting_build" && boundTable)
-          ? "built"
-          : "awaiting_build";
+   const bound =
+      verdict?.verdict === "serves" ||
+      (verdict?.verdict !== "awaiting_build" && !!boundTable);
+   const state = stateOf({ refusedAtBind, failed: !!failure, bound, verdict });
    const destination =
       tier === "storage"
          ? (storageTable?.destinationName ?? declaredStorage)
@@ -237,16 +266,48 @@ function plannedItem(
       ...(destination && { destination }),
       mode: input.mode,
       state,
-      serves: refusedAtBind
-         ? "not_judged"
-         : !verdict
-           ? "not_judged"
-           : verdict.verdict === "live"
-             ? "live"
-             : "serves",
+      serves: servesOf(refusedAtBind, verdict, !!failure),
       ...whyOf(state, verdict, failure),
       ...(facts.length > 0 && { facts }),
    };
+}
+
+/** A planned item's state, from what is bound, failed and judged. */
+function stateOf(facts: {
+   refusedAtBind: boolean;
+   failed: boolean;
+   bound: boolean;
+   verdict: ServeVerdict | undefined;
+}): MaterializationItem["state"] {
+   if (facts.refusedAtBind) return "refused";
+   if (facts.failed) return "failed";
+   if (facts.bound) return "built";
+   const { verdict } = facts;
+   if (
+      verdict?.verdict === "live" &&
+      verdict.reason !== undefined &&
+      UNBUILDABLE_REASONS.has(verdict.reason)
+   ) {
+      return "not_buildable";
+   }
+   return "awaiting_build";
+}
+
+/**
+ * How queries on a planned item are answered right now: `serves` from its
+ * table, `after_build` once a build binds one (nothing is bound yet), `live`,
+ * or `not_judged` with no verdict. A failed item with nothing bound is `live`.
+ */
+function servesOf(
+   refusedAtBind: boolean,
+   verdict: ServeVerdict | undefined,
+   failed: boolean,
+): MaterializationItem["serves"] {
+   if (refusedAtBind || !verdict) return "not_judged";
+   if (verdict.verdict === "serves") return "serves";
+   if (verdict.verdict === "awaiting_build")
+      return failed ? "live" : "after_build";
+   return "live";
 }
 
 /** The reason, message and fixes: a failure's, else the verdict's. */

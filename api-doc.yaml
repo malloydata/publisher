@@ -5015,11 +5015,13 @@ components:
     MaterializationStateCounts:
       type: object
       description: How many items are in each `MaterializationItem.state`.
-      required: [built, awaiting_build, refused, failed]
+      required: [built, awaiting_build, not_buildable, refused, failed]
       properties:
         built:
           type: integer
         awaiting_build:
+          type: integer
+        not_buildable:
           type: integer
         refused:
           type: integer
@@ -5077,7 +5079,10 @@ components:
           description: A rollup's grain dimensions.
         sourceID:
           type: string
-          description: "`sourceName@modelURL`, as `BuildPlan.sources` and `ServeVerdict` key it."
+          description: >-
+            `sourceName@modelPath`, package-relative: the `BuildPlan.sources`
+            key with its file URL read relative to the package, so it names no
+            place the server keeps files.
         modelPath:
           type: string
           description: The package-relative model that declares it.
@@ -5097,22 +5102,31 @@ components:
           $ref: "#/components/schemas/MaterializationMode"
         state:
           type: string
-          enum: [built, awaiting_build, refused, failed]
+          enum: [built, awaiting_build, not_buildable, refused, failed]
           description: >-
             `built`: a table for it is bound. `awaiting_build`: it is valid
-            and planned, and no table is bound yet. `refused`: it is valid
-            and is not built here, for `reason`. `failed`: this server's last
-            build of it failed, for `reason` (an older table may still be
-            bound and serving; `serves` says). Known only for builds this
-            server ran since the package last loaded.
+            and planned, no table is bound yet, and a build would make one.
+            `not_buildable`: it is planned, but a build skips it here for
+            `reason` (`storage_mode`, `destination_missing`,
+            `connection_cannot_hold_table`, `materialization_off`,
+            `upstream_unread`), so it is answered live until that changes.
+            `refused`: it is valid and the plan or the bind does not build or
+            serve it here, for `reason`. `failed`: this server's last build of
+            it failed, for `reason` (an older table may still be bound and
+            serving; `serves` says). Known only for builds this server ran
+            since the package last loaded; a host's manifest that binds a
+            table at its address clears it.
         serves:
           type: string
-          enum: [serves, live, not_judged]
+          enum: [serves, after_build, live, not_judged]
           description: >-
-            `serves`: queries are answered from its table (once it is built,
-            for an item awaiting its build). `live`: they are answered live,
-            for `reason`. `not_judged`: no serve verdict was computed: a
-            refused item, or a draft a compile planned without binding.
+            How queries on it are answered right now. `serves`: from its
+            bound table. `after_build`: nothing is bound yet; they are
+            answered live now and from its table once a build binds one.
+            `live`: answered live, for `reason`, and a build alone does not
+            change that (a failed item with nothing bound is `live`).
+            `not_judged`: no serve verdict was computed: a refused item, or a
+            draft a compile planned without binding.
         queries:
           type: array
           items:
@@ -5160,16 +5174,24 @@ components:
     MaterializationDigest:
       type: object
       description: >-
-        A package's `MaterializationSummary` cut down for a poll: counts by
-        state, and only the items queries are not answered from a table for
-        right now (any not `built`, or built and answered live), each with
-        its reason code. Built from the same function as the summary.
-      required: [mode, counts, notServed]
+        A package's `MaterializationSummary` cut down for a poll: counts of
+        every item by state, and the items that are not `built`, or are built
+        and answered live, each with its reason code. An item off the
+        package's published surface is counted in `hiddenNotServed` rather
+        than named. Built from the same function as the summary.
+      required: [mode, counts, hiddenNotServed, notServed]
       properties:
         mode:
           $ref: "#/components/schemas/MaterializationMode"
         counts:
           $ref: "#/components/schemas/MaterializationStateCounts"
+        hiddenNotServed:
+          type: integer
+          description: >-
+            Items not answered from a table that `notServed` leaves out
+            because they are not on the package's published surface (a
+            source no `index.malloy` export reaches by name): counted, never
+            named, since `/status` is unauthenticated.
         notServed:
           type: array
           items:
@@ -5190,10 +5212,10 @@ components:
                 enum: [database, storage]
               state:
                 type: string
-                enum: [built, awaiting_build, refused, failed]
+                enum: [built, awaiting_build, not_buildable, refused, failed]
               serves:
                 type: string
-                enum: [serves, live, not_judged]
+                enum: [serves, after_build, live, not_judged]
               reason:
                 type: string
                 description: As `MaterializationItem.reason`; absent for an item simply awaiting its build.

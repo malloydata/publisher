@@ -48,8 +48,8 @@ parameter with a value other than `true` or `false` now gets `400`.
 **New: one materialization summary, on four surfaces.** Each `#(materialize)` or `#@ persist` source,
 `#@ persist` view or named query, and `#(rollup)` rollup is one row: its `name`, `kind`, `tier`,
 `destination`, `mode` (`local` or `published`; `simulated` and `draft` are reserved), `state`
-(`built`, `awaiting_build`, `refused` or `failed`), whether queries are answered from it (`serves`:
-`serves`, `live` or `not_judged`), what a query names to reach it (`queries`), and the `reason`,
+(`built`, `awaiting_build`, `not_buildable`, `refused` or `failed`), how its queries are answered right
+now (`serves`: `serves`, `after_build`, `live` or `not_judged`), what a query names to reach it (`queries`), and the `reason`,
 `message`, `fixes` and `facts` behind that. It joins the plan's refusals, this server's last build
 failures, the bound tables and the serve verdicts, and computes no verdict of its own. It is
 `materializationSummary` on a package-scope compile (`compile_model`, `POST …/compile` with
@@ -59,8 +59,10 @@ counts in `get_status`. [The materialization summary](docs/materialization.md#th
 has every field.
 
 **New: `materializationDigest` on each package's `GET /api/v0/status` entry.** A loaded copy that
-materializes anything carries `{ mode, counts, notServed }`: counts by state, and each item queries are
-not answered from a table for right now, with its `state`, `serves` and `reason` code. It is cut from
+materializes anything carries `{ mode, counts, hiddenNotServed, notServed }`: counts of every item by
+state, and the items that are not built or are answered live, each with its `state`, `serves` and
+`reason` code. An item off the package's published surface is counted in `hiddenNotServed`, never
+named, and every `sourceID` is package-relative. It is cut from
 the same summary, recomputed at most every five seconds, and present whether
 `PUBLISHER_PACKAGE_INLINE_FIELDS` is on or off. **Who is affected:** nobody; a `/status` reader that
 rejects unknown fields should accept it.

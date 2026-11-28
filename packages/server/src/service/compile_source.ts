@@ -1384,24 +1384,10 @@ function dryRunSummary(
    const workerPlan = outcome.buildPlan;
    if (!workerPlan?.ok) return undefined;
    const { plan, persistedViews, refusedRollups } = workerPlan.packagePlan;
-   const summary = ctx.pkg
+   // Mapped as every surface maps it: package-relative, no server paths.
+   return ctx.pkg
       .materialization()
       .materializationSummary({ plan, persistedViews, refusedRollups });
-   if (!summary) return undefined;
-   // Like the diagnostics, it names no place this server keeps anything.
-   const visible = (text: string) => callerVisibleText(text, ctx.packagePath);
-   return {
-      ...summary,
-      items: summary.items.map((item) => ({
-         ...item,
-         sourceID: visible(item.sourceID),
-         ...(item.message !== undefined && { message: visible(item.message) }),
-         ...(item.fixes && { fixes: item.fixes.map(visible) }),
-         ...(item.facts && {
-            facts: item.facts.map((f) => ({ ...f, value: visible(f.value) })),
-         }),
-      })),
-   };
 }
 
 /**

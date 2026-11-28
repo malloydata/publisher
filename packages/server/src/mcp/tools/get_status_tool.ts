@@ -41,7 +41,8 @@ function materializationCounts(packages: readonly StatusPackage[]) {
             ...(pkg.versionId ? { versionId: pkg.versionId } : {}),
             mode: digest.mode,
             counts: digest.counts,
-            notServed: digest.notServed.length,
+            // Named and hidden alike: a count names nothing.
+            notServed: digest.notServed.length + digest.hiddenNotServed,
          },
       ];
    });

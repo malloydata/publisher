@@ -8869,6 +8869,7 @@ components:
       required:
         - mode
         - counts
+        - hiddenNotServed
         - notServed
       properties:
         mode:
@@ -8885,6 +8886,7 @@ components:
           required:
             - built
             - awaiting_build
+            - not_buildable
             - refused
             - failed
           properties:
@@ -8892,10 +8894,16 @@ components:
               type: integer
             awaiting_build:
               type: integer
+            not_buildable:
+              type: integer
             refused:
               type: integer
             failed:
               type: integer
+        hiddenNotServed:
+          type: integer
+          description: Items not answered from a table that are off the package's published surface, counted and never
+            named.
         notServed:
           type: array
           items:
@@ -8931,12 +8939,14 @@ components:
                 enum:
                   - built
                   - awaiting_build
+                  - not_buildable
                   - refused
                   - failed
               serves:
                 type: string
                 enum:
                   - serves
+                  - after_build
                   - live
                   - not_judged
               reason:
