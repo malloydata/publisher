@@ -342,5 +342,13 @@ ${childDecl}
          const own = `import "base.malloy"\n${childDecl}\n`;
          expect(confirmed(base, own)).toEqual([]);
       });
+
+      it("reads a run: as reading a name, not declaring one", () => {
+         const base = `import "raw.malloy"\nsource: trips is duckdb.table('t')\n${baseDecl("lookup")}\nrun: lookup -> { aggregate: c is count() }\n`;
+         const own = `import "base.malloy"\n${childDecl}\n`;
+         expect(confirmed(base, own, files)[0].imports).toEqual([
+            'import { lookup } from "raw.malloy"',
+         ]);
+      });
    });
 });

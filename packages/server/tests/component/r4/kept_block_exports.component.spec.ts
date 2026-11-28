@@ -181,6 +181,19 @@ const SHAPES: Record<string, Shape> = {
       queries: Object.keys(QUERIES),
       expect: "served_copy",
    },
+   // A `run:` reads a source, it declares nothing: the base's file still
+   // binds `users` one way.
+   "the base's file runs a query over the name its block reads": {
+      files: {
+         "users_a.malloy": USERS_A,
+         "base.malloy": `${BASE(`import "users_a.malloy"`)}
+run: users -> { aggregate: c is count() }
+`,
+         "activity.malloy": ACTIVITY_OVER(`import "base.malloy"`),
+      },
+      queries: Object.keys(QUERIES),
+      expect: "served_copy",
+   },
    // `decoy.malloy` declares a `trips` it does not export, so `trips` in
    // the stored source's file is the one `relay.malloy` re-exports.
    "a declared base whose namesake the importing file does not export": {

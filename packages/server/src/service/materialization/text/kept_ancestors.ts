@@ -690,11 +690,12 @@ function topLevelImports(text: string, url: string): FileImport[] | undefined {
 
 /**
  * The names the file declares at top level: each item of a `source:`,
- * `query:`, `given:` or `type:` statement, or the name a `run:` names.
+ * `query:`, `given:` or `type:` statement. A `run:` reads a name and
+ * declares none.
  */
 function namesDeclared(tokens: readonly Token[]): Set<string> {
    const names = new Set<string>();
-   const declaring = new Set(["source", "query", "given", "type", "run"]);
+   const declaring = new Set(["source", "query", "given", "type"]);
    let inStatement = false;
    for (let k = 0; k < tokens.length; k++) {
       const t = tokens[k];
