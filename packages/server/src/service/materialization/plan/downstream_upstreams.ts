@@ -16,11 +16,16 @@ import { ownLevelNotes, type AnnotationsDef } from "../../annotations";
 import { routeOfNote } from "../../annotation_reader";
 import type { RefusedReason } from "../domain/types";
 import { reachableSourceIDs, type SourceMap } from "../text/source_map";
-import {
-   notesDeclarePersist,
-   placementOf,
-   readNotesIfAny,
-} from "./declaration";
+import { placementOf, readNotesIfAny, tableOwnerOf } from "./declaration";
+import type { NotedSourceDef } from "../../governance/ir/declared_notes";
+
+/** A compiled model's sources by name, or none when it holds none. */
+function contentsOf(modelDef: unknown): Readonly<Record<string, unknown>> {
+   const contents = (modelDef as { contents?: unknown } | undefined)?.contents;
+   return contents && typeof contents === "object"
+      ? (contents as Record<string, unknown>)
+      : {};
+}
 
 /**
  * The refusal reason of a database downstream whose upstream's table lives
@@ -80,8 +85,9 @@ export function reachedSourceIDsOf(
  * source a named query refers to by its name in the model resolved to its
  * sourceID: each that its own notes declare `#@ persist` or
  * `#(materialize)`, in sourceID order, with the destination its own notes
- * place it in. A `#@ persist` on a source that is not a query builds no
- * table, so it is no upstream. Read from the declaration alone, whatever
+ * place it in (`tableOwnerOf`). A `#@ persist` on a source that is not
+ * query-shaped builds no table, so it is no upstream; a `.sql()` source is
+ * query-shaped, and is one. Read from the declaration alone, whatever
  * `PERSIST_STORAGE_MODE` says: with `storage=` off such a source has no
  * table at all, and a downstream refused over it is answered live too.
  */
@@ -94,26 +100,24 @@ export function reachedUpstreams(
    const out: ReachedUpstream[] = [];
    for (const sourceID of [...ids].sort()) {
       const node = map.node(sourceID);
-      const notes = ownLevelNotes(
-         (node?.def as { annotations?: AnnotationsDef } | undefined)
-            ?.annotations,
-      );
+      const def = node?.def as
+         | (NotedSourceDef & { type?: unknown; annotations?: AnnotationsDef })
+         | undefined;
+      const owner = def
+         ? tableOwnerOf(def, contentsOf(modelDef))
+         : ("none" as const);
+      // Only a table some leg plans is an upstream: an own `#@ persist` on a
+      // query-shaped source (a query or `.sql()` source), or an own
+      // `#(materialize)`. A source that only inherits either is a chain over
+      // its base's table, which the walk reaches on its own.
+      if (owner !== "persist" && owner !== "materialize") continue;
       const name = node?.name ?? sourceID;
+      const notes = ownLevelNotes(def?.annotations);
       const own = notes.filter((n) => routeOfNote(n.text) === "@");
       const materialize = notes.filter(
          (n) => routeOfNote(n.text) === "materialize",
       );
-      const persisted = notesDeclarePersist(own);
-      if (!persisted && materialize.length === 0) continue;
-      // A `#@ persist` on a source that is not a query builds no table
-      // (`persist-not-materializable`): nothing stored to read.
-      if (
-         persisted &&
-         materialize.length === 0 &&
-         (node?.def as { type?: unknown } | undefined)?.type !== "query_source"
-      ) {
-         continue;
-      }
+      const persisted = owner === "persist";
       const tag = persisted
          ? readNotesIfAny(own, "@")
          : readNotesIfAny(materialize, "materialize");
@@ -146,15 +150,9 @@ export function materializedUpstream(
 ): { name: string; dialect: unknown } | undefined {
    const node = map.node(sourceID);
    const def = node?.def as
-      | { annotations?: AnnotationsDef; dialect?: unknown }
+      | (NotedSourceDef & { type?: unknown; dialect?: unknown })
       | undefined;
-   const notes = ownLevelNotes(def?.annotations);
-   if (notesDeclarePersist(notes.filter((n) => routeOfNote(n.text) === "@"))) {
-      return undefined;
-   }
-   if (!notes.some((n) => routeOfNote(n.text) === "materialize")) {
-      return undefined;
-   }
+   if (!def || tableOwnerOf(def, {}) !== "materialize") return undefined;
    return { name: node?.name ?? sourceID, dialect: def?.dialect };
 }
 

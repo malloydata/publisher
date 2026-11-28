@@ -37,6 +37,7 @@ import {
    declares,
    notesDeclarePersist,
    placementOf,
+   tableOwnerOf,
    EMPTY_STORAGE_REASON,
    type RouteTag,
 } from "./declaration";
@@ -1483,7 +1484,7 @@ function materializeDeclarationOf(
          malformed: MATERIALIZE_INVALID_CODE,
       });
    }
-   if (declaresOwnPersist(def, contents)) {
+   if (tableOwnerOf(def, contents) === "both") {
       return new Declined(
          "the source also carries its own #@ persist; declare one or the other",
          { malformed: MATERIALIZE_INVALID_CODE },
@@ -2527,7 +2528,7 @@ export function chainReachesPersisted(
       if (!def) return false;
       if (
          declaresMaterialize(map, contents, sourceID) ||
-         declaresOwnPersist(def, contents)
+         tableOwnerOf(def, contents) === "persist"
       ) {
          return true;
       }

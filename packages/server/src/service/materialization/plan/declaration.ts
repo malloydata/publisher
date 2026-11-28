@@ -35,6 +35,10 @@
 import { Annotations } from "@malloydata/malloy";
 import { routeOfNote } from "../../annotation_reader";
 import { parseRouteTag, routeHasKey } from "../../motly";
+import {
+   declaredNotes,
+   type NotedSourceDef,
+} from "../../governance/ir/declared_notes";
 
 /** A route's parsed tag. */
 export type RouteTag = ReturnType<typeof parseRouteTag>["tag"];
@@ -138,6 +142,64 @@ export function notesDeclarePersist(
       "@",
       "persist",
    );
+}
+
+/**
+ * Whether a compiled source is query-shaped, as Malloy's own persistence
+ * reads it (`isPersistableSourceDef`): a query source or a `.sql()` source,
+ * whose table is the result of its query or its SQL. Every other source is
+ * table-shaped: a table, or one with only refinements over a table.
+ */
+function isQueryShaped(def: { type?: unknown }): boolean {
+   return def.type === "query_source" || def.type === "sql_select";
+}
+
+/**
+ * Which leg owns a source's table, read from its OWN notes only
+ * (`declaredNotes`: the notes its own statement wrote, never one it
+ * inherits through `extend` or a rename) and its shape:
+ *
+ *  - `persist`: its own `#@ persist`, on a query-shaped source;
+ *  - `materialize`: its own `#(materialize)`;
+ *  - `none`: neither. An extension that only inherits a `#@ persist` or a
+ *    `#(materialize)` has no table of its own: it is a chain over its base's;
+ *  - `not_materializable`: its own `#@ persist` on a table-shaped source,
+ *    an invalid annotation (`persist-not-materializable`);
+ *  - `both`: its own `#@ persist` and `#(materialize)`, an invalid
+ *    declaration (declare one or the other);
+ *  - `ambiguous`: its annotation declares `#@ persist`, and whether its own
+ *    statement wrote it cannot be told (a source with no location to
+ *    attribute its notes to): refused alone, answered live.
+ *
+ * The one ownership rule: every planner reads it, rather than a copy.
+ */
+type TableOwner =
+   | "persist"
+   | "materialize"
+   | "none"
+   | "not_materializable"
+   | "both"
+   | "ambiguous";
+
+/** {@link TableOwner} of `def`, read in the compile that holds `contents`. */
+export function tableOwnerOf(
+   def: NotedSourceDef & { type?: unknown },
+   contents: Readonly<Record<string, unknown>>,
+): TableOwner {
+   const own = declaredNotes(def, contents);
+   const persists = notesDeclarePersist(own);
+   const materializes = own.some(
+      (note) => routeOfNote(note.text) === "materialize",
+   );
+   if (persists && materializes) return "both";
+   if (materializes) return "materialize";
+   if (persists) {
+      // Notes with no place to attribute them to: own and inherited cannot
+      // be told apart.
+      if (!def.location?.url || !def.location.range?.start) return "ambiguous";
+      return isQueryShaped(def) ? "persist" : "not_materializable";
+   }
+   return "none";
 }
 
 /**
