@@ -543,6 +543,7 @@ describe("PackageController.getPackage embeddingIndex", () => {
       const _package = {
          getPackageMetadata: () => metadata,
          getOperationalFields: () => ({}),
+         materialization: () => ({ materializationSummary: () => undefined }),
       };
       const getPackage = sinon.stub().resolves(_package);
       const environment = {
@@ -1260,6 +1261,7 @@ describe("PackageController.reloadPackage", () => {
       const reinstalled = {
          getPackageMetadata: () => ({ name: "pkg", location }),
          getOperationalFields: () => ({}),
+         materialization: () => ({ materializationSummary: () => undefined }),
       };
       const getPackage = sinon.stub().resolves(cached);
       const installPackage = sinon.stub().resolves(reinstalled);

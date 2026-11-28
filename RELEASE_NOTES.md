@@ -21,6 +21,52 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — check mode for CI, a strict readiness probe, and one materialization summary
+
+**New: `--check` loads and compiles every package the config names, reports what is wrong, and exits.**
+Run the server with `--check` (or `PUBLISHER_CHECK=true`) and it reads the config as written (the
+`--config` file, or the one in the server root; never the bundled samples and never stored state),
+loads every package it names into a temporary server root of its own, and exits instead of serving:
+`0` when everything loaded, `1` when anything did not, `2` when it could not check (no config, a
+setting that does not parse). It binds no port and writes nothing to the server root. Each problem is
+one line on stdout, `<file>:<line>:<col>: error: <message> [<env>/<package>]`, and on GitHub Actions
+also an `::error` workflow command, so the annotation lands on the file; the log goes to stderr. A
+package published from a local directory has every model's errors reported, not only the first its load
+stopped at. The run ends with `PUBLISHER_CHECK_OK`, `PUBLISHER_CHECK_FAILED` (with the counts
+`PUBLISHER_READY` carries plus `errors` and `warnings`) or `PUBLISHER_CHECK_ERROR` on stderr. A
+package's `warn`-severity `warnings` are printed and do not fail the check unless
+`--check-fail-on-warnings` is set. [Check mode](docs/configuration.md#check-mode-for-ci) has the format,
+and [deployment.md](docs/deployment.md#checking-packages-in-ci) a GitHub Actions workflow.
+
+**New: `GET /health/readiness?strict=true` fails while a package is failed or stale.** It answers `503`,
+naming each entry's environment and package under `loadErrors` (the causes stay on `/api/v0/status`),
+while any configured environment or package failed to load or a package serves a stale model after a
+failed reload. Plain `/health/readiness` is unchanged: `200` once the server is ready, whatever loaded.
+**Who is affected:** nobody who does not ask for it. A probe that already sends a `strict` query
+parameter with a value other than `true` or `false` now gets `400`.
+
+**New: one materialization summary, on four surfaces.** Each `#(materialize)` or `#@ persist` source,
+`#@ persist` view or named query, and `#(rollup)` rollup is one row: its `name`, `kind`, `tier`,
+`destination`, `mode` (`local` or `published`; `simulated` and `draft` are reserved), `state`
+(`built`, `awaiting_build`, `not_buildable`, `refused` or `failed`), how its queries are answered right
+now (`serves`: `serves`, `after_build`, `live` or `not_judged`), what a query names to reach it (`queries`), and the `reason`,
+`message`, `fixes` and `facts` behind that. It joins the plan's refusals, this server's last build
+failures, the bound tables and the serve verdicts, and computes no verdict of its own. It is
+`materializationSummary` on a package-scope compile (`compile_model`, `POST …/compile` with
+`scope: "package"`, where `serves` is `not_judged` since a compile binds nothing) and on a reload
+(`reload_package`, `GET …/packages/{pkg}?reload=true`), a `note:` line per item in `--check`, and
+counts in `get_status`. [The materialization summary](docs/materialization.md#the-materialization-summary)
+has every field.
+
+**New: `materializationDigest` on each package's `GET /api/v0/status` entry.** A loaded copy that
+materializes anything carries `{ mode, counts, hiddenNotServed, notServed }`: counts of every item by
+state, and the items that are not built or are answered live, each with its `state`, `serves` and
+`reason` code. An item off the package's published surface is counted in `hiddenNotServed`, never
+named, and every `sourceID` is package-relative. It is cut from
+the same summary, recomputed at most every five seconds, and present whether
+`PUBLISHER_PACKAGE_INLINE_FIELDS` is on or off. **Who is affected:** nobody; a `/status` reader that
+rejects unknown fields should accept it.
+
 ## [Unreleased] — an inherited row filter is verified when the entry point declares its own lock, or reaches it through a selective import
 
 **[security] An inherited `#(access_filter)` is now proven to read the column it was written against when the entry point, or a source between it and the filter, declares an `#(authorize)` lock.** Publisher checks, before it applies a row filter a source inherits through `extend`, that the field the filter names still means the same column on the source being queried. When the entry point carried an `#(authorize)` lock of its own, or inherited one declared nearer than the filter, that check looked in the wrong place for where the filter was written and passed without comparing anything. A model whose extend chain defined the filtered field's name again could then answer with rows the filter was meant to exclude. The check now finds the filter's own declaration whatever locks are present. Such a query is denied with a 403, as the same model without the lock already was. **Who is affected:** packages where a source extends a row-filtered source, defines the filtered field's name again, and carries or inherits an `#(authorize)` lock. A query that served before and now answers 403 was reading the wrong column. **What to do:** upgrade. If a source now denies, either stop redefining the field the inherited filter reads, or declare the row filter you mean on that source with its own `#(access_filter)`, which replaces the inherited one.
