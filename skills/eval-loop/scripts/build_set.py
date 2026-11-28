@@ -163,6 +163,19 @@ def choose(found: dict[str, dict[str, Any]], keys: dict[str, Key], n: int,
             continue
         g["prior"] = prior
         usable.append(g)
+    # A group id is one judging round's, so the same question judged in two
+    # rounds arrives as two groups. They are one case (its qid comes from the
+    # question and its earlier ones), so their verdicts add up.
+    merged: dict[str, dict[str, Any]] = {}
+    for g in usable:
+        m = merged.setdefault(qid_for(g["question"], g["prior"]), g)
+        if m is not g:
+            m["turns"] |= g["turns"]
+            m["right"] += g["right"]
+            m["wrong"] += g["wrong"]
+            m["codes"] |= g["codes"]
+            m["last"] = max(m["last"], g["last"])
+    usable = list(merged.values())
     failing: dict[str, list[dict[str, Any]]] = {}
     passing: dict[str, list[dict[str, Any]]] = {}
     for g in usable:

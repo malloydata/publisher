@@ -68,6 +68,18 @@ class Choose(unittest.TestCase):
         self.assertEqual(c["tags"], ["production", "failure", "failure:AMBIGUOUS", "mixed"])
         self.assertEqual(c["sourceFields"]["asked"], 2)
 
+    def test_one_question_judged_in_two_rounds_is_one_case_with_both_rounds_verdicts(self):
+        turns = [t("a", "active customers 2022"), t("b", "Active customers 2022"), t("c", "other")]
+        judged = [j("a", "False", "RULE_UNWRITTEN", group="round1-g"),
+                  j("b", "True", group="round2-g"), j("c", "True", group="round2-h")]
+        k = keys("a", "b", "c")
+        got, _ = bs.choose(bs.groups(turns, judged, k, {}), k, 10)
+        cases = [bs.case(g, "v1", k) for g in got]
+        self.assertEqual(len({c["qid"] for c in cases}), len(cases))
+        merged = next(c for c in cases if c["question"].lower().startswith("active"))
+        self.assertEqual(merged["tags"], ["production", "failure", "failure:RULE_UNWRITTEN", "mixed"])
+        self.assertEqual(merged["sourceFields"]["asked"], 2)
+
     def test_a_follow_up_carries_its_earlier_questions_and_long_or_build_chains_are_left_out(self):
         turns = [t("f", "all summers"), t("g", "and by week"), t("h", "now chart it")]
         judged = [j("f", "True", deps=["ray ban sales"]), j("g", "True", deps=["a", "b", "c", "d"]),
