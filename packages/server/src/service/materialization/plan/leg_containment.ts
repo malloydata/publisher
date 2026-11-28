@@ -28,7 +28,7 @@ import {
  * The parts of a build plan a leg writes into. Structural, so this module
  * needs nothing from `build_plan.ts`.
  */
-export interface ContainedParts {
+interface ContainedParts {
    builds: unknown[];
    tables: Record<string, unknown>;
    droppedPersistSources: unknown[];
@@ -87,7 +87,7 @@ export function checkpointParts(parts: ContainedParts): () => void {
 }
 
 /** One leg of a model file's plan, for {@link runContainedLeg}. */
-export interface PlanLeg {
+interface PlanLeg {
    /** Which leg, which picks its omission code. */
    kind: CompanionFailure["kind"];
    /**
