@@ -257,7 +257,8 @@ is owner } ` compiles — there is once again a field named `org_id` for the gat
 > like this one, a plain author `where:`, or a join's own filter) still binds to the same field the
 > declaring source named, not merely to a field with the same name. A rename that swaps in a
 > different column under the gated name fails that check and is refused with the same 403 the gate
-> itself uses, rather than served filtered on the wrong values.
+> itself uses, rather than served filtered on the wrong values. The check holds whatever
+> `#(authorize)` lock the source declares or inherits.
 
 > **Know this: a time-based gate is evaluated in the query's time zone.** In
 > `#(access_filter) dday = $ON_DAY`, where `dday is ts.day`, Malloy computes `ts.day` and the grafted
