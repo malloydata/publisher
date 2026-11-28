@@ -5179,6 +5179,233 @@ components:
           format: date-time
           description: When the in-progress load began. Present only while `loading` is true.
 
+    MaterializationMode:
+      type: string
+      enum: [simulated, local, draft, published]
+      description: >-
+        How a package's tables came to be, so a reader never mistakes one kind
+        for another. `local`: an unversioned package (a watched one, or one
+        installed in place) whose tables this server builds itself.
+        `published`: a published version, or a package whose tables a host's
+        manifest bound. `simulated` and `draft` are reserved for a later
+        release and not produced yet. A client must accept a value it does not
+        know.
+
+    MaterializationStateCounts:
+      type: object
+      description: How many items are in each `MaterializationItem.state`.
+      required: [built, awaiting_build, not_buildable, refused, failed]
+      properties:
+        built:
+          type: integer
+        awaiting_build:
+          type: integer
+        not_buildable:
+          type: integer
+        refused:
+          type: integer
+        failed:
+          type: integer
+
+    MaterializationFact:
+      type: object
+      description: >-
+        One fact about an item's table, and how it is known. `basis` is
+        `exact` for a fact read off a table that exists; `predicted` and
+        `not_knowable_locally` are reserved for facts a later release
+        predicts without building.
+      required: [fact, value, basis]
+      properties:
+        fact:
+          type: string
+          description: >-
+            Which fact: `table` (the physical table a query reads, present
+            once built) or `builtAt` (when that table was built). An open
+            string: a client must skip a fact it does not know.
+        value:
+          type: string
+        basis:
+          type: string
+          enum: [exact, predicted, not_knowable_locally]
+
+    MaterializationItem:
+      type: object
+      description: >-
+        One thing a package materializes (a `#(materialize)` or `#@ persist`
+        source, a `#@ persist` view or named query, or a `#(rollup)`), and
+        its fate: the one row the build plan's refusals, the last build's
+        failures and the serve verdicts are joined into.
+      required: [name, kind, sourceID, tier, mode, state, serves]
+      properties:
+        name:
+          type: string
+          description: >-
+            The declared name: the source's, the view's (on `source`), or the
+            named query's. A rollup has no declared name, so this is the name
+            the plan generated for it, and `source` and `grain` say what it
+            rolls up.
+        kind:
+          type: string
+          enum: [persist, materialize, view, query, rollup]
+          description: The annotation that declared it.
+        source:
+          type: string
+          description: A view's source, or a rollup's base source.
+        grain:
+          type: array
+          items:
+            type: string
+          description: A rollup's grain dimensions.
+        sourceID:
+          type: string
+          description: >-
+            `sourceName@modelPath`, package-relative: the `BuildPlan.sources`
+            key with its file URL read relative to the package, so it names no
+            place the server keeps files.
+        modelPath:
+          type: string
+          description: The package-relative model that declares it.
+        tier:
+          type: string
+          enum: [database, storage]
+          description: >-
+            Where its table lives: the source's own connection (`database`),
+            or a storage destination (`storage`).
+        destination:
+          type: string
+          description: >-
+            The storage destination's name on the storage tier, else the
+            connection the table is built on. Absent when not known (a
+            refused `storage=` item the plan never placed).
+        mode:
+          $ref: "#/components/schemas/MaterializationMode"
+        state:
+          type: string
+          enum: [built, awaiting_build, not_buildable, refused, failed]
+          description: >-
+            `built`: a table for it is bound. `awaiting_build`: it is valid
+            and planned, no table is bound yet, and a build would make one.
+            `not_buildable`: it is planned, but a build skips it here for
+            `reason` (`destination_missing`, `connection_cannot_hold_table`,
+            `materialization_off`, `upstream_unread`, or `storage_mode` while
+            `PERSIST_STORAGE_MODE` is `off`), so it is answered live until
+            that changes. Under `write-only` a storage item is built and
+            answered live: `awaiting_build`, then `built`, with `serves: live`.
+            `refused`: it is valid and the plan or the bind does not build or
+            serve it here, for `reason`. `failed`: this server's last build of
+            it failed, for `reason` (an older table may still be bound and
+            serving; `serves` says). Known only for builds this server ran
+            since the package last loaded; a host's manifest that binds a
+            table at its address clears it.
+        serves:
+          type: string
+          enum: [serves, after_build, live, not_judged]
+          description: >-
+            How queries on it are answered right now. `serves`: from its
+            bound table. `after_build`: nothing is bound yet; they are
+            answered live now and from its table once a build binds one.
+            `live`: answered live, for `reason`, and a build alone does not
+            change that (a failed item with nothing bound is `live`).
+            `not_judged`: no serve verdict was computed: a refused item, or a
+            draft a compile planned without binding.
+        queries:
+          type: array
+          items:
+            type: string
+          description: >-
+            What a query names to be answered from this table, as far as is
+            known without compiling queries: the source (or a rollup's base),
+            `source -> view` for a persisted view, or the named query.
+        reason:
+          type: string
+          description: >-
+            Why it is not built, failed, or is answered live: a
+            `RefusedSource.reason` for a refused item, `build_failed` for a
+            failed one, else the `ServeVerdict.reason`. An open string.
+        message:
+          type: string
+          description: What the state and verdict mean for it, in a sentence or two.
+        fixes:
+          type: array
+          items:
+            type: string
+          description: The changes that would let it build or serve, from the verdict.
+        facts:
+          type: array
+          items:
+            $ref: "#/components/schemas/MaterializationFact"
+
+    MaterializationSummary:
+      type: object
+      description: >-
+        One row per thing a package materializes, with counts by state. Read
+        off the build plan, the bound tables and the serve verdicts as they
+        stand; absent when the package materializes nothing.
+      required: [mode, counts, items]
+      properties:
+        mode:
+          $ref: "#/components/schemas/MaterializationMode"
+        counts:
+          $ref: "#/components/schemas/MaterializationStateCounts"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MaterializationItem"
+
+    MaterializationDigest:
+      type: object
+      description: >-
+        A package's `MaterializationSummary` cut down for a poll: counts of
+        every item by state, and the items that are not `built`, or are built
+        and answered live, each with its reason code. An item off the
+        package's published surface is counted in `hiddenNotServed` rather
+        than named. Built from the same function as the summary.
+      required: [mode, counts, hiddenNotServed, notServed]
+      properties:
+        mode:
+          $ref: "#/components/schemas/MaterializationMode"
+        counts:
+          $ref: "#/components/schemas/MaterializationStateCounts"
+        hiddenNotServed:
+          type: integer
+          description: >-
+            Items not answered from a table that `notServed` leaves out
+            because they are not on the package's published surface: no
+            `index.malloy` export names their source (a view's source, a
+            rollup's base, a named query) as declared in their file, so a
+            hidden source sharing an exported source's name elsewhere is
+            counted here. Counted, never named, since `/status` is
+            unauthenticated. A package that curates nothing, or declares
+            `queryableSources: "all"`, makes every source queryable by name,
+            so every item is named and this is 0.
+        notServed:
+          type: array
+          items:
+            type: object
+            required: [name, kind, sourceID, state, serves]
+            properties:
+              name:
+                type: string
+              kind:
+                type: string
+                enum: [persist, materialize, view, query, rollup]
+              sourceID:
+                type: string
+              modelPath:
+                type: string
+              tier:
+                type: string
+                enum: [database, storage]
+              state:
+                type: string
+                enum: [built, awaiting_build, not_buildable, refused, failed]
+              serves:
+                type: string
+                enum: [serves, after_build, live, not_judged]
+              reason:
+                type: string
+                description: As `MaterializationItem.reason`; absent for an item simply awaiting its build.
+
     ServeVerdict:
       type: object
       description: >-
@@ -5764,6 +5991,14 @@ components:
             The manifest URI actually bound to the served models; null when
             unbound. A non-null value is a live reference. See
             `PackageServingState.boundManifestUri`.
+        materializationDigest:
+          $ref: "#/components/schemas/MaterializationDigest"
+          description: >-
+            Set on a loaded copy that materializes anything: counts of its
+            materialized items by state, and the ones not answered from a
+            table, with reason codes. Recomputed at most every few seconds.
+            The full rows are on the reload response and `compile` at scope
+            `package` (`materializationSummary`).
 
     ServerStatusEnvironment:
       type: object
@@ -5932,6 +6167,14 @@ components:
             fail-safe — the unresolved entry simply lists nothing rather than
             exposing everything — so this is the signal that a package is
             misconfigured; publishing such a package is rejected.
+        materializationSummary:
+          readOnly: true
+          $ref: "#/components/schemas/MaterializationSummary"
+          description: >-
+            Set only on the response of a reload (`?reload=true`), when the
+            package materializes anything: each materialized item, with its
+            tier, destination, state, whether queries are answered from it,
+            and why not. Ignored on create and update requests.
         warnings:
           type: array
           readOnly: true
@@ -10974,6 +11217,14 @@ components:
             is true and compilation succeeds with a runnable query.
         document:
           $ref: "#/components/schemas/CompiledDocument"
+        materializationSummary:
+          $ref: "#/components/schemas/MaterializationSummary"
+          description: >-
+            Scope `package` only, when the package materializes anything: each
+            materialized item of the package as the dry run plans it. Its
+            `serves` is `not_judged`, since a compile binds nothing; `built`
+            and `failed` read the tables the served package has bound and its
+            last build's failures at the same address. Reload to judge serving.
 
     CompiledDocument:
       type: object
