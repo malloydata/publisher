@@ -19,7 +19,11 @@ queries people ran, from a host's logs. Each query's `count` weighs it in
 `weighted_ms`, the total by how often each query ran.
 
 Each query is sent over REST once as a warm-up and then `--repeats` times. The
-warm-up is not counted: the first call after a load compiles the model.
+warm-up is not counted: the first call after a load compiles the model. The
+exception is a warehouse result cache (BigQuery's): when the warm-up read bytes
+and the repeats read none, the cache answered the repeats, so the warm-up's
+time and bytes are the query's (`result_cache: repeats`). A query the cache
+answered on every call is listed in `cached_every_call`: no call timed it.
 
 PER QUERY it records the median and max of the server's `executionTimeMs`, the
 median round trip, `servedFrom`, `queryCostBytes`, the source the query reads,
@@ -267,8 +271,37 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
     # which cannot read a named query or a persisted view's call.
     if row["shape"] and row["shape"].get("sourceName"):
         row["source"] = row["shape"]["sourceName"]
+    row.update(result_cache(calls[0], timed, row))
     row["rows"] = calls[-1]["rows"][:ROWS_KEPT]
     return row
+
+
+def result_cache(first: dict[str, Any], timed: list[dict[str, Any]],
+                 row: dict[str, Any]) -> dict[str, Any]:
+    """What to change in a row when a warehouse's result cache answered calls.
+
+    BigQuery keeps a query's result for a day and serves an identical query from
+    it, reading 0 bytes. Then the warm-up is the only call that ran the query:
+    when it read bytes and every timed call read none, the warm-up's time and
+    bytes are the query's, and the timed calls' median is kept as
+    `cached_median_ms`. When the warm-up read none either, an earlier call
+    (another replay, or production) left the result, so no call here timed the
+    query: the row says so, and its time is the cache's.
+    """
+    fb = first.get("queryCostBytes")
+    tb = [c.get("queryCostBytes") for c in timed]
+    if not all(b == 0 for b in tb) or (row.get("served_by") or {}).get("kind") != "live":
+        return {}
+    if isinstance(fb, (int, float)) and fb > 0:
+        ft = first.get("executionTimeMs")
+        ft = ft if isinstance(ft, (int, float)) else first.get("roundTripMs")
+        return {"timing": "first call (the result cache answered the rest)",
+                "cached_median_ms": row["median_ms"], "median_ms": round(ft, 1),
+                "max_ms": round(ft, 1), "min_ms": round(ft, 1), "query_cost_bytes": fb,
+                "result_cache": "repeats"}
+    if fb == 0:
+        return {"result_cache": "every call"}
+    return {}
 
 
 def percentile(xs: list[float], p: float) -> float | None:
@@ -315,6 +348,11 @@ def summarize(rows: list[dict[str, Any]], budget_ms: int | None) -> dict[str, An
         "answered_by": {k or "unknown": kinds.count(k) for k in sorted(set(kinds), key=str)},
         "live_fallback": sorted(r["qid"] for r in ok if "live_fallback" in r["served_from"]),
         "unstable_rows": sorted(r["qid"] for r in ok if r.get("unstable_rows")),
+        # Queries a warehouse result cache answered on every call: their time
+        # is the cache's, not the query's.
+        "cached_every_call": sorted(r["qid"] for r in ok if r.get("result_cache") == "every call"),
+        "timed_first_call": sum(1 for r in ok if r.get("result_cache") == "repeats"),
+        "cost_bytes": sum(r.get("query_cost_bytes") or 0 for r in ok),
         "by_source": dict(sorted(by_source.items(), key=lambda kv: -kv[1]["total_ms"])),
     }
 
@@ -628,6 +666,13 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
               + (f"  {v['slow']} slow" if v["slow"] else ""))
     if s["live_fallback"]:
         print(f"  live_fallback (the stored table was not used): {', '.join(s['live_fallback'])}")
+    if s.get("timed_first_call"):
+        print(f"  {s['timed_first_call']} queries timed by their first call: the warehouse's result "
+              f"cache answered the repeats. {s['cost_bytes'] / 1e9:.2f} GB read in all")
+    if s.get("cached_every_call"):
+        print(f"  {len(s['cached_every_call'])} queries were answered from the result cache on every "
+              f"call, so their time is the cache's, not the query's. Replay queries the cache has not "
+              f"seen (other filter values), or wait a day")
     if "compare" in s:
         print("\n".join(fmt_compare(s["compare"], a.baseline.name, a.label)))
     print("\n".join(fmt_build(s["build"], s.get("compare", {}).get("build_before")

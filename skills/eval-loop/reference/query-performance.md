@@ -102,6 +102,17 @@ that ran once costs less than a 10 ms query that ran forty times.
 `eval.py routine --kind speed --queries <file>` runs the whole speed routine
 over the file.
 
+**A warehouse's result cache.** BigQuery answers an identical query from a
+result it kept for a day, reading 0 bytes. A replay's warm-up then runs the
+query and every timed call reads the cache. When the warm-up read bytes and the
+repeats read none, the replay reports the warm-up's time and bytes as the
+query's (`result_cache: repeats`). When the warm-up read none too, someone ran
+that exact query in the last day, production included, and no call timed it:
+the query is listed under `cached_every_call`. Replay queries the cache has not
+seen, such as the same views with other filter values (a filter given accepts
+several values, `"US-NY, US-PA"`), and compare a candidate only on queries its
+tables answer, since its live queries hit the baseline's cached results.
+
 ## 2. What counts as slow
 
 Set it in `eval.toml`. It is not part of the set, so it does not move

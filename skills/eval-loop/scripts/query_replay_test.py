@@ -101,6 +101,35 @@ class Timing(unittest.TestCase):
         return unittest.mock.Mock(publisher="http://h", environment="e", package="p",
                                   timeout=5, repeats=repeats)
 
+    def calls(self, times, bytes_):
+        it = iter(zip(times, bytes_))
+        def one(*a, **k):
+            ms, b = next(it)
+            return {"rows": [{"n": 1}], "error": None, "executionTimeMs": ms, "servedFrom": None,
+                    "queryCostBytes": b, "roundTripMs": 50,
+                    "path": {"servedBy": {"kind": "live"}}}
+        return one
+
+    def test_when_the_result_cache_answers_the_repeats_the_first_call_is_the_query(self):
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=self.calls([850, 240, 260, 250],
+                                                                                   [2_000_000_000, 0, 0, 0])):
+            row = qr.time_one({"qid": "q", "query": "x", "modelPath": "m"}, self.a(), None)
+        self.assertEqual((row["median_ms"], row["cached_median_ms"], row["query_cost_bytes"],
+                          row["result_cache"]), (850, 250, 2_000_000_000, "repeats"))
+
+    def test_a_query_the_cache_answered_every_time_is_marked_and_not_passed_off_as_timed(self):
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=self.calls([250, 240, 260, 250],
+                                                                                   [0, 0, 0, 0])):
+            row = qr.time_one({"qid": "q", "query": "x", "modelPath": "m"}, self.a(), None)
+        self.assertEqual((row["median_ms"], row["result_cache"]), (250, "every call"))
+        self.assertEqual(qr.summarize([row], None)["cached_every_call"], ["q"])
+
+    def test_a_query_that_reads_bytes_every_time_is_timed_as_before(self):
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=self.calls([900, 400, 420, 410],
+                                                                                   [5, 5, 5, 5])):
+            row = qr.time_one({"qid": "q", "query": "x", "modelPath": "m"}, self.a(), None)
+        self.assertEqual((row["median_ms"], row.get("result_cache")), (410, None))
+
     def test_the_warm_up_is_dropped_and_the_median_kept(self):
         times = iter([900, 10, 30, 20])
         calls = lambda *a, **k: {"rows": [{"n": 1}], "error": None, "executionTimeMs": next(times),
