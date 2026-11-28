@@ -519,7 +519,10 @@ paths:
         time on this server (the same slot a table PUT's load or copy takes). A
         load that finds either busy is refused with `503 LOAD_BUSY` and nothing
         written, never queued: retry it. A load whose lock is lost before it
-        commits rolls back and answers the same. The lock is checked just
+        commits rolls back and answers the same. A load first ends any
+        connection an earlier load of the table left open on the catalog
+        database (a commit it had in doubt is then final), and one that will
+        not end is refused the same way. The lock is checked just
         before the commit, which narrows the window in which a lost lock goes
         unnoticed but does not close it. The load reads the table inside
         the transaction that writes it, so one that races a table PUT or DELETE
@@ -628,7 +631,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "503":
-          description: No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or another load of this table or on this server is running (`LOAD_BUSY`); the load was refused, not queued, so retry
+          description: No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or another load of this table or on this server is running, or an earlier load's catalog connection has not ended (`LOAD_BUSY`); the load was refused, not queued, so retry
           content:
             application/json:
               schema:
@@ -1378,7 +1381,7 @@ components:
             environments the server has loaded, so an admin-only listener, with
             no environments, a server still loading its environments, and an
             environment that failed to load refuse nothing. `LOAD_BUSY` (503): another load of the table, or another
-            load on this server, is running; nothing was written, retry.
+            load on this server, is running, or an earlier load's catalog connection has not ended; nothing was written, retry.
             `LOAD_CONFLICT` (409): DuckLake refused the commit because
             another request (a table PUT or DELETE, a schema drop) changed
             the table while the load ran; nothing was written, retry. A schema

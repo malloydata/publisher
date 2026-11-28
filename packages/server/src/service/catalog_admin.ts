@@ -45,6 +45,7 @@ import { destinationOverlaps } from "./destination_overlap";
 import { applySessionResourceLimits, escapeSQL } from "./duckdb_session_setup";
 import type { LoadedEnvironmentsReader } from "./environment_ports";
 import {
+   connectionStringWithApplicationName,
    connectPgClient,
    createPgAttachSecret,
    pgClientConfig,
@@ -118,7 +119,10 @@ const notFound = (name: string) =>
 const badRequest = (message: string) =>
    new CatalogAdminError(400, "INVALID_REQUEST", message);
 /** A refusal to start or finish a load (503 `LOAD_BUSY`), counted by what was busy. */
-const loadBusy = (cause: "slot" | "lock" | "lost", message: string) => {
+const loadBusy = (
+   cause: "slot" | "lock" | "lost" | "predecessor",
+   message: string,
+) => {
    countLoadRejection(cause);
    return new CatalogAdminError(503, "LOAD_BUSY", message);
 };
@@ -157,6 +161,15 @@ export interface TableLock {
     * dies with its connection, so call it right before the commit it guards.
     */
    assertLockHeld: () => Promise<void>;
+   /** The `application_name` this table's load sessions connect to the catalog database with. */
+   tag: string;
+   /**
+    * Ends every backend in this database carrying `tag` (an earlier load's
+    * lingering catalog connection) and waits for each to exit, which makes a
+    * commit it had in doubt final: aborted, or committed. `stuck` are the pids
+    * that were still there when their wait ran out.
+    */
+   fence: () => Promise<{ ended: number; stuck: number[] }>;
 }
 
 /** Postgres's advisory-lock key for a table's name, as {@link tableLockName} spells it. */
@@ -165,6 +178,9 @@ const TABLE_LOCK_KEY = "hashtextextended($1, 0)";
 /** A table's name within a catalog, folded as the engine folds it: how a load's record and the table's lock name it. */
 const foldedTableName = (schema: string, table: string) =>
    `${schema.toLowerCase()}.${table.toLowerCase()}`;
+
+/** How long the fence waits for each backend it ends. */
+const FENCE_WAIT_MILLIS = 3_000;
 
 /** A table's lock name: the folded table name under the catalog as given. */
 const tableLockName = (catalog: string, schema: string, table: string) =>
@@ -870,6 +886,7 @@ export class CatalogAdmin {
       fn: (lock: TableLock) => Promise<T>,
    ): Promise<T> {
       const key = tableLockName(catalog, schema, table);
+      const tag = `publisher-load:${createHash("sha256").update(key).digest("hex").slice(0, 16)}`;
       let lost = false;
       let client: Client;
       try {
@@ -926,6 +943,64 @@ export class CatalogAdmin {
                   }
                },
                pgAfterCommit: (sql) => query(sql),
+               tag,
+               fence: async () => {
+                  const gone = () =>
+                     loadBusy(
+                        "lost",
+                        `The lock on '${key}' was lost; retry the load.`,
+                     );
+                  if (lost) throw gone();
+                  try {
+                     const answered = await query(
+                        `SELECT pid::int AS pid, pg_terminate_backend(pid, ${FENCE_WAIT_MILLIS}) AS ended FROM pg_stat_activity ` +
+                           "WHERE application_name = $1 AND datname = current_database() AND pid <> pg_backend_pid()",
+                        [tag],
+                     );
+                     // false is a backend that outlived its wait, or one already gone: only pg_stat_activity tells which.
+                     const refused = answered
+                        .filter((row) => row.ended !== true)
+                        .map((row) => Number(row.pid));
+                     const stuck = refused.length
+                        ? (
+                             await query(
+                                "SELECT pid::int AS pid FROM pg_stat_activity WHERE pid = ANY($1::int[])",
+                                [`{${refused.join(",")}}`],
+                             )
+                          ).map((row) => Number(row.pid))
+                        : [];
+                     const ended = answered.length - refused.length;
+                     if (ended > 0 || stuck.length > 0) {
+                        logger.warn(
+                           "Ended an earlier load's catalog connection",
+                           {
+                              table: key,
+                              ended,
+                              stuck: stuck.length,
+                           },
+                        );
+                     }
+                     return { ended, stuck };
+                  } catch (error) {
+                     // A query that got no answer has marked the lock lost.
+                     if (lost) throw gone();
+                     const code = (error as { code?: string }).code;
+                     const requirement =
+                        code === "42883"
+                           ? "needs PostgreSQL 14 or later (pg_terminate_backend with a wait)"
+                           : code === "42501"
+                             ? "needs the lock's client and the DuckLake connection to log in as the same login role"
+                             : undefined;
+                     if (!requirement) throw error;
+                     logger.error(`The load fence ${requirement}`, {
+                        table: key,
+                        code,
+                     });
+                     throw new Error(`The load fence ${requirement}.`, {
+                        cause: error,
+                     });
+                  }
+               },
                assertLockHeld: async () => {
                   try {
                      if (lost) throw new Error("connection lost");
@@ -995,7 +1070,14 @@ export class CatalogAdmin {
             name,
             schema,
             table,
-            async ({ pg, pgAfterCommit, assertLockHeld }) => {
+            async ({ pg, pgAfterCommit, assertLockHeld, fence, tag }) => {
+               // An earlier load's backend may still be committing: end it before anything is read.
+               if ((await fence()).stuck.length > 0) {
+                  throw loadBusy(
+                     "predecessor",
+                     "An earlier load of this table has not ended; retry the load.",
+                  );
+               }
                await this.requireCatalog(pg, name);
                await requireRecordedSchema(pg, name, schema);
                const [earlier] = keyDigest
@@ -1014,6 +1096,7 @@ export class CatalogAdmin {
                const destinationConnection = this.connection(
                   name,
                   await this.schemaOwner(pg, name),
+                  tag,
                );
                if (earlier) {
                   try {
@@ -1240,13 +1323,14 @@ export class CatalogAdmin {
       name: string,
       owner: string | undefined,
       dataPath?: string,
+      applicationName = "publisher-admin",
    ): components["schemas"]["DucklakeConnection"] {
       return {
          catalog: {
             postgresConnection: {
-               connectionString: connectionStringAsRole(
-                  this.config.catalogDatabase,
-                  owner,
+               connectionString: connectionStringWithApplicationName(
+                  connectionStringAsRole(this.config.catalogDatabase, owner),
+                  applicationName,
                ),
             },
             metadataSchema: name,
@@ -1262,11 +1346,20 @@ export class CatalogAdmin {
       } as components["schemas"]["DucklakeConnection"];
    }
 
-   private connection(name: string, owner: string | undefined): ApiConnection {
+   private connection(
+      name: string,
+      owner: string | undefined,
+      applicationName?: string,
+   ): ApiConnection {
       return {
          name,
          type: "ducklake",
-         ducklakeConnection: this.ducklake(name, owner),
+         ducklakeConnection: this.ducklake(
+            name,
+            owner,
+            undefined,
+            applicationName,
+         ),
       } as ApiConnection;
    }
 

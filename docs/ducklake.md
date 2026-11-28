@@ -374,6 +374,11 @@ stream in batches:
   unnoticed but does not close it. The lock is a session advisory lock, so the catalog database
   connection must be a session-mode one: a transaction-mode pooler such as PgBouncer does not hold it,
   and two loads of a table could then run together.
+- A load first ends any connection an earlier load of the table left open on the catalog database
+  (`pg_terminate_backend(pid, timeout)`, found by the `application_name` Publisher gives each table's
+  load sessions), so a commit that was in doubt is final before the load reads. One that will not end
+  is `503 LOAD_BUSY`: retry. This needs **PostgreSQL 14 or later** for the catalog database, and the lock's
+  connection and the DuckLake connection to log in as the same role.
 - The load reads the table inside the transaction that writes it, so a load that races a table PUT or
   DELETE of the same table (or a schema drop) on another replica is refused when it commits, `409
   LOAD_CONFLICT`: nothing is written, retry. A schema dropped before that transaction begins is a `404

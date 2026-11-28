@@ -405,6 +405,35 @@ function libpqConnectionString(
 }
 
 /**
+ * A raw connectionString whose `application_name` is `name`, in either libpq
+ * form: any the string already sets is replaced, so what Postgres reports for
+ * the connection is always Publisher's.
+ */
+export function connectionStringWithApplicationName(
+   connectionString: string,
+   name: string,
+): string {
+   if (isUriConnectionString(connectionString)) {
+      return mapUriQuery(connectionString, (params) => [
+         ...params.filter(
+            (param) =>
+               decodeUriComponentOrRaw(param.split("=", 1)[0]) !==
+               "application_name",
+         ),
+         `application_name=${encodeURIComponent(name)}`,
+      ]);
+   }
+   let result = connectionString;
+   // From the end, so each removal leaves the earlier pairs' spans where they were.
+   for (const pair of conninfoPairs(connectionString).reverse()) {
+      if (pair.key === "application_name") {
+         result = result.slice(0, pair.start) + result.slice(pair.end);
+      }
+   }
+   return `${result.trim()} ${pgConninfoPair("application_name", name)}`;
+}
+
+/**
  * The libpq conninfo a DuckDB `TYPE postgres` attach opens a postgres connection
  * with.
  *

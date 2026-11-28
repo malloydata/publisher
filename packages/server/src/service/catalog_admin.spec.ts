@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { createHash } from "crypto";
 import { readdirSync, readFileSync } from "fs";
 import { join, resolve } from "path";
 import { parse } from "yaml";
 import { BadRequestError } from "../errors";
+import { logger } from "../logger";
 import { loadSlots } from "../query_concurrency";
 import { resetInstrumentsForTesting } from "../telemetry";
 import {
@@ -27,6 +29,7 @@ import {
 import type { Environment } from "./environment";
 import type { LoadedEnvironmentsReader } from "./environment_ports";
 import * as tableLoad from "./materialization/run/storage_table_load";
+import * as pgConninfo from "./postgres_conninfo";
 import {
    CommittedLoadError,
    LoadRefusalError,
@@ -667,6 +670,8 @@ describe("a load that committed but whose record cannot be read back", () => {
                pg,
                pgAfterCommit: pg,
                assertLockHeld: async () => undefined,
+               tag: "publisher-load:00ff00ff00ff00ff",
+               fence: async () => ({ ended: 0, stuck: [] }),
             })) as never),
          spyOn(internals, "requireCatalog" as never).mockResolvedValue(
             undefined as never,
@@ -1336,5 +1341,333 @@ describe("readFilesSince", () => {
       expect(await since(session, before, "u")).toHaveLength(1);
       expect(await since(session, before, "t")).toEqual([]);
       expect(await since(session, before, "U")).toHaveLength(1);
+   });
+});
+
+describe("the table lock's fence", () => {
+   type Answer = (
+      sql: string,
+      values?: unknown[],
+   ) => Record<string, unknown>[] | Error;
+   const queries: { sql: string; values?: unknown[] }[] = [];
+   let onError: ((error: Error) => void) | undefined;
+   let connect: ReturnType<typeof spyOn> | undefined;
+   let answer: Answer;
+   const target = new CatalogAdmin({
+      catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+   });
+
+   const FENCE_SQL = /pg_terminate_backend/;
+   beforeEach(() => {
+      queries.length = 0;
+      onError = undefined;
+      answer = (sql) =>
+         sql.includes("pg_try_advisory_lock") ? [{ locked: true }] : [];
+      connect = spyOn(pgConninfo, "connectPgClient").mockImplementation((async (
+         _subject: string,
+         _conninfo: string,
+         lost: (error: Error) => void,
+      ) => {
+         onError = lost;
+         return {
+            query: async (sql: string, values?: unknown[]) => {
+               queries.push({ sql, values });
+               const rows = answer(sql, values);
+               if (rows instanceof Error) throw rows;
+               return { rows };
+            },
+            end: async () => undefined,
+         };
+      }) as never);
+   });
+   afterEach(() => connect?.mockRestore());
+
+   const withLock = <T>(
+      fn: (
+         lock: Parameters<Parameters<typeof target.withTableLock>[3]>[0],
+      ) => Promise<T>,
+      table = "t",
+      schema = "s",
+      catalog = "c",
+   ) => target.withTableLock(catalog, schema, table, fn);
+
+   const tagOf = (name: string) =>
+      `publisher-load:${createHash("sha256").update(name).digest("hex").slice(0, 16)}`;
+
+   it("tags a table's load sessions from its lock key, whatever case the table and schema are spelled in", async () => {
+      const tags = await Promise.all([
+         withLock(async (lock) => lock.tag, "Orders", "Sales"),
+         withLock(async (lock) => lock.tag, "orders", "sales"),
+         withLock(async (lock) => lock.tag, "orders", "other"),
+         withLock(async (lock) => lock.tag, "orders", "sales", "d"),
+      ]);
+      expect(tags[0]).toBe(tags[1]);
+      expect(tags[0]).toBe(tagOf("c.sales.orders"));
+      expect(tags[0]).toMatch(/^publisher-load:[0-9a-f]{16}$/);
+      expect(new Set(tags).size).toBe(3);
+   });
+
+   it("ends the backends carrying its tag in this database, other than its own, and waits 3 s for each", async () => {
+      answer = (sql) =>
+         sql.includes("pg_try_advisory_lock")
+            ? [{ locked: true }]
+            : FENCE_SQL.test(sql)
+              ? [
+                   { pid: 11, ended: true },
+                   { pid: 12, ended: true },
+                ]
+              : [];
+      const outcome = await withLock((lock) => lock.fence());
+      expect(outcome).toEqual({ ended: 2, stuck: [] });
+      const fence = queries.find((q) => FENCE_SQL.test(q.sql))!;
+      expect(fence.values).toEqual([tagOf("c.s.t")]);
+      expect(fence.sql).toContain("pg_terminate_backend(pid, 3000)");
+      expect(fence.sql).toContain("application_name = $1");
+      expect(fence.sql).toContain("datname = current_database()");
+      expect(fence.sql).toContain("pid <> pg_backend_pid()");
+   });
+
+   it("calls a backend that outlived its wait stuck, and one already gone ended", async () => {
+      answer = (sql, values) =>
+         sql.includes("pg_try_advisory_lock")
+            ? [{ locked: true }]
+            : FENCE_SQL.test(sql)
+              ? [
+                   { pid: 11, ended: true },
+                   { pid: 12, ended: false },
+                   { pid: 13, ended: false },
+                ]
+              : sql.includes("pid = ANY")
+                ? // Still in pg_stat_activity: 12. 13 left between the two queries.
+                  (expect(values).toEqual(["{12,13}"]), [{ pid: 12 }])
+                : [];
+      expect(await withLock((lock) => lock.fence())).toEqual({
+         ended: 1,
+         stuck: [12],
+      });
+   });
+
+   it("asks nothing more when every backend ended", async () => {
+      answer = (sql) =>
+         sql.includes("pg_try_advisory_lock")
+            ? [{ locked: true }]
+            : FENCE_SQL.test(sql)
+              ? [{ pid: 11, ended: true }]
+              : [];
+      await withLock((lock) => lock.fence());
+      expect(queries.filter((q) => q.sql.includes("pid = ANY"))).toEqual([]);
+   });
+
+   it.each([
+      ["42501", "login role"],
+      ["42883", "PostgreSQL 14"],
+   ])(
+      "answers a plain error naming the requirement for Postgres error %s",
+      async (code, wording) => {
+         const logged = spyOn(logger, "error").mockImplementation(
+            (() => undefined) as never,
+         );
+         try {
+            answer = (sql) =>
+               sql.includes("pg_try_advisory_lock")
+                  ? [{ locked: true }]
+                  : FENCE_SQL.test(sql)
+                    ? Object.assign(new Error("permission denied"), { code })
+                    : [];
+            const error = await withLock((lock) => lock.fence()).catch(
+               (e) => e,
+            );
+            expect(error).toBeInstanceOf(Error);
+            expect(error).not.toBeInstanceOf(CatalogAdminError);
+            expect(error.message).toContain(wording);
+            expect(logged).toHaveBeenCalledTimes(1);
+         } finally {
+            logged.mockRestore();
+         }
+      },
+   );
+
+   it("refuses when the lock's connection is lost, as the check before a commit does", async () => {
+      const error = await withLock(async (lock) => {
+         onError!(new Error("connection terminated"));
+         return lock.fence().catch((e) => e);
+      });
+      expect([error.status, error.reason]).toEqual([503, "LOAD_BUSY"]);
+      expect(queries.filter((q) => FENCE_SQL.test(q.sql))).toEqual([]);
+   });
+
+   it("loses the lock when the fence's query gets no answer", async () => {
+      answer = (sql) =>
+         sql.includes("pg_try_advisory_lock")
+            ? [{ locked: true }]
+            : FENCE_SQL.test(sql)
+              ? new Error("Query read timeout")
+              : [];
+      const error = await withLock(async (lock) => {
+         const fenced = await lock.fence().catch((e) => e);
+         const held = await lock.assertLockHeld().catch((e) => e);
+         return [fenced, held];
+      });
+      for (const refusal of error) {
+         expect([refusal.status, refusal.reason]).toEqual([503, "LOAD_BUSY"]);
+      }
+   });
+});
+
+describe("a load's catalog sessions", () => {
+   const internals = new CatalogAdmin({
+      catalogDatabase: "host=h dbname=d application_name=theirs",
+   }) as unknown as {
+      connection(
+         name: string,
+         owner: string | undefined,
+         app?: string,
+      ): {
+         ducklakeConnection: {
+            catalog: { postgresConnection: { connectionString: string } };
+         };
+      };
+   };
+   const stringOf = (app?: string) =>
+      internals.connection("c", undefined, app).ducklakeConnection.catalog
+         .postgresConnection.connectionString;
+
+   it("carry publisher-admin unless a load names its tag, replacing the operator's own application_name", () => {
+      expect(stringOf()).toContain("application_name=publisher-admin");
+      expect(stringOf()).not.toContain("theirs");
+      expect(stringOf("publisher-load:00ff00ff00ff00ff")).toContain(
+         "application_name=publisher-load:00ff00ff00ff00ff",
+      );
+   });
+});
+
+describe("a load's fence", () => {
+   let harness: MetricsHarness;
+   beforeEach(async () => {
+      harness = await startMetricsHarness();
+      resetInstrumentsForTesting();
+   });
+   afterEach(async () => {
+      resetInstrumentsForTesting();
+      await harness.shutdown();
+   });
+
+   /** A load whose lock is a double: what its `fence` answers, and the order of what it ran. */
+   async function load(
+      fence: () => Promise<{ ended: number; stuck: number[] }>,
+      key?: string,
+   ) {
+      const target = new CatalogAdmin({
+         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+      });
+      const internals = target as unknown as Record<string, unknown>;
+      const order: string[] = [];
+      let sessionTag: string | undefined;
+      const pg = async (sql: string) => {
+         order.push(
+            sql.includes("ducklake_snapshot_changes") ? "readLoads" : "pg",
+         );
+         return sql.includes("ducklake_schema") ? [{}] : [];
+      };
+      const spies = [
+         spyOn(target, "withTableLock").mockImplementation(((
+            _name: string,
+            _schema: string,
+            _table: string,
+            fn: (lock: unknown) => unknown,
+         ) =>
+            fn({
+               pg,
+               pgAfterCommit: pg,
+               assertLockHeld: async () => undefined,
+               tag: "publisher-load:00ff00ff00ff00ff",
+               fence: async () => {
+                  order.push("fence");
+                  return fence();
+               },
+            })) as never),
+         spyOn(internals, "requireCatalog" as never).mockResolvedValue(
+            undefined as never,
+         ),
+         spyOn(internals, "schemaOwner" as never).mockResolvedValue(
+            "o" as never,
+         ),
+         spyOn(tableLoad, "mergeStorageTable").mockImplementation(
+            (async (params: {
+               destinationConnection: {
+                  ducklakeConnection: {
+                     catalog: {
+                        postgresConnection: { connectionString: string };
+                     };
+                  };
+               };
+            }) => {
+               order.push("merge");
+               sessionTag =
+                  params.destinationConnection.ducklakeConnection.catalog
+                     .postgresConnection.connectionString;
+               return {
+                  result: {
+                     rowsInserted: 0,
+                     rowsReplaced: 0,
+                     rowsUnchanged: 1,
+                     rowsDeleted: 0,
+                     rowCount: 1,
+                     cursorMax: null,
+                  },
+               };
+            }) as never,
+         ),
+      ];
+      try {
+         const outcome = await target
+            .loadTable("c", "s", "t", valid, key)
+            .catch((e) => e);
+         return { outcome, order, sessionTag };
+      } finally {
+         for (const spy of spies) spy.mockRestore();
+      }
+   }
+
+   it("runs before the load reads anything, and hands its session the lock's tag", async () => {
+      const { order, sessionTag } = await load(
+         async () => ({ ended: 0, stuck: [] }),
+         "run-1",
+      );
+      expect(order[0]).toBe("fence");
+      expect(order.indexOf("fence")).toBeLessThan(order.indexOf("readLoads"));
+      expect(order.indexOf("fence")).toBeLessThan(order.indexOf("merge"));
+      expect(sessionTag).toContain(
+         "application_name=publisher-load:00ff00ff00ff00ff",
+      );
+   });
+
+   it("refuses with 503 LOAD_BUSY when an earlier load's backend would not end, counted once, and reads nothing", async () => {
+      const { outcome, order } = await load(async () => ({
+         ended: 0,
+         stuck: [12],
+      }));
+      expect([outcome.status, outcome.reason]).toEqual([503, "LOAD_BUSY"]);
+      expect(outcome.message).toContain(
+         "An earlier load of this table has not ended",
+      );
+      expect(order).toEqual(["fence"]);
+      expect(
+         await harness.collectCounter("publisher_load_rejections_total", {
+            cause: "predecessor",
+         }),
+      ).toBe(1);
+      expect(
+         await harness.collectCounter("publisher_load_rejections_total"),
+      ).toBe(1);
+   });
+
+   it("does not refuse for a backend that ended", async () => {
+      const { outcome, order } = await load(async () => ({
+         ended: 2,
+         stuck: [],
+      }));
+      expect(outcome).not.toBeInstanceOf(Error);
+      expect(order).toContain("merge");
    });
 });

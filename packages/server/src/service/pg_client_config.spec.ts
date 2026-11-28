@@ -16,7 +16,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { createServer, type Server, type Socket } from "net";
 import { tmpdir } from "os";
 import { join } from "path";
-import { connectPgClient, pgClientConfig } from "./postgres_conninfo";
+import {
+   connectionStringWithApplicationName,
+   connectPgClient,
+   pgClientConfig,
+} from "./postgres_conninfo";
 
 const config = (conninfo: string) => pgClientConfig("test", conninfo);
 
@@ -533,5 +537,66 @@ describe("connectPgClient's plaintext fallback", () => {
          ),
       ).rejects.toThrow(/does not support SSL/i);
       expect([sslRequests, plaintextStartups]).toEqual([1, 0]);
+   });
+});
+
+describe("connectionStringWithApplicationName", () => {
+   const TAG = "publisher-load:00ff00ff00ff00ff";
+
+   it("appends the name to a keyword/value string, quoting only what needs it", () => {
+      expect(
+         connectionStringWithApplicationName("host=h port=5432 dbname=d", TAG),
+      ).toBe(`host=h port=5432 dbname=d application_name=${TAG}`);
+      expect(connectionStringWithApplicationName("host=h", "has space")).toBe(
+         "host=h application_name='has space'",
+      );
+   });
+
+   it("replaces the name a keyword/value string already sets, wherever it stands", () => {
+      for (const given of [
+         "host=h application_name=theirs dbname=d",
+         "application_name='their app' host=h dbname=d",
+         "host=h dbname=d application_name=theirs",
+      ]) {
+         const result = connectionStringWithApplicationName(given, TAG);
+         expect(result).not.toContain("theirs");
+         expect(result).not.toContain("their app");
+         expect(result.match(/application_name=/g)).toHaveLength(1);
+         expect(result).toContain(`application_name=${TAG}`);
+         expect(result).toContain("host=h");
+         expect(result).toContain("dbname=d");
+      }
+   });
+
+   it("leaves a password with spaces as it was", () => {
+      const given = "host=h password='a  b' application_name=x";
+      expect(connectionStringWithApplicationName(given, TAG)).toContain(
+         "password='a  b'",
+      );
+   });
+
+   it("sets the name in a URI's query, percent-encoding the colon, with any other parameter kept", () => {
+      expect(
+         connectionStringWithApplicationName("postgresql://u:p@h:5432/d", TAG),
+      ).toBe(
+         `postgresql://u:p@h:5432/d?application_name=${encodeURIComponent(TAG)}`,
+      );
+      const replaced = connectionStringWithApplicationName(
+         "postgres://u@h/d?sslmode=require&application_name=theirs&connect_timeout=3",
+         TAG,
+      );
+      expect(replaced).toBe(
+         `postgres://u@h/d?sslmode=require&connect_timeout=3&application_name=${encodeURIComponent(TAG)}`,
+      );
+   });
+
+   it("is what the lock client's config and a libpq attach both read back", () => {
+      const keyword = connectionStringWithApplicationName(
+         "host=h dbname=d",
+         TAG,
+      );
+      expect(keyword.endsWith(` application_name=${TAG}`)).toBe(true);
+      // The lock client keeps its own name, which no tag may stand in for.
+      expect(config(keyword).application_name).toBe("publisher-load-lock");
    });
 });

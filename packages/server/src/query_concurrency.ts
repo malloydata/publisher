@@ -44,9 +44,12 @@ const loadRejections = lazyCounter(
 /**
  * Counts a load refused with 503 `LOAD_BUSY`, by what was busy: this pod's
  * load slot (`slot`), the table's lock held by another replica (`lock`), or
- * the lock's connection gone (`lost`).
+ * the lock's connection gone (`lost`), or an earlier load's catalog connection
+ * that would not end (`predecessor`).
  */
-export function countLoadRejection(cause: "slot" | "lock" | "lost"): void {
+export function countLoadRejection(
+   cause: "slot" | "lock" | "lost" | "predecessor",
+): void {
    loadRejections().add(1, { cause });
 }
 

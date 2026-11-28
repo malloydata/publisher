@@ -897,6 +897,10 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                               reads++;
                               return held.pgAfterCommit(query);
                            },
+                           fence: async () => {
+                              reads++;
+                              return held.fence();
+                           },
                         }),
                   ) as ReturnType<typeof fn>,
             );
@@ -913,7 +917,8 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             const b = await rowsObject("b");
             await merge("rd_count", [a]);
             const noop = await lockReads(() => outcome("rd_count", [a]));
-            expect(noop).toBe(3);
+            // The load's own reads and the fence's query, which has nothing to end.
+            expect(noop).toBe(4);
             expect(await lockReads(() => outcome("rd_count", [b]))).toBe(
                noop + 1,
             );
