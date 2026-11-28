@@ -1004,6 +1004,46 @@ export function assertGraftedGateBindsToDeclaringSource(
    );
 }
 
+/**
+ * When a grafted gate's condition already reads another field than the one
+ * it was written against on `modelSite`, the graft target as the model
+ * itself compiled it (so the model's own `rename:`, `except:` or
+ * redefinition moved it, not the caller's text): that refusal, carrying the
+ * condition's text and its declaring source for the log. Undefined when the
+ * model's own compile binds it, or fails for any other reason: the gate's
+ * own denial stands.
+ */
+export function graftedGateRebindByModel(
+   entryPointStruct: SourceDef | undefined,
+   modelSite: SourceDef,
+   condition: FilterCondition,
+   modelDef: ModelDef,
+   resolveSibling?: SiblingModelDefResolver,
+): InheritedFilterUnverifiedError | undefined {
+   if (!entryPointStruct) return undefined;
+   const declaring = findAnnotationDeclaringSource(
+      entryPointStruct,
+      modelDef,
+      resolveSibling,
+   );
+   if (!declaring) return undefined;
+   try {
+      assertFilterConditionBindsToDeclaringSource(
+         declaring,
+         modelSite,
+         condition,
+      );
+   } catch (err) {
+      const refusal = InheritedFilterUnverifiedError.of(
+         err,
+         condition,
+         declaring,
+      );
+      return refusal.reason === "redefined_field" ? refusal : undefined;
+   }
+   return undefined;
+}
+
 /** Duck-typed `DocumentLocation`. */
 export interface DocumentLocationLike {
    url: string;

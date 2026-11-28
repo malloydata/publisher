@@ -159,4 +159,19 @@ describe("the inherited-filter denial", () => {
       expect(err.source).toBe("funnel_deals");
       expect(err.gate).toBe("row_filter");
    });
+
+   it("says an access filter the model's own text rebinds is one, with the same reason and nothing more", () => {
+      const gate = AccessDeniedError.inheritedFilterUnverified(
+         "gate_redef",
+         "redefined_field",
+         "access_filter",
+      );
+      expect(errorReason(gate)).toBe("INHERITED_FILTER_UNVERIFIED");
+      expect(gate.message).toStartWith(
+         'Access denied for source "gate_redef": a row-level access filter it inherits',
+      );
+      expect(gate.message).toContain("reason: redefined_field");
+      expect(gate.message).toContain("This is not a permission rule");
+      expect(gate.gate).toBe("row_filter");
+   });
 });

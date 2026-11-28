@@ -13,6 +13,8 @@
  * would return a DIFFERENT row set, not merely an empty one.
  */
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import fs from "fs";
+import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import { type RestE2EEnv, startRestE2E } from "../../harness/rest_e2e";
@@ -25,13 +27,23 @@ const MODEL = "model.malloy";
 describe("filter binding guard (HTTP E2E)", () => {
    let env: (RestE2EEnv & { stop(): Promise<void> }) | null = null;
    let baseUrl: string;
+   let fixtureDir = "";
 
    beforeAll(async () => {
       env = await startRestE2E();
       baseUrl = env.baseUrl;
-      const fixtureDir = path.resolve(
-         __dirname,
-         "../../fixtures/filter-binding-guard",
+      // The fixture, plus a source whose own text moves the field the gate
+      // reads. Written here rather than committed: a committed model that
+      // frees a name and declares it again is refused as a document.
+      fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), "fbg-http-"));
+      fs.cpSync(
+         path.resolve(__dirname, "../../fixtures/filter-binding-guard"),
+         fixtureDir,
+         { recursive: true },
+      );
+      fs.appendFileSync(
+         path.join(fixtureDir, MODEL),
+         "\nsource: gate_redef is gated_parent extend { except: org_id } extend { rename: org_id is owner }\n",
       );
       const createRes = await fetch(`${baseUrl}/api/v0/environments`, {
          method: "POST",
@@ -62,6 +74,7 @@ describe("filter binding guard (HTTP E2E)", () => {
          method: "DELETE",
       }).catch(() => {});
       await env?.stop();
+      if (fixtureDir) fs.rmSync(fixtureDir, { recursive: true, force: true });
    });
 
    const query = (body: Record<string, unknown>) =>
@@ -99,6 +112,39 @@ describe("filter binding guard (HTTP E2E)", () => {
       // Redaction: the 403 must not leak the gate's own field name.
       expect(json.message).not.toContain("org_id");
       expect(json.message).not.toContain("GROUPS");
+   });
+
+   it("a gate the model's own rename: rebinds denies as an unverified filter, not as a permission rule", async () => {
+      const res = await query({
+         query: "run: gate_redef -> { group_by: id; aggregate: n is count() }",
+         givens: { GROUPS: [1] },
+      });
+      expect(res.status).toBe(403);
+      const json = (await res.json()) as {
+         code: number;
+         message: string;
+         reason?: string;
+      };
+      expect(json.reason).toBe("INHERITED_FILTER_UNVERIFIED");
+      expect(json.message).toStartWith(
+         'Access denied for source "gate_redef": ',
+      );
+      expect(json.message).toContain("reason: redefined_field");
+      expect(json.message).toContain("This is not a permission rule");
+      // Redaction: no gate text, field, given or file.
+      for (const leak of ["org_id", "owner", "GROUPS", ".malloy", "file:"]) {
+         expect(json.message).not.toContain(leak);
+      }
+   });
+
+   it("a gate denial on the model-rebound source is still ACCESS_DENIED when the givens are missing", async () => {
+      const res = await query({
+         query: "run: gate_redef -> { group_by: id; aggregate: n is count() }",
+      });
+      expect(res.status).toBe(403);
+      const json = (await res.json()) as { message: string; reason?: string };
+      expect(json.reason).toBe("ACCESS_DENIED");
+      expect(json.message).toBe('Access denied for source "gate_redef".');
    });
 
    it("renaming a field the gate does not read still serves (negative)", async () => {

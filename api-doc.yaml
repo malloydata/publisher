@@ -10296,9 +10296,13 @@ components:
             source inherits from a source it is built from could not be
             verified to read the fields it was written against there: a field
             it reads is defined again on the way (`rename:`, `except:`, a new
-            definition), or the check could not follow it. It is the model's
-            own text, not a permission rule, so givens and a rewritten query do
-            not help. The message names the source and the reason class
+            definition), or the check could not follow it. It also answers an
+            inherited `#(access_filter)` whose condition the model's own text
+            moved (`rename:`, `except:`, a new definition) once the caller has
+            supplied every given it reads; a caller missing one gets
+            ACCESS_DENIED, and so does a rebind written in the caller's own
+            query. It is the model's own text, not a permission rule, so givens
+            and a rewritten query do not help. The message names the source and the reason class
             (`redefined_field`, `unrecorded_join`, `unresolved_declaration`,
             `resolution_bound`, or `check_failed` when the check itself failed
             unexpectedly), never the filter or the file; the server log names
