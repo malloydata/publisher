@@ -25,6 +25,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { ownCompileProofCount } from "../../../src/service/filter_binding_guard";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    freshLoadPool,
@@ -436,6 +437,57 @@ source: s${i} is s${i - 1} extend { measure: m${i} is count() }
          expect(
             answer(await loader?.run("t_sel.malloy", count("two_rebound"))),
          ).toBe(DENIED("two_rebound"));
+      });
+
+      it("answers an honest join to a source the request text declares, and denies a redefining one", async () => {
+         const joined = (h: string, extra = "") =>
+            `source: h is ${h}\nsource: h2 is two extend { measure: q2 is count() }\nsource: mine is two extend { join_cross: o is h${extra} }\nrun: mine -> { aggregate: n is o.count() }`;
+         expect(
+            answer(
+               await loader?.run(
+                  "t_sel.malloy",
+                  joined("two extend { measure: q is count() }"),
+               ),
+            ),
+         ).toBe('[{"n":4}]');
+         expect(
+            answer(
+               await loader?.run(
+                  "t_sel.malloy",
+                  joined(
+                     "two extend { measure: q is count() }",
+                     "; join_cross: p is h2; join_cross: r is two",
+                  ),
+               ),
+            ),
+         ).toBe('[{"n":4}]');
+         expect(
+            answer(
+               await loader?.run(
+                  "t_sel.malloy",
+                  joined(`two extend { ${REDEFINE} }`),
+               ),
+            ),
+         ).toBe(DENIED("mine"));
+      });
+
+      it("proves each declaration in its own compile once per query, however many joins reach it", async () => {
+         const last = N - 1;
+         const joins = Array.from(
+            { length: 60 },
+            (_, i) => `join_one: j${i} is s${last} on deal_id = j${i}.deal_id`,
+         ).join("\n  ");
+         const before = ownCompileProofCount();
+         expect(
+            answer(
+               await loader?.run(
+                  `f${last}.malloy`,
+                  `run: s${last} extend {\n  ${joins}\n} -> { aggregate: n is j59.count() }`,
+               ),
+            ),
+         ).toBe('[{"n":4}]');
+         // One proof per declaration down the chain, not one per join.
+         expect(ownCompileProofCount() - before).toBeLessThanOrEqual(2 * N);
       });
 
       it(`proves a source ${N} files down a chain of imports`, async () => {

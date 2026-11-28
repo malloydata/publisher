@@ -1628,6 +1628,8 @@ export function assertInheritedSourceFiltersBind(
    pipeline: readonly StageLike[] | undefined = undefined,
    // Where the struct that holds `struct` sits in a declaration.
    parent: Anchor | undefined = undefined,
+   // This query's own-compile proofs, shared by every struct it walks.
+   memo: OwnCompileProofs = new Map(),
 ): void {
    if (visited.has(struct)) return;
    if (depth > MAX_JOIN_RECURSION_DEPTH) {
@@ -1652,6 +1654,7 @@ export function assertInheritedSourceFiltersBind(
          trusted: false,
          proving: new Set(),
          anchor,
+         memo,
       });
    }
    const descend = (
@@ -1673,6 +1676,7 @@ export function assertInheritedSourceFiltersBind(
          anchor && hop
             ? { declaration: anchor.declaration, hops: [...anchor.hops, hop] }
             : undefined,
+         memo,
       );
    // No `fields` means not a real compiled struct (e.g. a test double):
    // nothing to walk, and the filter check above already denies as needed.
@@ -1738,6 +1742,23 @@ interface ConditionProof {
    proving: ReadonlySet<string>;
    // Where `struct` sits in a declaration this compile holds.
    anchor: Anchor | undefined;
+   // This query's own-compile proofs, by declaration, hops and code.
+   memo: OwnCompileProofs;
+}
+
+/**
+ * Each own-compile proof one query has made ({@link assertProvenInOwnCompile}),
+ * keyed by the declaration's sourceID, the hops and the condition's code:
+ * `true` for a proof that held, else the error it failed with, so a failure
+ * stays a denial. Without it a deep chain under many joins repeats the same
+ * proof once per join.
+ */
+type OwnCompileProofs = Map<string, true | { failure: unknown }>;
+
+let ownCompileProofsMade = 0;
+/** How many own-compile proofs this process has made, not counting memo hits. For tests. */
+export function ownCompileProofCount(): number {
+   return ownCompileProofsMade;
 }
 
 /**
@@ -1780,13 +1801,15 @@ function assertInheritedConditionBinds(
          );
          if (!prove) return;
          // An ancestor that only inherited the condition: proven in its own
-         // compile when it is a declaration, else through `struct`'s anchor.
+         // compile when it is a declaration, else through `struct`'s anchor,
+         // else through another holder here (a declaration in the request
+         // text has no compile of its own).
          const declaration = declarationOf(prove, proof.modelDef);
-         assertProvenInOwnCompile(
-            declaration ? { declaration, hops: [] } : anchor,
-            condition,
-            proof,
-         );
+         const target = declaration ? { declaration, hops: [] } : anchor;
+         if (!(target && ownCompileOf(target, proof))) {
+            if (proveThroughHolder(struct, condition, proof)) return;
+         }
+         assertProvenInOwnCompile(target, condition, proof);
          return;
       }
       // An inline `X extend` keeps X's location, so its span proves nothing
@@ -1942,18 +1965,30 @@ function assertProvenInOwnCompile(
          "a row-security filter's declaring source could not be resolved",
       );
    }
-   for (const copy of copies) {
-      if (conditionReadsNoField(copy)) continue;
-      assertInheritedConditionBinds(held.struct, copy, {
-         modelDef: compile,
-         freshness: { enclosing: held.enclosing },
-         resolveSibling: proof.resolveSibling,
-         unresolved: held.unresolved,
-         trusted: true,
-         proving: new Set([...proof.proving, sourceID]),
-         anchor: { declaration: own, hops: anchor!.hops },
-      });
+   const key = JSON.stringify([sourceID, anchor!.hops, condition.code]);
+   const seen = proof.memo.get(key);
+   if (seen === true) return;
+   if (seen) throw seen.failure;
+   ownCompileProofsMade++;
+   try {
+      for (const copy of copies) {
+         if (conditionReadsNoField(copy)) continue;
+         assertInheritedConditionBinds(held.struct, copy, {
+            modelDef: compile,
+            freshness: { enclosing: held.enclosing },
+            resolveSibling: proof.resolveSibling,
+            unresolved: held.unresolved,
+            trusted: true,
+            proving: new Set([...proof.proving, sourceID]),
+            anchor: { declaration: own, hops: anchor!.hops },
+            memo: proof.memo,
+         });
+      }
+   } catch (failure) {
+      proof.memo.set(key, { failure });
+      throw failure;
    }
+   proof.memo.set(key, true);
 }
 
 /** `anchor`'s declaration in its own file's compile, by sourceID; undefined on a cycle or past the walk bound. */
