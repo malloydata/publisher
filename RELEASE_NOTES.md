@@ -21,6 +21,18 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — one model file's planning failure no longer blanks the package's build plan
+
+**[fix] A failure while planning one model file now costs only what that file plans in the leg that failed.** A package's build plan is collected model file by model file, and each file is planned by several legs: the `#(materialize)` companion, persisted views and queries, rollups, and the `#@ persist` sources. Until now an unexpected error in one file's legs (the `#@ persist` leg had no containment at all) failed the whole package's plan: nothing in the package was built or bound, and the build-plan endpoint answered 409 `BUILD_PLAN_UNAVAILABLE`. Every leg is now contained:
+
+- The leg's sources in that file are left out of the plan, and the plan lists them in `omittedSources` (or the file in `omittedFiles`) under the leg's code. The error is logged once, at `error`, by its code.
+- Every other leg of that file, and every other file, still plans, builds and serves.
+- When the `#(materialize)` leg fails, the file's persisted views and rollups are left out with it (`persisted_view_companion_failed`, `rollup_companion_failed`), because they read its stored tables and must never be built from raw.
+
+**[new] A new omission code, `persist_companion_failed`:** planning a model file's `#@ persist` sources failed, so none of the ones it declares were planned. `OmittedSource.reason` is an open set, so a host that reads an unknown code as a failure needs no change.
+
+**Who is affected:** nobody whose plans succeed today. A package that hit such an error now serves everything but the failed leg's sources, instead of nothing. **What to do:** nothing. Report a `persist_companion_failed` omission with the logged error code: it is a Publisher bug.
+
 ## [Unreleased] — a null test through a string-keyed join is served from storage, and a nondeterministic join key is no longer served wrong
 
 **[fix] A source whose row filter tests a string for null through a join is served from its stored table.** For example, `pipeline_now is deals extend { where: is_open }`, where `is_open is first_close.close_type is null` is read through a join on a string key, over a stored query-shaped source. It answered live with `served_copy_not_served` ("the query's source scopes its rows by a column a stored table does not compare as its source does"). The collation check treated every non-string field of a query-shaped source as one it could not follow, including a dimension declared in the source's own `extend { … }`, whose expression reads columns it does judge. It now follows such a field. **Who is affected:** stored query-shaped sources filtered by a dimension their `extend` declares. **What to do:** nothing.
@@ -56,17 +68,9 @@ This is a cost guard on the queried source's own declaration, not a guarantee fo
 
 **Who is affected:** clients that send `queryClass: index`. **What to do:** treat `INDEX_SOURCE_UNBUILT` as deferred and retry once the source's table is built. Nothing changes for other clients.
 
-## [Unreleased] — one model file's planning failure no longer blanks the package's build plan
+## [Unreleased] — an inherited `where:` is checked against the source that wrote it, across files
 
-**[fix] A failure while planning one model file now costs only what that file plans in the leg that failed.** A package's build plan is collected model file by model file, and each file is planned by several legs: the `#(materialize)` companion, persisted views and queries, rollups, and the `#@ persist` sources. Until now an unexpected error in one file's legs (the `#@ persist` leg had no containment at all) failed the whole package's plan: nothing in the package was built or bound, and the build-plan endpoint answered 409 `BUILD_PLAN_UNAVAILABLE`. Every leg is now contained:
-
-- The leg's sources in that file are left out of the plan, and the plan lists them in `omittedSources` (or the file in `omittedFiles`) under the leg's code. The error is logged once, at `error`, by its code.
-- Every other leg of that file, and every other file, still plans, builds and serves.
-- When the `#(materialize)` leg fails, the file's persisted views and rollups are left out with it (`persisted_view_companion_failed`, `rollup_companion_failed`), because they read its stored tables and must never be built from raw.
-
-**[new] A new omission code, `persist_companion_failed`:** planning a model file's `#@ persist` sources failed, so none of the ones it declares were planned. `OmittedSource.reason` is an open set, so a host that reads an unknown code as a failure needs no change.
-
-**Who is affected:** nobody whose plans succeed today. A package that hit such an error now serves everything but the failed leg's sources, instead of nothing. **What to do:** nothing. Report a `persist_companion_failed` omission with the logged error code: it is a Publisher bug.
+**[fix] An inherited `where:` is checked against the declaration that wrote it, wherever the query is made from.** The check climbs a source's chain of bases to find where an inherited `where:` was written. Malloy imports are not transitive, so it often stopped at an intermediate source that had only inherited the `where:`, and compared against that. A redefinition (`except:` and declare again, or a `rename:`) shared by that intermediate source and the source queried then went unnoticed, and the query was answered without the filter. Two classes of shape were affected: a source derived from a redefining source, queried through a file that does not import the base's file; and, when the climb took a wrong step to a neighbouring source that redefines the field the same way, a query that redefines the field itself. The check now follows only a source's real bases (never a neighbour that merely shares an annotation with it), and an intermediate source that did not write the `where:` is proven in the compile of its own file, which imports its base. The query is denied when that cannot be done, including past 256 such steps (about one per file in a chain of imports). Some honest shapes that used to be denied now answer, among them an alias of a source declared in another file and a stored source's extension queried through a selective import. **Who is affected:** packages that redefine a field an inherited `where:` reads, in a file other than the base's. **What to do:** nothing; such queries now answer `Access denied` (`INHERITED_FILTER_UNVERIFIED`), as they do when made from the base's own file.
 
 ## [Unreleased] — an inherited `where:` that cannot be verified says so
 
