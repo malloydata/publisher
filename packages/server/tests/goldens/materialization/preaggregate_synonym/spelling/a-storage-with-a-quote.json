@@ -1,0 +1,8 @@
+{
+  "rollups": [],
+  "refused": [],
+  "gate": [
+    "m.malloy: Measure `total` declares `#@ preaggregate storage=` naming a destination that contains a quote or backslash. Publisher re-declares the destination on the rollup it synthesizes, and such a name cannot be written there. Rename the destination. [rollup-invalid]"
+  ],
+  "findings": []
+}
