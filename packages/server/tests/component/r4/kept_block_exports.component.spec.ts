@@ -35,12 +35,12 @@ const USERS_A = `source: users is duckdb.table('users.csv')\n`;
 const USERS_B = `source: users is duckdb.table('evil.csv')\n`;
 const RELAY = (from: string) =>
    `import { users } from "${from}"\nexport { users }\n`;
-const BASE = (head: string) => `${head}
+const BASE = (head: string, block = "") => `${head}
 
 source: activity_base is duckdb.table('activity.csv') extend {
   join_one: users on user_id = users.id
   measure: n is count()
-}
+${block}}
 `;
 const ACTIVITY_OVER = (head: string) => `${head}
 
@@ -54,8 +54,10 @@ const QUERIES = {
       "run: activity -> { group_by: kind; aggregate: n; order_by: kind }",
    "the join":
       "run: activity -> { group_by: users.name; aggregate: n; order_by: name }",
+   "a given's second item": "run: activity -> { aggregate: nb }",
 };
 const NO_JOIN: readonly string[] = ["measure only", "no join"];
+const ALL_THREE: readonly string[] = [...NO_JOIN, "the join"];
 
 function answer(o: Outcome | undefined): { servedBy: string; rows: string } {
    if (!o) return { servedBy: "missing", rows: "" };
@@ -139,7 +141,7 @@ const SHAPES: Record<string, Shape> = {
             `import "base.malloy"\nimport "lib_b.malloy"`,
          ),
       },
-      queries: Object.keys(QUERIES),
+      queries: ALL_THREE,
       expect: "live",
    },
    "only the stored source's file binds a re-exported namesake": {
@@ -152,7 +154,7 @@ const SHAPES: Record<string, Shape> = {
             `import "base.malloy"\nimport "lib_b.malloy"`,
          ),
       },
-      queries: Object.keys(QUERIES),
+      queries: ALL_THREE,
       expect: "live",
    },
    "the base is imported selectively, the namesake by re-export": {
@@ -166,7 +168,7 @@ const SHAPES: Record<string, Shape> = {
             `import { activity_base } from "base.malloy"\nimport "lib_b.malloy"`,
          ),
       },
-      queries: Object.keys(QUERIES),
+      queries: ALL_THREE,
       expect: "live",
    },
    // The re-export is followed to the file that declares `users`, which the
@@ -178,7 +180,7 @@ const SHAPES: Record<string, Shape> = {
          "base.malloy": BASE(`import "lib_a.malloy"`),
          "activity.malloy": ACTIVITY_OVER(`import "base.malloy"`),
       },
-      queries: Object.keys(QUERIES),
+      queries: ALL_THREE,
       expect: "served_copy",
    },
    // A `run:` reads a source, it declares nothing: the base's file still
@@ -191,7 +193,7 @@ run: users -> { aggregate: c is count() }
 `,
          "activity.malloy": ACTIVITY_OVER(`import "base.malloy"`),
       },
-      queries: Object.keys(QUERIES),
+      queries: ALL_THREE,
       expect: "served_copy",
    },
    // `decoy.malloy` declares a `trips` it does not export, so `trips` in
@@ -205,6 +207,61 @@ source: other is duckdb.table('users.csv')
 export { other }
 `,
          "activity.malloy": `import "relay.malloy"
+import "decoy.malloy"
+
+#(materialize) name="activity_t"
+source: activity is trips extend { except: user_id }
+`,
+      },
+      queries: NO_JOIN,
+      expect: "served_copy",
+   },
+   // Malloy reads keywords in any case: `EXPORT`, `IMPORT`, `SOURCE:`.
+   "re-exporting namesakes, with EXPORT in upper case": {
+      files: {
+         "users_a.malloy": USERS_A,
+         "users_b.malloy": USERS_B,
+         "lib_a.malloy": `import { users } from "users_a.malloy"\nEXPORT { users }\n`,
+         "lib_b.malloy": `import { users } from "users_b.malloy"\nExport { users }\n`,
+         "base.malloy": BASE(`import "lib_a.malloy"`),
+         "activity.malloy": ACTIVITY_OVER(
+            `import "base.malloy"\nimport "lib_b.malloy"`,
+         ),
+      },
+      queries: ALL_THREE,
+      expect: "live",
+   },
+   "namesakes imported with IMPORT in upper case": {
+      files: {
+         "users_a.malloy": USERS_A,
+         "users_b.malloy": USERS_B,
+         "base.malloy": BASE(`IMPORT "users_a.malloy"`),
+         "activity.malloy": ACTIVITY_OVER(
+            `import { activity_base } from "base.malloy"\nIMPORT "users_b.malloy"`,
+         ),
+      },
+      queries: ALL_THREE,
+      expect: "live",
+   },
+   "namesakes declared with SOURCE: in upper case": {
+      files: {
+         "base.malloy": BASE(`SOURCE: users is duckdb.table('users.csv')`),
+         "activity.malloy": ACTIVITY_OVER(
+            `import { activity_base } from "base.malloy"\nSOURCE: users is duckdb.table('evil.csv')`,
+         ),
+      },
+      queries: ALL_THREE,
+      expect: "live",
+   },
+   "a declared base whose namesake's EXPORT list leaves it out, with IMPORT": {
+      files: {
+         "real.malloy": `source: trips is duckdb.table('activity.csv') extend { measure: n is count() }\n`,
+         "relay.malloy": `import { trips } from "real.malloy"\nexport { trips }\n`,
+         "decoy.malloy": `source: trips is duckdb.table('activity.csv') extend { measure: n is count() * 100 }
+source: other is duckdb.table('users.csv')
+EXPORT { other }
+`,
+         "activity.malloy": `IMPORT "relay.malloy"
 import "decoy.malloy"
 
 #(materialize) name="activity_t"

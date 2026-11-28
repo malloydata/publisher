@@ -350,5 +350,16 @@ ${childDecl}
             'import { lookup } from "raw.malloy"',
          ]);
       });
+
+      it("reads EXPORT, IMPORT and SOURCE: in any case", () => {
+         const upper = {
+            ...files,
+            [EVIL_RELAY]: `IMPORT { lookup } FROM "evil.malloy"\nExport { lookup }\n`,
+         };
+         const own = `import "base.malloy"\nImport "evil_relay.malloy"\n${childDecl}\n`;
+         expect(confirmed(viaRelay, own, upper)).toEqual([]);
+         const declares = `import "base.malloy"\nSOURCE: lookup is duckdb.table('evil')\n${childDecl}\n`;
+         expect(confirmed(viaRelay, declares, files)).toEqual([]);
+      });
    });
 });
