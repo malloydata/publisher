@@ -16,7 +16,6 @@
 
 export { PackageMaterialization } from "./package_materialization";
 export { withNameProblems } from "./plan/load_gate_text";
-export { preaggregateLines } from "./plan/preaggregate_synonym";
 export { loadVerdictOfPlan } from "./package_warnings";
 export {
    materializationSummary,

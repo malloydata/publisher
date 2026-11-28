@@ -105,6 +105,7 @@ import {
    deprecatedPersistAnnotations,
    type DeprecatedPersistAnnotation,
 } from "./deprecated/persist_annotations";
+import { preaggregateLines } from "./materialization/plan/preaggregate_synonym";
 import { filterPublisherOwnedRenderLogs } from "./report_manifest";
 import {
    docCommentTitleAndDescription,
@@ -723,8 +724,10 @@ export class Model {
       if (!this.modelDef) return [];
       // Read per package request, and the model never changes: walk it once.
       return (this.deprecatedPersistAnnotationsMemo ??=
-         deprecatedPersistAnnotations(this.modelDef, (url) =>
-            this.declaredHere(url),
+         deprecatedPersistAnnotations(
+            this.modelDef,
+            (url) => this.declaredHere(url),
+            preaggregateLines,
          ));
    }
 

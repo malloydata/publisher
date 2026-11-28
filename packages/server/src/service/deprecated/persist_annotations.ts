@@ -15,7 +15,6 @@
 
 import { isSourceDef, type ModelDef } from "@malloydata/malloy";
 import { ownLevelNotes, type AnnotationNote } from "../annotations";
-import { preaggregateLines } from "../materialization";
 
 /** One deprecated `#@` annotation line, at the measure that declares it. */
 export type DeprecatedPersistAnnotation = {
@@ -44,7 +43,10 @@ function notAfter(a: Position, b: Position): boolean {
  * `#@ preaggregate` line in effect on a measure, in a source statement of
  * this file (a `#@ -preaggregate` clears the lines above it). `declaredHere`
  * says whether a document URL is this model's file: a source an import
- * brought in is its own file's to report.
+ * brought in is its own file's to report. `lines` reads a measure's notes as
+ * the lines in effect and the `#(rollup)` line each means
+ * (materialization's `preaggregateLines`), passed in so this module needs
+ * nothing from materialization.
  *
  * A measure's note is the source's own when it was parsed inside that source's
  * statement, so an extension that carries the base's measures (and the base's
@@ -54,6 +56,7 @@ function notAfter(a: Position, b: Position): boolean {
 export function deprecatedPersistAnnotations(
    modelDef: ModelDef,
    declaredHere: (url: string) => boolean,
+   lines: (notes: AnnotationNote[]) => { rollup?: string }[],
 ): DeprecatedPersistAnnotation[] {
    const found: DeprecatedPersistAnnotation[] = [];
    for (const entry of Object.values(modelDef.contents)) {
@@ -75,7 +78,7 @@ export function deprecatedPersistAnnotations(
          const notes = ownLevelNotes(
             annotations as Parameters<typeof ownLevelNotes>[0],
          ).filter(ownStatement);
-         for (const line of preaggregateLines(notes)) {
+         for (const line of lines(notes)) {
             found.push({
                kind: "preaggregate",
                source,
