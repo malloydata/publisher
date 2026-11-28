@@ -147,6 +147,75 @@ describe("diffPlans", () => {
       ]);
    });
 
+   it("E1: an inherited-only source's own copy of its base's advisory leaves with it", () => {
+      const advisory = (subject: string) => ({
+         code: "materialization-storage-mode",
+         subject,
+         message: `${subject} declares storage="lake"`,
+         tier: "warn",
+      });
+      const base = snapshot({
+         sources: {
+            "base@<pkg>/m.malloy": source({ name: "base" }),
+            "ext@<pkg>/m.malloy": source({ name: "ext" }),
+         },
+         findings: [advisory("base"), advisory("ext")],
+      });
+      const candidate = snapshot({ findings: [advisory("base")] });
+      expect(classes(diffPlans(base, candidate))).toEqual([
+         "E1_inherited_only_left_plan",
+         "E1_inherited_only_left_plan",
+      ]);
+      // Gone from the base too: not E1.
+      expect(classes(diffPlans(base, snapshot({ findings: [] })))).toContain(
+         "unexpected",
+      );
+   });
+
+   it("E1: string reads that named an inherited-only upstream now name its base", () => {
+      const reads = (upstream: string) => ({
+         reads: [
+            { upstream: `${upstream}@file:///tmp/x/m.malloy`, column: "c" },
+         ],
+      });
+      const base = snapshot({
+         sources: {
+            "base@<pkg>/m.malloy": source({ name: "base" }),
+            "ext@<pkg>/m.malloy": source({ name: "ext" }),
+            "down@<pkg>/m.malloy": source({
+               name: "down",
+               sourceEntityId: "d".repeat(64),
+               stringReads: reads("ext"),
+            }),
+         },
+      });
+      const candidate = snapshot({
+         sources: {
+            "base@<pkg>/m.malloy": source({ name: "base" }),
+            "down@<pkg>/m.malloy": source({
+               name: "down",
+               sourceEntityId: "d".repeat(64),
+               stringReads: reads("base"),
+            }),
+         },
+      });
+      expect(classes(diffPlans(base, candidate))).toEqual([
+         "E1_inherited_only_left_plan",
+         "E1_inherited_only_left_plan",
+      ]);
+      const other = snapshot({
+         sources: {
+            ...candidate.sources,
+            "down@<pkg>/m.malloy": source({
+               name: "down",
+               sourceEntityId: "d".repeat(64),
+               stringReads: reads("elsewhere"),
+            }),
+         },
+      });
+      expect(classes(diffPlans(base, other))).toContain("unexpected");
+   });
+
    it("E3: the shared-address advisory gone with the inherited-only sharer", () => {
       const advisory = {
          code: "persist-incremental-shared-address",

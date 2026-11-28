@@ -220,6 +220,35 @@ function inheritedOnlyLeft(
 
 type InheritedOnly = ReturnType<typeof inheritedOnlyLeft>;
 
+/**
+ * `value` with every inherited-only source it names (`name@<file>`, written
+ * in full) renamed to the retained source that holds its table, in the same
+ * file: a fact that named the extension as an upstream names its base.
+ */
+function withE1Mapped(value: unknown, e1: InheritedOnly): unknown {
+   if (value === undefined) return value;
+   let text = JSON.stringify(value);
+   for (const [id, left] of e1) {
+      const [name, file] = splitLabel(id);
+      const [retainedName, retainedFile] = splitLabel(left.retained);
+      if (file !== retainedFile) continue;
+      const tail = file
+         .replace(/^<pkg>\//, "")
+         .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      text = text.replace(
+         new RegExp(`"${name}@([^"]*/${tail})"`, "g"),
+         `"${retainedName}@$1"`,
+      );
+   }
+   return JSON.parse(text);
+}
+
+/** A `name@file` label's two parts. */
+function splitLabel(id: string): [string, string] {
+   const at = id.indexOf("@");
+   return [id.slice(0, at), id.slice(at + 1)];
+}
+
 function diffSources(
    base: PlanSnapshot,
    candidate: PlanSnapshot,
@@ -324,7 +353,10 @@ function diffSource(
                LAYERED_FACTS.has(fact) &&
                movedToDeclaringLayers(base, b, c, fact)
                   ? "E10_declaring_file_layers"
-                  : "unexpected",
+                  : fact === "stringReads" &&
+                      same(withE1Mapped(b[fact], e1), c[fact])
+                    ? "E1_inherited_only_left_plan"
+                    : "unexpected",
             detail: `${fact} moved: ${short(b[fact])} -> ${short(c[fact])}`,
             full: `${fact} moved: ${whole(b[fact])} -> ${whole(c[fact])}`,
          });
@@ -505,6 +537,31 @@ const subjectOf = (f: SnapshotFinding) =>
 const modelOf = (f: SnapshotFinding) =>
    /^([^:\s]+\.malloy): /.exec(f.message)?.[1];
 
+/**
+ * The retained source that keeps a finding of `f`'s code when `f` is a
+ * warning on an inherited-only source that left the plan (its own copy of
+ * its base's storage advisory, say), else undefined.
+ */
+function e1Advisory(
+   f: SnapshotFinding,
+   candidate: PlanSnapshot,
+   e1: InheritedOnly,
+): string | undefined {
+   if (f.tier === "malformed") return undefined;
+   for (const [id, left] of e1) {
+      if (splitLabel(id)[0] !== subjectOf(f)) continue;
+      const retained = splitLabel(left.retained)[0];
+      if (
+         candidate.findings.some(
+            (g) => g.code === f.code && subjectOf(g) === retained,
+         )
+      ) {
+         return retained;
+      }
+   }
+   return undefined;
+}
+
 function diffFindings(
    base: PlanSnapshot,
    candidate: PlanSnapshot,
@@ -544,6 +601,15 @@ function diffFindings(
             sourceID: subjectOf(f),
             class: "E5_not_materializable_on_declarer_only",
             detail: `no longer raised on this source, which extends '${declarer}'; '${declarer}''s finding is unchanged and the load still fails`,
+         });
+         continue;
+      }
+      const keptOnBase = e1Advisory(f, candidate, e1);
+      if (keptOnBase) {
+         rows.push({
+            sourceID: subjectOf(f),
+            class: "E1_inherited_only_left_plan",
+            detail: `this source's [${f.code}] finding left with it; '${keptOnBase}', which holds its table, keeps its own`,
          });
          continue;
       }
