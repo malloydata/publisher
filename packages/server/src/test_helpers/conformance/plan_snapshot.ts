@@ -25,10 +25,55 @@ import { Environment } from "../../service/environment";
 import { parsePackageName } from "../../service/identity";
 import { compilerBuildId } from "../../service/materialization/plan/addressing";
 import { PERSIST_LEG } from "../../service/materialization/plan/build_plan";
-import { compileRunPlan } from "../../service/materialization/run/run_plan";
+import {
+   collectIncrementalDeclarations,
+   compileRunPlan,
+} from "../../service/materialization/run/run_plan";
 import { deriveSelfInstructions } from "../../service/materialization/run/run_instructions";
 import { installSettings } from "../settings_env";
 import { freshLoadPool } from "./package_runner";
+
+/**
+ * The settings a snapshot plans under: the `storage=` tier's mode
+ * (`persist.storageMode`, default `on`) and whether a `storage=` address
+ * folds in its destination (`persist.addressIncludesDestination`, default the
+ * deployment's). Both change which tables are planned and their addresses.
+ */
+export interface SnapshotProfile {
+   storageMode?: "off" | "write-only" | "on";
+   addressIncludesDestination?: boolean;
+}
+
+/**
+ * A profile from its command-line spelling, `storage=<off|write-only|on>`
+ * and `address-dest=<true|false>`, comma-separated, each optional; throws on
+ * anything else.
+ */
+export function parseProfile(text: string): SnapshotProfile {
+   const profile: SnapshotProfile = {};
+   for (const part of text
+      .split(",")
+      .map((p) => p.trim())
+      .filter(Boolean)) {
+      const [key, value] = part.split("=");
+      if (
+         key === "storage" &&
+         (value === "off" || value === "write-only" || value === "on")
+      ) {
+         profile.storageMode = value;
+      } else if (
+         key === "address-dest" &&
+         (value === "true" || value === "false")
+      ) {
+         profile.addressIncludesDestination = value === "true";
+      } else {
+         throw new Error(
+            `unknown profile part "${part}": use storage=<off|write-only|on> and address-dest=<true|false>`,
+         );
+      }
+   }
+   return profile;
+}
 
 /** One planned source, as the diff compares it. */
 export interface SnapshotSource {
@@ -50,6 +95,15 @@ export interface SnapshotSource {
    gate?: unknown;
    /** The wire `queryMetadata`. */
    queryMetadata?: unknown;
+   /** `storage` for a `storage=` source, else `database`. */
+   tier?: string;
+   /** The string reads its build compares (a stacked build's). */
+   stringReads?: unknown;
+   /** Its resolved incremental declaration, when it has one. */
+   incremental?: unknown;
+   /** The eligibility marks: kept by its own gate, and holding only ungated rows. */
+   gateKept?: boolean;
+   ungated?: boolean;
    /** Whether the planned source is a `.sql()` source (`sql_select`). */
    sqlSelect?: boolean;
    /** The table an auto-run with no prior entry names it. */
@@ -89,7 +143,7 @@ export interface PlanSnapshot {
     * persistence walk, or `v2`, the native persist leg. The plan-diff's
     * expected classes hold only from a `v1` base to a `v2` candidate.
     */
-   persistLeg: "v1" | "v2";
+   persistLeg?: "v1" | "v2";
    /** The load failed: its malformed findings are in `findings`. */
    loadFailed: boolean;
    /** The package loaded, and no build plan could be derived. */
@@ -160,6 +214,8 @@ function publisherVersion(): string {
 export async function planSnapshot(args: {
    packageDir: string;
    stage: string;
+   /** The settings profile to plan under (see {@link SnapshotProfile}). */
+   profile?: SnapshotProfile;
 }): Promise<PlanSnapshot> {
    const envPath = path.join(args.stage, "env");
    const pkgDir = path.join(envPath, "pkg");
@@ -168,7 +224,17 @@ export async function planSnapshot(args: {
    fs.cpSync(args.packageDir, pkgDir, { recursive: true });
    const norm = normalizer(pkgDir);
    const restoreSettings = installSettings({
-      env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+      env: {
+         PUBLISHER_PERSIST_STORAGE_MODE: args.profile?.storageMode ?? "on",
+         ...(args.profile?.addressIncludesDestination !== undefined
+            ? {
+                 PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION: String(
+                    args.profile.addressIncludesDestination,
+                 ),
+              }
+            : {}),
+         PUBLISHER_MATERIALIZE: "true",
+      },
    }).restore;
    const restoreTypes = recordConnectionsAsForConformanceHarness({
       duckdb: "postgres",
@@ -212,7 +278,10 @@ export async function planSnapshot(args: {
          snapshot.planUnavailable = true;
          return snapshot;
       }
-      const { runPlan } = await compileRunPlan(pkg);
+      const { runPlan, packagePlan } = await compileRunPlan(pkg);
+      const incremental = collectIncrementalDeclarations(runPlan.tables);
+      const gateKept = new Set(packagePlan.sourceEligibility?.gateKept ?? []);
+      const ungated = new Set(packagePlan.sourceEligibility?.ungated ?? []);
       const tableNames = autoRunTableNames(runPlan, pkgDir);
       const dependsOn = new Map<string, string[]>();
       for (const graph of wire.graphs ?? []) {
@@ -256,6 +325,14 @@ export async function planSnapshot(args: {
                  }
                : {}),
             queryMetadata: s.queryMetadata ?? null,
+            tier: (s.annotationFields as { storage?: string } | undefined)
+               ?.storage
+               ? "storage"
+               : "database",
+            stringReads: table?.stringReads ?? null,
+            incremental: incremental[sourceID] ?? null,
+            gateKept: gateKept.has(sourceID),
+            ungated: ungated.has(sourceID),
             ...(table
                ? {
                     sqlSelect:

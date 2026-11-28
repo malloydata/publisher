@@ -12,6 +12,8 @@ packages. It has three modes; `--help` lists them.
 bun scripts/v1-cutover-conformance.ts --plan-diff \
   --base-publisher <base checkout root> \
   --package <staged fixture package dir> \
+  [--profile storage=<off|write-only|on>,address-dest=<true|false>] \
+  [--allow <accepted rows.json>] \
   --json
 ```
 
@@ -28,7 +30,9 @@ dependencies installed.
 - each source's origin, kind, declaring model path, `sourceEntityId`, compiler
   key, wire `sql`, auto-run table name (with no prior manifest entry),
   `name=`/`storage=` fields, freshness, refresh, `queryMetadata` and the whole
-  gate outcome (classification, `attributed`, `inheritedRowFilter`);
+  gate outcome (classification, `attributed`, `inheritedRowFilter`), its tier,
+  the string reads its build compares, its resolved incremental declaration,
+  and the eligibility marks `gateKept` and `ungated`;
 - `dependsOn` among the sources both plans hold;
 - `refusedSources` by reason;
 - `omittedSources` and `omittedFiles`;
@@ -80,8 +84,20 @@ the native persist leg). E1 to E10 are accepted only when the base is `v1` and
 the candidate `v2`. On any other pair every difference is `unexpected`, and the
 row's detail names the class it resembles.
 
-**Exit codes:** `0` when every row is an expected class (or there are none), `1`
-when a row is `unexpected`, `2` when the diff could not run: a missing package
+**Profiles.** `--profile` is the settings profile both sides plan under:
+`storage=` sets `persist.storageMode` (default `on`), and `address-dest=` sets
+`persist.addressIncludesDestination` (default the deployment's). Both change
+which tables are planned and how they are addressed, so a flip gate runs the
+diff once per profile.
+
+**Hand-accepted rows.** `--allow` names a JSON list of
+`{sourceID, class, detail}`. A row that matches an entry exactly is printed with
+`"accepted": true` and does not fail the diff: a reviewed change that no class
+describes, such as a refusal reason that moved between a pinned release and the
+base commit.
+
+**Exit codes:** `0` when every row is an expected class or accepted (or there are
+none), `1` when a row is `unexpected` and not accepted, `2` when the diff could not run: a missing package
 or checkout, a base whose runner predates `--plan-snapshot`, or a side that
 crashed. The reason is on stderr.
 

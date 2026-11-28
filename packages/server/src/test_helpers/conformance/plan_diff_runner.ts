@@ -18,7 +18,13 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { diffPlans, onlyExpected, type DiffRow } from "./plan_diff";
+import {
+   type AcceptedRow,
+   diffPlans,
+   onlyExpectedOrAccepted,
+   withAccepted,
+   type DiffRow,
+} from "./plan_diff";
 import type { PlanSnapshot } from "./plan_snapshot";
 
 /** The conformance runner, relative to a checkout's root. */
@@ -34,7 +40,7 @@ export class PlanDiffCannotRun extends Error {}
 
 /** The outcome of a plan-diff. */
 export interface PlanDiffResult {
-   rows: DiffRow[];
+   rows: (DiffRow & { accepted?: true })[];
    exitCode: 0 | 1;
    /** Each side's release, and how many sources it planned. */
    base: { version: string; sources: number };
@@ -88,6 +94,7 @@ async function snapshotWith(
    root: string,
    packageDir: string,
    stage: string,
+   profile: string | undefined,
 ): Promise<PlanSnapshot> {
    const out = await runSide(label, path.join(root, "packages", "server"), [
       path.join(root, RUNNER),
@@ -96,6 +103,7 @@ async function snapshotWith(
       packageDir,
       "--stage",
       stage,
+      ...(profile !== undefined ? ["--profile", profile] : []),
    ]);
    try {
       return JSON.parse(out) as PlanSnapshot;
@@ -114,6 +122,10 @@ export async function runPlanDiff(args: {
    baseRoot: string;
    candidateRoot: string;
    packageDir: string;
+   /** The settings profile both sides plan under (`--profile`). */
+   profile?: string;
+   /** Hand-accepted rows (`--allow`), matched exactly. */
+   accepted?: readonly AcceptedRow[];
 }): Promise<PlanDiffResult> {
    const baseRoot = path.resolve(args.baseRoot);
    const packageDir = path.resolve(args.packageDir);
@@ -132,17 +144,27 @@ export async function runPlanDiff(args: {
    }
    const stage = fs.mkdtempSync(path.join(os.tmpdir(), "publisher-plan-diff-"));
    try {
-      const base = await snapshotWith("base", baseRoot, packageDir, stage);
+      const base = await snapshotWith(
+         "base",
+         baseRoot,
+         packageDir,
+         stage,
+         args.profile,
+      );
       const candidate = await snapshotWith(
          "candidate",
          path.resolve(args.candidateRoot),
          packageDir,
          stage,
+         args.profile,
       );
-      const rows = diffPlans(base, candidate);
+      const rows = withAccepted(
+         diffPlans(base, candidate),
+         args.accepted ?? [],
+      );
       return {
          rows,
-         exitCode: onlyExpected(rows) ? 0 : 1,
+         exitCode: onlyExpectedOrAccepted(rows) ? 0 : 1,
          base: {
             version: base.publisherVersion,
             sources: Object.keys(base.sources).length,

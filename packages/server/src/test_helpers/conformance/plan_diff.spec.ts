@@ -12,9 +12,19 @@ import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { DIFF_CLASSES, diffPlans as diffAny, onlyExpected } from "./plan_diff";
+import {
+   DIFF_CLASSES,
+   diffPlans as diffAny,
+   onlyExpected,
+   onlyExpectedOrAccepted,
+   withAccepted,
+} from "./plan_diff";
 import { PlanDiffCannotRun, runPlanDiff } from "./plan_diff_runner";
-import type { PlanSnapshot, SnapshotSource } from "./plan_snapshot";
+import {
+   parseProfile,
+   type PlanSnapshot,
+   type SnapshotSource,
+} from "./plan_snapshot";
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -600,8 +610,57 @@ describe("the planner pairing", () => {
       }
    });
 
+   it("reads a snapshot with no persistLeg as v1", () => {
+      const { base, candidate } = e1Shape();
+      const { persistLeg: _omitted, ...older } = base;
+      expect(
+         classes(
+            diffAny(older as PlanSnapshot, { ...candidate, persistLeg: "v2" }),
+         ),
+      ).toEqual(["E1_inherited_only_left_plan"]);
+   });
+
    it("still finds nothing between equal plans from one planner", () => {
       expect(diffAny(snapshot(), snapshot())).toEqual([]);
+   });
+});
+
+describe("hand-accepted rows", () => {
+   it("marks a row an entry matches exactly as accepted, and only that row", () => {
+      const rows = [
+         {
+            sourceID: "a",
+            class: "unexpected" as const,
+            detail: "reason moved",
+         },
+         {
+            sourceID: "b",
+            class: "unexpected" as const,
+            detail: "reason moved",
+         },
+      ];
+      const marked = withAccepted(rows, [
+         { sourceID: "a", class: "unexpected", detail: "reason moved" },
+         { sourceID: "b", class: "unexpected", detail: "another text" },
+      ]);
+      expect(marked.map((r) => r.accepted ?? false)).toEqual([true, false]);
+      expect(onlyExpectedOrAccepted(marked)).toBe(false);
+      expect(onlyExpectedOrAccepted(marked.slice(0, 1))).toBe(true);
+   });
+});
+
+describe("settings profiles", () => {
+   it("parses storage= and address-dest=, each optional", () => {
+      expect(parseProfile("storage=off,address-dest=true")).toEqual({
+         storageMode: "off",
+         addressIncludesDestination: true,
+      });
+      expect(parseProfile("storage=write-only")).toEqual({
+         storageMode: "write-only",
+      });
+      expect(parseProfile("")).toEqual({});
+      expect(() => parseProfile("storage=maybe")).toThrow();
+      expect(() => parseProfile("tier=on")).toThrow();
    });
 });
 
@@ -649,6 +708,7 @@ describe("runPlanDiff", () => {
          );
          const root = path.resolve(import.meta.dir, "../../../../..");
          const result = await runPlanDiff({
+            profile: "storage=write-only,address-dest=true",
             baseRoot: root,
             candidateRoot: root,
             packageDir: pkg,

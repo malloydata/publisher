@@ -62,6 +62,11 @@ const SOURCE_FACTS: (keyof SnapshotSource)[] = [
    "refresh",
    "queryMetadata",
    "gate",
+   "tier",
+   "stringReads",
+   "incremental",
+   "gateKept",
+   "ungated",
 ];
 
 /**
@@ -105,12 +110,14 @@ export function diffPlans(
    diffFindings(base, candidate, rows, e1);
    // The expected classes describe the move from Malloy core's walk to the
    // native persist leg, and hold across that move only.
-   const acrossTheFlip =
-      base.persistLeg === "v1" && candidate.persistLeg === "v2";
+   // A snapshot from before the field was recorded was planned by v1.
+   const baseLeg = base.persistLeg ?? "v1";
+   const candidateLeg = candidate.persistLeg ?? "v1";
+   const acrossTheFlip = baseLeg === "v1" && candidateLeg === "v2";
    if (!acrossTheFlip) {
       for (const row of rows) {
          if (row.class === "unexpected") continue;
-         row.detail = `${row.detail} (looks like ${row.class}, which holds only from a v1 base to a v2 candidate; this diff is ${base.persistLeg ?? "unknown"} to ${candidate.persistLeg ?? "unknown"})`;
+         row.detail = `${row.detail} (looks like ${row.class}, which holds only from a v1 base to a v2 candidate; this diff is ${baseLeg} to ${candidateLeg})`;
          row.class = "unexpected";
       }
    }
@@ -587,4 +594,38 @@ function short(value: unknown): string {
    const text = typeof value === "string" ? value : JSON.stringify(value);
    if (text === undefined) return "absent";
    return text.length > 120 ? `${text.slice(0, 117)}...` : text;
+}
+
+/** A row someone reviewed and accepted by hand, matched exactly. */
+export interface AcceptedRow {
+   sourceID: string;
+   class: string;
+   detail: string;
+}
+
+/**
+ * `rows`, each one an `accepted` entry matches exactly (sourceID, class and
+ * detail) marked `accepted`: a hand-reviewed difference, such as a planned
+ * change between a pinned release and the base commit that no class
+ * describes. An accepted row does not fail the diff.
+ */
+export function withAccepted(
+   rows: readonly DiffRow[],
+   accepted: readonly AcceptedRow[],
+): (DiffRow & { accepted?: true })[] {
+   const keys = new Set(
+      accepted.map((a) => JSON.stringify([a.sourceID, a.class, a.detail])),
+   );
+   return rows.map((r) =>
+      keys.has(JSON.stringify([r.sourceID, r.class, r.detail]))
+         ? { ...r, accepted: true as const }
+         : r,
+   );
+}
+
+/** Whether every row is an expected class or accepted. */
+export function onlyExpectedOrAccepted(
+   rows: readonly (DiffRow & { accepted?: true })[],
+): boolean {
+   return rows.every((r) => r.class !== "unexpected" || r.accepted);
 }
