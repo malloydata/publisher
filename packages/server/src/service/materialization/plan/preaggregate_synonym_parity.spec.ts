@@ -658,9 +658,12 @@ describe("#@ preaggregate parity: every case plans the rollups v1's reader plann
          const byFile: Record<string, Pinned> = {};
          for (const entry of Object.keys(files)) {
             const root = fs.mkdtempSync(path.join(scratch, "plan-"));
+            // Each file as its own model, as the baseline was recorded.
             const compiled = await planCorpusModel(
                await spellingModel(`${label}-${entry}`, files, entry),
                root,
+               undefined,
+               { entryOnly: true },
             );
             byFile[entry] = pinned(compiled, root);
          }

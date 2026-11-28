@@ -2131,11 +2131,7 @@ async function planPersistFile(
       sources.push({
          ...s,
          author,
-         persistUpstreams: nearestPersistUpstreams(
-            authorDef,
-            s.sourceName,
-            owns,
-         ),
+         persistUpstreams: nearestPersistUpstreams(authorDef, s.sourceID, owns),
       });
    }
    if (sources.length === 0) return;

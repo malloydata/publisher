@@ -33,6 +33,7 @@ import {
 import {
    closeCorpus,
    type CorpusModel,
+   HAMMER_URL,
    hammerModels,
    materializes,
    releasingEach,
@@ -114,6 +115,26 @@ function recordedPersist(stem: string): Map<string, Recorded> | undefined {
    return out;
 }
 
+/**
+ * The corpus's inherited-only extensions (E1), each a `<stem> <sourceID>`
+ * the goldens record and the persist leg no longer plans, at the address of
+ * a source it still plans.
+ */
+const INHERITED_ONLY_LEFT: string[] = [
+   "hammer/06-a-query-term-over-materialized-sources-still-scopes/qts__qts visible_orders@<hammer>/qts/qts.malloy",
+   "hammer/102-a-persisted-extension-builds-its-own-table-under-strict/pex__pex daily_wide@<hammer>/pex/pex.malloy",
+   "hammer/105-every-reading-of-a-filtered-parent-applies-its-filter/frp__frp deals_alias@<hammer>/frp/frp.malloy",
+   "hammer/105-every-reading-of-a-filtered-parent-applies-its-filter/frp__frp pipeline_now@<hammer>/frp/frp.malloy",
+   "hammer/118-an-orchestrator-can-refuse-the-warehouse-recompute/owr__owr daily_regional@<hammer>/owr/owr.malloy",
+   "hammer/55-extended-source-inherits-persist/esi__esi daily_with_avg@<hammer>/esi/esi.malloy",
+   "hammer/56-extended-source-inherits-persist-database/esc__esc daily_with_avg@<hammer>/esc/esc.malloy",
+   "hammer/77-extend-routes-to-the-base-table/erb__erb daily_with_avg@<hammer>/erb/erb.malloy",
+   "hammer/86-an-intermediate-reaching-the-warehouse-is-recomputed-and-says-so/cir__cir daily_regional@<hammer>/cir/cir.malloy",
+   "hammer/90-an-intermediate-joining-two-stored-sources-is-still-built-from-them/ctp__ctp joined@<hammer>/ctp/ctp.malloy",
+   "hammer/91-a-chain-mixing-reused-and-recomputed-sources-builds-in-one-strict-run/cmx__cmx daily_regional@<hammer>/cmx/cmx.malloy",
+   "hammer/97-an-ungrouped-aggregate-on-a-lifted-source-serves-from-storage/uag__uag shares@<hammer>/uag/uag.malloy",
+];
+
 afterAll(closeCorpus);
 useMaterializationOn();
 
@@ -133,7 +154,7 @@ describe("#@ persist address parity over the hammer corpus", () => {
             );
          const moved: string[] = [];
          let compared = 0;
-         let dropped = 0;
+         const dropped: string[] = [];
          try {
             const { models } = await hammerModels(materializes);
             for await (const model of releasingEach(models)) {
@@ -167,7 +188,8 @@ describe("#@ persist address parity over the hammer corpus", () => {
                   if (!got) {
                      // Expected only of an inherited-only extension sharing a
                      // retained source's table.
-                     if (retained.has(want.address)) dropped++;
+                     if (retained.has(want.address))
+                        dropped.push(`${stem} ${sourceID}`);
                      else moved.push(`${stem} ${sourceID}: no longer planned`);
                      continue;
                   }
@@ -184,8 +206,15 @@ describe("#@ persist address parity over the hammer corpus", () => {
                      }
                   }
                }
-               for (const sourceID of planned.keys()) {
-                  if (!recorded.has(sourceID)) {
+               // The package's plan holds every model's sources; this
+               // model's golden records the ones its own file declares.
+               const ownPath = model.entry
+                  .slice(HAMMER_URL.length)
+                  .split("/")
+                  .slice(1)
+                  .join("/");
+               for (const [sourceID, got] of planned) {
+                  if (got.modelPath === ownPath && !recorded.has(sourceID)) {
                      moved.push(`${stem} ${sourceID}: planned, not recorded`);
                   }
                }
@@ -196,11 +225,13 @@ describe("#@ persist address parity over the hammer corpus", () => {
          // The corpus must be real, or the check passes vacuously.
          expect(compared).toBeGreaterThan(100);
          console.log(
-            `persist address parity: ${compared} sources compared, ${dropped} inherited-only sources left the plan`,
+            `persist address parity: ${compared} sources compared, ${dropped.length} inherited-only sources left the plan`,
          );
          expect(moved).toEqual([]);
-         // Today's planner is the one the goldens recorded: nothing left.
-         expect(dropped).toBe(0);
+         // The persist leg plans no extension that only inherits #@ persist
+         // (E1): each left the plan at an address a retained source holds,
+         // checked above. Pinned, so a change in which sources leave is seen.
+         expect(dropped.sort()).toEqual(INHERITED_ONLY_LEFT);
       },
       { timeout: 300000 },
    );

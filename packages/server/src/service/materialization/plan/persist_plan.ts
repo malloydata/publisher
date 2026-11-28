@@ -23,7 +23,7 @@ import { declaredNotes } from "../../governance/ir/declared_notes";
 import { refusalKey } from "./refusal_key";
 import { readNotes, tableOwnerOf } from "./declaration";
 import { splitSourceID } from "../domain/table_plans";
-import { reachPersisted } from "../text/source_map";
+import { reachPersisted, SourceMap } from "../text/source_map";
 import { authorModelReachContext } from "../text/author_model";
 
 /** The message `persist-not-materializable` carries for `name`. */
@@ -165,23 +165,61 @@ function unparseableFindings(
 }
 
 /**
- * The persisted upstreams `sourceName`'s build reads: each nearest stored
- * source on a path out of its definition (a path stops at the first source
- * a leg owns, `owns`) that the persist leg owns, in the compile of
- * `modelDef`.
+ * The persisted upstreams `sourceID`'s build reads, in the compile of
+ * `modelDef`: each nearest stored source on a path out of its build that the
+ * persist leg owns (`owns` says which leg owns a source, if any).
+ *
+ * Its build is its query: a source that extends or renames another builds
+ * that one's query, so the walk starts at the source whose query it is and
+ * never stops at a base it only extends. A path stops at the first stored
+ * source: one a leg owns, or one with no table of its own that extends or
+ * renames one (an extension that only inherits `#@ persist`), which stands
+ * for the source it is a chain over, at the same address; what such an
+ * extension adds (its own joins) is still followed.
  */
 export function nearestPersistUpstreams(
    modelDef: unknown,
-   sourceName: string,
+   sourceID: string,
    owns: (sourceID: string) => "persist" | "materialize" | undefined,
 ): string[] {
+   const map = SourceMap.of(modelDef);
+   /** The stored source `id` stands for, if any: itself, or what it is a chain over. */
+   const storedOf = (id: string): string | undefined => {
+      let at: string | undefined = id;
+      for (let hops = 0; at !== undefined && hops < 64; hops++) {
+         if (owns(at) !== undefined) return at;
+         const edge: { hop: string; sourceID: string | undefined } | undefined =
+            map.node(at)?.base;
+         if (!edge || edge.hop === "query") return undefined;
+         at = edge.sourceID;
+      }
+      return undefined;
+   };
+   let start = sourceID;
+   for (let hops = 0; hops < 64; hops++) {
+      const base = map.node(start)?.base;
+      if (!base || base.hop === "query" || base.sourceID === undefined) break;
+      start = base.sourceID;
+   }
+   const ctx = authorModelReachContext(modelDef);
+   const name =
+      ctx.sourceNameById.get(start) ?? ctx.sourceNameById.get(sourceID);
+   if (name === undefined) return [];
    const reached = reachPersisted(
-      authorModelReachContext(modelDef),
-      sourceName,
-      (_name, sourceID) => owns(sourceID) !== undefined,
+      ctx,
+      name,
+      (_n, id) => storedOf(id) !== undefined,
    );
-   return reached.persisted
-      .filter((p) => owns(p.sourceID) === "persist")
-      .map((p) => p.sourceID)
-      .sort();
+   const out = new Set<string>();
+   for (const p of reached.persisted) {
+      const stored = storedOf(p.sourceID);
+      if (
+         stored !== undefined &&
+         stored !== sourceID &&
+         owns(stored) === "persist"
+      ) {
+         out.add(stored);
+      }
+   }
+   return [...out].sort();
 }
