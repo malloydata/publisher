@@ -169,6 +169,8 @@ def pull_shared(args: list[str]) -> None:
     one laptop's runs under a heading that reads as the team's. A store that
     cannot be reached is said and skipped: the local runs are still worth
     listing."""
+    if flag_value(args, "--set") is None or "-h" in args or "--help" in args:
+        return
     import run_store
     try:
         run_store.sync(config.load(pathlib.Path(flag_value(args, "--set"))))
