@@ -318,14 +318,14 @@ export class BigQueryCatalog {
    }
 
    /**
-    * Whether a project-wide region read so far listed more than
+    * The projects whose project-wide region read listed more than
     * {@link MAX_PROJECT_DATASETS} collated datasets, so proved nothing.
     */
-   private overflowed = false;
+   private readonly overflowed = new Set<string>();
 
-   /** Whether a project-wide region read so far listed too many datasets to prove anything. */
-   get projectReadOverflowed(): boolean {
-      return this.overflowed;
+   /** Whether `project`'s region read listed too many datasets to prove anything. */
+   projectReadOverflowed(project: string | undefined): boolean {
+      return project !== undefined && this.overflowed.has(project);
    }
 
    constructor(
@@ -379,7 +379,7 @@ export class BigQueryCatalog {
             return undefined;
          }
          if (r === undefined) {
-            this.overflowed = true;
+            this.overflowed.add(project);
             return undefined;
          }
          for (const d of r) out.add(d);

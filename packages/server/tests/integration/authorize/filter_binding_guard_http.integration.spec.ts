@@ -137,6 +137,22 @@ describe("filter binding guard (HTTP E2E)", () => {
       }
    });
 
+   it("a caller join into the model-rebound source names the join, not the healthy run target", async () => {
+      const res = await query({
+         query:
+            "run: gated_parent extend { join_one: g is gate_redef on g.id = id } -> " +
+            "{ group_by: id; aggregate: n is count() }",
+         givens: { GROUPS: [1] },
+      });
+      expect(res.status).toBe(403);
+      const json = (await res.json()) as { message: string; reason?: string };
+      expect(json.reason).toBe("INHERITED_FILTER_UNVERIFIED");
+      // The graft that failed is the caller's join, named as the caller
+      // wrote it, as a caller join's gate denial names it.
+      expect(json.message).toStartWith('Access denied for source "g": ');
+      expect(json.message).not.toContain("gated_parent");
+   });
+
    it("a gate denial on the model-rebound source is still ACCESS_DENIED when the givens are missing", async () => {
       const res = await query({
          query: "run: gate_redef -> { group_by: id; aggregate: n is count() }",

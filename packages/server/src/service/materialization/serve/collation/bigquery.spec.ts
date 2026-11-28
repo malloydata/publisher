@@ -26,7 +26,9 @@ import {
    SingleConnectionRuntime,
 } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
+import { BigQueryCatalog } from "./bigquery";
 import { bigqueryBuildCompareBinary } from "./bigquery_build";
+import { catalogIO } from "./catalog_io";
 import type { GateReads } from "../gate_reads_types";
 import { resultReadsOfQuery } from "../result_reads";
 import { lookupSourceRefusal, lookupStoredRefusal } from "../admission_lookup";
@@ -773,6 +775,28 @@ describe("a BigQuery storage= build's live string comparison, for its contract",
       expect(datasetReads(other.sent)[0]).toContain(
          "FROM `ds2`.INFORMATION_SCHEMA.TABLES",
       );
+   });
+
+   it("records a region read that lists too many datasets against its own project only", async () => {
+      const { connection } = stubBigQuery({
+         location: "US",
+         projects: {
+            proj: Array.from({ length: 10_001 }, (_, i) => `d${i}`),
+            "other-project": [],
+         },
+      });
+      const catalog = new BigQueryCatalog(
+         new Map(),
+         catalogIO(connection),
+         "bq",
+      );
+      expect(await catalog.collatedDatasets("proj")).toBeUndefined();
+      expect(await catalog.collatedDatasets("other-project")).toEqual(
+         new Set(),
+      );
+      expect(catalog.projectReadOverflowed("proj")).toBe(true);
+      expect(catalog.projectReadOverflowed("other-project")).toBe(false);
+      expect(catalog.projectReadOverflowed(undefined)).toBe(false);
    });
 
    it("reads a .table() build's datasets when the region views read whole but prove nothing of its tables", async () => {

@@ -247,7 +247,7 @@ async function bigqueryCollatedPaths(args: {
          !wide.known &&
          (wide.unread.reason === "table_not_listed" ||
             (wide.unread.reason === "project_unread" &&
-               catalog.projectReadOverflowed));
+               catalog.projectReadOverflowed(wide.unread.project)));
       if (
          !wide.known &&
          (catalog.projectReadDenied || structural) &&

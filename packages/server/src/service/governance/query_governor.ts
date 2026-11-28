@@ -413,6 +413,26 @@ export interface GovernorHost {
    ): Promise<void>;
 }
 
+/** The info line an unverified inherited filter is logged under, by kind. */
+const INHERITED_FILTER_DENY_LINE = {
+   where: "Inherited where: could not be verified; denying",
+   access_filter: "Inherited access filter could not be verified; denying",
+} as const;
+
+/**
+ * A grafted gate whose condition the model's own text rebinds: the guard's
+ * refusal, and the label of the graft it failed on, which the denial names.
+ */
+class ReboundGraft extends Error {
+   constructor(
+      readonly refusal: InheritedFilterUnverifiedError,
+      readonly label: string,
+   ) {
+      super(refusal.message);
+      this.name = "ReboundGraft";
+   }
+}
+
 /**
  * The file an unverified filter's declaration is in, for the log: `/compile`
  * append scope compiles the saved model and the caller's text as one virtual
@@ -3240,6 +3260,7 @@ export class QueryGovernor {
          landing,
          condition,
          callerJoinPath,
+         label,
       } of rowLevel) {
          const graftTargetStruct = graftScope.modelDef.contents[graftTarget];
          // The declaring side of a gate read on a derivation's base is that
@@ -3335,21 +3356,18 @@ export class QueryGovernor {
             // graft target fails the same proof, so no caller text did it)
             // is a problem in the model, said as one; any other failure stays
             // the gate's denial.
-            const modelSite =
-               landing === undefined && isSourceDef(graftTargetStruct)
-                  ? graftTargetStruct
-                  : entryPoint;
-            throw (
-               (modelSite &&
-                  graftedGateRebindByModel(
-                     entryPoint,
-                     modelSite,
-                     condition,
-                     graftScope.modelDef,
-                     this.siblingModelDefResolver,
-                  )) ??
-               err
-            );
+            // `entryPoint` is the graft target (or the base copy the graft
+            // landed on) as the model compiled it.
+            const refusal =
+               entryPoint &&
+               graftedGateRebindByModel(
+                  entryPoint,
+                  entryPoint,
+                  condition,
+                  graftScope.modelDef,
+                  this.siblingModelDefResolver,
+               );
+            throw refusal ? new ReboundGraft(refusal, label) : err;
          }
       }
    }
@@ -3442,15 +3460,17 @@ export class QueryGovernor {
       givens: Record<string, GivenValue>,
       region: CallerRegion | undefined,
    ): AccessDeniedError | undefined {
-      if (!(err instanceof InheritedFilterUnverifiedError)) return undefined;
+      if (!(err instanceof ReboundGraft)) return undefined;
       const supplied = rowLevel.every((g) =>
          g.givenNames.every((name) => Object.hasOwn(givens, name)),
       );
       if (!supplied) return undefined;
+      // Named for the graft whose gate failed, not the run target: a caller
+      // join into a rebound source names that source.
       return this.inheritedFilterDenial(
-         rowLevel[0].label,
-         err,
-         err.message,
+         err.label,
+         err.refusal,
+         err.refusal.message,
          region,
          "access_filter",
       );
@@ -3471,7 +3491,7 @@ export class QueryGovernor {
    ): AccessDeniedError {
       const reason = unverified?.reason ?? inheritedFilterReasonOf(message);
       recordInheritedFilterUnverified(reason);
-      logger.info("Inherited where: could not be verified; denying", {
+      logger.info(INHERITED_FILTER_DENY_LINE[kind], {
          modelPath: this.modelPath,
          source,
          reason,
