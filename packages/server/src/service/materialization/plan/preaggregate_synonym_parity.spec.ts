@@ -20,7 +20,7 @@
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -378,17 +378,18 @@ function expectPinned(stem: string, actual: Pinned): void {
 }
 
 describe("#@ preaggregate parity: every case plans the rollups v1's reader planned", () => {
+   // Installed once for the block and restored after it, so no setting
+   // outlives this file.
    let restore: (() => void) | undefined;
-   const settings = () => {
+   beforeAll(() => {
       restore = installSettings({
          env: { PUBLISHER_MATERIALIZE: "true", PERSIST_STORAGE_MODE: "on" },
       }).restore;
-   };
+   });
    afterAll(() => restore?.());
 
    for (const [label, text] of SPELLINGS) {
       it(`${label}`, async () => {
-         settings();
          const root = fs.mkdtempSync(path.join(scratch, "plan-"));
          const compiled = await planCorpusModel(
             await spellingModel(label, text),
@@ -401,7 +402,6 @@ describe("#@ preaggregate parity: every case plans the rollups v1's reader plann
    it(
       "the hammer preaggregation scenarios",
       async () => {
-         settings();
          const { models } = await hammerModels(declares);
          // The corpus must be real, or the check passes vacuously.
          expect(models.length).toBeGreaterThanOrEqual(7);
