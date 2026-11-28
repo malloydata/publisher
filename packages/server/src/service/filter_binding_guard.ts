@@ -1004,6 +1004,46 @@ export function assertGraftedGateBindsToDeclaringSource(
    );
 }
 
+/**
+ * When a grafted gate's condition already reads another field than the one
+ * it was written against on `modelSite`, the graft target as the model
+ * itself compiled it (so the model's own `rename:`, `except:` or
+ * redefinition moved it, not the caller's text): that refusal, carrying the
+ * condition's text and its declaring source for the log. Undefined when the
+ * model's own compile binds it, or fails for any other reason: the gate's
+ * own denial stands.
+ */
+export function graftedGateRebindByModel(
+   entryPointStruct: SourceDef | undefined,
+   modelSite: SourceDef,
+   condition: FilterCondition,
+   modelDef: ModelDef,
+   resolveSibling?: SiblingModelDefResolver,
+): InheritedFilterUnverifiedError | undefined {
+   if (!entryPointStruct) return undefined;
+   const declaring = findAnnotationDeclaringSource(
+      entryPointStruct,
+      modelDef,
+      resolveSibling,
+   );
+   if (!declaring) return undefined;
+   try {
+      assertFilterConditionBindsToDeclaringSource(
+         declaring,
+         modelSite,
+         condition,
+      );
+   } catch (err) {
+      const refusal = InheritedFilterUnverifiedError.of(
+         err,
+         condition,
+         declaring,
+      );
+      return refusal.reason === "redefined_field" ? refusal : undefined;
+   }
+   return undefined;
+}
+
 /** Duck-typed `DocumentLocation`. */
 export interface DocumentLocationLike {
    url: string;
@@ -1954,6 +1994,11 @@ function assertProvenInOwnCompile(
    proof: ConditionProof,
 ): void {
    const found = anchor && ownCompileOf(anchor, proof);
+   if (!found && anchor && ownCompileBoundHit(anchor, proof)) {
+      throw new Error(
+         "a row-security filter's own-compile proof reached a cycle or the resolution bound",
+      );
+   }
    const { compile, own, sourceID } = found ?? {};
    const held =
       own && anchor ? followHops(own, anchor.hops, compile) : undefined;
@@ -1989,6 +2034,16 @@ function assertProvenInOwnCompile(
       throw failure;
    }
    proof.memo.set(key, true);
+}
+
+/** Whether proving `anchor` in its own compile would close a cycle or pass the walk bound. */
+function ownCompileBoundHit(anchor: Anchor, proof: ConditionProof): boolean {
+   const sourceID = anchor.declaration.sourceID;
+   return (
+      typeof sourceID === "string" &&
+      (proof.proving.has(sourceID) ||
+         proof.proving.size >= MAX_OWN_COMPILE_PROOFS)
+   );
 }
 
 /** `anchor`'s declaration in its own file's compile, by sourceID; undefined on a cycle or past the walk bound. */
@@ -2077,7 +2132,7 @@ export function stageJoins(
 }
 
 /** Exported for tests. */
-export { fieldPathIdentical };
+export { fieldPathIdentical, assertProvenInOwnCompile };
 
 // ---------------------------------------------------------------------------
 // The bind guard: a re-rooted source still reads what it was written against.
@@ -2337,7 +2392,12 @@ export function inheritedFilterReasonOf(
    }
    if (message.includes("inputs are not recorded")) return "unrecorded_join";
    if (message.includes("resolution bound")) return "resolution_bound";
-   return "unresolved_declaration";
+   if (message.includes("could not be resolved")) {
+      return "unresolved_declaration";
+   }
+   // Not one of the guard's refusals (a TypeError, say): still a denial, but
+   // not one that tells the author a declaration is missing.
+   return "check_failed";
 }
 
 /**
@@ -2353,6 +2413,8 @@ export class InheritedFilterUnverifiedError extends Error {
          text?: string;
          declaringSource?: string;
          declaringFile?: string;
+         /** 0-based: the line of {@link declaringFile} the declaration starts on. */
+         declaringLine?: number;
       } = {},
    ) {
       super(message);
@@ -2368,6 +2430,8 @@ export class InheritedFilterUnverifiedError extends Error {
       const at = firstFieldUsageLocation(condition);
       const sourceID = (declaring as { sourceID?: unknown } | undefined)
          ?.sourceID;
+      const where = declaring?.location ?? at;
+      const line = where?.range?.start?.line;
       return new InheritedFilterUnverifiedError(
          message,
          inheritedFilterReasonOf(message),
@@ -2381,6 +2445,7 @@ export class InheritedFilterUnverifiedError extends Error {
             ...((declaring?.location?.url ?? at?.url)
                ? { declaringFile: declaring?.location?.url ?? at?.url }
                : {}),
+            ...(typeof line === "number" ? { declaringLine: line } : {}),
          },
       );
    }

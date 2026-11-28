@@ -1460,9 +1460,12 @@ export class AccessDeniedError extends Error {
    static inheritedFilterUnverified(
       source: string,
       reason: InheritedFilterReason,
+      /** `access_filter`: a row-level gate's condition the model's own text rebinds. */
+      kind: "where" | "access_filter" = "where",
    ): AccessDeniedError {
+      const what = kind === "where" ? "a where:" : "a row-level access filter";
       return new AccessDeniedError(
-         `Access denied for source "${source}": a where: it inherits from a source it is built from could not be verified here (${INHERITED_FILTER_WHY[reason]}; reason: ${reason}). This is not a permission rule: the model's author can find the filter and the source that declares it in the server log.`,
+         `Access denied for source "${source}": ${what} it inherits from a source it is built from could not be verified here (${INHERITED_FILTER_WHY[reason]}; reason: ${reason}). This is not a permission rule: the model's author can find the filter and the source that declares it in the server log.`,
          { source, gate: "row_filter", inheritedFilter: reason },
       );
    }
@@ -1475,7 +1478,9 @@ const INHERITED_FILTER_WHY: Record<InheritedFilterReason, string> = {
    unrecorded_join: "it reads through a join whose inputs are not recorded",
    unresolved_declaration:
       "the source that declares it could not be found from this model",
-   resolution_bound: "it is nested past the depth the check follows",
+   resolution_bound:
+      "it is nested past the depth the check follows, or its proof leads back to itself",
+   check_failed: "the check itself failed unexpectedly",
 };
 
 /**

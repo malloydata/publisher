@@ -132,7 +132,7 @@ async function bigqueryDatasetTables(
    io: CatalogIO,
    dataset: string,
 ): Promise<ReadonlyMap<string, DatasetTable>> {
-   const parts = dataset.split(".");
+   const parts = bqPathSegments(dataset);
    if (parts.length > 2 || parts.some((p) => p === "")) {
       throw new Error("not a dataset");
    }
@@ -267,7 +267,7 @@ export function sqlProjects(sql: string): string[] {
    const unquoted = sql.split("`").join("");
    const out = new Set<string>();
    for (const [token] of unquoted.matchAll(/[A-Za-z0-9_:.$*-]+/g)) {
-      const segments = token.split(".");
+      const segments = bqPathSegments(token);
       if (segments.length >= 3 && PROJECT_ID.test(segments[0])) {
          out.add(segments[0]);
       }
@@ -285,13 +285,34 @@ export interface PlacedTable {
    readonly name: string;
 }
 
+/**
+ * A BigQuery path's dotted segments, backquotes removed. A domain-scoped
+ * project ID (`example.com:proj`, written `` `example.com:proj`.ds.t ``)
+ * holds dots of its own: the segment holding the colon runs to the first dot
+ * after it.
+ */
+export function bqPathSegments(path: string): string[] {
+   const text = path.split("`").join("");
+   const colon = text.indexOf(":");
+   if (colon < 0) return text.split(".");
+   const dot = text.indexOf(".", colon);
+   if (dot < 0) return [text];
+   return [text.slice(0, dot), ...text.slice(dot + 1).split(".")];
+}
+
 /** `path` placed under the job's `projects`, or undefined when it cannot be. */
 export function placeTable(
    path: string,
    projects: readonly string[],
 ): PlacedTable | undefined {
-   const segments = path.split("`").join("").split(".");
+   const segments = bqPathSegments(path);
    if (segments.length < 2 || segments.length > 3) return undefined;
+   // Only a project ID holds a colon, and it is only ever the first of three.
+   if (
+      segments.slice(segments.length === 3 ? 1 : 0).some((s) => s.includes(":"))
+   ) {
+      return undefined;
+   }
    const name = segments[segments.length - 1];
    // A wildcard (`events_*`) names no one table the catalog lists.
    if (name.includes("*")) return undefined;
@@ -340,6 +361,17 @@ export class BigQueryCatalog {
          return;
       }
       this.refused.set(project, refusal);
+   }
+
+   /**
+    * The projects whose project-wide region read listed more than
+    * {@link MAX_PROJECT_DATASETS} collated datasets, so proved nothing.
+    */
+   private readonly overflowed = new Set<string>();
+
+   /** Whether `project`'s region read listed too many datasets to prove anything. */
+   projectReadOverflowed(project: string | undefined): boolean {
+      return project !== undefined && this.overflowed.has(project);
    }
 
    constructor(
@@ -392,7 +424,10 @@ export class BigQueryCatalog {
             this.noteRefusal(project, err);
             return undefined;
          }
-         if (r === undefined) return undefined;
+         if (r === undefined) {
+            this.overflowed.add(project);
+            return undefined;
+         }
          for (const d of r) out.add(d);
       }
       return out;
