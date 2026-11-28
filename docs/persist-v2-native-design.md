@@ -51,12 +51,15 @@ conformance job:
 - a `publisher_ref` dispatch input for shadowing candidates;
 - the daily job on Publisher `main` as the early warning.
 
-The flip is a code change in one breaking minor. That release also carries:
+The flip is a code change in one release, **the flip release**. Kyle does not consider any part of
+this design breaking, D9 included. Everything pending ships in that release: the gtme fixes
+(#2075–#2077), the harness and containment from #2078, and the flip. That release also carries:
 
 - lifting the `storage=` persist-over-`#(materialize)` refusal (D6);
 - making `#@ preaggregate` a deprecated synonym of `#(rollup)`, read by the rollup leg, with the v1
   synthesis and classifier deleted (D8);
-- removing `materialize.enabled`'s off position (D9);
+- removing `materialize.enabled`'s off position, which ships in this release and is not treated as
+  a break (D9);
 - one shape predicate everywhere (D10);
 - deleting the v1 walk.
 
@@ -267,8 +270,13 @@ only in the file that declares it (`plan/persisted_view.ts:33-35`):
    The failure is coded `persist_companion_failed` (**Signed off:** a new `OmittedSource.reason`
    value). `v1_build_companion_failed` becomes "retained, no longer produced". The leg catches its
    own throws, as `compileMaterialize` does (`plan/materialize_compile.ts:198-245`), so no persist
-   error can fail the package plan. Phase 0 gives the rest of `collectModelBuildPlan` the same
-   per-leg containment.
+   error can fail the package plan.
+
+   **Per-leg containment, decided and shipped in #2078:**
+   - `persist_companion_failed` ships now;
+   - a failed `#(materialize)` leg also omits that file's views and rollups, which read its
+     companion;
+   - the model-level finding readers stay uncontained.
 
 **What is still asked of Malloy core (D1).** Only `Runtime.getBuildTargets` over a generated,
 flagged file, for each build source's `BuildTarget` (`sql`, `buildSQL`, `buildId`). Every v2 leg
@@ -334,18 +342,18 @@ It passes on `main` before any planner code changes, and must pass unchanged on 
 asserts the finding's code, tier `malformed`, the exact message text, the load failure, and the
 build refusal (`run/materialization_service.ts:1360-1363`). It covers each case below:
 
-| Case                                                                                    | Expected                                                                                                                                      |
-| --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| own `#@ persist` on `t extend { where: … }` (hammer case 19)                            | malformed, load fails                                                                                                                         |
-| own `#@ persist` on `t extend { dimension: … }`                                         | malformed, load fails                                                                                                                         |
-| own `#@ persist` on `t` (a bare table source)                                           | malformed, load fails                                                                                                                         |
-| own `#@ persist` on a table-shaped unbound parameterized source                         | malformed, load fails                                                                                                                         |
-| own `#@ persist` on `q extend { dimension: … }` where `q is t -> { … }`                 | persists (query-shaped)                                                                                                                       |
-| own `#@ persist` on `t -> { … } extend { dimension: … }`                                | persists                                                                                                                                      |
-| own `#@ persist` on `conn.sql("…")` (hammer cases 62, 63)                               | persists: it stores the SQL's result                                                                                                          |
-| own `#@ persist` on a query-shaped source with an unbound parameter                     | refused, as today: `free_parameter` for `storage=` (`plan/materialization_eligibility.ts:145-160`), `unkeyable` omission on the database tier |
-| inherited-only `#@ persist` on a table-shaped extend of a table-shaped persisted source | **v1:** a second finding on the extend. **v2:** the finding is on the declaring source only, and the load still fails (expected class E5)     |
-| `#(materialize)` on an unbound parameterized source                                     | refused (`free_parameter`), unchanged                                                                                                         |
+| Case                                                                                    | Expected                                                                                                                                                                                                                                                                                    |
+| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| own `#@ persist` on `t extend { where: … }` (hammer case 19)                            | malformed, load fails                                                                                                                                                                                                                                                                       |
+| own `#@ persist` on `t extend { dimension: … }`                                         | malformed, load fails                                                                                                                                                                                                                                                                       |
+| own `#@ persist` on `t` (a bare table source)                                           | malformed, load fails                                                                                                                                                                                                                                                                       |
+| own `#@ persist` on a table-shaped unbound parameterized source                         | malformed, load fails                                                                                                                                                                                                                                                                       |
+| own `#@ persist` on `q extend { dimension: … }` where `q is t -> { … }`                 | persists (query-shaped)                                                                                                                                                                                                                                                                     |
+| own `#@ persist` on `t -> { … } extend { dimension: … }`                                | persists                                                                                                                                                                                                                                                                                    |
+| own `#@ persist` on `conn.sql("…")` (hammer cases 62, 63)                               | persists: it stores the SQL's result                                                                                                                                                                                                                                                        |
+| own `#@ persist` on a query-shaped source with a parameter                              | a parameter its pipeline reads cannot be left unbound: Malloy does not compile it. One the pipeline does not read plans normally on the database tier, which is correct. On `storage=`, eligibility refuses an unbound one `free_parameter` (`plan/materialization_eligibility.ts:145-160`) |
+| inherited-only `#@ persist` on a table-shaped extend of a table-shaped persisted source | **v1:** a second finding on the extend. **v2:** the finding is on the declaring source only, and the load still fails (expected class E5)                                                                                                                                                   |
+| `#(materialize)` on an unbound parameterized table source                               | today refused `generated_build_failed`, which is a bug. Phase 1 changes it to `free_parameter` and updates this spec                                                                                                                                                                        |
 
 ### 3.5 Deleted in the flip release
 
@@ -467,7 +475,8 @@ fleet and re-seeds every incremental source on it.
 ### No runtime switch (D3)
 
 There is no `persist.planner` setting, no shadow mode on the fleets, no release that carries both
-planners, and no per-cell ConfigMap step. The flip is a code change in one breaking minor. The
+planners, and no per-cell ConfigMap step. The flip is a code change in one release, the flip
+release. The
 v1-to-v2 comparison runs where the two releases already meet: in Publisher CI, against the goldens
 and the parity gates, and in the service's conformance job, between the pinned release and the
 candidate.
@@ -479,6 +488,23 @@ The service's `v1-cutover-conformance` job runs Publisher's
 (`e2e/conformance/v1-cutover/`: `persist-dag`, `persist-storage`, `preaggregate-v1-colocated`,
 `preaggregate-v1-storage`, `unflagged-persist`). The runner gains a `--plan-diff` mode, which plans
 each fixture with a base and a candidate Publisher.
+
+**The interface, as built in #2078:**
+
+- **Command:** `bun scripts/v1-cutover-conformance.ts --plan-diff --base-publisher <root> --package <dir> [--json]`,
+  run from the candidate's `packages/server`.
+- **How it runs:** each side runs its own `--plan-snapshot` over one staged copy of the package.
+  `--help` lists both modes.
+- **Exit codes:** `0` means only expected classes, `1` means at least one `unexpected` row, and `2`
+  means it could not run, including when the base has no `--plan-snapshot`.
+- **Output:** rows of `{sourceID, class, detail}`, sorted by `sourceID`. The class slugs are
+  `E1_inherited_only_left_plan` … `E9_preaggregate_warning_text`, plus `unexpected`.
+
+**The base for the flip.** No released Publisher carries `--plan-snapshot` before the flip, so the
+flip's bump PR cannot diff against the pinned release. It diffs against a `main` commit instead.
+Credible's service#8131 reads `.github/publisher-plan-diff-base`, a file holding one line: a 40-hex
+SHA. That commit is a `main` commit after #2078 merges and before the flip lands. Later bump PRs diff
+against the pinned release as usual.
 
 **What it compares,** per package and keyed by `sourceID`:
 
@@ -537,23 +563,29 @@ service owns pinning the release in each cell.
 
 ### Phases
 
-The critical path is marked ★. Everything breaking is in phase 2.
+The critical path is marked ★. Everything that changes behaviour is in phase 2, the flip release.
+Nothing here is treated as breaking.
 
-0. **★ Harness and non-breaking groundwork.** This lands on `main` in ordinary releases, with no
-   behaviour change:
+0. **★ Harness and groundwork.** This lands on `main` with no behaviour change:
    - the `persist-not-materializable` parity spec (3.4), written against v1;
    - the address-parity and chained-build parity specs (4.1), written against v1's goldens and
      builds;
    - the diff classifier, the runner's `--plan-diff`, and the service's required bump-PR check and
      `publisher_ref` input;
-   - per-leg containment in `collectModelBuildPlan`, so one leg's throw costs only that leg's file;
+   - per-leg containment in `collectModelBuildPlan`, shipped in #2078 as decided in 3.2, step 7;
    - moving the three helpers `rollup_plan.ts` takes from the `#@ preaggregate` modules (below);
-1. **★ `StoredParent` and the persist companion generator, unused.** `chainVerdict` and the
+1. **★ `StoredParent`, the persist companion generator, and two baselines.** The first two are unused until the flip. `chainVerdict` and the
    cross-file walk take `StoredParent` (3.3). With no persist parent planned yet this changes
    nothing. The companion text generator lands with its unit tests. Both can merge before the
-   breaking minor.
-2. **★ The breaking minor.** It holds, in this order on its branch:
-   1. removing `materialize.enabled`'s off position (D9);
+   flip release.
+   - The preaggregate-synonym parity spec (`plan/preaggregate_synonym_parity.spec.ts`) lands here,
+     written against today's v1 reader, so phase 2 has a fixed baseline.
+   - `#(materialize)` on an unbound parameterized table source is refused `generated_build_failed`
+     today. That is a bug. This phase changes it to `free_parameter` and updates the
+     `persist-not-materializable` parity spec (3.4) to match.
+2. **★ The flip release.** It holds, in this order on its branch:
+   1. removing `materialize.enabled`'s off position (D9; it ships in this release and is not treated
+      as a break);
    2. `tableOwnerOf` with core's shape predicate (D10);
    3. the persist leg through its companion (D2), replacing the walk;
    4. the `StoredParent` link that plans a `#(materialize)` on an inherited-only extension;
@@ -564,13 +596,27 @@ The critical path is marked ★. Everything breaking is in phase 2.
       synthesis, classifier and validation deleted (D8);
    9. deleting the v1 walk and everything in 3.5.
 
+   **Order on the branch:** run the address-parity spec on the flip branch **before** regenerating
+   the goldens. Regenerate them only once it is green; the regenerated set must then differ only by
+   E1–E9.
+
    Its gates:
-   - **Address parity:** every persist address, compiler key, wire `sql` and table name is
-     unchanged under the companion (4.1, item 6).
+   - **Address parity:** every persist address, compiler key, wire `sql` and physical table name is
+     unchanged under the companion (4.1, item 6). Physical table names are asserted in the
+     address-parity spec itself, not only through the goldens.
+   - **Auto-run table name with the base's recorded entry:** the name the run would choose, given
+     the base release's recorded manifest entry, is unchanged for every retained source. This
+     covers the sticky-name path (4.1, item 4), not only a fresh build.
+   - **Incremental declaration and fold, as facts of their own:** each retained source's resolved
+     incremental declaration and its table fold are compared one by one, not only through the
+     address they feed.
    - **Chained-build parity:** persisted upstreams still substitute (4.1, item 6).
    - **D7 security review:** an adversarial review of the read path for a gated inherited-only
      extension over an ungated base's stored table.
-   - **Goldens:** the regenerated plan goldens differ only by E1–E9.
+   - **Goldens:** regenerated only after address parity is green, and differing only by E1–E9.
+   - **Heuristic classes get a human look.** E1, E3, E5 and E8 are matched heuristically, and Kyle
+     accepted that. Any flip-time diff in those four classes is reviewed by a person before it is
+     accepted.
    - **Preaggregate parity:** every `#@ preaggregate` case plans the same rollups under the synonym
      as under the v1 reader (see the preaggregate section).
    - **Service, already confirmed** (G3, Credible's review): retiring an inherited-only anchor
@@ -684,7 +730,7 @@ chain re-rooting. It overlaps this design in four places:
 
 1. **The stored-source predicate.** X1 needs to know which joined sources are stored. Today that
    rule has five copies and disagrees on `.sql()` sources (§1, item 5). `tableOwnerOf` is that
-   predicate. It lands in the breaking minor, together with D10's shape change. **X1 consumes it and lands after the breaking minor.** This is the one hard dependency.
+   predicate. It lands in the flip release, together with D10's shape change. **X1 consumes it and lands after the flip release.** This is the one hard dependency.
 2. **Build edges.** X1 adds join edges. The persist leg takes its edges from `withDownstreamEdges` instead of core's walk. Both should end up in one edge function in
    `plan/addressing.ts`. Whichever lands second extends it.
 3. **The re-root text.** `chainVerdict` and the materialize build copy's parent re-root
@@ -692,7 +738,7 @@ chain re-rooting. It overlaps this design in four places:
    - this design passes them a `StoredParent` for a persist parent;
    - X1 re-roots joins in the same copies.
 
-   `StoredParent` lands in phase 1, ahead of the breaking minor, so X1 builds on it either way.
+   `StoredParent` lands in phase 1, ahead of the flip release, so X1 builds on it either way.
    They are **not to be changed in parallel on one branch**.
 
 4. **Addresses.** X1 must follow #1998's rule: a build reads upstream tables, but its address is the
@@ -703,14 +749,15 @@ chain re-rooting. It overlaps this design in four places:
 The order is:
 
 1. Phases 0 and 1 here.
-2. The breaking minor (phase 2).
+2. The flip release (phase 2).
 3. X1.
 
 X1 does not block the flip. The flip blocks X1 only through `tableOwnerOf`.
 
 ## 7. Contract and behaviour changes (signed off)
 
-All of these ship in the one breaking minor, except where an item says otherwise.
+All of these ship in the flip release, except where an item says otherwise. None is treated as
+breaking.
 
 1. An inherited-only `#@ persist` source leaves `buildPlan.sources`, `graphs` and `refusedSources`.
    It gets no table of its own and is served through its base's table. Hosts retire its anchor.
@@ -790,7 +837,8 @@ wording replaced (signed off). The authoring rule is unchanged: docs, skills and
 `#(rollup)` only. This replaces the earlier choice of `rollup-retired-annotation` and its
 counter-triggered fallback.
 
-**D9. `materialize.enabled`: (a).** Its off position is removed first, in the same breaking minor.
+**D9. `materialize.enabled`: (a).** Its off position is removed first, in the flip release. Kyle
+does not treat this as a break.
 
 **D10. One shape predicate: (a), in the flip.** Core's `query_source` or `sql_select` is used
 everywhere. A persisted `.sql()` source becomes a stored upstream, and the plans that moves are
@@ -800,8 +848,9 @@ expected class E8.
 
 1. **Phase 0:** harness, parity specs against v1, the service's required bump-PR plan-diff and
    `publisher_ref` input, per-leg containment, and the helper moves.
-2. **Phase 1:** `StoredParent` and the companion generator.
-3. **Phase 2, one breaking minor:** D9, D10, the persist leg through its companion, D5, D6, the D4
+2. **Phase 1:** `StoredParent`, the companion generator, the preaggregate-synonym parity spec
+   against today's reader, and the `free_parameter` fix for `#(materialize)`.
+3. **Phase 2, the flip release** (with the gtme fixes): D9, D10, the persist leg through its companion, D5, D6, the D4
    bind rule, the D8 synonym, and deleting v1. Gated on address parity, chained-build parity,
    the D7 security review, the goldens and preaggregate parity. Cells take it after a green bump-PR plan-diff.
 4. **Phase 3:** delete the D4 bind rule once every cell has replanned.
