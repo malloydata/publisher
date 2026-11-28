@@ -100,6 +100,9 @@ function recordedPersist(stem: string): Map<string, Recorded> | undefined {
    return out;
 }
 
+/** An address or compiler key the planner could not compute. */
+const UNKEYABLE = "<unkeyable>";
+
 afterAll(closeCorpus);
 useMaterializationOn();
 
@@ -137,10 +140,11 @@ describe("#@ persist address parity over the hammer corpus", () => {
                const planned = new Map<string, Recorded>();
                for (const a of addressesOf(compiled)) {
                   if (compiled.tables[a.sourceID]?.kind !== "persist") continue;
-                  if (!a.address || !a.key) continue;
+                  // An address or key that cannot be computed is compared
+                  // too: it fails against the one the goldens recorded.
                   planned.set(label(a.sourceID), {
-                     address: a.address,
-                     key: a.key,
+                     address: a.address ?? UNKEYABLE,
+                     key: a.key ?? UNKEYABLE,
                      modelPath: compiled.tables[a.sourceID]?.modelPath,
                   });
                }
@@ -169,8 +173,9 @@ describe("#@ persist address parity over the hammer corpus", () => {
                      }
                   }
                }
-               for (const sourceID of planned.keys()) {
-                  if (!recorded.has(sourceID)) {
+               for (const [sourceID, got] of planned) {
+                  // The goldens record an unkeyable source with no address.
+                  if (!recorded.has(sourceID) && got.address !== UNKEYABLE) {
                      moved.push(`${stem} ${sourceID}: planned, not recorded`);
                   }
                }
@@ -184,6 +189,8 @@ describe("#@ persist address parity over the hammer corpus", () => {
             `persist address parity: ${compared} sources compared, ${dropped} inherited-only sources left the plan`,
          );
          expect(moved).toEqual([]);
+         // Today's planner is the one the goldens recorded: nothing left.
+         expect(dropped).toBe(0);
       },
       { timeout: 300000 },
    );

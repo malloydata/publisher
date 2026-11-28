@@ -198,7 +198,6 @@ describe("runContainedLeg", () => {
             p.builds.push({ order: [] } as never);
             p.accessReads = ["t0", "t1"];
             p.stringCapabilityReads["x"] = "y";
-            p.modelGateLines.nearMiss.push("line");
             throw new Error("leg failed");
          },
       );
@@ -263,14 +262,63 @@ describe("runContainedLeg", () => {
       const p = parts();
       const tables = p.tables;
       const builds = p.builds;
-      const restore = checkpointParts(p);
+      const checkpoint = checkpointParts(p);
       p.tables["x"] = {} as never;
+      p.tables[`kept@${M}`] = { kind: "replaced" } as never;
       p.builds.push({} as never);
-      restore();
+      checkpoint.restore();
       expect(p.tables).toBe(tables);
       expect(p.builds).toBe(builds);
-      expect(Object.keys(p.tables)).toEqual([`kept@${M}`]);
+      expect(p.tables).toEqual({ [`kept@${M}`]: { kind: "persist" } } as never);
       expect(p.builds).toEqual([]);
+   });
+
+   it("a released checkpoint keeps what the leg wrote, in the caller's own records", () => {
+      const p = parts();
+      const tables = p.tables;
+      const checkpoint = checkpointParts(p);
+      p.tables["x"] = { kind: "persist" } as never;
+      checkpoint.release();
+      expect(p.tables).toBe(tables);
+      expect(Object.keys(p.tables).sort()).toEqual([`kept@${M}`, "x"]);
+   });
+
+   it("keeps a malformed finding the leg wrote before it threw, and drops the rest", async () => {
+      const p = parts();
+      const malformed = {
+         route: "@",
+         tier: "malformed",
+         code: "persist-not-materializable",
+         message: "bad",
+      };
+      await runContainedLeg(p, { kind: "persist", file: M }, async () => {
+         p.annotationFindings.push(
+            malformed as never,
+            {
+               route: "@",
+               tier: "unservable",
+               code: "persist-not-built",
+               message: "refused",
+            } as never,
+         );
+         p.modelGateLines.nameProblems.push({} as never);
+         throw new Error("leg failed");
+      });
+      expect(p.annotationFindings).toEqual([malformed] as never);
+      expect(p.modelGateLines.nameProblems).toHaveLength(1);
+   });
+
+   it("drops the entries the failed leg added to a shared cache, and keeps the others", async () => {
+      const cache = new Map<string, unknown>([["before", 1]]);
+      await runContainedLeg(
+         parts(),
+         { kind: "materialize", file: M, caches: [cache] },
+         async () => {
+            cache.set("during", 2);
+            throw new Error("leg failed");
+         },
+      );
+      expect([...cache.keys()]).toEqual(["before"]);
    });
 });
 

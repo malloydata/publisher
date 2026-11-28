@@ -12,9 +12,19 @@ import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { DIFF_CLASSES, diffPlans, onlyExpected } from "./plan_diff";
+import {
+   DIFF_CLASSES,
+   diffPlans as diffAny,
+   onlyExpected,
+   onlyExpectedOrAccepted,
+   withAccepted,
+} from "./plan_diff";
 import { PlanDiffCannotRun, runPlanDiff } from "./plan_diff_runner";
-import type { PlanSnapshot, SnapshotSource } from "./plan_snapshot";
+import {
+   parseProfile,
+   type PlanSnapshot,
+   type SnapshotSource,
+} from "./plan_snapshot";
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -46,6 +56,7 @@ function source(over: Partial<SnapshotSource> = {}): SnapshotSource {
 function snapshot(over: Partial<PlanSnapshot> = {}): PlanSnapshot {
    return {
       publisherVersion: "0.0.0",
+      persistLeg: "v1",
       loadFailed: false,
       planUnavailable: false,
       sources: { "base@<pkg>/m.malloy": source({ name: "base" }) },
@@ -53,11 +64,17 @@ function snapshot(over: Partial<PlanSnapshot> = {}): PlanSnapshot {
       omittedSources: [],
       omittedFiles: [],
       findings: [],
+      // `ext` extends `base`; `s2` extends `s`.
+      declarations: { "m.malloy#ext": "base", "m.malloy#s2": "s" },
       ...over,
    };
 }
 
 const classes = (rows: { class: string }[]) => rows.map((r) => r.class);
+
+/** A diff across the planner change: a v1 base against a v2 candidate. */
+const diffPlans = (base: PlanSnapshot, candidate: PlanSnapshot) =>
+   diffAny({ ...base, persistLeg: "v1" }, { ...candidate, persistLeg: "v2" });
 
 describe("diffPlans", () => {
    it("finds nothing between equal plans", () => {
@@ -75,6 +92,7 @@ describe("diffPlans", () => {
          "E7_persist_over_materialize_planned",
          "E8_sql_upstream_stored",
          "E9_preaggregate_warning_text",
+         "E10_declaring_file_layers",
          "unexpected",
       ]);
    });
@@ -204,12 +222,69 @@ describe("diffPlans", () => {
             "base@<pkg>/m.malloy": {
                name: "base",
                reason: "authorize",
+               tier: "database",
+               sharedWith: ["ext@<pkg>/m.malloy"],
+            },
+            "ext@<pkg>/m.malloy": {
+               name: "ext",
+               reason: "authorize",
+               tier: "database",
+               sharedWith: ["base@<pkg>/m.malloy"],
+            },
+         },
+      });
+      // `ext` left the plan; its refusal is reported on its own.
+      expect(classes(diffPlans(base, snapshot()))).toEqual([
+         "E6_base_unrefused",
+         "unexpected",
+      ]);
+   });
+
+   it("E6: matched on the refusal's fields, never on its message", () => {
+      const base = snapshot({
+         sources: {},
+         refused: {
+            "base@<pkg>/m.malloy": {
+               name: "base",
+               reason: "authorize",
                message: "'base' is not built: it shares its table with 'ext'",
             },
          },
       });
-      expect(classes(diffPlans(base, snapshot()))).toEqual([
-         "E6_base_unrefused",
+      expect(classes(diffPlans(base, snapshot()))).toEqual(["unexpected"]);
+   });
+
+   it("E10: an imported source's freshness, queryMetadata or gate moved to its declaring file's layers", () => {
+      const moved = (over: Partial<SnapshotSource>, importedFiles: string[]) =>
+         classes(
+            diffPlans(
+               snapshot({ importedFiles }),
+               snapshot({
+                  importedFiles,
+                  sources: {
+                     "base@<pkg>/m.malloy": source({ name: "base", ...over }),
+                  },
+               }),
+            ),
+         );
+      expect(moved({ freshness: { maxAge: "1d" } }, ["m.malloy"])).toEqual([
+         "E10_declaring_file_layers",
+      ]);
+      expect(moved({ queryMetadata: { team: "x" } }, ["m.malloy"])).toEqual([
+         "E10_declaring_file_layers",
+      ]);
+      expect(
+         moved({ gate: { classification: "rejected", attributed: false } }, [
+            "m.malloy",
+         ]),
+      ).toEqual(["E10_declaring_file_layers"]);
+      // Not imported anywhere: the same move is unexpected.
+      expect(moved({ freshness: { maxAge: "1d" } }, [])).toEqual([
+         "unexpected",
+      ]);
+      // An address is never a layer.
+      expect(moved({ sourceEntityId: "9".repeat(64) }, ["m.malloy"])).toEqual([
+         "unexpected",
       ]);
    });
 
@@ -321,6 +396,274 @@ describe("diffPlans", () => {
    });
 });
 
+describe("each expected class holds to its definition", () => {
+   const B = "b".repeat(64);
+
+   it("E8 refusal: only over a persisted .sql() source the candidate plans and the refusal names", () => {
+      const refusedOver = (message: string, sqlSelect: boolean) =>
+         diffPlans(
+            snapshot({
+               sources: {
+                  ...snapshot().sources,
+                  "raw@<pkg>/m.malloy": source({
+                     name: "raw",
+                     sqlSelect,
+                     sourceEntityId: B,
+                  }),
+                  "v@<pkg>/m.malloy": source({ name: "v", origin: "view" }),
+               },
+            }),
+            snapshot({
+               sources: {
+                  ...snapshot().sources,
+                  "raw@<pkg>/m.malloy": source({
+                     name: "raw",
+                     sqlSelect,
+                     sourceEntityId: B,
+                  }),
+               },
+               refused: {
+                  "v@<pkg>/m.malloy": {
+                     name: "v",
+                     reason: "upstream_table_unusable",
+                     message,
+                  },
+               },
+            }),
+         );
+      expect(
+         classes(
+            refusedOver("its upstream 'raw' declares a persisted table", true),
+         ),
+      ).toEqual(["E8_sql_upstream_stored"]);
+      expect(
+         classes(
+            refusedOver("its upstream 'raw' declares a persisted table", false),
+         ),
+      ).toEqual(["unexpected"]);
+      expect(classes(refusedOver("it could not be planned", true))).toEqual([
+         "unexpected",
+      ]);
+   });
+
+   it("E8 refusal: a plain #(materialize) source or a rollup newly refused is unexpected", () => {
+      for (const [id, origin, reason] of [
+         ["orders_mat@<pkg>/m.malloy", "materialize", "generated_build_failed"],
+         [
+            "r@<pkg>/m.malloy.preaggregate.malloy",
+            "rollup",
+            "upstream_table_unusable",
+         ],
+      ] as const) {
+         const rows = diffPlans(
+            snapshot({
+               sources: { [id]: source({ name: "x", origin, kind: origin }) },
+            }),
+            snapshot({ sources: {}, refused: { [id]: { name: "x", reason } } }),
+         );
+         expect(onlyExpected(rows)).toBe(false);
+      }
+   });
+
+   it("E1: two unrelated sources that share an address do not qualify", () => {
+      const rows = diffPlans(
+         snapshot({
+            sources: {
+               "x@<pkg>/a.malloy": source({ name: "x", modelPath: "a.malloy" }),
+               "y@<pkg>/b.malloy": source({ name: "y", modelPath: "b.malloy" }),
+            },
+         }),
+         snapshot({
+            sources: {
+               "x@<pkg>/a.malloy": source({ name: "x", modelPath: "a.malloy" }),
+            },
+         }),
+      );
+      expect(classes(rows)).toEqual(["unexpected"]);
+   });
+
+   it("E5: losing a finding on a source that extends no kept declarer is unexpected", () => {
+      const f = (s: string) => ({
+         code: "persist-not-materializable",
+         message: `m.malloy: #@ persist source "${s}" is not a source Malloy can materialize.`,
+         tier: "malformed",
+      });
+      const rows = diffPlans(
+         snapshot({
+            loadFailed: true,
+            sources: {},
+            findings: [f("s1"), f("s2")],
+         }),
+         snapshot({ loadFailed: true, sources: {}, findings: [f("s1")] }),
+      );
+      expect(classes(rows)).toEqual(["unexpected"]);
+   });
+
+   it("a finding whose tier changed is a difference", () => {
+      const rows = diffPlans(
+         snapshot({
+            findings: [
+               { code: "c", subject: "s", message: "m", tier: "error" },
+            ],
+         }),
+         snapshot({
+            findings: [{ code: "c", subject: "s", message: "m", tier: "info" }],
+         }),
+      );
+      expect(classes(rows)).toEqual(["unexpected", "unexpected"]);
+   });
+
+   it("E3: an advisory about another address is not explained by an E1", () => {
+      const z = source({ name: "z", sourceEntityId: B, compilerKey: B });
+      const rows = diffPlans(
+         snapshot({
+            sources: {
+               ...snapshot().sources,
+               "ext@<pkg>/m.malloy": source({ name: "ext" }),
+               "z@<pkg>/m.malloy": z,
+            },
+            findings: [
+               {
+                  code: "persist-incremental-shared-address",
+                  subject: "z",
+                  message: "unrelated",
+                  tier: "warn",
+               },
+            ],
+         }),
+         snapshot({
+            sources: { ...snapshot().sources, "z@<pkg>/m.malloy": z },
+         }),
+      );
+      expect(classes(rows).sort()).toEqual([
+         "E1_inherited_only_left_plan",
+         "unexpected",
+      ]);
+   });
+
+   it("E1 and a downstream's edge: expected only when the edge moved to the retained source", () => {
+      const d = (dependsOn: string[]) =>
+         source({ name: "d", sourceEntityId: B, compilerKey: B, dependsOn });
+      const base = snapshot({
+         sources: {
+            ...snapshot().sources,
+            "ext@<pkg>/m.malloy": source({ name: "ext" }),
+            "d@<pkg>/m.malloy": d(["ext@<pkg>/m.malloy"]),
+         },
+      });
+      const moved = diffPlans(
+         base,
+         snapshot({
+            sources: {
+               ...snapshot().sources,
+               "d@<pkg>/m.malloy": d(["base@<pkg>/m.malloy"]),
+            },
+         }),
+      );
+      expect(onlyExpected(moved)).toBe(true);
+      expect(classes(moved)).toEqual([
+         "E1_inherited_only_left_plan",
+         "E1_inherited_only_left_plan",
+      ]);
+      const lost = diffPlans(
+         base,
+         snapshot({
+            sources: { ...snapshot().sources, "d@<pkg>/m.malloy": d([]) },
+         }),
+      );
+      expect(onlyExpected(lost)).toBe(false);
+   });
+});
+
+describe("the planner pairing", () => {
+   const e1Shape = () => ({
+      base: snapshot({
+         sources: {
+            "base@<pkg>/m.malloy": source({ name: "base" }),
+            "ext@<pkg>/m.malloy": source({ name: "ext" }),
+         },
+      }),
+      candidate: snapshot(),
+   });
+
+   it("accepts the expected classes only from a v1 base to a v2 candidate", () => {
+      const { base, candidate } = e1Shape();
+      expect(
+         classes(
+            diffAny(
+               { ...base, persistLeg: "v1" },
+               { ...candidate, persistLeg: "v2" },
+            ),
+         ),
+      ).toEqual(["E1_inherited_only_left_plan"]);
+      for (const [b, c] of [
+         ["v1", "v1"],
+         ["v2", "v2"],
+         ["v2", "v1"],
+      ] as const) {
+         const rows = diffAny(
+            { ...base, persistLeg: b },
+            { ...candidate, persistLeg: c },
+         );
+         expect(classes(rows)).toEqual(["unexpected"]);
+         expect(rows[0].detail).toContain("E1_inherited_only_left_plan");
+      }
+   });
+
+   it("reads a snapshot with no persistLeg as v1", () => {
+      const { base, candidate } = e1Shape();
+      const { persistLeg: _omitted, ...older } = base;
+      expect(
+         classes(
+            diffAny(older as PlanSnapshot, { ...candidate, persistLeg: "v2" }),
+         ),
+      ).toEqual(["E1_inherited_only_left_plan"]);
+   });
+
+   it("still finds nothing between equal plans from one planner", () => {
+      expect(diffAny(snapshot(), snapshot())).toEqual([]);
+   });
+});
+
+describe("hand-accepted rows", () => {
+   it("marks a row an entry matches exactly as accepted, and only that row", () => {
+      const rows = [
+         {
+            sourceID: "a",
+            class: "unexpected" as const,
+            detail: "reason moved",
+         },
+         {
+            sourceID: "b",
+            class: "unexpected" as const,
+            detail: "reason moved",
+         },
+      ];
+      const marked = withAccepted(rows, [
+         { sourceID: "a", class: "unexpected", detail: "reason moved" },
+         { sourceID: "b", class: "unexpected", detail: "another text" },
+      ]);
+      expect(marked.map((r) => r.accepted ?? false)).toEqual([true, false]);
+      expect(onlyExpectedOrAccepted(marked)).toBe(false);
+      expect(onlyExpectedOrAccepted(marked.slice(0, 1))).toBe(true);
+   });
+});
+
+describe("settings profiles", () => {
+   it("parses storage= and address-dest=, each optional", () => {
+      expect(parseProfile("storage=off,address-dest=true")).toEqual({
+         storageMode: "off",
+         addressIncludesDestination: true,
+      });
+      expect(parseProfile("storage=write-only")).toEqual({
+         storageMode: "write-only",
+      });
+      expect(parseProfile("")).toEqual({});
+      expect(() => parseProfile("storage=maybe")).toThrow();
+      expect(() => parseProfile("tier=on")).toThrow();
+   });
+});
+
 describe("runPlanDiff", () => {
    it("cannot run against a base checkout whose runner has no --plan-snapshot", async () => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "plan-diff-base-"));
@@ -365,6 +708,7 @@ describe("runPlanDiff", () => {
          );
          const root = path.resolve(import.meta.dir, "../../../../..");
          const result = await runPlanDiff({
+            profile: "storage=write-only,address-dest=true",
             baseRoot: root,
             candidateRoot: root,
             packageDir: pkg,
@@ -372,6 +716,9 @@ describe("runPlanDiff", () => {
          expect(result.rows).toEqual([]);
          expect(result.exitCode).toBe(0);
          expect(result.base.version).toBe(result.candidate.version);
+         // Not vacuous: both sides planned the package's sources.
+         expect(result.base.sources).toBeGreaterThanOrEqual(3);
+         expect(result.candidate.sources).toBe(result.base.sources);
       },
       { timeout: 120000 },
    );

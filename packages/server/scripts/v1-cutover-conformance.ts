@@ -14,14 +14,14 @@
  * input, and 3 when the run itself fails; a `live` row is printed for review,
  * not failed.
  *
- *   bun scripts/v1-cutover-conformance.ts --plan-diff --base-publisher <root> --package <dir> [--json]
+ *   bun scripts/v1-cutover-conformance.ts --plan-diff --base-publisher <root> --package <dir> [--profile <p>] [--allow <file.json>] [--json]
  *
  * plans the package with the base checkout at `<root>` and with this one, and
  * classes each difference in the build plans (see scripts/README.md).
  * Exits 0 when every difference is an expected class, 1 when one is
  * `unexpected`, and 2 when the diff could not run.
  *
- *   bun scripts/v1-cutover-conformance.ts --plan-snapshot --package <dir> --stage <dir>
+ *   bun scripts/v1-cutover-conformance.ts --plan-snapshot --package <dir> --stage <dir> [--profile <p>]
  *
  * prints this checkout's plan of the package as JSON, staged under
  * `<stage>`: the side of a plan-diff each checkout runs.
@@ -42,17 +42,27 @@ import {
    PlanDiffCannotRun,
    runPlanDiff,
 } from "../src/test_helpers/conformance/plan_diff_runner";
-import { planSnapshot } from "../src/test_helpers/conformance/plan_snapshot";
+import {
+   parseProfile,
+   planSnapshot,
+} from "../src/test_helpers/conformance/plan_snapshot";
+import type { AcceptedRow } from "../src/test_helpers/conformance/plan_diff";
 
 const USAGE = `usage:
   bun scripts/v1-cutover-conformance.ts --package <dir> --queries <file.json> [--json]
       Answer each query live and served; one row per query.
-  bun scripts/v1-cutover-conformance.ts --plan-diff --base-publisher <root> --package <dir> [--json]
+  bun scripts/v1-cutover-conformance.ts --plan-diff --base-publisher <root> --package <dir>
+      [--profile storage=<off|write-only|on>,address-dest=<true|false>]
+      [--allow <file.json>] [--json]
       Plan the package with the base Publisher checkout at <root> and with this
-      one, and class each difference (E1..E9 expected, or unexpected). Exits 0
+      one, and class each difference (E1..E10 expected from a v1 to a v2 planner, or unexpected). Exits 0
       when only expected classes differ, 1 on an unexpected difference, 2 when
       the diff could not run. --json prints a list of {sourceID, class, detail}.
-  bun scripts/v1-cutover-conformance.ts --plan-snapshot --package <dir> --stage <dir>
+      --profile is the settings profile both sides plan under (default
+      storage=on). --allow names a JSON list of {sourceID, class, detail} rows
+      accepted by hand: an exactly matching row is marked accepted and does
+      not fail the diff.
+  bun scripts/v1-cutover-conformance.ts --plan-snapshot --package <dir> --stage <dir> [--profile <p>]
       Print this checkout's build plan of the package as JSON (one side of a
       plan-diff).
   bun scripts/v1-cutover-conformance.ts --help`;
@@ -97,7 +107,28 @@ async function planDiffMode(): Promise<never> {
    }
    let result: Awaited<ReturnType<typeof runPlanDiff>>;
    try {
+      const profile = arg("profile");
+      if (profile !== undefined) parseProfile(profile);
+      const allow = arg("allow");
+      const accepted: AcceptedRow[] =
+         allow !== undefined ? JSON.parse(fs.readFileSync(allow, "utf8")) : [];
+      if (
+         !Array.isArray(accepted) ||
+         !accepted.every(
+            (a) =>
+               a &&
+               typeof a.sourceID === "string" &&
+               typeof a.class === "string" &&
+               typeof a.detail === "string",
+         )
+      ) {
+         throw new Error(
+            'the --allow file must be a JSON list of { "sourceID", "class", "detail" }',
+         );
+      }
       result = await runPlanDiff({
+         ...(profile !== undefined ? { profile } : {}),
+         accepted,
          baseRoot,
          candidateRoot: path.resolve(import.meta.dir, "../../.."),
          packageDir,
@@ -120,7 +151,9 @@ async function planDiffMode(): Promise<never> {
       console.log("| sourceID | class | detail |");
       console.log("| --- | --- | --- |");
       for (const r of result.rows) {
-         console.log(`| ${r.sourceID} | ${r.class} | ${r.detail} |`);
+         console.log(
+            `| ${r.sourceID} | ${r.class}${r.accepted ? " (accepted)" : ""} | ${r.detail} |`,
+         );
       }
    }
    process.exit(result.exitCode);
@@ -136,6 +169,9 @@ async function planSnapshotMode(): Promise<never> {
       const snapshot = await planSnapshot({
          packageDir: path.resolve(packageDir),
          stage: path.resolve(stage),
+         ...(arg("profile") !== undefined
+            ? { profile: parseProfile(arg("profile")!) }
+            : {}),
       });
       console.log(JSON.stringify(snapshot, null, 2));
    } catch (error) {
