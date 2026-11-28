@@ -1,8 +1,9 @@
 # Materialization developer experience (design)
 
-Status: design for review. Nothing here is implemented. Every new setting, contract value or
-behaviour change is marked **[sign-off]** and collected in [Decisions for Kyle](#decisions-for-kyle).
-The doc gives phases, dependencies and the critical path, and no effort or calendar estimates.
+Status: decided 2026-11-28. Nothing here is implemented yet. Every new setting, contract value and
+behaviour change is collected in [Decisions](#decisions-decided-2026-11-28); one question stays open
+(the database tier on a DuckLake branch). The doc gives phases, dependencies and the critical path,
+and no effort or calendar estimates.
 
 Author-facing examples follow the authoring rule (#2065): `#(materialize)` for sources, `#@ persist`
 only for named queries and views, `#(rollup)` for metrics, never `#@ preaggregate`.
@@ -56,7 +57,7 @@ then publish as a merge. An earlier draft that wrote tables locally is withdrawn
 root with no listener, print findings, exit 0, 1 or 2) and `GET /health/readiness?strict=true`. It is
 rebased and finished as drafted, plus the summary below.
 
-**One per-source summary [sign-off].** Today what a source will do is spread over the plan's
+**One per-source summary.** Today what a source will do is spread over the plan's
 refusals, the serve verdicts (`mat/serve_verdicts.ts`) and the dry run's `servePath`
 (`withCutoverPaths`, `mat/serve_verdicts.ts:624-697`). One pure function,
 `materializationSummary(pkg)`, reads them and returns one row per materialized item: each
@@ -77,7 +78,7 @@ The one function feeds three surfaces:
 
 **One seam with #1577.** #1577's `--compile-package` is another launch mode that loads without
 serving and exits. Both share one "load, report, exit" entry in `server.ts` (temporary root, config
-pin, exit codes, signals); whichever lands second moves onto it **[sign-off]** on the order.
+pin, exit codes, signals); #1934 lands first and owns it, and #1577 rebases onto it.
 
 ---
 
@@ -88,7 +89,7 @@ readers (`mat/serve/collation/index.ts:24-40`: DuckDB, Postgres, BigQuery, with 
 in `bigquery_build.ts`, fixed by #2049), the contract capture
 (`mat/run/column_contract_capture.ts:125-230`) and the native-type catalog read
 (`mat/run/warehouse_sql.ts:1135`). That code moves behind the connection resource, and the build and
-simulation both call it **[sign-off]**.
+simulation both call it.
 
 **Two operations**, in the `/api/v1` connection resource (`api-doc.v1.yaml`, from #1563). Both are
 GETs; a SQL cost estimate is [deferred](#later-out-of-scope).
@@ -98,7 +99,7 @@ GETs; a SQL cost estimate is [deferred](#later-out-of-scope).
 | Column metadata | `GET …/connections/{c}/schemas/{s}/tables/{t}/column-metadata` | each column's native type and collation, and the database default collation                |
 | Table stats     | `GET …/connections/{c}/schemas/{s}/tables/{t}/stats`           | row count, bytes, last modified. Partitioning and clustering are left out of the first cut |
 
-**The response envelope [sign-off]:** every response carries `method` (`catalog`, `counted`,
+**The response envelope:** every response carries `method` (`catalog`, `counted`,
 `sampled`, `history`, `host`) and `asOf`; a band only where the number is approximate (Postgres
 `reltuples`, not BigQuery's exact catalog count); and an operation a connection cannot answer returns
 `unsupported` with a reason, so there is no capabilities call (Snowflake collation, today).
@@ -113,9 +114,9 @@ GETs; a SQL cost estimate is [deferred](#later-out-of-scope).
   unlike `run-sql`, which returns rows and is recorded as `ungated` (`api-doc.v1.yaml:3297-3310`).
 
 **v0.** The local Publisher calls these in-process. A v0 route is needed only if the proxy forwards
-to a Credible host that does not serve `/api/v1` yet **[sign-off]**. **The agent's entry point** is
+to a Credible host that does not serve `/api/v1` yet. **The agent's entry point** is
 `search_database_schema`, extended, not a new tool: with `tableName` it also returns column metadata
-and table stats **[sign-off]**.
+and table stats.
 
 **Deferred, and what covers each meanwhile:** cardinality at a grain (`approx_count_distinct` through
 `execute_query`); cost basis (the skill asks the author); query history (Credible's workload log, with
@@ -169,7 +170,7 @@ Each query then runs `server/service/model_serving.ts`'s six stages: pin (`:394-
 (`:461`), route (`:622`) over the simulated bindings, govern (`:684`) on the routed answer, run
 (`:927`) and report (`:1212`). Every surface (`execute_query`, reports, data apps, the Console) gets
 the path report, statuses and denials a materialized server would return, plus one field
-**[sign-off]**: `mode` (`simulated`, `local`, `draft` or `published`) on the path report's `servedBy`, on
+`mode` (`simulated`, `local`, `draft` or `published`) on the path report's `servedBy`, on
 each manifest entry and serve verdict, and on each package in `GET /status`. `local` is a watched,
 unpublished package with simulation off, which builds real tables on the author's machine. Path
 reports and statuses are otherwise identical across the four modes, so skills, tools and the Console read one shape. `/status`
@@ -178,7 +179,7 @@ also names a loaded host snapshot's `takenAt`.
 ### 4. Rows come back live
 
 Decided: a query routed to a simulated table runs the caller's live compile. The answer carries the
-table's SQL as `path.servedBy.tableSql` **[sign-off]**: in every mode the SQL that reads the table,
+table's SQL as `path.servedBy.tableSql`: in every mode the SQL that reads the table,
 which under simulation is what would have run.
 
 The run stage already has this branch. A stored read that fails is retried live, governed to live's
@@ -186,14 +187,14 @@ ceiling (`model_serving.ts:1018-1080`, `retryLive` at `:1098-1147`). Simulation 
 construction, with two differences: `servedFrom` stays the routed answer's rather than
 `live_fallback`, and no failure metric is recorded. The rows are correct because served must
 equal live (the R4 invariant). Latency and cost are live's, so the path report carries
-`measuredOn` (`table` or `live`, in every mode) **[sign-off]**, and no skill quotes a simulated
+`measuredOn` (`table` or `live`, in every mode), and no skill quotes a simulated
 latency as the table's.
 
 ### 5. What a simulation cannot see, and how it fills each gap
 
 A simulation cannot read a table that does not exist. It fills each gap from the connection stats
 API and the host snapshot, and labels each fact with `basis` (`exact`, `predicted`,
-`not_knowable_locally`), `method` and, where approximate, a band **[sign-off]**. Nothing is guessed
+`not_knowable_locally`), `method` and, where approximate, a band. Nothing is guessed
 silently.
 
 | Gap                        | How it is filled                                                                                                                                                                                                                                     | Basis                                     |
@@ -214,7 +215,7 @@ never served from, only read as an instructed build reads its `referenceManifest
 
 ### The host snapshot
 
-A new contract with Credible **[sign-off]**: one JSON file, written by Credible's dev command, named
+A new contract with Credible: one JSON file, written by Credible's dev command, named
 by a launch setting, and read at startup and on an explicit reload. It carries only what no
 connection can answer, and no rows or credentials. Collations and table statistics come from the
 connection stats API instead. Its manifest part is in `ManifestReference` shape because it is the
@@ -253,15 +254,15 @@ without watch mode needs `--watch-env <env> --init` once (AGENTS.md line 253). A
 Simulation is a local launch mode, never on a hosted worker, and it writes nothing: no table, no
 manifest commit, no table drop, no ledger entry. The build session is never opened.
 
-**Settings [sign-off].** `simulateMaterialization` (`PUBLISHER_SIMULATE_MATERIALIZATION`,
+**Settings.** `simulateMaterialization` (`PUBLISHER_SIMULATE_MATERIALIZATION`,
 `--simulate-materialization`, `--no-simulate-materialization`, default `false`) and `hostSnapshot`
 (`PUBLISHER_HOST_SNAPSHOT`, `--host-snapshot <path>`, which takes a value and so joins
 `SERVER_VALUE_FLAGS` in `packages/create-malloy-package/src/scaffold.ts`). Both are a variable and a
 flag only, never a file key, so a config that travels to a hosted cell cannot carry them; that
-widens `kind: "launch"` or adds a `fileForbidden` property. A scaffolded `npm start` could turn
-simulation on by default **[sign-off]**.
+is done with a new `fileForbidden` property rather than widening `kind: "launch"`. A scaffolded
+`npm start` turns simulation on by default.
 
-**Refusals [sign-off].**
+**Refusals.**
 
 - Startup fails (`PUBLISHER_INIT_FAILED`) with simulation on and `frozenConfig` on
   (`server/settings/registry/server.ts:11`), or with no watched environment.
@@ -396,7 +397,7 @@ that string only to a named stored upstream.
 
 Items from the earlier journey that still apply; simulation depends only on the first.
 
-- **`servedFrom` and a compact `path` in MCP `execute_query` [sign-off]:** `servedBy` (tier and table,
+- **`servedFrom` and a compact `path` in MCP `execute_query`:** `servedBy` (tier and table,
   or `live`, plus `mode`) and, for a live answer, the first skipped candidate's reason. Nothing in
   `server/mcp/` returns either today, and without it an agent cannot see a simulation's answer.
 - **Refusal messages that name what, why and what to do:** "its string reads were not recorded"
@@ -407,8 +408,8 @@ Items from the earlier journey that still apply; simulation depends only on the 
 - **The CLI, for real builds:** `malloy-pub materialize --wait` prints the summary; `--source <name>`
   is sent as `sourceNames` (today only `forceRefresh` and `reseed`,
   `cli/commands/materializations.ts:113-119`); the `--wait` default rises from 120 s (`:138`) to 900 s;
-  and exit 2 also means an item the run built answers `live` **[sign-off]** (`:150-162`).
-- **Dry run on a frozen server [sign-off]:** a frozen config refuses `?dryRun=true`
+  and exit 2 also means an item the run built answers `live` (`:150-162`).
+- **Dry run on a frozen server:** a frozen config refuses `?dryRun=true`
   (`api-doc.yaml:1516-1518`). A setting lets a frozen hosted worker answer it, so the hosted publish
   can preview on the worker that will serve.
 
@@ -498,56 +499,38 @@ stats API: column metadata ─────────────────�
 
 ---
 
-## Decisions for Kyle
+## Decisions (decided 2026-11-28)
 
-The recommendation is in bold. Already decided, so not listed: validating instead of materializing,
-predicting the host, live rows, refusing every build on a watched package, caching warehouse
-metadata, no new estimation tools, the draft-rung constraints, and the stats API's shape (two GET
-operations, `column-metadata` and `stats`, with `estimate-sql` deferred).
+Already settled before this list: validating instead of materializing, predicting the host, live
+rows, refusing every build on a watched package, caching warehouse metadata, no new estimation tools,
+the draft-rung constraints, and the stats API's shape (two GETs, `column-metadata` and `stats`, with
+`estimate-sql` deferred). Kyle then decided each of the following:
 
-1. **The per-source summary's fields** (name, tier, destination, state, serves, reason, fix, facts).
-   - (a) **As listed, in `--check`, `compile_model` (package scope), `reload_package`, and counts in
-     `get_status`.** (b) Only `--check` and `reload_package`.
-2. **The `--check` / `--compile-package` seam.**
-   - (a) **#1934 lands first and owns the seam; #1577 rebases onto it.** (b) #1577 first.
-3. **The stats envelope and proxy forwarding.**
-   - (a) **`method`, `asOf`, a band only where approximate, and `unsupported` with a reason; a proxy
-     forwards both GETs to Credible, answered with host credentials (`method: "host"`); a v0 route
-     only if Credible lacks `/api/v1`.**
-   - (b) The local Publisher answers through the proxy's `sqlQuery` with its own catalog SQL.
-4. **The agent entry point.**
-   - (a) **Extend `search_database_schema`: with `tableName` it returns column metadata and table
-     stats.** (b) A separate stats tool.
-5. **The host snapshot** (fields above).
-   - (a) **A JSON file written by the dev command, named by `hostSnapshot`, read at startup and on
-     reload, with manifest entries in `ManifestReference` shape.**
-   - (b) A Publisher route the dev command POSTs it to.
-   - (c) Publisher fetches it from a host URL.
-6. **The settings and the guard's codes.**
-   - (a) **`simulateMaterialization` and `hostSnapshot` via a new `fileForbidden` property;
-     `simulation-manifest-bound`; 409 `SIMULATION_ACTIVE`; startup refusal with `frozenConfig` or no
-     watched environment; no loopback check.**
-   - (b) The same, filed under `kind: "launch"`, widening its meaning.
-   - (c) Simulation implied by `--watch-env`, with no setting.
-7. **Scaffolded `npm start`.**
-   - (a) **Turns simulation on: it writes nothing and acts only on watched packages.** (b) Off, keeping
-     local builds by default.
-8. **The simulated answer's fields, on every surface.**
-   - (a) **One `mode` field (`simulated | local | draft | published`; `local` for real tables a watched package builds with simulation off, decided) on `servedBy`, entries, verdicts and each
-     `/status` package, with shapes otherwise identical across modes; `tableSql` and `measuredOn`
-     (`table | live`) in every mode; each gap fact with `basis`, `method` and a band where approximate; build SQL reported `unvalidated` until a real build; and MCP
-     `execute_query` returning `servedFrom` and a compact `path` (`servedBy`, `mode`, first
-     skipped reason).**
-   - (b) A simulation-only flag and `/status` block, and the full path report on MCP.
-9. **An estimate query that returns more than one row.**
-   - (a) **A skill rule only.** (b) Also an optional warning on the reply when the caller marks the
-     query as an estimate.
-10. **Where the validate-before-publish workflow lives.**
-    - (a) **A section of `malloy-materialization`, entered from `malloy-modeling` and
-      `malloy-publish`; the scaffolder writes no workflow entry.**
-    - (b) The same, and the scaffolder also declares a `validate-materializations` package workflow.
-11. **CLI "built but not served".**
-    - (a) **Exit 2 when an item the run built answers `live`.** (b) A new exit code 3.
-12. **Dry run on a frozen server.**
-    - (a) **A setting lets a frozen server answer `?dryRun=true`.** (b) Keep refusing; the control
-      plane dry-runs on an unfrozen worker.
+1. **Summary:** `materializationSummary` with the fields above, in `--check`, `compile_model`
+   (package scope) and `reload_package`, with counts in `get_status`.
+2. **Seam:** #1934 lands first and owns the "load, report, exit" seam; #1577 rebases onto it.
+3. **Stats envelope and forwarding:** `method`, `asOf`, a band only where approximate, `unsupported`
+   with a reason; a proxy forwards both GETs to Credible, answered with host credentials
+   (`method: "host"`); a v0 route only if Credible lacks `/api/v1`.
+4. **Agent entry point:** `search_database_schema` extended to return column metadata and table stats
+   with `tableName`, so there is no new tool.
+5. **Host snapshot:** a JSON file written by the dev command, named by `hostSnapshot`, read at startup
+   and on reload, with manifest entries in `ManifestReference` shape.
+6. **Settings and guard:** `simulateMaterialization` and `hostSnapshot`, variable and flag only, via a
+   new `fileForbidden` property; `simulation-manifest-bound`; 409 `SIMULATION_ACTIVE`; startup refusal
+   with `frozenConfig` or no watched environment; no loopback check, since nothing is written.
+7. **Scaffolded `npm start`:** turns simulation on, since it writes nothing and acts only on watched
+   packages.
+8. **Answer fields:** one `mode` (`simulated | local | draft | published`) on `servedBy`, entries,
+   verdicts and each `/status` package, with shapes otherwise identical; `tableSql` and `measuredOn`
+   in every mode; `basis`, `method` and a band on each gap fact; build SQL `unvalidated` until a real
+   build; MCP `execute_query` returns `servedFrom` and a compact `path`.
+9. **Estimate query returning more than one row:** a skill rule only.
+10. **Workflow:** a section of `malloy-materialization`, entered from `malloy-modeling` and
+    `malloy-publish`; the scaffolder writes no workflow entry.
+11. **CLI built but not served:** exit 2.
+12. **Frozen server:** a setting lets it answer `?dryRun=true`, so a hosted publish can preview on
+    the worker that will serve.
+
+**Open:** the database tier has no DuckLake branch (see
+[Next rung](#next-rung-a-draft-on-a-branch-future)).
