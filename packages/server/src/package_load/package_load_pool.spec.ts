@@ -37,6 +37,7 @@ import {
    getPackageLoadSchemaCacheBytes,
    getPackageLoadWorkerCount,
    handleWorkerLog,
+   setRefusedReadBaseMsForTests,
 } from "./package_load_pool";
 import { PACKAGE_LOAD_PROTOCOL_VERSION } from "./protocol";
 import { PackageLoadProtocolError } from "./protocol_decode";
@@ -903,6 +904,112 @@ source: orders is duckdb.table('shared_t') extend {
          duckdb.fetchSchemaForTables = realFetch;
          await tearDown();
       }
+   }, 30_000);
+
+   /**
+    * Four models, each over its own table, and a connection that answers
+    * each table's first `refusals` reads with `message`, then reads it.
+    * Retries wait 1 ms. Returns how many times each table was read.
+    */
+   async function loadRefused(message: string, refusals: number) {
+      for (let i = 0; i < 4; i++) {
+         fs.writeFileSync(
+            path.join(tempDir, `m${i}.malloy`),
+            `source: s${i} is duckdb.table('refused_t${i}')\n`,
+         );
+      }
+      const restoreDelay = setRefusedReadBaseMsForTests(1);
+      const { duckdb, load, tearDown } = await setUp(() => Promise.resolve(), {
+         jobTimeoutMs: 60_000,
+      });
+      for (let i = 0; i < 4; i++) {
+         await duckdb.runSQL(
+            `create or replace table refused_t${i} as select ${i} as a`,
+         );
+      }
+      const realFetch = duckdb.fetchSchemaForTables.bind(duckdb);
+      const reads = new Map<string, number>();
+      duckdb.fetchSchemaForTables = async (tables, options) => {
+         const refused: Record<string, string> = {};
+         const readable: Record<string, string> = {};
+         for (const [key, p] of Object.entries(tables)) {
+            const n = (reads.get(p) ?? 0) + 1;
+            reads.set(p, n);
+            if (n <= refusals) refused[key] = message;
+            else readable[key] = p;
+         }
+         const read = await realFetch(readable, options);
+         return {
+            schemas: read.schemas,
+            errors: { ...read.errors, ...refused },
+         };
+      };
+      try {
+         const outcome = await loadOutcomeOrThrow(load(false)).then(
+            (o) => ({ ok: o }),
+            (err: unknown) => ({ err }),
+         );
+         return { outcome, reads };
+      } finally {
+         duckdb.fetchSchemaForTables = realFetch;
+         restoreDelay();
+         await tearDown();
+      }
+   }
+
+   const REFUSED =
+      "Error fetching schema for refused: (EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15";
+
+   it("reads again a table the database refused at once, and loads once it reads", async () => {
+      const { outcome, reads } = await loadRefused(REFUSED, 2);
+      expect("ok" in outcome).toBe(true);
+      const ok = (
+         outcome as { ok: { models: { compilationError?: unknown }[] } }
+      ).ok;
+      expect(ok.models).toHaveLength(4);
+      for (const model of ok.models) {
+         expect(model.compilationError).toBeUndefined();
+      }
+      for (const n of reads.values()) expect(n).toBeLessThanOrEqual(3);
+   }, 30_000);
+
+   it("stops a load as busy after three retries of a refused read, never more", async () => {
+      const { outcome, reads } = await loadRefused(REFUSED, Infinity);
+      const err = (outcome as { err?: unknown }).err;
+      expect(err).toBeInstanceOf(DatabaseBusyError);
+      expect(
+         internalErrorToHttpError(err as Error, { log: false }).status,
+      ).toBe(503);
+      // The first read and three retries; a load stopped as busy reads no more.
+      expect(Math.max(...reads.values())).toBe(4);
+   }, 30_000);
+
+   it("does not read again a table whose read already waited", async () => {
+      const { outcome, reads } = await loadRefused(
+         "Connection 'duckdb' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
+         Infinity,
+      );
+      expect((outcome as { err?: unknown }).err).toBeInstanceOf(
+         DatabaseBusyError,
+      );
+      expect(Math.max(...reads.values())).toBe(1);
+   }, 30_000);
+
+   it("fails a dropped session as before once its retries are spent, not as busy", async () => {
+      const { outcome, reads } = await loadRefused(
+         "Error fetching schema for refused: Connection terminated unexpectedly",
+         Infinity,
+      );
+      expect("ok" in outcome).toBe(true);
+      const ok = (
+         outcome as {
+            ok: { models: { compilationError?: { message: string } }[] };
+         }
+      ).ok;
+      expect(ok.models[0].compilationError?.message).toContain(
+         "Connection terminated unexpectedly",
+      );
+      expect(Math.max(...reads.values())).toBe(4);
    }, 30_000);
 
    it("still fails a load whose table is missing as a compile error, not as a busy database", async () => {

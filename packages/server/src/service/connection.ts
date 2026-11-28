@@ -47,7 +47,7 @@ import { createHash } from "crypto";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import type { PoolConfig } from "pg";
+import type { Client, PoolClient, PoolConfig } from "pg";
 import { components } from "../api";
 import { ConnectionOrigin, getPostgresPoolMax } from "../config";
 import {
@@ -1246,6 +1246,37 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
          // Identifies these sessions in the database's pg_stat_activity.
          application_name: "malloy-publisher",
       };
+   }
+
+   /**
+    * A session from the pool, shaped as the client Malloy's `.sql()` schema
+    * read (`fetchSelectSchema`) asks `getClient()` for. The base opens a
+    * session of its own there, outside the pool: past the pool's session cap
+    * and its connect timeout. Nothing else in a pooled connection calls
+    * `getClient()`. `end()` destroys the session, as `maxUses: 1` would.
+    */
+   protected async getClient(): Promise<Client> {
+      const pool = await this.getPool();
+      let held: PoolClient | undefined;
+      const client = {
+         connect: async () => {
+            held = await pool.connect();
+            // pg-pool drops its own listener while a session is checked out;
+            // an unheard `error` (the database ending the session between
+            // two of the read's queries) would end the process.
+            held.on("error", () => undefined);
+         },
+         query: (...args: unknown[]) =>
+            (held as unknown as { query(...a: unknown[]): unknown }).query(
+               ...args,
+            ),
+         end: async () => {
+            held?.release(true);
+            held = undefined;
+         },
+         on: () => client,
+      };
+      return client as unknown as Client;
    }
 
    // The base class runs every pool checkout through withTlsHint, so this is

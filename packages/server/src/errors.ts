@@ -1659,23 +1659,46 @@ export class DatabaseBusyError extends ServiceUnavailableError {
 }
 
 /**
+ * Text a database reports when it refused a read at once for lack of room
+ * (sessions, memory): a read moments later can pass, so a load retries it
+ * ({@link databaseRefusedRead}) before calling the database busy.
+ */
+const DATABASE_REFUSED_MARKERS = [
+   // Postgres: the lock table filled up under concurrent reads.
+   "out of shared memory",
+   // Postgres: max_connections reached.
+   "sorry, too many clients already",
+   "remaining connection slots are reserved",
+   // MySQL: max_connections reached.
+   "Too many connections",
+   // A session-mode pooler in front of Postgres (Supavisor): every one of
+   // its sessions is taken.
+   "EMAXCONNSESSION",
+] as const;
+
+/**
+ * Text a connection reports when its database was busy after the read had
+ * already waited: retrying would only wait again, so the load stops at once.
+ */
+const DATABASE_WAITED_MARKERS = [
+   // This server's own per-connection session cap (ConnectionPoolExhaustedError),
+   // after its 30 s wait for a free session.
+   "has no free database session",
+   // Postgres: the connection's statement_timeout cancelled the read.
+   "canceling statement due to statement timeout",
+   // The pooler waited for a free session and gave up.
+   "ECHECKOUTTIMEOUT",
+] as const;
+
+/**
  * Text a connection reports when its database is reachable but has no
  * capacity for a read right now, each a condition a later attempt can clear.
  * A missing table, a refused credential or bad SQL is not here: those are the
  * package's or the connection's to fix, and still fail the load as before.
  */
 const DATABASE_BUSY_MARKERS = [
-   // This server's own per-connection session cap (ConnectionPoolExhaustedError).
-   "has no free database session",
-   // Postgres: the lock table filled up under concurrent reads.
-   "out of shared memory",
-   // Postgres: the connection's statement_timeout cancelled the read.
-   "canceling statement due to statement timeout",
-   // Postgres: max_connections reached.
-   "sorry, too many clients already",
-   "remaining connection slots are reserved",
-   // MySQL: max_connections reached.
-   "Too many connections",
+   ...DATABASE_REFUSED_MARKERS,
+   ...DATABASE_WAITED_MARKERS,
 ] as const;
 
 /** The marker `message` carries when its database was busy, or undefined. */
@@ -1684,6 +1707,21 @@ export function databaseBusyMarker(
 ): string | undefined {
    if (!message) return undefined;
    return DATABASE_BUSY_MARKERS.find((marker) => message.includes(marker));
+}
+
+/**
+ * Whether a schema read that failed with `message` is worth reading again
+ * after a short wait: the database refused it at once for lack of room, or
+ * dropped the session mid-read. A read that still fails after the retries
+ * is a busy database ({@link databaseBusyMarker}), except a dropped session,
+ * which then fails as it would have (a misconfigured host must stay visible).
+ */
+export function databaseRefusedRead(message: string | undefined): boolean {
+   if (!message) return false;
+   return (
+      DATABASE_REFUSED_MARKERS.some((marker) => message.includes(marker)) ||
+      message.includes("Connection terminated unexpectedly")
+   );
 }
 
 /**

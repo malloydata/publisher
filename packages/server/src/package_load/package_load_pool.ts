@@ -46,7 +46,11 @@ import { Worker } from "node:worker_threads";
 import { dirname, join } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 
-import { DatabaseBusyError, databaseBusyMarker } from "../errors";
+import {
+   DatabaseBusyError,
+   databaseBusyMarker,
+   databaseRefusedRead,
+} from "../errors";
 import { logger } from "../logger";
 import { recordUnhandledRejection } from "../process_safety";
 import { ImportOutsidePackageError } from "../utils";
@@ -997,6 +1001,50 @@ export class PackageLoadPool {
       };
    }
 
+   /**
+    * `read` of `tables`, with each table the database refused at once
+    * ({@link databaseRefusedRead}) read again, at most
+    * {@link REFUSED_READ_RETRIES} times, after a growing random wait. Longer
+    * waits are the caller's to make, by retrying the whole load later, so
+    * retries never stack. Stops early when the job ends or another read
+    * already found its database busy.
+    */
+   private async retryingRefusedReads(
+      ctx: JobContext,
+      tables: Record<string, string>,
+      read: (tables: Record<string, string>) => Promise<{
+         schemas: Record<string, unknown>;
+         errors: Record<string, string>;
+      }>,
+   ): Promise<{
+      schemas: Record<string, unknown>;
+      errors: Record<string, string>;
+   }> {
+      const result = await read(tables);
+      const running = () =>
+         this.jobs.get(ctx.jobId) === ctx && ctx.databaseBusy === undefined;
+      for (let attempt = 0; attempt < REFUSED_READ_RETRIES; attempt++) {
+         const refused = Object.keys(result.errors).filter((key) =>
+            databaseRefusedRead(result.errors[key]),
+         );
+         if (refused.length === 0 || !running()) break;
+         await sleep(refusedReadDelayMs(attempt));
+         if (!running()) break;
+         const again = await read(
+            Object.fromEntries(refused.map((key) => [key, tables[key]])),
+         );
+         for (const key of refused) {
+            if (again.schemas[key] !== undefined) {
+               result.schemas[key] = again.schemas[key];
+               delete result.errors[key];
+            } else if (again.errors[key] !== undefined) {
+               result.errors[key] = again.errors[key];
+            }
+         }
+      }
+      return result;
+   }
+
    private async handleConnectionMetadata(
       pw: PoolWorker,
       msg: ConnectionMetadataRequest,
@@ -1191,16 +1239,20 @@ export class PackageLoadPool {
             msg.connectionName,
          );
          const options = buildFetchOptions(msg.options);
-         const result =
-            options.refreshTimestamp !== undefined &&
-            ctx.refreshRequestedAt !== undefined
-               ? await this.refetchTables(
-                    conn,
-                    msg.tables,
-                    options,
-                    ctx.refreshRequestedAt,
-                 )
-               : await conn.fetchSchemaForTables(msg.tables, options);
+         const result = await this.retryingRefusedReads(
+            ctx,
+            msg.tables,
+            (tables) =>
+               options.refreshTimestamp !== undefined &&
+               ctx.refreshRequestedAt !== undefined
+                  ? this.refetchTables(
+                       conn,
+                       tables,
+                       options,
+                       ctx.refreshRequestedAt,
+                    )
+                  : conn.fetchSchemaForTables(tables, options),
+         );
          this.noteDatabaseBusy(
             ctx,
             msg.connectionName,
@@ -1307,36 +1359,59 @@ export class PackageLoadPool {
          >[0];
          const options = buildFetchOptions(msg.options);
          const requestedAt = ctx.refreshRequestedAt;
-         let result: { structDef?: unknown; error?: string };
-         if (
-            options.refreshTimestamp !== undefined &&
-            requestedAt !== undefined
-         ) {
-            const key = sqlKey(sentence.connection, sentence.selectStr);
-            const answers = await this.sqlRefetches.fetch(
-               conn,
-               [key],
-               requestedAt,
-               async () =>
-                  new Map([
-                     [
-                        key,
-                        (await conn.fetchSchemaForSQLStruct(
-                           sentence,
-                           options,
-                        )) as {
-                           structDef?: SQLSourceDef;
-                           error?: string;
-                        },
-                     ],
-                  ]),
-            );
-            result = answers.get(key) ?? {
-               error: "No schema returned for the SQL",
-            };
-         } else {
-            result = await conn.fetchSchemaForSQLStruct(sentence, options);
-         }
+         const readSql = async (): Promise<{
+            structDef?: unknown;
+            error?: string;
+         }> => {
+            let result: { structDef?: unknown; error?: string };
+            if (
+               options.refreshTimestamp !== undefined &&
+               requestedAt !== undefined
+            ) {
+               const key = sqlKey(sentence.connection, sentence.selectStr);
+               const answers = await this.sqlRefetches.fetch(
+                  conn,
+                  [key],
+                  requestedAt,
+                  async () =>
+                     new Map([
+                        [
+                           key,
+                           (await conn.fetchSchemaForSQLStruct(
+                              sentence,
+                              options,
+                           )) as {
+                              structDef?: SQLSourceDef;
+                              error?: string;
+                           },
+                        ],
+                     ]),
+               );
+               result = answers.get(key) ?? {
+                  error: "No schema returned for the SQL",
+               };
+            } else {
+               result = await conn.fetchSchemaForSQLStruct(sentence, options);
+            }
+            return result;
+         };
+         // As one table of one read, so it retries the same way.
+         const read = await this.retryingRefusedReads(
+            ctx,
+            { sql: "" },
+            async () => {
+               const r = await readSql();
+               const errors: Record<string, string> = {};
+               const schemas: Record<string, unknown> = {};
+               if (r.error !== undefined) errors.sql = r.error;
+               else schemas.sql = r.structDef;
+               return { schemas, errors };
+            },
+         );
+         const result: { structDef?: unknown; error?: string } =
+            read.errors.sql !== undefined
+               ? { error: read.errors.sql }
+               : { structDef: read.schemas.sql };
          this.noteDatabaseBusy(ctx, msg.connectionName, [result.error]);
          if (result.error !== undefined) {
             reply({
@@ -1413,6 +1488,35 @@ let lastRefreshTimestamp = 0;
 function nextRefreshTimestamp(): number {
    lastRefreshTimestamp = Math.max(Date.now() + 1, lastRefreshTimestamp + 1);
    return lastRefreshTimestamp;
+}
+
+/** How many times a load reads again a schema read the database refused. */
+const REFUSED_READ_RETRIES = 3;
+
+/** The first retry's longest wait; each later retry's doubles it. */
+let refusedReadBaseMs = 500;
+
+/** Set {@link refusedReadBaseMs}; returns a restore. */
+export function setRefusedReadBaseMsForTests(ms: number): () => void {
+   const before = refusedReadBaseMs;
+   refusedReadBaseMs = ms;
+   return () => {
+      refusedReadBaseMs = before;
+   };
+}
+
+/**
+ * The wait before retry `attempt` (from 0): between half and all of a
+ * ceiling that doubles each attempt, so loads refused together do not come
+ * back together.
+ */
+function refusedReadDelayMs(attempt: number): number {
+   const ceiling = refusedReadBaseMs * 2 ** attempt;
+   return ceiling / 2 + Math.random() * (ceiling / 2);
+}
+
+function sleep(ms: number): Promise<void> {
+   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function errorText(error: unknown): string {

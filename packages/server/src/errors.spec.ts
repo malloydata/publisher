@@ -14,6 +14,7 @@ import {
    ConnectionFailedError,
    ConnectionPoolExhaustedError,
    databaseBusyMarker,
+   databaseRefusedRead,
    InvalidArgumentError,
    MaterializationEligibilityError,
    TableOwnershipError,
@@ -942,5 +943,46 @@ describe("databaseBusyMarker", () => {
       ]) {
          expect(databaseBusyMarker(message)).toBeUndefined();
       }
+   });
+});
+
+describe("databaseRefusedRead", () => {
+   it("reads again what the database refused at once, or a session it dropped", () => {
+      for (const message of [
+         "out of shared memory",
+         "sorry, too many clients already",
+         "remaining connection slots are reserved for non-replication superuser connections",
+         "Too many connections",
+         "(EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15",
+         "Connection terminated unexpectedly",
+      ]) {
+         expect(databaseRefusedRead(message)).toBe(true);
+      }
+   });
+
+   it("does not read again what already waited, or what the package must fix", () => {
+      for (const message of [
+         "Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s.",
+         "canceling statement due to statement timeout",
+         "(ECHECKOUTTIMEOUT) checkout timeout",
+         'relation "etl.persons" does not exist',
+         'password authentication failed for user "reader"',
+         undefined,
+         "",
+      ]) {
+         expect(databaseRefusedRead(message)).toBe(false);
+      }
+   });
+
+   it("calls a pooler's refusals busy, and a dropped session not", () => {
+      expect(databaseBusyMarker("(EMAXCONNSESSION) max clients")).toBe(
+         "EMAXCONNSESSION",
+      );
+      expect(databaseBusyMarker("(ECHECKOUTTIMEOUT) checkout timeout")).toBe(
+         "ECHECKOUTTIMEOUT",
+      );
+      expect(
+         databaseBusyMarker("Connection terminated unexpectedly"),
+      ).toBeUndefined();
    });
 });
