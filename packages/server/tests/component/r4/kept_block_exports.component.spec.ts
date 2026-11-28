@@ -297,6 +297,18 @@ ${ACTIVITY_OVER(`import { activity_base } from "base.malloy"`)}`,
       queries: ALL_THREE,
       expect: "served_copy",
    },
+   "a declared base imported under another name": {
+      files: {
+         "real.malloy": `source: trips is duckdb.table('activity.csv') extend { measure: n is count() }\n`,
+         "activity.malloy": `import { t is trips } from "real.malloy"
+
+#(materialize) name="activity_t"
+source: activity is t extend { except: user_id }
+`,
+      },
+      queries: NO_JOIN,
+      expect: "served_copy",
+   },
 };
 
 describe("kept blocks and declared bases across exporting files", () => {

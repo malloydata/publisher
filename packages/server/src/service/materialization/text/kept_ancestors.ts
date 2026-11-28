@@ -98,19 +98,23 @@ function declaredName(sourceID: string): string | undefined {
  * Whether the declaration at `child` names `ancestor` as its whole base, in
  * the text: by its own name, or by one of its renames, each of which the
  * text declares as a bare rename (`<alias> is <next>`, no `extend`), down to
- * the ancestor's name.
+ * the ancestor's name, or by a name the file binds to the ancestor's
+ * declaration (`bindsAncestor`: a renaming import, `import { t is trips }`).
  */
 function namesAncestor(
    text: string,
    child: KeptRange,
    ancestor: KeptAncestor,
+   bindsAncestor: (name: string) => boolean,
 ): boolean {
    const aliases = new Map(
       (ancestor.aliases ?? []).map((a) => [declaredName(a.sourceID), a]),
    );
    let named = declaredBaseName(text, child);
    for (let hops = 0; named !== undefined && hops <= aliases.size; hops++) {
-      if (named === declaredName(ancestor.sourceID)) return true;
+      if (named === declaredName(ancestor.sourceID) || bindsAncestor(named)) {
+         return true;
+      }
       const alias = aliases.get(named);
       if (!alias) return false;
       const from = offsetOf(text, alias.range.start);
@@ -360,7 +364,17 @@ export function confirmedAncestors(
       ) {
          break;
       }
-      if (!namesAncestor(childText, child, ancestor)) break;
+      const declared = splitSourceID(ancestor.sourceID);
+      const bindsAncestor = (name: string) => {
+         const b = fileScope(childText, childURL, fileText)?.bindings.get(name);
+         return (
+            !!b &&
+            !!declared &&
+            b.name === declared.name &&
+            sameFile(b.file, declared.url)
+         );
+      };
+      if (!namesAncestor(childText, child, ancestor, bindsAncestor)) break;
       const from = offsetOf(text, ancestor.range.start);
       const to = offsetOf(text, ancestor.range.end);
       if (from < 0 || to < from) break;
