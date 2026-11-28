@@ -26,6 +26,16 @@ function pgRows(
    return io.rows(`SELECT row_to_json(t) AS row FROM (${sql}) t`);
 }
 
+/**
+ * Whether `err` is Postgres refusing `pg_collation_for` of a type that takes
+ * no collation (a `bytea`, an `interval`): SQLSTATE 42804, "collations are
+ * not supported by type ...". The one failure that is about a column, not
+ * the database, so the only one worth reading again column by column.
+ */
+export function isUncollatableType(err: unknown): boolean {
+   return (err as { code?: unknown } | undefined)?.code === "42804";
+}
+
 /** The Postgres database's default collation, as {@link postgresJudged} reads it. */
 async function postgresDefaultCollation(io: CatalogIO): Promise<Collation> {
    const [row] = await pgRows(

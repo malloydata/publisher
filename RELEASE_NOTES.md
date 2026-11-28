@@ -21,6 +21,16 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — a package load sends far fewer collation reads to Postgres
+
+**[fix] Reading how Postgres sources compare strings no longer opens a database session per statement.** Since 0.18.1, every package load reads the collation of each string field of each Postgres source. Each model of a package read every source it could see, imported ones included, and each statement opened its own session. One package with 7 models over 29 shared sources opened about 300 sessions per load instead of about 30. When a batch of columns failed for any reason, including a refused connection, it was sent again one column at a time. Every failure was discarded without a log line. Now:
+- a package's models read together, over one session per connection, one statement at a time, and a statement two models send reaches the database once;
+- a batch is read again column by column only when a column's type takes no collation (a `bytea` or an `interval`). Any other failure leaves those fields unknown, and comparisons over them answer live, as before;
+- failed reads are logged, one warning per connection per load, with counts by error code;
+- unloading a package stops its reads.
+
+**Who is affected:** packages over Postgres, most of all ones with many models importing shared sources. **What to do:** nothing.
+
 ## [Unreleased] — a null test through a string-keyed join is served from storage, and a nondeterministic join key is no longer served wrong
 
 **[fix] A source whose row filter tests a string for null through a join is served from its stored table.** For example, `pipeline_now is deals extend { where: is_open }`, where `is_open is first_close.close_type is null` is read through a join on a string key, over a stored query-shaped source. It answered live with `served_copy_not_served` ("the query's source scopes its rows by a column a stored table does not compare as its source does"). The collation check treated every non-string field of a query-shaped source as one it could not follow, including a dimension declared in the source's own `extend { … }`, whose expression reads columns it does judge. It now follows such a field. **Who is affected:** stored query-shaped sources filtered by a dimension their `extend` declares. **What to do:** nothing.

@@ -180,6 +180,7 @@ import {
 } from "./materialization/serve/storage_bindings";
 import type { MaterializePlan } from "./materialization/domain/table_plans";
 import { RollupVariantServe } from "./materialization/serve/rollup_variants";
+import type { CapabilityReadRound } from "./materialization";
 import {
    planSourceRollups,
    rollupGateEnforcedAtRead,
@@ -392,6 +393,7 @@ export class Model {
               load: (query: string) => QueryMaterializer;
               connection: (name: string) => Promise<Connection>;
               givens?: Record<string, unknown>;
+              round?: CapabilityReadRound;
            },
         ) => Promise<void>)
       | undefined;
@@ -3169,13 +3171,13 @@ export class Model {
    /**
     * Read this model's tables now, so their warnings exist before any query:
     * the stored columns' types, and, when it is enabled, the served copy's
-    * compile.
+    * compile. `round` is as {@link refreshStringCapabilities} takes it.
     */
-   public async prepareServedCopy(): Promise<void> {
+   public async prepareServedCopy(round?: CapabilityReadRound): Promise<void> {
       // Each source's chain, for the path report: recorded once per
       // compile, so a query looks its source's up.
       this.sourceChains();
-      await this.refreshStringCapabilities();
+      await this.refreshStringCapabilities(round);
       const snapshot = this.servingSnapshot();
       await this.prepareServedCopyOver(snapshot);
       await this.recordScopeFactsOver(snapshot);
@@ -3196,9 +3198,12 @@ export class Model {
     * keep it with the model's runtime, for read admission's lookups
     * (`serve/source_capability.ts`). Every bind commit calls it, so a
     * collation altered in the warehouse is seen at the next bind. Never
-    * throws; a model with no compile reads nothing.
+    * throws; a model with no compile reads nothing. `round` shares the
+    * package's sessions and answers with its other models' reads.
     */
-   public async refreshStringCapabilities(): Promise<void> {
+   public async refreshStringCapabilities(
+      round?: CapabilityReadRound,
+   ): Promise<void> {
       const refresh = this.stringCapabilityReader;
       const materializer = this.modelMaterializer;
       const load =
@@ -3220,6 +3225,7 @@ export class Model {
             load,
             connection: (name) => runtime.connections.lookupConnection(name),
             givens: placeholderGivens(this.givens),
+            ...(round ? { round } : {}),
          });
       } catch (err) {
          logger.warn(

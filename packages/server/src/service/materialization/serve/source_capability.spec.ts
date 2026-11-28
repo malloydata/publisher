@@ -6,11 +6,15 @@ import { PostgresConnection } from "@malloydata/db-postgres";
 import {
    type Connection,
    type ModelDef,
+   Runtime,
    SingleConnectionRuntime,
 } from "@malloydata/malloy";
+import { EnvironmentPooledPostgresConnection } from "../../connection";
+import { testFileURL } from "../../../test_helpers/test_file_url";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { sqlProjects } from "./collation/bigquery";
 import {
+   CapabilityReadRound,
    fieldKey,
    irSql,
    MAX_JOIN_DEPTH,
@@ -221,5 +225,157 @@ describe.skipIf(!url)("a Postgres source's capability", () => {
             `ALTER TABLE cap_t ALTER COLUMN c_def TYPE text COLLATE "default"`,
          );
       }
+   });
+
+   /**
+    * A package whose `count` models each import the same five sources over
+    * one table with a `bytea` column, as a load reads them: every model at
+    * once, on Publisher's own pooled connection (one session per query).
+    */
+   async function packageOver(connection: Connection, count: number) {
+      await connection.runSQL("DROP TABLE IF EXISTS cap_pkg");
+      await connection.runSQL(
+         'CREATE TABLE cap_pkg (id int, a text COLLATE "C", b text, bin bytea)',
+      );
+      const files: Record<string, string> = {
+         "base.malloy": [1, 2, 3, 4, 5]
+            .map(
+               (i) =>
+                  `source: s${i} is pg.table('public.cap_pkg') extend { primary_key: id dimension: d${i} is concat(a, '${i}') }`,
+            )
+            .join("\n"),
+      };
+      const names = Array.from({ length: count }, (_, m) => `m${m}.malloy`);
+      for (const n of names) {
+         files[n] =
+            `import "base.malloy"\nsource: x is s1 extend { dimension: e is upper(b) }`;
+      }
+      const runtime = new Runtime({
+         urlReader: {
+            readURL: async (u: URL) => files[u.pathname.split("/").pop()!],
+         },
+         connection,
+      });
+      return Promise.all(
+         names.map(async (n) => {
+            const m = runtime.loadModel(new URL(testFileURL("pkg", n)));
+            return {
+               modelDef: (await m.getModel())._modelDef as ModelDef,
+               load: (q: string) => m.loadQuery(q),
+            };
+         }),
+      );
+   }
+
+   it("reads a load's models over one session, each statement once", async () => {
+      const pooled = new EnvironmentPooledPostgresConnection({
+         name: "pg",
+         connectionString: url!,
+      });
+      try {
+         const conn = pooled as unknown as Connection;
+         const models = await packageOver(conn, 4);
+         const pool = await (
+            pooled as unknown as {
+               getPool(): Promise<{ on(e: string, f: () => void): void }>;
+            }
+         ).getPool();
+         let sessions = 0;
+         pool.on("connect", () => sessions++);
+         const round = new CapabilityReadRound();
+         const caps = await Promise.all(
+            models.map((m) =>
+               readStringCapabilities({
+                  ...m,
+                  connection: async () => conn,
+                  round,
+               }),
+            ),
+         );
+         // A `bytea` is read alone after its batch fails: expected, not reported.
+         expect(round.end()).toEqual([]);
+         // Unshared, these four models opened 156 sessions.
+         expect(sessions).toBe(1);
+         for (const c of caps) {
+            const f = c.sources.get("s1")!.fields;
+            expect(f.get(fieldKey(["a"]))?.collation).toBe("binary");
+            expect(f.get(fieldKey(["b"]))?.collation).toBe("deterministic");
+            expect(f.get(fieldKey(["bin"]))?.collation).toBe("unknown");
+            expect(
+               c.sources.get("x")!.fields.get(fieldKey(["e"]))?.collation,
+            ).toBe("deterministic");
+            expect(c.connections.get("pg")?.defaultCollation).toBe(
+               "deterministic",
+            );
+         }
+      } finally {
+         await pooled.runSQL("DROP TABLE IF EXISTS cap_pkg").catch(() => {});
+         await pooled.close();
+      }
+   });
+
+   /**
+    * `pg`, but every statement the reads send fails with `code`, counted:
+    * the database refusing, without a database to refuse.
+    */
+   function failingWith(code: string) {
+      const sent: string[] = [];
+      const connection = {
+         dialectName: "postgres",
+         runSQL: async (sql: string) => {
+            sent.push(sql);
+            throw Object.assign(new Error("refused"), { code });
+         },
+      } as unknown as Connection;
+      return { connection, sent };
+   }
+
+   it("reads a batch again column by column only when a column's type takes no collation", async () => {
+      const [m] = await packageOver(pg as unknown as Connection, 1);
+      // Too many clients: one statement per source, and the two defaults.
+      const busy = failingWith("53300");
+      const round = new CapabilityReadRound();
+      const caps = await readStringCapabilities({
+         ...m,
+         connection: async () => busy.connection,
+         round,
+      });
+      const sources = caps.sources.size;
+      expect(busy.sent).toHaveLength(sources + 2);
+      expect(round.end()).toEqual([
+         {
+            connection: "pg",
+            statements: sources + 2,
+            failed: sources + 2,
+            codes: { "53300": sources + 2 },
+         },
+      ]);
+      expect(
+         caps.sources.get("s1")!.fields.get(fieldKey(["a"]))?.collation,
+      ).toBe("unknown");
+      // A type that takes no collation: each multi-column batch read again alone.
+      const uncollatable = failingWith("42804");
+      await readStringCapabilities({
+         ...m,
+         connection: async () => uncollatable.connection,
+      });
+      expect(uncollatable.sent.length).toBeGreaterThan(sources + 2);
+      await pg.runSQL("DROP TABLE IF EXISTS cap_pkg").catch(() => {});
+   });
+
+   it("sends nothing once its round is stopped", async () => {
+      const [m] = await packageOver(pg as unknown as Connection, 1);
+      const refused = failingWith("53300");
+      const round = new CapabilityReadRound();
+      round.stop();
+      const caps = await readStringCapabilities({
+         ...m,
+         connection: async () => refused.connection,
+         round,
+      });
+      expect(refused.sent).toHaveLength(0);
+      expect(caps.sources.get("s1")!.fields.size).toBe(0);
+      expect(round.end()).toEqual([]);
+      await pg.runSQL("DROP TABLE IF EXISTS cap_pkg").catch(() => {});
    });
 });

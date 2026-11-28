@@ -88,6 +88,143 @@ async function catalogRead(
    )) as unknown as Rows & { totalRows?: unknown };
 }
 
+/** A {@link CatalogIO} whose statements share one database session. */
+export interface HeldCatalogIO extends CatalogIO {
+   /** Give the session back, and refuse every later statement. */
+   release(): void;
+}
+
+/** A read sent after its {@link HeldCatalogIO} was released. */
+export class CatalogReadReleasedError extends Error {
+   constructor() {
+      super("the catalog reads were stopped");
+      this.name = "CatalogReadReleasedError";
+   }
+}
+
+/** A `pg` client, as the held session uses it. */
+interface PgClient {
+   query(sql: string): Promise<PgResult | PgResult[]>;
+   release?(destroy?: boolean): void;
+   end(): Promise<void>;
+   connect(): Promise<void>;
+}
+type PgResult = { rows: Record<string, unknown>[] };
+
+/** One Postgres session, opened on the first statement. */
+interface PostgresSession {
+   rows(sql: string): Promise<Record<string, unknown>[]>;
+   release(): void;
+}
+
+/**
+ * One session of a Malloy Postgres connection, read duck-typed here and
+ * nowhere else: a pooled connection's `getPool().connect()`, whose
+ * checkout runs the connection's setup and counts against its pool limit;
+ * else a plain connection's `getClient()` and `connectionSetup()`.
+ * Undefined when the connection offers neither: each statement then runs
+ * through `runSQL`. A session that fails to open fails every statement:
+ * nothing reconnects.
+ */
+function postgresSession(connection: Connection): PostgresSession | undefined {
+   const c = connection as unknown as {
+      getPool?: () => Promise<{ connect(): Promise<PgClient> }>;
+      getClient?: () => Promise<PgClient>;
+      connectionSetup?: (client: PgClient) => Promise<void>;
+      withTlsHint?: <T>(op: () => Promise<T>) => Promise<T>;
+   };
+   const pooled = typeof c.getPool === "function";
+   const plain =
+      typeof c.getClient === "function" &&
+      typeof c.connectionSetup === "function";
+   if (!pooled && !plain) return undefined;
+   const withHint = <T>(op: () => Promise<T>): Promise<T> =>
+      typeof c.withTlsHint === "function"
+         ? (c.withTlsHint.call(connection, op) as Promise<T>)
+         : op();
+   const open = async (): Promise<{ client: PgClient; close(): void }> => {
+      if (pooled) {
+         const pool = await c.getPool!.call(connection);
+         const client = await withHint(() => pool.connect());
+         // Destroyed, not returned: the pool keeps no session of ours.
+         return { client, close: () => client.release?.(true) };
+      }
+      const client = await c.getClient!.call(connection);
+      // Never awaited: pg's end() can hang on a socket already closed.
+      const close = () => void client.end().catch(() => undefined);
+      try {
+         await withHint(() => client.connect());
+         await c.connectionSetup!.call(connection, client);
+      } catch (err) {
+         close();
+         throw err;
+      }
+      return { client, close };
+   };
+   let session: ReturnType<typeof open> | undefined;
+   return {
+      async rows(sql) {
+         session ??= open();
+         const { client } = await session;
+         const answered = await client.query(sql);
+         const result = Array.isArray(answered) ? answered.at(-1) : answered;
+         // As Malloy's `runSQL` reads it: each row's one `row` column.
+         return (result?.rows ?? []).map(
+            (r) => r.row as Record<string, unknown>,
+         );
+      },
+      release() {
+         session?.then(
+            (s) => s.close(),
+            () => undefined,
+         );
+      },
+   };
+}
+
+/**
+ * The I/O of {@link catalogIO}, with every statement sent one at a time,
+ * and, with `holdSession` (a Postgres connection), over one session held
+ * until {@link HeldCatalogIO.release} (Publisher's pool otherwise opens a
+ * session per statement). A statement
+ * sent again answers from its first send, failure included, so the same
+ * read asked by many models reaches the database once. Release it when its
+ * reads are done.
+ */
+export function heldCatalogIO(
+   connection: Connection,
+   holdSession: boolean,
+): HeldCatalogIO {
+   const base = catalogIO(connection);
+   const session = holdSession ? postgresSession(connection) : undefined;
+   const answers = new Map<string, Promise<Record<string, unknown>[]>>();
+   let released = false;
+   let queue: Promise<unknown> = Promise.resolve();
+   const send = (sql: string) => {
+      const sent = queue.then(() => {
+         if (released) throw new CatalogReadReleasedError();
+         return session ? session.rows(sql) : base.rows(sql);
+      });
+      queue = sent.catch(() => undefined);
+      return sent;
+   };
+   return {
+      ...base,
+      rows(sql) {
+         let answer = answers.get(sql);
+         if (!answer) {
+            answer = send(sql);
+            answers.set(sql, answer);
+         }
+         return answer;
+      },
+      release() {
+         released = true;
+         session?.release();
+      },
+   };
+}
+
 /**
  * The I/O the collation reads go through over `connection`: its catalog
  * reads, each admitted past a locked DuckDB instance's gate

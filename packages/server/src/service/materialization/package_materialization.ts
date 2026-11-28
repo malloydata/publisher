@@ -37,6 +37,7 @@ import {
 import { splitManifestEntries } from "./run/manifest_loader";
 import { packageRelativeSourceID } from "./text/read_text";
 import {
+   CapabilityReadRound,
    type CapabilityUnread,
    refreshStringCapabilities,
    stringCapabilitiesOf,
@@ -281,6 +282,8 @@ export class PackageMaterialization {
    /** The pending re-read of the tables the last read left unread. */
    /** Set by {@link dispose}: the package is released. */
    private disposed = false;
+   /** The capability reads still running, stopped by {@link dispose}. */
+   private readonly capabilityRounds = new Set<CapabilityReadRound>();
    private unreadRetry:
       | { timer: ReturnType<typeof setTimeout>; attempt: number }
       | undefined;
@@ -1042,13 +1045,14 @@ export class PackageMaterialization {
             next.bindings.length > 0 ||
             Object.keys(next.entries).length > 0
          ) {
-            const reads: Promise<void>[] = [];
-            for (const model of this.owner.models().values()) {
+            const loaded = [...this.owner.models().values()];
+            for (const model of loaded) {
                model.setStringCapabilityReader(readStringCapabilitiesLogged);
                model.setScopeFactsRecorder(recordScopeFacts);
-               reads.push(model.refreshStringCapabilities());
             }
-            void Promise.all(reads).then(() => this.capabilitiesRead());
+            void this.readCapabilities(loaded).then(() =>
+               this.capabilitiesRead(),
+            );
          }
          if (next.bindings !== this.publishedBindings || models) {
             this.publishedBindings = next.bindings;
@@ -1118,9 +1122,11 @@ export class PackageMaterialization {
    private async commitLapse(): Promise<void> {
       if (this.disposed) return;
       try {
-         await Promise.all(
-            [...this.owner.models().values()].map((model) =>
-               model.prepareServedCopy(),
+         await this.inCapabilityRound((round) =>
+            Promise.all(
+               [...this.owner.models().values()].map((model) =>
+                  model.prepareServedCopy(round),
+               ),
             ),
          );
       } finally {
@@ -1326,6 +1332,8 @@ export class PackageMaterialization {
     */
    dispose(): void {
       this.disposed = true;
+      for (const round of this.capabilityRounds) round.stop();
+      this.capabilityRounds.clear();
       if (this.lapseTimer) clearTimeout(this.lapseTimer);
       this.lapseTimer = undefined;
       this.cancelUnreadRetry();
@@ -2028,7 +2036,9 @@ export class PackageMaterialization {
       // commit's bind (`servedSnapshot`), and could land after the commit's.
       const run = this.commitChain.then(async () => {
          if (this.disposed) return;
-         await Promise.all(targets.map((model) => model.prepareServedCopy()));
+         await this.inCapabilityRound((round) =>
+            Promise.all(targets.map((model) => model.prepareServedCopy(round))),
+         );
       });
       this.commitChain = run.catch(() => undefined);
       this.bindTypeFindings(bindings);
@@ -2092,12 +2102,44 @@ export class PackageMaterialization {
     * again. Never throws.
     */
    async recordStringCapabilitiesAtLoad(): Promise<void> {
-      await Promise.all(
-         [...this.owner.models().values()].map((model) =>
-            model.refreshStringCapabilities(),
+      await this.readCapabilities([...this.owner.models().values()]);
+      await this.capabilitiesRead();
+   }
+
+   /**
+    * Read every model's string capabilities in one round, so the models
+    * share each connection's session and a statement two of them send
+    * reaches the database once. Never throws.
+    */
+   private async readCapabilities(models: readonly Model[]): Promise<void> {
+      await this.inCapabilityRound((round) =>
+         Promise.all(
+            models.map((model) => model.refreshStringCapabilities(round)),
          ),
       );
-      await this.capabilitiesRead();
+   }
+
+   /**
+    * Run `reads` in one {@link CapabilityReadRound}, stopped if the package
+    * is released first, and log what failed in it.
+    */
+   private async inCapabilityRound(
+      reads: (round: CapabilityReadRound) => Promise<unknown>,
+   ): Promise<void> {
+      if (this.disposed) return;
+      const round = new CapabilityReadRound();
+      this.capabilityRounds.add(round);
+      try {
+         await reads(round);
+      } finally {
+         this.capabilityRounds.delete(round);
+         for (const failures of round.end()) {
+            logger.warn(
+               "Could not read how some sources compare strings; comparisons over them answer live",
+               { packageName: this.owner.packageName(), ...failures },
+            );
+         }
+      }
    }
 
    /**
