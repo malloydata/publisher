@@ -377,7 +377,6 @@ export type FinishedBuildPlan = CompiledBuildPlan &
          CompiledBuildPlan,
          | "tableFolds"
          | "addresses"
-         | "droppedPersistSources"
          | "annotationFindings"
          | "modelGateLines"
          | "omittedSources"
@@ -626,7 +625,6 @@ export interface BuildPlanParts {
    builds: SourceBuild[];
    /** See {@link CompiledBuildPlan.tables}. */
    tables: Record<string, TablePlan>;
-   droppedPersistSources: { name: string; modelPath: string }[];
    /** Findings on the `#@` annotations of this model's sources (see annotation_reader). */
    annotationFindings: PackageAnnotationFinding[];
    /**
@@ -648,7 +646,6 @@ export function emptyBuildPlanParts(): BuildPlanParts {
    return {
       builds: [],
       tables: {},
-      droppedPersistSources: [],
       annotationFindings: [],
       modelGateLines: noModelGateLines(),
       persistedViews: {},
@@ -671,7 +668,6 @@ export function mergeBuildPlanParts(
 ): void {
    into.builds.push(...from.builds);
    Object.assign(into.tables, from.tables);
-   into.droppedPersistSources.push(...from.droppedPersistSources);
    into.omittedSources.push(...from.omittedSources);
    for (const finding of from.annotationFindings) {
       addAnnotationFinding(into, finding);
@@ -3396,7 +3392,6 @@ export function derivePackagePlan(
       addresses: { ...compiled.addresses },
       compilerKeys: compilerKeysOf(compiled),
       annotationFindings,
-      droppedPersistSources: compiled.droppedPersistSources,
       modelGateLines: compiled.modelGateLines,
       persistedViews: compiled.persistedViews ?? {},
       refusalNotices,

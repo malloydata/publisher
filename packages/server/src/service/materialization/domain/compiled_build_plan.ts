@@ -89,13 +89,6 @@ export interface CompiledBuildPlan<Finding = unknown> {
     * it.
     */
    addresses?: Readonly<Record<string, string | { unaddressable: string }>>;
-   /**
-    * `#@ persist` sources Malloy's build walk did NOT recognize as persistable
-    * (`detectDroppedPersistSources` in `plan/`). Callers surface these as a
-    * load-time warning and a hard build failure so the annotation is never a
-    * silent no-op.
-    */
-   droppedPersistSources?: { name: string; modelPath: string }[];
    /** Findings on the authored `#@` annotations (see annotation_reader). */
    annotationFindings?: Finding[];
    /**

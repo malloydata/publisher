@@ -33,7 +33,6 @@ import {
 interface ContainedParts {
    builds: unknown[];
    tables: Record<string, unknown>;
-   droppedPersistSources: unknown[];
    annotationFindings: { tier?: string }[];
    modelGateLines: {
       preaggregate: unknown[];

@@ -438,7 +438,6 @@ export function makePlanOutcome(
       addresses: {},
       persistedViews: {},
       eligibilityRefused: {},
-      droppedPersistSources: [],
       annotationFindings: [],
       modelGateLines: { preaggregate: [], nearMiss: [], nameProblems: [] },
       sourceEligibility: { eligible: [], refused: {} },

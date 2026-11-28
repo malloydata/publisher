@@ -92,7 +92,6 @@ describe("#@ persist on a named query", () => {
       expect(c.tables[id].kind).toBe("view");
       expect(buildKindOf(c, id)).toBe("query");
       expect(notBuilt(c)).toEqual([]);
-      expect(c.droppedPersistSources ?? []).toEqual([]);
    });
 
    it("plans an inline run target with no gate", async () => {

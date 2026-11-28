@@ -207,7 +207,6 @@ export interface PackagePlan<Finding = unknown> {
     */
    compilerKeys: Record<string, string>;
    annotationFindings: Finding[];
-   droppedPersistSources: { name: string; modelPath: string }[];
    modelGateLines: ModelGateLines;
    /** Each persisted view's build source, by its sourceID. */
    persistedViews: Record<string, PersistedViewName>;
