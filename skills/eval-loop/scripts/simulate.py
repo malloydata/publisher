@@ -48,6 +48,7 @@ import pathlib
 import shutil
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -151,6 +152,13 @@ def proposed_tables(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 out.append({"kind": "rollup", "source": src, "grain": g, "measures": measures,
                             "tier": "estimate"})
     return out
+
+
+def local_server(base: str) -> bool:
+    """Whether the Publisher at `base` runs on this machine, so it can read a
+    directory here by its path."""
+    host = urllib.parse.urlparse(base).hostname or ""
+    return host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost")
 
 
 def dry_run_tables(base: str, environment: str, name: str,
@@ -602,6 +610,13 @@ def main(argv: list[str] | None = None) -> int:
         obj = calibrate(obj, a.calibrate)
     rows = read_replay(runs / a.from_run)
     errors: list[str] = []
+    if a.candidate and not local_server(cfg.model_publisher()):
+        raise SystemExit(
+            f"--candidate dry-runs a publish of the directory by its path, which only a server on "
+            f"this machine can read; {cfg.model_publisher()} is not one. Fix: on a hosted server, "
+            f"publish the candidate as its own package (or a version not made latest), wait for its "
+            f"build, and replay it with --package or --target-version; or dry-run against a local "
+            f"Publisher serving the same model")
     if a.candidate:
         tables, errors = dry_run_tables(cfg.model_publisher(), cfg.get("model", "environment"),
                                         f"{cfg.get('model', 'package')}-sim", a.candidate.resolve())

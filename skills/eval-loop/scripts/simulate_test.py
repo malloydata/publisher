@@ -269,6 +269,12 @@ class Calibrate(unittest.TestCase):
         self.addCleanup(lambda: f.unlink())
         return f
 
+class Local(unittest.TestCase):
+    def test_only_a_server_on_this_machine_can_dry_run_a_directory(self):
+        self.assertTrue(sim.local_server("http://localhost:4900"))
+        self.assertTrue(sim.local_server("http://127.0.0.1:4831/"))
+        self.assertFalse(sim.local_server("https://acme.example.com"))
+
 
 if __name__ == "__main__":
     unittest.main()
