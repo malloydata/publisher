@@ -281,3 +281,66 @@ describe("filter_binding_guard — a condition the executed compile declares (P2
       ).toThrow(/resolves to a different field/);
    });
 });
+
+describe("filter_binding_guard — a row filter's writer in another file's compile", () => {
+   const file = "file:///pkg/base.malloy";
+   const at = (line: number) => ({
+      url: file,
+      range: {
+         start: { line, character: 0 },
+         end: { line, character: 30 },
+      },
+   });
+   const source = (
+      name: string,
+      line: number,
+      notes: { text: string; at: ReturnType<typeof at> }[],
+   ): SourceDef =>
+      ({
+         type: "table",
+         name,
+         as: name,
+         dialect: "duckdb",
+         tablePath: name,
+         connection: "duckdb",
+         fields: [],
+         sourceID: `${name}@${file}`,
+         location: at(line),
+         annotations: { blockNotes: notes },
+      }) as unknown as SourceDef;
+   const condition = {
+      code: "true",
+      refSummary: { fieldUsage: [] },
+   } as unknown as FilterCondition;
+
+   it("never takes an unrelated note at the same position in that compile for the filter", () => {
+      // The importer holds `entry`, carrying a row filter written at line 4.
+      const entry = source("entry", 10, [
+         { text: "#(access_filter) org_id in $GROUPS\n", at: at(4) },
+      ]);
+      const importer = {
+         modelID: "file:///pkg/importer.malloy",
+         contents: { entry },
+         sourceRegistry: {},
+      } as unknown as ModelDef;
+      // That file's own compile, of another layout: an unrelated note sits at
+      // the same position, and nothing there declares `entry`.
+      const unrelated = source("unrelated", 5, [
+         { text: "#(doc) not a filter\n", at: at(4) },
+      ]);
+      const fileCompile = {
+         modelID: file,
+         contents: { unrelated },
+         sourceRegistry: {},
+      } as unknown as ModelDef;
+      expect(() =>
+         assertGraftedGateBindsToDeclaringSource(
+            entry,
+            entry,
+            condition,
+            importer,
+            (url) => (url === file ? fileCompile : undefined),
+         ),
+      ).toThrow(/declaring source could not be resolved/);
+   });
+});
