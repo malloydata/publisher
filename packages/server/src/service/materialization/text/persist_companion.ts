@@ -29,15 +29,23 @@
  * verbatim, single lines only.
  */
 
-import { identifier, numberLiteral, stringLiteral } from "../../malloy_text";
+import {
+   identifier,
+   numberLiteral,
+   stringLiteral,
+   timeLiteral,
+} from "../../malloy_text";
 
 /** One parameter a build source forwards to its source. */
 export interface ForwardedParameter {
    name: string;
    /** Its declared type: an atomic type Malloy spells by one word. */
    type: "string" | "number" | "boolean" | "date" | "timestamp";
-   /** Its default, when it declares one: a literal of its type. */
-   default?: string | number | boolean;
+   /**
+    * Its default, when it declares one: a literal of its type, a date's or
+    * timestamp's as the text its compiled literal holds (`{ time }`).
+    */
+   default?: string | number | boolean | { time: string };
 }
 
 /** One source the companion appends a build source for. */
@@ -121,6 +129,18 @@ function parameterText(p: ForwardedParameter): string | { refuse: string } {
    if (typeof p.default === "boolean" && p.type === "boolean") {
       return `${declared} is ${p.default ? "true" : "false"}`;
    }
+   if (
+      typeof p.default === "object" &&
+      (p.type === "date" || p.type === "timestamp")
+   ) {
+      try {
+         return `${declared} is ${timeLiteral(p.type, p.default.time)}`;
+      } catch {
+         return {
+            refuse: `its parameter '${p.name}' has a default that cannot be written`,
+         };
+      }
+   }
    return {
       refuse: `its parameter '${p.name}' has a default that cannot be written`,
    };
@@ -160,7 +180,7 @@ function buildSourceLines(
          : identifier(s.sourceName);
    return [
       ...s.notes.map((note) => note.trim()),
-      // malloy-text: names through identifier, defaults through stringLiteral and numberLiteral (parameterText)
+      // malloy-text: names through identifier, defaults through stringLiteral, numberLiteral and timeLiteral (parameterText)
       `source: ${declared} is ${invoked}`,
    ];
 }

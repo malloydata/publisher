@@ -114,6 +114,42 @@ source: b__persist is b
       );
    });
 
+   it("forwards a date or timestamp default as a time literal, and refuses one with a zone", () => {
+      const out = persistCompanionText(
+         "",
+         [
+            {
+               sourceName: "q",
+               notes: ["#@ persist"],
+               parameters: [
+                  { name: "d", type: "date", default: { time: "2024-01-01" } },
+                  {
+                     name: "t",
+                     type: "timestamp",
+                     default: { time: "2024-01-01 10:20:30" },
+                  },
+               ],
+            },
+            {
+               sourceName: "z",
+               notes: ["#@ persist"],
+               parameters: [
+                  {
+                     name: "t",
+                     type: "timestamp",
+                     default: { time: "2024-01-01 10:20:30 UTC" },
+                  },
+               ],
+            },
+         ],
+         new Set(["q", "z"]),
+      );
+      expect(out.text).toContain(
+         "source: q__persist(d::date is @2024-01-01, t::timestamp is @2024-01-01 10:20:30) is q(d is d, t is t)",
+      );
+      expect(out.refused.map((r) => r.sourceName)).toEqual(["z"]);
+   });
+
    it("refuses alone a source whose build name the file takes, whose chain holds a bad line, or whose default cannot be written", () => {
       const out = persistCompanionText(
          "",

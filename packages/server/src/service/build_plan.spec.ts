@@ -208,6 +208,25 @@ async function planSingleModel(table: string, text: string) {
    return parts;
 }
 
+describe("a parameterized #@ persist source", () => {
+   it("plans with number, string, date and timestamp defaults forwarded", async () => {
+      const parts = await planSingleModel(
+         "t_params",
+         `##! experimental { persistence parameters }
+#@ persist name="p_t"
+source: p(
+  lim::number is 5,
+  label::string is 'x',
+  since::date is @2024-01-01,
+  at::timestamp is @2024-01-01 10:20:30
+) is duckdb.table('t_params') -> { group_by: a }
+`,
+      );
+      expect(Object.values(sourcesIn(parts)).map((s) => s.name)).toEqual(["p"]);
+      expect(parts.omittedSources).toEqual([]);
+   });
+});
+
 describe("persist-not-materializable from the ownership rule", () => {
    it("reports a source whose own #@ persist line carries an @env. reference", async () => {
       // Malloy decides `persist` over every line; the ownership rule must

@@ -112,10 +112,34 @@ const ATOMIC_TYPES = new Set([
    "timestamp",
 ]);
 
-/** A literal default, as a compiled parameter's `value` holds one. */
-function literalDefault(value: unknown): string | number | boolean | undefined {
-   const v = value as { node?: unknown; literal?: unknown } | null | undefined;
+/**
+ * A literal default, as a compiled parameter's `value` holds one: a date at
+ * day grain (a coarser one would be written back finer) and a timestamp with
+ * no zone, as their text.
+ */
+function literalDefault(
+   value: unknown,
+): string | number | boolean | { time: string } | undefined {
+   const v = value as
+      | {
+           node?: unknown;
+           literal?: unknown;
+           timezone?: unknown;
+           typeDef?: { timeframe?: unknown };
+        }
+      | null
+      | undefined;
    if (!v || typeof v !== "object") return undefined;
+   if (
+      (v.node === "dateLiteral" || v.node === "timestampLiteral") &&
+      typeof v.literal === "string" &&
+      v.timezone === undefined &&
+      (v.node === "timestampLiteral" ||
+         v.typeDef?.timeframe === undefined ||
+         v.typeDef.timeframe === "day")
+   ) {
+      return { time: v.literal };
+   }
    if (v.node === "stringLiteral" && typeof v.literal === "string") {
       return v.literal;
    }
