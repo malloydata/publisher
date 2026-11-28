@@ -181,13 +181,17 @@ import type {
 import {
    capabilityFingerprint,
    type StringReads,
-   stringReadsRefusal,
+   stringReadsVerdict,
    unboundStringReadsRefusal,
    type UpstreamStringCapability,
    unstoredReadRefusal,
 } from "../domain/string_reads";
 import { capabilitiesOf } from "../domain/dialect";
-import { pairLeafCheckFailure } from "../domain/column_contract";
+import {
+   type ColumnContract,
+   dialectReadsCollations,
+   pairLeafCheckFailure,
+} from "../domain/column_contract";
 import { reachPersisted, SourceMap } from "../text/source_map";
 import { authorModelReachContext } from "../text/author_model";
 import { quotedIdentifier } from "../../malloy_text";
@@ -1329,7 +1333,7 @@ async function planStringReads(
    const why =
       ports.boundContract &&
       [...contracts.values()].every((c) => c !== undefined)
-         ? stringReadsRefusal(reads, contracts)
+         ? boundStringReadsRefusal(reads, contracts, upstreams.modelDef)
          : unboundStringReadsRefusal(
               reads,
               await unboundCapabilities(
@@ -1341,6 +1345,29 @@ async function planStringReads(
               ),
            );
    return why === undefined ? reads : { refused: why };
+}
+
+/**
+ * Why a build reading `reads` over its upstreams' bound contracts is refused
+ * at plan, or undefined when it is not: a string whose upstream recorded
+ * its verdict only as the fallback of a catalog read that did not complete
+ * is not refused here. Its build fails, naming that upstream to rebuild
+ * (`upstream_contract_unread`), and builds once a rebuild has read it.
+ */
+function boundStringReadsRefusal(
+   reads: StringReads,
+   contracts: ReadonlyMap<string, ColumnContract | undefined>,
+   modelDef: unknown,
+): string | undefined {
+   const map = SourceMap.of(modelDef);
+   const verdict = stringReadsVerdict(reads, contracts, (id) =>
+      dialectReadsCollations(
+         (map.node(id)?.def as { dialect?: unknown } | undefined)?.dialect,
+      ),
+   );
+   return verdict !== undefined && "refused" in verdict
+      ? verdict.refused
+      : undefined;
 }
 
 /**
