@@ -316,7 +316,8 @@ export function renameBuildSourceIDs(
 /**
  * `builds` with an edge from each downstream, a persisted view's or named
  * query's build source or a rollup (`kind` `view` or `rollup`), to every
- * planned table its definition reaches ({@link reachedBy}). Their companions
+ * planned table its definition reaches ({@link reachedBy}), and to each upstream
+ * table its build reads over (`overStoredBase`). Their companions
  * are compiled over the author's files with the source-level `#@` lines
  * blanked, so Malloy's own targets name no upstream for them; the edges say
  * what their rows are computed from, which a run orders by
@@ -327,7 +328,15 @@ export function renameBuildSourceIDs(
 export function withDownstreamEdges(
    builds: readonly SourceBuild[],
    tables: Readonly<
-      Record<string, { kind: string; source: PersistSource } | undefined>
+      Record<
+         string,
+         | {
+              kind: string;
+              source: PersistSource;
+              overStoredBase?: { upstreamSourceIDs?: readonly string[] };
+           }
+         | undefined
+      >
    >,
 ): SourceBuild[] {
    const upstreamIDs = new Set(
@@ -344,7 +353,11 @@ export function withDownstreamEdges(
          table && (table.kind === "view" || table.kind === "rollup")
             ? reachedBy(table.source)
             : undefined;
-      found = [...(reached ?? [])]
+      // The upstreams its build reads over: an extension that only
+      // inherits `#@ persist` has no table, so its definition reaches no
+      // planned source for it, and the upstream is the one it is a chain over.
+      const over = table?.overStoredBase?.upstreamSourceIDs ?? [];
+      found = [...new Set([...(reached ?? []), ...over])]
          .filter((id) => id !== sourceID && upstreamIDs.has(id))
          .sort();
       edges.set(sourceID, found);
