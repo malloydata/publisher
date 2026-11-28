@@ -169,6 +169,27 @@ export function isUnkeyable(source: PersistSource): boolean {
 }
 
 /**
+ * Give `source`, a source the planner reads in its own model's compile, the
+ * build target a generated companion's build source for it came back with,
+ * or the reason that compile could not key it: as {@link plannedSources}
+ * registers the sources Malloy's own walk returns, so {@link buildTargetOf}
+ * and {@link isUnkeyable} answer for it. Its address is computed from the
+ * target's SQL, so it is the address the build source would have.
+ */
+export function attachBuildTarget(
+   source: PersistSource,
+   built: { target: BuildTarget } | { unkeyable: string },
+): void {
+   if ("target" in built) {
+      buildTargets.set(source, built.target);
+      unkeyable.delete(source);
+   } else {
+      unkeyable.set(source, built.unkeyable);
+      buildTargets.delete(source);
+   }
+}
+
+/**
  * Test doubles' chosen addresses, keyed by their TARGET. A fake target names
  * the address its fixture asserts, where a real one is hashed; a source with a
  * destination folded into its address still folds it over the chosen one (see

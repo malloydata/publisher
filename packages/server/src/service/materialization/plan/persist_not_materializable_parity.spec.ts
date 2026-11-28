@@ -8,12 +8,11 @@
  * all fixed here, together with the query-shaped neighbours that persist and
  * the parameterized ones that are refused rather than failed.
  *
- * Written against today's planner, which finds these sources as the ones
- * Malloy's persistence walk left out. The planner that replaces that walk
- * reads ownership directly and must pass this spec unchanged, with one
- * expected difference, marked below: an extension that only inherits the
- * line stops getting a finding of its own (the declaring source's finding,
- * and the load failure, stay).
+ * Written against the planner that found these sources as the ones Malloy's
+ * persistence walk left out; the persist leg, which reads ownership
+ * directly, passes it with one difference, marked below: an extension that
+ * only inherits the line gets no finding of its own (the declaring source's
+ * finding, and the load failure, stay).
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -193,12 +192,12 @@ const MALFORMED: [label: string, text: string, subjects: string[]][] = [
       ["s"],
    ],
    [
-      // Today the extension inherits the line and gets a finding of its
-      // own. Expected to change (plan-diff class E5): the finding stays on
-      // the declaring source only, and the load still fails.
+      // The extension only inherits the line, so it gets no finding of its
+      // own: the declaring source's finding stays, and the load still fails
+      // (plan-diff class E5; the walk this replaced raised a second one).
       "inherited-only #@ persist on a table-shaped extend of a table-shaped persisted source",
       `${FLAGS}${T}#@ persist\nsource: s is t extend { where: a > 0 }\nsource: s2 is s extend { where: a < 9 }\n`,
-      ["s", "s2"],
+      ["s"],
    ],
 ];
 

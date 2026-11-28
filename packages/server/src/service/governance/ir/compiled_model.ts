@@ -16,6 +16,8 @@
  * Pure: reads only what it is handed.
  */
 
+import type { PersistSource } from "@malloydata/malloy";
+
 /** The `ModelDef` a compiled `Model` (or anything carrying one) holds. */
 export function modelDefOf<T extends { _modelDef: unknown }>(
    model: T,
@@ -35,6 +37,25 @@ export function sourceDefOf<T extends { _sourceDef: unknown }>(
    source: T,
 ): T["_sourceDef"] {
    return source._sourceDef;
+}
+
+/**
+ * The compiled model's `PersistSource` view of the query-shaped source
+ * `sourceID` declares, read in that model's compile (its notes, positions
+ * and node intact); undefined when the model cannot resolve it or it is not
+ * query-shaped.
+ */
+export function persistSourceOf(
+   model: unknown,
+   sourceID: string,
+): PersistSource | undefined {
+   try {
+      return (
+         model as { _persistSourceFor?: (id: string) => PersistSource }
+      )._persistSourceFor?.(sourceID);
+   } catch {
+      return undefined;
+   }
 }
 
 /** A persist source's compiled explore (its fields as Malloy presents them). */
