@@ -92,6 +92,42 @@ function recordedChains(stem: string): Map<string, RecordedChain> {
    return out;
 }
 
+/** How many chained persist sources the goldens record today. */
+const RECORDED_CHAINS = 43;
+
+/**
+ * Every chained `persist` source the goldens record, as `<stem> <sourceID>`:
+ * a `.build.sql` block with a `reads:` line whose source the `.plan.json`
+ * says is of kind `persist`.
+ */
+function recordedPersistChains(): Map<string, RecordedChain> {
+   const out = new Map<string, RecordedChain>();
+   const hammer = path.join(GOLDENS, "hammer");
+   for (const scenario of fs.readdirSync(hammer)) {
+      for (const file of fs.readdirSync(path.join(hammer, scenario))) {
+         if (!file.endsWith(".build.sql")) continue;
+         const stem = path.join(
+            "hammer",
+            scenario,
+            file.replace(/\.build\.sql$/, ""),
+         );
+         const planFile = path.join(GOLDENS, `${stem}.plan.json`);
+         const kinds =
+            (
+               JSON.parse(fs.readFileSync(planFile, "utf8")) as {
+                  internal?: { kinds?: Record<string, string> };
+               }
+            ).internal?.kinds ?? {};
+         for (const [id, chain] of recordedChains(stem)) {
+            if (chain.reads.length > 0 && kinds[id] === "persist") {
+               out.set(`${stem} ${id}`, chain);
+            }
+         }
+      }
+   }
+   return out;
+}
+
 afterAll(closeCorpus);
 useMaterializationOn();
 
@@ -107,6 +143,7 @@ describe("#@ persist chained-build parity over the hammer corpus", () => {
          const norm = (text: string) =>
             forms.reduce((t, f) => t.split(f).join("<hammer>"), text).trim();
          const moved: string[] = [];
+         const matched = new Set<string>();
          const scenarios = new Set<number>();
          let compared = 0;
          let substituted = 0;
@@ -133,6 +170,7 @@ describe("#@ persist chained-build parity over the hammer corpus", () => {
                      continue;
                   }
                   compared++;
+                  matched.add(`${stem} ${id}`);
                   scenarios.add(Number(stem.split(path.sep)[1].split("-")[0]));
                   const reads = a.reads.map(norm);
                   if (JSON.stringify(reads) !== JSON.stringify(want.reads)) {
@@ -156,8 +194,13 @@ describe("#@ persist chained-build parity over the hammer corpus", () => {
          console.log(
             `persist chained-build parity: ${compared} chained sources in ${scenarios.size} scenarios, ${substituted} reading an upstream's table`,
          );
+         // The other direction: every chained persist source the goldens
+         // record is still planned as a chain.
+         for (const [key] of recordedPersistChains()) {
+            if (!matched.has(key)) moved.push(`${key}: no longer a chain`);
+         }
          // The corpus's chains must be found, or the check passes vacuously.
-         expect(compared).toBeGreaterThan(10);
+         expect(compared).toBe(RECORDED_CHAINS);
          expect(substituted).toBeGreaterThan(10);
          expect(
             NAMED_CHAINS.filter((n) => !scenarios.has(n)),
