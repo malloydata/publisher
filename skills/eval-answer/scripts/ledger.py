@@ -305,7 +305,7 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # A query replay (eval-loop's query_replay.py): the run its
                 # queries came from, how it timed them, and what the package
                 # persisted and had built when it ran.
-                "fromRun", "repeats", "budgetMs", "latencyBand",
+                "fromRun", "repeats", "cold", "budgetMs", "latencyBand",
                 "materialization"} | RUN_RECOMMENDED
 
 

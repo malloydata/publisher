@@ -130,6 +130,34 @@ class Timing(unittest.TestCase):
             row = qr.time_one({"qid": "q", "query": "x", "modelPath": "m"}, self.a(), None)
         self.assertEqual((row["median_ms"], row.get("result_cache")), (410, None))
 
+    def test_a_cold_replay_sends_each_call_a_new_always_true_filter_and_times_every_call(self):
+        a = self.a()
+        a.cold = True
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=self.calls(
+                [900, 880, 940, 910], [2_000_000_000] * 4)) as tq:
+            row = qr.time_one({"qid": "q", "query": "run: a -> b", "modelPath": "m"}, a, None)
+        sent = [c.args[4] for c in tq.call_args_list]
+        # The warm-up goes as written; the timed calls each get a new filter.
+        self.assertEqual(sent[0], "run: a -> b")
+        self.assertEqual(len(set(sent[1:])), 3)
+        for text in sent[1:]:
+            self.assertRegex(text, r"^run: a -> b \+ \{ where: '(cold-[A-Za-z0-9-]+)' = '\1' \}$")
+        # No call is taken for the cache: every timed call is the query's own.
+        self.assertEqual((row["median_ms"], row["timing"], row.get("result_cache")),
+                         (910, "cold: server", None))
+        self.assertEqual(row["cost_bytes_calls"], [2_000_000_000] * 3)
+
+    def test_a_cold_replay_sends_a_query_a_table_answered_as_written(self):
+        a = self.a()
+        a.cold = True
+        answer = {"rows": [{"n": 1}], "error": None, "executionTimeMs": 40, "servedFrom": "storage",
+                  "queryCostBytes": None, "roundTripMs": 60,
+                  "path": {"servedBy": {"kind": "rollup", "tableId": "t1"}}}
+        with unittest.mock.patch.object(qr, "timed_query", return_value=answer) as tq:
+            row = qr.time_one({"qid": "q", "query": "run: a -> b", "modelPath": "m"}, a, None)
+        self.assertEqual({c.args[4] for c in tq.call_args_list}, {"run: a -> b"})
+        self.assertEqual(row["timing"], "server")
+
     def test_the_warm_up_is_dropped_and_the_median_kept(self):
         times = iter([900, 10, 30, 20])
         calls = lambda *a, **k: {"rows": [{"n": 1}], "error": None, "executionTimeMs": next(times),

@@ -25,6 +25,17 @@ and the repeats read none, the cache answered the repeats, so the warm-up's
 time and bytes are the query's (`result_cache: repeats`). A query the cache
 answered on every call is listed in `cached_every_call`: no call timed it.
 
+`--cold` times every call against the warehouse instead. Each call refines the
+query with a filter that is always true and different on every call
+(`+ { where: 'cold-<n>' = 'cold-<n>' }`), so the warehouse cannot answer it from
+its result cache. The filter reads no column, so the bytes scanned and the rows
+are the query's own. It is sent only when the warm-up, sent as written, was
+answered live: a stored table has no result cache, and a rollup does not take
+the filter, so refining a query a rollup answers would time the wrong table. Use it for the "before" number of a speed change: real
+users mostly ask a query the cache has not seen (another filter value, or a
+day later), and BigQuery's cache answers in a few hundred milliseconds whatever
+the query costs. A query a persisted view or query answers is sent as written too.
+
 PER QUERY it records the median and max of the server's `executionTimeMs`, the
 median round trip, `servedFrom`, `queryCostBytes`, the source the query reads,
 and `rows_sha`, a hash of the rows that ignores row order and float noise in the
@@ -227,9 +238,20 @@ def shape(path: Any) -> dict[str, Any] | None:
 
 def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> dict[str, Any]:
     """One query: a warm-up, then `a.repeats` timed calls."""
-    calls = [timed_query(a.publisher, a.environment, a.package, q["modelPath"], q["query"],
-                         timeout=a.timeout, givens=q.get("givens"), version=version)
-             for _ in range(a.repeats + 1)]
+    cold = getattr(a, "cold", False) is True
+
+    def call(i: int, bust: bool) -> dict[str, Any]:
+        text = cold_query(q["query"], f"{q.get('qid') or 'q'}-{i}-{COLD_NONCE}") if bust else q["query"]
+        return timed_query(a.publisher, a.environment, a.package, q["modelPath"], text,
+                           timeout=a.timeout, givens=q.get("givens"), version=version)
+
+    # The warm-up goes as written, so its path report says what answers the
+    # query. Under --cold only a query answered live is refined to miss the
+    # warehouse's cache: a stored table has no such cache, and the refinement
+    # can stop a rollup answering (it is a filter the rollup's grain lacks).
+    calls = [call(0, False)]
+    bust = cold and served_by(calls[0].get("path")).get("kind") in ("live", None)
+    calls += [call(i, bust) for i in range(1, a.repeats + 1)]
     row: dict[str, Any] = {k: q.get(k) for k in ("qid", "tags", "query", "givens",
                                                  "modelPath", "source")}
     row["count"] = q.get("count") or 1
@@ -260,6 +282,9 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
         skipped=skipped(timed[-1].get("path")),
         shape=shape(timed[-1].get("path")),
         query_cost_bytes=timed[-1]["queryCostBytes"],
+        # Every call's bytes: a cold replay reads the same bytes on each call,
+        # so a spread here means the query is not what was timed.
+        cost_bytes_calls=[c.get("queryCostBytes") for c in timed],
         rows_sha=rows_sha(calls[-1]["rows"]),
         n_rows=len(calls[-1]["rows"]),
         # Different rows from the same query on the same model: the query is
@@ -271,9 +296,25 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
     # which cannot read a named query or a persisted view's call.
     if row["shape"] and row["shape"].get("sourceName"):
         row["source"] = row["shape"]["sourceName"]
-    row.update(result_cache(calls[0], timed, row))
+    if bust:
+        row["timing"] = "cold: " + row["timing"]
+    else:
+        row.update(result_cache(calls[0], timed, row))
     row["rows"] = calls[-1]["rows"][:ROWS_KEPT]
     return row
+
+
+COLD_NONCE = format(int(__import__("time").time()), "x")
+
+
+def cold_query(text: str, nonce: str) -> str:
+    """`text` refined by a filter that is always true and differs per call, so
+    a warehouse's result cache cannot answer it. The filter compares two equal
+    string literals: it reads no column, so it changes neither the rows nor the
+    bytes scanned. It can change which table answers (a rollup does not take
+    it), so it is sent only to a query its warm-up showed answered live."""
+    tag = re.sub(r"[^A-Za-z0-9-]", "-", nonce)
+    return f"{text.rstrip()} + {{ where: 'cold-{tag}' = 'cold-{tag}' }}"
 
 
 def result_cache(first: dict[str, Any], timed: list[dict[str, Any]],
@@ -353,6 +394,11 @@ def summarize(rows: list[dict[str, Any]], budget_ms: int | None) -> dict[str, An
         "cached_every_call": sorted(r["qid"] for r in ok if r.get("result_cache") == "every call"),
         "timed_first_call": sum(1 for r in ok if r.get("result_cache") == "repeats"),
         "cost_bytes": sum(r.get("query_cost_bytes") or 0 for r in ok),
+        # Bytes scanned by the workload as it runs: each query's bytes by how
+        # often it ran. What a warehouse billed by bytes charges, before its
+        # result cache answers repeats.
+        "weighted_cost_bytes": sum((r.get("query_cost_bytes") or 0) * (r.get("count") or 1)
+                                   for r in ok),
         "by_source": dict(sorted(by_source.items(), key=lambda kv: -kv[1]["total_ms"])),
     }
 
@@ -634,7 +680,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         "datasetVersion": cfg.set_meta.get("datasetVersion"),
         "datasetSha": ledger.dataset_sha(a.set_dir),
         "environment": a.environment, "package": a.package, "modelPath": default_model,
-        "publisher": a.publisher, "repeats": a.repeats, "budgetMs": a.budget_ms,
+        "publisher": a.publisher, "repeats": a.repeats, "cold": getattr(a, "cold", False) is True, "budgetMs": a.budget_ms,
         "latencyBand": a.band, "materialization": mat,
         "harnessVersion": ledger.skills_git_sha(),
     }
@@ -719,6 +765,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--only", action="append", default=None, metavar="QID")
     slices.add_arguments(ap)
     ap.add_argument("--timeout", type=int, default=300, help="seconds per query call")
+    ap.add_argument("--cold", action="store_true",
+                    help="refine every call with a filter that is always true and new each time, "
+                         "so the warehouse's result cache answers none of them")
     a = ap.parse_args(argv)
     if a.repeats is not None and a.repeats < 1:
         raise SystemExit("Invalid --repeats: expected 1 or more. Fix: --repeats 5")

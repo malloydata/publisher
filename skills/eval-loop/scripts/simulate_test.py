@@ -278,3 +278,66 @@ class Local(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+MODEL = """
+source: o is t extend {
+  #" Lines.
+  measure: line_count is count()
+  measure: revenue is amount.sum()
+  measure: big_revenue is amount.sum() { where: amount > 100 }
+  measure: orders is count(order_id)
+  measure: per_order is revenue / nullif(orders, 0)
+  measure: avg_amount is amount.avg()
+  measure: share is big_revenue / revenue
+}
+"""
+
+
+class Mergeable(unittest.TestCase):
+    def kinds(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "m.malloy").write_text(MODEL)
+        return sim.measure_kinds(d)
+
+    def test_sums_counts_filters_and_arithmetic_over_them_can_be_added_up(self):
+        k = self.kinds()
+        for name in ("line_count", "revenue", "big_revenue", "share"):
+            self.assertIsNone(k[name], name)
+
+    def test_a_distinct_count_an_average_and_a_ratio_over_one_cannot(self):
+        k = self.kinds()
+        self.assertEqual(k["orders"], "a distinct count (count(x))")
+        self.assertEqual(k["avg_amount"], "an average")
+        self.assertEqual(k["per_order"], "built from orders, a distinct count (count(x))")
+
+    def test_a_query_using_one_is_not_answered_by_any_rollup_and_says_why(self):
+        r = {**row("q", ["category"], ["revenue", "orders"], 50),
+             "unmergeable": sim.unmergeable({"measures": ["revenue", "orders"]}, self.kinds())}
+        t = {"kind": "rollup", "source": "order_items", "grain": ["category"],
+             "measures": ["revenue", "orders"]}
+        ok, why = sim.covers(t, r)
+        self.assertFalse(ok)
+        self.assertEqual(why, "NOT_MERGEABLE: orders is a distinct count (count(x))")
+        self.assertEqual(sim.proposed_tables([r]), [])
+
+    def test_no_repo_means_no_opinion(self):
+        self.assertEqual(sim.measure_kinds(None), {})
+
+
+class Bytes(unittest.TestCase):
+    def test_a_warehouse_billed_by_bytes_is_priced_by_the_bytes_live_queries_and_builds_read(self):
+        rows = [{**row("a", ["category"], ["total_sales"], 100, count=10), "query_cost_bytes": 2e9},
+                {**row("b", ["brand"], ["total_sales"], 100, count=5), "query_cost_bytes": 1e9}]
+        obj = {**OBJ, "usd_per_compute_hour": None, "usd_per_tb_scanned": 6.25,
+               "max_staleness_hours": 168.0}
+        base, _ = sim.score(rows, [], obj, "baseline")
+        self.assertEqual(base["warehouse_bytes_per_day"], 25e9)
+        self.assertAlmostEqual(base["usd_per_day"], 25e9 / 1e12 * 6.25, places=3)
+        t = {"kind": "rollup", "source": "order_items", "grain": ["category"],
+             "measures": ["total_sales"], "tier": "estimate"}
+        opt, _ = sim.score(rows, [t], obj, "x")
+        # "a" is answered by the table; the build reads the source once a week.
+        self.assertEqual(opt["refreshes_per_day"], 1 / 7)
+        self.assertEqual(opt["warehouse_bytes_per_day"], round(5e9 + 2e9 / 7))

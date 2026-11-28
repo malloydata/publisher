@@ -65,9 +65,10 @@ OPTION_COLUMNS = ["option", "kind", "source", "grain", "measures", "tier", "cove
                   "objective_before", "objective_after", "saved_ms_per_day", "build_ms",
                   "refreshes_per_day", "build_ms_per_day", "net_ms_per_day", "staleness_hours",
                   "usd_per_day", "warehouse_usd_per_day", "credible_usd_per_day",
-                  "warehouse_ms_per_day", "feasible", "why_not", "how_found"]
-PREDICTION_COLUMNS = ["option", "qid", "source", "count", "before_ms", "predicted_ms", "covered",
-                      "why_not"]
+                  "warehouse_ms_per_day", "warehouse_bytes_per_day", "feasible", "why_not",
+                  "how_found"]
+PREDICTION_COLUMNS = ["option", "qid", "source", "count", "bytes", "before_ms", "predicted_ms",
+                      "covered", "why_not"]
 
 
 # ------------------------------------------------------------------ inputs
@@ -100,6 +101,69 @@ def objective(cfg: Any) -> dict[str, Any]:
             "max_query_ms": get("max_query_ms")}
 
 
+# ------------------------------------------------------------------ measures
+
+import re  # noqa: E402
+
+MEASURE = re.compile(r"\bmeasure:\s*(.*?)(?=\n\s*(?:#|dimension:|measure:|view:|join_\w+:|"
+                     r"primary_key:|where:|rename:|except:|accept:|\}|$))", re.S)
+NOT_MERGEABLE = (
+    (re.compile(r"\bcount\s*\(\s*[^)\s]"), "a distinct count (count(x))"),
+    (re.compile(r"\.avg\s*\(|\bavg\s*\("), "an average"),
+    (re.compile(r"\b(percentile|median|stddev|variance|string_agg|count_distinct|"
+                r"approx_\w+)\s*\(", re.I), "an aggregate that cannot be added up"),
+)
+
+
+def measure_kinds(repo: pathlib.Path | None) -> dict[str, str | None]:
+    """Each measure the package declares, by name: None when a rollup can store
+    it, or why it cannot. A rollup keeps rows at its grain and adds them up at
+    query time, so it can hold a sum, a count(), a min, a max, a filtered one
+    of those, and arithmetic over them, and nothing else: a distinct count or an
+    average of rows at a finer grain cannot be rebuilt from the rows' totals.
+    Read from the .malloy files, so it is an estimate: the dry run and the
+    build are the router's own answer. Empty when there is no repo to read."""
+    if not repo or not repo.is_dir():
+        return {}
+    text = "\n".join(f.read_text() for f in sorted(repo.rglob("*.malloy")))
+    defs: dict[str, str] = {}
+    for m in MEASURE.finditer(text):
+        for part in re.split(r",\s*\n", m.group(1)):
+            name, _, expr = part.partition(" is ")
+            if expr:
+                defs[name.strip()] = expr.strip()
+    kinds: dict[str, str | None] = {}
+
+    def kind(name: str, seen: frozenset[str] = frozenset()) -> str | None:
+        if name in kinds:
+            return kinds[name]
+        expr = defs.get(name, "")
+        why = next((w for rx, w in NOT_MERGEABLE if rx.search(expr)), None)
+        if why is None:
+            for other in re.findall(r"[A-Za-z_]\w*", expr):
+                if other in defs and other != name and other not in seen:
+                    inner = kind(other, seen | {name})
+                    if inner:
+                        why = f"built from {other}, {inner.split(', ')[0] if ', built' in inner else inner}"
+                        break
+        kinds[name] = why
+        return why
+
+    for n in defs:
+        kind(n)
+    return kinds
+
+
+def unmergeable(shape: dict[str, Any] | None, kinds: dict[str, str | None]) -> list[str]:
+    """The query's measures a rollup cannot store, each with why."""
+    out = []
+    for m in (shape or {}).get("measures") or []:
+        why = kinds.get(m.split(".")[-1]) if "." not in m else None
+        if why:
+            out.append(f"{m} is {why}")
+    return out
+
+
 # ------------------------------------------------------------------ coverage
 
 def dims(shape: dict[str, Any] | None) -> set[str]:
@@ -108,9 +172,13 @@ def dims(shape: dict[str, Any] | None) -> set[str]:
 
 def covers(table: dict[str, Any], row: dict[str, Any]) -> tuple[bool, str | None]:
     """Would `table` answer this query? (yes, why not). The router's rule for a
-    rollup: same source, grain holds every grouped and filtered field, and
-    every measure is stored. A materialized source answers any query on it."""
+    rollup: same source, grain holds every grouped and filtered field, every
+    measure is stored, and every measure can be added up (`NOT_MERGEABLE`
+    otherwise, read from the model by measure_kinds). A materialized source
+    answers any query on it."""
     shape = row.get("shape")
+    if table["kind"] == "rollup" and row.get("unmergeable"):
+        return False, "NOT_MERGEABLE: " + "; ".join(row["unmergeable"])
     if not shape:
         return False, "no path report for this query, so its shape is unknown"
     if shape.get("sourceName") != table["source"]:
@@ -147,6 +215,7 @@ def proposed_tables(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 continue
             seen.add(key)
             measures = sorted({m for r in rs if dims(r["shape"]) <= set(g)
+                               and not r.get("unmergeable")
                                for m in r["shape"].get("measures") or []})
             if measures:
                 out.append({"kind": "rollup", "source": src, "grain": g, "measures": measures,
@@ -252,6 +321,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         before.append((ms, count))
         after.append((new, count))
         preds.append({"option": label, "qid": r["qid"], "source": r.get("source"), "count": count,
+                      "bytes": 0 if (hit or already) else r.get("query_cost_bytes"),
                       "before_ms": ms, "predicted_ms": round(new, 1), "covered": hit or already,
                       "why_not": None if hit or already else why})
 
@@ -268,7 +338,9 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         build += max(on) if on else 0.0
     build *= obj.get("build_factor") or 1.0
     stale = obj["max_staleness_hours"]
-    per_day = math.ceil(24 / stale) if stale else 24
+    # Builds a day to keep the data within max_staleness_hours: whole builds
+    # when the limit is under a day, a fraction (one a week is 1/7) above it.
+    per_day = (math.ceil(24 / stale) if stale < 24 else 24 / stale) if stale else 24
     build_day = round(build * per_day, 1)
     # Live queries and builds run on the warehouse. A table read runs where
     # `table_storage` puts the table: the warehouse, or Credible (at the
@@ -276,7 +348,24 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     # cheaper of the two). `usd` is what the option costs a day.
     usd = warehouse_usd = credible_usd = None
     wh = obj["usd_per_compute_hour"]
-    if wh:
+    # Bytes scanned a day on the warehouse: each live query's measured bytes
+    # by how often it ran, and each build as one pass over its source (the
+    # most any query on that source read). A warehouse billed by bytes
+    # (BigQuery on demand) charges this, not time.
+    live_bytes = sum((p_["bytes"] or 0) * p_["count"] for p_ in preds if not p_["covered"])
+    build_bytes = 0.0
+    for t in serving:
+        on = [r.get("query_cost_bytes") or 0 for r in rows
+              if (r.get("shape") or {}).get("sourceName") == t["source"]]
+        build_bytes += max(on) if on else 0.0
+    bytes_day = round(live_bytes + build_bytes * per_day)
+    tb = obj.get("usd_per_tb_scanned")
+    if tb:
+        cr = obj.get("credible_usd_per_compute_hour") or 0.0
+        warehouse_usd = round(bytes_day / 1e12 * tb, 4)
+        credible_usd = round(table_ms / 3_600_000 * cr, 4)
+        usd = round(warehouse_usd + credible_usd, 4)
+    elif wh:
         cr = obj.get("credible_usd_per_compute_hour") or wh
         on_credible = obj.get("table_storage") == "credible" or (
             obj.get("table_storage") == "either" and cr < wh)
@@ -315,6 +404,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         "net_ms_per_day": round(saved - build_day, 1),
         # Warehouse time a day, serving and building: what the solver minimizes.
         "warehouse_ms_per_day": round(sum(ms * c for ms, c in after) + build_day, 1),
+        "warehouse_bytes_per_day": bytes_day,
         "staleness_hours": round(24 / per_day, 2),
         "usd_per_day": usd,
         "warehouse_usd_per_day": warehouse_usd,
@@ -353,6 +443,10 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
 
     def cost(ts: list[dict[str, Any]]) -> tuple[bool, float]:
         o, _ = score(rows, ts, obj, "x")
+        # A warehouse billed by bytes is cheapest at the fewest bytes; one
+        # billed by time, at the least time.
+        if obj.get("usd_per_tb_scanned"):
+            return o["feasible"], o["usd_per_day"] or 0.0
         return o["feasible"], o["warehouse_ms_per_day"]
 
     if len(useful) <= EXACT_LIMIT:
@@ -526,11 +620,21 @@ def report(sim: dict[str, Any]) -> str:
              + (f", every query under {o['max_query_ms']:g} ms" if o.get("max_query_ms") else ""), ""]
     for x in sim["options"]:
         usd = "" if x["usd_per_day"] is None else f", ${x['usd_per_day']:g}/day"
+        gb = f", {x['warehouse_bytes_per_day'] / 1e9:,.0f} GB/day scanned"
         lines.append(f"  {'ok ' if x['feasible'] else 'NO '} {x['option']:<44} "
                      f"{o['objective']} {x['objective_before']} -> {x['objective_after']}, "
                      f"{x['covered']} queries answered by a table, build {x['build_ms_per_day']:g} "
-                     f"ms/day, net {x['net_ms_per_day']:g} ms/day{usd}"
+                     f"ms/day, net {x['net_ms_per_day']:g} ms/day{gb}{usd}"
                      + (f"  ({x['why_not']})" if x["why_not"] else ""))
+    stuck = sim.get("unmergeable") or []
+    if stuck:
+        share = sum(r["weighted_ms"] for r in stuck) / max(sim.get("weighted_ms") or 1, 1)
+        lines += ["", f"no rollup can answer {len(stuck)} queries ({share:.0%} of the weighted time): "
+                      f"a measure they use cannot be added up across rollup rows. A table at the "
+                      f"grain of the value counted (a model change), or a stored copy of the source, "
+                      f"can:"]
+        for r in stuck[:12]:
+            lines.append(f"  {r['qid']}: {r['why']}")
     found = next((x.get("how_found") for x in sim["options"] if x["option"] == "cheapest"), None)
     if found:
         lines += ["", f"cheapest: the least warehouse time a day that meets every limit ({found})"]
@@ -541,9 +645,9 @@ def report(sim: dict[str, Any]) -> str:
 def assumptions(obj: dict[str, Any], tier: str) -> list[str]:
     out = [f"a query a new table answers takes table_read_ms = {obj['table_read_ms']:g} ms "
            f"(measured once built; check with --check)",
-           "a build costs about the slowest live query on the same source",
+           "a build costs about the slowest live query on the same source, in time and in bytes",
            "each query's count is how often it runs in a day",
-           ("tables refresh every " + (f"{24 / math.ceil(24 / obj['max_staleness_hours']):g} h "
+           ("tables refresh every " + (f"{obj['max_staleness_hours'] if obj['max_staleness_hours'] >= 24 else 24 / math.ceil(24 / obj['max_staleness_hours']):g} h "
                                        "to meet max_staleness_hours" if obj["max_staleness_hours"]
                                        else "hour (no max_staleness_hours set)")),
            "storage is not priced: the server reports no table size here",
@@ -559,9 +663,9 @@ def assumptions(obj: dict[str, Any], tier: str) -> list[str]:
                   else "the warehouse's price (no credible_usd_per_compute_hour set)")
                + (" when that is cheaper" if obj.get("table_storage") == "either" else "")))]
     if tier == "estimate":
-        out.append("which queries a rollup answers follows the router's grain rule; a measure "
-                   "the router cannot merge (a distinct count, an average) is refused only at "
-                   "a dry run or build")
+        out.append("which queries a rollup answers follows the router's grain rule, and which "
+                   "measures it can merge (a sum, count(), min, max, and arithmetic over them) "
+                   "is read from the model's text; a dry run or a build is the router's own word")
     return out
 
 
@@ -609,6 +713,10 @@ def main(argv: list[str] | None = None) -> int:
     if a.calibrate:
         obj = calibrate(obj, a.calibrate)
     rows = read_replay(runs / a.from_run)
+    repo = cfg.get("model", "repo")
+    kinds = measure_kinds(pathlib.Path(repo) if repo else None)
+    for r in rows:
+        r["unmergeable"] = unmergeable(r.get("shape"), kinds)
     errors: list[str] = []
     if a.candidate and not local_server(cfg.model_publisher()):
         raise SystemExit(
@@ -625,7 +733,12 @@ def main(argv: list[str] | None = None) -> int:
     tier = "dry-run" if a.candidate else "estimate"
     opts, preds = options(rows, tables, obj, bool(a.candidate))
     label = a.label or f"sim-{a.from_run}"
+    sim_stuck = [{"qid": r["qid"], "why": "; ".join(r["unmergeable"]),
+                  "weighted_ms": r["median_ms"] * (r.get("count") or 1)}
+                 for r in rows if r.get("unmergeable")]
     sim = {"label": label, "from": a.from_run, "candidate": str(a.candidate) if a.candidate else None,
+           "unmergeable": sim_stuck,
+           "weighted_ms": sum(r["median_ms"] * (r.get("count") or 1) for r in rows),
            "tier": tier, "objective": obj, "assumptions": assumptions(obj, tier),
            "packageErrors": errors, "options": opts, "predictions": preds}
     write(sims / label, sim)

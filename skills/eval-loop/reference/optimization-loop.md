@@ -179,6 +179,31 @@ with how often each was asked, the edit, before and after on the targets and the
 controls, the run ids, and what a person must settle (unverified keys,
 undecided verdicts, doubted keys, failures diagnosed as the eval's own).
 
+**Measuring speed before a change.** Three things make a "before" number wrong
+on a warehouse like BigQuery, and the speed side guards against each:
+
+- **The result cache.** BigQuery answers a query it has seen in the last day
+  from its cache, in a few hundred milliseconds, reading nothing. A replay of a
+  dashboard that was just opened times the cache. `query-replay --cold` sends
+  each timed call of a query answered live with a new filter that is always
+  true (`+ { where: 'cold-<n>' = 'cold-<n>' }`), so every call runs. The
+  filter reads no column, so rows and bytes are unchanged. It is not sent to a
+  query a table answers: a stored table has no such cache, and a rollup does
+  not take the filter.
+- **Time is not the bill.** BigQuery on demand bills bytes scanned. Set
+  `usd_per_tb_scanned` and `simulate` prices each option by the bytes its live
+  queries and builds read (`queryCostBytes`), and picks the cheapest in dollars,
+  not milliseconds. `max_staleness_hours` above a day means fewer than one
+  build a day: a week is one build every seven days.
+- **What a rollup can hold.** A rollup adds rows up, so it can hold a sum,
+  `count()`, a min, a max, a filtered one, and arithmetic over them, never a
+  distinct count or an average. `simulate` reads each measure's definition from
+  the model (`[model] repo`) and leaves out of every rollup a query that uses
+  one, saying which measure. When most of the weighted time is such queries,
+  it says so: no tag alone helps, and the fix is a model change (a source at
+  the grain of the thing counted, where the distinct count becomes `count()`;
+  the materialization skill's `reference/estimating.md`).
+
 **Checking the speed guesses.** `simulate` picks tables exactly (every
 combination of up to 16 candidates); what it can get wrong is its inputs. After
 the pick is built and replayed, check it:
