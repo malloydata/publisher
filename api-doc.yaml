@@ -12490,10 +12490,14 @@ components:
           type: string
           description: >-
             The Publisher version whose build wrote it. Read only to judge a
-            string column recorded before `ContractColumn.compareFrom` was: a
-            `none` such a contract records is taken as unread when this names
-            a release before 0.18.5, and as read when it names a later one or
-            none.
+            string column recorded before `ContractColumn.compareFrom` was, on
+            any dialect: its `none` is taken as unread when this is a semantic
+            version before 0.18.5 by semver precedence (`0.18.5-rc.1` is
+            before), the column is stored `binary` under a binary
+            `defaultCollation`, and its source's dialect has collations
+            Publisher reads (DuckDB, Postgres, BigQuery). Otherwise, including
+            when this is absent or not a semantic version, it is taken as
+            read.
         dialect:
           type: string
           description: >-
@@ -12575,11 +12579,19 @@ components:
             A string column of a `storage=` table: how its `compare` was
             obtained. `read`: the verdict a rebuild records again unchanged,
             because the catalog answered it, or because nothing a read returns
-            can change it (a `COLLATE` in the build's SQL, a dialect whose
+            can change it: a `COLLATE` in the build's SQL, a dialect whose
             collations Publisher does not read, a stored collation that is not
-            binary). `unread`: the fail-closed `none` recorded because a
-            catalog read failed, was refused or saw too little, which a
-            rebuild may read; a downstream that compares such a string fails
+            binary, a Postgres or DuckDB read that failed in a way every retry
+            fails too (a rejected credential, the warehouse's own error for a
+            statement wrong in itself), and, on BigQuery, a project that holds
+            a collated dataset, a table no read can place, or a project-wide
+            read the caller is refused (a dataset-scoped account) for an
+            `.sql()` source, a view, or more datasets than are read one by
+            one. `unread`: the fail-closed `none` recorded because a catalog
+            read failed in a way a rebuild may not repeat: a Postgres or
+            DuckDB read that failed transiently or for an unrecognized reason,
+            or a BigQuery read that failed, did not list a table, or was
+            refused one dataset's catalog. A downstream that compares such a string fails
             with `upstream_contract_unread`, naming this table to rebuild,
             rather than being refused. A table built over stored tables takes
             `unread` only when every `none` it inherits is unread. Absent on a
@@ -12750,17 +12762,19 @@ components:
             compared `none` only as the fail-closed fallback of a catalog read
             that did not complete when that upstream was built:
             `ContractColumn.compareFrom: unread`, or, on a contract recorded
-            before `compareFrom` was, a `none` recorded by a release before
-            0.18.5, whose BigQuery catalog read failed for a dataset-scoped
-            account; `staleUpstreams` names the upstreams to rebuild). It is
-            non-terminal, never a refusal, and handled as
-            `upstream_contract_insufficient` is: rebuilding each upstream reads
-            its catalog again, and once its contract records a verdict this
-            build can use, the source builds; it is `retryable`. A rebuild
-            whose read records a string compared otherwise than the build
-            needs leaves the source refused at plan (`upstream_table_unusable`),
-            as a `none` a read recorded always is; one whose catalog read
-            fails again fails it the same way. Reported only when no string the
+            before `compareFrom` was, a `none` a release before 0.18.5 could
+            only have recorded as its source's failed read, on any dialect
+            (see `ColumnContract.producer`); `staleUpstreams` names the
+            upstreams to rebuild). It is non-terminal, never a refusal, and
+            handled as `upstream_contract_insufficient` is: rebuilding each
+            upstream reads its catalog again, and once its contract records a
+            verdict this build can use, the source builds; it is `retryable`.
+            A rebuild whose read records a string compared otherwise than the
+            build needs, or a `none` no rebuild changes, leaves the source
+            refused at plan (`upstream_table_unusable`). A rebuild whose
+            catalog read fails again for a reason a rebuild may not repeat
+            (see `ContractColumn.compareFrom`) fails it the same way, bounded
+            only by the caller's retry cap. Reported only when no string the
             build compares is refused for any other reason. Both
             `upstream_contract_insufficient` and `upstream_contract_unread`
             have one shape: on a run's `SourceFailure` only (never a plan's

@@ -1201,7 +1201,7 @@ function bigqueryReadOf(
          source,
          sql,
          onUnread: (unread) => {
-            mayRead = bigqueryUnreadMayRead(unread.reason);
+            mayRead = bigqueryUnreadMayRead(unread);
             logBigQueryBuildUnread(source, unread);
          },
       });
@@ -1225,6 +1225,7 @@ export function logBigQueryBuildUnread(
             : {}),
          ...(unread.dataset !== undefined ? { dataset: unread.dataset } : {}),
          ...(unread.table !== undefined ? { table: unread.table } : {}),
+         ...(unread.projectReadDenied ? { projectReadDenied: true } : {}),
          ...(unread.tableType !== undefined
             ? { tableType: unread.tableType }
             : {}),

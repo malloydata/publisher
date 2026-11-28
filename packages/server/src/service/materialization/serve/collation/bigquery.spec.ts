@@ -31,8 +31,16 @@ import type { GateReads } from "../gate_reads_types";
 import { resultReadsOfQuery } from "../result_reads";
 import { lookupSourceRefusal, lookupStoredRefusal } from "../admission_lookup";
 import { makeSnapshot } from "../../domain/binding";
-import { parseContract } from "../../domain/column_contract";
-import { captureDatabaseContract } from "../../run/column_contract_capture";
+import { bigqueryUnreadMayRead } from "../../domain/collation";
+import {
+   deriveContract,
+   parseContract,
+   stringVerdictUnread,
+} from "../../domain/column_contract";
+import {
+   captureDatabaseContract,
+   liveCollationsOf,
+} from "../../run/column_contract_capture";
 import { admitRead, type ReadFacts } from "../../domain/admission";
 import type { TableRead } from "../../domain/gate_policy";
 import {
@@ -918,7 +926,7 @@ describe("a BigQuery storage= build's unproved read, told why", () => {
          catalog: { location: "US", projects: { proj: "fail" } },
          name: "plain",
          options: { datasetReadLimit: 0 },
-         expected: { project: "proj" },
+         expected: { project: "proj", projectReadDenied: true },
       },
       {
          reason: "table_not_listed",
@@ -935,13 +943,18 @@ describe("a BigQuery storage= build's unproved read, told why", () => {
             datasets: { "proj.ds": "fail" },
          },
          name: "plain",
-         expected: { project: "proj", dataset: "ds", table: "plain_t" },
+         expected: {
+            project: "proj",
+            dataset: "ds",
+            table: "plain_t",
+            projectReadDenied: true,
+         },
       },
       {
          reason: "project_unread",
          catalog: { location: "US", projects: { proj: "fail" } },
          name: "authored",
-         expected: { project: "proj" },
+         expected: { project: "proj", projectReadDenied: true },
       },
       {
          reason: "project_collated",
@@ -984,6 +997,7 @@ describe("a BigQuery storage= build's unproved read, told why", () => {
             dataset: "ds",
             table: "plain_t",
             tableType: "VIEW",
+            projectReadDenied: true,
          },
       },
    ];
@@ -1255,3 +1269,106 @@ function STRING_READS_ON(column: string): GateReads {
       entryPaths: [[column]],
    };
 }
+
+/**
+ * A `storage=` build's contract records a BigQuery `none` unread only when a
+ * rebuild may read it. A dataset-scoped account is refused the project-wide
+ * read on every build, so what that refusal causes is settled: an `.sql()`
+ * source and a view, proved only project-wide, and more datasets than are
+ * read one by one. A downstream over it is then refused at plan, not failed
+ * retryable on every attempt.
+ */
+describe("a BigQuery build's unproved read, as its column contract records it", () => {
+   async function recorded(
+      catalog: Catalog,
+      name: string,
+      datasetReadLimit?: number,
+   ) {
+      const { connection } = stubBigQuery(catalog);
+      const model = new SingleConnectionRuntime({ connection }).loadModel(
+         MODEL,
+      );
+      const { sql } = await model
+         .loadQuery(`run: ${name} -> { select: * }`)
+         .getPreparedResult();
+      const def = (
+         (await model.getModel()) as unknown as {
+            _modelDef: { contents: Record<string, unknown> };
+         }
+      )._modelDef.contents[name];
+      let reason = "";
+      // The build's read as source_build.ts makes it.
+      const live = await liveCollationsOf(
+         connection as never,
+         sql,
+         async () => {
+            let mayRead = false;
+            const binary = await bigqueryBuildCompareBinary({
+               connection,
+               source: { name, connectionName: "bq", _sourceDef: def } as never,
+               sql,
+               onUnread: (u) => {
+                  reason = u.reason;
+                  mayRead = bigqueryUnreadMayRead(u);
+               },
+               ...(datasetReadLimit !== undefined ? { datasetReadLimit } : {}),
+            });
+            return !binary && mayRead ? "unread" : binary;
+         },
+      )(["region"]);
+      const contract = deriveContract({
+         tier: "storage",
+         stored: {
+            dialect: "duckdb",
+            columns: [
+               { name: "region", nativeType: "VARCHAR", isString: true },
+            ],
+            collations: {
+               byColumn: new Map([["region", "binary"]]),
+               otherwise: "binary",
+            },
+         },
+         live,
+         producer: "0.18.7",
+      });
+      return {
+         reason,
+         compare: contract.columns[0].compare,
+         unread: stringVerdictUnread(contract, "region"),
+      };
+   }
+   const SCOPED: Catalog = { location: "US", projects: { proj: "fail" } };
+
+   it("settles an .sql() source under a dataset-scoped account", async () => {
+      expect(await recorded(SCOPED, "authored")).toEqual({
+         reason: "project_unread",
+         compare: "none",
+         unread: false,
+      });
+   });
+
+   it("settles a view under a dataset-scoped account", async () => {
+      expect(
+         await recorded(
+            { ...SCOPED, types: { "ds.plain_t": "VIEW" } },
+            "plain",
+         ),
+      ).toEqual({ reason: "project_unread", compare: "none", unread: false });
+   });
+
+   it("settles more datasets than are read one by one under a dataset-scoped account", async () => {
+      expect(await recorded(SCOPED, "plain", 0)).toEqual({
+         reason: "table_types_unread",
+         compare: "none",
+         unread: false,
+      });
+   });
+
+   it("reads a dataset-scoped .table() source in one dataset", async () => {
+      expect(await recorded(SCOPED, "plain")).toEqual({
+         reason: "",
+         compare: "exact",
+         unread: false,
+      });
+   });
+});

@@ -325,6 +325,15 @@ describe("contractDefect", () => {
       expect(contractDefect({ ...one, v: "1" })).toBe(
          "its version (`v`) is a string, not a number",
       );
+      expect(contractDefect({ ...one, v: null })).toBe(
+         "its version (`v`) is null, not a number",
+      );
+      expect(contractDefect({ ...one, v: {} })).toBe(
+         "its version (`v`) is an object, not a number",
+      );
+      expect(contractDefect({ ...one, v: [1] })).toBe(
+         "its version (`v`) is an array, not a number",
+      );
       expect(contractDefect(one)).toBeUndefined();
       expect(contractDefect(JSON.stringify(one))).toBeUndefined();
       // Exactly when the reader reads none.

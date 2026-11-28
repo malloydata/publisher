@@ -113,6 +113,11 @@ type UnreadStringRead = {
 export function stringReadsVerdict(
    reads: StringReads | undefined,
    contracts: ReadonlyMap<string, ColumnContract | undefined>,
+   /**
+    * Whether the source of the upstream (by sourceID) is on a dialect whose
+    * collations are read ({@link stringVerdictUnread}); absent, not known.
+    */
+   sourceReadsCollations?: (sourceID: string) => boolean | undefined,
 ): { refused: string } | { unread: UnreadStringRead[] } | undefined {
    if (reads === undefined) {
       return { refused: "its string reads were not recorded" };
@@ -139,7 +144,14 @@ export function stringReadsVerdict(
       const recorded = recordedColumn(read.names, contract);
       const compare = recorded?.compare ?? "none";
       if (MEETS[read.need].has(compare)) continue;
-      if (recorded && stringVerdictUnread(contract, recorded.name)) {
+      if (
+         recorded &&
+         stringVerdictUnread(
+            contract,
+            recorded.name,
+            sourceReadsCollations?.(read.upstream),
+         )
+      ) {
          unread.push({
             upstream: read.upstream,
             name,

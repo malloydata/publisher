@@ -25,6 +25,7 @@ import {
 import {
    type ColumnContract,
    deriveContract,
+   dialectReadsCollations,
    parseContract,
    stringVerdictUnread,
    weakestStringVerdict,
@@ -182,18 +183,43 @@ describe("a storage= build records how each string verdict was obtained", () => 
          weakestStringVerdict([{ contract: exact, sourceEntityId: "a" }]),
       ).toEqual({ compare: "exact", from: "read" });
    });
+
+   it("settles a none from a table it cannot name, so it never names only part of what to rebuild", () => {
+      const unread = contractOf("none", { compareFrom: "unread" });
+      expect(
+         weakestStringVerdict([
+            { contract: unread, sourceEntityId: "b" },
+            { contract: undefined, sourceEntityId: "" },
+         ]),
+      ).toEqual({ compare: "none", from: "read" });
+      expect(
+         weakestStringVerdict([
+            { contract: unread, sourceEntityId: "b" },
+            { contract: unread, sourceEntityId: "" },
+         ]),
+      ).toEqual({ compare: "none", from: "read" });
+   });
 });
 
 describe("an old contract's none, recorded before compareFrom was", () => {
    it("is unread when a release before 0.18.5 recorded it, and read from 0.18.5 on", () => {
-      for (const producer of ["0.17.3", "0.18.0", "0.18.4", "v0.18.4"]) {
+      for (const producer of [
+         "0.17.3",
+         "0.18.0",
+         "0.18.4",
+         "v0.18.4",
+         "V0.18.4",
+         "0.18.5-rc.1",
+         "0.18.4+build.7",
+      ]) {
          expect(
             stringVerdictUnread(contractOf("none", { producer }), "permission"),
          ).toBe(true);
       }
       for (const producer of [
          "0.18.5",
-         "0.18.5-rc.1",
+         "0.18.5+build.7",
+         "0.18.6-rc.1",
          "0.18.6",
          "0.19.0",
          "1.0.0",
@@ -212,6 +238,80 @@ describe("an old contract's none, recorded before compareFrom was", () => {
             "permission",
          ),
       ).toBe(false);
+      // Not a whole version: no Publisher release writes it.
+      for (const producer of ["0.18.4-", "0.18.4junk", "publisher 0.18.4"]) {
+         expect(
+            stringVerdictUnread(contractOf("none", { producer }), "permission"),
+         ).toBe(false);
+      }
+   });
+
+   it("is settled when no read of its source could have made it: a stored collation or session default that is not binary, or a source dialect whose collations are not read", () => {
+      const old = (
+         over: Record<string, unknown>,
+         top: Record<string, unknown> = {},
+      ) =>
+         parseContract({
+            v: 1,
+            dialect: "duckdb",
+            producer: "0.18.4",
+            ...top,
+            columns: [
+               {
+                  name: "permission",
+                  nativeType: "VARCHAR",
+                  collation: "binary",
+                  compare: "none",
+                  gateExact: true,
+                  ...over,
+               },
+            ],
+         })!;
+      expect(stringVerdictUnread(old({}), "permission")).toBe(true);
+      expect(stringVerdictUnread(old({}), "permission", true)).toBe(true);
+      expect(
+         stringVerdictUnread(old({ collation: "duckdb:nocase" }), "permission"),
+      ).toBe(false);
+      expect(
+         stringVerdictUnread(
+            old({}, { defaultCollation: "duckdb:nocase" }),
+            "permission",
+         ),
+      ).toBe(false);
+      expect(stringVerdictUnread(old({}), "permission", false)).toBe(false);
+      // The dialects whose collations Publisher reads, and two it does not.
+      expect(
+         ["duckdb", "postgres", "standardsql", "snowflake", "trino"].map(
+            dialectReadsCollations,
+         ),
+      ).toEqual([true, true, true, false, false]);
+      expect(dialectReadsCollations(undefined)).toBeUndefined();
+      // Through a stacked table, and a downstream's judgement.
+      expect(
+         weakestStringVerdict([
+            {
+               contract: old({}),
+               sourceEntityId: "a",
+               sourceReadsCollations: false,
+            },
+         ]).from,
+      ).toBe("read");
+      const reads = {
+         reads: [
+            {
+               upstream: "up",
+               names: ["permission"],
+               need: "equality" as const,
+            },
+         ],
+      };
+      const contracts = new Map([["up", old({})]]);
+      expect(stringReadsVerdict(reads, contracts, () => true)).toEqual({
+         unread: [{ upstream: "up", name: "permission", alsoStale: [] }],
+      });
+      expect(stringReadsVerdict(reads, contracts, () => false)).toHaveProperty(
+         "refused",
+      );
    });
 
    it("is never unread for a compare other than none, a column not listed, or a recorded compareFrom of read", () => {
@@ -317,12 +417,9 @@ describe("stringReadsVerdict", () => {
 
 describe("a build's live read, as its contract records it", () => {
    const columns = ["permission"];
-   const connection = (dialectName: string, fails = false) => ({
+   const connection = (dialectName: string) => ({
       dialectName,
-      runSQL: async () => {
-         if (fails) throw new Error("permission denied");
-         return { rows: [] };
-      },
+      runSQL: async () => ({ rows: [] }),
    });
 
    it("leaves every column out when BigQuery's catalog read did not complete, and keeps a read answer", async () => {
@@ -343,13 +440,30 @@ describe("a build's live read, as its contract records it", () => {
       ).toEqual(new Map([["permission", "binary"]]));
    });
 
-   it("leaves every column out when a Postgres read fails, and answers unknown, as read, for a dialect it does not read", async () => {
+   it("leaves every column out when a Postgres read fails in a way a retry may not, settles one every retry fails, and answers unknown, as read, for a dialect it does not read", async () => {
+      const failing = (message: string) => ({
+         dialectName: "postgres",
+         runSQL: async () => {
+            throw new Error(message);
+         },
+      });
+      for (const message of [
+         "connect ECONNREFUSED 10.0.0.1:5432",
+         "something nobody classified",
+      ]) {
+         expect(
+            await liveCollationsOf(
+               failing(message) as never,
+               "SELECT 1",
+            )(columns),
+         ).toEqual(new Map());
+      }
       expect(
          await liveCollationsOf(
-            connection("postgres", true) as never,
+            failing('syntax error at or near "FROM"') as never,
             "SELECT 1",
          )(columns),
-      ).toEqual(new Map());
+      ).toEqual(new Map([["permission", "unknown"]]));
       expect(
          await liveCollationsOf(
             connection("snowflake") as never,
@@ -358,7 +472,7 @@ describe("a build's live read, as its contract records it", () => {
       ).toEqual(new Map([["permission", "unknown"]]));
    });
 
-   it("takes a BigQuery read that failed or was refused as unread, and one no rebuild changes as read", () => {
+   it("takes a BigQuery read that failed as unread, and one no rebuild changes, or a refused project-wide read caused, as read", () => {
       const mayRead: BigQueryBuildUnreadReason[] = [
          "table_types_unread",
          "table_not_listed",
@@ -374,7 +488,23 @@ describe("a build's live read, as its contract records it", () => {
          "table_unplaceable",
          "project_collated",
       ];
-      for (const r of mayRead) expect(bigqueryUnreadMayRead(r)).toBe(true);
-      for (const r of settled) expect(bigqueryUnreadMayRead(r)).toBe(false);
+      for (const reason of mayRead) {
+         expect(bigqueryUnreadMayRead({ reason })).toBe(true);
+      }
+      for (const reason of settled) {
+         expect(bigqueryUnreadMayRead({ reason })).toBe(false);
+      }
+      // A dataset-scoped account: the project-wide read is refused on every
+      // build, so what it causes is settled; a dataset's own read is not.
+      for (const reason of ["project_unread", "table_types_unread"] as const) {
+         expect(
+            bigqueryUnreadMayRead({ reason, projectReadDenied: true }),
+         ).toBe(false);
+      }
+      for (const reason of ["dataset_unread", "read_failed"] as const) {
+         expect(
+            bigqueryUnreadMayRead({ reason, projectReadDenied: true }),
+         ).toBe(true);
+      }
    });
 });

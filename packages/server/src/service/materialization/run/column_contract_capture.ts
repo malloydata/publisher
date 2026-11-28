@@ -43,6 +43,7 @@ import { readTableCollations, readTableColumns } from "./database_column_read";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import { liveCollationReads, readsCollations } from "./warehouse_sql";
 import { ContractCaptureFailedError } from "../../../errors";
+import { classifyBuildError } from "./build_failure_class";
 
 type ReadConnection = Pick<Connection, "runSQL" | "dialectName">;
 
@@ -339,8 +340,10 @@ export function liveCollationsOf(
 /**
  * How each of `columns` compares where live reads `sql` (the build's own
  * warehouse SQL), read without running it (`liveCollationReads`). Unknown
- * for a dialect whose collation is not read there; none of them, so each
- * reads as unread, when the read fails.
+ * for a dialect whose collation is not read there, and for a read that
+ * fails in a way every retry fails too ({@link classifyBuildError}: a
+ * rejected credential, the warehouse's own error for a statement wrong in
+ * itself); none of them, so each reads as unread, for any other failure.
  */
 async function liveCollations(
    connection: ReadConnection,
@@ -359,7 +362,9 @@ async function liveCollations(
          results.push(result.rows as Record<string, unknown>[]);
       }
       return reads.judge(results);
-   } catch {
-      return new Map();
+   } catch (err) {
+      return classifyBuildError(err) === false
+         ? new Map(columns.map((c) => [c, "unknown" as const]))
+         : new Map();
    }
 }

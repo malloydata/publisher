@@ -139,8 +139,10 @@ import { STORAGE_DIALECT } from "../domain/dialect";
 import {
    type ColumnContract,
    contractDefect,
+   dialectReadsCollations,
    parseContract,
 } from "../domain/column_contract";
+import { SourceMap } from "../text/source_map";
 import type { ChainBuildRequest } from "../domain/chain_build";
 import type { Collation } from "../domain/collation";
 import { storageContract } from "./column_contract_capture";
@@ -748,7 +750,7 @@ function assertUpstreamContracts(
  * {@link stackCollationRefusal}, which refuses it.
  */
 function assertUpstreamVerdictsRead(
-   sourceName: string,
+   persistSource: PersistSource,
    stringReads: StringReads | undefined,
    upstreams: readonly {
       sourceIDs: readonly string[];
@@ -764,8 +766,14 @@ function assertUpstreamVerdictsRead(
          bySourceID.set(id, entry);
       }
    }
-   const verdict = stringReadsVerdict(stringReads, contracts);
+   const map = SourceMap.of(plannedModelDefOf(persistSource));
+   const verdict = stringReadsVerdict(stringReads, contracts, (id) =>
+      dialectReadsCollations(
+         (map.node(id)?.def as { dialect?: unknown } | undefined)?.dialect,
+      ),
+   );
    if (verdict === undefined || !("unread" in verdict)) return;
+   const sourceName = persistSource.name;
    const stale = new Set<string>();
    const upstreamNames = new Set<string>();
    for (const u of verdict.unread) {
@@ -1278,7 +1286,7 @@ export class StorageBuildStrategy
       assertUpstreamContracts(persistSource.name, params.stringReads, [
          { sourceIDs: [base.baseSourceID], entry: base.entry },
       ]);
-      assertUpstreamVerdictsRead(persistSource.name, params.stringReads, [
+      assertUpstreamVerdictsRead(persistSource, params.stringReads, [
          { sourceIDs: [base.baseSourceID], entry: base.entry },
       ]);
       const collation = stackCollationRefusal(params.stringReads, [
@@ -1475,7 +1483,7 @@ export class StorageBuildStrategy
          readEntries,
       );
       assertUpstreamVerdictsRead(
-         persistSource.name,
+         persistSource,
          options.stringReads,
          readEntries,
       );
@@ -1627,11 +1635,7 @@ export class StorageBuildStrategy
          judged.push({ sourceIDs: [u.sourceID], entry });
       }
       assertUpstreamContracts(persistSource.name, params.stringReads, judged);
-      assertUpstreamVerdictsRead(
-         persistSource.name,
-         params.stringReads,
-         judged,
-      );
+      assertUpstreamVerdictsRead(persistSource, params.stringReads, judged);
       const collation = stackCollationRefusal(params.stringReads, judged);
       if (collation !== undefined) {
          const unstored = unstoredReadRefusal(params.stringReads);

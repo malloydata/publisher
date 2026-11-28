@@ -35,7 +35,7 @@ import {
    collationOf,
    type TableCollations,
 } from "./collation";
-import { STORAGE_DIALECT } from "./dialect";
+import { capabilitiesOf, STORAGE_DIALECT } from "./dialect";
 import { gateColumnTypeExact } from "./gate_policy";
 import type { Tier } from "./vocabulary";
 
@@ -367,9 +367,16 @@ export function contractDefect(raw: unknown): string | undefined {
       return `it is ${Array.isArray(value) ? "an array" : `a ${typeof value}`}, not an object`;
    }
    if (typeof value.v !== "number") {
-      return value.v === undefined
-         ? "it has no version (`v`)"
-         : `its version (\`v\`) is a ${typeof value.v}, not a number`;
+      if (value.v === undefined) return "it has no version (`v`)";
+      const what =
+         value.v === null
+            ? "null"
+            : Array.isArray(value.v)
+              ? "an array"
+              : typeof value.v === "object"
+                ? "an object"
+                : `a ${typeof value.v}`;
+      return `its version (\`v\`) is ${what}, not a number`;
    }
    return undefined;
 }
@@ -399,46 +406,85 @@ function parsedCompareFrom(
 const FIRST_RELEASE_READING_DATASET_CATALOGS = [0, 18, 5] as const;
 
 /**
- * A release version's `major.minor.patch`, or undefined when `version` does
- * not start with one (a pre-release suffix is ignored).
+ * A semantic version (`1.2.3`, `v1.2.3-rc.1`, `V1.2.3+build`): its
+ * `major.minor.patch` and whether it is a pre-release; undefined for
+ * anything else, which no Publisher release writes.
  */
-function releaseOf(version: string | undefined): number[] | undefined {
-   const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(version ?? "");
-   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : undefined;
+function releaseOf(
+   version: string | undefined,
+): { core: number[]; pre: boolean } | undefined {
+   const m =
+      /^[vV]?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.exec(
+         version ?? "",
+      );
+   return m
+      ? { core: [Number(m[1]), Number(m[2]), Number(m[3])], pre: !!m[4] }
+      : undefined;
 }
 
-/** Whether `producer` names a release older than {@link FIRST_RELEASE_READING_DATASET_CATALOGS}. */
+/**
+ * Whether `producer` names a release older than
+ * {@link FIRST_RELEASE_READING_DATASET_CATALOGS}, by semver precedence: a
+ * pre-release of it (`0.18.5-rc.1`) is older.
+ */
 function producedBeforeCatalogFix(producer: string | undefined): boolean {
    const release = releaseOf(producer);
    if (!release) return false;
    for (let i = 0; i < 3; i++) {
       const fix = FIRST_RELEASE_READING_DATASET_CATALOGS[i];
-      if (release[i] !== fix) return release[i] < fix;
+      if (release.core[i] !== fix) return release.core[i] < fix;
    }
-   return false;
+   return release.pre;
 }
 
 /**
  * Whether the string column `name`'s `none` in `contract` is only the
  * fail-closed fallback of a catalog read that did not complete, so a
  * rebuild of the table may record a real verdict: it records
- * `compareFrom: unread`; or, recorded before `compareFrom` was, by a
- * release older than 0.18.5 (whose BigQuery read failed for a
- * dataset-scoped account). A contract that records no `producer` is not
- * taken for an old one: every release that records a contract records its
- * producer, so one without is a stand-in's or a host's, judged as it reads.
- * False for any other compare, and for a column the contract does not list.
+ * `compareFrom: unread`; or it was recorded before `compareFrom` was, by a
+ * release older than 0.18.5, on any dialect, and could only have come from
+ * its source's live read: the column is stored binary under a binary
+ * session default, and its source's dialect has collations Publisher reads
+ * (`sourceReadsCollations`: false for one that has none, undefined when not
+ * known). A `none` a stored collation decided, or that no read of its
+ * source could change, is settled. A contract that records no `producer`,
+ * or one that is not a version, is not taken for an old one: every
+ * release that records a contract records its producer, so one without is
+ * a stand-in's or a host's, judged as it reads. False for any other
+ * compare, and for a column the contract does not list.
  */
 export function stringVerdictUnread(
    contract: ColumnContract,
    name: string,
+   sourceReadsCollations?: boolean,
 ): boolean {
    const column = columnNamed(contract.columns, name);
    if (!column || column.compare !== "none" || column.collation === null) {
       return false;
    }
    if (column.compareFrom !== undefined) return column.compareFrom === "unread";
-   return producedBeforeCatalogFix(contract.producer);
+   const sessionDefault = contract.defaultCollation;
+   return (
+      column.collation === BINARY_COLLATION &&
+      (sessionDefault === undefined || sessionDefault === BINARY_COLLATION) &&
+      sourceReadsCollations !== false &&
+      producedBeforeCatalogFix(contract.producer)
+   );
+}
+
+/**
+ * Whether Publisher reads how a source on `dialect` compares its strings
+ * live, so a contract's `none` for one may be a failed read's fallback;
+ * undefined for a dialect it does not know.
+ */
+export function dialectReadsCollations(dialect: unknown): boolean | undefined {
+   if (typeof dialect !== "string" || dialect === "") return undefined;
+   const collation = capabilitiesOf(dialect).stringCollation;
+   return (
+      collation === "instance" ||
+      collation === "column" ||
+      collation === "dataset"
+   );
 }
 
 /**
@@ -803,26 +849,38 @@ export function weakestStringVerdict(
    upstreams: readonly {
       contract: ColumnContract | undefined;
       sourceEntityId: string;
+      /** {@link stringVerdictUnread}'s `sourceReadsCollations`, when known. */
+      sourceReadsCollations?: boolean;
    }[],
 ): StackedVerdict {
    let compare: ContractCompare = "exact";
    let settled = false;
    const unread = new Set<string>();
-   for (const { contract, sourceEntityId } of upstreams) {
+   for (const {
+      contract,
+      sourceEntityId,
+      sourceReadsCollations,
+   } of upstreams) {
       if (!contract) {
          compare = "none";
+         // A table it cannot name is one it cannot ask to have rebuilt:
+         // settled, so the verdict never names only part of what to rebuild.
          if (sourceEntityId) unread.add(sourceEntityId);
+         else settled = true;
          continue;
       }
       for (const c of contract.columns) {
          if (c.collation === null && c.compare === "exact") continue;
          compare = weakerCompare(compare, c.compare);
          if (c.compare !== "none") continue;
-         if (!stringVerdictUnread(contract, c.name)) {
+         if (
+            !sourceEntityId ||
+            !stringVerdictUnread(contract, c.name, sourceReadsCollations)
+         ) {
             settled = true;
             continue;
          }
-         if (sourceEntityId) unread.add(sourceEntityId);
+         unread.add(sourceEntityId);
          for (const u of c.unreadUpstreams ?? []) unread.add(u);
       }
    }

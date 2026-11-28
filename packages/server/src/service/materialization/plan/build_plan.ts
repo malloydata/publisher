@@ -177,6 +177,7 @@ import {
 import { capabilitiesOf } from "../domain/dialect";
 import {
    type ColumnContract,
+   dialectReadsCollations,
    pairLeafCheckFailure,
 } from "../domain/column_contract";
 import { reachPersisted, SourceMap } from "../text/source_map";
@@ -1312,7 +1313,7 @@ async function planStringReads(
    const why =
       ports.boundContract &&
       [...contracts.values()].every((c) => c !== undefined)
-         ? boundStringReadsRefusal(reads, contracts)
+         ? boundStringReadsRefusal(reads, contracts, upstreams.modelDef)
          : unboundStringReadsRefusal(
               reads,
               await unboundCapabilities(
@@ -1336,8 +1337,14 @@ async function planStringReads(
 function boundStringReadsRefusal(
    reads: StringReads,
    contracts: ReadonlyMap<string, ColumnContract | undefined>,
+   modelDef: unknown,
 ): string | undefined {
-   const verdict = stringReadsVerdict(reads, contracts);
+   const map = SourceMap.of(modelDef);
+   const verdict = stringReadsVerdict(reads, contracts, (id) =>
+      dialectReadsCollations(
+         (map.node(id)?.def as { dialect?: unknown } | undefined)?.dialect,
+      ),
+   );
    return verdict !== undefined && "refused" in verdict
       ? verdict.refused
       : undefined;
