@@ -20,6 +20,7 @@ import {
    withAccepted,
 } from "./plan_diff";
 import { PlanDiffCannotRun, runPlanDiff } from "./plan_diff_runner";
+import { testFileURL } from "../test_file_url";
 import {
    parseProfile,
    type PlanSnapshot,
@@ -175,7 +176,10 @@ describe("diffPlans", () => {
    it("E1: string reads that named an inherited-only upstream now name its base", () => {
       const reads = (upstream: string) => ({
          reads: [
-            { upstream: `${upstream}@file:///tmp/x/m.malloy`, column: "c" },
+            {
+               upstream: `${upstream}@${testFileURL("x", "m.malloy")}`,
+               column: "c",
+            },
          ],
       });
       const base = snapshot({
