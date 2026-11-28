@@ -16,6 +16,7 @@ import {
    displayPath,
    formatFinding,
    githubAnnotation,
+   materializationNotes,
    problemFinding,
 } from "./check";
 import {
@@ -348,5 +349,58 @@ describe("a Malloy problem as a finding", () => {
    it("names a file outside the cwd absolutely", () => {
       const outside = path.join(path.sep, "elsewhere", "x.malloy");
       expect(displayPath(cwd, outside)).toBe(outside);
+   });
+});
+
+describe("materialization notes", () => {
+   const summary = {
+      mode: "local" as const,
+      counts: { built: 0, awaiting_build: 1, refused: 1, failed: 0 },
+      items: [
+         {
+            name: "orders",
+            kind: "materialize" as const,
+            sourceID: "orders@orders.malloy",
+            modelPath: "orders.malloy",
+            tier: "storage" as const,
+            destination: "lake",
+            mode: "local" as const,
+            state: "awaiting_build" as const,
+            serves: "serves" as const,
+         },
+         {
+            name: "by_region",
+            kind: "view" as const,
+            source: "orders",
+            sourceID: "orders__by_region__view@x.malloy",
+            modelPath: "orders.malloy",
+            tier: "database" as const,
+            mode: "local" as const,
+            state: "refused" as const,
+            serves: "not_judged" as const,
+            reason: "given",
+         },
+      ],
+   };
+
+   it("prints one note per item, at its model, that never fails the check", () => {
+      const cwd = path.join(path.sep, "repo");
+      const notes = materializationNotes(
+         "e",
+         "p",
+         summary,
+         path.join(cwd, "pkgs", "p"),
+         cwd,
+      );
+      expect(notes.map(formatFinding)).toEqual([
+         "pkgs/p/orders.malloy: note: materialize orders (storage on lake): awaiting build; served from its table (materialization-summary) [e/p]",
+         "pkgs/p/orders.malloy: note: view orders -> by_region (database): refused; serving not judged, reason given (materialization-summary) [e/p]",
+      ]);
+      expect(githubAnnotation(notes[0])).toStartWith(
+         "::notice file=pkgs/p/orders.malloy,title=",
+      );
+      expect(
+         checkExitCode(report({ findings: notes }), { failOnWarnings: true }),
+      ).toBe(0);
    });
 });

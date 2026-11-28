@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { components } from "../../api";
 import type { StatusReader } from "../../service/environment_ports";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
@@ -15,11 +16,36 @@ A JSON object with:
 - initialized: whether startup finished.
 - version: this server's release version.
 - environments: each environment's name with the packages serving there, each carrying a status of {serving, loading}; a package reloading while it serves reports both. A package loading here for the first time is not listed (the REST endpoint lists it on request, with includeLoading=true).
+- environments[].materialization: per materializing package, { package, mode, counts by state, notServed }.
 - emptyReason (only present when the server found no config at startup, or the --config path was missing): why environments is empty, and the path it checked. The server still reports serving in that state.
 - initError (only present when startup failed): why. The server stays at "initializing" and never serves; the cause is usually a server root it cannot write (publisher.db), or a \${VAR} in the config file's environments that is not set. A package or environment that failed to load is under loadErrors instead.
 - loadErrors (only present when something failed): entries of {environment, package?, message, stale?, failedAt?}. An entry WITHOUT stale means the package (or whole environment, when package is absent) did not load and is missing from environments; that includes a package add that failed on the server's side. An entry WITH stale: true means the package IS serving, but its most recent reload failed to compile, so the model answering queries is OLDER than the files on disk; the message says why. Fix the file and reload (reload_package) to clear it.
 
 No loadErrors key means everything configured loaded and nothing is stale.`;
+
+type StatusPackage = NonNullable<
+   components["schemas"]["ServerStatusEnvironment"]["packages"]
+>[number];
+
+/**
+ * Each package's materialization counts by state, from its `/status`
+ * digest; packages that materialize nothing are left out.
+ */
+function materializationCounts(packages: readonly StatusPackage[]) {
+   return packages.flatMap((pkg) => {
+      const digest = pkg.materializationDigest;
+      if (!digest || pkg.name === undefined) return [];
+      return [
+         {
+            package: pkg.name,
+            ...(pkg.versionId ? { versionId: pkg.versionId } : {}),
+            mode: digest.mode,
+            counts: digest.counts,
+            notServed: digest.notServed.length,
+         },
+      ];
+   });
+}
 
 /**
  * Registers get_status: GET /api/v0/status reduced to what an agent needs to
@@ -47,14 +73,20 @@ export function registerGetStatusTool(
             operationalState: status.operationalState,
             initialized: status.initialized,
             version: status.version,
-            environments: status.environments.map((environment) => ({
-               name: environment.name,
-               // Optional in the schema but always set by listPackages; filtered
-               // rather than emitted as a null.
-               packages: (environment.packages ?? [])
-                  .map((pkg) => pkg.name)
-                  .filter((name): name is string => name !== undefined),
-            })),
+            environments: status.environments.map((environment) => {
+               const materialization = materializationCounts(
+                  environment.packages ?? [],
+               );
+               return {
+                  name: environment.name,
+                  // Optional in the schema but always set by listPackages;
+                  // filtered rather than emitted as a null.
+                  packages: (environment.packages ?? [])
+                     .map((pkg) => pkg.name)
+                     .filter((name): name is string => name !== undefined),
+                  ...(materialization.length > 0 && { materialization }),
+               };
+            }),
             ...(status.emptyReason !== undefined && {
                emptyReason: status.emptyReason,
             }),

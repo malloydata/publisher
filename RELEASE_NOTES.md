@@ -21,7 +21,7 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
-## [Unreleased] — check mode for CI, and a strict readiness probe
+## [Unreleased] — check mode for CI, a strict readiness probe, and one materialization summary
 
 **New: `--check` loads and compiles every package the config names, reports what is wrong, and exits.**
 Run the server with `--check` (or `PUBLISHER_CHECK=true`) and it reads the config as written (the
@@ -44,6 +44,26 @@ while any configured environment or package failed to load or a package serves a
 failed reload. Plain `/health/readiness` is unchanged: `200` once the server is ready, whatever loaded.
 **Who is affected:** nobody who does not ask for it. A probe that already sends a `strict` query
 parameter with a value other than `true` or `false` now gets `400`.
+
+**New: one materialization summary, on four surfaces.** Each `#(materialize)` or `#@ persist` source,
+`#@ persist` view or named query, and `#(rollup)` rollup is one row: its `name`, `kind`, `tier`,
+`destination`, `mode` (`local` or `published`; `simulated` and `draft` are reserved), `state`
+(`built`, `awaiting_build`, `refused` or `failed`), whether queries are answered from it (`serves`:
+`serves`, `live` or `not_judged`), what a query names to reach it (`queries`), and the `reason`,
+`message`, `fixes` and `facts` behind that. It joins the plan's refusals, this server's last build
+failures, the bound tables and the serve verdicts, and computes no verdict of its own. It is
+`materializationSummary` on a package-scope compile (`compile_model`, `POST …/compile` with
+`scope: "package"`, where `serves` is `not_judged` since a compile binds nothing) and on a reload
+(`reload_package`, `GET …/packages/{pkg}?reload=true`), a `note:` line per item in `--check`, and
+counts in `get_status`. [The materialization summary](docs/materialization.md#the-materialization-summary)
+has every field.
+
+**New: `materializationDigest` on each package's `GET /api/v0/status` entry.** A loaded copy that
+materializes anything carries `{ mode, counts, notServed }`: counts by state, and each item queries are
+not answered from a table for right now, with its `state`, `serves` and `reason` code. It is cut from
+the same summary, recomputed at most every five seconds, and present whether
+`PUBLISHER_PACKAGE_INLINE_FIELDS` is on or off. **Who is affected:** nobody; a `/status` reader that
+rejects unknown fields should accept it.
 
 ## [Unreleased] — fewer needless live answers on stored tables, and clearer inherited-filter denials
 

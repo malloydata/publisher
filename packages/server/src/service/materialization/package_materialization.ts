@@ -68,6 +68,13 @@ import {
 } from "../../materialization_metrics";
 import { errorCodeOf } from "../../error_code";
 import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
+import {
+   materializationDigest,
+   materializationSummary,
+   type MaterializationDigest,
+   type MaterializationSummary,
+   type MaterializationSummaryInput,
+} from "./materialization_summary";
 import type { Model } from "../model";
 import type { PackageModelPolicy } from "../model_policy";
 import type { BuildPlanPackage } from "./plan/build_plan";
@@ -228,6 +235,9 @@ export interface PackageMaterializationOwner {
 }
 
 /** The facade as `Package.materialization()` hands it out: without the plan's state. */
+/** How long a `/status` digest is reused while what it reads stands. */
+const DIGEST_TTL_MS = 5_000;
+
 export type PackageMaterializationView = Omit<PackageMaterialization, "plan">;
 
 export class PackageMaterialization {
@@ -368,6 +378,19 @@ export class PackageMaterialization {
     * a later clear leaves the version live, not back on this server's store.
     */
    private hostOwned = false;
+   /**
+    * The sources this server's builds last failed, by sourceEntityId, with
+    * why: each run adds its failures and clears the addresses it built.
+    */
+   private buildFailures: Record<string, { reason: string }> = {};
+   /** {@link materializationDigest}, briefly kept for `/status` polls. */
+   private digestMemo:
+      | {
+           key: readonly unknown[];
+           at: number;
+           digest: MaterializationDigest | undefined;
+        }
+      | undefined;
    /**
     * The declined bindings already warned of under the plan they were
     * judged by ({@link logDecline}); a new plan warns afresh.
@@ -2245,6 +2268,91 @@ export class PackageMaterialization {
       views?: ReadonlyMap<string, ViewServeVerdict[]>,
    ): ServeVerdict[] {
       return this.withAsOfBuild(this.verdicts.verdicts(views));
+   }
+
+   // ---- The materialization summary ---------------------------------------
+
+   /**
+    * Record a run's outcome for the summary: the addresses it built clear
+    * any failure recorded for them, and its failures are recorded.
+    */
+   recordBuildOutcome(
+      built: Iterable<string>,
+      failures: Readonly<Record<string, { reason: string }>>,
+   ): void {
+      const next = { ...this.buildFailures };
+      for (const sourceEntityId of built) delete next[sourceEntityId];
+      for (const [sourceEntityId, failure] of Object.entries(failures)) {
+         next[sourceEntityId] = { reason: failure.reason };
+      }
+      this.buildFailures = next;
+   }
+
+   /**
+    * How this package's tables came to be: `published` for a published
+    * version or one a host owns, `local` for a package this server builds
+    * in place.
+    */
+   materializationMode(): MaterializationSummary["mode"] {
+      return this.owner.versionId() !== undefined || this.hostOwned
+         ? "published"
+         : "local";
+   }
+
+   /**
+    * One row per materialized item; undefined when it materializes nothing.
+    * With `draft`, a plan a compile derived from files not yet served: its
+    * items are judged against the tables bound here and this server's build
+    * failures, by the same addresses, and serving is not judged.
+    */
+   materializationSummary(
+      draft?: MaterializationSummaryInput["plan"],
+   ): MaterializationSummary | undefined {
+      const storage = new Map<
+         string,
+         { destinationName: string; tablePath?: string }
+      >();
+      for (const binding of this.storageBindings) {
+         for (const sourceID of binding.sourceIDs ?? []) {
+            storage.set(sourceID, {
+               destinationName: binding.destinationName,
+               tablePath: binding.tablePath,
+            });
+         }
+      }
+      return materializationSummary({
+         plan: draft ?? {
+            plan: this.plan.buildPlan,
+            persistedViews: this.plan.persistedViews,
+            refusedRollups: this.plan.refusedRollups,
+         },
+         mode: this.materializationMode(),
+         ...(draft === undefined && { verdicts: this.serveVerdicts() }),
+         bound: { database: this.databaseEntries ?? {}, storage },
+         failures: this.buildFailures,
+      });
+   }
+
+   /**
+    * {@link materializationSummary} as `/status` carries it. Kept for a few
+    * seconds while the plan, the bindings and the failures stand, since a
+    * control plane polls it and a verdict's freshness moves only with time.
+    */
+   materializationDigest(): MaterializationDigest | undefined {
+      const key = [this.plan.buildPlan, this.snapshot(), this.buildFailures];
+      const now = Date.now();
+      const memo = this.digestMemo;
+      if (
+         memo &&
+         now - memo.at < DIGEST_TTL_MS &&
+         memo.key.every((part, i) => part === key[i])
+      ) {
+         return memo.digest;
+      }
+      const summary = this.materializationSummary();
+      const digest = summary ? materializationDigest(summary) : undefined;
+      this.digestMemo = { key, at: now, digest };
+      return digest;
    }
 
    /** See {@link ServeVerdicts.preview}. */

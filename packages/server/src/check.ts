@@ -38,13 +38,18 @@ import { type TemporaryLoadMode, withTemporaryLoad } from "./load_and_exit";
 import { logger } from "./logger";
 import { externalEnv, Settings } from "./settings";
 import type { EnvironmentStore } from "./service/environment_store";
+import type { MaterializationSummary } from "./service/materialization";
 
 type LoadError = NonNullable<
    components["schemas"]["ServerStatus"]["loadErrors"]
 >[number];
 
 export interface CheckFinding {
-   severity: "error" | "warning";
+   /**
+    * `note`: a materialized item's state, one line each; never fails the
+    * check (its problems are the package's warnings, printed beside it).
+    */
+   severity: "error" | "warning" | "note";
    /** Absent for a finding about the server itself (its storage, its config). */
    environment?: string;
    package?: string;
@@ -184,7 +189,8 @@ export function githubAnnotation(finding: CheckFinding): string {
    const message =
       oneLine(finding.message) +
       (finding.code !== undefined ? ` (${finding.code})` : "");
-   return `::${finding.severity}${properties.length > 0 ? ` ${properties.join(",")}` : ""}::${escapeData(message)}`;
+   const command = finding.severity === "note" ? "notice" : finding.severity;
+   return `::${command}${properties.length > 0 ? ` ${properties.join(",")}` : ""}::${escapeData(message)}`;
 }
 
 /**
@@ -355,6 +361,50 @@ function warningFindings(
    }));
 }
 
+/**
+ * One `note` per materialized item of a loaded package: what it is, where its
+ * table lives, its state and whether queries are answered from it, as
+ * `<model>: note: <kind> <name> (<tier> on <destination>): <state>;
+ * <serves>[, reason <code>] (materialization-summary) [<env>/<package>]`.
+ */
+export function materializationNotes(
+   environmentName: string,
+   packageName: string,
+   summary: MaterializationSummary,
+   packageDir: string | undefined,
+   cwd: string,
+): CheckFinding[] {
+   return summary.items.map((item) => {
+      const where = item.destination
+         ? `${item.tier} on ${item.destination}`
+         : item.tier;
+      const named =
+         item.kind === "view" && item.source
+            ? `${item.source} -> ${item.name}`
+            : item.name;
+      const serves =
+         item.serves === "serves"
+            ? "served from its table"
+            : item.serves === "live"
+              ? "answered live"
+              : "serving not judged";
+      return {
+         severity: "note",
+         environment: environmentName,
+         package: packageName,
+         ...(item.modelPath !== undefined && {
+            file: packageDir
+               ? displayPath(cwd, path.join(packageDir, item.modelPath))
+               : item.modelPath,
+         }),
+         message:
+            `${item.kind} ${named} (${where}): ${item.state.replace("_", " ")}; ${serves}` +
+            (item.reason !== undefined ? `, reason ${item.reason}` : ""),
+         code: "materialization-summary",
+      };
+   });
+}
+
 /** Read the store, once initialization has settled, into a report. */
 export async function collectCheckReport(
    store: EnvironmentStore,
@@ -386,6 +436,21 @@ export async function collectCheckReport(
                ? undefined
                : await store.configuredLocalSource(name, pkg.name);
          findings.push(...warningFindings(name, pkg, packageDir, cwd));
+      }
+      for (const copy of environment.materializationSummaries()) {
+         const packageDir = await store.configuredLocalSource(
+            name,
+            copy.packageName,
+         );
+         findings.push(
+            ...materializationNotes(
+               name,
+               copy.packageName,
+               copy.summary,
+               packageDir,
+               cwd,
+            ),
+         );
       }
    }
    // Nothing was checked: a config with no environments must not read as a pass.

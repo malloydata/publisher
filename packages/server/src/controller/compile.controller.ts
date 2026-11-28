@@ -3,6 +3,7 @@
 
 import { redactStorageUrls } from "../pg_helpers";
 import type { GivenValue } from "@malloydata/malloy";
+import type { components } from "../api";
 import { BadRequestError } from "../errors";
 import type { PackageLookup } from "../service/environment_ports";
 import {
@@ -53,6 +54,7 @@ export class CompileController {
       problems: TaggedLogMessage[];
       sql?: string;
       document?: CompiledDocument & { kind: LegacyKind };
+      materializationSummary?: components["schemas"]["MaterializationSummary"];
    }> {
       const start = performance.now();
       let outcome = "refused";
@@ -103,6 +105,7 @@ export class CompileController {
       problems: TaggedLogMessage[];
       sql?: string;
       document?: CompiledDocument & { kind: LegacyKind };
+      materializationSummary?: components["schemas"]["MaterializationSummary"];
    }> {
       // A JSON object with its own `length` would make the text readers loop to it.
       let text: string | undefined;
@@ -114,16 +117,17 @@ export class CompileController {
          parseEnvironmentName(environmentName),
          false,
       );
-      const { problems, sql, document } = await environment.compileSource(
-         packageName,
-         modelName,
-         text,
-         includeSql,
-         givens,
-         scope,
-         versionId,
-         overlay,
-      );
+      const { problems, sql, document, materializationSummary } =
+         await environment.compileSource(
+            packageName,
+            modelName,
+            text,
+            includeSql,
+            givens,
+            scope,
+            versionId,
+            overlay,
+         );
 
       const hasErrors = problems.some((p) => p.severity === "error");
 
@@ -141,6 +145,9 @@ export class CompileController {
          // existing callers of this route read.
          ...(document !== undefined && {
             document: withLegacyDocumentKind(document),
+         }),
+         ...(materializationSummary !== undefined && {
+            materializationSummary,
          }),
       };
    }

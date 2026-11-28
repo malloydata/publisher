@@ -278,6 +278,41 @@ source: events is ev -> { select: id, loaded_at }
       ).toEqual([]);
    });
 
+   it("package: lists each materialized item the draft plans, judging no serving", async () => {
+      const persisted = `##! experimental.persistence
+${BASE_MODEL}
+#@ persist name="evs_t"
+source: events is duckdb.sql("select 1 as id") -> { select: id }
+`;
+      const { materializationSummary } = await compile(
+         "base.malloy",
+         persisted,
+         "package",
+      );
+      expect(materializationSummary).toMatchObject({
+         mode: "local",
+         counts: { built: 0, awaiting_build: 1, refused: 0, failed: 0 },
+      });
+      expect(materializationSummary?.items).toEqual([
+         {
+            name: "events",
+            kind: "persist",
+            // Package-relative, as every compile answer names a file.
+            sourceID: "events@base.malloy",
+            modelPath: "base.malloy",
+            tier: "database",
+            destination: "duckdb",
+            mode: "local",
+            state: "awaiting_build",
+            serves: "not_judged",
+            queries: ["events"],
+         },
+      ]);
+      // A package that materializes nothing carries no summary.
+      const clean = await compile("base.malloy", undefined, "package");
+      expect(clean.materializationSummary).toBeUndefined();
+   });
+
    it("package: with no source, validates the files as saved", async () => {
       const clean = await compile("base.malloy", undefined, "package");
       expect(clean.problems.filter((p) => p.severity === "error")).toEqual([]);

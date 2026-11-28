@@ -1924,6 +1924,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       this.mz.setUnprovenGenerations(list);
    }
 
+   /** The host port's `recordBuildOutcome`. */
+   public recordBuildOutcome(
+      built: Iterable<string>,
+      failures: Readonly<Record<string, { reason: string }>>,
+   ): void {
+      this.mz.recordBuildOutcome(built, failures);
+   }
+
    /**
     * The host port's `forgetKeyUniqueness`: a run about to write these
     * tables drops their passed key checks first (see
