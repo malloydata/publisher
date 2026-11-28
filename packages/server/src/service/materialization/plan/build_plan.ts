@@ -42,10 +42,14 @@ import type {
    SourceDef,
 } from "@malloydata/malloy";
 import { Manifest } from "@malloydata/malloy";
+import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { readsTable } from "../domain/table_name";
-import { incrementalUnbuildableReason } from "./incremental_policy";
+import {
+   incrementalPolicyRejections,
+   incrementalUnbuildableReason,
+} from "./incremental_policy";
 import {
    nearMissGateLines,
    PREAGG_WARN_ONLY,
@@ -61,9 +65,11 @@ import {
    authoredNotes,
 } from "../../annotation_near_miss";
 import {
+   MATERIALIZE_INVALID_CODE,
    MATERIALIZE_NOT_BUILT_CODE,
    PERSIST_INVALID_CODE,
    PERSIST_NOT_BUILT_CODE,
+   PERSIST_VIEW_INVALID_CODE,
    ROLLUP_NOT_BUILT_CODE,
    persistAnnotationFindings,
    persistUnparseableFinding,
@@ -122,6 +128,12 @@ import {
    extensionKeepsMovedRowsFinding,
 } from "./materialize_plan";
 import { pairKeyColumns, pairLevelRowColumn } from "./build_file_generator";
+import { runContainedLeg, type LegOutcome } from "./leg_containment";
+import {
+   persistedViewCompanionHref,
+   ROLLUP_COMPANION_SUFFIX,
+   rollupCompanionURLOf,
+} from "../text/read_text";
 import {
    logCompanionFailure,
    tryCompileMaterializeCompanion,
@@ -345,6 +357,14 @@ export type { BuildPlanPackage };
  * annotation findings typed as the planner reports them.
  */
 export type CompiledBuildPlan = PlannedBuild<PackageAnnotationFinding>;
+
+/**
+ * Which planner plans `#@ persist` sources: `v1`, Malloy core's persistence
+ * walk ({@link collectModelBuildPlan}'s `#@ persist` leg). Reported by the
+ * conformance runner's plan snapshot, so a plan-diff knows which pair of
+ * planners it compares.
+ */
+export const PERSIST_LEG = "v1" as const;
 
 /**
  * A compiled build plan {@link finishBuildPlan} finished: its folds and
@@ -2053,6 +2073,162 @@ export async function collectModelBuildPlan(
 ): Promise<void> {
    addAccessReads(parts, args.malloyModel);
    await collectGeneratedTables(parts, args);
+   // Contained like every other leg: a throw costs this file's `#@ persist`
+   // sources, never the package's plan.
+   recordLegOutcome(
+      parts,
+      await runContainedLeg(
+         parts,
+         {
+            kind: "persist",
+            file: authorModelHref(args),
+            // The file's own: an imported source is its declaring file's,
+            // which plans it whatever happens here.
+            sourceIDs: () =>
+               declaredPersistSourceIDs(args.malloyModel).filter((id) =>
+                  sameFile(splitSourceID(id)?.url, authorModelHref(args)),
+               ),
+         },
+         () => collectPersistWalk(parts, args),
+      ),
+      args.modelPath,
+   );
+}
+
+type CollectArgs = Parameters<typeof collectModelBuildPlan>[1];
+
+/** The URL every source the model file declares carries after its `@`. */
+function authorModelHref(
+   args: Pick<CollectArgs, "packagePath" | "modelPath">,
+): string {
+   return pathToFileURL(path.resolve(args.packagePath, args.modelPath)).href;
+}
+
+/**
+ * Whether two `file:` URLs name one file, however the path was spelled (a
+ * symlinked directory, such as macOS's `/var` for `/private/var`); a URL that
+ * is not a readable local file compares as text.
+ */
+function sameFile(a: string | undefined, b: string): boolean {
+   if (a === undefined) return false;
+   if (a === b) return true;
+   try {
+      return (
+         fs.realpathSync(fileURLToPath(a)) === fs.realpathSync(fileURLToPath(b))
+      );
+   } catch {
+      return false;
+   }
+}
+
+/** Record a contained leg's failure: its omissions, and the failure logged once. */
+function recordLegOutcome(
+   parts: BuildPlanParts,
+   outcome: LegOutcome<unknown>,
+   modelPath: string,
+): void {
+   if (outcome.ok) return;
+   addCompanionOutcome(
+      parts,
+      invalidIncrementalFindings(
+         outcome.rolledBack as Record<string, TablePlan>,
+      ),
+      outcome.omitted,
+      { failure: outcome.failure, modelPath },
+   );
+}
+
+/**
+ * The load-failure findings of each invalid incremental declaration on the
+ * tables a failed leg had planned. The load reads these off the plan's
+ * sources (load_gate_text.ts), and a rolled-back table is in no plan, so they
+ * are read here, from the table alone, as malformed findings, which outlive
+ * the rollback: an invalid declaration fails the load whatever happened to
+ * the leg that planned it. The checks that compare two sources (a shared
+ * address, a table-name collision) need a table that is planned; nothing
+ * builds a rolled-back one.
+ */
+function invalidIncrementalFindings(
+   tables: Readonly<Record<string, TablePlan>>,
+): PackageAnnotationFinding[] {
+   const declarations = collectIncrementalDeclarations(tables);
+   return Object.entries(declarations).flatMap(([sourceID, declaration]) => {
+      const table = tables[sourceID];
+      const code =
+         table.kind === "view"
+            ? PERSIST_VIEW_INVALID_CODE
+            : table.materialize
+              ? MATERIALIZE_INVALID_CODE
+              : PERSIST_INVALID_CODE;
+      let storageDestination: string | undefined;
+      try {
+         storageDestination = declaredStorage(table.source)?.trim();
+      } catch {
+         storageDestination = undefined;
+      }
+      return incrementalPolicyRejections([
+         {
+            sourceName: table.source.name,
+            ...(table.modelPath ? { modelPath: table.modelPath } : {}),
+            dialect: table.source.dialectName,
+            ...(storageDestination ? { storageDestination } : {}),
+            declaration,
+            invalidCode: code,
+         },
+      ]).map(
+         (message): PackageAnnotationFinding => ({
+            route: "@",
+            tier: "malformed",
+            code,
+            message,
+            subject: table.source.name,
+            ...(table.modelPath ? { model: table.modelPath } : {}),
+         }),
+      );
+   });
+}
+
+/**
+ * What a failed `#(materialize)` leg takes with it: the file's persisted views
+ * and rollups, which read its stored bases and would otherwise be planned as
+ * though nothing were stored (built from raw); and, for every later model
+ * that reaches this file as a cross-file parent's, a companion that says it
+ * is unplanned, so an extension there is refused at plan rather than chained
+ * over a table this plan never builds.
+ */
+function omitAfterMaterializeFailure(
+   parts: BuildPlanParts,
+   args: {
+      viewFile: string;
+      rollupFile: string;
+      modelFile: string;
+      crossFileCompanions: CrossFileCompanions | undefined;
+   },
+): void {
+   for (const [kind, file] of [
+      ["persisted_view", args.viewFile],
+      ["rollup", args.rollupFile],
+   ] as const) {
+      parts.omittedSources.push(
+         ...companionOmissions(kind, { file, names: undefined }),
+      );
+   }
+   args.crossFileCompanions?.set(
+      args.modelFile,
+      Promise.resolve({
+         unplanned: "planning its #(materialize) sources failed",
+      }),
+   );
+}
+
+/**
+ * The `#@ persist` walk over one model: Malloy's build targets, the findings
+ * on their lines, and one `persist` table per planned source.
+ */
+async function collectPersistWalk(
+   parts: BuildPlanParts,
+   args: CollectArgs,
+): Promise<void> {
    const plannable = await v1PlanModel(parts, args);
    if (!plannable) return;
    const targets = await plannable.runtime.getBuildTargets(plannable.model);
@@ -2067,8 +2243,6 @@ export async function collectModelBuildPlan(
    parts.builds.push(...sourceBuildsOf(targets));
    await planV1PersistSources(parts, planned, args);
 }
-
-type CollectArgs = Parameters<typeof collectModelBuildPlan>[1];
 
 /**
  * The tables a model's generated companions plan: `#(materialize)` sources
@@ -2145,47 +2319,91 @@ async function collectGeneratedTables(
          malloyModel,
       });
    }
+   // Each leg is contained: its throw costs its own sources in this file.
+   // The view and rollup legs read the materialize leg's stored bases, so
+   // when it fails they are left out too, rather than planned as though
+   // nothing were stored (which would build them from raw).
+   const modelHref = authorModelHref(args);
+   const leg = <T>(
+      kind: "materialize" | "persisted_view" | "rollup",
+      file: string,
+      run: () => Promise<T>,
+   ) =>
+      runContainedLeg(
+         parts,
+         {
+            kind,
+            file,
+            caches: [crossFileCompanions, keyCheckCompilers].filter(
+               (c): c is Map<string, never> => c !== undefined,
+            ),
+         },
+         run,
+      );
+   const viewFile = persistedViewCompanionHref(modelHref);
+   const rollupFile =
+      rollupCompanionURLOf(modelHref)?.href ??
+      `${modelHref}${ROLLUP_COMPANION_SUFFIX}`;
    let materialized: MaterializedBases | undefined;
    if (materializeOn) {
-      materialized = await collectGeneratedMaterialize(parts, {
-         modelPath,
-         packagePath,
-         getRuntime,
-         malloyModel,
-         materializer,
-         keyCheckCompilers,
-         crossFileCompanions,
-         ...(args.boundTableContract
-            ? { boundTableContract: args.boundTableContract }
-            : {}),
-      });
+      const mat = await leg("materialize", modelHref, () =>
+         collectGeneratedMaterialize(parts, {
+            modelPath,
+            packagePath,
+            getRuntime,
+            malloyModel,
+            materializer,
+            keyCheckCompilers,
+            crossFileCompanions,
+            ...(args.boundTableContract
+               ? { boundTableContract: args.boundTableContract }
+               : {}),
+         }),
+      );
+      recordLegOutcome(parts, mat, modelPath);
+      if (!mat.ok) {
+         omitAfterMaterializeFailure(parts, {
+            viewFile,
+            rollupFile,
+            modelFile: path.resolve(packagePath, modelPath),
+            crossFileCompanions,
+         });
+         return;
+      }
+      materialized = mat.value;
       // `#@ persist` on a view, under the same switch.
-      await collectGeneratedPersistedViews(parts, {
-         modelPath,
-         packagePath,
-         getRuntime,
-         malloyModel,
-         materializer,
-         ...(materialized ? { materialized } : {}),
-         ...(chainBuildText ? { chainBuildText } : {}),
-         ...(boundStorageColumns ? { boundStorageColumns } : {}),
-         ...(args.stringReads ? { stringReads: args.stringReads } : {}),
-      });
+      const views = await leg("persisted_view", viewFile, () =>
+         collectGeneratedPersistedViews(parts, {
+            modelPath,
+            packagePath,
+            getRuntime,
+            malloyModel,
+            materializer,
+            ...(materialized ? { materialized } : {}),
+            ...(chainBuildText ? { chainBuildText } : {}),
+            ...(boundStorageColumns ? { boundStorageColumns } : {}),
+            ...(args.stringReads ? { stringReads: args.stringReads } : {}),
+         }),
+      );
+      recordLegOutcome(parts, views, modelPath);
    }
    // Rollups: v1 `#@ preaggregate` lines are read as their declarations, and
    // `#(rollup)` with PUBLISHER_MATERIALIZE. A model declaring only rollups needs no
    // persistence flag.
-   await collectGeneratedRollups(parts, {
-      modelPath,
-      packagePath,
-      getRuntime,
-      modelDef: modelDefOf(malloyModel),
-      materialized,
-      materializer,
-      ...(args.stringReads ? { stringReads: args.stringReads } : {}),
-      ...(chainBuildText ? { chainBuildText } : {}),
-      ...(boundStorageColumns ? { boundStorageColumns } : {}),
-   });
+   const rollups = await leg("rollup", rollupFile, () =>
+      collectGeneratedRollups(parts, {
+         modelPath,
+         packagePath,
+         getRuntime,
+         modelDef: modelDefOf(malloyModel),
+         materialized,
+         materializer,
+         ...(args.stringReads ? { stringReads: args.stringReads } : {}),
+         ...(chainBuildText ? { chainBuildText } : {}),
+         ...(boundStorageColumns ? { boundStorageColumns } : {}),
+      }),
+   );
+   recordLegOutcome(parts, rollups, modelPath);
 }
 
 /**
@@ -2817,12 +3035,13 @@ export function finishBuildPlan(
       keepIncrementalUnbuildable?: boolean;
    },
 ): FinishedBuildPlan {
+   const kept = withoutFailedPersistLegSources(parts);
    const plan = {
       ...(ctx.versionScoped ? { versionScoped: true } : {}),
-      ...parts,
+      ...kept,
       // A downstream's edges to the tables it is computed from, which its
       // companion's own targets do not name.
-      builds: withDownstreamEdges(parts.builds, parts.tables),
+      builds: withDownstreamEdges(kept.builds, kept.tables),
       connectionDigests: ctx.connectionDigests,
       ...(ctx.upstreamSchemas ? { upstreamSchemas: ctx.upstreamSchemas } : {}),
       connectionTypes: resolveConnectionTypes(ctx.connections),
@@ -3056,6 +3275,11 @@ function refuseOverMissingUpstreams<
    const gone = (id: string) =>
       dropped.has(id) ||
       (compiled.tables[id] === undefined && full.tables[id] !== undefined);
+   // Planned nowhere because planning it failed: its leg's omission names it
+   // or its file, and an edge to it is an edge to a table no build writes.
+   const omitted = omittedIn(full.omittedSources ?? []);
+   const failedUpstream = (id: string) =>
+      full.tables[id] === undefined && omitted(id);
    let changed = true;
    while (changed) {
       changed = false;
@@ -3065,6 +3289,7 @@ function refuseOverMissingUpstreams<
             table.kind === "view" || table.kind === "rollup"
                ? (table.overStoredBase?.upstreamSourceIDs ?? [])
                : (edges.get(sourceID) ?? []).filter((id) => {
+                    if (failedUpstream(id)) return true;
                     const wire = verdicts.get(id)?.wire;
                     const refused =
                        gone(id) ||
@@ -3119,6 +3344,63 @@ function refuseOverMissingUpstreams<
    return dropped.size === 0
       ? compiled
       : withoutSources(compiled, findings, dropped);
+}
+
+/**
+ * Whether `sourceID` is named by an omission: by itself, or by the file it is
+ * declared in (`omittedFiles`); with `reason`, only an omission for it.
+ */
+function omittedIn(
+   omissions: readonly Omission[],
+   reason?: string,
+): (sourceID: string) => boolean {
+   const ids = new Set<string>();
+   const files = new Set<string>();
+   for (const o of omissions) {
+      if (reason !== undefined && o.reason !== reason) continue;
+      if ("sourceID" in o) ids.add(o.sourceID);
+      else files.add(o.file);
+   }
+   return (sourceID) => {
+      if (ids.has(sourceID)) return true;
+      const url = splitSourceID(sourceID)?.url;
+      return url !== undefined && files.has(url);
+   };
+}
+
+/**
+ * `parts` less every `persist` table whose declaring file's `#@ persist` leg
+ * failed (`persist_companion_failed`): another model that imports the file
+ * walks those sources again, but without the declaring model's own reading
+ * (its string reads), so the source stays omitted, as its declaring file
+ * left it, rather than planned from the importer with no trace of the
+ * failure. Its downstreams keep their edges to it, and are refused as over
+ * an upstream that is not planned ({@link refuseOverMissingUpstreams}).
+ */
+function withoutFailedPersistLegSources(parts: BuildPlanParts): BuildPlanParts {
+   const failed = omittedIn(parts.omittedSources, "persist_companion_failed");
+   const drop = new Set(
+      Object.entries(parts.tables)
+         .filter(([id, t]) => t.kind === "persist" && failed(id))
+         .map(([id]) => id),
+   );
+   if (drop.size === 0) return parts;
+   const keep = (id: string) => !drop.has(id);
+   return {
+      ...parts,
+      builds: parts.builds
+         .map((build) => ({
+            ...build,
+            order: build.order.filter(keep),
+            dependsOn: Object.fromEntries(
+               Object.entries(build.dependsOn).filter(([id]) => keep(id)),
+            ),
+         }))
+         .filter((build) => build.order.length > 0),
+      tables: Object.fromEntries(
+         Object.entries(parts.tables).filter(([id]) => keep(id)),
+      ),
+   };
 }
 
 /**

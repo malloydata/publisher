@@ -33,6 +33,20 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 
 **Who is affected:** BigQuery deployments with domain-scoped projects or very many collated datasets; models whose stored joins use composite keys; clients that branch on `ACCESS_DENIED` or on the inherited-filter reason class. **What to do:** treat `check_failed` like the other classes, as a model or server problem rather than a permission one, and report it.
 
+## [Unreleased] — one model file's planning failure no longer blanks the package's build plan
+
+**[fix] A failure while planning one model file now costs only what that file plans in the leg that failed.** A package's build plan is collected model file by model file, and each file is planned by several legs: the `#(materialize)` companion, persisted views and queries, rollups, and the `#@ persist` sources. Until now an unexpected error in one file's legs (the `#@ persist` leg had no containment at all) failed the whole package's plan: nothing in the package was built or bound, and the build-plan endpoint answered 409 `BUILD_PLAN_UNAVAILABLE`. Every leg is now contained:
+
+- The leg's sources in that file are left out of the plan, and the plan lists them in `omittedSources` (or the file in `omittedFiles`) under the leg's code. The error is logged once, at `error`, by its code.
+- Every other leg of that file, and every other file, still plans, builds and serves.
+- When the `#(materialize)` leg fails, the file's persisted views and rollups are left out with it (`persisted_view_companion_failed`, `rollup_companion_failed`), because they read its stored tables and must never be built from raw.
+- A source in another file built over one the failed leg would have stored is refused `upstream_table_unusable` rather than built over a table no build writes. A `#@ persist` source whose declaring file's leg failed stays omitted, even where another file imports it.
+- An invalid annotation the failed leg had already read still fails the load, as it would have without the failure.
+
+**[new] A new omission code, `persist_companion_failed`:** planning a model file's `#@ persist` sources failed, so none of the ones it declares were planned. `OmittedSource.reason` is an open set, so a host that reads an unknown code as a failure needs no change.
+
+**Who is affected:** nobody whose plans succeed today. A package that hit such an error now serves everything but the failed leg's sources, instead of nothing. **What to do:** nothing. Report a `persist_companion_failed` omission with the logged error code: it is a Publisher bug.
+
 ## [Unreleased] — a chained `storage=` query over a persisted SQL source builds, and a missing upstream contract names what to rebuild
 
 **[fix] A `storage=` `#@ persist` query over a persisted SQL source builds over that source's table.** Take `events is conn.sql("…")` under `#@ persist storage="lake"`, and `sessions is events -> { … }` under `#@ persist storage="lake"`. When planned, `sessions` did not count `events` as a stored upstream, because only a query-shaped source counted, so its plan recorded none of the strings it compares. Its build, which stacks on `events`'s table, then failed every run: "its string reads were not recorded". The plan now counts a persisted SQL source here. Such a query builds when the destination compares its strings as the source does, and is otherwise refused, saying which string it orders. **Who is affected:** packages that chain a `storage=` `#@ persist` query onto a persisted `.sql()` source. **What to do:** nothing.

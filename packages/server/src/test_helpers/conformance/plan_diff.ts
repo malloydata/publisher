@@ -1,0 +1,741 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The plan-diff classifier: two snapshots of one package's build plan (the
+ * base Publisher's and the candidate's, `plan_snapshot.ts`) compared fact by
+ * fact, keyed by `sourceID`, and each difference classed as one of the
+ * changes the native `#@ persist` planner is expected to make, or as
+ * `unexpected`.
+ *
+ * The expected classes are the persist-v2 design's E1 to E9
+ * (its "The plan-diff" section; scripts/README.md lists them). Every other
+ * difference is a bug until shown otherwise: a moved address, compiler key,
+ * SQL, table name or edge; a changed refusal reason; a new or missing
+ * finding; a plan or load that fails on one side only.
+ *
+ * Two plans from the same planner differ in nothing, so before the planner
+ * changes a clean diff is the empty list.
+ */
+
+import { createHash } from "crypto";
+import type {
+   PlanSnapshot,
+   SnapshotFinding,
+   SnapshotSource,
+} from "./plan_snapshot";
+
+/** The classes a difference can take. */
+export const DIFF_CLASSES = [
+   "E1_inherited_only_left_plan",
+   "E2_materialize_on_inherited_planned",
+   "E3_shared_address_advisory_gone",
+   "E4_omission_code_renamed",
+   "E5_not_materializable_on_declarer_only",
+   "E6_base_unrefused",
+   "E7_persist_over_materialize_planned",
+   "E8_sql_upstream_stored",
+   "E9_preaggregate_warning_text",
+   "E10_declaring_file_layers",
+   "unexpected",
+] as const;
+
+export type DiffClass = (typeof DIFF_CLASSES)[number];
+
+/** One difference. `sourceID` names a source, a file, or a finding's subject. */
+export interface DiffRow {
+   sourceID: string;
+   class: DiffClass;
+   /** What differs, for a person: long values are cut. */
+   detail: string;
+   /**
+    * A digest of the whole difference (sourceID, class and the detail with
+    * no value cut), which a hand-accepted row matches: two differences that
+    * share a cut detail never share a digest.
+    */
+   digest?: string;
+}
+
+/** A row while it is built: its detail with no value cut, for its digest. */
+type BuildingRow = DiffRow & { full?: string };
+
+/** The facts compared on a source both plans hold, each a move when it differs. */
+const SOURCE_FACTS: (keyof SnapshotSource)[] = [
+   "origin",
+   "kind",
+   "modelPath",
+   "sourceEntityId",
+   "compilerKey",
+   "sql",
+   "tableName",
+   "annotationFields",
+   "freshness",
+   "refresh",
+   "queryMetadata",
+   "gate",
+   "tier",
+   "stringReads",
+   "incremental",
+   "gateKept",
+   "ungated",
+];
+
+/**
+ * The facts an imported source takes from its declaring file's `##` layers
+ * under the native planner, rather than from the last importing model's
+ * (E10).
+ */
+const LAYERED_FACTS = new Set<keyof SnapshotSource>([
+   "freshness",
+   "queryMetadata",
+]);
+
+const same = (a: unknown, b: unknown) =>
+   JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/** Diff `base` against `candidate`. Rows are sorted by sourceID, then class. */
+export function diffPlans(
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+): DiffRow[] {
+   const rows: BuildingRow[] = [];
+   if (base.loadFailed !== candidate.loadFailed) {
+      rows.push({
+         sourceID: "",
+         class: "unexpected",
+         detail: `the load ${base.loadFailed ? "failed" : "succeeded"} on the base and ${candidate.loadFailed ? "failed" : "succeeded"} on the candidate`,
+      });
+   }
+   if (base.planUnavailable !== candidate.planUnavailable) {
+      rows.push({
+         sourceID: "",
+         class: "unexpected",
+         detail: `the build plan is ${base.planUnavailable ? "unavailable" : "available"} on the base and ${candidate.planUnavailable ? "unavailable" : "available"} on the candidate`,
+      });
+   }
+   const e1 = inheritedOnlyLeft(base, candidate);
+   diffSources(base, candidate, rows, e1);
+   diffRefusals(base, candidate, rows);
+   diffOmissions(base, candidate, rows);
+   diffFindings(base, candidate, rows, e1);
+   // The expected classes describe the move from Malloy core's walk to the
+   // native persist leg, and hold across that move only.
+   // A snapshot from before the field was recorded was planned by v1.
+   const baseLeg = base.persistLeg ?? "v1";
+   const candidateLeg = candidate.persistLeg ?? "v1";
+   const acrossTheFlip = baseLeg === "v1" && candidateLeg === "v2";
+   if (!acrossTheFlip) {
+      for (const row of rows) {
+         if (row.class === "unexpected") continue;
+         row.detail = `${row.detail} (looks like ${row.class}, which holds only from a v1 base to a v2 candidate; this diff is ${baseLeg} to ${candidateLeg})`;
+         row.class = "unexpected";
+      }
+   }
+   return rows
+      .map(({ full, ...row }) => ({
+         ...row,
+         digest: createHash("sha256")
+            .update(
+               JSON.stringify([row.sourceID, row.class, full ?? row.detail]),
+            )
+            .digest("hex"),
+      }))
+      .sort(
+         (a, b) =>
+            a.sourceID.localeCompare(b.sourceID) ||
+            a.class.localeCompare(b.class) ||
+            a.detail.localeCompare(b.detail),
+      );
+}
+
+/** Whether `rows` holds only expected classes. */
+export function onlyExpected(rows: readonly DiffRow[]): boolean {
+   return rows.every((r) => r.class !== "unexpected");
+}
+
+/**
+ * The names `name`, declared in `file`, extends, nearest first, read from
+ * the snapshot's declarations (`source: name is base extend …`); empty when
+ * the snapshot has none, so a class that needs it cannot be claimed.
+ */
+function extendsChain(
+   s: PlanSnapshot,
+   file: string | undefined,
+   name: string,
+): string[] {
+   const declarations = s.declarations ?? {};
+   const imports = s.imports ?? {};
+   // A name resolves in the file that uses it, else in a file it imports
+   // (transitively), never in an unrelated file.
+   const baseOf = (n: string, f: string) => {
+      const seen = new Set<string>();
+      const queue = [f];
+      while (queue.length > 0) {
+         const g = queue.shift()!;
+         if (seen.has(g)) continue;
+         seen.add(g);
+         const found = declarations[`${g}#${n}`];
+         if (found !== undefined) return { base: found, file: g };
+         queue.push(...(imports[g] ?? []));
+      }
+      return undefined;
+   };
+   if (file === undefined) return [];
+   const chain: string[] = [];
+   let at = baseOf(name, file);
+   while (at !== undefined && !chain.includes(at.base) && at.base !== name) {
+      chain.push(at.base);
+      at = baseOf(at.base, at.file);
+   }
+   return chain;
+}
+
+/**
+ * E1 as the design defines it: each base-only `persist` source that extends
+ * a source both plans hold at the same address (its inherited `#@ persist`
+ * gave it that source's table), by sourceID, with that retained source.
+ * Two unrelated sources that happen to compile to one address do not qualify.
+ */
+function inheritedOnlyLeft(
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+): Map<string, { address: string; retained: string }> {
+   const out = new Map<string, { address: string; retained: string }>();
+   const retained = Object.entries(candidate.sources).filter(
+      ([id]) => id in base.sources,
+   );
+   for (const [id, b] of Object.entries(base.sources)) {
+      if (id in candidate.sources || b.origin !== "persist") continue;
+      const chain = extendsChain(base, b.modelPath, b.name);
+      const holder = retained.find(
+         ([, r]) =>
+            r.sourceEntityId === b.sourceEntityId && chain.includes(r.name),
+      );
+      if (holder) {
+         out.set(id, { address: b.sourceEntityId, retained: holder[0] });
+      }
+   }
+   return out;
+}
+
+type InheritedOnly = ReturnType<typeof inheritedOnlyLeft>;
+
+function diffSources(
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+   rows: DiffRow[],
+   e1: InheritedOnly,
+): void {
+   for (const [id, b] of Object.entries(base.sources)) {
+      const c = candidate.sources[id];
+      if (c) {
+         diffSource(id, b, c, base, candidate, rows, e1);
+         continue;
+      }
+      const left = e1.get(id);
+      if (left) {
+         rows.push({
+            sourceID: id,
+            class: "E1_inherited_only_left_plan",
+            detail: `left the plan; it extends ${left.retained}, which still holds its address ${left.address}`,
+         });
+      } else if (candidate.refused[id] || isOmitted(candidate, id)) {
+         // Reported by the refusal or omission diff.
+      } else {
+         rows.push({
+            sourceID: id,
+            class: "unexpected",
+            detail: `planned on the base (${b.origin}) and absent on the candidate`,
+         });
+      }
+   }
+   for (const [id, c] of Object.entries(candidate.sources)) {
+      if (id in base.sources) continue;
+      rows.push(newlyPlanned(id, c, base, candidate));
+   }
+}
+
+/** The row for a source only the candidate plans. */
+function newlyPlanned(
+   id: string,
+   c: SnapshotSource,
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+): DiffRow {
+   const refusal = base.refused[id];
+   if (refusal?.reason === "inherited_persist" && c.origin !== "persist") {
+      return {
+         sourceID: id,
+         class: "E2_materialize_on_inherited_planned",
+         detail: `refused inherited_persist on the base, planned as ${c.origin} on the candidate`,
+      };
+   }
+   if (
+      refusal?.reason === "upstream_table_unusable" &&
+      c.origin === "persist" &&
+      storageOf(c) !== undefined
+   ) {
+      return {
+         sourceID: id,
+         class: "E7_persist_over_materialize_planned",
+         detail: `refused upstream_table_unusable on the base, planned over its upstream's table on the candidate (reads ${c.dependsOn.join(", ") || "nothing"})`,
+      };
+   }
+   // Refused only for a source sharing its table, which then left the plan.
+   if (
+      refusal?.sharedWith?.length &&
+      refusal.sharedWith.every(
+         (sibling) =>
+            !(sibling in candidate.sources) && !(sibling in candidate.refused),
+      )
+   ) {
+      return {
+         sourceID: id,
+         class: "E6_base_unrefused",
+         detail: `refused on the base only through ${refusal.sharedWith.join(", ")}, which shares its table and left the plan (${refusal.reason}); planned on the candidate`,
+      };
+   }
+   return {
+      sourceID: id,
+      class: "unexpected",
+      detail:
+         isOmitted(base, id) || refusal
+            ? `${refusal ? `refused ${refusal.reason}` : "omitted"} on the base, planned on the candidate`
+            : `absent on the base, planned on the candidate (${c.origin})`,
+   };
+}
+
+function diffSource(
+   id: string,
+   b: SnapshotSource,
+   c: SnapshotSource,
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+   rows: BuildingRow[],
+   e1: InheritedOnly,
+): void {
+   // A source another file imports: under the native planner it takes its
+   // declaring file's layers, not the last importer's.
+   for (const fact of SOURCE_FACTS) {
+      if (!same(b[fact], c[fact])) {
+         rows.push({
+            sourceID: id,
+            class:
+               LAYERED_FACTS.has(fact) &&
+               movedToDeclaringLayers(base, b, c, fact)
+                  ? "E10_declaring_file_layers"
+                  : "unexpected",
+            detail: `${fact} moved: ${short(b[fact])} -> ${short(c[fact])}`,
+            full: `${fact} moved: ${whole(b[fact])} -> ${whole(c[fact])}`,
+         });
+      }
+   }
+   const after = new Set(c.dependsOn);
+   const explained = new Set<string>();
+   // A lost edge. One to an inherited-only source that left the plan is
+   // expected only when it moved to the retained source holding its table.
+   for (const edge of b.dependsOn) {
+      if (after.has(edge) || !(edge in base.sources)) continue;
+      const left = e1.get(edge);
+      if (left && after.has(left.retained)) {
+         explained.add(left.retained);
+         rows.push({
+            sourceID: id,
+            class: "E1_inherited_only_left_plan",
+            detail: `its edge to ${edge}, which left the plan, moved to ${left.retained}, which holds the same table`,
+         });
+         continue;
+      }
+      rows.push({
+         sourceID: id,
+         class: "unexpected",
+         detail:
+            edge in candidate.sources
+               ? `lost its edge to ${edge}`
+               : `lost its edge to ${edge}, which left the plan`,
+      });
+   }
+   // A new edge, among the sources both plans hold.
+   const held = (s: string) => s in base.sources && s in candidate.sources;
+   for (const edge of c.dependsOn) {
+      if (b.dependsOn.includes(edge) || !held(edge) || explained.has(edge)) {
+         continue;
+      }
+      const upstream = candidate.sources[edge];
+      rows.push(
+         upstream?.sqlSelect && upstream.origin === "persist"
+            ? {
+                 sourceID: id,
+                 class: "E8_sql_upstream_stored",
+                 detail: `a new edge to the persisted .sql() source ${edge}`,
+              }
+            : upstream && upstream.origin !== "persist" && storageOf(c)
+              ? {
+                   sourceID: id,
+                   class: "E7_persist_over_materialize_planned",
+                   detail: `a new edge to the ${upstream.origin} table ${edge}`,
+                }
+              : {
+                   sourceID: id,
+                   class: "unexpected",
+                   detail: `a new edge to ${edge}`,
+                },
+      );
+   }
+}
+
+/**
+ * The persisted `.sql()` source a candidate refusal names (`'name'` in its
+ * message), which the candidate plans: E8's refusal at plan.
+ */
+function namedSqlUpstream(
+   candidate: PlanSnapshot,
+   message: string | undefined,
+): string | undefined {
+   const names = [...(message ?? "").matchAll(/'([^']+)'/g)].map((m) => m[1]);
+   return Object.values(candidate.sources).find(
+      (s) => s.origin === "persist" && s.sqlSelect && names.includes(s.name),
+   )?.name;
+}
+
+function diffRefusals(
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+   rows: DiffRow[],
+): void {
+   for (const [id, b] of Object.entries(base.refused)) {
+      const c = candidate.refused[id];
+      if (c) {
+         if (c.reason !== b.reason) {
+            rows.push({
+               sourceID: id,
+               class: "unexpected",
+               detail: `refusal reason changed: ${b.reason} -> ${c.reason}`,
+            });
+         }
+         continue;
+      }
+      // A base refusal the candidate plans is classed by the source diff.
+      if (id in candidate.sources) continue;
+      rows.push({
+         sourceID: id,
+         class: "unexpected",
+         detail: `refused ${b.reason} on the base, neither planned nor refused on the candidate`,
+      });
+   }
+   for (const [id, c] of Object.entries(candidate.refused)) {
+      if (id in base.refused) continue;
+      const wasPlanned = base.sources[id];
+      const sqlUpstream =
+         wasPlanned &&
+         (c.reason === "upstream_table_unusable" ||
+            c.reason === "generated_build_failed")
+            ? namedSqlUpstream(candidate, c.message)
+            : undefined;
+      rows.push(
+         sqlUpstream
+            ? {
+                 sourceID: id,
+                 class: "E8_sql_upstream_stored",
+                 detail: `planned on the base, refused ${c.reason} at plan on the candidate, over the persisted .sql() source '${sqlUpstream}'`,
+              }
+            : {
+                 sourceID: id,
+                 class: "unexpected",
+                 detail: `${wasPlanned ? "planned" : "absent"} on the base, refused ${c.reason} on the candidate`,
+              },
+      );
+   }
+}
+
+function diffOmissions(
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+   rows: DiffRow[],
+): void {
+   const keyed = (s: PlanSnapshot) =>
+      new Map<string, string>([
+         ...s.omittedSources.map((o) => [o.sourceID, o.reason] as const),
+         ...s.omittedFiles.map((o) => [`file:${o.file}`, o.reason] as const),
+      ]);
+   const b = keyed(base);
+   const c = keyed(candidate);
+   const label = (k: string) => k.replace(/^file:/, "");
+   for (const [k, reason] of b) {
+      const now = c.get(k);
+      if (now === reason) continue;
+      if (
+         reason === "v1_build_companion_failed" &&
+         now === "persist_companion_failed"
+      ) {
+         rows.push({
+            sourceID: label(k),
+            class: "E4_omission_code_renamed",
+            detail:
+               "v1_build_companion_failed is reported as persist_companion_failed",
+         });
+         continue;
+      }
+      rows.push({
+         sourceID: label(k),
+         class: "unexpected",
+         detail: now
+            ? `omission reason changed: ${reason} -> ${now}`
+            : `omitted (${reason}) on the base only`,
+      });
+   }
+   for (const [k, reason] of c) {
+      if (b.has(k)) continue;
+      rows.push({
+         sourceID: label(k),
+         class: "unexpected",
+         detail: `omitted (${reason}) on the candidate only`,
+      });
+   }
+}
+
+const findingKey = (f: SnapshotFinding) =>
+   [f.code, f.tier, f.subject ?? "", f.message].join("\u0000");
+
+/** A finding's subject: its own, else the first quoted name in its message. */
+const subjectOf = (f: SnapshotFinding) =>
+   f.subject ?? /"([^"]+)"/.exec(f.message)?.[1] ?? "";
+
+/** The model a load-failure line names (`model.malloy: …`). */
+const modelOf = (f: SnapshotFinding) =>
+   /^([^:\s]+\.malloy): /.exec(f.message)?.[1];
+
+function diffFindings(
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+   rows: BuildingRow[],
+   e1: InheritedOnly,
+): void {
+   const b = new Map(base.findings.map((f) => [findingKey(f), f]));
+   const c = new Map(candidate.findings.map((f) => [findingKey(f), f]));
+   const onlyBase = [...b].filter(([k]) => !c.has(k)).map(([, f]) => f);
+   const onlyCandidate = [...c].filter(([k]) => !b.has(k)).map(([, f]) => f);
+   const e1Addresses = new Set([...e1.values()].map((v) => v.address));
+   const rewordedPreaggregate = new Set<SnapshotFinding>();
+   for (const f of onlyBase) {
+      if (f.code === "deprecated-preaggregate-annotation") {
+         const reworded = onlyCandidate.find(
+            (g) =>
+               g.code === f.code &&
+               g.subject === f.subject &&
+               g.tier === f.tier,
+         );
+         if (reworded) {
+            rewordedPreaggregate.add(reworded);
+            rows.push({
+               sourceID: subjectOf(f),
+               class: "E9_preaggregate_warning_text",
+               detail: "the deprecation warning's text changed",
+            });
+            continue;
+         }
+      }
+      const declarer =
+         f.code === "persist-not-materializable" && candidate.loadFailed
+            ? keptDeclarer(base, candidate, f)
+            : undefined;
+      if (declarer) {
+         rows.push({
+            sourceID: subjectOf(f),
+            class: "E5_not_materializable_on_declarer_only",
+            detail: `no longer raised on this source, which extends '${declarer}'; '${declarer}''s finding is unchanged and the load still fails`,
+         });
+         continue;
+      }
+      if (
+         f.code === "persist-incremental-shared-address" &&
+         sharedWithInheritedOnly(base, f, e1Addresses)
+      ) {
+         rows.push({
+            sourceID: subjectOf(f),
+            class: "E3_shared_address_advisory_gone",
+            detail:
+               "the shared-address advisory is gone with the inherited-only source that shared its address",
+         });
+         continue;
+      }
+      rows.push({
+         sourceID: subjectOf(f),
+         class: "unexpected",
+         detail: `finding on the base only: [${f.code}] ${short(f.message)}`,
+         full: `finding on the base only: [${f.code}] ${f.message}`,
+      });
+   }
+   for (const f of onlyCandidate) {
+      if (rewordedPreaggregate.has(f)) continue;
+      rows.push({
+         sourceID: subjectOf(f),
+         class: "unexpected",
+         detail: `finding on the candidate only: [${f.code}] ${short(f.message)}`,
+         full: `finding on the candidate only: [${f.code}] ${f.message}`,
+      });
+   }
+}
+
+/**
+ * E5's declarer: a source `f`'s subject extends whose own
+ * `persist-not-materializable` finding both plans carry unchanged.
+ */
+function keptDeclarer(
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+   f: SnapshotFinding,
+): string | undefined {
+   const chain = extendsChain(base, modelOf(f), subjectOf(f));
+   const kept = new Set(candidate.findings.map(findingKey));
+   return chain.find((name) =>
+      base.findings.some(
+         (g) =>
+            g.code === "persist-not-materializable" &&
+            subjectOf(g) === name &&
+            kept.has(findingKey(g)),
+      ),
+   );
+}
+
+/**
+ * Whether the advisory `f` was about an address an inherited-only source
+ * that left the plan (an E1) shared: E3 is that advisory gone, and only it.
+ */
+function sharedWithInheritedOnly(
+   base: PlanSnapshot,
+   f: SnapshotFinding,
+   e1Addresses: ReadonlySet<string>,
+): boolean {
+   const subject = subjectOf(f);
+   return Object.values(base.sources).some(
+      (s) => s.name === subject && e1Addresses.has(s.sourceEntityId),
+   );
+}
+
+function isOmitted(s: PlanSnapshot, sourceID: string): boolean {
+   return s.omittedSources.some((o) => o.sourceID === sourceID);
+}
+
+function storageOf(s: SnapshotSource): string | undefined {
+   const fields = s.annotationFields as { storage?: string } | undefined;
+   return fields?.storage;
+}
+
+/** A value whole, for a row's digest. */
+function whole(value: unknown): string {
+   return typeof value === "string"
+      ? value
+      : (JSON.stringify(value) ?? "absent");
+}
+
+/**
+ * E10: `fact` (freshness or queryMetadata) moved on a persisted source that
+ * another file imports, and that importer's `##` layer text for the fact
+ * differs from the declaring file's, so the native planner reading the
+ * declaring file's layers rather than the importer's explains the move. A
+ * freshness that loosened is never explained this way.
+ */
+function movedToDeclaringLayers(
+   base: PlanSnapshot,
+   b: SnapshotSource,
+   c: SnapshotSource,
+   fact: keyof SnapshotSource,
+): boolean {
+   const declaring = b.modelPath;
+   if (b.origin !== "persist" || declaring === undefined) return false;
+   const layers = base.layers ?? {};
+   const own = layers[declaring]?.[fact as "freshness" | "queryMetadata"];
+   if (own === undefined) return false;
+   const importerDiffers = Object.entries(base.imports ?? {}).some(
+      ([importer, imported]) =>
+         importer !== declaring &&
+         imported.includes(declaring) &&
+         layers[importer]?.[fact as "freshness" | "queryMetadata"] !== own,
+   );
+   if (!importerDiffers) return false;
+   return fact !== "freshness" || !freshnessLoosened(b.freshness, c.freshness);
+}
+
+/** A duration string (`90s`, `15m`, `24h`, `7d`, `2w`) in seconds, or undefined. */
+function durationSeconds(text: unknown): number | undefined {
+   const m = /^\s*(\d+(?:\.\d+)?)\s*([smhdw])\s*$/.exec(String(text ?? ""));
+   if (!m) return undefined;
+   const unit = { s: 1, m: 60, h: 3600, d: 86400, w: 604800 }[m[2]]!;
+   return Number(m[1]) * unit;
+}
+
+/**
+ * Whether a freshness moved looser: a window that grew or was dropped (or
+ * cannot be compared), or a fallback that serves staler answers
+ * (`fail` and `live` never serve stale rows; `stale_ok` does).
+ */
+function freshnessLoosened(before: unknown, after: unknown): boolean {
+   const b = (before ?? {}) as { window?: string; fallback?: string };
+   const a = (after ?? {}) as { window?: string; fallback?: string };
+   if (b.window !== undefined) {
+      const was = durationSeconds(b.window);
+      const now = durationSeconds(a.window);
+      if (was === undefined || now === undefined || now > was) return true;
+   }
+   const rank = (f: string | undefined) =>
+      f === undefined ? undefined : f === "stale_ok" ? 0 : 1;
+   if (b.fallback !== undefined && a.fallback === undefined) return true;
+   if (a.fallback !== undefined) {
+      const was = rank(b.fallback);
+      const now = rank(a.fallback)!;
+      if (was === undefined ? now === 0 : now < was) return true;
+   }
+   return false;
+}
+
+/** A value for a detail line: short, and never a whole SQL text. */
+function short(value: unknown): string {
+   const text = typeof value === "string" ? value : JSON.stringify(value);
+   if (text === undefined) return "absent";
+   return text.length > 120 ? `${text.slice(0, 117)}...` : text;
+}
+
+/** A row someone reviewed and accepted by hand, matched exactly. */
+export interface AcceptedRow {
+   /** The package the row is about (its `publisher.json` name). */
+   package: string;
+   sourceID: string;
+   class: string;
+   /** The row's `digest`: the whole difference, not its cut detail. */
+   digest: string;
+   /** The row's detail, for the person reading the file; not matched. */
+   detail?: string;
+}
+
+/**
+ * `rows`, each one an `accepted` entry matches exactly (the package, sourceID,
+ * class and digest) marked `accepted`: a hand-reviewed difference, such as a
+ * planned change between a pinned release and the base commit that no class
+ * describes. An accepted row does not fail the diff. The digest covers the
+ * whole difference, and the package keeps one fixture's acceptance from
+ * matching another's row of the same `<pkg>` sourceID.
+ */
+export function withAccepted(
+   rows: readonly DiffRow[],
+   accepted: readonly AcceptedRow[],
+   packageName: string,
+): (DiffRow & { accepted?: true })[] {
+   const keys = new Set(
+      accepted.map((a) =>
+         JSON.stringify([a.package, a.sourceID, a.class, a.digest]),
+      ),
+   );
+   return rows.map((r) =>
+      keys.has(JSON.stringify([packageName, r.sourceID, r.class, r.digest]))
+         ? { ...r, accepted: true as const }
+         : r,
+   );
+}
+
+/** Whether every row is an expected class or accepted. */
+export function onlyExpectedOrAccepted(
+   rows: readonly (DiffRow & { accepted?: true })[],
+): boolean {
+   return rows.every((r) => r.class !== "unexpected" || r.accepted);
+}
