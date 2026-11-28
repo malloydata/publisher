@@ -20,6 +20,7 @@ import { configBoolean } from "./dialects/bigquery";
 import type { CoreConnectionEntry, NamedConnection } from "./dialects/types";
 import { logger } from "../logger";
 import { resolveCloudStorageCredentials } from "./gcs_s3_utils";
+import { isProxyDestination, simulationActive } from "./simulation";
 import {
    ALLOW_UNVERIFIED_SSH_HOST_KEY_ENV,
    allowUnverifiedHostKey,
@@ -421,6 +422,21 @@ export const DECLARABLE_STORAGE_DESTINATION_TYPES: ReadonlySet<string> =
    new Set(["ducklake"]);
 
 /**
+ * Whether a destination may be declared as `type`: one of
+ * {@link DECLARABLE_STORAGE_DESTINATION_TYPES}, or, under simulated
+ * materialization only, a proxy to another Publisher's connection (the
+ * host's lake). Every lookup of a destination by name skips such an entry
+ * (Environment.getStorageDestination), so it is never built into, dropped
+ * from or queried through.
+ */
+function isDeclarableDestinationType(type: string): boolean {
+   return (
+      DECLARABLE_STORAGE_DESTINATION_TYPES.has(type) ||
+      (simulationActive() && isProxyDestination({ type }))
+   );
+}
+
+/**
  * Subdirectory of the environment root that storage destinations use as their
  * working directory, apart from the directory connections use.
  *
@@ -568,7 +584,7 @@ export function validateStorageDestinations(
          });
          continue;
       }
-      if (!type || !DECLARABLE_STORAGE_DESTINATION_TYPES.has(type)) {
+      if (!type || !isDeclarableDestinationType(type)) {
          rejected.push({
             name,
             reason:

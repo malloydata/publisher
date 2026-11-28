@@ -12,6 +12,7 @@ import { assertSafePackageName } from "../path_safety";
 import type { PackageLookup } from "../service/environment_ports";
 import { EnvironmentStore } from "../service/environment_store";
 import { parseEnvironmentName, parsePackageName } from "../service/identity";
+import { refuseUnderSimulation } from "../service/simulation";
 
 type WatchStatusRes = components["schemas"]["WatchStatus"];
 
@@ -180,9 +181,11 @@ export class WatchModeController {
    /**
     * Watches `environmentName`, replacing any other watch. Throws a
     * BadRequestError for an unsafe name and an EnvironmentNotFoundError for an
-    * environment that is not configured or has no packages.
+    * environment that is not configured or has no packages. Refused under
+    * simulated materialization, whose watched set is fixed at startup.
     */
    public async watch(environmentName: string): Promise<WatchStatusRes> {
+      refuseUnderSimulation("changing watch mode");
       assertSafePackageName(environmentName);
       const environmentManifest =
          await EnvironmentStore.reloadEnvironmentManifest(
@@ -204,8 +207,9 @@ export class WatchModeController {
       return this.current();
    }
 
-   /** Stops watching. Idempotent. */
+   /** Stops watching. Idempotent. Refused under simulation, as {@link watch} is. */
    public async unwatch(): Promise<void> {
+      refuseUnderSimulation("changing watch mode");
       if (this.watcher) {
          await this.watcher.close();
          this.watcher = null;

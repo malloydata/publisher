@@ -105,6 +105,11 @@ import { resolvePatchedSettings } from "./package_patch";
 import { environmentResource, packageResource } from "../api_resource";
 import { parsePackageName, type PackageName, VersionRef } from "./identity";
 import {
+   isProxyDestination,
+   refuseUnderSimulation,
+   simulationActive,
+} from "./simulation";
+import {
    PackageLifecycle,
    type PackageInfo,
    type PackageLifecycleEvent,
@@ -992,8 +997,9 @@ export class Environment {
          return destination;
       }
       return (
-         this.destinations.find((stored) => stored.name === destination.name) ??
-         destination
+         this.namedDestinations().find(
+            (stored) => stored.name === destination.name,
+         ) ?? destination
       );
    }
 
@@ -1015,7 +1021,9 @@ export class Environment {
       _package.materialization().setDeploymentFacts({
          destinationNames: () =>
             this.destinationsAuthoritative
-               ? this.destinations.flatMap((d) => (d.name ? [d.name] : []))
+               ? this.namedDestinations().flatMap((d) =>
+                    d.name ? [d.name] : [],
+                 )
                : undefined,
          connectionCanHoldTable: (connectionName) => {
             if (!this.connectionsAuthoritative) return undefined;
@@ -1029,7 +1037,7 @@ export class Environment {
          dataInliningLimit: (name) =>
             recordedInliningLimit(
                (
-                  this.destinations.find((d) => d.name === name) ??
+                  this.namedDestinations().find((d) => d.name === name) ??
                   this.apiConnections.find((c) => c.name === name)
                )?.ducklakeConnection,
             ),
@@ -1039,7 +1047,7 @@ export class Environment {
          .materialization()
          .setServeDestinationSchema((destinationName) =>
             destinationSchemaOf(
-               this.destinations.find((d) => d.name === destinationName),
+               this.namedDestinations().find((d) => d.name === destinationName),
             ),
          );
    }
@@ -1056,11 +1064,14 @@ export class Environment {
          // shares a pooled DuckDB instance with a same-named connection (see
          // STORAGE_DESTINATIONS_DIR); must exist before the first lookup.
          const destinationRoot = storageDestinationRoot(this.environmentPath);
-         if (this.destinations.length > 0) {
+         // Never a proxy entry: no serve shape or attach may query through
+         // it, so it is never a connection here.
+         const named = this.namedDestinations();
+         if (named.length > 0) {
             fs.mkdirSync(destinationRoot, { recursive: true });
          }
          this.destinationMalloyConfig = buildEnvironmentMalloyConfig(
-            this.destinations,
+            named,
             destinationRoot,
             false,
             {
@@ -1319,9 +1330,20 @@ export class Environment {
    }
 
    public hasStorageDestination(destinationName: string): boolean {
-      return this.destinations.some(
+      return this.namedDestinations().some(
          (destination) => destination.name === destinationName,
       );
+   }
+
+   /**
+    * The destinations a lookup by name may find: every entry but a proxy to
+    * another Publisher's connection (`type: "publisher"`), which simulated
+    * materialization reads for its type and existing tables only. Skipped
+    * where every lookup starts, so nothing builds into such an entry, drops
+    * from it or queries through it, whatever name a model or route gives.
+    */
+   private namedDestinations(): ApiConnection[] {
+      return this.destinations.filter((d) => !isProxyDestination(d));
    }
 
    /**
@@ -1330,7 +1352,7 @@ export class Environment {
     * a same-named connection, the tenant's own warehouse.
     */
    public getStorageDestination(destinationName: string): ApiConnection {
-      const destination = this.destinations.find(
+      const destination = this.namedDestinations().find(
          (destination) => destination.name === destinationName,
       );
       if (!destination) {
@@ -2384,6 +2406,9 @@ export class Environment {
             );
       }
       if (!this.storageBindingResolver) return;
+      // Simulation binds no run-store table: an earlier local run's tables
+      // would serve beside the simulated ones.
+      if (simulationActive()) return;
       if (
          pkg.getVersionId() === undefined &&
          !this.restoreUnversionedFromLocalStore
@@ -3157,9 +3182,11 @@ export class Environment {
          // once: its models hydrate over the database entries, so the bind
          // below binds them without the reload a bind after a plain load
          // would run. A read that fails is reported by that bind.
-         const manifest = version.manifestPath
-            ? this.fetchManifestEntriesWithTimeout(version.manifestPath)
-            : undefined;
+         // Never fetched under simulation, which binds no host manifest.
+         const manifest =
+            version.manifestPath && !simulationActive()
+               ? this.fetchManifestEntriesWithTimeout(version.manifestPath)
+               : undefined;
          manifest?.catch(() => undefined);
          const loaded = await Package.create(
             this.environmentName,
@@ -3214,6 +3241,8 @@ export class Environment {
       if (versionId === undefined || ownedVersionOf(loaded) !== undefined) {
          return;
       }
+      // Simulation binds no run-store table.
+      if (simulationActive()) return;
       if (this.settledVersions.has(loaded)) return;
       this.settledVersions.add(loaded);
       const resolver = this.storageBindingResolver;
@@ -3428,10 +3457,12 @@ export class Environment {
       wasBound: boolean,
    ): Promise<boolean> {
       let entries: Record<string, ManifestEntry> = {};
+      // Simulation binds no run-store table, so a clear goes live.
       const restores =
-         (pkg.getVersionId() !== undefined && !this.isHostOwned(pkg)) ||
-         (pkg.getVersionId() === undefined &&
-            this.restoreUnversionedFromLocalStore);
+         !simulationActive() &&
+         ((pkg.getVersionId() !== undefined && !this.isHostOwned(pkg)) ||
+            (pkg.getVersionId() === undefined &&
+               this.restoreUnversionedFromLocalStore));
       if (this.storageBindingResolver && restores) {
          try {
             entries = await this.storageBindingResolver(
@@ -4706,6 +4737,13 @@ export class Environment {
                );
                return;
             }
+            if (simulationActive()) {
+               logger.debug(
+                  "Skipping local-store serve binding: simulated materialization is on",
+                  { packageName },
+               );
+               return;
+            }
             const { database, storage } = await read();
             if (
                Object.keys(database).length > 0 ||
@@ -4763,6 +4801,16 @@ export class Environment {
       onFailure: "serve-live" | "refuse" = "serve-live",
    ): Promise<void> {
       const packageName = pkg.getPackageName();
+      // Simulation binds no host manifest and never fetches one: the package
+      // serves live, and its warning says why.
+      if (simulationActive()) {
+         pkg.materialization().markManifestSkippedUnderSimulation();
+         logger.info(
+            "Build manifest not bound: simulated materialization is on; serving live",
+            { environmentName: this.environmentName, packageName },
+         );
+         return;
+      }
       // Whether the bind got past the fetch, the point after which what the
       // package serves may have moved.
       let applying = false;
@@ -5108,6 +5156,9 @@ export class Environment {
       } = {},
    ) {
       assertSafePackageName(packageName);
+      if (body.manifestLocation) {
+         refuseUnderSimulation("binding a package's manifest");
+      }
       // An install downloads before taking the lock, so a PATCH arriving then
       // would land on the copy about to be swapped away. Wait for loads in
       // flight and apply to whatever is resident afterwards (or 404).
@@ -5599,6 +5650,20 @@ export class Environment {
       return this.lifecycle.staleRecords();
    }
 
+   /** Whether `packageName` has published versions, loaded or recorded. */
+   private async hasVersions(
+      packageName: string,
+      options: { versioned?: boolean },
+   ): Promise<boolean> {
+      const versions = this.versionService;
+      return (
+         options.versioned === true ||
+         (versions !== null &&
+            (versions.cache.loadedVersionsOf(packageName).length > 0 ||
+               (await versions.isVersioned(packageName))))
+      );
+   }
+
    /** Every change to a package's phase or problems goes through here. */
    private transition(packageName: string, event: PackageLifecycleEvent): void {
       this.lifecycle.apply(packageName, callerVisibleEvent(event));
@@ -5624,6 +5689,14 @@ export class Environment {
       } = {},
    ): Promise<void> {
       assertSafePackageName(packageName);
+      // Each version's tables would go to the reclaimer, which a simulating
+      // server skips. A package with no versions owns no such debt.
+      if (
+         simulationActive() &&
+         (await this.hasVersions(packageName, options))
+      ) {
+         refuseUnderSimulation("deleting a package that has versions");
+      }
       // A refused configured package's retry: forgotten first, so none starts
       // from here on, then awaited, so one already publishing lands before
       // this delete removes it rather than after (which would bring the

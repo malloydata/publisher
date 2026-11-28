@@ -29,6 +29,7 @@ import type { PackageAdmin } from "../service/environment_ports";
 import type { Environment } from "../service/environment";
 import type { Package } from "../service/package";
 import { formatPublishRejections } from "../service/publish_checks";
+import { refuseUnderSimulation } from "../service/simulation";
 import {
    type PackageDryRunOutcome,
    recordPackageDryRun,
@@ -814,6 +815,11 @@ export class PackageController {
       recordDeprecatedUsage("package_patch");
       if (this.environmentStore.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
+      }
+      // Before any field applies: a versioned package's description would
+      // otherwise be written ahead of the refused bind.
+      if (body.manifestLocation) {
+         refuseUnderSimulation("binding a package's manifest");
       }
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),

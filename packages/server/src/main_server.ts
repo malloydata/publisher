@@ -69,6 +69,7 @@ import { observePackageStates } from "./package_state_metrics";
 import { EnvironmentStore } from "./service/environment_store";
 import { removeStaleBuildDirs } from "./service/materialization";
 import { MaterializationScheduler } from "./service/materialization/run/materialization_scheduler";
+import { simulationActive } from "./service/simulation";
 import { MaterializationService } from "./service/materialization/run/materialization_service";
 import { PackageMemoryGovernor } from "./service/package_memory_governor";
 import { startWorkloadLogFromSettings } from "./service/workload_log_store";
@@ -113,8 +114,9 @@ export interface RunningServers {
 /**
  * Start the standalone materialization scheduler, or return null when
  * `PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER` is off (the default, so an
- * orchestrated deployment never runs it). A function so tests can drive the
- * real env-var path; buildApp calls it once.
+ * orchestrated deployment never runs it), or when simulated materialization
+ * is on, which makes no materialization write. A function so tests can drive
+ * the real env-var path; buildApp calls it once.
  */
 export function startMaterializationSchedulerFromEnv(
    store: EnvironmentStore,
@@ -122,6 +124,12 @@ export function startMaterializationSchedulerFromEnv(
 ): MaterializationScheduler | null {
    const config = getMaterializationSchedulerConfig();
    if (!config) return null;
+   if (simulationActive()) {
+      logger.warn(
+         "The materialization scheduler is enabled but does not start: simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE), and it makes no materialization write.",
+      );
+      return null;
+   }
    const scheduler = new MaterializationScheduler(store, service, config);
    scheduler.start();
    return scheduler;

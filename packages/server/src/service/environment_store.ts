@@ -63,6 +63,7 @@ import { formatPublishRejections } from "./publish_checks";
 import type { Package } from "./package";
 import { environmentResource } from "../api_resource";
 import { type EnvironmentName, parseEnvironmentName } from "./identity";
+import { refuseUnderSimulation } from "./simulation";
 import { VersionStore } from "./versions/version_store";
 import { storageBindingResolverFor } from "./versions/materialization_scope";
 import { keptTablesResolverFor } from "./materialization";
@@ -2296,6 +2297,9 @@ export class EnvironmentStore
       if (this.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }
+      // Its packages' rows go with it, and the reclaimer, which a simulating
+      // server skips, would own their tables.
+      refuseUnderSimulation("deleting an environment");
       assertSafePackageName(environmentName);
       const environment = this.environments.get(environmentName);
       if (!environment) {

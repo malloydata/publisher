@@ -381,6 +381,12 @@ export class PackageMaterialization {
     */
    private hostOwned = false;
    /**
+    * Simulated materialization left this package's `manifestLocation`
+    * unbound and unfetched, so it serves live
+    * ({@link markManifestSkippedUnderSimulation}).
+    */
+   private manifestSkippedUnderSimulation = false;
+   /**
     * The sources this server's builds last failed, by sourceEntityId, with
     * why: each run adds its failures and clears the addresses it built.
     */
@@ -1005,6 +1011,16 @@ export class PackageMaterialization {
    markServingLive(): void {
       this.boundManifestUri = null;
       this.manifestBindingStatus = "unbound";
+   }
+
+   /**
+    * Record that simulated materialization left this package's
+    * `manifestLocation` unbound, its manifest never fetched: it serves live,
+    * and says why in a `simulation-manifest-bound` warning.
+    */
+   markManifestSkippedUnderSimulation(): void {
+      this.manifestSkippedUnderSimulation = true;
+      this.markServingLive();
    }
 
    /** Record that a host owns this version's binding ({@link hostOwned}). */
@@ -2584,6 +2600,13 @@ export class PackageMaterialization {
       return warnings.unprovenGenerationWarnings(
          this.plan.buildPlan,
          this.unprovenGenerations,
+      );
+   }
+
+   /** See package_warnings.ts, `simulationManifestWarnings`. */
+   simulationManifestWarnings(): ApiPackageWarning[] {
+      return warnings.simulationManifestWarnings(
+         this.manifestSkippedUnderSimulation,
       );
    }
 

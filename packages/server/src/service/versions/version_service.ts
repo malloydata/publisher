@@ -22,6 +22,7 @@ import { VersionCache, VersionEvictedDuringLoadError } from "./version_cache";
 import { StagedVersion, VersionStore } from "./version_store";
 import { pathToFileURL } from "url";
 import { readPackageURL } from "../../utils";
+import { refuseUnderSimulation } from "../simulation";
 
 /** The registry calls the version rules use. */
 export type VersionRegistry = Pick<
@@ -1021,6 +1022,9 @@ export class VersionService<P = unknown> {
       rawVersion: unknown,
       status: "archive" | "unarchive",
    ): Promise<Version> {
+      // An archive hands the version's tables to the reclaimer, which a
+      // simulating server skips, so its debt would be orphaned.
+      if (status === "archive") refuseUnderSimulation("archiving a version");
       const versionId = requiredVersionId(rawVersion);
       const host = this.requireHost();
       // Looked up before the lock, so a request naming a version that does
@@ -1095,6 +1099,8 @@ export class VersionService<P = unknown> {
       packageName: string,
       rawVersion: unknown,
    ): Promise<{ version: Version; packageRemoved: boolean }> {
+      // As an archive: the reclaimer would own what the version leaves.
+      refuseUnderSimulation("deleting a version");
       const versionId = requiredVersionId(rawVersion);
       const host = this.requireHost();
       const store = this.requireStore();
@@ -1251,6 +1257,7 @@ export class VersionService<P = unknown> {
       rawVersion: unknown,
       manifestLocation: string | null,
    ): Promise<P> {
+      refuseUnderSimulation("binding a version's manifest");
       const versionId = requiredVersionId(rawVersion);
       this.requireHost();
       // Looked up before the lock, so a request naming a version that does
