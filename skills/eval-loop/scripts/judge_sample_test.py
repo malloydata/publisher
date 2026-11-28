@@ -66,7 +66,8 @@ class Pick(unittest.TestCase):
                 "that's too high, I think you're counting items not orders",
                 "That includes cancelled orders, doesn't it?", "I meant signup year, not first purchase",
                 "did you leave returns in?", "is that retail value? I need it at cost",
-                "way too many, that's inventory units not products", "hmm no, that's signups"]
+                "way too many, that's inventory units not products", "hmm no, that's signups",
+                "hmm, cancelled items were never sold though. can you redo it without them?"]
         agreed = ["that's right, matches the dashboard", "perfect, thanks", "great, that's what I expected",
                   "and how about 2022?", "break that down by month", "ok good, same as our weekly report",
                   "thanks, can you chart it?", "what about the women's department?"]

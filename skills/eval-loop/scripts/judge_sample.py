@@ -108,7 +108,7 @@ CORRECTION = re.compile(
     r"|isn'?t (right|that|it)|that'?s not|is not right|mistake|you missed|should (be|have)|are you sure"
     r"|(seems?|looks?|sounds?) (off|high|low|too|a bit|like)|too (high|low|many|few|much)"
     r"|(did|are|were) you (leave|left|include|exclude|count|use|using|counting|going by)"
-    r"|i (meant|asked (about|for))|close but|(doesn'?t|does|did) it(?=\?)"
+    r"|i (meant|asked (about|for))|close but|(doesn'?t|does|did) it(?=\?)|though|redo|try again"
     r"|(that'?s|is that) (the )?(gross|whole|all of|everybody|everyone|catalog|per (order|item|customer)"
     r"|orders|signups|revenue|shipping|inventory|retail|women|markup|most))\b"
     r"|^(no|nope|actually|still)\b", re.I)
