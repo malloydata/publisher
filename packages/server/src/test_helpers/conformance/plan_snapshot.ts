@@ -75,6 +75,14 @@ export interface PlanSnapshot {
    omittedSources: { sourceID: string; reason: string }[];
    omittedFiles: { file: string; reason: string }[];
    findings: SnapshotFinding[];
+   /**
+    * Each source a model file declares as an extension of another
+    * (`source: name is base`, optionally `extend { … }`), keyed
+    * `<model path>#<name>`, to its base's name: read from the files' text,
+    * so it is there when the load fails too. The plan-diff reads it to tell
+    * an extension from an unrelated source that shares an address.
+    */
+   declarations?: Record<string, string>;
 }
 
 /** The label a staged path is written as in a snapshot. */
@@ -149,6 +157,7 @@ export async function planSnapshot(args: {
       omittedSources: [],
       omittedFiles: [],
       findings: [],
+      declarations: declarationsIn(pkgDir),
    };
    try {
       await freshLoadPool();
@@ -277,4 +286,31 @@ function autoRunTableNames(
    } catch {
       return new Map();
    }
+}
+
+/** Each extension a `.malloy` file under `pkgDir` declares (see `declarations`). */
+function declarationsIn(pkgDir: string): Record<string, string> {
+   const out: Record<string, string> = {};
+   const declaration =
+      /^\s*source:\s*([A-Za-z_]\w*)\s*(?:\([^)]*\))?\s+is\s+([A-Za-z_]\w*)\s*(?:extend\b|$)/gm;
+   const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+         const full = path.join(dir, entry.name);
+         if (entry.isDirectory()) {
+            walk(full);
+         } else if (entry.name.endsWith(".malloy")) {
+            const modelPath = path
+               .relative(pkgDir, full)
+               .split(path.sep)
+               .join("/");
+            for (const m of fs
+               .readFileSync(full, "utf8")
+               .matchAll(declaration)) {
+               out[`${modelPath}#${m[1]}`] = m[2];
+            }
+         }
+      }
+   };
+   walk(pkgDir);
+   return out;
 }

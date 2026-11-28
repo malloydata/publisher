@@ -32,7 +32,12 @@ dependencies installed.
 - `refusedSources` by reason;
 - `omittedSources` and `omittedFiles`;
 - the package's warnings, and, when the load fails, its malformed findings, by
-  code, subject and exact message.
+  code, tier, subject and exact message.
+
+Each snapshot also records which sources the package's files declare as
+extensions of others (`source: name is base extend …`, read from the text so it
+is there when the load fails). E1 and E5 are claimed only for an extension, so
+two unrelated sources that compile to one address never pass as E1.
 
 **Output.** With `--json`, stdout is a JSON list of rows, sorted by `sourceID`:
 
@@ -54,18 +59,18 @@ releases. Log lines go to stderr.
 **Classes.** Each difference is one of the changes the native `#@ persist`
 planner is expected to make, or `unexpected`:
 
-| `class`                                  | The expected difference                                                                                                      |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `E1_inherited_only_left_plan`            | a base-only `persist` source whose address a source both plans hold still has                                                |
-| `E2_materialize_on_inherited_planned`    | an `inherited_persist` refusal now planned as a `#(materialize)` chain over its base's table                                 |
-| `E3_shared_address_advisory_gone`        | `persist-incremental-shared-address` gone, where an inherited-only source (an E1) was the other sharer                       |
-| `E4_omission_code_renamed`               | `v1_build_companion_failed` now reported as `persist_companion_failed`                                                       |
-| `E5_not_materializable_on_declarer_only` | a `persist-not-materializable` finding gone from an extension, the load failing on the declaring source either way           |
-| `E6_base_unrefused`                      | a source refused only because a source sharing its table was refused, now planned                                            |
-| `E7_persist_over_materialize_planned`    | a `storage=` `#@ persist` over a `#(materialize)` table, once refused `upstream_table_unusable`, now planned                 |
-| `E8_sql_upstream_stored`                 | a new edge to a persisted `.sql()` source, or a refusal at plan over one                                                     |
-| `E9_preaggregate_warning_text`           | `deprecated-preaggregate-annotation`'s message changed for the same subject                                                  |
-| `unexpected`                             | anything else: a moved address, key, SQL, name or edge, a changed reason, a new or missing finding, a one-sided load failure |
+| `class`                                  | The expected difference                                                                                                                   |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `E1_inherited_only_left_plan`            | a base-only `persist` source that extends a source both plans hold at its address; or a downstream's edge to it that moved to that source |
+| `E2_materialize_on_inherited_planned`    | an `inherited_persist` refusal now planned as a `#(materialize)` chain over its base's table                                              |
+| `E3_shared_address_advisory_gone`        | `persist-incremental-shared-address` gone for an address an E1 source shared                                                              |
+| `E4_omission_code_renamed`               | `v1_build_companion_failed` now reported as `persist_companion_failed`                                                                    |
+| `E5_not_materializable_on_declarer_only` | a `persist-not-materializable` finding gone from a source that extends a declarer whose finding is unchanged, the load failing either way |
+| `E6_base_unrefused`                      | a source refused only because a source sharing its table was refused, now planned                                                         |
+| `E7_persist_over_materialize_planned`    | a `storage=` `#@ persist` over a `#(materialize)` table, once refused `upstream_table_unusable`, now planned                              |
+| `E8_sql_upstream_stored`                 | a new edge to a persisted `.sql()` source, or a refusal at plan whose message names one the candidate plans                               |
+| `E9_preaggregate_warning_text`           | `deprecated-preaggregate-annotation`'s message changed for the same subject                                                               |
+| `unexpected`                             | anything else: a moved address, key, SQL, name or edge, a changed reason, a new or missing finding, a one-sided load failure              |
 
 **Exit codes:** `0` when every row is an expected class (or there are none), `1`
 when a row is `unexpected`, `2` when the diff could not run: a missing package

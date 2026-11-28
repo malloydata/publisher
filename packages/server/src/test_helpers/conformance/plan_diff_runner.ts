@@ -36,8 +36,9 @@ export class PlanDiffCannotRun extends Error {}
 export interface PlanDiffResult {
    rows: DiffRow[];
    exitCode: 0 | 1;
-   base: { version: string };
-   candidate: { version: string };
+   /** Each side's release, and how many sources it planned. */
+   base: { version: string; sources: number };
+   candidate: { version: string; sources: number };
 }
 
 /** Run `args` with Bun in `cwd`; the process's stdout, or why it failed. */
@@ -142,8 +143,14 @@ export async function runPlanDiff(args: {
       return {
          rows,
          exitCode: onlyExpected(rows) ? 0 : 1,
-         base: { version: base.publisherVersion },
-         candidate: { version: candidate.publisherVersion },
+         base: {
+            version: base.publisherVersion,
+            sources: Object.keys(base.sources).length,
+         },
+         candidate: {
+            version: candidate.publisherVersion,
+            sources: Object.keys(candidate.sources).length,
+         },
       };
    } finally {
       fs.rmSync(stage, { recursive: true, force: true });

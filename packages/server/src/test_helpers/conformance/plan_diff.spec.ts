@@ -53,6 +53,8 @@ function snapshot(over: Partial<PlanSnapshot> = {}): PlanSnapshot {
       omittedSources: [],
       omittedFiles: [],
       findings: [],
+      // `ext` extends `base`; `s2` extends `s`.
+      declarations: { "m.malloy#ext": "base", "m.malloy#s2": "s" },
       ...over,
    };
 }
@@ -321,6 +323,185 @@ describe("diffPlans", () => {
    });
 });
 
+describe("each expected class holds to its definition", () => {
+   const B = "b".repeat(64);
+
+   it("E8 refusal: only over a persisted .sql() source the candidate plans and the refusal names", () => {
+      const refusedOver = (message: string, sqlSelect: boolean) =>
+         diffPlans(
+            snapshot({
+               sources: {
+                  ...snapshot().sources,
+                  "raw@<pkg>/m.malloy": source({
+                     name: "raw",
+                     sqlSelect,
+                     sourceEntityId: B,
+                  }),
+                  "v@<pkg>/m.malloy": source({ name: "v", origin: "view" }),
+               },
+            }),
+            snapshot({
+               sources: {
+                  ...snapshot().sources,
+                  "raw@<pkg>/m.malloy": source({
+                     name: "raw",
+                     sqlSelect,
+                     sourceEntityId: B,
+                  }),
+               },
+               refused: {
+                  "v@<pkg>/m.malloy": {
+                     name: "v",
+                     reason: "upstream_table_unusable",
+                     message,
+                  },
+               },
+            }),
+         );
+      expect(
+         classes(
+            refusedOver("its upstream 'raw' declares a persisted table", true),
+         ),
+      ).toEqual(["E8_sql_upstream_stored"]);
+      expect(
+         classes(
+            refusedOver("its upstream 'raw' declares a persisted table", false),
+         ),
+      ).toEqual(["unexpected"]);
+      expect(classes(refusedOver("it could not be planned", true))).toEqual([
+         "unexpected",
+      ]);
+   });
+
+   it("E8 refusal: a plain #(materialize) source or a rollup newly refused is unexpected", () => {
+      for (const [id, origin, reason] of [
+         ["orders_mat@<pkg>/m.malloy", "materialize", "generated_build_failed"],
+         [
+            "r@<pkg>/m.malloy.preaggregate.malloy",
+            "rollup",
+            "upstream_table_unusable",
+         ],
+      ] as const) {
+         const rows = diffPlans(
+            snapshot({
+               sources: { [id]: source({ name: "x", origin, kind: origin }) },
+            }),
+            snapshot({ sources: {}, refused: { [id]: { name: "x", reason } } }),
+         );
+         expect(onlyExpected(rows)).toBe(false);
+      }
+   });
+
+   it("E1: two unrelated sources that share an address do not qualify", () => {
+      const rows = diffPlans(
+         snapshot({
+            sources: {
+               "x@<pkg>/a.malloy": source({ name: "x", modelPath: "a.malloy" }),
+               "y@<pkg>/b.malloy": source({ name: "y", modelPath: "b.malloy" }),
+            },
+         }),
+         snapshot({
+            sources: {
+               "x@<pkg>/a.malloy": source({ name: "x", modelPath: "a.malloy" }),
+            },
+         }),
+      );
+      expect(classes(rows)).toEqual(["unexpected"]);
+   });
+
+   it("E5: losing a finding on a source that extends no kept declarer is unexpected", () => {
+      const f = (s: string) => ({
+         code: "persist-not-materializable",
+         message: `m.malloy: #@ persist source "${s}" is not a source Malloy can materialize.`,
+         tier: "malformed",
+      });
+      const rows = diffPlans(
+         snapshot({
+            loadFailed: true,
+            sources: {},
+            findings: [f("s1"), f("s2")],
+         }),
+         snapshot({ loadFailed: true, sources: {}, findings: [f("s1")] }),
+      );
+      expect(classes(rows)).toEqual(["unexpected"]);
+   });
+
+   it("a finding whose tier changed is a difference", () => {
+      const rows = diffPlans(
+         snapshot({
+            findings: [
+               { code: "c", subject: "s", message: "m", tier: "error" },
+            ],
+         }),
+         snapshot({
+            findings: [{ code: "c", subject: "s", message: "m", tier: "info" }],
+         }),
+      );
+      expect(classes(rows)).toEqual(["unexpected", "unexpected"]);
+   });
+
+   it("E3: an advisory about another address is not explained by an E1", () => {
+      const z = source({ name: "z", sourceEntityId: B, compilerKey: B });
+      const rows = diffPlans(
+         snapshot({
+            sources: {
+               ...snapshot().sources,
+               "ext@<pkg>/m.malloy": source({ name: "ext" }),
+               "z@<pkg>/m.malloy": z,
+            },
+            findings: [
+               {
+                  code: "persist-incremental-shared-address",
+                  subject: "z",
+                  message: "unrelated",
+                  tier: "warn",
+               },
+            ],
+         }),
+         snapshot({
+            sources: { ...snapshot().sources, "z@<pkg>/m.malloy": z },
+         }),
+      );
+      expect(classes(rows).sort()).toEqual([
+         "E1_inherited_only_left_plan",
+         "unexpected",
+      ]);
+   });
+
+   it("E1 and a downstream's edge: expected only when the edge moved to the retained source", () => {
+      const d = (dependsOn: string[]) =>
+         source({ name: "d", sourceEntityId: B, compilerKey: B, dependsOn });
+      const base = snapshot({
+         sources: {
+            ...snapshot().sources,
+            "ext@<pkg>/m.malloy": source({ name: "ext" }),
+            "d@<pkg>/m.malloy": d(["ext@<pkg>/m.malloy"]),
+         },
+      });
+      const moved = diffPlans(
+         base,
+         snapshot({
+            sources: {
+               ...snapshot().sources,
+               "d@<pkg>/m.malloy": d(["base@<pkg>/m.malloy"]),
+            },
+         }),
+      );
+      expect(onlyExpected(moved)).toBe(true);
+      expect(classes(moved)).toEqual([
+         "E1_inherited_only_left_plan",
+         "E1_inherited_only_left_plan",
+      ]);
+      const lost = diffPlans(
+         base,
+         snapshot({
+            sources: { ...snapshot().sources, "d@<pkg>/m.malloy": d([]) },
+         }),
+      );
+      expect(onlyExpected(lost)).toBe(false);
+   });
+});
+
 describe("runPlanDiff", () => {
    it("cannot run against a base checkout whose runner has no --plan-snapshot", async () => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "plan-diff-base-"));
@@ -372,6 +553,9 @@ describe("runPlanDiff", () => {
          expect(result.rows).toEqual([]);
          expect(result.exitCode).toBe(0);
          expect(result.base.version).toBe(result.candidate.version);
+         // Not vacuous: both sides planned the package's sources.
+         expect(result.base.sources).toBeGreaterThanOrEqual(3);
+         expect(result.candidate.sources).toBe(result.base.sources);
       },
       { timeout: 120000 },
    );
