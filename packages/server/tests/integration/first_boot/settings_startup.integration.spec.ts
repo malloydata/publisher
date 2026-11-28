@@ -130,6 +130,38 @@ describe("settings at startup", () => {
       );
       expect(stderr).not.toContain("SettingError:");
    });
+
+   it("refuses simulated materialization with no watched environment, or frozen, before anything binds", async () => {
+      for (const [env, why] of [
+         [
+            { PUBLISHER_MATERIALIZE_SIMULATE: "true" },
+            "no environment is watched",
+         ],
+         [
+            {
+               PUBLISHER_MATERIALIZE_SIMULATE: "true",
+               PUBLISHER_WATCH_ENVIRONMENTS: "examples",
+               PUBLISHER_FROZEN_CONFIG: "true",
+            },
+            "frozenConfig is true",
+         ],
+      ] as const) {
+         server = await spawnServer({ env });
+         expect(await server.waitForExit()).not.toBe(0);
+         expect(
+            await pollUntil(
+               () => server!.stderr().includes("PUBLISHER_INIT_FAILED"),
+               10_000,
+            ),
+         ).toBe(true);
+         const stderr = server.stderr();
+         expect(stderr).toContain(why);
+         expect(stderr).toContain("--no-materialize-simulate");
+         expect(stderr).not.toContain("PUBLISHER_READY");
+         await server.stop();
+         server = undefined;
+      }
+   });
 });
 
 describe("--help from the real entry point", () => {
