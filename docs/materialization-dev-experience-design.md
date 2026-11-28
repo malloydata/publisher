@@ -6,7 +6,7 @@ estimates. Examples
 follow the authoring rule (#2065): `#(materialize)` for sources, `#@ persist` only for named queries
 and views, `#(rollup)`, never `#@ preaggregate`.
 
-Citations: `origin/main` at `35dcd26d2`, by symbol where possible. `server/` is
+Citations: `origin/main` at `b6a73523f`, by symbol where possible. `server/` is
 `packages/server/src/`, `mat/` is `server/service/materialization/`, `cli/` is `packages/cli/src/`.
 
 ---
@@ -127,16 +127,20 @@ host's existing tables, their columns and row counts.
   models can name. In simulation only, a destination entry of type `publisher` is accepted
   when its name matches the destination `storage=` names. That means adding `publisher` to
   `DECLARABLE_STORAGE_DESTINATION_TYPES` (`server/service/connection_config.ts`) under simulation, and
-  its other readers' attach and lookup paths (`server/service/connection.ts`,
-  `mat/run/materialization_build_session.ts`) must skip such an entry. It is read for type and existing
-  tables, never written, and never queried ([step 2.7](#7-the-guard)).
+  **every** lookup of a destination by name must skip such an entry: the attach and lookup paths in
+  `server/service/connection.ts` and `mat/run/materialization_build_session.ts`, and the destination
+  table routes in `server/controller/storage_destination.controller.ts` (`listTables`, `dropTable`,
+  `createFileCleanup`), among the rest. It is read for type and existing tables, never written, and
+  never queried ([step 2.7](#7-the-guard)).
 - **Requirement on Credible (Signed off):** the lake connection is **metadata-only**. Its allowlist is
   what `PublisherConnection.create` and table listing need: `getConnection`,
   `testConnectionConfiguration`, `/schemas`, `/schemas/{s}/tables`, `getTable`, `column-metadata` and
   `stats`. It refuses `postQuerydata` (`sqlQuery`), `postSqlsource`, `postTemporarytable` and v1
   `:run-sql`. Stored tables carry no gates of their own (the governor applies `#(authorize)` and
   `#(access_filter)` at serve time), so a raw SELECT against the lake would bypass the gates and pull
-  service data down.
+  service data down. Its `getConnection` returns only the connection `type`: no bucket URL, catalog
+  host or `metadataSchema`, all of which Publisher's own public view of a DuckLake includes
+  (`DUCKLAKE` in `server/service/connection_public_view.ts`).
 
 ---
 
@@ -170,7 +174,9 @@ enforced) and `materialize.gatedSources` (hardcoded off until its security revie
 `persist.addressIncludesDestination`, is kept for now, and simulation uses its local value. Hosted
 cells pin it `false`; a local server with it on computes a different address for every `storage=`
 source than the host does, so its predicted addresses, physical names and reuse predictions are
-wrong.
+wrong. The settings cleanup that removes `persist.storageMode` is a prerequisite
+([Phasing](#phasing-and-critical-path)); until it lands, simulation forces storage serving on, since
+the local default (`off`) would skip every `storage=` source and serve it live.
 
 ### 2. Simulate the build
 
@@ -183,8 +189,8 @@ The build runs up to execution and emits every artifact but the data:
   `PREVIEW_STORED_TYPES` (which maps number to DOUBLE, drops non-scalar columns, skips rollups and
   covers the storage tier only). Simulation adds rollup bindings and database-tier bindings (new code
   beside `deriveDatabaseServeBindings`);
-- the column contract, from column metadata through the contract writer (`compareFrom`, from the open
-  #2077, a dependency);
+- the column contract, from column metadata through the contract writer (`compareFrom` in
+  `mat/domain/column_contract.ts`, from #2077);
 - the manifest entry `ManifestCommitter` would commit, with `mode: "simulated"`, real address and real
   name (the dry run's `preview_` name never reaches an entry), and `builtAt` set to the simulated
   build's time.
@@ -206,10 +212,17 @@ placeholder tables declared from the simulated schemas, as the dry run's `previe
 `prepare`, `route` over the simulated bindings, `govern`, run (`execute`), `report`), so every surface
 gets the path report, statuses and denials a materialized server would return.
 
-**Only the simulated manifest binds.** Simulation suppresses the run-store rebind of an unversioned
-watched package ("Rebind an unversioned package from the store" in `server/service/environment.ts`,
-`loadRunManifest`); otherwise an earlier `local` run's real tables would bind beside the simulated
-ones.
+**Only the simulated manifest binds, server-wide.** In `server/service/environment.ts`, simulation
+suppresses these for every package and version, watched or not:
+
+- `bindManifestIfConfigured`, which binds a host manifest at load for any package or version with a
+  `manifestLocation`, from its `publisher.json` or from a version row's `manifestPath`;
+- `rebindServeBindingsFromLocalStore`, the load-time rebind from the run store (gated today by
+  `restoreUnversionedFromLocalStore` for an unversioned package, always on for a version), and
+  `bindLocalStoreOrLive` after a manifest is cleared;
+- `rebindPackageFromStore`, the rebind after a run or a delete (both refused anyway).
+
+Otherwise an earlier `local` run's real tables, or a host's, would bind beside the simulated ones.
 
 **One `mode` field**, `simulated | local | draft | published`, on the path report's `servedBy`, each
 manifest entry and serve verdict, and each `GET /status` package; all else is identical across modes.
@@ -227,6 +240,11 @@ content address (from an earlier `local` run, or on a direct connection) and rep
 recorded. The rows are correct because served must equal live (R4). In every mode
 `path.servedBy.tableSql` gives the SQL that reads the table (here, what would have run) and
 `measuredOn` says `table` or `live`, so no skill quotes a simulated latency or cost as the table's.
+
+**A known prediction gap: denials.** `retryLive` holds the query to live's ceiling (it clears the
+served copy's `answeredBy`), so simulation can deny a query a served copy would answer. The live
+answer never bypasses a gate, since gates apply at the entry point, but such a denial is a prediction
+the host may not repeat.
 
 ### 5. Gaps, and how each is filled
 
@@ -253,8 +271,17 @@ variants (`bindingKeyUniqueness` and `storedKeyUniqueness` in `mat/serve/rollup_
 `binding.ts`'s key checks) read verdicts that only a data-reading build records. A simulated binding
 has none, so without a prediction inline `join_many` pairs and key-dependent rollups would come back
 not served where a real build would serve them. Simulation predicts each verdict from one aggregate
-query per key, `count()` against `count(distinct key)`, which fits the aggregates-only rule, and
-labels it `predicted`.
+query per key, `count()` against `count(distinct key)`, and labels it `predicted`:
+
+- **Over the build copy's rows**, with given terms and rolling-window bounds left out, the same input
+  the build's own check reads (the key checks `mat/plan/build_file_generator.ts` emits).
+- **A composite key** counts distinct tuples, not one column.
+- **Only the two counts come back.** The build's check returns the duplicate key values, which are
+  rows, so it is not reused; the prediction never returns a key value.
+- **Cached by table address**, cleared by `reload_package`, as metadata is, so a save does not rescan.
+
+It is a simulation-internal, cached check, so step 3's "no `count(distinct)` on a first pass", a rule
+for the estimating skill's own queries, does not apply to it.
 
 ### 6. Watch mode
 
@@ -271,15 +298,22 @@ the cache.
 
 ### 7. The guard
 
-Simulation is local only and **writes nothing on any path**: no table, manifest commit, drop, reclaim
-or ledger entry, and the build session never opens.
+Simulation is an authoring mode and **writes nothing on any path**: no table, manifest commit, drop,
+reclaim, file cleanup or ledger entry, and the build session never opens.
+
+**What keeps it off hosted workers** is that it is an explicit opt-in, not a detected environment.
+`frozenConfig` rules nothing out: hosted cells run `frozenConfig: false`, since the control plane
+registers their packages. `materialize.simulate` is read only from the variable or the flag, never
+from the config file; the Docker image never sets it; and only the scaffolded workspace's `npm start`
+turns it on. A Credible agent sandbox running watch mode is an authoring server, so if it opts in,
+simulation is correct there.
 
 **Setting:** proposed key `materialize.simulate`, so `PUBLISHER_MATERIALIZE_SIMULATE`,
 `--materialize-simulate` and `--no-materialize-simulate` (default `false`, on in a scaffolded
 `npm start`). It is a variable and flag only, through a new `fileForbidden` property beside `noFlag`
-in `server/settings/setting.ts`, rather than widening `kind: "launch"`, so a config that travels to a
-hosted cell cannot carry it. Adding it runs `generate-settings-reference`; it is boolean, so it needs no
-`SERVER_VALUE_FLAGS` entry.
+in `server/settings/setting.ts`, rather than widening `kind: "launch"`, so a config file that
+travels between servers cannot carry it. Adding it runs `generate-settings-reference`; it is boolean,
+so it needs no `SERVER_VALUE_FLAGS` entry.
 
 **At the service and reclaimer seam**, not only the controller, since the scheduler calls
 `MaterializationService.createMaterialization` directly (`mat/run/materialization_scheduler.ts`) and
@@ -287,17 +321,22 @@ the `Reclaimer` (`mat/run/reclaimer.ts`) drops tables at startup and on delete. 
 
 - `createMaterialization`, instructed or not (`POST …/materializations`, the CLI), and
   `deleteMaterialization` and `dropMaterializedTable` answer 409 `SIMULATION_ACTIVE`;
-- a manifest binding (`PATCH …/packages/{pkg}`; `PUT …/versions/{v}/manifest`, moot until #1572)
-  answers 409 `SIMULATION_ACTIVE`;
+- a storage destination's table routes that write (`dropTable` and `createFileCleanup` in
+  `server/controller/storage_destination.controller.ts`) answer 409 `SIMULATION_ACTIVE`;
+- the admin catalog API's writes (`server/routes/admin.ts`, `server/service/catalog_admin.ts`: create
+  and drop of catalogs, schemas and tables, loads, snapshot deletes) answer 409 `SIMULATION_ACTIVE`;
+- a manifest binding (`PATCH …/packages/{pkg}`, and `PUT …/versions/{v}/manifest`, which exists
+  today) answers 409 `SIMULATION_ACTIVE`;
 - the scheduler does not start, and the reclaimer is skipped;
-- the run-store rebind is suppressed ([step 2.3](#3-bind-and-serve-through-the-real-router)).
+- host-manifest binds and run-store rebinds are suppressed server-wide
+  ([step 2.3](#3-bind-and-serve-through-the-real-router)).
 
 **Other refusals:**
 
-- Startup with simulation on fails (`PUBLISHER_INIT_FAILED`) under `frozenConfig` or with no watched
-  environment.
-- A watched package whose `publisher.json` declares a `manifestLocation` fails to load,
-  `simulation-manifest-bound`.
+- Startup with simulation on fails (`PUBLISHER_INIT_FAILED`) with no watched environment, or under
+  `frozenConfig`, since a frozen server cannot be authored.
+- A package or version whose `manifestLocation` is set (in `publisher.json` or on its version row)
+  loads serving live, with a `simulation-manifest-bound` warning; its manifest is never fetched.
 - Any query through a proxy declared in `storageDestinations` is refused. The refusal is keyed on that
   declaration site, so a missing or misnamed entry cannot bypass it, and a misconfigured gateway
   cannot leak stored rows past the gates: metadata-only is enforced on both sides.
@@ -381,8 +420,9 @@ annotations approved as a set, and any shape change individually with its diff; 
   - the workflow;
   - the "why does this answer live" ladder, each rung with its field and fix: `refused` with
     `refusedSources`, `awaiting_build`, `served_copy` with `notServedIn`, `upstream_table_unusable`,
-    `upstream_contract_insufficient` (#2076), `upstream_contract_unread` (once #2077 lands), collation
-    refusals, and `storage_source_unsupported` with what simulation shows instead;
+    `upstream_contract_insufficient` (#2076), `upstream_contract_unread` (#2077), `free_parameter`
+    (#2080, a `#(materialize)` source with an unbound parameter), collation refusals, and
+    `storage_source_unsupported` with what simulation shows instead;
   - the standalone-build guidance ("Trigger one explicitly (`malloy-pub materialize …`)" and rung 0,
     "Did a build actually run?"): with simulation on in a scaffold, those builds answer 409, so say to
     restart with `--no-materialize-simulate` for a real local build;
@@ -442,8 +482,9 @@ Simulation depends only on the first.
   summary; `--source <name>` is sent as `sourceNames` (today only `forceRefresh` and `reseed` are);
   the `--wait` default rises from 120 s to 900 s; `BUILT_NOT_SERVED_EXIT_CODE` (2) also covers a built
   item that answers `live`.
-- **Dry run on a frozen server:** a frozen config refuses `?dryRun=true` today; a setting lets a frozen
-  hosted worker answer it, so the hosted publish previews on the worker that will serve.
+- **Dry run on the serving worker:** a frozen config refuses `?dryRun=true` today. A setting a hosted
+  worker opts into, whatever its `frozenConfig`, lets it answer one, so the hosted publish previews on
+  the worker that will serve.
 
 ---
 
@@ -520,7 +561,10 @@ stats API: column metadata ─────────────────�
   direct connections (nothing from Credible), then the skills.
 - **Predicting the host** needs Credible's `column-metadata` and the metadata-only lake connection
   first, then `stats`; until each lands, its facts are `not_knowable_locally`.
-- **#2077** (`compareFrom`, `upstream_contract_unread`) is a dependency of the simulated contract.
+- **Settings cleanup, a prerequisite:** removing `persist.storageMode` (always on) and
+  `persist.collisionEnforcementEnabled` (always enforced), and hardcoding `materialize.gatedSources`
+  off. Until the first lands, simulation forces storage serving on.
+- **#2077** (`compareFrom`, `upstream_contract_unread`), which the simulated contract uses, is merged.
 - Table stats can follow simulation; build-cost and row facts wait on them. The refusal, `not_rerooted`
   and CLI items are independent. The draft rung needs all this plus DuckLake branches.
 - The `chainedStringReads` fix ships in the same release, after the persist flip: #2069's flip
@@ -544,9 +588,10 @@ estimation tools, the draft-rung constraints. Then:
    with the allowlist above), declared only in `storageDestinations`, in simulation only; limits,
    contracts and build records deferred.
 6. **Guard:** proposed key `materialize.simulate`, variable and flag only (`fileForbidden`); enforced
-   at the service and reclaimer seam (no scheduler, no reclaim, no rebind from the run store); the
-   refusals above, including queries through a destination's proxy; no loopback check, since nothing
-   is written.
+   at the service and reclaimer seam (no scheduler, no reclaim, no host-manifest bind or run-store
+   rebind anywhere on the server); the refusals above, including destination and admin writes and
+   queries through a destination's proxy; kept off hosted workers by being an explicit opt-in, with no
+   loopback check, since nothing is written.
 7. **Scaffolded `npm start`:** simulation on.
 8. **Answer fields:** one `mode`; `tableSql` and `measuredOn` in every mode, also in the access record,
    metrics and workload log; `basis` on gap facts; build SQL `unvalidated`; `servedFrom` and a compact
@@ -555,7 +600,8 @@ estimation tools, the draft-rung constraints. Then:
 10. **Workflow:** a section of `malloy-materialization`, entered from `malloy-modeling` and
     `malloy-publish`; the scaffolder writes no workflow entry.
 11. **CLI built but not served:** exit 2.
-12. **Frozen server:** a setting lets it answer `?dryRun=true`.
+12. **Dry run on the serving worker:** a setting a hosted worker opts into, whatever its
+    `frozenConfig`, lets it answer `?dryRun=true`.
 13. **Model shape:** optimize with annotations; a shape change is a last resort, approved individually
     with its diff.
 14. **Key-uniqueness verdicts:** predicted from one aggregate query per key (`count()` against
