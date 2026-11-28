@@ -176,9 +176,10 @@ Each query then runs `server/service/model_serving.ts`'s six stages: pin (`:394-
 (`:461`), route (`:622`) over the simulated bindings, govern (`:684`) on the routed answer, run
 (`:927`) and report (`:1212`). Every surface (`execute_query`, reports, data apps, the Console) gets
 the path report, statuses and denials a materialized server would return, plus one field
-**[sign-off]**: `mode` (`simulated`, `draft` or `published`) on the path report's `servedBy`, on each
-manifest entry and serve verdict, and on each package in `GET /status`. Path reports and statuses are
-otherwise identical across the three modes, so skills, tools and the Console read one shape. `/status`
+**[sign-off]**: `mode` (`simulated`, `local`, `draft` or `published`) on the path report's `servedBy`, on
+each manifest entry and serve verdict, and on each package in `GET /status`. `local` is a watched,
+unpublished package with simulation off, which builds real tables on the author's machine. Path
+reports and statuses are otherwise identical across the four modes, so skills, tools and the Console read one shape. `/status`
 also names a loaded host snapshot's `takenAt`.
 
 ### 4. Rows come back live
@@ -537,7 +538,7 @@ new estimation tools, and the draft-rung constraints.
    - (a) **Turns simulation on: it writes nothing and acts only on watched packages.** (b) Off, keeping
      local builds by default.
 9. **The simulated answer's fields, on every surface.**
-   - (a) **One `mode` field (`simulated | draft | published`) on `servedBy`, entries, verdicts and each
+   - (a) **One `mode` field (`simulated | local | draft | published`; `local` for real tables a watched package builds with simulation off, decided) on `servedBy`, entries, verdicts and each
      `/status` package, with shapes otherwise identical across modes; `tableSql` and `measuredOn`
      (`table | live`) in every mode; each gap fact with `basis`, `method` and a band where approximate; `validatedAs` on build-SQL validation; and MCP
      `execute_query` returning `servedFrom` and a compact `path` (`servedBy`, `mode`, first
