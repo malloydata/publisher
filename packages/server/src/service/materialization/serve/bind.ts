@@ -86,6 +86,38 @@ const NOT_IN_PLAN =
    "the source is not in the package build plan, so it was never examined (a `#@ persist` on a non-query-shaped source is dropped)";
 
 /**
+ * A manifest entry named after a source that has left the plan, bound under
+ * a `#@ persist` source that holds its address (temporary; deleted once every
+ * cell has replanned). An extension that only inherits `#@ persist` used to
+ * be planned at its base's address, and a manifest written then may name the
+ * extension: the base's table is the same table, so the entry is read as the
+ * base's. Only a name no plan source carries is renamed, only to a `#@
+ * persist` source the plan holds at the entry's address (the smallest name,
+ * so the choice is fixed), and the binding still passes the plan's
+ * eligibility; every other entry is returned as it is.
+ */
+function renamedLeftPlanEntries(
+   plan: BuildPlan | null,
+): (entry: ManifestEntry) => ManifestEntry {
+   if (!plan) return (entry) => entry;
+   const sources = Object.values(plan.sources ?? {});
+   const names = new Set(sources.map((s) => s.name));
+   const holders = new Map<string, string>();
+   for (const s of sources) {
+      if (s.origin !== "persist" || !s.name || !s.sourceEntityId) continue;
+      const held = holders.get(s.sourceEntityId);
+      if (held === undefined || s.name < held) {
+         holders.set(s.sourceEntityId, s.name);
+      }
+   }
+   return (entry) => {
+      if (!entry.sourceName || names.has(entry.sourceName)) return entry;
+      const holder = holders.get(entry.sourceEntityId);
+      return holder === undefined ? entry : { ...entry, sourceName: holder };
+   };
+}
+
+/**
  * The `storage=` bindings a manifest's entries make for this package.
  *
  * A binding is kept for its ELIGIBLE sources only: two models may declare
@@ -125,7 +157,9 @@ export function bindStorageEntries(args: {
    // another definition (another version's, an earlier edit's, an older
    // release's), so it is declined and that source serves live.
    const own: Record<string, ManifestEntry> = {};
-   for (const [key, entry] of Object.entries(args.entries)) {
+   const rename = renamedLeftPlanEntries(plan);
+   for (const [key, written] of Object.entries(args.entries)) {
+      const entry = rename(written);
       if (
          !plan ||
          !entry.sourceName ||

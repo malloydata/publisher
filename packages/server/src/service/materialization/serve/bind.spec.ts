@@ -609,6 +609,82 @@ describe("bindStorageEntries", () => {
    });
 });
 
+describe("bindStorageEntries: an entry named after a source that left the plan", () => {
+   // `deals` only extended `deals_base` and was planned at its address; a
+   // manifest written then names it. It is no longer in the plan.
+   const plan = {
+      sources: {
+         "deals_base@m": {
+            name: "deals_base",
+            sourceEntityId: "addr",
+            connectionName: "duckdb",
+            origin: "persist",
+         },
+         "rolled@m": {
+            name: "rolled",
+            sourceEntityId: "addr_rolled",
+            connectionName: "duckdb",
+            origin: "rollup",
+         },
+      },
+   } as unknown as BuildPlan;
+   const entry = (sourceName: string, sourceEntityId: string): ManifestEntry =>
+      ({
+         sourceName,
+         sourceEntityId,
+         storageDestinationName: "lake",
+         physicalTableName: `${sourceName}_t`,
+         schema: [{ name: "x", type: "INTEGER" }],
+      }) as ManifestEntry;
+   const bind = (
+      entries: Record<string, ManifestEntry>,
+      eligible: string[],
+      refused: Record<string, string> = {},
+   ) =>
+      bindStorageEntries({
+         entries,
+         plan,
+         eligibility: { eligible, refused },
+         kindOf: (b) => b.kind,
+      });
+
+   it("binds it under the #@ persist source that holds its address", () => {
+      const bound = bind({ addr: entry("deals", "addr") }, ["deals_base@m"]);
+      expect(
+         bound.bindings.map((b) => [b.sourceName, b.sourceIDs, b.tablePath]),
+      ).toEqual([["deals_base", ["deals_base@m"], expect.any(String)]]);
+      expect(bound.bindings[0].tablePath).toContain("deals_t");
+      expect(bound.otherDefinition).toEqual([]);
+   });
+
+   it("still needs that source to be eligible", () => {
+      const bound = bind({ addr: entry("deals", "addr") }, [], {
+         "deals_base@m": "it reads a given",
+      });
+      expect(bound.bindings).toEqual([]);
+      expect(bound.declined.map((d) => [d.sourceName, d.reason])).toEqual([
+         ["deals_base", "refused"],
+      ]);
+   });
+
+   it("declines an entry at an address no #@ persist source holds, and never renames a name the plan carries", () => {
+      const bound = bind(
+         {
+            addr_rolled: entry("gone", "addr_rolled"),
+            addr_old: entry("deals_base", "addr_old"),
+            addr_none: entry("gone", "addr_none"),
+         },
+         ["deals_base@m", "rolled@m"],
+      );
+      expect(bound.bindings).toEqual([]);
+      expect(bound.otherDefinition.sort()).toEqual([
+         "deals_base",
+         "gone",
+         "gone",
+      ]);
+   });
+});
+
 describe("bindDatabaseEntries", () => {
    it("keeps the eligible entries, quoted for their dialect, and declines the rest", () => {
       const bound = bindDatabaseEntries({
