@@ -78,7 +78,6 @@ export const DRIVELESS_FILE_URL_BASELINE = [
    "packages/server/src/service/materialization/package_warning_fields.spec.ts",
    "packages/server/src/service/materialization/plan/addressing_destination.spec.ts",
    "packages/server/src/service/materialization/plan/build_file_generator.spec.ts",
-   "packages/server/src/service/materialization/plan/build_plan_compile.spec.ts",
    "packages/server/src/service/materialization/plan/build_plan_gate_classification.spec.ts",
    "packages/server/src/service/materialization/plan/build_plan_omitted_sources.spec.ts",
    "packages/server/src/service/materialization/plan/declaration.spec.ts",

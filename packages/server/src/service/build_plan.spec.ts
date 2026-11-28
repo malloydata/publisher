@@ -27,6 +27,7 @@ import {
    compilePersistSources,
    duckdbTestConnections,
    loadTestRuntime,
+   TEST_MODEL_URL,
    tempBuildPlanPackages,
 } from "../test_helpers/incremental_test_harness";
 import {
@@ -197,11 +198,11 @@ async function planSingleModel(table: string, text: string) {
             urlReader: {
                readURL: async (url: URL) =>
                   overlay.get(overlayKey(url)) ??
-                  (url.href === "file:///spec/m.malloy" ? text : ""),
+                  (url.href === TEST_MODEL_URL ? text : ""),
             },
             connections,
          }),
-         importBaseURL: new URL("file:///spec/"),
+         importBaseURL: new URL(".", TEST_MODEL_URL),
       }),
    });
    return parts;
