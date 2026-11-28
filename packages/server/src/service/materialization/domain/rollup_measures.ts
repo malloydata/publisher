@@ -70,10 +70,10 @@ export interface AggregateLeaf {
 }
 
 /** The aggregate applied to the STORED partial column to merge it. */
-export type ReaggregateFunction = "sum" | "min" | "max";
+type ReaggregateFunction = "sum" | "min" | "max";
 
 /** One measure served by a rollup, with the merge to apply to its partial. */
-export interface RollupMeasure {
+interface RollupMeasure {
    /** The measure's name on the base, and on the rollup member. */
    name: string;
    /** The stored column holding the partial aggregate. */

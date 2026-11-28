@@ -2,7 +2,14 @@
   "rollups": [],
   "refused": [],
   "gate": [
-    "m.malloy: Measure `total` is annotated `#@ preaggregate` without a grain. Add one, as `#@ preaggregate grain=\"…\"`, naming the dimensions the rollup should be built at. [rollup-invalid]"
+    "m.malloy: #(rollup) on measure \"total\" of source \"orders\" needs grain=[…], a list of the dimensions to store it at, such as grain=[\"category\"]. [rollup-invalid]"
   ],
-  "findings": []
+  "findings": [
+    {
+      "code": "rollup-invalid",
+      "subject": "orders.total",
+      "tier": "malformed",
+      "message": "#(rollup) on measure \"total\" of source \"orders\" needs grain=[…], a list of the dimensions to store it at, such as grain=[\"category\"]"
+    }
+  ]
 }

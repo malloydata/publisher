@@ -76,7 +76,6 @@ import {
    loadGateText,
    nearMissGateLines,
    planCollisions,
-   preaggregateGateLines,
 } from "./plan/load_gate_text";
 import { incrementalPolicyAdvisories } from "./plan/incremental_policy";
 import type { PersistNameProblem } from "./domain/package_plan";
@@ -2560,7 +2559,6 @@ export class PackageMaterialization {
     * re-derivation and a package compile read off the plan they derive.
     */
    loadGateText(nameProblems: readonly PersistNameProblem[]): string {
-      const models = [...this.owner.models()];
       return loadGateText(
          {
             plan: this.plan.buildPlan,
@@ -2569,12 +2567,6 @@ export class PackageMaterialization {
             materializePlans: this.plan.materializePlans,
             persistedViews: this.plan.persistedViews,
             modelGateLines: {
-               preaggregate: models.flatMap(([modelPath, model]) =>
-                  preaggregateGateLines(
-                     modelPath,
-                     model.preaggregateViolations(),
-                  ),
-               ),
                nearMiss: this.nearMissLines(),
                nameProblems: [...nameProblems],
             },
@@ -2591,11 +2583,6 @@ export class PackageMaterialization {
       return [...this.owner.models()].flatMap(([modelPath, model]) =>
          nearMissGateLines(modelPath, model.annotationNearMisses?.() ?? []),
       );
-   }
-
-   /** See `formatInvalidPreaggregatePolicy` in package_warnings.ts. */
-   formatInvalidPreaggregatePolicy(): string {
-      return warnings.formatInvalidPreaggregatePolicy(this.owner.models());
    }
 
    /**

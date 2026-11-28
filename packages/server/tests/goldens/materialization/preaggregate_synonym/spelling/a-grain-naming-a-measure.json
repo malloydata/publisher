@@ -2,7 +2,14 @@
   "rollups": [],
   "refused": [],
   "gate": [
-    "m.malloy: Measure `total` declares a grain naming `n`, which is itself a measure. A grain lists the dimensions the rollup groups by, not the values it aggregates. [rollup-unknown-grain]"
+    "m.malloy: #(rollup) on measure \"total\" of source \"orders\": the grain names `n`, which is not a dimension of the source. [rollup-unknown-grain]"
   ],
-  "findings": []
+  "findings": [
+    {
+      "code": "rollup-unknown-grain",
+      "subject": "orders.total",
+      "tier": "malformed",
+      "message": "#(rollup) on measure \"total\" of source \"orders\": the grain names `n`, which is not a dimension of the source"
+    }
+  ]
 }

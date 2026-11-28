@@ -25,11 +25,7 @@ import type {
    RefusalNotices,
    RefusedRollup,
 } from "./domain/package_plan";
-import {
-   loadGateText,
-   preaggregateGateLines,
-   refusalCodeOf,
-} from "./plan/load_gate_text";
+import { loadGateText, refusalCodeOf } from "./plan/load_gate_text";
 import { DUCKLAKE_DATA_INLINING_ON } from "../dialects/ducklake_inlining";
 import { CronEvaluator } from "./run/cron_evaluator";
 import type { Binding } from "./domain/binding";
@@ -960,20 +956,6 @@ export function persistencePolicyWarnings(
    }
 
    return warnings;
-}
-
-/**
- * REJECTION lines for invalid `#@ preaggregate` declarations, each with its
- * code, strict at publish AND load: an ignored declaration would show correct
- * numbers and no acceleration, with no one told. A valid declaration Publisher
- * cannot build is refused alone (`rollup-not-built`).
- */
-export function formatInvalidPreaggregatePolicy(models: Models): string {
-   return [...models]
-      .flatMap(([modelPath, model]) =>
-         preaggregateGateLines(modelPath, model.preaggregateViolations()),
-      )
-      .join("\n");
 }
 
 /**

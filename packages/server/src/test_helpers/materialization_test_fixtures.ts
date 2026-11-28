@@ -439,7 +439,7 @@ export function makePlanOutcome(
       persistedViews: {},
       eligibilityRefused: {},
       annotationFindings: [],
-      modelGateLines: { preaggregate: [], nearMiss: [], nameProblems: [] },
+      modelGateLines: { nearMiss: [], nameProblems: [] },
       sourceEligibility: { eligible: [], refused: {} },
       databaseSourceEligibility: { eligibleEntityIds: new Set(), refused: {} },
       incrementalDeclarations: {},

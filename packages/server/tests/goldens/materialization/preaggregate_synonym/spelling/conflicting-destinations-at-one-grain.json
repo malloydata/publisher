@@ -33,7 +33,14 @@
   ],
   "refused": [],
   "gate": [
-    "m.malloy: Measures on `orders` declare `#@ preaggregate` at the grain `category` with different storage destinations: `lake` (on `total`), `other` (on `n`). One grain is one rollup table, so it can only be built into one of them. Give every measure at this grain the same `storage=`, or move one to a different grain. [rollup-invalid]"
+    "m.malloy: #@ preaggregate rollups of source \"orders\" place the grain [category] in different destinations (storage=) (lake, other); one grain is one rollup table, so give every measure at it the same one, or write #(rollup). [rollup-invalid]"
   ],
-  "findings": []
+  "findings": [
+    {
+      "code": "rollup-invalid",
+      "subject": "orders",
+      "tier": "malformed",
+      "message": "#@ preaggregate rollups of source \"orders\" place the grain [category] in different destinations (storage=) (lake, other); one grain is one rollup table, so give every measure at it the same one, or write #(rollup)"
+    }
+  ]
 }

@@ -613,6 +613,62 @@ function e1Advisory(
    return undefined;
 }
 
+/**
+ * Whether a finding's code is one a `#@ preaggregate` line raises: its
+ * deprecation warning, or a `#(rollup)` code, which the line is read under.
+ */
+const preaggregateCode = (code: string) =>
+   code === "deprecated-preaggregate-annotation" || code.startsWith("rollup-");
+
+/**
+ * The name a `#@ preaggregate` finding is about: its own subject, else the
+ * first name its message quotes, in backticks or double quotes (a load's
+ * refusal line carries no subject, and the two readers quote differently).
+ */
+const preaggregateSubjectOf = (f: SnapshotFinding) =>
+   f.subject ?? /[`"]([^`"]+)[`"]/.exec(f.message)?.[1] ?? "";
+
+/**
+ * E9: the findings a `#@ preaggregate` line raises whose code, subject and
+ * tier are unchanged and only their text or their number differs, now that
+ * the line is read as `#(rollup)`. Called only when the load's outcome is the
+ * same on both sides. One row per code, subject and tier; returns every
+ * finding the rows account for, on either side.
+ */
+function preaggregateRewording(
+   onlyBase: readonly SnapshotFinding[],
+   onlyCandidate: readonly SnapshotFinding[],
+   rows: BuildingRow[],
+): Set<SnapshotFinding> {
+   const keyOf = (f: SnapshotFinding) =>
+      [f.code, f.tier, preaggregateSubjectOf(f)].join("\u0000");
+   const group = (fs: readonly SnapshotFinding[]) => {
+      const out = new Map<string, SnapshotFinding[]>();
+      for (const f of fs) {
+         if (!preaggregateCode(f.code)) continue;
+         out.set(keyOf(f), [...(out.get(keyOf(f)) ?? []), f]);
+      }
+      return out;
+   };
+   const b = group(onlyBase);
+   const c = group(onlyCandidate);
+   const accounted = new Set<SnapshotFinding>();
+   for (const [key, was] of b) {
+      const now = c.get(key);
+      if (!now) continue;
+      for (const f of [...was, ...now]) accounted.add(f);
+      rows.push({
+         sourceID: preaggregateSubjectOf(was[0]),
+         class: "E9_preaggregate_warning_text",
+         detail:
+            was.length === now.length
+               ? `[${was[0].code}] text changed`
+               : `[${was[0].code}] text changed, ${was.length} -> ${now.length}`,
+      });
+   }
+   return accounted;
+}
+
 function diffFindings(
    base: PlanSnapshot,
    candidate: PlanSnapshot,
@@ -628,25 +684,12 @@ function diffFindings(
    const onlyBase = [...b].filter(([k]) => !c.has(k)).map(([, f]) => f);
    const onlyCandidate = [...c].filter(([k]) => !b.has(k)).map(([, f]) => f);
    const e1Addresses = new Set([...e1.values()].map((v) => v.address));
-   const rewordedPreaggregate = new Set<SnapshotFinding>();
+   const rewordedPreaggregate =
+      base.loadFailed === candidate.loadFailed
+         ? preaggregateRewording(onlyBase, onlyCandidate, rows)
+         : new Set<SnapshotFinding>();
    for (const f of onlyBase) {
-      if (f.code === "deprecated-preaggregate-annotation") {
-         const reworded = onlyCandidate.find(
-            (g) =>
-               g.code === f.code &&
-               g.subject === f.subject &&
-               g.tier === f.tier,
-         );
-         if (reworded) {
-            rewordedPreaggregate.add(reworded);
-            rows.push({
-               sourceID: subjectOf(f),
-               class: "E9_preaggregate_warning_text",
-               detail: "the deprecation warning's text changed",
-            });
-            continue;
-         }
-      }
+      if (rewordedPreaggregate.has(f)) continue;
       const declarer =
          f.code === "persist-not-materializable" && candidate.loadFailed
             ? keptDeclarer(base, candidate, f)

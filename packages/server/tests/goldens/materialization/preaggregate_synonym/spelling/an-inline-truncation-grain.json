@@ -2,7 +2,14 @@
   "rollups": [],
   "refused": [],
   "gate": [
-    "m.malloy: Measure `total` declares a grain of `order_time.day`. A grain may name only dimensions `orders` already declares, not a truncation written inline: a rollup built this way either answers untruncated queries from truncated rows, or is never used at all. Add `dimension: order_time_day is order_time.day` to `orders` and write `grain=\"order_time_day\"`. Queries that group by `order_time_day`, or by a coarser truncation of it, will then be served by the rollup. [rollup-unknown-grain]"
+    "m.malloy: #(rollup) on measure \"total\" of source \"orders\": the grain names `order_time.day`, which reads no join of the source; a truncation or a field of a record is named through a dimension on the source that reads it. [rollup-unknown-grain]"
   ],
-  "findings": []
+  "findings": [
+    {
+      "code": "rollup-unknown-grain",
+      "subject": "orders.total",
+      "tier": "malformed",
+      "message": "#(rollup) on measure \"total\" of source \"orders\": the grain names `order_time.day`, which reads no join of the source; a truncation or a field of a record is named through a dimension on the source that reads it"
+    }
+  ]
 }

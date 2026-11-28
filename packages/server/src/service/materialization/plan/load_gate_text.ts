@@ -22,14 +22,9 @@ import {
    PERSIST_INVALID_CODE,
    PERSIST_NOT_BUILT_CODE,
    PERSIST_VIEW_INVALID_CODE,
-   ROLLUP_INVALID_CODE,
    type AnnotationFinding,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
-import type {
-   PreaggregateViolation,
-   PreaggregateViolationCode,
-} from "./preaggregation_validation";
 import type { components } from "../../../api";
 import {
    isPersistedResultSourceID,
@@ -49,7 +44,6 @@ import type {
    PersistedViewName,
    PersistNameProblem,
 } from "../domain/package_plan";
-import type { RefusedReason } from "../domain/types";
 import {
    incrementalPolicyRejections,
    writtenDeclarationRejections,
@@ -390,7 +384,6 @@ export function loadGateText(
             gated.persistedViews,
          ),
       ),
-      ...(gated.modelGateLines?.preaggregate ?? []),
       ...(gated.modelGateLines?.nearMiss ?? []),
    ]);
 }
@@ -428,64 +421,6 @@ export function withNameProblems(
 /** A quoted tag value as the tag parser reads it: each backslash escape replaced by the character it escapes. */
 function unescapedTagValue(raw: string): string {
    return raw.replace(/\\(.)/g, "$1");
-}
-
-/**
- * `#@ preaggregate` violations of a VALID declaration Publisher cannot build
- * here, and the reason each is refused under: that rollup alone is refused
- * (`rollup-not-built`), its measures answered live, and the package
- * loads. Every other violation is an invalid declaration and fails the load
- * (see formatInvalidPreaggregatePolicy). The planner skips each of these
- * itself, so nothing is built.
- */
-export const PREAGG_WARN_ONLY: ReadonlyMap<
-   PreaggregateViolationCode,
-   RefusedReason
-> = new Map([
-   // Governance: an extension that hides an inherited field cannot fix
-   // its base's annotation.
-   ["non_public_measure", "hidden_field"],
-   // A rollup over a fan-out join, as `#(rollup)` refuses one.
-   ["base_source_has_fanout_join", "join_not_in_grain"],
-]);
-
-/**
- * The code a `#@ preaggregate` violation that fails the load is named by, the
- * same as `#(rollup)`'s for the same mistake.
- */
-function preaggregateViolationCode(code: PreaggregateViolationCode): string {
-   if (code === "unknown_key") return "rollup-unknown-key";
-   if (code === "unparseable") return "rollup-unparseable";
-   if (code === "non_additive_measure") return "rollup-not-mergeable";
-   if (code.startsWith("misplaced_")) return "rollup-not-a-measure";
-   if (
-      code === "unknown_grain_dimension" ||
-      code.startsWith("grain_") ||
-      code === "truncation_on_non_temporal"
-   ) {
-      return "rollup-unknown-grain";
-   }
-   return ROLLUP_INVALID_CODE;
-}
-
-/**
- * The invalid `#@ preaggregate` declarations of one model, one line each
- * with its code (rules in preaggregation_validation); the ones Publisher
- * refuses alone ({@link PREAGG_WARN_ONLY}) only warn.
- */
-export function preaggregateGateLines(
-   modelPath: string,
-   violations: readonly Readonly<PreaggregateViolation>[],
-): string[] {
-   return violations
-      .filter((v) => !PREAGG_WARN_ONLY.has(v.code))
-      .map((v) =>
-         // Source names repeat across models; name the file.
-         codedLine(
-            `${modelPath}: ${v.message}`,
-            preaggregateViolationCode(v.code),
-         ),
-      );
 }
 
 /**

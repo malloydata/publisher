@@ -4,9 +4,14 @@
 /**
  * `#@ preaggregate` planned the same however its line is read. Every
  * `#@ preaggregate` case (the hammer `preaggregation` scenarios, and the
- * spellings v1's reader accepts, one case each) is planned, and each rollup
- * it plans is pinned against a golden recorded under v1's reader: its
- * source, base, grain, measures and placement, its content address and
+ * spellings v1's reader accepted, one case each) is planned, and each rollup
+ * it plans is pinned against a golden. The goldens were recorded under v1's
+ * reader and regenerated once, when the line became `#(rollup)`'s synonym
+ * (preaggregate_synonym.ts): every rollup, address, table and freshness of a
+ * package that loads kept, every load outcome and code kept, and only
+ * messages, warning counts and the subjects `#(rollup)` names its refusals by
+ * changed. Each golden pins its source, base, grain, measures and placement,
+ * its content address and
  * compiler key under a fixed connection digest, the table a self-instructed
  * run with no prior entry names it, every rollup refusal, the load's refusal
  * text, and every plan finding by code, subject, tier and message. The

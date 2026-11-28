@@ -76,7 +76,6 @@ const FACADE_SURFACE = [
    "forgetKeyUniqueness",
    "formatInvalidAnnotations",
    "formatInvalidPersistencePolicy",
-   "formatInvalidPreaggregatePolicy",
    "getBuildManifestEntries",
    "getBuildPlan",
    "getFreshBuildManifest",

@@ -11,7 +11,7 @@ Queries do not change. They name the source they always named, ask for the measu
 
 This is the same machinery as [materialization](materialization.md) with a different trigger. `#@ persist` stores a source you wrote; `#@ preaggregate` stores a rollup Publisher derives from a measure you annotated. Both build through the same plan, manifest, and scheduler.
 
-Since the v1 cutover, a `#@ preaggregate` line is read as a `#(rollup)` declaration: planned once in its base's model, built under the v2 rollup's table name (its [readable name](materialization.md#readable-table-names), `<package>__<file>__<base>_by_<grain>__p<hash>`; a rollup built before the cutover under `__preagg__` is built again once), and served by the same rollup leg, so the limits below are the rollup leg's for both spellings. Materialization v2 renames `#@ preaggregate` to `#(rollup)`; [materialization-migration.md](materialization-migration.md#preaggregate) maps one to the other. Write `#(rollup)` (below); `#@ preaggregate` still builds, and carries a deprecation warning (`deprecated-preaggregate-annotation`).
+Since the v1 cutover, a `#@ preaggregate` line is read as a `#(rollup)` declaration: planned once in its base's model, built under the v2 rollup's table name (its [readable name](materialization.md#readable-table-names), `<package>__<file>__<base>_by_<grain>__p<hash>`; a rollup built before the cutover under `__preagg__` is built again once), and served by the same rollup leg, so the limits below are the rollup leg's for both spellings. Materialization v2 renames `#@ preaggregate` to `#(rollup)`; [materialization-migration.md](materialization-migration.md#preaggregate) maps one to the other. Write `#(rollup)` (below); `#@ preaggregate` is a deprecated synonym of it: each line is read as the `#(rollup)` line it means, by `#(rollup)`'s own reader, with the same keys, codes and messages, and warns once per line (`deprecated-preaggregate-annotation`) naming that exact rewrite.
 
 <a id="rollup-materialization-v2-behind-publisher_materialize"></a>
 
@@ -19,7 +19,7 @@ Since the v1 cutover, a `#@ preaggregate` line is read as a `#(rollup)` declarat
 
 Write the rollup as `#(rollup)` on the measure, with its grain as a list:
 
-**`#(preaggregate)` is `#(rollup)`'s former name.** It takes the same keys and is read exactly as `#(rollup)` for one release, with a `deprecated-preaggregate-annotation` warning per measure naming the spelling it found. A measure or source that carries both fails the load (`rollup-invalid`). Rename the lines to `#(rollup)`; the rollup's table and its readable name do not change. v1's `#@ preaggregate` keeps its name.
+**`#(preaggregate)` is `#(rollup)`'s former name.** It is a deprecated synonym: it takes the same keys and is read exactly as `#(rollup)`, with a `deprecated-preaggregate-annotation` warning per measure naming the spelling it found. A measure or source that carries both fails the load (`rollup-invalid`). Rename the lines to `#(rollup)`; the rollup's table and its readable name do not change. v1's `#@ preaggregate` keeps its name.
 
 ```malloy
 source: orders is duckdb.table('data/orders.parquet') extend {

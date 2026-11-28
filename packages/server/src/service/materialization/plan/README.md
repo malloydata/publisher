@@ -1,7 +1,7 @@
 # `materialization/plan/`
 
 Turns a compiled package's declarations (`#@ persist`, `#(materialize)`,
-`#(rollup)`, v1 `#@ preaggregate`, a persisted view) into the tables a
+`#(rollup)` and its synonym `#@ preaggregate`, a persisted view) into the tables a
 run should build, or a refusal or omission for each. It compiles and never
 runs: on the package-load worker its connection refuses SQL.
 
@@ -93,12 +93,9 @@ as a load does; only a run's plan compiles the key checks its builds run
 | `rollup_compile.ts`                    | Compiling the `#(rollup)` companion                                                                                                                                                                                                                        | the build plan                                                                   |
 | `refusal_key.ts`                       | A refusal record's key and the tier a declaration would have been built in                                                                                                                                                                                 | every planner that refuses a valid declaration                                   |
 | `rollup_measure_grammar.ts`            | Which measures a rollup can store and merge                                                                                                                                                                                                                | the rollup plan                                                                  |
-| `preaggregation_annotation.ts`         | Reading the v1 `#@ preaggregate` annotation                                                                                                                                                                                                                | the v1 rollup planner and validation                                             |
-| `preaggregation_classifier.ts`         | Additivity of a v1 pre-aggregated measure                                                                                                                                                                                                                  | the v1 rollup planner and validation                                             |
+| `preaggregate_synonym.ts`              | Reading `#@ preaggregate` as the `#(rollup)` line it means                                                                                                                                                                                                 | the rollup plan, the deprecation lint                                            |
 | `rollup_container.ts`                  | Which rollup containers (a `name=`'s schema or dataset) may be spliced into a table name                                                                                                                                                                   | both rollup readers, the rollup plan                                             |
 | `rollup_base.ts`                       | What the rollup planners read off a base: a fan-out join, and the container its database `name=` lends its rollups                                                                                                                                         | the rollup plan, the v1 rollup planner                                           |
-| `preaggregation_synthesis.ts`          | The v1 `#@ preaggregate` planner                                                                                                                                                                                                                           | the build plan, eligibility, the rollup plan                                     |
-| `preaggregation_validation.ts`         | Publish-time validation of `#@ preaggregate`                                                                                                                                                                                                               | `model.ts`, the facade                                                           |
 
 ## Dependency rule
 

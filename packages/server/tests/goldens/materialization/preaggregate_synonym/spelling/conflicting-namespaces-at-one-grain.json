@@ -33,7 +33,7 @@
   ],
   "refused": [],
   "gate": [
-    "m.malloy: Measures on `orders` declare `#@ preaggregate` at the grain `category` with different containers (`name=` or `namespace=`): `ns_a` (on `total`), `ns_b` (on `n`). One grain is one rollup table, so it can only be created in one of them. Give every measure at this grain the same `name=` container, or move one to a different grain. [rollup-invalid]"
+    "m.malloy: #@ preaggregate rollups of source \"orders\" place the grain [category] in different containers (name=) (ns_a, ns_b); one grain is one rollup table, so give every measure at it the same one, or write #(rollup). [rollup-invalid]"
   ],
   "findings": [
     {
@@ -47,6 +47,12 @@
       "subject": "orders.total",
       "tier": "deprecated",
       "message": "Measure \"total\" of source \"orders\" places its rollup with namespace=\"ns_a\": namespace= is deprecated: write name=\"ns_a.<table>\" instead (its schema or dataset places the table, and <table> starts the table's name)."
+    },
+    {
+      "code": "rollup-invalid",
+      "subject": "orders",
+      "tier": "malformed",
+      "message": "#@ preaggregate rollups of source \"orders\" place the grain [category] in different containers (name=) (ns_a, ns_b); one grain is one rollup table, so give every measure at it the same one, or write #(rollup)"
     }
   ]
 }

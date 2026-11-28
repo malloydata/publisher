@@ -52,16 +52,7 @@ import {
    incrementalPolicyRejections,
    incrementalUnbuildableReason,
 } from "./incremental_policy";
-import {
-   nearMissGateLines,
-   PREAGG_WARN_ONLY,
-   preaggregateGateLines,
-   relaxedCollision,
-} from "./load_gate_text";
-import {
-   validateModelPreaggregation,
-   type PreaggregateViolation,
-} from "./preaggregation_validation";
+import { nearMissGateLines, relaxedCollision } from "./load_gate_text";
 import {
    annotationNearMisses,
    authoredNotes,
@@ -210,7 +201,6 @@ import {
 import { companionTargets, type PersistLegSource } from "./persist_compile";
 import { nearestPersistUpstreams, selectPersistSources } from "./persist_plan";
 import {
-   measureRefusalKey,
    rollupGateEnforcedAtRead,
    rollupReadsGivenRefusal,
    rollupRefusalFinding,
@@ -672,7 +662,6 @@ export function mergeBuildPlanParts(
    for (const finding of from.annotationFindings) {
       addAnnotationFinding(into, finding);
    }
-   into.modelGateLines.preaggregate.push(...from.modelGateLines.preaggregate);
    into.modelGateLines.nearMiss.push(...from.modelGateLines.nearMiss);
    into.modelGateLines.nameProblems.push(...from.modelGateLines.nameProblems);
    Object.assign(into.persistedViews, from.persistedViews);
@@ -2452,19 +2441,9 @@ async function collectGeneratedTables(
       boundStorageColumns,
    } = args;
    // The model's own load-failure lines, read off the author's model as the
-   // load reads them (Model.preaggregateViolations, annotationNearMisses).
+   // load reads them (annotationNearMisses).
    {
       const authorDef = modelDefOf(malloyModel);
-      const violations = validateModelPreaggregation(
-         authorDef.contents as Record<string, unknown>,
-         authorDef.modelID,
-      );
-      parts.modelGateLines.preaggregate.push(
-         ...preaggregateGateLines(modelPath, violations),
-      );
-      for (const finding of v1RollupRefusals(violations, modelPath)) {
-         addAnnotationFinding(parts, finding);
-      }
       parts.modelGateLines.nearMiss.push(
          ...nearMissGateLines(
             modelPath,
@@ -2575,55 +2554,6 @@ async function collectGeneratedTables(
       }),
    );
    recordLegOutcome(parts, rollups, modelPath);
-}
-
-/**
- * The valid `#@ preaggregate` declarations a model file declares that are not
- * built ({@link PREAGG_WARN_ONLY}), as refusals: one per measure, or one per
- * source for a refusal of every rollup on it. The violations are the file's
- * own (validateModelPreaggregation reads its own sources only).
- */
-function v1RollupRefusals(
-   violations: readonly Readonly<PreaggregateViolation>[],
-   modelPath: string,
-): PackageAnnotationFinding[] {
-   return violations.flatMap((violation) => {
-      const reason = PREAGG_WARN_ONLY.get(violation.code);
-      if (reason === undefined) return [];
-      if (violation.sourceID === undefined) {
-         // Never silent: a refusal with no source to key it by is reported.
-         logger.warn(
-            "A #@ preaggregate refusal names no compiled source; it is not recorded",
-            {
-               modelPath,
-               sourceName: violation.sourceName,
-               code: violation.code,
-            },
-         );
-         return [];
-      }
-      const sourceID = violation.sourceID;
-      // One per table its declarations would have built, so each names its
-      // own tier, as a `#(rollup)` refusal does.
-      const tables = violation.tables?.length ? violation.tables : [undefined];
-      return tables.map(
-         (table): PackageAnnotationFinding => ({
-            route: "@",
-            tier: "unservable",
-            code: ROLLUP_NOT_BUILT_CODE,
-            message: violation.message,
-            subject: violation.fieldName ?? violation.sourceName,
-            model: modelPath,
-            refused: measureRefusalKey(
-               sourceID,
-               violation.sourceName,
-               violation.fieldName,
-               reason,
-               table,
-            ),
-         }),
-      );
-   });
 }
 
 /**

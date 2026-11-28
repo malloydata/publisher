@@ -24,6 +24,7 @@ import { testFileURL } from "../test_file_url";
 import {
    parseProfile,
    type PlanSnapshot,
+   type SnapshotFinding,
    type SnapshotSource,
 } from "./plan_snapshot";
 
@@ -237,7 +238,9 @@ describe("diffPlans", () => {
       const s2 = "s@<pkg>/m.malloy";
       const v = "v@<pkg>/m.malloy";
       const reads = {
-         reads: [{ upstream: "s@file:///tmp/x/env/pkg/m.malloy" }],
+         reads: [
+            { upstream: `s@${testFileURL("x", "env", "pkg", "m.malloy")}` },
+         ],
       };
       const base = snapshot({
          sources: {
@@ -652,6 +655,95 @@ describe("diffPlans", () => {
             ),
          ),
       ).toEqual(["E9_preaggregate_warning_text"]);
+   });
+
+   it("E9: one deprecation warning per line where the base had one per measure", () => {
+      const warning = (message: string) => ({
+         code: "deprecated-preaggregate-annotation",
+         subject: "orders",
+         message,
+         tier: "warn",
+      });
+      const rows = diffPlans(
+         snapshot({ findings: [warning("old text")] }),
+         snapshot({ findings: [warning("line one"), warning("line two")] }),
+      );
+      expect(classes(rows)).toEqual(["E9_preaggregate_warning_text"]);
+      expect(rows[0].detail).toContain("1 -> 2");
+   });
+
+   it("E9: a #@ preaggregate refusal reworded as #(rollup)'s, the load failing either way", () => {
+      const line = (message: string) => ({
+         code: "rollup-unknown-grain",
+         message,
+         tier: "malformed",
+      });
+      expect(
+         classes(
+            diffPlans(
+               snapshot({
+                  loadFailed: true,
+                  sources: {},
+                  findings: [
+                     line(
+                        "m.malloy: Measure `total` declares a grain of `nope`, which is not a dimension of `orders`.",
+                     ),
+                  ],
+               }),
+               snapshot({
+                  loadFailed: true,
+                  sources: {},
+                  findings: [
+                     line(
+                        'm.malloy: #(rollup) on measure "total" of source "orders": the grain names `nope`, which is not a dimension of the source.',
+                     ),
+                  ],
+               }),
+            ),
+         ),
+      ).toEqual(["E9_preaggregate_warning_text"]);
+   });
+
+   it("not E9: a changed subject, tier or code, or a load outcome that moved", () => {
+      const warning = (over: Partial<SnapshotFinding>) => ({
+         code: "rollup-not-built",
+         subject: "total",
+         message: "old text",
+         tier: "unservable",
+         ...over,
+      });
+      for (const changed of [
+         { subject: "orders.total", message: "new text" },
+         { tier: "warn", message: "new text" },
+         { code: "rollup-invalid", message: "new text" },
+      ]) {
+         expect(
+            classes(
+               diffPlans(
+                  snapshot({ findings: [warning({})] }),
+                  snapshot({ findings: [warning(changed)] }),
+               ),
+            ),
+         ).toEqual(["unexpected", "unexpected"]);
+      }
+      const malformed = (message: string) => ({
+         code: "rollup-invalid",
+         subject: "orders",
+         message,
+         tier: "malformed",
+      });
+      expect(
+         classes(
+            diffPlans(
+               snapshot({
+                  loadFailed: true,
+                  sources: {},
+                  findings: [malformed("old text")],
+               }),
+               snapshot({ findings: [malformed("new text")] }),
+            ),
+         ),
+      ).not.toContain("E9_preaggregate_warning_text");
    });
 
    it("a moved address, SQL, key or table name is unexpected, fact by fact", () => {

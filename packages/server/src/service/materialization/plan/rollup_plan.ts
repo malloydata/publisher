@@ -90,7 +90,7 @@ import {
    type GateRefusalReason,
 } from "../domain/gate_refusal";
 import { byReadCost } from "../domain/read_cost";
-import { readPreaggregateAnnotation } from "./preaggregation_annotation";
+import { preaggregateLines } from "./preaggregate_synonym";
 import { basePersistNamespace, hasFanoutJoin } from "./rollup_base";
 import { rowFilterOnComposite } from "../../composite_row_filter";
 import { collectEntryPointGates } from "../../gate_classification";
@@ -131,7 +131,7 @@ import {
    readNotesIfAny,
    readRouteIfAny,
 } from "./declaration";
-import { Annotations } from "@malloydata/malloy";
+import { Annotations, isJoined } from "@malloydata/malloy";
 import type { DeclaredFreshness } from "../domain/freshness";
 import {
    mergeRollupFreshness,
@@ -191,16 +191,13 @@ import { grainColumnOf, grainPathOf } from "../domain/rollup_grain";
 /** The route `#(rollup)` is on. */
 const ROLLUP_ROUTE = "rollup";
 
-/** `#(preaggregate)`, `#(rollup)`'s deprecated spelling, read the same for one release. */
+/** `#(preaggregate)`, a deprecated synonym of `#(rollup)`, read exactly as it. */
 const ROLLUP_ALIAS_ROUTE = "preaggregate";
 
 /** Whether a note is on the rollup route, under either spelling. */
 function isRollupRoute(route: string | undefined): boolean {
    return route === ROLLUP_ROUTE || route === ROLLUP_ALIAS_ROUTE;
 }
-
-/** A v1 `#@ preaggregate` (or `#@ -preaggregate`) line. */
-const V1_PREAGGREGATE_NOTE = /^\s*#@\s*-?preaggregate\b/;
 
 /**
  * A source that may read a rollup through a join keyed on its declared
@@ -478,11 +475,6 @@ interface Declaration {
    prefix?: string;
    /** Its `freshness` group (freshness_declaration.ts). */
    freshness?: DeclaredFreshness;
-   /**
-    * Read from a v1 `#@ preaggregate` line: a finding v1's
-    * own validation already reports with the same code is not reported again.
-    */
-   v1?: true;
 }
 
 /**
@@ -687,7 +679,6 @@ export function planSourceRollups(
    const decomposed = new Map<string, ReturnType<typeof decomposeMeasure>>();
    for (const decl of declarations) {
       const declined = declarationRefusal(decl, facts, ctx);
-      if (declined === "skip") continue;
       if (declined) {
          refused.push(declined);
          continue;
@@ -699,10 +690,6 @@ export function planSourceRollups(
             measureAggregates(def, decl.measure),
          );
          decomposed.set(decl.measure, d);
-      }
-      // v1's validation fails the load for its own non-additive measure.
-      if (decl.v1 && isMeasureRefusal(d) && d.kind === "not_mergeable") {
-         continue;
       }
       const measure = rollupMeasureOf(decl, d, facts);
       if ("tier" in measure) {
@@ -738,14 +725,12 @@ export function planSourceRollups(
          group.declarations.map((d) => d.freshness),
       );
       if ("conflict" in merged) {
-         if (!group.declarations.every((d) => d.v1)) {
-            refused.push({
-               tier: "malformed",
-               code: ROLLUP_INVALID_CODE,
-               message: `rollups of source "${sourceName}" declare a different freshness.${merged.conflict}= on measures at the grain [${group.decl.grain.join(", ")}]; one grain is one rollup table, so give every measure at it the same one`,
-               sourceName,
-            });
-         }
+         refused.push({
+            tier: "malformed",
+            code: ROLLUP_INVALID_CODE,
+            message: `rollups of source "${sourceName}" declare a different freshness.${merged.conflict}= on measures at the grain [${group.decl.grain.join(", ")}]; one grain is one rollup table, so give every measure at it the same one`,
+            sourceName,
+         });
          continue;
       }
       // One table has one name: measures at one grain and placement that
@@ -836,13 +821,7 @@ function rollupDeclarationsOf(
       const notes = declaredRollupNotes(def, field, sources);
       if (notes.length === 0) continue;
       if (!isMeasure(field)) {
-         refused.push({
-            tier: "malformed",
-            code: "rollup-not-a-measure",
-            message: `#(rollup) is on "${name}" of source "${sourceName}", which is not a measure; it goes on the measure to store, and the dimensions to store it at go in its grain=[…]`,
-            sourceName,
-            measure: name,
-         });
+         refused.push(notAMeasure("#(rollup)", name, sourceName));
          continue;
       }
       const aliased = notes.filter(
@@ -864,7 +843,7 @@ function rollupDeclarationsOf(
          refused.push({
             tier: "deprecated",
             code: DEPRECATED_PREAGGREGATE_ANNOTATION_CODE,
-            message: `Measure "${name}" of source "${sourceName}" is annotated #(preaggregate), the deprecated spelling of #(rollup), which takes the same keys; it is read as #(rollup) for one release. Write #(rollup).`,
+            message: `Measure "${name}" of source "${sourceName}" is annotated #(preaggregate), a deprecated synonym of #(rollup) that takes the same keys and is read exactly as #(rollup). Write #(rollup).`,
             sourceName,
             measure: name,
          });
@@ -875,52 +854,36 @@ function rollupDeclarationsOf(
          else declarations.push(placed(read));
       }
    }
-   // A measure's own v1 `#@ preaggregate` lines, read by v1's own reader (a
-   // grain per line, `#@ -preaggregate` clearing those above it, `storage=`
-   // and `name=` bound to their line), are this leg's declarations too,
-   // so a v1 rollup is planned, built (under the `#(rollup)` rollup's
-   // table name) and served here. A line v1 reports as unusable is left to
-   // v1's own validation. A source with a fan-out join has its v1 rollups
-   // refused alone (`base_source_has_fanout_join`, which v1's validation
-   // reports): none is planned, so its measures answer live.
-   if ((ctx.readsPreaggregateLines ?? true) && !hasFanoutJoin({ fields })) {
+   // A measure's own `#@ preaggregate` lines, `#(rollup)`'s synonym: each is
+   // read as the `#(rollup)` line it means (preaggregate_synonym.ts), by this
+   // route's own reader, so it plans, refuses and fails the load exactly as
+   // that line would.
+   if (ctx.readsPreaggregateLines ?? true) {
+      const synonym: Declaration[] = [];
       for (const field of fields) {
          const name = fieldNameOf(field);
-         if (name === undefined || !isMeasure(field)) continue;
-         const notes = declaredFieldNotes(
-            def as NotedSourceDef,
-            field,
-            sources,
-         ).filter((n) => V1_PREAGGREGATE_NOTE.test(n.text));
-         if (notes.length === 0) continue;
-         const read = readPreaggregateAnnotation({
-            name,
-            annotations: { notes },
-         });
-         for (const grain of read.grains) {
-            declarations.push(
-               placed({
-                  measure: name,
-                  grain: grain.dimensions,
-                  v1: true,
-                  ...(grain.freshness !== undefined
-                     ? { freshness: grain.freshness }
-                     : {}),
-                  ...(grain.storage !== undefined
-                     ? { storage: grain.storage }
-                     : {}),
-                  ...(grain.namespace !== undefined
-                     ? { namespace: grain.namespace }
-                     : {}),
-                  ...(grain.deprecatedNamespace
-                     ? { deprecatedNamespace: true }
-                     : {}),
-                  ...(grain.prefix !== undefined
-                     ? { prefix: grain.prefix }
-                     : {}),
-               }),
-            );
+         if (name === undefined) continue;
+         const lines = preaggregateLines(
+            declaredFieldNotes(def as NotedSourceDef, field, sources),
+         );
+         if (lines.length === 0) continue;
+         if (!isMeasure(field)) {
+            refused.push(notAMeasure(PREAGGREGATE_SPELLING, name, sourceName));
+            continue;
          }
+         for (const line of lines) {
+            const read = readDeclaration(line.note, name, sourceName);
+            if ("tier" in read) refused.push(read);
+            else synonym.push(read);
+         }
+      }
+      const ruled = preaggregateLineRules(synonym, def, sourceName);
+      refused.push(...ruled.refused);
+      declarations.push(...ruled.declarations.map(placed));
+      if (preaggregateLines(ownLevelNotes(def.annotations)).length > 0) {
+         refused.push(
+            notAMeasure(PREAGGREGATE_SPELLING, undefined, sourceName),
+         );
       }
    }
    // A source-level declaration names no measure.
@@ -936,14 +899,147 @@ function rollupDeclarationsOf(
       });
    }
    for (const note of sourceNotes) {
-      refused.push({
-         tier: "malformed",
-         code: "rollup-not-a-measure",
-         message: `${routeOfNote(note.text) === ROLLUP_ALIAS_ROUTE ? "#(preaggregate)" : "#(rollup)"} is on source "${sourceName}"; it goes on a measure, with the dimensions to store it at in its grain=[…]`,
-         sourceName,
-      });
+      refused.push(
+         notAMeasure(
+            routeOfNote(note.text) === ROLLUP_ALIAS_ROUTE
+               ? "#(preaggregate)"
+               : "#(rollup)",
+            undefined,
+            sourceName,
+         ),
+      );
    }
    return { declarations, refused };
+}
+
+/**
+ * The rules a `#@ preaggregate` line has kept that `#(rollup)` does not
+ * apply, so a line that failed the load, or was refused, still does, and plans
+ * the rollups it did:
+ *
+ *  - a source with a fan-out join has none of these rollups built: each
+ *    table they would have built is refused alone (`join_not_in_grain`);
+ *  - a `storage=` with a quote or backslash is invalid, and not planned;
+ *  - a grain that reaches through a join is invalid;
+ *  - measures at one grain that place it in different destinations, or under
+ *    different containers, are invalid.
+ *
+ * The last two fail the load and leave the declarations planned.
+ */
+function preaggregateLineRules(
+   read: readonly Declaration[],
+   def: SourceLike,
+   sourceName: string,
+): { declarations: Declaration[]; refused: RollupRefusal[] } {
+   const refused: RollupRefusal[] = [];
+   if (read.length === 0) return { declarations: [], refused };
+   const invalid = (code: string, message: string, measure?: string) =>
+      refused.push({
+         tier: "malformed",
+         code,
+         message,
+         sourceName,
+         ...(measure !== undefined ? { measure } : {}),
+      });
+   if (hasFanoutJoin(def)) {
+      const tables = new Map<string, Declaration>();
+      for (const d of read) {
+         tables.set(`${d.grain.join("\u0000")}\u0001${d.storage ?? ""}`, d);
+      }
+      for (const d of tables.values()) {
+         refused.push({
+            tier: "unservable",
+            code: ROLLUP_NOT_BUILT_CODE,
+            message: `#@ preaggregate rollups of source "${sourceName}" are not built: it joins a source with a fan-out join (join_many or join_cross), which they do not read, so its measures are answered live; write #(rollup) to build them`,
+            sourceName,
+            refused: measureRefusalKey(
+               typeof def.sourceID === "string" ? def.sourceID : "",
+               sourceName,
+               undefined,
+               "join_not_in_grain",
+               {
+                  grain: d.grain,
+                  ...(d.storage !== undefined ? { storage: d.storage } : {}),
+               },
+            ),
+         });
+      }
+      return { declarations: [], refused };
+   }
+   const joins = new Set(
+      ((def.fields ?? []) as FieldLike[])
+         .filter((f) => isJoined(f as never))
+         .map(fieldNameOf)
+         .filter((n): n is string => n !== undefined),
+   );
+   const declarations: Declaration[] = [];
+   for (const d of read) {
+      if (d.storage !== undefined && /["\\]/.test(d.storage)) {
+         invalid(
+            ROLLUP_INVALID_CODE,
+            `#(rollup) on measure "${d.measure}" of source "${sourceName}" names a storage= destination with a quote or backslash, which a #@ preaggregate line does not take; rename the destination`,
+            d.measure,
+         );
+         continue;
+      }
+      const through = d.grain.find((g) => joins.has(g.split(".")[0]));
+      if (through !== undefined) {
+         invalid(
+            "rollup-unknown-grain",
+            `#(rollup) on measure "${d.measure}" of source "${sourceName}": the grain names \`${through}\`, which reaches through the join \`${through.split(".")[0]}\`; a #@ preaggregate grain does not, so copy the value into a dimension on \`${sourceName}\`, or write #(rollup)`,
+            d.measure,
+         );
+      }
+      declarations.push(d);
+   }
+   const byGrain = new Map<string, Declaration[]>();
+   for (const d of declarations) {
+      const key = d.grain.join("\u0000");
+      byGrain.set(key, [...(byGrain.get(key) ?? []), d]);
+   }
+   for (const [grain, at] of byGrain) {
+      for (const [what, of] of [
+         ["destinations (storage=)", (d: Declaration) => d.storage ?? ""],
+         ["containers (name=)", (d: Declaration) => d.namespace ?? ""],
+      ] as const) {
+         const placed = [...new Set(at.map(of))];
+         if (placed.length < 2) continue;
+         invalid(
+            ROLLUP_INVALID_CODE,
+            `#@ preaggregate rollups of source "${sourceName}" place the grain [${grain.split("\u0000").join(", ")}] in different ${what} (${placed.map((p) => p || "none").join(", ")}); one grain is one rollup table, so give every measure at it the same one, or write #(rollup)`,
+         );
+      }
+   }
+   return { declarations, refused };
+}
+
+/** How a `#@ preaggregate` line is named in a message. */
+const PREAGGREGATE_SPELLING = "#@ preaggregate";
+
+/**
+ * A rollup declaration written on a field that is not a measure (`field`),
+ * or on the source itself (no `field`), as the malformed refusal it is, in
+ * the spelling its author wrote.
+ */
+function notAMeasure(
+   spelling: string,
+   field: string | undefined,
+   sourceName: string,
+): RollupRefusal {
+   return field === undefined
+      ? {
+           tier: "malformed",
+           code: "rollup-not-a-measure",
+           message: `${spelling} is on source "${sourceName}"; it goes on a measure, with the dimensions to store it at in its grain=[…]`,
+           sourceName,
+        }
+      : {
+           tier: "malformed",
+           code: "rollup-not-a-measure",
+           message: `${spelling} is on "${field}" of source "${sourceName}", which is not a measure; it goes on the measure to store, and the dimensions to store it at go in its grain=[…]`,
+           sourceName,
+           measure: field,
+        };
 }
 
 /** What deciding each of a source's rollup declarations reads. */
@@ -1154,8 +1250,7 @@ function rollupFactsOf(
 }
 
 /**
- * Why `decl` is not built, as a refusal; `skip` for one v1's own validation
- * already reports; undefined when it may be built. Checked in order: a hidden
+ * Why `decl` is not built, as a refusal; undefined when it may be built. Checked in order: a hidden
  * measure, a grain that is not the source's dimensions, the current time, the
  * source's own time zone, a hidden grain dimension, a `storage=` grain no
  * stored read declares, and the source's gates.
@@ -1164,12 +1259,10 @@ function declarationRefusal(
    decl: Declaration,
    facts: RollupFacts,
    ctx: RollupPlanContext,
-): RollupRefusal | "skip" | undefined {
+): RollupRefusal | undefined {
    const { byName, sourceName, unservable, gate, timeFields, zone } = facts;
    const field = byName.get(decl.measure) as FieldLike;
    if (isHidden(field)) {
-      // v1's validation warns for its own line (preaggregate-hidden-field).
-      if (decl.v1) return "skip";
       return unservable(
          "hidden_field",
          decl,
@@ -1178,8 +1271,6 @@ function declarationRefusal(
    }
    const grainProblem = grainProblemOf(decl.grain, facts);
    if (grainProblem) {
-      // v1's validation fails the load for its own line, in its words.
-      if (decl.v1) return "skip";
       return {
          tier: "malformed",
          code: "rollup-unknown-grain",

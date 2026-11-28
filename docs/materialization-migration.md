@@ -41,14 +41,15 @@ no future in v2:
 | v1 form           | Why                                           | v2 form                            |
 | ----------------- | --------------------------------------------- | ---------------------------------- |
 | `#@ preaggregate` | Renamed onto the `#(…)` routes Publisher owns | [`#(rollup)`](#preaggregate) |
-| `#(rollup)` | `#(rollup)`'s former name, read the same for one release with a `deprecated-preaggregate-annotation` warning; both on one measure fail the load (`rollup-invalid`) | [`#(rollup)`](#preaggregate) |
+| `#(preaggregate)` | `#(rollup)`'s former name, a deprecated synonym read exactly as `#(rollup)`, with a `deprecated-preaggregate-annotation` warning; both on one measure fail the load (`rollup-invalid`) | [`#(rollup)`](#preaggregate) |
 
-It follows the Publisher v1 plan's rule for a deprecated form: a package warning through 0.x,
-refused at 1.0.0, and the reader removed in 1.1. Its warning, `deprecated-preaggregate-annotation`,
-comes one per measure that declares `#@ preaggregate`, naming the source (`subject`) and the file
-that declares it (`model`). A source that extends or imports an annotated one is not reported again. The warning
-does not change what the package builds or serves: `#@ preaggregate` keeps working, and its rollups
-still build and serve.
+`#@ preaggregate` is a deprecated synonym of `#(rollup)`, not a retired form: it is not refused at
+1.0.0, and keeps its reader. Its warning, `deprecated-preaggregate-annotation`, comes one per
+`#@ preaggregate` line on a measure, naming the source (`subject`), the file that declares it
+(`model`), and the exact `#(rollup)` line it is read and built as, such as
+``it is read and built exactly as `#(rollup) grain=["category", "order_day"]` ``. A source that
+extends or imports an annotated one is not reported again. The warning does not change what the
+package builds or serves: `#@ preaggregate` keeps working, and its rollups still build and serve.
 
 ## The recipe
 
@@ -545,8 +546,9 @@ source: east_fresh is east_orders extend { dimension: region_upper is upper(regi
 ### `#@ preaggregate`
 
 **Works, and deprecated.** Write `#(rollup)` on the measure;
-`#@ preaggregate` keeps working, with a deprecation warning. The grain is a
-list, and each line is still one rollup, so a measure with two grains keeps two lines:
+`#@ preaggregate` keeps working, as a synonym, with a deprecation warning that names each line's
+exact rewrite. The grain is a list, and each line is still one rollup, so a measure with two grains
+keeps two lines:
 
 ```malloy
 // v1
@@ -568,20 +570,22 @@ source: sales is orders extend {
 `name="x.<table>"`, whose container places the table where `namespace=` did and whose leaf
 starts its name (`x.<table>__p<hash>`; one or the other of `name=` and `storage=`, never both). A `#(rollup)` with neither now takes its base's
 `name=` container, as `#@ preaggregate` always has. A query the rollup
-answers reports `servedBy.kind: "rollup"`. What differs from `#@ preaggregate`:
+answers reports `servedBy.kind: "rollup"`.
 
-- **Keys are closed.** `grain=[…]` is required. Any other key, a grain that is not a list of the
-  source's own dimensions, or the annotation on anything but a measure refuses a publish.
-- **Measures are read from their text.** Sums, counts, mins and maxes, filtered or not, and
-  expressions of them. `avg`, a distinct count, `stddev`, `all()` and `exclude()` refuse a publish;
-  text Publisher does not read with certainty is a warning, and the measure serves live.
-- **It belongs to the source that writes it.** An extension or an import does not repeat it.
-- **It answers more.** A `#(rollup)` rollup answers named views, extensions of its source,
-  queries that reach its source through a join (database rollups only), and join-level
-  `max`/`min`. With `PUBLISHER_MATERIALIZE_GATED_SOURCES` on as well, a database one also answers
-  a gated entry point whose gates read only grain dimensions, the gate grafted and proven on the
-  rollup.
-- **A new table.** A v2 rollup's table is not the v1 rollup's, so it builds once after the move.
+Each `#@ preaggregate` line is read as the `#(rollup)` line it means (`grain="a, b"` as
+`grain=["a", "b"]`, and `#@ -preaggregate` clearing the lines above it on that measure), by
+`#(rollup)`'s own reader, so the two share one key set, one set of grain and measure rules, and
+one set of codes and messages; moving a line to `#(rollup)` plans the same rollup and builds the
+same table. Four rules stay with the `#@ preaggregate` spelling, which `#(rollup)` relaxes:
+
+- a grain that reaches through a join (`grain="customer.region"`) fails the load
+  (`rollup-unknown-grain`); a `#(rollup)` grain may name a one-hop join path;
+- measures at one grain that place it in different destinations or containers fail the load
+  (`rollup-invalid`); `#(rollup)` builds one table per placement;
+- a `storage=` destination with a quote or backslash fails the load (`rollup-invalid`);
+- a source with a fan-out join (`join_many`, `join_cross`) has its `#@ preaggregate` rollups
+  refused alone (`rollup-not-built`, reason `join_not_in_grain`), and their measures answered
+  live; `#(rollup)` refuses only a measure that aggregates through the fan-out join.
 
 [preaggregation.md](preaggregation.md#rollup-materialization-v2)
 has the full list.

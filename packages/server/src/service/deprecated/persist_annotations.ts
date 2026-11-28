@@ -2,36 +2,33 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * DEPRECATED: v1's `#@ preaggregate`, found where an author wrote it, so the
- * package can warn with the v2 rewrite (`docs/materialization-migration.md`).
+ * DEPRECATED: `#@ preaggregate`, found where an author wrote it, so the
+ * package can warn with the exact `#(rollup)` rewrite
+ * (`docs/materialization-migration.md`).
  *
- * Under materialization v2 `#@ preaggregate` is spelled `#(rollup)`. It
- * keeps working through 0.x, is refused at 1.0.0 and loses its reader in 1.1
- * (the Publisher v1 plan's rule, #1563; materialization v2 plan, question 5).
- * `#@ -persist` is not here: it is Malloy core's opt-out, and Publisher keeps
- * honouring it (question 5, decided 2026-11-12). This module only finds
+ * `#@ preaggregate` is a deprecated synonym of `#(rollup)`: each line is read
+ * as the `#(rollup)` line it means (plan/preaggregate_synonym.ts), and that
+ * rewrite is what the warning names. `#@ -persist` is not here: it is Malloy
+ * core's opt-out, and Publisher keeps honouring it. This module only finds
  * `#@ preaggregate`; it changes nothing about how it is built or served.
  */
 
 import { isSourceDef, type ModelDef } from "@malloydata/malloy";
-import { payloadOfNote, routeOfNote } from "../annotation_reader";
 import { ownLevelNotes, type AnnotationNote } from "../annotations";
+import { preaggregateLines } from "../materialization";
 
-/** One deprecated `#@` annotation, at the measure that declares it. */
+/** One deprecated `#@` annotation line, at the measure that declares it. */
 export type DeprecatedPersistAnnotation = {
    kind: "preaggregate";
    source: string;
    measure: string;
+   /**
+    * The `#(rollup)` line it is read and built as; absent for a line that
+    * cannot be read (it does not parse, or reads the environment), which
+    * fails the load on its own.
+    */
+   rollup?: string;
 };
-
-const PREAGGREGATE_PAYLOAD = /^\s*preaggregate\b/;
-
-/** Whether a note is a `#@` line whose payload `payload` matches. */
-function isPersistRouteNote(note: AnnotationNote, payload: RegExp): boolean {
-   return (
-      routeOfNote(note.text) === "@" && payload.test(payloadOfNote(note.text))
-   );
-}
 
 interface Position {
    line: number;
@@ -43,11 +40,11 @@ function notAfter(a: Position, b: Position): boolean {
 }
 
 /**
- * Every deprecated `#@` annotation the model file declares: one per measure
- * whose own definition, in a source statement of this file, declares
- * `#@ preaggregate` (however many grains). `declaredHere` says whether a
- * document URL is this model's file: a source an import brought in is its own
- * file's to report.
+ * Every deprecated `#@` annotation the model file declares: one per
+ * `#@ preaggregate` line in effect on a measure, in a source statement of
+ * this file (a `#@ -preaggregate` clears the lines above it). `declaredHere`
+ * says whether a document URL is this model's file: a source an import
+ * brought in is its own file's to report.
  *
  * A measure's note is the source's own when it was parsed inside that source's
  * statement, so an extension that carries the base's measures (and the base's
@@ -77,18 +74,13 @@ export function deprecatedPersistAnnotations(
          if (annotations === undefined) continue;
          const notes = ownLevelNotes(
             annotations as Parameters<typeof ownLevelNotes>[0],
-         );
-         if (
-            notes.some(
-               (note) =>
-                  ownStatement(note) &&
-                  isPersistRouteNote(note, PREAGGREGATE_PAYLOAD),
-            )
-         ) {
+         ).filter(ownStatement);
+         for (const line of preaggregateLines(notes)) {
             found.push({
                kind: "preaggregate",
                source,
                measure: field.as ?? field.name,
+               ...(line.rollup !== undefined ? { rollup: line.rollup } : {}),
             });
          }
       }

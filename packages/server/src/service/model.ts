@@ -141,10 +141,6 @@ import {
    type QueryMetadata,
 } from "./query_metadata";
 import {
-   validateModelPreaggregation,
-   type PreaggregateViolation,
-} from "./materialization/plan/preaggregation_validation";
-import {
    QueryGovernor,
    REQUEST_CHAIN_MAX_NAMES,
    type GovernorHost,
@@ -305,11 +301,6 @@ export const RENDER_TAG_CODE = "render-tag";
  * `malloynb-cell-check-failed`, the other check that can fail to run.
  */
 export const RENDER_TAG_CHECK_FAILED_CODE = "render-tag-check-failed";
-
-/** The one empty result {@link Model.preaggregateViolations} hands back, so its
- *  identity contract holds on the branch that never reaches the memo. */
-const NO_PREAGGREGATE_VIOLATIONS: readonly Readonly<PreaggregateViolation>[] =
-   Object.freeze([]);
 
 /** What a {@link Model} is built from; only the first four are always known. */
 export interface ModelState {
@@ -555,10 +546,6 @@ export class Model {
    /** Memo for {@link getDeclaredSourceQueryMetadata}. */
    private declaredSourceQueryMetadataMemo:
       | { sourceName: string; queryMetadata: QueryMetadata }[]
-      | undefined;
-   /** Memo for {@link preaggregateViolations}. */
-   private preaggregateViolationsMemo:
-      | readonly Readonly<PreaggregateViolation>[]
       | undefined;
    /**
     * Curation, query boundary, sibling resolution and freshness, decided by
@@ -2586,29 +2573,6 @@ export class Model {
          return roots;
       };
       return proves(name);
-   }
-
-   /**
-    * Every `#@ preaggregate` declaration in this model that cannot take effect.
-    *
-    * Read off `modelDef.contents`, so it reaches even a source nothing
-    * references. Returned rather than thrown so the Package can report every
-    * bad declaration at once.
-    *
-    * Memoized: `/status` reaches this for every package on every poll, and a
-    * reload replaces the `Model`. Callers share one array, so it is `readonly`
-    * down to the element (by type, not a per-element freeze).
-    */
-   public preaggregateViolations(): readonly Readonly<PreaggregateViolation>[] {
-      // Shared, so the identity contract holds for a failed compile too.
-      if (!this.modelDef) return NO_PREAGGREGATE_VIOLATIONS;
-      if (this.preaggregateViolationsMemo === undefined) {
-         this.preaggregateViolationsMemo = validateModelPreaggregation(
-            this.modelDef.contents as Record<string, unknown>,
-            this.modelDef.modelID,
-         );
-      }
-      return this.preaggregateViolationsMemo;
    }
 
    /**
