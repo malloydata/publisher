@@ -114,10 +114,11 @@ export function diffPlans(
       });
    }
    const e1 = inheritedOnlyLeft(base, candidate);
-   diffSources(base, candidate, rows, e1);
+   const e2 = materializeOnInheritedPlanned(base, candidate);
+   diffSources(base, candidate, rows, e1, e2);
    diffRefusals(base, candidate, rows);
    diffOmissions(base, candidate, rows);
-   diffFindings(base, candidate, rows, e1);
+   diffFindings(base, candidate, rows, e1, e2);
    // The expected classes describe the move from Malloy core's walk to the
    // native persist leg, and hold across that move only.
    // A snapshot from before the field was recorded was planned by v1.
@@ -249,14 +250,60 @@ function splitLabel(id: string): [string, string] {
    return [id.slice(0, at), id.slice(at + 1)];
 }
 
+/**
+ * E2 as a base before the flip reports it: the source was planned as a
+ * `#@ persist` source at the address of a source it extends (Malloy core's
+ * walk read the inherited line), its own `#(materialize)` left unbuilt, and
+ * the candidate plans it as its own `#(materialize)` table with an edge to
+ * that source, which both plans hold at that address. By sourceID, the
+ * source it is built over.
+ */
+function materializeOnInheritedPlanned(
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+): Map<string, string> {
+   const out = new Map<string, string>();
+   for (const [id, b] of Object.entries(base.sources)) {
+      const c = candidate.sources[id];
+      if (!c || b.origin !== "persist" || c.origin !== "materialize") continue;
+      const over = c.dependsOn.find(
+         (edge) =>
+            edge !== id &&
+            edge in candidate.sources &&
+            base.sources[edge]?.origin === "persist" &&
+            base.sources[edge]?.sourceEntityId === b.sourceEntityId &&
+            candidate.sources[edge]?.sourceEntityId === b.sourceEntityId,
+      );
+      if (
+         over &&
+         extendsChain(base, b.modelPath, b.name).includes(
+            base.sources[over].name,
+         )
+      ) {
+         out.set(id, over);
+      }
+   }
+   return out;
+}
+
 function diffSources(
    base: PlanSnapshot,
    candidate: PlanSnapshot,
    rows: DiffRow[],
    e1: InheritedOnly,
+   e2: ReadonlyMap<string, string>,
 ): void {
    for (const [id, b] of Object.entries(base.sources)) {
       const c = candidate.sources[id];
+      const over = e2.get(id);
+      if (c && over) {
+         rows.push({
+            sourceID: id,
+            class: "E2_materialize_on_inherited_planned",
+            detail: `planned on the base at ${over}'s address as an inherited #@ persist, its #(materialize) unbuilt; planned on the candidate as its own #(materialize) table over ${over}'s table`,
+         });
+         continue;
+      }
       if (c) {
          diffSource(id, b, c, base, candidate, rows, e1);
          continue;
@@ -567,7 +614,11 @@ function diffFindings(
    candidate: PlanSnapshot,
    rows: BuildingRow[],
    e1: InheritedOnly,
+   e2: ReadonlyMap<string, string> = new Map(),
 ): void {
+   const e2Names = new Map(
+      [...e2].map(([id, over]) => [splitLabel(id)[0], over] as const),
+   );
    const b = new Map(base.findings.map((f) => [findingKey(f), f]));
    const c = new Map(candidate.findings.map((f) => [findingKey(f), f]));
    const onlyBase = [...b].filter(([k]) => !c.has(k)).map(([, f]) => f);
@@ -601,6 +652,18 @@ function diffFindings(
             sourceID: subjectOf(f),
             class: "E5_not_materializable_on_declarer_only",
             detail: `no longer raised on this source, which extends '${declarer}'; '${declarer}''s finding is unchanged and the load still fails`,
+         });
+         continue;
+      }
+      const builtOver =
+         f.code === "materialize-not-built" && f.subject !== undefined
+            ? e2Names.get(f.subject)
+            : undefined;
+      if (builtOver) {
+         rows.push({
+            sourceID: subjectOf(f),
+            class: "E2_materialize_on_inherited_planned",
+            detail: `its #(materialize) is no longer left unbuilt for inheriting #@ persist; it is built over ${builtOver}'s table`,
          });
          continue;
       }

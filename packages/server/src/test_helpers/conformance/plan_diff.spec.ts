@@ -148,6 +148,47 @@ describe("diffPlans", () => {
       ]);
    });
 
+   it("E2: an extension planned at its base's address, its #(materialize) unbuilt, now its own table over the base's", () => {
+      const notBuilt = {
+         code: "materialize-not-built",
+         subject: "ext",
+         message:
+            '#(materialize) on source "ext" is not built: it inherits #@ persist',
+         tier: "unservable",
+      };
+      const base = snapshot({
+         sources: {
+            "base@<pkg>/m.malloy": source({ name: "base" }),
+            "ext@<pkg>/m.malloy": source({ name: "ext" }),
+         },
+         findings: [notBuilt],
+      });
+      const candidate = snapshot({
+         sources: {
+            "base@<pkg>/m.malloy": source({ name: "base" }),
+            "ext@<pkg>/m.malloy": source({
+               name: "ext",
+               origin: "materialize",
+               kind: "materialize",
+               sourceEntityId: "c".repeat(64),
+               dependsOn: ["base@<pkg>/m.malloy"],
+            }),
+         },
+      });
+      expect(classes(diffPlans(base, candidate))).toEqual([
+         "E2_materialize_on_inherited_planned",
+         "E2_materialize_on_inherited_planned",
+      ]);
+      // Over a source it does not extend, it is not E2.
+      const unrelated = {
+         ...candidate,
+         declarations: {},
+      };
+      expect(
+         classes(diffPlans({ ...base, declarations: {} }, unrelated)),
+      ).toContain("unexpected");
+   });
+
    it("E1: an inherited-only source's own copy of its base's advisory leaves with it", () => {
       const advisory = (subject: string) => ({
          code: "materialization-storage-mode",
