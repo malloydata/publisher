@@ -1361,6 +1361,25 @@ describe("publisher proxy introspection", () => {
       ).rejects.toThrow("larger than");
    });
 
+   it("reads only the first bytes of a remote's error answer", async () => {
+      let pulled = 0;
+      const chunk = new TextEncoder().encode("e".repeat(64 * 1024));
+      const body = new ReadableStream<Uint8Array>({
+         pull(controller) {
+            pulled += chunk.byteLength;
+            if (pulled > 50 * 1024 * 1024) controller.close();
+            else controller.enqueue(chunk);
+         },
+      });
+      globalThis.fetch = (async () =>
+         new Response(body, { status: 500 })) as unknown as typeof fetch;
+      await expect(
+         forwardedTableMetadata(conn, "s", "t", "stats"),
+      ).rejects.toThrow("(500)");
+      // A 50 MB body stops after a chunk or two, not read whole.
+      expect(pulled).toBeLessThan(1024 * 1024);
+   });
+
    it("reads a remote that does not serve the operation as unsupported", async () => {
       stubFetch(undefined, {
          ok: false,

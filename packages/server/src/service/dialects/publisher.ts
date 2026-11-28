@@ -169,7 +169,11 @@ async function fetchFromPublisherDataplane<T>(
    }
 
    if (!response.ok) {
-      const body = await response.text().catch(() => "");
+      // Bounded: only its first bytes are read, for the message and the
+      // not-served check; a longer body is cut, never read whole.
+      const body = await boundedBody(response, ERROR_BODY_MAX_BYTES)
+         .then((b) => b.text)
+         .catch(() => "");
       throw new PublisherDataplaneError(
          `Publisher dataplane request to ${redactUrlCredentials(url)} failed ` +
             `(${response.status}): ${body.slice(0, 200)}`,
@@ -355,17 +359,20 @@ function isJson(text: string): boolean {
    }
 }
 
+/** Most bytes of a remote's error answer read, for its message. */
+const ERROR_BODY_MAX_BYTES = 4096;
+
 /**
- * `response`'s body as JSON, read up to `maxBytes`: a longer body is
- * refused before it is all read.
+ * Up to `maxBytes` of `response`'s body, and whether more followed: the
+ * rest is never read (the stream is cancelled). A response with no stream
+ * to read (a test double's) is read whole.
  */
-async function boundedJson(
+async function boundedBody(
    response: Response,
    maxBytes: number,
-): Promise<unknown> {
+): Promise<{ text: string; truncated: boolean }> {
    const reader = response.body?.getReader();
-   // A response with no stream to read (a test double's) is read whole.
-   if (!reader) return response.json();
+   if (!reader) return { text: await response.text(), truncated: false };
    const chunks: Uint8Array[] = [];
    let size = 0;
    for (;;) {
@@ -374,13 +381,34 @@ async function boundedJson(
       size += value.byteLength;
       if (size > maxBytes) {
          await reader.cancel().catch(() => undefined);
-         throw new Error(
-            `The remote's answer is larger than ${maxBytes} bytes, which a metadata answer never is`,
-         );
+         chunks.push(value.subarray(0, value.byteLength - (size - maxBytes)));
+         return {
+            text: Buffer.concat(chunks).toString("utf8"),
+            truncated: true,
+         };
       }
       chunks.push(value);
    }
-   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+   return { text: Buffer.concat(chunks).toString("utf8"), truncated: false };
+}
+
+/**
+ * `response`'s body as JSON, read up to `maxBytes`: a longer body is
+ * refused before it is all read.
+ */
+async function boundedJson(
+   response: Response,
+   maxBytes: number,
+): Promise<unknown> {
+   // A response with no stream to read (a test double's) is read whole.
+   if (!response.body) return response.json();
+   const { text, truncated } = await boundedBody(response, maxBytes);
+   if (truncated) {
+      throw new Error(
+         `The remote's answer is larger than ${maxBytes} bytes, which a metadata answer never is`,
+      );
+   }
+   return JSON.parse(text);
 }
 
 async function getSchemasForPublisher(

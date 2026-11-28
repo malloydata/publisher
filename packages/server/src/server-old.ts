@@ -32,6 +32,7 @@ import { logger, redactSensitive } from "./logger";
 import { accessIdentityOf } from "./service/access_record";
 import {
    apiRoute,
+   disconnectSignal,
    recordGateRefusal,
    wildcardParam,
 } from "./routes/json_route";
@@ -258,7 +259,7 @@ export function registerLegacyRoutes(
          app.get(
             `${prefix}/schemas/:schemaName/tables/:tablePath/${suffix}`,
             querySlots.middleware,
-            apiRoute((req) =>
+            apiRoute((req, res) =>
                connectionController[method](
                   req.params.projectName,
                   req.params.connectionName,
@@ -266,7 +267,10 @@ export function registerLegacyRoutes(
                   req.params.tablePath,
                   packageName(req),
                   undefined,
-                  { identity: accessIdentityOf(req.headers) },
+                  {
+                     identity: accessIdentityOf(req.headers),
+                     signal: disconnectSignal(res),
+                  },
                ),
             ),
          );

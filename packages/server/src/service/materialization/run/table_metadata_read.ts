@@ -99,6 +99,11 @@ const COLUMN_KINDS: ReadonlySet<RelationKind> = new Set([
    "foreign table",
 ]);
 
+/** `noun` after its indefinite article: `a view`, `an index`. */
+function withArticle(noun: string): string {
+   return `${/^[aeiou]/i.test(noun) ? "an" : "a"} ${noun}`;
+}
+
 /** When the answer is read, as `asOf` carries it. */
 function asOfOf(request: TableMetadataRequest): string {
    return (request.now ?? (() => new Date()))().toISOString();
@@ -211,7 +216,10 @@ export async function readColumnMetadata(
    const { parts, path } = resolvedTable(request);
    const kind = await relationKindOf(request, parts);
    if (kind !== undefined && !COLUMN_KINDS.has(kind)) {
-      return unsupported(request, `Column metadata is not read for a ${kind}`);
+      return unsupported(
+         request,
+         `Column metadata is not read for ${withArticle(kind)}`,
+      );
    }
    const asOf = asOfOf(request);
    const { columns: read, collations } = await readOneTable(connection, path);
@@ -364,7 +372,10 @@ export async function readTableStats(
    }
    const kind = await relationKindOf(request, parts);
    if (kind !== undefined && kind !== "table" && read.method === "counted") {
-      return unsupported(request, `Stats are not read for a ${kind}`);
+      return unsupported(
+         request,
+         `Stats are not read for ${withArticle(kind)}`,
+      );
    }
    if (read.method === "counted" && request.countRows === false) {
       return unsupported(
@@ -390,7 +401,7 @@ export async function readTableStats(
       return "notATable" in viaTableGet
          ? unsupported(
               request,
-              `Stats are not read for a ${viaTableGet.notATable}`,
+              `Stats are not read for ${withArticle(viaTableGet.notATable)}`,
            )
          : { ...base, method: "catalog", ...viaTableGet };
    }
@@ -406,7 +417,7 @@ export async function readTableStats(
    if ("notATable" in found) {
       return unsupported(
          request,
-         `Stats are not read for a ${found.notATable}`,
+         `Stats are not read for ${withArticle(found.notATable)}`,
       );
    }
    return { ...base, method: read.method, ...found };

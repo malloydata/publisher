@@ -37,6 +37,7 @@ import { processStorageDestinationsOrThrow } from "../service/connection_config"
 import { refuseListedDestinationSchema } from "../service/destination_overlap";
 import {
    apiRoute,
+   disconnectSignal,
    legacyErrorBody,
    logRefusal,
    recordGateRefusal,
@@ -422,7 +423,7 @@ function registerConnectionRoutes(
          app.get(
             `${prefix}/schemas/:schemaName/tables/:tablePath/${suffix}`,
             querySlots.middleware,
-            apiRoute((req) =>
+            apiRoute((req, res) =>
                connectionController[method](
                   req.params.environmentName,
                   req.params.connectionName,
@@ -430,7 +431,10 @@ function registerConnectionRoutes(
                   req.params.tablePath,
                   packageName(req),
                   versionId(req),
-                  { identity: accessIdentityOf(req.headers) },
+                  {
+                     identity: accessIdentityOf(req.headers),
+                     signal: disconnectSignal(res),
+                  },
                ),
             ),
          );

@@ -575,6 +575,14 @@ describe.skipIf(!PG_URL)("Postgres", () => {
          });
          expect(answer.status).toBe("unsupported");
       }
+      expect(
+         (
+            await readTableStats({
+               connection: pg,
+               tablePath: `${schema}.idx_orders`,
+            })
+         ).reason,
+      ).toBe("Stats are not read for an index");
    });
 
    it("folds an unquoted name as Postgres does, and keeps a quoted one", async () => {
