@@ -321,7 +321,6 @@ describe("persist-not-materializable: parameterized sources are never malformed"
          outcome(
             await plan(
                `${FLAGS}#(materialize) storage="lake"\n${TABLE_PARAM}\n`,
-               true,
             ),
          ),
       ).toEqual({
@@ -338,7 +337,6 @@ describe("persist-not-materializable: parameterized sources are never malformed"
          outcome(
             await plan(
                `${FLAGS}${T}#(materialize) name="s_t"\nsource: s(x::number) is t -> { group_by: a, b }\n`,
-               true,
             ),
          ),
       ).toEqual({
@@ -355,7 +353,6 @@ describe("persist-not-materializable: parameterized sources are never malformed"
          outcome(
             await plan(
                `${FLAGS}source: s(x::number) is duckdb.table('t.csv') extend { where: a > x }\n#(materialize) name="s2_t"\nsource: s2(y::number) is s(x is y)\n`,
-               true,
             ),
          ),
       ).toEqual({
@@ -370,7 +367,7 @@ describe("persist-not-materializable: parameterized sources are never malformed"
    it("an invalid #(materialize) on a parameterized source still fails the load, word for word", async () => {
       // The control: the same declaration on a source with no parameter.
       const invalid = (source: string) =>
-         plan(`${FLAGS}#(materialize) inline=["nope"]\n${source}\n`, true);
+         plan(`${FLAGS}#(materialize) inline=["nope"]\n${source}\n`);
       const control = await invalid(`source: s is duckdb.table('t.csv')`);
       const parameterized = await invalid(TABLE_PARAM);
       expect(control.gate).toContain("[materialize-invalid]");
@@ -381,7 +378,6 @@ describe("persist-not-materializable: parameterized sources are never malformed"
       for (const where of ["a > 1", "a > x"]) {
          const out = await plan(
             `${FLAGS}#(materialize) name="s_t"\nsource: s(x::number) is duckdb.table('t.csv')${where.includes("x") ? " extend { where: a > x }" : ""}\n#(materialize) name="s1_t"\nsource: s1 is s(x is 1) extend { where: a > 1 }\n`,
-            true,
          );
          expect(outcome(out)).toEqual({
             findings: [],
@@ -403,7 +399,6 @@ describe("persist-not-materializable: parameterized sources are never malformed"
             outcome(
                await plan(
                   `${BASE}${line}\nsource: s1 is s(x is 1) -> { select: * }\n`,
-                  true,
                ),
             ),
          ).toEqual({

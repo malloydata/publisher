@@ -75,7 +75,7 @@ function notBuilt(c: Awaited<ReturnType<typeof compiled>>): string[] {
       .map((f) => f.message);
 }
 
-describe("#@ persist on a named query, PUBLISHER_MATERIALIZE on", () => {
+describe("#@ persist on a named query", () => {
    beforeEach(() => enable(true));
 
    it("plans one generated build source per query, named <query>__query, in the companion", async () => {
