@@ -32,6 +32,7 @@ import {
    spyOn,
 } from "bun:test";
 import * as fs from "fs";
+import { overlayKey } from "../../overlay_key";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
@@ -133,7 +134,17 @@ async function planChain(
       materializer,
       malloyModel: await materializer.getModel(),
       runtime,
-      getRuntime: async () => ({ runtime, importBaseURL: base }),
+      // A generated companion is served from its overlay, as a load serves it.
+      getRuntime: async (overlay) => ({
+         runtime: new Runtime({
+            urlReader: {
+               readURL: async (url: URL) =>
+                  overlay.get(overlayKey(url)) ?? fs.readFileSync(url, "utf8"),
+            },
+            connections,
+         }),
+         importBaseURL: base,
+      }),
    });
    const facts = chainedPlanFacts(
       parts.tables,

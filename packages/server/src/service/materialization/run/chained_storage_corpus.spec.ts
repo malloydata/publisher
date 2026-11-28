@@ -32,6 +32,7 @@ import {
 } from "@malloydata/malloy";
 import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
+import { overlayKey } from "../../overlay_key";
 import * as os from "os";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
@@ -227,7 +228,20 @@ async function chainedRows(model: CorpusModel): Promise<ChainedRow[]> {
       materializer,
       malloyModel: (malloyModel = await materializer.getModel()),
       runtime,
-      getRuntime: async () => ({ runtime, importBaseURL: base }),
+      // A generated companion is served from its overlay, as a load serves it.
+      getRuntime: async (overlay) => ({
+         runtime: new Runtime({
+            urlReader: {
+               readURL: async (url: URL) =>
+                  overlay.get(overlayKey(url)) ?? fs.readFileSync(url, "utf8"),
+            },
+            connections: new FixedConnectionMap(
+               new Map([...model.connections]),
+               [...model.connections.keys()][0],
+            ),
+         }),
+         importBaseURL: base,
+      }),
    });
    const digests = Object.fromEntries(
       [...model.connections.keys()].map((n) => [n, `${n}-digest`]),
