@@ -31,8 +31,8 @@ async function ownersOf(text: string): Promise<Record<string, string>> {
          "duckdb",
       ),
    });
-   const contents = (modelDefOf(await runtime.getModel(url)).contents as unknown ??
-      {}) as Record<string, Record<string, unknown>>;
+   const contents = ((modelDefOf(await runtime.getModel(url))
+      .contents as unknown) ?? {}) as Record<string, Record<string, unknown>>;
    const out: Record<string, string> = {};
    for (const [name, def] of Object.entries(contents)) {
       if (def.type === "query") continue;
@@ -75,5 +75,37 @@ describe("tableOwnerOf", () => {
             `${FLAG}${T}#(materialize)\nsource: m is t extend { dimension: c is a + 1 }\n#@ persist\n#(materialize)\nsource: both is t -> { select: * }\nsource: em is m extend { where: a > 0 }\n`,
          ),
       ).toMatchObject({ m: "materialize", both: "both", em: "none" });
+   });
+
+   it("keeps an extension's own table when its own #@ note writes a table key under an inherited persist", async () => {
+      expect(
+         await ownersOf(
+            `${FLAG}${T}#@ persist name="q_t"\nsource: q is t -> { select: * }\n#@ name="e_t"\nsource: e is q extend { where: a > 0 }\n#@ storage="lake"\nsource: f is q extend { where: a > 1 }\n`,
+         ),
+      ).toMatchObject({ q: "persist", e: "persist", f: "persist" });
+   });
+
+   it("never counts queryMetadata as claiming a table", async () => {
+      expect(
+         await ownersOf(
+            `${FLAG}${T}#@ queryMetadata.team="ops"\nsource: tq is duckdb.table('x')\n#@ queryMetadata.team="ops"\nsource: qq is t -> { select: * }\n#(materialize)\n#@ queryMetadata.team="ops"\nsource: mq is t extend { dimension: c is a + 1 }\n`,
+         ),
+      ).toMatchObject({ tq: "none", qq: "none", mq: "materialize" });
+   });
+
+   it("keeps a #(materialize) with an own #@ name= the materialize leg's, even under an inherited persist", async () => {
+      expect(
+         await ownersOf(
+            `${FLAG}${T}#@ persist name="q_t"\nsource: q is t -> { select: * }\n#(materialize)\n#@ name="m_t"\nsource: m is q extend { where: a > 0 }\n`,
+         ),
+      ).toMatchObject({ q: "persist", m: "materialize" });
+   });
+
+   it("honours #@ -persist, and counts a line that reads the environment", async () => {
+      expect(
+         await ownersOf(
+            `${FLAG}${T}#@ persist name="q_t"\nsource: q is t -> { select: * }\n#@ -persist\nsource: off is q extend { where: a > 0 }\n#@ persist name=@env.TABLE\nsource: envd is t -> { select: * }\n`,
+         ),
+      ).toMatchObject({ off: "none", envd: "persist" });
    });
 });
