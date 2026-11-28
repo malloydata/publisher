@@ -42,10 +42,14 @@ import type {
    SourceDef,
 } from "@malloydata/malloy";
 import { Manifest } from "@malloydata/malloy";
+import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { readsTable } from "../domain/table_name";
-import { incrementalUnbuildableReason } from "./incremental_policy";
+import {
+   incrementalPolicyRejections,
+   incrementalUnbuildableReason,
+} from "./incremental_policy";
 import {
    nearMissGateLines,
    PREAGG_WARN_ONLY,
@@ -61,9 +65,11 @@ import {
    authoredNotes,
 } from "../../annotation_near_miss";
 import {
+   MATERIALIZE_INVALID_CODE,
    MATERIALIZE_NOT_BUILT_CODE,
    PERSIST_INVALID_CODE,
    PERSIST_NOT_BUILT_CODE,
+   PERSIST_VIEW_INVALID_CODE,
    ROLLUP_NOT_BUILT_CODE,
    persistAnnotationFindings,
    persistUnparseableFinding,
@@ -2079,8 +2085,8 @@ export async function collectModelBuildPlan(
             // The file's own: an imported source is its declaring file's,
             // which plans it whatever happens here.
             sourceIDs: () =>
-               declaredPersistSourceIDs(args.malloyModel).filter(
-                  (id) => splitSourceID(id)?.url === authorModelHref(args),
+               declaredPersistSourceIDs(args.malloyModel).filter((id) =>
+                  sameFile(splitSourceID(id)?.url, authorModelHref(args)),
                ),
          },
          () => collectPersistWalk(parts, args),
@@ -2098,6 +2104,23 @@ function authorModelHref(
    return pathToFileURL(path.resolve(args.packagePath, args.modelPath)).href;
 }
 
+/**
+ * Whether two `file:` URLs name one file, however the path was spelled (a
+ * symlinked directory, such as macOS's `/var` for `/private/var`); a URL that
+ * is not a readable local file compares as text.
+ */
+function sameFile(a: string | undefined, b: string): boolean {
+   if (a === undefined) return false;
+   if (a === b) return true;
+   try {
+      return (
+         fs.realpathSync(fileURLToPath(a)) === fs.realpathSync(fileURLToPath(b))
+      );
+   } catch {
+      return false;
+   }
+}
+
 /** Record a contained leg's failure: its omissions, and the failure logged once. */
 function recordLegOutcome(
    parts: BuildPlanParts,
@@ -2105,9 +2128,63 @@ function recordLegOutcome(
    modelPath: string,
 ): void {
    if (outcome.ok) return;
-   addCompanionOutcome(parts, [], outcome.omitted, {
-      failure: outcome.failure,
-      modelPath,
+   addCompanionOutcome(
+      parts,
+      invalidIncrementalFindings(
+         outcome.rolledBack as Record<string, TablePlan>,
+      ),
+      outcome.omitted,
+      { failure: outcome.failure, modelPath },
+   );
+}
+
+/**
+ * The load-failure findings of each invalid incremental declaration on the
+ * tables a failed leg had planned. The load reads these off the plan's
+ * sources (load_gate_text.ts), and a rolled-back table is in no plan, so they
+ * are read here, from the table alone, as malformed findings, which outlive
+ * the rollback: an invalid declaration fails the load whatever happened to
+ * the leg that planned it. The checks that compare two sources (a shared
+ * address, a table-name collision) need a table that is planned; nothing
+ * builds a rolled-back one.
+ */
+function invalidIncrementalFindings(
+   tables: Readonly<Record<string, TablePlan>>,
+): PackageAnnotationFinding[] {
+   const declarations = collectIncrementalDeclarations(tables);
+   return Object.entries(declarations).flatMap(([sourceID, declaration]) => {
+      const table = tables[sourceID];
+      const code =
+         table.kind === "view"
+            ? PERSIST_VIEW_INVALID_CODE
+            : table.materialize
+              ? MATERIALIZE_INVALID_CODE
+              : PERSIST_INVALID_CODE;
+      let storageDestination: string | undefined;
+      try {
+         storageDestination = declaredStorage(table.source)?.trim();
+      } catch {
+         storageDestination = undefined;
+      }
+      return incrementalPolicyRejections([
+         {
+            sourceName: table.source.name,
+            ...(table.modelPath ? { modelPath: table.modelPath } : {}),
+            dialect: table.source.dialectName,
+            ...(storageDestination ? { storageDestination } : {}),
+            declaration,
+            invalidCode: code,
+         },
+      ]).map(
+         (message): PackageAnnotationFinding => ({
+            route: "@",
+            tier: "malformed",
+            code,
+            message,
+            subject: table.source.name,
+            ...(table.modelPath ? { model: table.modelPath } : {}),
+         }),
+      );
    });
 }
 
@@ -2958,12 +3035,13 @@ export function finishBuildPlan(
       keepIncrementalUnbuildable?: boolean;
    },
 ): FinishedBuildPlan {
+   const kept = withoutFailedPersistLegSources(parts);
    const plan = {
       ...(ctx.versionScoped ? { versionScoped: true } : {}),
-      ...withoutFailedPersistLegSources(parts),
+      ...kept,
       // A downstream's edges to the tables it is computed from, which its
       // companion's own targets do not name.
-      builds: withDownstreamEdges(parts.builds, parts.tables),
+      builds: withDownstreamEdges(kept.builds, kept.tables),
       connectionDigests: ctx.connectionDigests,
       ...(ctx.upstreamSchemas ? { upstreamSchemas: ctx.upstreamSchemas } : {}),
       connectionTypes: resolveConnectionTypes(ctx.connections),

@@ -147,6 +147,10 @@ function outcome(parts: BuildPlanParts) {
             (n.dependsOn ?? []).map((d) => `${name(n.sourceID)}<-${name(d)}`),
          )
          .sort(),
+      nodes: (plan?.graphs ?? [])
+         .flatMap((g) => g.nodes.flat())
+         .map((n) => name(n.sourceID))
+         .sort(),
       refused: Object.values(plan?.refusedSources ?? {})
          .map((r) => `${r.name}: ${r.reason}`)
          .sort(),
@@ -284,6 +288,70 @@ source: q is duckdb.table('t.csv') -> { group_by: b }
          );
          expect(out.planned).toEqual(["p"]);
          expect(out.omitted).toEqual(["q: persist_companion_failed"]);
+      });
+   }
+});
+
+describe("a declarer whose #@ persist walk throws, with an importer that chains on its source", () => {
+   const A = `${FLAGS}#@ persist name="p_t"
+source: p is duckdb.table('t.csv') -> { group_by: a, b }
+`;
+   const B = `${FLAGS}import "a.malloy"
+#@ persist name="q_t"
+source: q is p -> { group_by: b }
+`;
+   for (const mode of MODES) {
+      it(`leaves no graph node for the omitted source, and refuses the chain (${mode})`, async () => {
+         const clean = outcome(
+            await planPackage({ "a.malloy": A, "b.malloy": B }, mode),
+         );
+         expect(clean.planned).toEqual(["p", "q"]);
+         expect(clean.edges).toEqual(["q<-p"]);
+         const out = outcome(
+            await planPackage(
+               { "a.malloy": A, "b.malloy": B },
+               mode,
+               "a.malloy",
+            ),
+         );
+         expect(out.planned).toEqual([]);
+         expect(out.nodes).toEqual([]);
+         expect(out.refused).toEqual(["q: upstream_table_unusable"]);
+         expect(out.omitted).toEqual(["p: persist_companion_failed"]);
+      });
+   }
+});
+
+describe("an invalid incremental declaration on a source the failed leg had planned", () => {
+   const M = `${FLAGS}source: t is duckdb.table('t.csv')
+#@ persist name="p_t" refresh="weekly"
+source: p is t -> { group_by: a, b }
+#@ persist name="q_t"
+source: q is t -> { group_by: b }
+`;
+   for (const mode of MODES) {
+      it(`still fails the load (${mode})`, async () => {
+         const clean = outcome(await planPackage({ "m.malloy": M }, mode));
+         expect(clean.gate).toContain("is not a refresh mode");
+         const original = persistSourceFields.declaredStorage;
+         // `q` is planned after `p`, so `p` is planned when the leg throws.
+         const spy = spyOn(
+            persistSourceFields,
+            "declaredStorage",
+         ).mockImplementation((source) => {
+            if ((source as { name: string }).name === "q") {
+               throw new Error("injected: a later source's planning throws");
+            }
+            return original(source);
+         });
+         let failed: ReturnType<typeof outcome>;
+         try {
+            failed = outcome(await planPackage({ "m.malloy": M }, mode));
+         } finally {
+            spy.mockRestore();
+         }
+         expect(failed.planned).toEqual([]);
+         expect(failed.gate).toContain("is not a refresh mode");
       });
    }
 });
