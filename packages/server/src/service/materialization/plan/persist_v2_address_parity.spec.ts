@@ -14,6 +14,18 @@
  * address rebuilds a table across every deployment and re-seeds every
  * incremental source on it, so this is a gate, not a characterization.
  *
+ * Beside the address, each retained source keeps the facts the goldens
+ * record or imply, each compared as a fact of its own: its `annotationFields`
+ * (the full chain's `name=`, `storage=`, `refresh=` and incremental keys),
+ * its stored tier, its `queryMetadata`, freshness and refresh, its incremental
+ * declaration (the keys as written, and the strategy they imply over the
+ * recorded columns), and whether its address is folded. Physical table names
+ * too: the readable name an auto-run with no prior entry gives each address,
+ * against the name v1's plan gave it (the smallest model path, then source,
+ * among the sources the goldens record there), and, where v1's namer was an
+ * extension that left the plan, the name a run keeps given the manifest entry
+ * v1's run recorded under it.
+ *
  * One difference is expected of a planner that stops planning an extension
  * that only inherits its base's `#@ persist` (plan-diff class E1): a source
  * the goldens record and the plan no longer holds is accepted only when its
@@ -28,8 +40,10 @@ import * as os from "os";
 import * as path from "path";
 import {
    addressesOf,
+   fixedDigest,
    planCorpusModel,
 } from "../../../test_helpers/corpus_plan";
+import { computeSourceEntityId } from "./addressing";
 import {
    closeCorpus,
    type CorpusModel,
@@ -39,6 +53,19 @@ import {
    releasingEach,
 } from "../../../test_helpers/persist_corpus";
 import { useMaterializationOn } from "../../../test_helpers/settings_env";
+import { derivePackagePlan } from "./build_plan";
+import type { FinishedBuildPlan } from "./build_plan";
+import { collectIncrementalDeclarations } from "./build_plan";
+import { declaredStorage } from "./persist_source_fields";
+import { deriveSelfInstructions } from "../run/run_instructions";
+import type { RunPlan } from "../run/run_plan";
+import type { ManifestEntry } from "../domain/types";
+import { isPersistedQuerySourceID } from "../domain/table_plans";
+import {
+   namesBefore,
+   readableTableName,
+   sourceLabel,
+} from "../domain/table_name";
 
 const GOLDENS = path.resolve(
    import.meta.dir,
@@ -54,6 +81,21 @@ interface Recorded {
    key: string;
    modelPath: string | undefined;
 }
+
+/** The wire facts a golden records for one source, beside its address. */
+interface RecordedFacts {
+   name: string;
+   connectionName: string;
+   dialect?: string;
+   annotationFields: Record<string, string>;
+   columns: { name: string; type: string }[];
+   queryMetadata: unknown;
+   freshness: unknown;
+   refresh: unknown;
+}
+
+/** A recorded persist source: its addressing and its wire facts. */
+type RecordedSource = Recorded & { facts: RecordedFacts | undefined };
 
 /** The golden stem of a corpus model, as the corpus goldens name it. */
 function stemOf(model: CorpusModel): string {
@@ -71,7 +113,9 @@ function stemOf(model: CorpusModel): string {
  * kind is `persist`; undefined when the model has no goldens or did not
  * compile.
  */
-function recordedPersist(stem: string): Map<string, Recorded> | undefined {
+function recordedPersist(
+   stem: string,
+): Map<string, RecordedSource> | undefined {
    const planFile = path.join(GOLDENS, `${stem}.plan.json`);
    const buildFile = path.join(GOLDENS, `${stem}.build.sql`);
    if (!fs.existsSync(planFile) || !fs.existsSync(buildFile)) return undefined;
@@ -80,9 +124,11 @@ function recordedPersist(stem: string): Map<string, Recorded> | undefined {
          kinds?: Record<string, string>;
          sourceModelPaths?: Record<string, string>;
       };
+      wirePlan?: { sources?: Record<string, RecordedFacts> };
    };
    const kinds = plan.internal?.kinds ?? {};
-   const out = new Map<string, Recorded>();
+   const facts = (sourceID: string) => plan.wirePlan?.sources?.[sourceID];
+   const out = new Map<string, RecordedSource>();
    let current: { sourceID?: string; address?: string } = {};
    for (const line of fs.readFileSync(buildFile, "utf8").split("\n")) {
       const sourceID = /^-- sourceID: (.+)$/.exec(line)?.[1];
@@ -96,6 +142,7 @@ function recordedPersist(stem: string): Map<string, Recorded> | undefined {
                address: UNKEYABLE,
                key: UNKEYABLE,
                modelPath: plan.internal?.sourceModelPaths?.[current.sourceID],
+               facts: facts(current.sourceID),
             });
          }
          current = {};
@@ -107,12 +154,374 @@ function recordedPersist(stem: string): Map<string, Recorded> | undefined {
                address: current.address,
                key,
                modelPath: plan.internal?.sourceModelPaths?.[current.sourceID],
+               facts: facts(current.sourceID),
             });
          }
          current = {};
       }
    }
    return out;
+}
+
+/** What the parity check reads off a package's plan, beside its addresses. */
+interface PlannedFacts {
+   /** The wire plan's sources, by sourceID. */
+   wire: Record<
+      string,
+      {
+         sourceEntityId: string;
+         annotationFields?: Record<string, string>;
+         queryMetadata?: unknown;
+         freshness?: unknown;
+         refresh?: unknown;
+      }
+   >;
+   /** The run's view of the plan, which an auto-run names tables from. */
+   runPlan: RunPlan;
+}
+
+/** {@link PlannedFacts} of a package's finished plan. */
+function plannedFacts(compiled: FinishedBuildPlan): PlannedFacts {
+   const packagePlan = derivePackagePlan(compiled, null);
+   return {
+      wire: (packagePlan.plan?.sources ?? {}) as PlannedFacts["wire"],
+      runPlan: {
+         builds: packagePlan.builds,
+         connectionDigests: packagePlan.connectionDigests,
+         connectionTypes: packagePlan.connectionTypes,
+         managedConnections: packagePlan.managedConnections,
+         versionScoped: packagePlan.versionScoped,
+         tableFolds: packagePlan.tableFolds,
+         upstreamSchemas: packagePlan.upstreamSchemas,
+         addresses: packagePlan.addresses,
+         asOfBuild: packagePlan.asOfBuild,
+         accessReads: packagePlan.accessReads,
+         tables: compiled.tables,
+         connections: compiled.connections,
+      },
+   };
+}
+
+/** `value` as stable text: keys sorted, so objects compare by content. */
+function canonical(value: unknown): string {
+   return JSON.stringify(value, (_key, v: unknown) =>
+      v && typeof v === "object" && !Array.isArray(v)
+         ? Object.fromEntries(
+              Object.entries(v as Record<string, unknown>).sort(([a], [b]) =>
+                 a.localeCompare(b),
+              ),
+           )
+         : v,
+   );
+}
+
+/**
+ * A declaration's incremental facts, as written and as they read over the
+ * stored columns: the mode, the watermark and merge keys, the lookback, and
+ * the strategy they imply (`range_replace` or `merge`, when the watermark is
+ * one of the columns).
+ */
+function incrementalFactsOf(
+   fields: Record<string, string>,
+   columns: readonly { name: string }[],
+): string {
+   const watermark = fields.watermark?.trim();
+   const mergeKeys = (fields.merge_key ?? "")
+      .split(",")
+      .map((k) => k.trim())
+      .filter((k) => k !== "");
+   const incremental = fields.refresh === "incremental";
+   const resolved =
+      watermark !== undefined && columns.some((c) => c.name === watermark);
+   return canonical({
+      refresh: fields.refresh ?? null,
+      watermark: watermark ?? null,
+      mergeKeys,
+      lookback: fields.lookback?.trim() ?? null,
+      strategy:
+         incremental && resolved
+            ? mergeKeys.length > 0
+               ? "merge"
+               : "range_replace"
+            : null,
+   });
+}
+
+/** The same facts, read off the planner's resolved declaration. */
+function plannedIncrementalFacts(
+   declaration:
+      | ReturnType<typeof collectIncrementalDeclarations>[string]
+      | undefined,
+): string {
+   return canonical({
+      refresh: declaration?.refresh ?? null,
+      watermark: declaration?.watermark?.name ?? null,
+      mergeKeys: (declaration?.mergeKeys ?? []).map((k) => k.name),
+      lookback: declaration?.lookback?.text ?? null,
+      strategy:
+         declaration?.strategy === "merge" ||
+         declaration?.strategy === "range_replace"
+            ? declaration.strategy
+            : null,
+   });
+}
+
+/**
+ * Each retained source's facts that differ from the goldens', one line each:
+ * `annotationFields`, tier, `queryMetadata`, freshness, refresh, the
+ * incremental declaration, and whether its address is folded (folded under
+ * v2 exactly when its recorded address is not its unfolded one).
+ */
+function factsMoved(
+   stem: string,
+   sourceID: string,
+   want: RecordedSource,
+   planned: {
+      wire: PlannedFacts["wire"][string] | undefined;
+      tier: string;
+      incremental: string;
+      folded: boolean;
+      unfolded: string | undefined;
+   },
+): string[] {
+   const facts = want.facts;
+   // Refused in v1, so out of its wire plan: it must be out of this one too.
+   if (!facts) {
+      return planned.wire
+         ? [`${stem} ${sourceID}: in the wire plan, refused in v1's`]
+         : [];
+   }
+   const wantTier = facts.annotationFields.storage?.trim() || "database";
+   const wantFolded =
+      planned.unfolded !== undefined && planned.unfolded !== want.address;
+   const pairs: [string, string, string][] = [
+      [
+         "annotationFields",
+         canonical(facts.annotationFields),
+         canonical(planned.wire?.annotationFields ?? {}),
+      ],
+      ["tier", wantTier, planned.tier],
+      [
+         "queryMetadata",
+         canonical(facts.queryMetadata ?? null),
+         canonical(planned.wire?.queryMetadata ?? null),
+      ],
+      [
+         "freshness",
+         canonical(facts.freshness ?? null),
+         canonical(planned.wire?.freshness ?? null),
+      ],
+      [
+         "refresh",
+         canonical(facts.refresh ?? null),
+         canonical(planned.wire?.refresh ?? null),
+      ],
+      [
+         "incremental",
+         incrementalFactsOf(facts.annotationFields, facts.columns),
+         planned.incremental,
+      ],
+      ["folded", String(wantFolded), String(planned.folded)],
+   ];
+   return pairs
+      .filter(([, a, b]) => a !== b)
+      .map(([field, a, b]) => `${stem} ${sourceID}: ${field} ${a} -> ${b}`);
+}
+
+/** How the parity check names the run's tables. */
+const NAMING = { environmentName: "parity", packageName: "pkg" } as const;
+
+/**
+ * The table v1's auto-run with no prior entry named a recorded address: an
+ * author's `name=` as written, else the readable name of the smallest
+ * (model path, source) among the sources the goldens record there.
+ */
+function v1TableName(sharing: RecordedSource[]): string | undefined {
+   const named = sharing.find((s) => s.facts?.annotationFields.name?.trim());
+   if (named) return named.facts!.annotationFields.name.trim();
+   let namer: { modelPath: string; label: string; s: RecordedSource } | null =
+      null;
+   for (const s of sharing) {
+      if (!s.facts || s.modelPath === undefined) continue;
+      const candidate = {
+         modelPath: s.modelPath,
+         label: sourceLabel(s.facts.name, undefined, {
+            persistedQuery: isPersistedQuerySourceID(s.facts.name),
+         }),
+         s,
+      };
+      if (!namer || namesBefore(candidate, namer)) namer = candidate;
+   }
+   if (!namer) return undefined;
+   return readableTableName({
+      identity: {
+         ...NAMING,
+         modelPath: namer.modelPath,
+         sourceName: namer.s.facts!.name,
+      },
+      label: namer.label,
+      dialect: namer.s.facts!.dialect,
+      inDestination: !!namer.s.facts!.annotationFields.storage?.trim(),
+   });
+}
+
+/**
+ * The table an auto-run names each planned address, by the wire
+ * `sourceEntityId`, given `priors` (the manifest entries an earlier run
+ * recorded): the instruction's name, or a carried entry's.
+ */
+function runTableNames(
+   facts: PlannedFacts,
+   packagePath: string,
+   priors: Record<string, ManifestEntry> = {},
+): Map<string, string> {
+   let derived: ReturnType<typeof deriveSelfInstructions>;
+   try {
+      derived = deriveSelfInstructions(
+         facts.runPlan,
+         undefined,
+         priors,
+         undefined,
+         { ...NAMING, packagePath },
+      );
+   } catch {
+      // A run that refuses every source names no table.
+      return new Map();
+   }
+   const out = new Map<string, string>();
+   for (const [address, entry] of Object.entries(derived.carried ?? {})) {
+      out.set(address, entry.physicalTableName);
+   }
+   for (const i of derived.instructions) {
+      out.set(i.sourceEntityId, i.physicalTableName);
+   }
+   return out;
+}
+
+/**
+ * Each physical-name difference of one package against v1, one line each.
+ * Every recorded address a retained source holds must take v1's name from a
+ * run with no prior entry; where v1 named it after a source that left the
+ * plan (E1), a run given v1's recorded entry must keep that name.
+ */
+function namesMoved(
+   label: (sourceID: string) => string,
+   recorded: ReadonlyMap<string, RecordedSource>,
+   planned: ReadonlyMap<string, Recorded>,
+   facts: PlannedFacts,
+   packagePath: string,
+): { moved: string[]; compared: number; kept: number } {
+   const byAddress = new Map<string, RecordedSource[]>();
+   for (const [sourceID, r] of recorded) {
+      if (r.address === UNKEYABLE || !planned.has(sourceID)) continue;
+      byAddress.set(r.address, []);
+   }
+   for (const r of recorded.values()) byAddress.get(r.address)?.push(r);
+   // The wire address of the retained sources at each recorded address.
+   const wireAddress = new Map<string, string>();
+   const wireSource = new Map<string, string>();
+   for (const [sourceID, w] of Object.entries(facts.wire)) {
+      const got = planned.get(label(sourceID));
+      if (got && byAddress.has(got.address)) {
+         wireAddress.set(got.address, w.sourceEntityId);
+         wireSource.set(got.address, sourceID);
+      }
+   }
+   const fresh = runTableNames(facts, packagePath);
+   const moved: string[] = [];
+   let compared = 0;
+   const priors: Record<string, ManifestEntry> = {};
+   const kept: [string, string][] = [];
+   for (const [address, sharing] of byAddress) {
+      const want = v1TableName(sharing);
+      const wire = wireAddress.get(address);
+      if (want === undefined || wire === undefined) continue;
+      const got = fresh.get(wire);
+      if (got === undefined) continue;
+      compared++;
+      if (got === want) continue;
+      const namerLeft = sharing.some(
+         (s) => s.facts && !planned.has(sharingIDOf(recorded, s)),
+      );
+      if (!namerLeft) {
+         moved.push(`${address}: table name ${want} -> ${got}`);
+         continue;
+      }
+      const table = facts.runPlan.tables[wireSource.get(address)!];
+      let destination: string | undefined;
+      try {
+         destination = table
+            ? declaredStorage(table.source)?.trim()
+            : undefined;
+      } catch {
+         destination = undefined;
+      }
+      priors[wire] = {
+         sourceEntityId: wire,
+         physicalTableName: want,
+         ...(table ? { connectionName: table.source.connectionName } : {}),
+         ...(destination ? { storageDestinationName: destination } : {}),
+      };
+      kept.push([address, want]);
+   }
+   if (kept.length > 0) {
+      const after = runTableNames(facts, packagePath, priors);
+      for (const [address, want] of kept) {
+         const got = after.get(wireAddress.get(address)!);
+         if (got !== want) {
+            moved.push(
+               `${address}: recorded table name ${want} not kept (${got})`,
+            );
+         }
+      }
+   }
+   return { moved, compared, kept: kept.length };
+}
+
+/**
+ * Where `sourceID`'s table is stored: its `storage=` destination, or
+ * `database`.
+ */
+function tierOf(compiled: FinishedBuildPlan, sourceID: string): string {
+   const table = compiled.tables[sourceID];
+   try {
+      return (table && declaredStorage(table.source)?.trim()) || "database";
+   } catch {
+      return "database";
+   }
+}
+
+/** `sourceID`'s address under the fixed digests with no table fold. */
+function unfoldedAddressOf(
+   compiled: FinishedBuildPlan,
+   sourceID: string,
+): string | undefined {
+   const table = compiled.tables[sourceID];
+   if (!table) return undefined;
+   try {
+      return computeSourceEntityId(
+         table.source,
+         {
+            [table.source.connectionName]: fixedDigest(
+               table.source.connectionName,
+            ),
+         },
+         table.target,
+         undefined,
+         compiled.upstreamSchemas,
+      );
+   } catch {
+      return undefined;
+   }
+}
+
+/** The sourceID `s` is recorded under in `recorded`. */
+function sharingIDOf(
+   recorded: ReadonlyMap<string, RecordedSource>,
+   s: RecordedSource,
+): string {
+   for (const [sourceID, r] of recorded) if (r === s) return sourceID;
+   return "";
 }
 
 /**
@@ -140,7 +549,7 @@ useMaterializationOn();
 
 describe("#@ persist address parity over the hammer corpus", () => {
    it(
-      "moves no persist source's address, compiler key or model path from the goldens",
+      "moves no persist source's address, compiler key, model path, facts or table name from the goldens",
       async () => {
          const root = fs.mkdtempSync(path.join(os.tmpdir(), "persist-parity-"));
          const label = (sourceID: string) =>
@@ -154,9 +563,26 @@ describe("#@ persist address parity over the hammer corpus", () => {
             );
          const moved: string[] = [];
          let compared = 0;
+         let namesCompared = 0;
+         let namesKept = 0;
          const dropped: string[] = [];
          try {
             const { models } = await hammerModels(materializes);
+            // Every source the goldens record in each package, which v1's
+            // auto-run named its tables from.
+            const packageOf = (model: CorpusModel) =>
+               `${model.label.split("/")[1]}/${model.entry.slice(HAMMER_URL.length).split("/")[0]}`;
+            const recordedInPackage = new Map<
+               string,
+               Map<string, RecordedSource>
+            >();
+            for (const model of models) {
+               const all = recordedInPackage.get(packageOf(model)) ?? new Map();
+               for (const [id, r] of recordedPersist(stemOf(model)) ?? [])
+                  all.set(id, r);
+               recordedInPackage.set(packageOf(model), all);
+            }
+            const namesChecked = new Set<string>();
             for await (const model of releasingEach(models)) {
                const stem = stemOf(model);
                const recorded = recordedPersist(stem);
@@ -169,7 +595,12 @@ describe("#@ persist address parity over the hammer corpus", () => {
                      moved.push(`${stem}: no longer compiles`);
                   continue;
                }
+               const facts = plannedFacts(compiled);
+               const incremental = collectIncrementalDeclarations(
+                  compiled.tables,
+               );
                const planned = new Map<string, Recorded>();
+               const plannedIDs = new Map<string, string>();
                for (const a of addressesOf(compiled)) {
                   if (compiled.tables[a.sourceID]?.kind !== "persist") continue;
                   // An address or key that cannot be computed is compared
@@ -179,6 +610,7 @@ describe("#@ persist address parity over the hammer corpus", () => {
                      key: a.key ?? UNKEYABLE,
                      modelPath: compiled.tables[a.sourceID]?.modelPath,
                   });
+                  plannedIDs.set(label(a.sourceID), a.sourceID);
                }
                const retained = new Set(
                   [...planned.values()].map((p) => p.address),
@@ -205,18 +637,41 @@ describe("#@ persist address parity over the hammer corpus", () => {
                         );
                      }
                   }
+                  const id = plannedIDs.get(sourceID)!;
+                  moved.push(
+                     ...factsMoved(stem, sourceID, want, {
+                        wire: facts.wire[id],
+                        tier: tierOf(compiled, id),
+                        incremental: plannedIncrementalFacts(incremental[id]),
+                        folded: compiled.tableFolds?.[id] !== undefined,
+                        unfolded: unfoldedAddressOf(compiled, id),
+                     }),
+                  );
                }
                // The package's plan holds every model's sources; this
                // model's golden records the ones its own file declares.
-               const ownPath = model.entry
-                  .slice(HAMMER_URL.length)
-                  .split("/")
-                  .slice(1)
-                  .join("/");
+               const relative = model.entry.slice(HAMMER_URL.length).split("/");
+               const ownPath = relative.slice(1).join("/");
                for (const [sourceID, got] of planned) {
                   if (got.modelPath === ownPath && !recorded.has(sourceID)) {
                      moved.push(`${stem} ${sourceID}: planned, not recorded`);
                   }
+               }
+               // Physical names, once per package, over every source its
+               // goldens record.
+               const pkg = packageOf(model);
+               if (!namesChecked.has(pkg)) {
+                  namesChecked.add(pkg);
+                  const names = namesMoved(
+                     label,
+                     recordedInPackage.get(pkg)!,
+                     planned,
+                     facts,
+                     path.join(root, relative[0]),
+                  );
+                  namesCompared += names.compared;
+                  namesKept += names.kept;
+                  moved.push(...names.moved.map((m) => `${pkg} ${m}`));
                }
             }
          } finally {
@@ -224,8 +679,9 @@ describe("#@ persist address parity over the hammer corpus", () => {
          }
          // The corpus must be real, or the check passes vacuously.
          expect(compared).toBeGreaterThan(100);
+         expect(namesCompared).toBeGreaterThan(50);
          console.log(
-            `persist address parity: ${compared} sources compared, ${dropped.length} inherited-only sources left the plan`,
+            `persist address parity: ${compared} sources compared, ${namesCompared} table names (${namesKept} kept from a recorded entry), ${dropped.length} inherited-only sources left the plan`,
          );
          expect(moved).toEqual([]);
          // The persist leg plans no extension that only inherits #@ persist
