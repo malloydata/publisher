@@ -22,6 +22,7 @@ This file is the core. The details live beside it, one topic per file, and each 
 - `reference/refresh.md` - keeping a table current: `freshness`, `schedule`, and `refresh="incremental"`.
 - `reference/access-filter.md` - persisting a `#(access_filter)`-gated source, and the bound on a stale access decision.
 - `reference/tuning.md` - reading the materialization history to decide what to persist, stop persisting, or reschedule (recommendations only).
+- `reference/estimating.md` - choosing what to materialize from the queries people ran: measuring them without the warehouse's result cache, which queries a rollup can answer (never a distinct count), the model change that makes a distinct count fit one, estimating each option, and checking it after the build.
 
 ## v1 or v2: which spelling to write
 
