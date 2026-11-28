@@ -5,10 +5,9 @@
 // (refused at 1.0.0, removed in 1.1).
 
 /**
- * With materialization v2 switched on (`PUBLISHER_MATERIALIZE`), a package
- * gets one coded warning per measure that declares `#@ preaggregate` (whose
- * v2 spelling, `#(rollup)`, is read there). Off, it gets none, but
- * usage is still counted. `#@ -persist` is Malloy core's opt-out and is not
+ * A package gets one coded warning per measure that declares
+ * `#@ preaggregate` (whose v2 spelling, `#(rollup)`, is read there), and
+ * its usage is counted. `#@ -persist` is Malloy core's opt-out and is not
  * deprecated (plan, question 5, decided 2026-11-12): it gets no warning and
  * no count. Either way the package loads and builds as before. Drives
  * `Package.create` on the worker path, as the other warnings specs do.

@@ -208,8 +208,7 @@ const V1_STORAGE_ROLLUP_ANNOTATIONS: Gap = {
 /** A `#@ persist` view is planned and read only with the materialize switch on. */
 const PERSISTED_VIEW_OFF: Gap = {
    kind: "live",
-   reason:
-      "a #@ persist view is planned and served only with PUBLISHER_MATERIALIZE on (phase 4's view leg)",
+   reason: "a #@ persist view is planned and served (the view leg)",
 };
 
 /** Guard 1: a v1 `#@ persist` in a file without the flag is not planned before the cutover. */
@@ -1611,7 +1610,7 @@ source: orders is orders_raw extend {
    },
    {
       name: "persisted view",
-      about: "#@ persist on a view, served only to a query that calls the view exactly (phase 4's view leg, behind PUBLISHER_MATERIALIZE)",
+      about: "#@ persist on a view, served only to a query that calls the view exactly (the view leg)",
       variants: ["storage", "database"],
       files: {
          "m.malloy": `${HEADER}

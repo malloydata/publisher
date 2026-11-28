@@ -24,10 +24,56 @@ import { recordConnectionsAsForConformanceHarness } from "../../service/connecti
 import { Environment } from "../../service/environment";
 import { parsePackageName } from "../../service/identity";
 import { compilerBuildId } from "../../service/materialization/plan/addressing";
-import { compileRunPlan } from "../../service/materialization/run/run_plan";
+import { PERSIST_LEG } from "../../service/materialization/plan/build_plan";
+import {
+   collectIncrementalDeclarations,
+   compileRunPlan,
+} from "../../service/materialization/run/run_plan";
 import { deriveSelfInstructions } from "../../service/materialization/run/run_instructions";
 import { installSettings } from "../settings_env";
 import { freshLoadPool } from "./package_runner";
+
+/**
+ * The settings a snapshot plans under: the `storage=` tier's mode
+ * (`persist.storageMode`, default `on`) and whether a `storage=` address
+ * folds in its destination (`persist.addressIncludesDestination`, default the
+ * deployment's). Both change which tables are planned and their addresses.
+ */
+export interface SnapshotProfile {
+   storageMode?: "off" | "write-only" | "on";
+   addressIncludesDestination?: boolean;
+}
+
+/**
+ * A profile from its command-line spelling, `storage=<off|write-only|on>`
+ * and `address-dest=<true|false>`, comma-separated, each optional; throws on
+ * anything else.
+ */
+export function parseProfile(text: string): SnapshotProfile {
+   const profile: SnapshotProfile = {};
+   for (const part of text
+      .split(",")
+      .map((p) => p.trim())
+      .filter(Boolean)) {
+      const [key, value] = part.split("=");
+      if (
+         key === "storage" &&
+         (value === "off" || value === "write-only" || value === "on")
+      ) {
+         profile.storageMode = value;
+      } else if (
+         key === "address-dest" &&
+         (value === "true" || value === "false")
+      ) {
+         profile.addressIncludesDestination = value === "true";
+      } else {
+         throw new Error(
+            `unknown profile part "${part}": use storage=<off|write-only|on> and address-dest=<true|false>`,
+         );
+      }
+   }
+   return profile;
+}
 
 /** One planned source, as the diff compares it. */
 export interface SnapshotSource {
@@ -45,13 +91,39 @@ export interface SnapshotSource {
    freshness?: unknown;
    refresh?: unknown;
    /** The gate classification. */
-   gate?: string;
+   /** The gate outcome: classification, `attributed`, `inheritedRowFilter`. */
+   gate?: unknown;
+   /** The wire `queryMetadata`. */
+   queryMetadata?: unknown;
+   /** `storage` for a `storage=` source, else `database`. */
+   tier?: string;
+   /** The string reads its build compares (a stacked build's). */
+   stringReads?: unknown;
+   /** Its resolved incremental declaration, when it has one. */
+   incremental?: unknown;
+   /** The eligibility marks: kept by its own gate, and holding only ungated rows. */
+   gateKept?: boolean;
+   ungated?: boolean;
    /** Whether the planned source is a `.sql()` source (`sql_select`). */
    sqlSelect?: boolean;
    /** The table an auto-run with no prior entry names it. */
    tableName?: string;
    /** The planned sources its build reads (the wire graph's `dependsOn`). */
    dependsOn: string[];
+}
+
+/** A refused source, as the diff compares it. */
+export interface SnapshotRefusal {
+   name: string;
+   reason: string;
+   tier?: string;
+   message?: string;
+   /**
+    * The other refused sources at its address with the same reason, for a
+    * database table: the refusal it shares (its table is served to every
+    * source on it).
+    */
+   sharedWith?: string[];
 }
 
 /** A finding or warning, as the diff compares it. */
@@ -66,15 +138,31 @@ export interface SnapshotFinding {
 export interface PlanSnapshot {
    /** The Publisher release that planned it. */
    publisherVersion: string;
+   /**
+    * The planner that planned `#@ persist` sources: `v1`, Malloy core's
+    * persistence walk, or `v2`, the native persist leg. The plan-diff's
+    * expected classes hold only from a `v1` base to a `v2` candidate.
+    */
+   persistLeg?: "v1" | "v2";
    /** The load failed: its malformed findings are in `findings`. */
    loadFailed: boolean;
    /** The package loaded, and no build plan could be derived. */
    planUnavailable: boolean;
    sources: Record<string, SnapshotSource>;
-   refused: Record<string, { name: string; reason: string; message?: string }>;
+   refused: Record<string, SnapshotRefusal>;
    omittedSources: { sourceID: string; reason: string }[];
    omittedFiles: { file: string; reason: string }[];
    findings: SnapshotFinding[];
+   /**
+    * Each source a model file declares as an extension of another
+    * (`source: name is base`, optionally `extend { … }`), keyed
+    * `<model path>#<name>`, to its base's name: read from the files' text,
+    * so it is there when the load fails too. The plan-diff reads it to tell
+    * an extension from an unrelated source that shares an address.
+    */
+   declarations?: Record<string, string>;
+   /** The model files another file of the package imports, by model path. */
+   importedFiles?: string[];
 }
 
 /** The label a staged path is written as in a snapshot. */
@@ -126,6 +214,8 @@ function publisherVersion(): string {
 export async function planSnapshot(args: {
    packageDir: string;
    stage: string;
+   /** The settings profile to plan under (see {@link SnapshotProfile}). */
+   profile?: SnapshotProfile;
 }): Promise<PlanSnapshot> {
    const envPath = path.join(args.stage, "env");
    const pkgDir = path.join(envPath, "pkg");
@@ -134,7 +224,16 @@ export async function planSnapshot(args: {
    fs.cpSync(args.packageDir, pkgDir, { recursive: true });
    const norm = normalizer(pkgDir);
    const restoreSettings = installSettings({
-      env: { PERSIST_STORAGE_MODE: "on" },
+      env: {
+         PUBLISHER_PERSIST_STORAGE_MODE: args.profile?.storageMode ?? "on",
+         ...(args.profile?.addressIncludesDestination !== undefined
+            ? {
+                 PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION: String(
+                    args.profile.addressIncludesDestination,
+                 ),
+              }
+            : {}),
+      },
    }).restore;
    const restoreTypes = recordConnectionsAsForConformanceHarness({
       duckdb: "postgres",
@@ -142,6 +241,7 @@ export async function planSnapshot(args: {
    let env: Environment | undefined;
    const snapshot: PlanSnapshot = {
       publisherVersion: publisherVersion(),
+      persistLeg: PERSIST_LEG,
       loadFailed: false,
       planUnavailable: false,
       sources: {},
@@ -149,6 +249,8 @@ export async function planSnapshot(args: {
       omittedSources: [],
       omittedFiles: [],
       findings: [],
+      declarations: declarationsIn(pkgDir),
+      importedFiles: importedFilesIn(pkgDir),
    };
    try {
       await freshLoadPool();
@@ -175,7 +277,10 @@ export async function planSnapshot(args: {
          snapshot.planUnavailable = true;
          return snapshot;
       }
-      const { runPlan } = await compileRunPlan(pkg);
+      const { runPlan, packagePlan } = await compileRunPlan(pkg);
+      const incremental = collectIncrementalDeclarations(runPlan.tables);
+      const gateKept = new Set(packagePlan.sourceEligibility?.gateKept ?? []);
+      const ungated = new Set(packagePlan.sourceEligibility?.ungated ?? []);
       const tableNames = autoRunTableNames(runPlan, pkgDir);
       const dependsOn = new Map<string, string[]>();
       for (const graph of wire.graphs ?? []) {
@@ -208,7 +313,25 @@ export async function planSnapshot(args: {
                : {}),
             freshness: s.freshness ?? null,
             refresh: s.refresh ?? null,
-            ...(table?.gate ? { gate: table.gate.classification } : {}),
+            ...(table?.gate
+               ? {
+                    gate: {
+                       classification: table.gate.classification,
+                       attributed: table.gate.attributed,
+                       inheritedRowFilter:
+                          table.gate.inheritedRowFilter ?? false,
+                    },
+                 }
+               : {}),
+            queryMetadata: s.queryMetadata ?? null,
+            tier: (s.annotationFields as { storage?: string } | undefined)
+               ?.storage
+               ? "storage"
+               : "database",
+            stringReads: table?.stringReads ?? null,
+            incremental: incremental[sourceID] ?? null,
+            gateKept: gateKept.has(sourceID),
+            ungated: ungated.has(sourceID),
             ...(table
                ? {
                     sqlSelect:
@@ -229,9 +352,11 @@ export async function planSnapshot(args: {
          snapshot.refused[norm(sourceID)] = {
             name: r.name,
             reason: r.reason,
+            ...(r.tier ? { tier: r.tier } : {}),
             ...(r.message ? { message: norm(r.message) } : {}),
          };
       }
+      addSharedRefusals(snapshot, wire.refusedSources ?? {}, runPlan, norm);
       snapshot.omittedSources = (wire.omittedSources ?? []).map((o) => ({
          sourceID: norm(o.sourceID),
          reason: o.reason,
@@ -276,5 +401,83 @@ function autoRunTableNames(
       );
    } catch {
       return new Map();
+   }
+}
+
+/** Each `.malloy` file under `pkgDir`: its model path and text. */
+function modelFiles(pkgDir: string): { modelPath: string; text: string }[] {
+   const out: { modelPath: string; text: string }[] = [];
+   const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+         const full = path.join(dir, entry.name);
+         if (entry.isDirectory()) walk(full);
+         else if (entry.name.endsWith(".malloy")) {
+            out.push({
+               modelPath: path.relative(pkgDir, full).split(path.sep).join("/"),
+               text: fs.readFileSync(full, "utf8"),
+            });
+         }
+      }
+   };
+   walk(pkgDir);
+   return out;
+}
+
+/** The model paths another file imports (see `importedFiles`). */
+function importedFilesIn(pkgDir: string): string[] {
+   const imported = new Set<string>();
+   for (const { modelPath, text } of modelFiles(pkgDir)) {
+      for (const m of text.matchAll(/^\s*import\s+"([^"]+\.malloy)"/gm)) {
+         imported.add(
+            path.posix.normalize(
+               path.posix.join(path.posix.dirname(modelPath), m[1]),
+            ),
+         );
+      }
+   }
+   return [...imported].sort();
+}
+
+/** Each extension a `.malloy` file under `pkgDir` declares (see `declarations`). */
+function declarationsIn(pkgDir: string): Record<string, string> {
+   const out: Record<string, string> = {};
+   const declaration =
+      /^\s*source:\s*([A-Za-z_]\w*)\s*(?:\([^)]*\))?\s+is\s+([A-Za-z_]\w*)\s*(?:extend\b|$)/gm;
+   for (const { modelPath, text } of modelFiles(pkgDir)) {
+      for (const m of text.matchAll(declaration)) {
+         out[`${modelPath}#${m[1]}`] = m[2];
+      }
+   }
+   return out;
+}
+
+/**
+ * Each database-tier refusal's `sharedWith`: the other refused sources at
+ * the same address with the same reason (`refuseDatabaseTablesSharedWithARefusal`
+ * refuses a source for its table's other source's refusal).
+ */
+function addSharedRefusals(
+   snapshot: PlanSnapshot,
+   refused: Record<string, { reason: string; tier?: string }>,
+   runPlan: { addresses?: Record<string, string | { unaddressable: string }> },
+   norm: (text: string) => string,
+): void {
+   const addressOf = (id: string) => {
+      const a = runPlan.addresses?.[id];
+      return typeof a === "string" ? a : undefined;
+   };
+   for (const [id, r] of Object.entries(refused)) {
+      const address = addressOf(id);
+      if (r.tier !== "database" || address === undefined) continue;
+      const siblings = Object.entries(refused)
+         .filter(
+            ([other, o]) =>
+               other !== id &&
+               o.reason === r.reason &&
+               addressOf(other) === address,
+         )
+         .map(([other]) => norm(other))
+         .sort();
+      if (siblings.length > 0) snapshot.refused[norm(id)].sharedWith = siblings;
    }
 }

@@ -248,7 +248,7 @@ source: daily is duckdb.sql("SELECT 10 AS amount, 'A' AS category, 'east' AS reg
       expect(codesOf(compiled)).toEqual(["upstream_table_unusable"]);
    });
 
-   it("plans the v1 spelling the same with PUBLISHER_MATERIALIZE on", async () => {
+   it("plans the v1 spelling the same as the v2 one", async () => {
       const off = await compile(spelled(QUERY_SHAPED, false), false);
       const on = await compile(spelled(QUERY_SHAPED, false), true);
       expect(rollupsOf(on.compiled)).toEqual(rollupsOf(off.compiled));

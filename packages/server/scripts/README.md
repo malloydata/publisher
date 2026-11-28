@@ -12,6 +12,8 @@ packages. It has three modes; `--help` lists them.
 bun scripts/v1-cutover-conformance.ts --plan-diff \
   --base-publisher <base checkout root> \
   --package <staged fixture package dir> \
+  [--profile storage=<off|write-only|on>,address-dest=<true|false>] \
+  [--allow <accepted rows.json>] \
   --json
 ```
 
@@ -27,12 +29,20 @@ dependencies installed.
 - the planned sources;
 - each source's origin, kind, declaring model path, `sourceEntityId`, compiler
   key, wire `sql`, auto-run table name (with no prior manifest entry),
-  `name=`/`storage=` fields, freshness, refresh and gate classification;
+  `name=`/`storage=` fields, freshness, refresh, `queryMetadata` and the whole
+  gate outcome (classification, `attributed`, `inheritedRowFilter`), its tier,
+  the string reads its build compares, its resolved incremental declaration,
+  and the eligibility marks `gateKept` and `ungated`;
 - `dependsOn` among the sources both plans hold;
 - `refusedSources` by reason;
 - `omittedSources` and `omittedFiles`;
 - the package's warnings, and, when the load fails, its malformed findings, by
-  code, subject and exact message.
+  code, tier, subject and exact message.
+
+Each snapshot also records which sources the package's files declare as
+extensions of others (`source: name is base extend …`, read from the text so it
+is there when the load fails). E1 and E5 are claimed only for an extension, so
+two unrelated sources that compile to one address never pass as E1.
 
 **Output.** With `--json`, stdout is a JSON list of rows, sorted by `sourceID`:
 
@@ -54,21 +64,40 @@ releases. Log lines go to stderr.
 **Classes.** Each difference is one of the changes the native `#@ persist`
 planner is expected to make, or `unexpected`:
 
-| `class`                                  | The expected difference                                                                                                      |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `E1_inherited_only_left_plan`            | a base-only `persist` source whose address a source both plans hold still has                                                |
-| `E2_materialize_on_inherited_planned`    | an `inherited_persist` refusal now planned as a `#(materialize)` chain over its base's table                                 |
-| `E3_shared_address_advisory_gone`        | `persist-incremental-shared-address` gone, where an inherited-only source (an E1) was the other sharer                       |
-| `E4_omission_code_renamed`               | `v1_build_companion_failed` now reported as `persist_companion_failed`                                                       |
-| `E5_not_materializable_on_declarer_only` | a `persist-not-materializable` finding gone from an extension, the load failing on the declaring source either way           |
-| `E6_base_unrefused`                      | a source refused only because a source sharing its table was refused, now planned                                            |
-| `E7_persist_over_materialize_planned`    | a `storage=` `#@ persist` over a `#(materialize)` table, once refused `upstream_table_unusable`, now planned                 |
-| `E8_sql_upstream_stored`                 | a new edge to a persisted `.sql()` source, or a refusal at plan over one                                                     |
-| `E9_preaggregate_warning_text`           | `deprecated-preaggregate-annotation`'s message changed for the same subject                                                  |
-| `unexpected`                             | anything else: a moved address, key, SQL, name or edge, a changed reason, a new or missing finding, a one-sided load failure |
+| `class`                                  | The expected difference                                                                                                                     |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `E1_inherited_only_left_plan`            | a base-only `persist` source that extends a source both plans hold at its address; or a downstream's edge to it that moved to that source   |
+| `E2_materialize_on_inherited_planned`    | an `inherited_persist` refusal now planned as a `#(materialize)` chain over its base's table                                                |
+| `E3_shared_address_advisory_gone`        | `persist-incremental-shared-address` gone for an address an E1 source shared                                                                |
+| `E4_omission_code_renamed`               | `v1_build_companion_failed` now reported as `persist_companion_failed`                                                                      |
+| `E5_not_materializable_on_declarer_only` | a `persist-not-materializable` finding gone from a source that extends a declarer whose finding is unchanged, the load failing either way   |
+| `E6_base_unrefused`                      | a source refused only for another source at its address with the same reason (the refusal's `sharedWith`), which left the plan; now planned |
+| `E7_persist_over_materialize_planned`    | a `storage=` `#@ persist` over a `#(materialize)` table, once refused `upstream_table_unusable`, now planned                                |
+| `E8_sql_upstream_stored`                 | a new edge to a persisted `.sql()` source, or a refusal at plan whose message names one the candidate plans                                 |
+| `E9_preaggregate_warning_text`           | only the text of a `deprecated-preaggregate-annotation` warning changed: same code, subject and tier                                        |
+| `E10_declaring_file_layers`              | a source another file imports whose freshness, `queryMetadata` or gate outcome moved (to its declaring file's `##` layers)                  |
+| `unexpected`                             | anything else: a moved address, key, SQL, name or edge, a changed reason, a new or missing finding, a one-sided load failure                |
 
-**Exit codes:** `0` when every row is an expected class (or there are none), `1`
-when a row is `unexpected`, `2` when the diff could not run: a missing package
+**Only across the planner change.** Each snapshot records `persistLeg`, the
+planner that planned its `#@ persist` sources (`v1`, Malloy core's walk; `v2`,
+the native persist leg). E1 to E10 are accepted only when the base is `v1` and
+the candidate `v2`. On any other pair every difference is `unexpected`, and the
+row's detail names the class it resembles.
+
+**Profiles.** `--profile` is the settings profile both sides plan under:
+`storage=` sets `persist.storageMode` (default `on`), and `address-dest=` sets
+`persist.addressIncludesDestination` (default the deployment's). Both change
+which tables are planned and how they are addressed, so a flip gate runs the
+diff once per profile.
+
+**Hand-accepted rows.** `--allow` names a JSON list of
+`{sourceID, class, detail}`. A row that matches an entry exactly is printed with
+`"accepted": true` and does not fail the diff: a reviewed change that no class
+describes, such as a refusal reason that moved between a pinned release and the
+base commit.
+
+**Exit codes:** `0` when every row is an expected class or accepted (or there are
+none), `1` when a row is `unexpected` and not accepted, `2` when the diff could not run: a missing package
 or checkout, a base whose runner predates `--plan-snapshot`, or a side that
 crashed. The reason is on stderr.
 

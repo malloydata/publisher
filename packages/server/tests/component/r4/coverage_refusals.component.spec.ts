@@ -519,9 +519,9 @@ source: orders is orders_raw extend {
    }, 120_000);
 });
 
-for (const materialize of ["true", "false"]) {
+{
    scenario(
-      `a v1 storage= rollup over a storage= base, PUBLISHER_MATERIALIZE=${materialize}`,
+      "a v1 storage= rollup over a storage= base",
       {
          env: {},
          files: {
