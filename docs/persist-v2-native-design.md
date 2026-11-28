@@ -194,17 +194,19 @@ The function reads only the source's **own** notes, through `declaredNotes` (gov
 `declared_notes.ts`). It reads the shape with core's own predicate: `query_source` or
 `sql_select`, as `isPersistableSourceDef` does.
 
-| Own `#@` notes and resolved route                                                                                                              | Shape        | Owner and outcome                                                                                                                                                             |
-| ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| resolved route declares `persist`, and an own note writes `persist` or a table-changing key (`name`, `storage`, `refresh`, an incremental key) | query-shaped | persist leg                                                                                                                                                                   |
-| the same                                                                                                                                       | table-shaped | malformed `persist-not-materializable`, which fails the load (unchanged)                                                                                                      |
-| `#(materialize)`, and no own note writing the word `persist`                                                                                   | any          | materialize leg (unchanged), whatever other own `#@` keys it carries (`queryMetadata`, `name=`)                                                                               |
-| `#(materialize)` and an own note writing the word `persist`                                                                                    | any          | malformed `materialize-invalid` ("declare one or the other", `plan/materialize_plan.ts:1482-1486`), keyed on the word `persist`, unchanged                                    |
-| own notes write only `queryMetadata`, or nothing; the resolved route does not declare `persist`                                                | any          | not a table: no leg claims it, and it loads unchanged. `queryMetadata` is read off the author's source on live queries (`composeDeclaredQueryMetadata` in `service/model.ts`) |
-| no own table-changing note, and the chain reaches a stored source                                                                              | any          | no table. The source is a chain over that table, served by the served copy re-rooting the stored source in its chain                                                          |
-| own and inherited cannot be told apart                                                                                                         | any          | refused alone, answered live (see decision [D5](#decisions-kyle-2026-11-28))                                                                                                  |
+Rows are tried in order, and the first that matches decides, so one leg owns each `sourceID`.
 
-The last row is the only "genuinely ambiguous" case. It happens when an annotation can be read but
+| Own notes, and the chain                                                                                                                                            | Shape        | Owner and outcome                                                                                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| own `#(materialize)`, and no own `#@` note writing the word `persist`                                                                                               | any          | materialize leg (unchanged). This holds whatever other own `#@` keys it carries (`queryMetadata`, `name=`), even when its chain declares `persist`                            |
+| own `#(materialize)`, and an own `#@` note writing the word `persist`                                                                                               | any          | malformed `materialize-invalid` ("declare one or the other", `plan/materialize_plan.ts:1482-1486`), keyed on the word `persist`, unchanged                                    |
+| no own `#(materialize)`; the chain declares `persist`; an own `#@` note writes `persist` or a table-changing key (`name`, `storage`, `refresh`, an incremental key) | query-shaped | persist leg                                                                                                                                                                   |
+| the same                                                                                                                                                            | table-shaped | malformed `persist-not-materializable`, which fails the load (unchanged)                                                                                                      |
+| own and inherited notes cannot be told apart                                                                                                                        | any          | refused alone, answered live (see decision [D5](#decisions-kyle-2026-11-28))                                                                                                  |
+| no own table-changing note, and the chain reaches a stored source                                                                                                   | any          | no table. The source is a chain over that table, served by the served copy re-rooting the stored source in its chain                                                          |
+| anything else: own notes write only `queryMetadata` or nothing, and no stored source is reached                                                                     | any          | not a table: no leg claims it, and it loads unchanged. `queryMetadata` is read off the author's source on live queries (`composeDeclaredQueryMetadata` in `service/model.ts`) |
+
+The "cannot be told apart" row is the only "genuinely ambiguous" case. It happens when an annotation can be read but
 its notes cannot be attributed to the source's own statement. That is the identity rule in
 `declared_notes.ts`, known limitation 4 in `docs/materialization-v2-plan.md`.
 
@@ -216,10 +218,19 @@ declaring. `tableOwnerOf` therefore needs a three-way attribution from `declared
 source's own statement nor a declaring source's, and a read that throws. A throw no longer counts as
 "declares".
 
-**What makes a source own.** A source is **own**, and so the persist leg's, when both hold:
+**What makes a source own.** The persist test applies only to a source without its own
+`#(materialize)`; a `#(materialize)` source is decided by the first two rows. A source is **own**,
+and so the persist leg's, when both hold:
 
-- its resolved `#@` route declares `persist`. Negations such as `#@ -persist` are read off the
-  resolved route, as `readRouteIfAny` resolves it, never by whether a key is present;
+- its chain declares `persist`, tested with `declares(chain, "@", "persist")` in
+  `plan/declaration.ts`. That is `routeHasKey`, the reader `inheritedPersist` and
+  `notesDeclarePersist` already use. It is Malloy's own parse of the whole route (`parseAsTag`),
+  so a `#@ -persist` is honoured as core honours it, and a line that reads the environment still
+  counts. It is **not** `readRouteIfAny`: `parseRouteTag` (`service/motly.ts`) drops the whole
+  `#@` route when any line has an `@env.` reference. A source with `#@ persist name=@env.X` would
+  then read as not own, never be validated, and load, where v1 fails it
+  (`persistDeclarationProblems` → `ENV_REFERENCE_REASON` → `persist-invalid`). `readRouteIfAny` is
+  used only to read values;
 - an own `#@` note writes `persist` or a key that changes the table: `name`, `storage`, `refresh`
   or an incremental key.
 
@@ -233,8 +244,9 @@ address, so writing it claims no table:
 - a table-shaped source with `#@ queryMetadata.team=…` and no `persist` loads unchanged, and is never
   `persist-not-materializable`;
 - a query-shaped source with only `#@ queryMetadata` gets no table;
-- a `#(materialize)` source with an own `#@ queryMetadata` or `#@ name=` stays the materialize leg's.
-  The "both" row stays keyed on the word `persist`, as `declaresOwnPersist` in
+- a `#(materialize)` source with an own `#@ queryMetadata` or `#@ name=` stays the materialize
+  leg's, even when its chain declares `persist`, because the persist test never applies to it. The
+  "both" row stays keyed on the word `persist`, as `declaresOwnPersist` in
   `plan/materialize_plan.ts` keys it today.
 
 E1's "no own `#@` note" uses this same test: an extension is inherited-only when `tableOwnerOf` does
@@ -518,6 +530,7 @@ build refusal (`run/materialization_service.ts:1360-1363`). The message branches
 | own `#@ persist` on `q extend { dimension: … }` where `q is t -> { … }`                 | persists (query-shaped)                                                                                                                                                                                                                                                                     |
 | own `#@ persist` on `t -> { … } extend { dimension: … }`                                | persists                                                                                                                                                                                                                                                                                    |
 | own `#@ persist` on `conn.sql("…")` (hammer cases 62, 63)                               | persists: it stores the SQL's result                                                                                                                                                                                                                                                        |
+| own `#@ persist` whose line has an `@env.` reference                                    | malformed `persist-invalid`, load fails, message word for word as today (`ENV_REFERENCE_REASON`). Ownership is tested with `declares`, which keeps the line (3.1)                                                                                                                           |
 | own `#@ persist` on a query-shaped source with a parameter                              | a parameter its pipeline reads cannot be left unbound: Malloy does not compile it. One the pipeline does not read plans normally on the database tier, which is correct. On `storage=`, eligibility refuses an unbound one `free_parameter` (`plan/materialization_eligibility.ts:145-160`) |
 | inherited-only `#@ persist` on a table-shaped extend of a table-shaped persisted source | **v1:** a second finding on the extend. **v2:** the finding is on the declaring source only, and the load still fails (expected class E5)                                                                                                                                                   |
 | `#(materialize)` on an unbound parameterized table source                               | today refused `generated_build_failed`, which is a bug. Phase 1 changes it to `free_parameter` and updates this spec                                                                                                                                                                        |
@@ -656,7 +669,9 @@ fleet and re-seeds every incremental source on it.
 
      Phase 2 also adds these corpus cases: a parameterized source (3.2, step 3); an extension with an
      own `#@ name=x` and no `persist` word (3.1); a table-shaped source with `#@ queryMetadata`, which
-     loads unchanged; a `#(materialize)` source with an own `#@ queryMetadata`, which is unchanged;
+     loads unchanged; a `#(materialize)` source with an own `#@ queryMetadata`, which is unchanged; an
+     own `#@ persist` whose line has an `@env.` reference, which still fails the load as
+     `persist-invalid`, word for word;
      and a dot-directory declaring file (3.2).
 
    - **Chained-build parity** (`plan/persist_chained_build_parity.spec.ts`). As built, it checks 43
