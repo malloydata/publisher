@@ -15,23 +15,23 @@ This file covers the question to answer **before** any annotation is written: is
 
 1. **Aggregates and metadata only, never rows.** Every query you run to estimate returns counts, sums or catalog facts. Never `select:` rows, sample rows or copy data down to look at it: the data you are sizing may be data you are not allowed to hold. An estimate query that returns more than one row is a smell; reshape it into one row of filtered aggregates.
 2. **One scan, many filtered `count()`s.** One query with ten `count() { where: … }` clauses costs about one scan; ten queries cost ten. Put every filter you want measured in one query.
-3. **No `count(distinct …)` on a first pass.** On a large fact it is the usual timeout. Use `count()` at a grain (a `group_by` row count of a one-row query over it), or narrow to one entity first. Reach for a distinct count only once a cheaper number says it is worth it.
+3. **No `count(distinct …)` on a first pass.** On a large fact it is the usual timeout. Count the groups at a grain in one row instead, `run: f -> { group_by: a, b } -> { aggregate: groups is count() }`, or narrow to one entity first. Reach for a distinct count only once a cheaper number says it is worth it.
 4. **Apply nothing without approval.** Estimating ends with a table shown to the user. No annotation, model edit or build happens until they approve it (below).
 
 ## Where the numbers come from
 
 | Fact | From | Method to label it with |
 |---|---|---|
-| Row count, bytes, last modified of a base table | `search_database_schema` with `tableName` (its table stats) | `catalog` (from the warehouse's metadata), `counted`, `sampled` or `host`, as the response says, with its `asOf` and any band. Postgres's `reltuples` is approximate; BigQuery's count is exact |
+| Row count, bytes, last modified of a base table | `search_database_schema` with `tableName` (its table stats) | `catalog` (from the warehouse's metadata), `counted`, `sampled`, `history` or `host`, as the response says, with its `asOf` and any band. Postgres's `reltuples` is approximate; BigQuery's count is exact |
 | A column's native type and collation; the database default collation | `search_database_schema` with `tableName` (its column metadata) | as the response says. A connection that cannot answer returns `unsupported` with a reason: say that, do not guess |
 | Rows at a grain, filter selectivity, per-entity rows, fan-out | `execute_query` aggregates over the model's own sources | `counted`, with the filter it ran under |
 | Which queries a table would serve, and which it would not | the path reports of the author's own queries, run against the local server with simulation on (`SKILL.md` § Validate before publish) | `simulated`: the router's real decision over placeholder tables |
 | A source's fate (refused, would build, would serve) and its facts | the per-source materialization summary the local server returns on reload and status | each fact carries `basis`: `exact`, `predicted` or `not_knowable_locally` |
 | Key uniqueness (behind an inlined `join_many`, a key-dependent rollup) | the summary's fact: simulation runs one aggregate per key, `count()` against `count(distinct key)`. Run the same yourself only for a key it did not judge, after the first pass | `predicted`; a real build confirms it |
-| Build cost | bytes the build reads, from table stats, as an upper bound | `predicted`, wide band. There is no SQL cost estimate yet, and through a proxy connection `conn.sql()` and table functions (such as a warehouse's job history) are unreachable, so this band is the honest number |
+| Build cost | bytes the build reads, from table stats, as an upper bound | `predicted`, wide band. There is no SQL cost estimate yet, and a proxy connection may not allow `conn.sql()` or table functions (such as a warehouse's job history), so this band is the honest number |
 | Query frequency, cost basis (per byte, per slot, per hour) | the author | `stated by the author`. Ask; never invent a workload |
 
-<!-- PENDING: `search_database_schema` with `tableName` returning column metadata and table stats is being added in a parallel PR. The simulated path reports and the per-source summary come from simulation mode (`materialize.simulate`) and `materializationSummary`, neither merged. This skill must merge with or after them. -->
+<!-- PENDING: `search_database_schema` with `tableName` returning column metadata and table stats is being added in a parallel PR. The simulated path reports, predicted facts and `measuredOn` come from simulation mode (`materialize.simulate`), not merged. This skill must merge with or after them. The materialization summary itself is merged. -->
 
 A fact you could not get goes in the table as `not measured`, with the reason ("views report no size", "the proxy cannot run table functions", "collation `unsupported` on this connection", "population count timed out"). The gaps are load-bearing: a reader who does not know them over-trusts the numbers.
 
@@ -54,7 +54,7 @@ The instinct on a slow model is to materialize the biggest table. Design from me
    ```
 
    Expect filters that remove nothing (defensive guards: do not count them as scope reduction), filters that look selective and are not (a 50/50 split halves a table, rarely enough), and filters that cut 100× to 1000× (the ones worth a table). Selectivity is not a constant: measure a filter in each combination the model applies it.
-4. **Grain census.** Group the fact by the dimensions a candidate rollup or source would keep, and count the groups, once for one entity and once for the population. Annotate each grain with which queries read it. Volume and demand are often inversely related: deep multi-axis grains hold most rows and serve few queries, coarse grains serve most queries and hold a rounding error.
+4. **Grain census.** Count the groups at the grain a candidate rollup or source would keep, in one row (`run: orders -> { group_by: region, order_month } -> { aggregate: groups is count() }`), once for one entity and once for the population. Annotate each grain with which queries read it. Volume and demand are often inversely related: deep multi-axis grains hold most rows and serve few queries, coarse grains serve most queries and hold a rounding error.
 5. **Fan-out census**, for each `join_many` a candidate would inline (`inline=["j"]`): the pair count over the parent's row count. Measure the population rate (what share of parents have any children, per discriminator value) and the distribution separately; they can point in opposite directions.
 
 ## The narrow-table rule
@@ -67,7 +67,7 @@ A table that holds fewer rows than its source (a selective extension, a pinned s
 | type 17 and period 1 | region | every region at that exact pin |
 | nothing: the caller picks the type | type, and everything else | you cannot narrow on type at all |
 
-Test it, do not reason about it: for each narrow candidate, run a query that varies a caller-controlled filter toward a value you suspect is missing, and check it returns rows. `#(materialize)` on a source with its own `where:` follows this rule by construction (the table holds exactly the source's rows); the rule bites when a *new* narrow source is proposed, which is a shape change (tier 2 below).
+Test it, do not reason about it: for each narrow candidate, run one aggregate that varies a caller-controlled filter toward a value you suspect is missing, `count() { where: period_id = 4 }`, and check the count is above 0. `#(materialize)` on a source with its own `where:` follows this rule by construction (the table holds exactly the source's rows); the rule bites when a *new* narrow source is proposed, which is a shape change (tier 2 below).
 
 ## Two tiers of candidate
 
