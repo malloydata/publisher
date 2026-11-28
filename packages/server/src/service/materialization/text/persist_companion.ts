@@ -92,7 +92,10 @@ export function authorLineOf(companionLine: number): number {
 
 /** Why `note` cannot be copied above a build source, or undefined. */
 function noteProblem(note: string): string | undefined {
-   if (/[\r\n]/.test(note)) return "its #@ chain holds a line spanning lines";
+   // A note's text carries the line break that ends it.
+   if (/[\r\n]/.test(note.replace(/\r?\n$/, ""))) {
+      return "its #@ chain holds a line spanning lines";
+   }
    if (!note.trimStart().startsWith("#@")) {
       return "its #@ chain holds a line that is not a #@ line";
    }
