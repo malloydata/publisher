@@ -211,6 +211,7 @@ describe("diffPlans", () => {
             sourceID: "s2",
             class: "E5_not_materializable_on_declarer_only",
             detail: expect.any(String),
+            digest: expect.stringMatching(/^[0-9a-f]{64}$/),
          },
       ]);
    });
@@ -254,38 +255,130 @@ describe("diffPlans", () => {
       expect(classes(diffPlans(base, snapshot()))).toEqual(["unexpected"]);
    });
 
-   it("E10: an imported source's freshness, queryMetadata or gate moved to its declaring file's layers", () => {
-      const moved = (over: Partial<SnapshotSource>, importedFiles: string[]) =>
-         classes(
+   describe("E10", () => {
+      // `m.malloy` declares `base`; `i.malloy` imports it. Their `##` layers
+      // for a fact are equal unless a case says otherwise.
+      const moved = (
+         over: Partial<SnapshotSource>,
+         layers: Partial<Record<"freshness" | "queryMetadata", string>> = {},
+         imports: Record<string, string[]> = { "i.malloy": ["m.malloy"] },
+         before: Partial<SnapshotSource> = {},
+      ) => {
+         const files = {
+            imports,
+            layers: {
+               "m.malloy": { freshness: "", queryMetadata: "" },
+               "i.malloy": {
+                  freshness: layers.freshness ?? "",
+                  queryMetadata: layers.queryMetadata ?? "",
+               },
+            },
+         };
+         return classes(
             diffPlans(
-               snapshot({ importedFiles }),
                snapshot({
-                  importedFiles,
+                  ...files,
                   sources: {
-                     "base@<pkg>/m.malloy": source({ name: "base", ...over }),
+                     "base@<pkg>/m.malloy": source({ name: "base", ...before }),
+                  },
+               }),
+               snapshot({
+                  ...files,
+                  sources: {
+                     "base@<pkg>/m.malloy": source({
+                        name: "base",
+                        ...before,
+                        ...over,
+                     }),
                   },
                }),
             ),
          );
-      expect(moved({ freshness: { maxAge: "1d" } }, ["m.malloy"])).toEqual([
-         "E10_declaring_file_layers",
-      ]);
-      expect(moved({ queryMetadata: { team: "x" } }, ["m.malloy"])).toEqual([
-         "E10_declaring_file_layers",
-      ]);
-      expect(
-         moved({ gate: { classification: "rejected", attributed: false } }, [
-            "m.malloy",
-         ]),
-      ).toEqual(["E10_declaring_file_layers"]);
-      // Not imported anywhere: the same move is unexpected.
-      expect(moved({ freshness: { maxAge: "1d" } }, [])).toEqual([
-         "unexpected",
-      ]);
-      // An address is never a layer.
-      expect(moved({ sourceEntityId: "9".repeat(64) }, ["m.malloy"])).toEqual([
-         "unexpected",
-      ]);
+      };
+      const IMPORTER_FRESHNESS = { freshness: '## freshness.window="1h"' };
+
+      it("a freshness or queryMetadata move where an importer's layer differs from the declaring file's", () => {
+         expect(
+            moved(
+               { freshness: { window: "1h" } },
+               IMPORTER_FRESHNESS,
+               undefined,
+               { freshness: { window: "24h" } },
+            ),
+         ).toEqual(["E10_declaring_file_layers"]);
+         expect(
+            moved(
+               { queryMetadata: { team: "x" } },
+               { queryMetadata: "## queryMetadata.team=y" },
+            ),
+         ).toEqual(["E10_declaring_file_layers"]);
+      });
+
+      it("not when no importer's layer text differs, or nothing imports the file", () => {
+         expect(
+            moved({ freshness: { window: "1h" } }, {}, undefined, {
+               freshness: { window: "24h" },
+            }),
+         ).toEqual(["unexpected"]);
+         expect(
+            moved(
+               { freshness: { window: "1h" } },
+               IMPORTER_FRESHNESS,
+               {},
+               {
+                  freshness: { window: "24h" },
+               },
+            ),
+         ).toEqual(["unexpected"]);
+      });
+
+      it("never a loosening: a longer or dropped window, or a staler fallback", () => {
+         for (const [before, after] of [
+            [{ window: "1h" }, { window: "24h" }],
+            [{ window: "1h" }, null],
+            [
+               { window: "1h", fallback: "live" },
+               { window: "1h", fallback: "stale_ok" },
+            ],
+            [{ window: "1h", fallback: "fail" }, { window: "1h" }],
+            [{ window: "soon" }, { window: "1h" }],
+         ]) {
+            expect(
+               moved({ freshness: after }, IMPORTER_FRESHNESS, undefined, {
+                  freshness: before,
+               }),
+            ).toEqual(["unexpected"]);
+         }
+      });
+
+      it("never a gate move, however the layers differ", () => {
+         expect(
+            moved(
+               {
+                  gate: {
+                     classification: "ungated",
+                     attributed: false,
+                     inheritedRowFilter: false,
+                  },
+               },
+               { freshness: "x", queryMetadata: "y" },
+               undefined,
+               {
+                  gate: {
+                     classification: "row_level",
+                     attributed: true,
+                     inheritedRowFilter: true,
+                  },
+               },
+            ),
+         ).toEqual(["unexpected"]);
+      });
+
+      it("never an address", () => {
+         expect(
+            moved({ sourceEntityId: "9".repeat(64) }, IMPORTER_FRESHNESS),
+         ).toEqual(["unexpected"]);
+      });
    });
 
    it("E7: a storage= persist over a #(materialize) table, now planned", () => {
@@ -482,6 +575,39 @@ describe("each expected class holds to its definition", () => {
       expect(classes(rows)).toEqual(["unexpected"]);
    });
 
+   it("E1: an extension declared in another file it does not import does not count", () => {
+      const sources = {
+         "base@<pkg>/a.malloy": source({ name: "base", modelPath: "a.malloy" }),
+         "ext@<pkg>/b.malloy": source({ name: "ext", modelPath: "b.malloy" }),
+      };
+      const kept = { "base@<pkg>/a.malloy": sources["base@<pkg>/a.malloy"] };
+      // `ext is base` is declared in c.malloy; b.malloy imports nothing.
+      const unrelated = { "c.malloy#ext": "base" };
+      expect(
+         classes(
+            diffPlans(
+               snapshot({ sources, declarations: unrelated, imports: {} }),
+               snapshot({
+                  sources: kept,
+                  declarations: unrelated,
+                  imports: {},
+               }),
+            ),
+         ),
+      ).toEqual(["unexpected"]);
+      // Declared in b.malloy, extending a.malloy's `base`, which it imports.
+      const own = { "b.malloy#ext": "base" };
+      const imports = { "b.malloy": ["a.malloy"] };
+      expect(
+         classes(
+            diffPlans(
+               snapshot({ sources, declarations: own, imports }),
+               snapshot({ sources: kept, declarations: own, imports }),
+            ),
+         ),
+      ).toEqual(["E1_inherited_only_left_plan"]);
+   });
+
    it("E5: losing a finding on a source that extends no kept declarer is unexpected", () => {
       const f = (s: string) => ({
          code: "persist-not-materializable",
@@ -626,26 +752,47 @@ describe("the planner pairing", () => {
 });
 
 describe("hand-accepted rows", () => {
-   it("marks a row an entry matches exactly as accepted, and only that row", () => {
-      const rows = [
-         {
-            sourceID: "a",
-            class: "unexpected" as const,
-            detail: "reason moved",
-         },
-         {
-            sourceID: "b",
-            class: "unexpected" as const,
-            detail: "reason moved",
-         },
-      ];
-      const marked = withAccepted(rows, [
-         { sourceID: "a", class: "unexpected", detail: "reason moved" },
-         { sourceID: "b", class: "unexpected", detail: "another text" },
-      ]);
-      expect(marked.map((r) => r.accepted ?? false)).toEqual([true, false]);
-      expect(onlyExpectedOrAccepted(marked)).toBe(false);
-      expect(onlyExpectedOrAccepted(marked.slice(0, 1))).toBe(true);
+   const moved = (sql: string) =>
+      diffPlans(
+         snapshot(),
+         snapshot({
+            sources: { "base@<pkg>/m.malloy": source({ name: "base", sql }) },
+         }),
+      );
+
+   it("matches the package, sourceID, class and digest exactly, and only that row", () => {
+      const rows = moved("SELECT 2");
+      const [row] = rows;
+      const accept = {
+         package: "pd",
+         sourceID: row.sourceID,
+         class: row.class,
+         digest: row.digest!,
+      };
+      expect(withAccepted(rows, [accept], "pd")[0].accepted).toBe(true);
+      expect(onlyExpectedOrAccepted(withAccepted(rows, [accept], "pd"))).toBe(
+         true,
+      );
+      // Another fixture's row of the same `<pkg>` sourceID.
+      expect(withAccepted(rows, [accept], "other")[0].accepted).toBeUndefined();
+      expect(
+         onlyExpectedOrAccepted(withAccepted(rows, [accept], "other")),
+      ).toBe(false);
+   });
+
+   it("a different change whose cut detail is the same does not match", () => {
+      const prefix = `SELECT ${"x, ".repeat(60)}`;
+      const one = moved(`${prefix} 1`);
+      const two = moved(`${prefix} 2`);
+      expect(one[0].detail).toBe(two[0].detail);
+      expect(one[0].digest).not.toBe(two[0].digest);
+      const accept = {
+         package: "pd",
+         sourceID: one[0].sourceID,
+         class: one[0].class,
+         digest: one[0].digest!,
+      };
+      expect(withAccepted(two, [accept], "pd")[0].accepted).toBeUndefined();
    });
 });
 
@@ -716,8 +863,10 @@ describe("runPlanDiff", () => {
          expect(result.rows).toEqual([]);
          expect(result.exitCode).toBe(0);
          expect(result.base.version).toBe(result.candidate.version);
-         // Not vacuous: both sides planned the package's sources.
-         expect(result.base.sources).toBeGreaterThanOrEqual(3);
+         // Not vacuous: both sides planned the package's sources (the
+         // persisted source and the materialized one; the extension that
+         // only inherits #@ persist has no table of its own).
+         expect(result.base.sources).toBeGreaterThanOrEqual(2);
          expect(result.candidate.sources).toBe(result.base.sources);
       },
       { timeout: 120000 },

@@ -57,11 +57,11 @@ const USAGE = `usage:
       Plan the package with the base Publisher checkout at <root> and with this
       one, and class each difference (E1..E10 expected from a v1 to a v2 planner, or unexpected). Exits 0
       when only expected classes differ, 1 on an unexpected difference, 2 when
-      the diff could not run. --json prints a list of {sourceID, class, detail}.
+      the diff could not run. --json prints a list of {sourceID, class, detail, digest}.
       --profile is the settings profile both sides plan under (default
-      storage=on). --allow names a JSON list of {sourceID, class, detail} rows
-      accepted by hand: an exactly matching row is marked accepted and does
-      not fail the diff.
+      storage=on). --allow names a JSON list of {package, sourceID, class,
+      digest} rows accepted by hand (digest as a row prints it): an exactly
+      matching row is marked accepted and does not fail the diff.
   bun scripts/v1-cutover-conformance.ts --plan-snapshot --package <dir> --stage <dir> [--profile <p>]
       Print this checkout's build plan of the package as JSON (one side of a
       plan-diff).
@@ -117,13 +117,14 @@ async function planDiffMode(): Promise<never> {
          !accepted.every(
             (a) =>
                a &&
+               typeof a.package === "string" &&
                typeof a.sourceID === "string" &&
                typeof a.class === "string" &&
-               typeof a.detail === "string",
+               typeof a.digest === "string",
          )
       ) {
          throw new Error(
-            'the --allow file must be a JSON list of { "sourceID", "class", "detail" }',
+            'the --allow file must be a JSON list of { "package", "sourceID", "class", "digest" }',
          );
       }
       result = await runPlanDiff({

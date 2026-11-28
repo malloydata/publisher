@@ -58,13 +58,14 @@ export interface PersistSelection {
 }
 
 /**
- * The sources of the file at `href` the persist leg owns, and the findings
- * selection raises there, read in that file's compile (`contents`).
- * `modelPath` is the file's package-relative path, which names findings.
+ * The sources of one file the persist leg owns, and the findings selection
+ * raises there, read in that file's compile (`contents`). `inFile` says
+ * whether a declaring URL is that file; `modelPath` is the file's
+ * package-relative path, which names findings.
  */
 export function selectPersistSources(
    contents: Readonly<Record<string, unknown>>,
-   href: string,
+   inFile: (url: string) => boolean,
    modelPath: string,
 ): PersistSelection {
    const selected: SelectedPersistSource[] = [];
@@ -79,7 +80,7 @@ export function selectPersistSources(
       const sourceID = def.sourceID;
       if (typeof sourceID !== "string" || def.type === "query") continue;
       const at = splitSourceID(sourceID);
-      if (!at || at.url !== href || at.name !== name || seen.has(sourceID)) {
+      if (!at || !inFile(at.url) || at.name !== name || seen.has(sourceID)) {
          continue;
       }
       seen.add(sourceID);

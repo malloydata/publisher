@@ -44,6 +44,9 @@ const GOLDENS = path.resolve(
    "../../../../tests/goldens/materialization/corpus",
 );
 
+/** An address or compiler key the planner could not compute. */
+const UNKEYABLE = "<unkeyable>";
+
 /** One source's recorded addressing. */
 interface Recorded {
    address: string;
@@ -85,6 +88,17 @@ function recordedPersist(stem: string): Map<string, Recorded> | undefined {
       if (sourceID) current = { sourceID };
       const address = /^-- sourceEntityId: ([0-9a-f]+)$/.exec(line)?.[1];
       if (address) current.address = address;
+      // A source the goldens record as unkeyable has no address or key.
+      if (/^-- unkeyable: /.test(line) && current.sourceID) {
+         if (kinds[current.sourceID] === "persist") {
+            out.set(current.sourceID, {
+               address: UNKEYABLE,
+               key: UNKEYABLE,
+               modelPath: plan.internal?.sourceModelPaths?.[current.sourceID],
+            });
+         }
+         current = {};
+      }
       const key = /^-- compiler key: ([0-9a-f]+)/.exec(line)?.[1];
       if (key && current.sourceID && current.address) {
          if (kinds[current.sourceID] === "persist") {
@@ -99,9 +113,6 @@ function recordedPersist(stem: string): Map<string, Recorded> | undefined {
    }
    return out;
 }
-
-/** An address or compiler key the planner could not compute. */
-const UNKEYABLE = "<unkeyable>";
 
 afterAll(closeCorpus);
 useMaterializationOn();
@@ -173,9 +184,8 @@ describe("#@ persist address parity over the hammer corpus", () => {
                      }
                   }
                }
-               for (const [sourceID, got] of planned) {
-                  // The goldens record an unkeyable source with no address.
-                  if (!recorded.has(sourceID) && got.address !== UNKEYABLE) {
+               for (const sourceID of planned.keys()) {
+                  if (!recorded.has(sourceID)) {
                      moved.push(`${stem} ${sourceID}: planned, not recorded`);
                   }
                }

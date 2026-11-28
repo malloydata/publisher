@@ -118,7 +118,8 @@ source: b__persist is b
       const out = persistCompanionText(
          "",
          [
-            { sourceName: "ok", notes: ["#@ persist"] },
+            // A compiled note's text ends with its line break.
+            { sourceName: "ok", notes: ["#@ persist\n"] },
             { sourceName: "x", notes: ["#@ persist"] },
             { sourceName: "y", notes: ["#@ persist\n#@ name=z"] },
             { sourceName: "w", notes: ["# doc", "#@ persist"] },
