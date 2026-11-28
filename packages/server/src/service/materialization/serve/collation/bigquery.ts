@@ -317,6 +317,17 @@ export class BigQueryCatalog {
       return this.refused;
    }
 
+   /**
+    * Whether a project-wide region read so far listed more than
+    * {@link MAX_PROJECT_DATASETS} collated datasets, so proved nothing.
+    */
+   private overflowed = false;
+
+   /** Whether a project-wide region read so far listed too many datasets to prove anything. */
+   get projectReadOverflowed(): boolean {
+      return this.overflowed;
+   }
+
    constructor(
       /** The reads of one runtime and bind, which the caller keeps. */
       private readonly reads: Map<string, Promise<unknown>>,
@@ -367,7 +378,10 @@ export class BigQueryCatalog {
             if (isAccessDenied(err)) this.refused = true;
             return undefined;
          }
-         if (r === undefined) return undefined;
+         if (r === undefined) {
+            this.overflowed = true;
+            return undefined;
+         }
          for (const d of r) out.add(d);
       }
       return out;

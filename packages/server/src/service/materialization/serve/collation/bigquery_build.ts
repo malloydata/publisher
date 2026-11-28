@@ -27,7 +27,9 @@ import {
  * definition reads, judged from the catalog ({@link bigqueryCollatedPaths}),
  * complete or not at all. The project-wide region views are read first
  * (which needs the project's `bigquery.tables.list`); when they are refused
- * the caller ({@link isAccessDenied}, a dataset-scoped account) and every
+ * the caller ({@link isAccessDenied}, a dataset-scoped account), or read
+ * whole but prove nothing of the tables (more collated datasets than one read
+ * proves, or a table the project-wide read does not list), and every
  * table is known up front, each dataset those tables are in is read in its
  * own `INFORMATION_SCHEMA` instead, which a dataset's READER may read, up to
  * {@link MAX_DATASET_READS} of them. Author SQL, which may read any dataset,
@@ -237,9 +239,18 @@ async function bigqueryCollatedPaths(args: {
          return { known: true, collated, catalog };
       };
       const wide = await regionWide();
+      // The project-wide read refused the caller, or read whole but could
+      // prove nothing of these tables (too many collated datasets, or a
+      // table it does not list): each dataset's own read proves them on its
+      // own. A failed or transient read is not retried this way.
+      const structural =
+         !wide.known &&
+         (wide.unread.reason === "table_not_listed" ||
+            (wide.unread.reason === "project_unread" &&
+               catalog.projectReadOverflowed));
       if (
          !wide.known &&
-         catalog.projectReadDenied &&
+         (catalog.projectReadDenied || structural) &&
          new Set(placed.map((t) => t.dataset)).size <= args.datasetReadLimit
       ) {
          at = {};
