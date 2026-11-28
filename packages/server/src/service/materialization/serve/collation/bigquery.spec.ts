@@ -56,8 +56,14 @@ interface Catalog {
     * "none" when it lists no dataset; absent, the client cannot be reached.
     */
    listed?: string;
-   /** Each project's datasets that hold a collated column, or a failure. */
-   projects?: Record<string, string[] | "fail">;
+   /**
+    * Each project's datasets that hold a collated column, or a failure:
+    * `fail`, refused for want of a permission (a 403 whose reason is
+    * `accessDenied`, as BigQuery answers a dataset-scoped account);
+    * `fail_bare`, an "Access Denied" naming no reason; `rate_limited`, a 403
+    * whose reason is `rateLimitExceeded`.
+    */
+   projects?: Record<string, string[] | "fail" | "fail_bare" | "rate_limited">;
    /** Tables (`dataset.table`) a project-wide read does not see. */
    unseen?: string[];
    /** Tables (`dataset.table`) a dataset's own read does not see. */
@@ -140,7 +146,19 @@ function stubBigQuery(catalog: Catalog): {
          regions.push(region[2]);
          const project = region[1];
          const collated = catalog.projects?.[project] ?? [];
-         if (collated === "fail") throw new Error("Access Denied");
+         if (collated === "fail") {
+            throw Object.assign(new Error("Access Denied"), {
+               code: 403,
+               errors: [{ reason: "accessDenied" }],
+            });
+         }
+         if (collated === "fail_bare") throw new Error("Access Denied");
+         if (collated === "rate_limited") {
+            throw Object.assign(new Error("Exceeded rate limits"), {
+               code: 403,
+               errors: [{ reason: "rateLimitExceeded" }],
+            });
+         }
          if (sql.includes(".TABLES")) {
             const wanted = [...sql.matchAll(/'([^']+)'/g)].map((m) => m[1]);
             const held = Object.entries(TABLES[project] ?? {}).flatMap(
@@ -1369,6 +1387,42 @@ describe("a BigQuery build's unproved read, as its column contract records it", 
          reason: "",
          compare: "exact",
          unread: false,
+      });
+   });
+
+   it("leaves a 403 for a rate limit or a quota unread, and reads no dataset for it", async () => {
+      const limited = await recorded(
+         { location: "US", projects: { proj: "rate_limited" } },
+         "authored",
+      );
+      expect(limited).toEqual({
+         reason: "project_unread",
+         compare: "none",
+         unread: true,
+      });
+      expect(
+         await recorded(
+            { location: "US", projects: { proj: "rate_limited" } },
+            "plain",
+         ),
+      ).toEqual({
+         reason: "table_types_unread",
+         compare: "none",
+         unread: true,
+      });
+   });
+
+   it("reads each dataset after an Access Denied that names no reason, but leaves what it cannot prove unread", async () => {
+      const BARE: Catalog = { location: "US", projects: { proj: "fail_bare" } };
+      expect(await recorded(BARE, "plain")).toEqual({
+         reason: "",
+         compare: "exact",
+         unread: false,
+      });
+      expect(await recorded(BARE, "authored")).toEqual({
+         reason: "project_unread",
+         compare: "none",
+         unread: true,
       });
    });
 });

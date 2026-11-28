@@ -43,7 +43,6 @@ import { readTableCollations, readTableColumns } from "./database_column_read";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import { liveCollationReads, readsCollations } from "./warehouse_sql";
 import { ContractCaptureFailedError } from "../../../errors";
-import { classifyBuildError } from "./build_failure_class";
 
 type ReadConnection = Pick<Connection, "runSQL" | "dialectName">;
 
@@ -205,6 +204,11 @@ export async function storageContract(args: {
    schema: readonly { name?: string; type?: string }[];
    collations: TableCollations | undefined;
    stackedOn?: readonly (ManifestEntry | undefined)[];
+   /**
+    * Beside `stackedOn`, by position: whether each table's source is on a
+    * dialect whose collations are read; undefined when not known.
+    */
+   stackedOnReadsCollations?: readonly (boolean | undefined)[];
    live?: (columns: string[]) => Promise<Map<string, Collation>>;
    /** The Malloy type the build source declares for each column. */
    declared?: readonly { name: string; type: string }[];
@@ -255,6 +259,7 @@ export async function storageContract(args: {
             args.stackedOn.map((e, i) => ({
                contract: contracts[i],
                sourceEntityId: e?.sourceEntityId ?? "",
+               sourceReadsCollations: args.stackedOnReadsCollations?.[i],
             })),
          ),
          producer: SERVER_VERSION,
@@ -320,6 +325,12 @@ export function liveCollationsOf(
     * BigQuery's strings compare unknown.
     */
    bigqueryBinary?: () => Promise<boolean | "unread">,
+   /**
+    * Whether a failed read of another dialect fails the same way on every
+    * retry (the run's `classifyBuildError` answering false), so its `none`
+    * is settled rather than unread. Absent, every failure is unread.
+    */
+   failsEveryRetry?: (err: unknown) => boolean,
 ): (columns: string[]) => Promise<Map<string, Collation>> {
    return async (columns) => {
       if (
@@ -333,7 +344,7 @@ export function liveCollationsOf(
          const judged: Collation = binary ? "binary" : "unknown";
          return new Map(columns.map((c) => [c, judged]));
       }
-      return liveCollations(connection, sql, columns);
+      return liveCollations(connection, sql, columns, failsEveryRetry);
    };
 }
 
@@ -341,14 +352,16 @@ export function liveCollationsOf(
  * How each of `columns` compares where live reads `sql` (the build's own
  * warehouse SQL), read without running it (`liveCollationReads`). Unknown
  * for a dialect whose collation is not read there, and for a read that
- * fails in a way every retry fails too ({@link classifyBuildError}: a
- * rejected credential, the warehouse's own error for a statement wrong in
- * itself); none of them, so each reads as unread, for any other failure.
+ * fails in a way every retry fails too (`failsEveryRetry`: a rejected
+ * credential, a missing privilege, the warehouse's own error for a
+ * statement wrong in itself); none of them, so each reads as unread, for
+ * any other failure.
  */
 async function liveCollations(
    connection: ReadConnection,
    sql: string,
    columns: readonly string[],
+   failsEveryRetry: ((err: unknown) => boolean) | undefined,
 ): Promise<Map<string, Collation>> {
    if (columns.length === 0) return new Map();
    const reads = liveCollationReads(connection.dialectName, sql, columns);
@@ -363,7 +376,7 @@ async function liveCollations(
       }
       return reads.judge(results);
    } catch (err) {
-      return classifyBuildError(err) === false
+      return failsEveryRetry?.(err)
          ? new Map(columns.map((c) => [c, "unknown" as const]))
          : new Map();
    }

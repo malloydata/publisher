@@ -86,6 +86,7 @@ import {
 } from "./database_column_read";
 import { readStoredEntries, type StoredTableSite } from "./stored_table_read";
 import { liveCollationsOf } from "./column_contract_capture";
+import { classifyBuildError } from "./build_failure_class";
 import {
    type BigQueryBuildUnread,
    bigqueryUnreadMayRead,
@@ -1013,6 +1014,7 @@ export async function buildSource(
                     buildSQL,
                  )
                : undefined,
+            (err) => classifyBuildError(err) === false,
          ),
       });
       return withExtensionReuse(built, planFacts, persistSource.sourceID);

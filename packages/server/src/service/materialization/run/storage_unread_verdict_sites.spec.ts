@@ -52,10 +52,31 @@ const GROUPS_CAT: StringReads = {
    reads: [{ upstream: UP, names: ["cat"], need: "equality" }],
 };
 
-function context(entry: ManifestEntry) {
+function context(entry: ManifestEntry, upstreamDialect?: string) {
    return {
       params: {
-         persistSource: { name: "down", sourceID: "down@m.malloy" },
+         persistSource: {
+            name: "down",
+            sourceID: "down@m.malloy",
+            // The model it compiles in, holding its upstream's def.
+            ...(upstreamDialect
+               ? {
+                    _model: {
+                       _modelDef: {
+                          contents: {
+                             up: {
+                                type: "table",
+                                name: "up",
+                                sourceID: UP,
+                                dialect: upstreamDialect,
+                                fields: [],
+                             },
+                          },
+                       },
+                    },
+                 }
+               : {}),
+         },
          environment: {
             chainBuildText: () => ({ declined: "not reached" }),
          },
@@ -77,18 +98,21 @@ const strategy = () =>
    });
 
 /** The error each stacking site throws over `entry`. */
-async function failures(entry: ManifestEntry): Promise<unknown[]> {
+async function failures(
+   entry: ManifestEntry,
+   upstreamDialect?: string,
+): Promise<unknown[]> {
    const s = strategy();
    const out: unknown[] = [];
    for (const run of [
       () =>
-         s.stackRollupOnStoredBase(context(entry), {
+         s.stackRollupOnStoredBase(context(entry, upstreamDialect), {
             baseSourceID: UP,
             baseName: "up",
             entry,
          } as never),
       () =>
-         s.buildInDestination(context(entry), {
+         s.buildInDestination(context(entry, upstreamDialect), {
             upstreams: [
                {
                   sourceID: UP,
@@ -141,6 +165,21 @@ describe("a rollup over its stored base, and a view over upstreams in its destin
             "it groups or compares 'cat', which its upstream's table records " +
                "as compared unlike live",
          );
+      }
+   });
+
+   it("judge an old contract's none by its upstream source's dialect: unread where collations are read, refused where none are", async () => {
+      const old = () => {
+         const entry = upstream({});
+         (entry.contract as { producer?: string }).producer = "0.18.4";
+         return entry;
+      };
+      for (const err of await failures(old(), "postgres")) {
+         expect(err).toBeInstanceOf(UpstreamContractUnreadError);
+      }
+      for (const err of await failures(old(), "snowflake")) {
+         expect(err).toBeInstanceOf(ChainedShapeNotCarriedError);
+         expect((err as Error).message).toContain("compared unlike live");
       }
    });
 });

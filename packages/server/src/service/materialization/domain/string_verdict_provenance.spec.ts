@@ -32,6 +32,7 @@ import {
 } from "./column_contract";
 import { stringReadsRefusal, stringReadsVerdict } from "./string_reads";
 import { liveCollationsOf } from "../run/column_contract_capture";
+import { classifyBuildError } from "../run/build_failure_class";
 
 const NAME = { name: "permission", nativeType: "VARCHAR", isString: true };
 const N = { name: "n", nativeType: "BIGINT", isString: false };
@@ -239,7 +240,14 @@ describe("an old contract's none, recorded before compareFrom was", () => {
          ),
       ).toBe(false);
       // Not a whole version: no Publisher release writes it.
-      for (const producer of ["0.18.4-", "0.18.4junk", "publisher 0.18.4"]) {
+      for (const producer of [
+         "0.18.4-",
+         "0.18.4junk",
+         "publisher 0.18.4",
+         "0.018.4",
+         "00.18.4",
+         "0.18.04",
+      ]) {
          expect(
             stringVerdictUnread(contractOf("none", { producer }), "permission"),
          ).toBe(false);
@@ -447,23 +455,36 @@ describe("a build's live read, as its contract records it", () => {
             throw new Error(message);
          },
       });
+      // As a build asks it: settled when the run's classifier says every
+      // retry fails the same way.
+      const asBuilt = (message: string) =>
+         liveCollationsOf(
+            failing(message) as never,
+            "SELECT 1",
+            undefined,
+            (err) => classifyBuildError(err) === false,
+         )(columns);
       for (const message of [
          "connect ECONNREFUSED 10.0.0.1:5432",
          "something nobody classified",
       ]) {
-         expect(
-            await liveCollationsOf(
-               failing(message) as never,
-               "SELECT 1",
-            )(columns),
-         ).toEqual(new Map());
+         expect(await asBuilt(message)).toEqual(new Map());
       }
+      for (const message of [
+         'syntax error at or near "FROM"',
+         "permission denied for table orders",
+      ]) {
+         expect(await asBuilt(message)).toEqual(
+            new Map([["permission", "unknown"]]),
+         );
+      }
+      // Asked with no classifier, every failure is unread.
       expect(
          await liveCollationsOf(
             failing('syntax error at or near "FROM"') as never,
             "SELECT 1",
          )(columns),
-      ).toEqual(new Map([["permission", "unknown"]]));
+      ).toEqual(new Map());
       expect(
          await liveCollationsOf(
             connection("snowflake") as never,

@@ -741,6 +741,34 @@ function assertUpstreamContracts(
 }
 
 /**
+ * For each stored table at `addresses`, whether the source it stores is on
+ * a dialect whose collations are read ({@link dialectReadsCollations}),
+ * from that source's def in `persistSource`'s model; undefined where it is
+ * not found there.
+ */
+function sourcesReadCollations(
+   persistSource: PersistSource,
+   planFacts: Pick<ChainedPlanFacts, "addressBySourceId">,
+   addresses: readonly string[],
+): (boolean | undefined)[] {
+   const map = SourceMap.of(plannedModelDefOf(persistSource));
+   const byAddress = new Map<string, string>();
+   for (const [id, address] of Object.entries(planFacts.addressBySourceId)) {
+      if (address !== undefined && !byAddress.has(address)) {
+         byAddress.set(address, id);
+      }
+   }
+   return addresses.map((address) => {
+      const id = byAddress.get(address);
+      return id === undefined
+         ? undefined
+         : dialectReadsCollations(
+              (map.node(id)?.def as { dialect?: unknown } | undefined)?.dialect,
+           );
+   });
+}
+
+/**
  * Throws {@link UpstreamContractUnreadError} when the only strings a build
  * over its stored upstreams cannot compare as live does are ones an
  * upstream's contract records `none` as the fallback of a catalog read that
@@ -979,11 +1007,23 @@ export class StorageBuildStrategy
          schema: result.schema,
          collations: result.collations,
          ...(stackedOnBase && params.storedBase
-            ? { stackedOn: [params.storedBase.entry] }
+            ? {
+                 stackedOn: [params.storedBase.entry],
+                 stackedOnReadsCollations: sourcesReadCollations(
+                    persistSource,
+                    planFacts,
+                    [params.storedBase.address],
+                 ),
+              }
             : result.readFrom
               ? {
                    stackedOn: result.readFrom.map(
                       (a) => params.builtEntries[a],
+                   ),
+                   stackedOnReadsCollations: sourcesReadCollations(
+                      persistSource,
+                      planFacts,
+                      result.readFrom,
                    ),
                 }
               : params.liveCollations

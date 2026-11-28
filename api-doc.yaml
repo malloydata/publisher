@@ -12583,15 +12583,19 @@ components:
             collations Publisher does not read, a stored collation that is not
             binary, a Postgres or DuckDB read that failed in a way every retry
             fails too (a rejected credential, the warehouse's own error for a
-            statement wrong in itself), and, on BigQuery, a project that holds
-            a collated dataset, a table no read can place, or a project-wide
-            read the caller is refused (a dataset-scoped account) for an
-            `.sql()` source, a view, or more datasets than are read one by
-            one. `unread`: the fail-closed `none` recorded because a catalog
-            read failed in a way a rebuild may not repeat: a Postgres or
-            DuckDB read that failed transiently or for an unrecognized reason,
-            or a BigQuery read that failed, did not list a table, or was
-            refused one dataset's catalog. A downstream that compares such a string fails
+            statement wrong in itself, a Postgres missing privilege), and, on
+            BigQuery, a project that holds a collated dataset, a table no read
+            can place, or the project-wide read of that project refused for
+            want of a permission (an error whose reason is `accessDenied`, as
+            a dataset-scoped account gets) for an `.sql()` source, a view, or
+            more datasets than are read one by one. `unread`: the fail-closed
+            `none` recorded because a catalog read failed in a way a rebuild
+            may not repeat: a Postgres or DuckDB read that failed transiently
+            or for an unrecognized reason, or a BigQuery read that failed
+            (including a 403 for a rate limit or a quota, and an "Access
+            Denied" that names no reason), did not list a table, or was
+            refused one dataset's catalog. A downstream that compares such a
+            string fails
             with `upstream_contract_unread`, naming this table to rebuild,
             rather than being refused. A table built over stored tables takes
             `unread` only when every `none` it inherits is unread. Absent on a
@@ -12839,10 +12843,14 @@ components:
             passthrough). Five SQLSTATEs in class 42 are left to the other rules:
             a missing table or column (`42P01`, `42703`, `42S02`, `42S22`, and
             a BigQuery `Unrecognized name` or `Not found`), which stays absent,
-            and `42501` (insufficient privilege). A Postgres `42501` still
-            reports `false`, because its message says permission denied; a
-            Snowflake `42501` stays absent. Transient codes (`40001`, `40P01`,
-            and BigQuery's backend and quota reasons) are never `false`.
+            and `42501` (insufficient privilege). A Postgres `42501` reports
+            `false` by its code: no retry acquires the grant, and once it is
+            granted a rebuild succeeds. A Snowflake `42501` stays absent.
+            Transient codes (`40001`, `40P01`, and BigQuery's backend and
+            quota reasons) are never `false`. When a failure carries a
+            SQLSTATE, the message's wording ("syntax error", "access denied")
+            never makes it `false`: a message that echoes SQL could otherwise
+            settle a transient code.
 
 
             `true` is a transient failure, not a property of the inputs: the

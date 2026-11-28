@@ -414,7 +414,7 @@ function releaseOf(
    version: string | undefined,
 ): { core: number[]; pre: boolean } | undefined {
    const m =
-      /^[vV]?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.exec(
+      /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.exec(
          version ?? "",
       );
    return m

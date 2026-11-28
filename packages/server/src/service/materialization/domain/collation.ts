@@ -285,6 +285,9 @@ export interface BigQueryBuildUnread {
    table?: string;
    /** The catalog's type for a table read as other than a table. */
    tableType?: string;
-   /** A project-wide read was refused the caller before this unread was found. */
+   /**
+    * This unread's project was refused the project-wide read for want of a
+    * permission (a permission reason, not a bare 403 or a rate limit).
+    */
    projectReadDenied?: true;
 }

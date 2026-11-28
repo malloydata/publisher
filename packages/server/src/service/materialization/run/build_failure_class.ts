@@ -75,6 +75,8 @@ export type BuildRetryable = boolean | undefined;
 // Lower-cased substrings of a message that mark a failure as deterministic.
 // Checked before the transient markers, so a defect whose message echoes SQL
 // mentioning, say, a `timeout` column is still read as the defect it is.
+// Never read for a failure that carries a SQLSTATE: the code decides, so a
+// transient one whose message echoes SQL mentioning these is not settled.
 const DETERMINISTIC_MARKERS: readonly string[] = [
    // Malloy and SQL compile defects.
    "failed to compile",
@@ -145,11 +147,14 @@ const TRANSIENT_CODES_IN_MESSAGES: readonly string[] = [
 const DETERMINISTIC_SQLSTATE = /^(22|42)[0-9A-Z]{3}$/;
 
 /**
- * The SQLSTATEs in those classes left unclassified, as the rest of this file
- * leaves them: a missing table or column (Postgres 42P01, 42703; Snowflake
- * 42S02, 42S22), since an upstream reclaimed mid-build reads the same as a
- * model defect, and a privilege the connection lacks (42501), which a grant
- * can restore between attempts.
+ * The SQLSTATEs in those classes not read as a statement wrong in itself: a
+ * missing table or column (Postgres 42P01, 42703; Snowflake 42S02, 42S22),
+ * left unclassified, since an upstream reclaimed mid-build reads the same as
+ * a model defect; and a privilege the connection lacks (42501). A Postgres
+ * 42501 is deterministic all the same ({@link isPostgresPrivilegeRefusal}):
+ * no retry acquires the grant, and once it is granted a rebuild succeeds,
+ * as a BigQuery read refused for want of a permission is settled until a
+ * grant and a rebuild. A Snowflake 42501 stays unclassified.
  */
 const UNCLASSIFIED_SQLSTATES: ReadonlySet<string> = new Set([
    "42P01",
@@ -223,6 +228,38 @@ function isDeterministicWarehouseError(err: unknown): boolean {
    return false;
 }
 
+/** A Postgres SQLSTATE: five characters, digits and capitals, with a digit. */
+const SQLSTATE_SHAPE = /^(?=[0-9A-Z]*[0-9])[0-9A-Z]{5}$/;
+
+/**
+ * The SQLSTATE `err` or a cause carries (Postgres's `code`, Snowflake's
+ * `sqlState`), or undefined. When present it decides over the message's
+ * deterministic markers, which a message that echoes SQL ("… syntax error
+ * …" in a quoted literal) could otherwise trip on a transient code.
+ */
+function sqlStateOf(err: unknown): string | undefined {
+   for (const e of causeChain(err)) {
+      const { code, sqlState } = e as Error & {
+         code?: unknown;
+         sqlState?: unknown;
+      };
+      for (const value of [sqlState, code]) {
+         if (typeof value === "string" && SQLSTATE_SHAPE.test(value)) {
+            return value;
+         }
+      }
+   }
+   return undefined;
+}
+
+/** Whether `err` is Postgres refusing a privilege (SQLSTATE 42501 in `code`). */
+function isPostgresPrivilegeRefusal(err: unknown): boolean {
+   for (const e of causeChain(err)) {
+      if ((e as Error & { code?: unknown }).code === "42501") return true;
+   }
+   return false;
+}
+
 /**
  * Whether `err` is the refusal of a build whose persisted upstream no
  * manifest holds: the chained `storage=` refusal, or Malloy's strict manifest
@@ -281,11 +318,19 @@ export function classifyBuildError(err: unknown): BuildRetryable {
    for (const e of causeChain(err)) {
       if (e.name === "AbortError") return true;
    }
-   // The warehouse's own code for a statement wrong in itself.
+   // The warehouse's own code for a statement wrong in itself, or for a
+   // privilege the connection lacks.
    if (isDeterministicWarehouseError(err)) return false;
+   if (isPostgresPrivilegeRefusal(err)) return false;
 
    const message = errMessage(err).toLowerCase();
-   if (DETERMINISTIC_MARKERS.some((m) => message.includes(m))) return false;
+   // A SQLSTATE the warehouse sent decides over the message's wording.
+   if (
+      sqlStateOf(err) === undefined &&
+      DETERMINISTIC_MARKERS.some((m) => message.includes(m))
+   ) {
+      return false;
+   }
    if (TRANSIENT_MARKERS.some((m) => message.includes(m))) return true;
    // A driver that folds the system code into its message ("connect
    // ECONNREFUSED 10.0.0.1:5432") rather than setting `code`.
