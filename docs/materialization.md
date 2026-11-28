@@ -690,6 +690,24 @@ reports `refresh: delta` and an advancing `coveredThrough`, so the cadence reads
 A gated source with neither a freshness window nor a full-rebuild cadence is a source whose
 revocations have no bound at all.
 
+**A gate field computed through a join warns without a live fallback.** When the gate reads a
+dimension computed through a join (`dimension: org is account.org_id`, gated on `org`), the stored
+table holds that joined value as of its build, so moving an account to another org reaches the gate
+only when the table is rebuilt, however current the account table is. A database table over such a
+source that does not declare `freshness.window` with `freshness.fallback="live"` loads with the
+package warning `gate-field-through-join-no-freshness`, naming the source and the gate fields. It is
+a warning only: the package publishes, loads and builds as before. Declare the window on its
+materialization to clear it, so a table past the window is answered live:
+
+```malloy
+#(access_filter) org in $GROUPS
+#(materialize) freshness.window="1h" freshness.fallback="live"
+source: orders is orders_raw extend {
+  join_one: account is accounts on account_id = account.id
+  dimension: org is account.org_id
+}
+```
+
 ### Connections that cannot write
 
 A database build creates a table in the source warehouse, so it needs a connection that can. A

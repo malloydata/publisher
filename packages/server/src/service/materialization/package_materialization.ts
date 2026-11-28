@@ -125,6 +125,7 @@ import type { IncrementalCheckFinding } from "./domain/incremental";
 import { PlanLifecycle } from "./plan_lifecycle";
 import { type DeploymentFacts, ServeVerdicts } from "./serve_verdicts";
 import { SourceMap } from "./text/source_map";
+import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
 import type { KeptTable } from "./domain/types";
 import type { LateRows } from "./domain/types";
 import type { LedgerParent } from "./run/incremental_apply";
@@ -2401,6 +2402,39 @@ export class PackageMaterialization {
       return warnings.dataInliningWarnings(this.plan.buildPlan, (name) =>
          facts.dataInliningLimit?.(name),
       );
+   }
+
+   /** Memo for {@link gateJoinFreshnessWarnings}, by the plan it judged. */
+   private gateJoinFreshnessMemo:
+      | { plan: unknown; eligibility: unknown; warnings: ApiPackageWarning[] }
+      | undefined;
+
+   /**
+    * `gate-field-through-join-no-freshness`: a database table over a gated
+    * source, read past its gate, whose gate field is computed through a join,
+    * with no freshness window falling back to live
+    * (`plan/gate_join_freshness.ts`). Memoized per plan: the status poll
+    * reads it.
+    */
+   gateJoinFreshnessWarnings(): ApiPackageWarning[] {
+      const plan = this.plan.buildPlan;
+      const eligibility = this.plan.databaseSourceEligibility;
+      const memo = this.gateJoinFreshnessMemo;
+      if (memo?.plan === plan && memo.eligibility === eligibility) {
+         return memo.warnings;
+      }
+      const maps = [...this.owner.models()].flatMap(([modelPath, model]) => {
+         const def = model.getModelDef();
+         return def ? [[modelPath, SourceMap.of(def)] as const] : [];
+      });
+      const warnings = gateJoinFreshnessWarnings(
+         eligibility,
+         plan,
+         this.plan.materializePlans,
+         maps,
+      );
+      this.gateJoinFreshnessMemo = { plan, eligibility, warnings };
+      return warnings;
    }
 
    servedCopyWarnings(): ApiPackageWarning[] {

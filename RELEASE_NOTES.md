@@ -21,6 +21,10 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — a gate field computed through a join warns without a live freshness fallback
+
+**[new] Package warning `gate-field-through-join-no-freshness`.** A database table over a gated source, read past the gate, whose gate reads a dimension computed through a join (`dimension: org is account.org_id`, gated on `org`) holds that joined value as of its build: an account moved to another org reaches the gate only when the table is rebuilt. Unless the table declares `freshness.window` with `freshness.fallback="live"`, the package now loads with this warning, naming the source and the gate fields. It is a warning only: publish, load and build are unchanged. **What to do:** declare `freshness.window="<how stale it may be>" freshness.fallback="live"` on the source's materialization, so a table past that window is answered live. See [materialization.md](docs/materialization.md#the-freshness-contract-for-a-gated-database-persist-source).
+
 ## [Unreleased] — `storage=` is always served, collisions always fail, and gated-source serving has no switch
 
 **[change] Three materialization settings are removed.** Each now has the one behavior hosted cells already run with. A server that still sets one, by its variable, its flag or its `publisher.config.json` key, starts and warns that the name is ignored.
