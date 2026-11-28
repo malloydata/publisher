@@ -94,6 +94,18 @@ describe("incrementalPolicyRejections", () => {
       expect(rejections({})).toEqual([]);
    });
 
+   it("names a #(materialize) source's declaration by its own route", () => {
+      const invalid = declaration({ incremental: true });
+      const [persist] = rejections({ declaration: invalid });
+      const [materialize] = rejections({
+         declaration: invalid,
+         invalidCode: "materialize-invalid",
+      });
+      expect(persist).toContain('#@ persist source "daily_revenue"');
+      expect(materialize).toContain('#(materialize) source "daily_revenue"');
+      expect(materialize).not.toContain("#@ persist");
+   });
+
    it("is silent for a coherent keyless incremental declaration", () => {
       expect(
          rejections({
