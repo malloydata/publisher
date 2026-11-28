@@ -103,7 +103,6 @@ export const MATERIALIZATION_IMPORT_ALLOWLIST = {
    "service/materialization/plan/build_plan.ts -> config": "2q",
    "service/materialization/plan/materialization_eligibility.ts -> config":
       "2q",
-   "service/materialization/plan/rollup_compile.ts -> config": "2q",
    "service/materialization/plan/rollup_plan.ts -> config": "2q",
    "service/materialization/serve/rollup_variants.ts -> config": "2q",
    "service/materialization/plan/materialize_compile.ts -> logger": "2o",
@@ -292,12 +291,10 @@ export const RATCHET_LONG_FUNCTIONS = {};
 export const RATCHET_SWITCH_READS = {
    "service/environment.ts": { count: 2, step: "2q" },
    "service/materialization/plan/addressing.ts": { count: 3, step: "2q" },
-   "service/materialization/plan/build_plan.ts": { count: 2, step: "2q" },
    "service/materialization/plan/materialization_eligibility.ts": {
       count: 4,
       step: "2q",
    },
-   "service/materialization/plan/rollup_compile.ts": { count: 1, step: "2q" },
    "service/materialization/plan/rollup_plan.ts": { count: 2, step: "2q" },
    "service/materialization/run/build_upstreams.ts": { count: 2, step: "2q" },
    "service/materialization/run/instructed_build.ts": { count: 1, step: "2q" },
@@ -312,7 +309,7 @@ export const RATCHET_SWITCH_READS = {
    "service/materialization/run/run_instructions.ts": { count: 1, step: "2q" },
    "service/materialization/run/run_telemetry.ts": { count: 1, step: "2q" },
    "service/materialization/run/source_build.ts": { count: 1, step: "2q" },
-   "service/materialization/serve/rollup_variants.ts": { count: 2, step: "2q" },
+   "service/materialization/serve/rollup_variants.ts": { count: 1, step: "2q" },
    "service/materialization/serve_verdicts.ts": { count: 3, step: "2q" },
 };
 /**

@@ -569,7 +569,7 @@ export function persistedQueryRefusalFinding(
 }
 
 /** {@link resultRefusalKey} for the named query `queryName`. */
-export function persistedQueryRefusalKey(
+function persistedQueryRefusalKey(
    queryName: string,
    declaringURL: string,
    reason: RefusedReason,
