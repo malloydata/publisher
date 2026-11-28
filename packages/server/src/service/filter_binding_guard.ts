@@ -797,7 +797,22 @@ function ownLevelNotes(
 /**
  * The top-level struct that ACTUALLY WROTE one of `notes`, by LOCATION (as
  * `source_extraction.ts`'s `considerNoteOwner`). Identity cannot tell the
- * declarer from an inheritor sharing the note by reference.
+ * declarer from an inheritor sharing the note by reference: an unannotated
+ * derivation carries its base's note objects as its own.
+ *
+ * The writer is the EARLIEST source holding the note, which is sound only
+ * when every source the note's file declares is in view. That holds in the
+ * file this compile is of ({@link isThisCompilesFile}). An imported file may
+ * be in `contents` only in part (`import { x } from "f"` brings `x` without
+ * the base it derives from), so the earliest holder there may be a derivation
+ * that shares the note, whose writer was never imported. For a note in another
+ * file the writer is read from that file's own compile
+ * ({@link findSiblingAnnotationDeclaringSource}), by position, or by the
+ * local holder's namesake when this compile read a rewritten text of the file
+ * ({@link namesakeWriter}). With no compile of that file, the local holder is
+ * kept only when it provably did not take the note from its base
+ * ({@link mayShareBaseNote}). Anything else resolves to nothing, and the
+ * caller denies.
  *
  * Each note is resolved independently: positions are only comparable among
  * candidates for the SAME note, which share a file; two notes may resolve in
@@ -806,27 +821,140 @@ function ownLevelNotes(
 function findNoteOwner(
    notes: readonly NoteLike[],
    modelDef: ModelDef,
+   resolveSibling: SiblingModelDefResolver | undefined,
 ): SourceDef | undefined {
    for (const note of notes) {
-      if (!note.at) continue;
-      let best: SourceDef | undefined;
-      for (const value of Object.values(modelDef.contents)) {
-         if (!isSourceDef(value) || !value.location) continue;
-         if (!ownLevelNotes(value.annotations).includes(note)) continue;
-         if (value.location.url !== note.at.url) continue;
-         if (
-            !best?.location ||
-            isEarlierPosition(
-               value.location.range.start,
-               best.location.range.start,
-            )
-         ) {
-            best = value;
-         }
-      }
-      if (best) return best;
+      const owner = noteWriter(note, modelDef, resolveSibling);
+      if (owner) return owner;
    }
    return undefined;
+}
+
+/** {@link findNoteOwner} for one note. */
+function noteWriter(
+   note: NoteLike,
+   modelDef: ModelDef,
+   resolveSibling: SiblingModelDefResolver | undefined,
+): SourceDef | undefined {
+   const at = note.at;
+   if (!at) return undefined;
+   const local = earliestSource(modelDef, canonicalUrl(at.url), (value) =>
+      ownLevelNotes(value.annotations).includes(note),
+   );
+   if (isThisCompilesFile(at.url, modelDef)) return local;
+   const sibling = resolveSibling?.(canonicalUrl(at.url));
+   if (sibling) {
+      const writer = findSiblingAnnotationDeclaringSource(note, resolveSibling);
+      if (writer) {
+         // This compile's own copy of the writer, when it imported it.
+         return local && sameLocation(local.location, writer.location)
+            ? local
+            : writer;
+      }
+      // That file's compile holds no note here: this compile read another
+      // text of it (a served copy's or a rollup's rewrite). The writer is
+      // read from the local holder's namesake there.
+      return local ? namesakeWriter(local, note, modelDef, sibling) : undefined;
+   }
+   // No compile of that file (a Model outside a Package): the earliest local
+   // holder, only when it provably did not take the note from its base.
+   return local && !mayShareBaseNote(local, note, modelDef) ? local : undefined;
+}
+
+/**
+ * The writer of `note` for a holder in a rewritten text of its file, where
+ * positions no longer line up: `struct`'s namesake in `fileModelDef` (that
+ * file's own compile, where every source the file declares is present), and
+ * the earliest source there holding the namesake's note of the same text.
+ * `struct` itself when that is the namesake; undefined when there is no
+ * namesake or no such note.
+ */
+function namesakeWriter(
+   struct: SourceDef,
+   note: NoteLike,
+   modelDef: ModelDef,
+   fileModelDef: ModelDef,
+): SourceDef | undefined {
+   const name = Object.entries(modelDef.contents).find(
+      ([, value]) => value === struct,
+   )?.[0];
+   const twin = name === undefined ? undefined : fileModelDef.contents[name];
+   if (!twin || !isSourceDef(twin) || !twin.location) return undefined;
+   const url = canonicalUrl(twin.location.url);
+   const same = ownLevelNotes(twin.annotations).filter(
+      (own) => own.text === note.text,
+   );
+   // Two notes of the same text on one source cannot be told apart.
+   if (same.length !== 1) return undefined;
+   const writer = earliestSource(fileModelDef, url, (value) =>
+      ownLevelNotes(value.annotations).includes(same[0]),
+   );
+   return writer === twin ? struct : writer;
+}
+
+/**
+ * Whether `struct` may carry `note` only because the source it extends does:
+ * it extends a source this compile does not hold (a selective import left it
+ * out), or one whose own notes hold the same note object.
+ */
+function mayShareBaseNote(
+   struct: SourceDef,
+   note: NoteLike,
+   modelDef: ModelDef,
+): boolean {
+   if ((struct as { extends?: unknown }).extends === undefined) return false;
+   const base = resolveExtendedSource(struct, modelDef);
+   return !base || ownLevelNotes(base.annotations).includes(note);
+}
+
+/**
+ * Whether `struct` is the source that wrote one of `notes` (its own-level
+ * notes), not one sharing them by reference: what a structural walk may stop
+ * at. Same rule as {@link findNoteOwner}.
+ */
+function wroteOneOf(
+   struct: SourceDef,
+   notes: readonly NoteLike[],
+   modelDef: ModelDef,
+   resolveSibling: SiblingModelDefResolver | undefined,
+): boolean {
+   return notes.some((note) => {
+      const writer = noteWriter(note, modelDef, resolveSibling);
+      return (
+         !!writer &&
+         (writer === struct || sameLocation(writer.location, struct.location))
+      );
+   });
+}
+
+/** Whether `url` is the file `modelDef` was compiled from (its `modelID`). */
+function isThisCompilesFile(url: string, modelDef: ModelDef): boolean {
+   const modelId = (modelDef as { modelID?: string }).modelID;
+   return !!modelId && canonicalUrl(modelId) === canonicalUrl(url);
+}
+
+/** The `contents` source declared earliest in `url` that `holds`. */
+function earliestSource(
+   modelDef: ModelDef,
+   url: string,
+   holds: (value: SourceDef) => boolean,
+): SourceDef | undefined {
+   let best: SourceDef | undefined;
+   for (const value of Object.values(modelDef.contents)) {
+      if (!isSourceDef(value) || !value.location) continue;
+      if (canonicalUrl(value.location.url) !== url) continue;
+      if (!holds(value)) continue;
+      if (
+         !best?.location ||
+         isEarlierPosition(
+            value.location.range.start,
+            best.location.range.start,
+         )
+      ) {
+         best = value;
+      }
+   }
+   return best;
 }
 
 /**
@@ -861,13 +989,11 @@ function findAnnotationDeclaringSource(
    resolveSibling?: SiblingModelDefResolver,
 ): SourceDef | undefined {
    const notes = allAnnotationNotes(struct.annotations).filter(isRowFilterNote);
-   const viaNotes = findNoteOwner(notes, modelDef);
+   const viaNotes = findNoteOwner(notes, modelDef, resolveSibling);
    if (viaNotes) return viaNotes;
-   const ancestor = firstDerivationAncestor(
-      struct,
-      modelDef,
-      ownsRowFilterNote,
-   );
+   const owns = (link: SourceDef) =>
+      ownsRowFilterNote(link, modelDef, resolveSibling);
+   const ancestor = firstDerivationAncestor(struct, modelDef, owns);
    if (ancestor) return ancestor;
    for (const note of notes) {
       const sibling = findSiblingAnnotationDeclaringSource(
@@ -879,26 +1005,55 @@ function findAnnotationDeclaringSource(
    // A composite entry point (`comp is compose(a, b) -> {...}`) never carries
    // the gate note: Malloy resolves one concrete member, whose own
    // annotations entry-point gate collection reads.
-   return findCompositeMemberDeclaringSource(struct, modelDef);
+   return findCompositeMemberDeclaringSource(struct, modelDef, resolveSibling);
 }
 
 /**
- * Whether the struct that declared `struct`'s row filter can be resolved in
- * `modelDef`, without a sibling compile: the check
- * {@link assertGraftedGateBindsToDeclaringSource} makes before it grafts, so a
- * candidate compile (the served copy) can decline a query whose gate would
- * deny there, and the next candidate answers it.
+ * Whether the struct that declared `struct`'s row filter can be resolved IN
+ * `modelDef`: the check {@link assertGraftedGateBindsToDeclaringSource} makes
+ * before it grafts, so a candidate compile (the served copy) can decline a
+ * query whose gate would deny there, and the next candidate answers it. Takes
+ * the same `resolveSibling` the governor's check does, so the two agree on a
+ * filter written in an imported file; a declarer found only in that file's
+ * own compile (this one imported a derivation without it) does not count,
+ * since the copy's re-rooted fields would be compared with the author's.
  */
 export function gateDeclaringSourceResolves(
    struct: SourceDef,
    modelDef: ModelDef,
+   resolveSibling?: SiblingModelDefResolver,
 ): boolean {
-   return findAnnotationDeclaringSource(struct, modelDef) !== undefined;
+   const declaring = findAnnotationDeclaringSource(
+      struct,
+      modelDef,
+      resolveSibling,
+   );
+   if (!declaring) return false;
+   const url = declaring.location?.url;
+   const fileModelDef =
+      url !== undefined && !isThisCompilesFile(url, modelDef)
+         ? resolveSibling?.(canonicalUrl(url))
+         : undefined;
+   return (
+      !fileModelDef || !Object.values(fileModelDef.contents).includes(declaring)
+   );
 }
 
-/** Whether `struct` itself, not an ancestor, carries a row-filter note. */
-function ownsRowFilterNote(struct: SourceDef): boolean {
-   return ownLevelNotes(struct.annotations).some(isRowFilterNote);
+/**
+ * Whether `struct` itself, not an ancestor, WROTE a row-filter note: carrying
+ * one is not enough, since an unannotated derivation carries its base's.
+ */
+function ownsRowFilterNote(
+   struct: SourceDef,
+   modelDef: ModelDef,
+   resolveSibling: SiblingModelDefResolver | undefined,
+): boolean {
+   return wroteOneOf(
+      struct,
+      ownLevelNotes(struct.annotations).filter(isRowFilterNote),
+      modelDef,
+      resolveSibling,
+   );
 }
 
 /**
@@ -910,11 +1065,14 @@ function ownsRowFilterNote(struct: SourceDef): boolean {
 function findCompositeMemberDeclaringSource(
    struct: SourceDef,
    modelDef: ModelDef,
+   resolveSibling: SiblingModelDefResolver | undefined,
 ): SourceDef | undefined {
    const member = resolveCompositeResolvedBase(struct);
    if (!member) return undefined;
-   if (ownsRowFilterNote(member)) return member;
-   return firstDerivationAncestor(member, modelDef, ownsRowFilterNote);
+   const owns = (link: SourceDef) =>
+      ownsRowFilterNote(link, modelDef, resolveSibling);
+   if (owns(member)) return member;
+   return firstDerivationAncestor(member, modelDef, owns);
 }
 
 /**
@@ -955,12 +1113,15 @@ export function findFilterAnnotationDeclaringSource(
          );
       });
    const matched = matches(allAnnotationNotes(struct.annotations));
-   const viaNotes = findNoteOwner(matched, modelDef);
+   const viaNotes = findNoteOwner(matched, modelDef, resolveSibling);
    if (viaNotes) return viaNotes;
-   const ancestor = firstDerivationAncestor(
-      struct,
-      modelDef,
-      (link) => matches(ownLevelNotes(link.annotations)).length > 0,
+   const ancestor = firstDerivationAncestor(struct, modelDef, (link) =>
+      wroteOneOf(
+         link,
+         matches(ownLevelNotes(link.annotations)),
+         modelDef,
+         resolveSibling,
+      ),
    );
    if (ancestor) return ancestor;
    for (const note of matched) {
@@ -1135,17 +1296,16 @@ function findSiblingAnnotationDeclaringSource(
    resolveSibling: SiblingModelDefResolver | undefined,
 ): SourceDef | undefined {
    if (!note?.at || !resolveSibling) return undefined;
-   const siblingModelDef = resolveSibling(canonicalUrl(note.at.url));
+   const at = note.at;
+   const url = canonicalUrl(at.url);
+   const siblingModelDef = resolveSibling(url);
    if (!siblingModelDef) return undefined;
-   for (const value of Object.values(siblingModelDef.contents)) {
-      if (!isSourceDef(value)) continue;
-      for (const candidate of ownLevelNotes(value.annotations)) {
-         if (candidate.at && samePosition(candidate.at, note.at)) {
-            return value;
-         }
-      }
-   }
-   return undefined;
+   // The earliest holder: a derivation in that file shares the note too.
+   return earliestSource(siblingModelDef, url, (value) =>
+      ownLevelNotes(value.annotations).some(
+         (candidate) => !!candidate.at && samePosition(candidate.at, at),
+      ),
+   );
 }
 
 /** Where `condition`'s first field reference was parsed. Any one entry is

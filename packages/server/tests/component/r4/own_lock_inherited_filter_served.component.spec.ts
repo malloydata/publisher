@@ -13,6 +13,10 @@
  * `org_id` and `owner` differ on every row: bound, GROUPS [1] is ids 1 and 2;
  * misbound, ids 2 and 3.
  *
+ * `sel.malloy` imports the rebinding derivation WITHOUT the gated source it
+ * derives from: the filter's writer must come from `m.malloy`'s own compile,
+ * not from the derivation that shares its note.
+ *
  * Through a real package (plan, build, bind, the served copy, the router), on
  * DuckDB.
  */
@@ -52,13 +56,24 @@ source: inherits_both is mid_lock extend {}
 #(authorize) 'analyst' = $ROLE
 source: locked_plain is gated extend {}
 
+source: gated_plain is gated extend {}
+
 // A stored source declared under the lock, over the rebinding.
 #(authorize) 'analyst' = $ROLE
 #(materialize) name="locked_stored"
 source: locked_stored is gate_redef extend { where: id > -1 }
 `;
 
+// Imports the rebinding derivation without the gated source it derives from.
+const SELECTIVE = `##! experimental { persistence givens }
+import { GROUPS, ROLE, orgs_stored, gate_redef, gated_plain } from "m.malloy"
+
+#(authorize) 'analyst' = $ROLE
+source: sel_locked is gate_redef extend {}
+`;
+
 const ANALYST = { GROUPS: [1], ROLE: "analyst" };
+const SELECTIVE_DENIED = ["gate_redef", "sel_locked"] as const;
 const DENIED = [
    "gate_redef",
    "locked_gate_redef",
@@ -98,14 +113,25 @@ describe("an inherited row filter under an own lock, live and served", () => {
          },
       }).restore;
       await freshLoadPool();
-      loader = await loadFixture({ "m.malloy": MODEL, "orgs.csv": ORGS });
-      const sources = [...DENIED, "locked_plain"];
-      for (const s of sources) {
-         live[s] = await loader.run("m.malloy", rows(s), ANALYST);
+      loader = await loadFixture({
+         "m.malloy": MODEL,
+         "sel.malloy": SELECTIVE,
+         "orgs.csv": ORGS,
+      });
+      const runs: [string, string][] = [
+         ...[...DENIED, "locked_plain"].map(
+            (s) => ["m.malloy", s] as [string, string],
+         ),
+         ...[...SELECTIVE_DENIED, "gated_plain"].map(
+            (s) => ["sel.malloy", s] as [string, string],
+         ),
+      ];
+      for (const [file, s] of runs) {
+         live[`${file} ${s}`] = await loader.run(file, rows(s), ANALYST);
       }
       fixture = await loader.bind();
-      for (const s of sources) {
-         served[s] = await fixture.run("m.malloy", rows(s), ANALYST);
+      for (const [file, s] of runs) {
+         served[`${file} ${s}`] = await fixture.run(file, rows(s), ANALYST);
       }
    }, 600_000);
 
@@ -120,9 +146,14 @@ describe("an inherited row filter under an own lock, live and served", () => {
       expect(fixture?.built.map((b) => b.name)).toContain("orgs_stored");
    });
 
-   for (const s of DENIED) {
-      it(`${s}: denies live and served, never the other column's rows`, () => {
-         for (const o of [live[s], served[s]]) {
+   const denied = [
+      ...DENIED.map((s) => `m.malloy ${s}`),
+      // Imported without the source that wrote the filter.
+      ...SELECTIVE_DENIED.map((s) => `sel.malloy ${s}`),
+   ];
+   for (const key of denied) {
+      it(`${key}: denies live and served, never the other column's rows`, () => {
+         for (const o of [live[key], served[key]]) {
             const got = outcome(o);
             expect(got.ids).toBeUndefined();
             expect(got.denied).toBe(true);
@@ -131,8 +162,10 @@ describe("an inherited row filter under an own lock, live and served", () => {
       });
    }
 
-   it("locked_plain: answers the filter's rows live and served", () => {
-      expect(outcome(live.locked_plain).ids).toEqual([1, 2]);
-      expect(outcome(served.locked_plain).ids).toEqual([1, 2]);
+   it("locked_plain, and gated_plain imported alone: answer the filter's rows live and served", () => {
+      for (const key of ["m.malloy locked_plain", "sel.malloy gated_plain"]) {
+         expect(outcome(live[key]).ids).toEqual([1, 2]);
+         expect(outcome(served[key]).ids).toEqual([1, 2]);
+      }
    });
 });
