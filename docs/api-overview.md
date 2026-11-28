@@ -147,7 +147,9 @@ This is a cost guard on the run target's **own** declaration, not a guarantee fo
 of the same data. An import rename (`import { pub is orders } from "…"`) keeps the source's
 identity and is refused like the source itself. These still run live, built or not: a rename in a
 model file (`source: renamed is orders`), an inline extension in the query
-(`run: orders extend { … } -> { index: * }`), and a `compose(…)` that resolves to a stored member.
+(`run: orders extend { … } -> { index: * }`), a `compose(…)` that resolves to a stored member, and
+an index through a join into a stored source (`run: joiner -> { index: lk.* }`): `index: *` does
+not descend into joins.
 
 Starting a materialization (`POST …/packages/{pkg}/materializations`) answers, beside the version
 reasons:
