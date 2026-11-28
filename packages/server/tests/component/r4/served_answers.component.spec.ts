@@ -709,6 +709,79 @@ source: b is a extend {
    });
 });
 
+describe("#(materialize) on a source that inherits #@ persist from another file", () => {
+   const BASE = (storage: string) => `${HEADER}
+import "raw.malloy"
+
+#@ persist name="a_tbl"${storage}
+source: a is orders_raw -> {
+  group_by: region, status
+  aggregate: total is amount.sum()
+}
+`;
+   for (const tier of [
+      {
+         label: "in a storage destination",
+         base: ' storage="lake"',
+         own: ' storage="lake"',
+      },
+      { label: "in the warehouse", base: "", own: "" },
+      {
+         label: "in a destination over a warehouse base",
+         base: "",
+         own: ' storage="lake"',
+      },
+   ]) {
+      it(`${tier.label}, is planned over the base's stored table and answers as live`, async () => {
+         const query = "run: b -> { group_by: region; aggregate: grand }";
+         const { fixture, live } = await loadBuilt(
+            {
+               "a.malloy": BASE(tier.base),
+               "m.malloy": `${HEADER}
+import "a.malloy"
+
+#(materialize)${tier.own}
+source: b is a extend {
+  where: status != 'cancelled'
+  measure: grand is total.sum()
+}
+`,
+            },
+            { q: { model: "m.malloy", query } },
+         );
+         try {
+            expect(codes(fixture, "materialize-not-built")).toEqual([]);
+            const plan = fixture.pkg.getBuildPlan();
+            const dependsOn = new Map<string, string[]>();
+            for (const graph of plan?.graphs ?? []) {
+               for (const level of graph.nodes) {
+                  for (const node of level) {
+                     expect(node.dependsOn).not.toContain(node.sourceID);
+                     dependsOn.set(node.sourceID, node.dependsOn ?? []);
+                  }
+               }
+            }
+            const sources = Object.values(plan?.sources ?? {});
+            const a = sources.find((s) => s.name === "a");
+            const b = sources.find((s) => s.name === "b");
+            expect(b).toBeDefined();
+            expect(b?.sourceEntityId).not.toBe(a?.sourceEntityId);
+            expect(dependsOn.get(b?.sourceID as string)).toEqual([
+               a?.sourceID as string,
+            ]);
+            expect(fixture.built.map((t) => t.name).sort()).toEqual(["a", "b"]);
+            expect(fixture.verdicts.sort()).toEqual(["a:serves", "b:serves"]);
+            const ran = await run(fixture, "m.malloy", query);
+            expect(rowDifference(live.q, ran.rows)).toBeUndefined();
+            expect(ran.servedBy).toBe("materialized");
+            expect(reads(ran.sql, "a_tbl")).toBe(false);
+         } finally {
+            await fixture.dispose();
+         }
+      });
+   }
+});
+
 describe("serve verdicts for #(materialize)", () => {
    it("read serves where the served copy answers, and live where it cannot", async () => {
       const { fixture } = await loadBuilt(

@@ -596,8 +596,12 @@ export interface MaterializeParent {
    crossFile?: {
       /** The parent's model file, as an absolute path. */
       modelFile: string;
-      /** The URL of the generated file declaring the parent's build source. */
-      buildSourceURL: string;
+      /**
+       * The URL of the generated file declaring the parent's build source.
+       * Absent for a `#@ persist` parent (`persistParent`), which the
+       * persist leg plans: no build copy imports a build source for it.
+       */
+      buildSourceURL?: string;
       /**
        * The model files the chain passes through between the extension's
        * file and the parent's, as absolute paths, the extension's side

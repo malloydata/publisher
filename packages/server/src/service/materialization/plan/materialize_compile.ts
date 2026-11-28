@@ -67,6 +67,7 @@ import {
    type ModelContext,
    planModelMaterialize,
    materializedWithFreeParameter,
+   persistParentOf,
    UNBUILT_PARENT,
    type MaterializeRefusal,
 } from "./materialize_plan";
@@ -717,7 +718,9 @@ async function compileCompanion(
       const over = plan.buildsOver;
       const name = args.foreign?.parents.get(plan.sourceID)?.plan
          .buildSourceName;
-      if (!over?.crossFile || !name || own.has(name)) continue;
+      if (!over?.crossFile?.buildSourceURL || !name || own.has(name)) {
+         continue;
+      }
       let from: string;
       try {
          from = path
@@ -1414,10 +1417,12 @@ function overPersistParent(
    ) {
       return { plan, level: 0 };
    }
-   const overStored =
-      text === undefined
-         ? undefined
-         : storedChainText(text, plan, over.persistParent);
+   // A parent in another file: the chain was written when it was linked.
+   const overStored = over.crossFile
+      ? over.overStored
+      : text === undefined
+        ? undefined
+        : storedChainText(text, plan, over.persistParent);
    if (!overStored) {
       return unchained(
          "whose stored table its build cannot be written over in its destination",
@@ -2121,6 +2126,18 @@ async function crossFileParents(
             refused.push(found.refuse);
             break;
          }
+         if (found && "persisted" in found) {
+            const linked = overPersistAcrossFiles(
+               found.persisted,
+               { modelFile, text: await readOwnText() },
+               args.contents,
+               companion,
+               via,
+            );
+            if ("refuse" in linked) refused.push(linked.refuse);
+            else chained.set(plan.sourceID, linked.plan);
+            break;
+         }
          if (found) {
             chained.set(plan.sourceID, found.plan);
             parents.set(plan.sourceID, {
@@ -2130,7 +2147,7 @@ async function crossFileParents(
                   args.contents,
                   plan.sourceID,
                   via,
-                  found.parent,
+                  { ...found.parent, sourceID: found.parent.plan.sourceID },
                   companion.modelDef,
                ),
             });
@@ -2206,16 +2223,57 @@ function chainOver(
    via: CrossFileParent["via"],
 ):
    | { plan: MaterializePlan; parent: Omit<CrossFileParent, "carriesAlike"> }
+   | { persisted: MaterializePlan }
    | { refuse: MaterializeRefusal }
    | undefined {
    const generated = companion.generated;
-   for (const candidate of chainWithinFile(
-      companion.modelDef as { contents?: unknown; sourceRegistry?: unknown },
-      entryID,
-   )) {
+   const parentDef = companion.modelDef as {
+      contents?: unknown;
+      sourceRegistry?: unknown;
+   };
+   for (const candidate of chainWithinFile(parentDef, entryID)) {
       const parent = generated?.plans.find(
          (p: MaterializePlan) => p.sourceID === candidate.sourceID,
       );
+      // A `#@ persist` source the persist leg owns is a stored parent too,
+      // planned by that leg, not by this file's companion.
+      const persisted = parent
+         ? undefined
+         : persistParentOf(
+              SourceMap.of(parentDef).node(candidate.sourceID)?.def,
+              (parentDef.contents ?? {}) as Record<string, unknown>,
+           );
+      if (persisted) {
+         const verdict = chainVerdict(plan, persisted.stored);
+         if ("refuse" in verdict) {
+            return {
+               refuse: extensionRefusal(
+                  plan,
+                  persisted.stored.sourceName,
+                  verdict.refuse,
+               ),
+            };
+         }
+         return {
+            persisted: {
+               ...plan,
+               buildsOver: {
+                  sourceID: persisted.stored.sourceID,
+                  sourceName: persisted.stored.sourceName,
+                  declaration: candidate.declaration,
+                  mode: verdict.link,
+                  path: [...candidate.path, ...below],
+                  persistParent: persisted.reroot,
+                  crossFile: {
+                     modelFile: companion.modelFile,
+                     ...(via.length > 0
+                        ? { via: via.map((v) => v.modelFile) }
+                        : {}),
+                  },
+               },
+            },
+         };
+      }
       if (!parent || !generated) {
          // A parent refused for an unbound parameter builds no table: its
          // extension is refused, never built over the raw chain.
@@ -2296,6 +2354,66 @@ function chainOver(
 }
 
 /**
+ * An extension linked to a `#@ persist` parent in another file
+ * ({@link chainOver}), as {@link overPersistParent} then reads it: a build in
+ * the parent's warehouse needs nothing more, since it reads the parent's
+ * table through Malloy's build manifest; a `storage=` one in a destination
+ * carries its stored chain, each declaration read from the file that declares
+ * it ({@link storedChainText}). That chain is refused unless its declarations
+ * read every name alike carried into one text ({@link carriesAlike}).
+ */
+function overPersistAcrossFiles(
+   plan: MaterializePlan,
+   own: { modelFile: string; text: string | undefined },
+   ownContents: Record<string, unknown>,
+   companion: CrossFileCompanion,
+   via: CrossFileParent["via"],
+): { plan: MaterializePlan } | { refuse: MaterializeRefusal } {
+   const over = plan.buildsOver;
+   if (
+      !over?.persistParent ||
+      plan.persist.storage === undefined ||
+      over.mode.tier === "storage_over_database"
+   ) {
+      return { plan };
+   }
+   const alike =
+      own.text !== undefined &&
+      carriesAlike(
+         own,
+         ownContents,
+         plan.sourceID,
+         via,
+         {
+            sourceID: over.sourceID,
+            modelFile: companion.modelFile,
+            text: companion.text,
+         },
+         companion.modelDef,
+      );
+   const overStored =
+      alike && own.text !== undefined
+         ? storedChainText(own.text, plan, over.persistParent, {
+              parentText: companion.text,
+              between: new Map(
+                 via.map((v) => [pathToFileURL(v.modelFile).href, v.text]),
+              ),
+           })
+         : undefined;
+   if (!overStored) {
+      return {
+         refuse: extensionRefusal(
+            plan,
+            over.sourceName,
+            "declared in another file, and its build cannot be written over " +
+               "that source's stored table in its destination",
+         ),
+      };
+   }
+   return { plan: { ...plan, buildsOver: { ...over, overStored } } };
+}
+
+/**
  * Whether the declarations on a cross-file chain read every name alike when
  * carried out of their files into one text, as a `storage=` build compiles
  * them ({@link storedChainText}), the rule a served copy's kept blocks keep
@@ -2310,7 +2428,7 @@ function carriesAlike(
    ownContents: Record<string, unknown>,
    extensionID: string,
    via: CrossFileParent["via"],
-   parent: Omit<CrossFileParent, "carriesAlike">,
+   parent: { sourceID: string; modelFile: string; text: string },
    parentDef: unknown,
 ): boolean {
    const parentContents = (parentDef as { contents?: Record<string, unknown> })
@@ -2337,7 +2455,7 @@ function carriesAlike(
    // The chain's sources, by file: the extension's own file's from the
    // extension down to where it leaves the file, and the parent's and each
    // file between's from the plan's path.
-   const chainIDs = new Set<string>([parent.plan.sourceID]);
+   const chainIDs = new Set<string>([parent.sourceID]);
    const map = SourceMap.of({ contents: ownContents });
    let node = map.node(extensionID);
    for (let hops = 0; node && hops < 64; hops++) {
@@ -2381,6 +2499,7 @@ function crossFileCopy(
    };
    let buildSourceFile: string;
    try {
+      if (over.crossFile.buildSourceURL === undefined) return undefined;
       buildSourceFile = fileURLToPath(over.crossFile.buildSourceURL);
    } catch {
       return undefined;
@@ -2466,7 +2585,11 @@ async function withCrossFileColumnsKept(
    refused: MaterializeRefusal[],
    foreign: CrossFileParents,
 ): Promise<CompanionRound> {
-   const chained = round.plans.filter((p) => p.buildsOver?.crossFile);
+   // An extension of a `#@ persist` parent has no build copy: its build
+   // reads the raw chain's columns, over the parent's table.
+   const chained = round.plans.filter(
+      (p) => p.buildsOver?.crossFile && !p.buildsOver.persistParent,
+   );
    if (!round.generated || chained.length === 0) return round;
    // The raw chain's shape: each stored column as the author's compiled
    // source types its field, which is what the build over the raw chain
