@@ -1,8 +1,8 @@
 # Materialization developer experience (design)
 
 Status: decided 2026-11-28, not implemented; choices in [Decisions](#decisions-decided-2026-11-28).
-Four questions are open: key-uniqueness verdicts (D1), the refusal scope (S3), host settings (D5)
-and the database tier on a DuckLake branch. Phases and dependencies only, no estimates. Examples
+One question is open: the database tier on a DuckLake branch. Phases and dependencies only, no
+estimates. Examples
 follow the authoring rule (#2065): `#(materialize)` for sources, `#@ persist` only for named queries
 and views, `#(rollup)`, never `#@ preaggregate`.
 
@@ -121,9 +121,10 @@ host's existing tables, their columns and row counts.
   `connectionData`, which `server/service/connection_type.ts` must record. DuckLake compares bytes, so
   collation gets its destination side with no new operation.
 - **Declared only as a destination.** The proxy goes inside `storageDestinations`, never in
-  `connections`, so no model can name it (`lake.table(...)`), as `materialize.gatedSources`'s note in
-  `server/settings/registry/storage.ts` requires: never configure a destination's catalog as a
-  connection models can name. In simulation only, a destination entry of type `publisher` is accepted
+  `connections`, so no model can name it (`lake.table(...)`), as the gated-sources rule requires
+  (today in `materialize.gatedSources`'s note in `server/settings/registry/storage.ts`, a switch now
+  hardcoded off until its security review): never configure a destination's catalog as a connection
+  models can name. In simulation only, a destination entry of type `publisher` is accepted
   when its name matches the destination `storage=` names. That means adding `publisher` to
   `DECLARABLE_STORAGE_DESTINATION_TYPES` (`server/service/connection_config.ts`) under simulation, and
   its other readers' attach and lookup paths (`server/service/connection.ts`,
@@ -162,16 +163,14 @@ or none matching the destination `storage=` names, the verdicts that need the de
 `isSameCatalog`, `managedConnections`) compare connection configs this server cannot see, so they are
 `not_knowable_locally` unless Credible forwards them.
 
-**OPEN (D5): host settings.** Addresses, storage serving and gated verdicts depend on
-`persist.addressIncludesDestination`, `persist.storageMode` (default off), `materialize.gatedSources`
-and `persist.collisionEnforcementEnabled`. If local values differ from the host's, the predictions
-are wrong.
-
-- **(a), recommended:** Credible forwards the host's planning-relevant settings, for example in the
-  lake proxy's `getConnection` connection data, and simulation uses them. Without them, simulation
-  forces `storageMode` on and reports the rest as `not_knowable_locally`.
-- **(b):** simulation always forces `storageMode` on and uses local values for the rest, with a
-  failure mode noting the possible mismatch.
+**Host settings: nothing is forwarded.** Of the four settings that change a plan, three are removed,
+so a local server plans as every hosted cell does: `persist.storageMode` (storage serving is always
+on, as every hosted cell runs it), `persist.collisionEnforcementEnabled` (collisions are always
+enforced) and `materialize.gatedSources` (hardcoded off until its security review). The fourth,
+`persist.addressIncludesDestination`, is kept for now, and simulation uses its local value. Hosted
+cells pin it `false`; a local server with it on computes a different address for every `storage=`
+source than the host does, so its predicted addresses, physical names and reuse predictions are
+wrong.
 
 ### 2. Simulate the build
 
@@ -193,7 +192,7 @@ The build runs up to execution and emits every artifact but the data:
 **What "will it build?" cannot settle locally.** Build SQL is compiled and planned, never run, so it is
 `unvalidated` until a real build, and a warehouse-side failure (permission, dialect gap, statement
 limit) first shows in a draft or publish. So do Publisher's own run-time refusals: key checks are
-[D1](#5-gaps-and-how-each-is-filled), DuckDB portability is predicted against the predicted schema
+[predicted](#5-gaps-and-how-each-is-filled), DuckDB portability is predicted against the predicted schema
 rather than a captured one, and a contract-capture failure is `unvalidated`.
 
 ### 3. Bind and serve through the real router
@@ -235,29 +234,27 @@ Each fact a missing table would supply carries `basis` (`exact`, `predicted`, `n
 `method` and, where approximate, a band. "The destination" is the lake proxy a destination entry
 names, else (direct connections) the local `storageDestinations` config.
 
-| Gap                        | Filled from                                                                                                                                                                                                                             | Basis                                         |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| Stored types               | The destination's type mapping, run statically with the build's rules ([step 2.2](#2-simulate-the-build))                                                                                                                               | `predicted`                                   |
-| Collation                  | Source side from column metadata; destination side from the destination (DuckLake binary, database tier the warehouse's own); judged by `mat/domain/collation.ts`                                                                       | `exact` given the destination                 |
-| Row counts                 | Table stats for base tables; the skill's counts at a grain                                                                                                                                                                              | per method, banded                            |
-| Key uniqueness             | **OPEN (D1)**, below                                                                                                                                                                                                                    | (a) `predicted` or (b) `not_knowable_locally` |
-| Freshness                  | A simulated entry's `builtAt` is its simulated build, so locally it is fresh; whether the host serves it `stale_ok` or live past its window depends on host build times                                                                 | `not_knowable_locally`                        |
-| Limits                     | Not a connection property (the worker's DuckDB bound and the like) ([Later](#later-out-of-scope))                                                                                                                                       | `not_knowable_locally`                        |
-| Build time and cost        | Bytes the build reads, from table stats, as an upper bound; calibrating throughput needs the host's build records ([Later](#later-out-of-scope))                                                                                        | `predicted`, wide band                        |
-| Tables already on the host | Which tables exist, their columns and row counts, from the lake proxy's `column-metadata` and `stats`                                                                                                                                   | `exact` as of `asOf`                          |
-| Reuse versus rebuild       | Addresses are content-derived, so a host table at the computed address predicts reuse, its absence a rebuild; a stale contract may still force one, since freshness, contracts and `producer` are unseen ([Later](#later-out-of-scope)) | `predicted`                                   |
-| Same-catalog, managed      | [Step 2.1](#1-load-and-plan-predicting-the-host)                                                                                                                                                                                        | `not_knowable_locally`                        |
+| Gap                        | Filled from                                                                                                                                                                                                                             | Basis                         |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| Stored types               | The destination's type mapping, run statically with the build's rules ([step 2.2](#2-simulate-the-build))                                                                                                                               | `predicted`                   |
+| Collation                  | Source side from column metadata; destination side from the destination (DuckLake binary, database tier the warehouse's own); judged by `mat/domain/collation.ts`                                                                       | `exact` given the destination |
+| Row counts                 | Table stats for base tables; the skill's counts at a grain                                                                                                                                                                              | per method, banded            |
+| Key uniqueness             | One aggregate query per key, below                                                                                                                                                                                                      | `predicted`                   |
+| Freshness                  | A simulated entry's `builtAt` is its simulated build, so locally it is fresh; whether the host serves it `stale_ok` or live past its window depends on host build times                                                                 | `not_knowable_locally`        |
+| Limits                     | Not a connection property (the worker's DuckDB bound and the like) ([Later](#later-out-of-scope))                                                                                                                                       | `not_knowable_locally`        |
+| Build time and cost        | Bytes the build reads, from table stats, as an upper bound; calibrating throughput needs the host's build records ([Later](#later-out-of-scope))                                                                                        | `predicted`, wide band        |
+| Tables already on the host | Which tables exist, their columns and row counts, from the lake proxy's `column-metadata` and `stats`                                                                                                                                   | `exact` as of `asOf`          |
+| Reuse versus rebuild       | Addresses are content-derived, so a host table at the computed address predicts reuse, its absence a rebuild; a stale contract may still force one, since freshness, contracts and `producer` are unseen ([Later](#later-out-of-scope)) | `predicted`                   |
+| Same-catalog, managed      | [Step 2.1](#1-load-and-plan-predicting-the-host)                                                                                                                                                                                        | `not_knowable_locally`        |
 
-**OPEN (D1): key-uniqueness verdicts.** The served copy's pair leaves
+**Key-uniqueness verdicts are predicted.** The served copy's pair leaves
 (`requireUnique(verdictOf(binding.primaryKeys…))` in `mat/serve/served_copy_serve.ts`) and rollup
 variants (`bindingKeyUniqueness` and `storedKeyUniqueness` in `mat/serve/rollup_variants.ts`, with
 `binding.ts`'s key checks) read verdicts that only a data-reading build records. A simulated binding
-has none, so inline `join_many` pairs and key-dependent rollups come back not served where a real
-build would serve them.
-
-- **(a), recommended:** predict each from one aggregate query per key, `count()` against
-  `count(distinct key)`, which fits the aggregates-only rule.
-- **(b):** report them `not_knowable_locally`.
+has none, so without a prediction inline `join_many` pairs and key-dependent rollups would come back
+not served where a real build would serve them. Simulation predicts each verdict from one aggregate
+query per key, `count()` against `count(distinct key)`, which fits the aggregates-only rule, and
+labels it `predicted`.
 
 ### 6. Watch mode
 
@@ -309,11 +306,8 @@ Builds are refused because a real manifest beside the simulated one would serve 
 placeholder tables with silently wrong path reports, and write the warehouse. A real local build means
 restarting with `--no-materialize-simulate` (`mode: local`).
 
-**OPEN (S3): refusal scope.** Is every build on the server refused under simulation, or only builds of
-watched packages?
-
-- **(a), recommended:** every build on the server; a server in simulation is an authoring server.
-- **(b):** watched packages only.
+**Refusal scope: every build on the server.** While simulation is on, every build is refused, not only
+builds of watched packages; a server in simulation is an authoring server.
 
 **Failure modes:**
 
@@ -530,7 +524,9 @@ stats API: column metadata ─────────────────�
 - Table stats can follow simulation; build-cost and row facts wait on them. The refusal, `not_rerooted`
   and CLI items are independent. The draft rung needs all this plus DuckLake branches.
 - The `chainedStringReads` fix ships in the same release, after the persist flip: #2069's flip
-  release, in which the v2 planner plans `#@ persist` natively.
+  release (#2085), in which the v2 planner plans `#@ persist` natively. That release also removes
+  `materialize.enabled` (its D9), so materialization v2 is always on, and hosted prod cells that ran
+  it `false` move to v2 with it. Simulation assumes v2 and adds no off position.
 
 ---
 
@@ -562,15 +558,16 @@ estimation tools, the draft-rung constraints. Then:
 12. **Frozen server:** a setting lets it answer `?dryRun=true`.
 13. **Model shape:** optimize with annotations; a shape change is a last resort, approved individually
     with its diff.
-14. **Simulation internals:** one type source (the real stored-type rules, with rollups and the
-    database tier); observed columns from predicted types; the routed stored SQL is never run.
+14. **Key-uniqueness verdicts:** predicted from one aggregate query per key (`count()` against
+    `count(distinct key)`), labelled `predicted` ([step 2.5](#5-gaps-and-how-each-is-filled)).
+15. **Refusal scope:** while simulation is on, every build on the server is refused, not only builds
+    of watched packages ([step 2.7](#7-the-guard)).
+16. **Host settings:** none forwarded. `persist.storageMode` and `persist.collisionEnforcementEnabled`
+    are removed (always on, always enforced), `materialize.gatedSources` is hardcoded off until its
+    security review, and `persist.addressIncludesDestination` is kept, read locally; hosted cells pin
+    it `false`, and a mismatch makes predicted addresses wrong
+    ([step 2.1](#1-load-and-plan-predicting-the-host)).
 
 **Open:**
 
-- **D1, key-uniqueness verdicts:** predicted from one aggregate per key (recommended), or
-  `not_knowable_locally` ([step 2.5](#5-gaps-and-how-each-is-filled)).
-- **S3, refusal scope:** every build on the server (recommended), or watched packages only
-  ([step 2.7](#7-the-guard)).
-- **D5, host settings:** forwarded by Credible (recommended), or forced `storageMode` plus local
-  values ([step 2.1](#1-load-and-plan-predicting-the-host)).
 - **The database tier on a DuckLake branch** ([Next rung](#next-rung-a-draft-on-a-branch-future)).
