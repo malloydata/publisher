@@ -535,6 +535,8 @@ const INHERITED_ONLY_LEFT: string[] = [
    "hammer/105-every-reading-of-a-filtered-parent-applies-its-filter/frp__frp deals_alias@<hammer>/frp/frp.malloy",
    "hammer/105-every-reading-of-a-filtered-parent-applies-its-filter/frp__frp pipeline_now@<hammer>/frp/frp.malloy",
    "hammer/118-an-orchestrator-can-refuse-the-warehouse-recompute/owr__owr daily_regional@<hammer>/owr/owr.malloy",
+   "hammer/129-an-own-name-over-an-inherited-persist-keeps-its-own-table/onx__onx a_daily@<hammer>/onx/onx.malloy",
+   "hammer/130-query-metadata-alone-claims-no-table/qmo__qmo qm_ext@<hammer>/qmo/qmo.malloy",
    "hammer/55-extended-source-inherits-persist/esi__esi daily_with_avg@<hammer>/esi/esi.malloy",
    "hammer/56-extended-source-inherits-persist-database/esc__esc daily_with_avg@<hammer>/esc/esc.malloy",
    "hammer/77-extend-routes-to-the-base-table/erb__erb daily_with_avg@<hammer>/erb/erb.malloy",
@@ -542,6 +544,21 @@ const INHERITED_ONLY_LEFT: string[] = [
    "hammer/90-an-intermediate-joining-two-stored-sources-is-still-built-from-them/ctp__ctp joined@<hammer>/ctp/ctp.malloy",
    "hammer/91-a-chain-mixing-reused-and-recomputed-sources-builds-in-one-strict-run/cmx__cmx daily_regional@<hammer>/cmx/cmx.malloy",
    "hammer/97-an-ungrouped-aggregate-on-a-lifted-source-serves-from-storage/uag__uag shares@<hammer>/uag/uag.malloy",
+];
+
+/**
+ * The corpus's `#(materialize)` extensions of a `#@ persist` base (E2), which
+ * v1 planned as persist sources at their base's address and refused
+ * `inherited_persist`. They leave the persist leg at the address their base
+ * still holds, and the materialize leg plans each as its own table.
+ */
+const MATERIALIZE_OVER_PERSIST: string[] = [
+   "hammer/134-materialize-over-a-persist-base-in-the-warehouse/mpd__base east@<hammer>/mpd/base.malloy",
+   "hammer/134-materialize-over-a-persist-base-in-the-warehouse/mpd__top east@<hammer>/mpd/base.malloy",
+   "hammer/134-materialize-over-a-persist-base-in-the-warehouse/mpd__top west@<hammer>/mpd/top.malloy",
+   "hammer/135-materialize-over-a-persist-base-in-a-destination/mps__base east@<hammer>/mps/base.malloy",
+   "hammer/135-materialize-over-a-persist-base-in-a-destination/mps__top east@<hammer>/mps/base.malloy",
+   "hammer/135-materialize-over-a-persist-base-in-a-destination/mps__top west@<hammer>/mps/top.malloy",
 ];
 
 afterAll(closeCorpus);
@@ -687,7 +704,9 @@ describe("#@ persist address parity over the hammer corpus", () => {
          // The persist leg plans no extension that only inherits #@ persist
          // (E1): each left the plan at an address a retained source holds,
          // checked above. Pinned, so a change in which sources leave is seen.
-         expect(dropped.sort()).toEqual(INHERITED_ONLY_LEFT);
+         expect(dropped.sort()).toEqual(
+            [...INHERITED_ONLY_LEFT, ...MATERIALIZE_OVER_PERSIST].sort(),
+         );
       },
       { timeout: 300000 },
    );

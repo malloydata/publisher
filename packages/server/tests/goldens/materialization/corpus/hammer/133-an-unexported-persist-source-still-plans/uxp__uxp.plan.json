@@ -1,0 +1,121 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "q@<hammer>/uxp/uxp.malloy": [],
+          "r@<hammer>/uxp/uxp.malloy": []
+        },
+        "order": [
+          "q@<hammer>/uxp/uxp.malloy",
+          "r@<hammer>/uxp/uxp.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "q@<hammer>/uxp/uxp.malloy": "persist",
+      "r@<hammer>/uxp/uxp.malloy": "persist"
+    },
+    "materializePlans": {},
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "q@<hammer>/uxp/uxp.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "r@<hammer>/uxp/uxp.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "q@<hammer>/uxp/uxp.malloy": "uxp.malloy",
+      "r@<hammer>/uxp/uxp.malloy": "uxp.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "q@<hammer>/uxp/uxp.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "r@<hammer>/uxp/uxp.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "q@<hammer>/uxp/uxp.malloy": {
+        "annotationFields": {
+          "name": "uxp_q"
+        },
+        "columns": [
+          {
+            "name": "region",
+            "type": "string"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "uxp.malloy",
+        "name": "q",
+        "origin": "persist",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.uxp_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "b15e6875eea713c93b2eb1f6b69195a23fd62c6eed9033ab465e3a2c48b01fa4",
+        "sourceID": "q@<hammer>/uxp/uxp.malloy",
+        "sql": "sha256:69cfd89fadef853f"
+      },
+      "r@<hammer>/uxp/uxp.malloy": {
+        "annotationFields": {
+          "name": "uxp_r"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "uxp.malloy",
+        "name": "r",
+        "origin": "persist",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.uxp_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "b05ff593c05baa5c661267ddc1867e6e45221c23710dd944fe0ad9bc4b18b85c",
+        "sourceID": "r@<hammer>/uxp/uxp.malloy",
+        "sql": "sha256:66a5240dddbb1bee"
+      }
+    }
+  }
+}
