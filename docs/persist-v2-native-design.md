@@ -55,7 +55,7 @@ conformance job:
 
 The flip is a code change in one release, **the flip release**. Kyle does not consider any part of
 this design breaking, D9 included. Everything pending ships in that release: the gtme fixes
-(#2075–#2077), the harness and containment from #2078, and the flip. That release also carries:
+(#2075 and #2076, merged; #2077, open), the harness and containment from #2078, and the flip. That release also carries:
 
 - lifting the `storage=` persist-over-`#(materialize)` refusal (D6);
 - making `#@ preaggregate` a deprecated synonym of `#(rollup)`, read by the rollup leg, with the v1
@@ -141,7 +141,7 @@ The release notes record the result (`RELEASE_NOTES.md`, the three `[0.13.0]` v1
 3. **The flag, and blast radius.** The build copy fixes the flag. If the copy fails to compile, the
    file's sources are omitted (`v1_build_companion_failed`, `OmittedSource.reason` in `api-doc.yaml`). Any throw
    in `collectModelBuildPlan` still discards the whole package plan:
-   - On the load worker, one model's error becomes `planError` (`package_load/package_load_worker.ts`,
+   - On the load worker, one model's error becomes `planError` (`src/package_load/package_load_worker.ts`,
      where the model's plan is collected), and that error then fails the whole plan when the parts
      are merged.
    - On the main thread, `collectPackageParts` (`plan/build_plan_compile.ts`) has no
@@ -204,8 +204,22 @@ The function reads only the source's **own** notes, through `declaredNotes` (gov
 
 The last row is the only "genuinely ambiguous" case. It happens when an annotation can be read but
 its notes cannot be attributed to the source's own statement. That is the identity rule in
-`declared_notes.ts`, known limitation 4 in `docs/materialization-v2-plan.md`. Today that rule fails
-open as "declares", in `plan/addressing.ts:560-573`.
+`declared_notes.ts`, known limitation 4 in `docs/materialization-v2-plan.md`.
+
+**A new signal.** Today nothing reports that case. `declaredNotes` has no "ambiguous" outcome: it
+returns the notes it attributes to the source, so an unattributable note just goes missing.
+`declaresOwnPersist` in `plan/addressing.ts` fails open on a throw, counting the source as
+declaring. `tableOwnerOf` therefore needs a three-way attribution from `declared_notes.ts`: `own`,
+`inherited` or `unattributable`. `unattributable` covers a chain note that matches neither the
+source's own statement nor a declaring source's, and a read that throws. A throw no longer counts as
+"declares".
+
+**"Refused alone" must hold against address dominance (D5).** An unattributable source can share
+its base's address. The database tier refuses an address any source on it is refused for
+(`refuseDatabaseTablesSharedWithARefusal`, and the bind's per-address eligibility), which would
+refuse the base too. So an unattributable source gets a `refusedSources` entry under its own
+`sourceID` but no `TablePlan`: it holds no address and takes no part in address dominance. A spec
+pins that the base stays planned and built.
 
 ### 3.2 The persist leg
 
@@ -217,7 +231,11 @@ stays `persist`. Run, bind, telemetry and the wire read the kind off the table
 (`plan/README.md`, "Nothing downstream derives a kind"), so none of them changes.
 
 **What it plans, per model file.** Following the persisted-view leg's rule, a source is planned
-only in the file that declares it (`plan/persisted_view.ts:33-35`):
+only in the file that declares it (`plan/persisted_view.ts:33-35`). The declaring files are every
+file that declares a selected source reachable from a listed model, not only the listed models.
+`listPackageTree` (`src/utils.ts`) skips dot-directories, so a source declared in a dot-directory
+file is in no model list. v1 still plans it when a listed model imports it, so v2 does too. The
+address-parity corpus gains such a case.
 
 1. **Selection.** Take every source declared in this file that `tableOwnerOf` assigns to the
    persist leg. Report the table-shaped ones as `persist-not-materializable`, with the same message
@@ -231,13 +249,44 @@ only in the file that declares it (`plan/persisted_view.ts:33-35`):
 
    Each of these is malformed and fails publish and load, as now.
 
-3. **Compile: the persist companion (D2).** The leg generates one companion model per declaring
-   file, `<file>.persist.malloy`. Like the persisted-view companion, it is never on disk and never
-   in the package's model list (`plan/persisted_view.ts:17-24`).
-   - It reads the author's files with every source-level `#@` line blanked, positions kept.
-   - For each selected source `s` it imports `s` under an alias. It then declares
-     `source: s__persist is <alias>` under the author's own `#@ persist` line, copied verbatim, and
-     opens with `##! experimental.persistence`.
+3. **Compile: the persist companion (D2), in the declaring file's own scope (decision A).** The leg
+   generates one companion per declaring file, with one build source per selected source. Like
+   the persisted-view companion, it is never on disk and never in the package's model list
+   (`plan/persisted_view.ts:17-24`), and it compiles in a compile of its own, so the served
+   author model is untouched.
+   - **It is the declaring file itself, extended.** It is an overlay of the author's text, served
+     over the file's own URL, as the v1 build copy and the `#(materialize)` build copy are. Every
+     source-level `#@` line is blanked, positions kept, and the generated build sources are appended
+     at the end of the file, after `##! experimental.persistence` is put on its first line. It does
+     not go through `import { … }`. The appended text is in the file's scope, so it names every
+     source the file declares, exported or not: `export {}` curation limits only what importers
+     see. Files the declaring file imports are read with their own source-level `#@` lines blanked
+     too.
+   - For each selected source `s`, it appends `source: s__persist is s`.
+   - **It carries `s`'s full effective `#@` note chain**, inherited notes first and then own, each
+     note verbatim and in order, not just the author's own `#@ persist` line. The author's files are
+     blanked, so `s__persist` inherits nothing; without the chain it would read differently from
+     what v1 reads. v1 reads routes over the whole chain (`declaredStorage` and
+     `deriveAnnotationFields` in `plan/persist_source_fields.ts`, through `readRouteIfAny`). Take a
+     base with `#@ persist storage=lake name=…` and an extension with its own
+     `#@ persist name=…`: v1 reads `{storage: lake, name: …}` for the extension. With only the own
+     line, the companion would lose `storage=` and build in the database tier. The same holds for
+     `#@ queryMetadata …` and `#@ refresh=…` written on their own lines, and for incremental keys
+     the source inherits. The address-parity gate compares tier and `annotationFields` (4.1).
+   - **Per-source isolation is kept (decision A).** One source that cannot be built must not omit
+     its siblings, as v1's per-source `unbuildable` entries never did. If the companion does not
+     compile and the diagnostic is inside an appended build source, that build source is left out
+     and the companion is compiled again. That is the leave-out loop the chained build already uses
+     (`materialization_build_session.ts`, `leaveOutFailing`), bounded the same way. The source left
+     out is omitted as `persist_companion_failed`, and its siblings plan.
+   - **What still fails closed:**
+     - an author file that does not compile: nothing in it plans, as today, and the load reports
+       the compile error;
+     - a diagnostic outside the appended text, or one past the leave-out bound: the file's
+       persist-leg sources are omitted (`persist_companion_failed`), never built from anything
+       else;
+     - a generated name that collides with a name the file already declares: that source is refused
+       alone, as a persisted query's generated-name collision is (`persisted_query.ts`).
    - Each build source is presented as the author's source with `presentAs`
      (`plan/addressing.ts:249`), as the materialize leg presents `<src>__mat`. The plan, the wire,
      manifests and warnings therefore never show the generated name.
@@ -247,7 +296,7 @@ only in the file that declares it (`plan/persisted_view.ts:33-35`):
      byte. The **address-parity gate** (4.1) proves it before the flip, rather than taking it on
      trust.
    - Because source-level lines are blanked, core sees exactly the leg's selection and no
-     inherited-only extension. The flagless/flagged split, `v1PlanModel` and the build copy all go.
+     inherited-only extension. The flagless/flagged split, `v1PlanModel` and `v1_build_companion.ts` all go.
 4. **Build SQL over persisted upstreams (the chained case).** Blanking also hides an upstream's
    `#@ persist` from the first compile, so core's `buildSQL(manifest)` would not substitute its
    table. A persist source that reads stored upstreams therefore takes the second compile #1998
@@ -263,14 +312,25 @@ only in the file that declares it (`plan/persisted_view.ts:33-35`):
    gate** (4.1) shows that every chained persist build in the corpus reads the same upstream tables
    and writes the same rows as under v1.
 
-5. **Facts per table.** These are the same calls the walk makes, on the same kind of
-   `PersistSource`: `plannedFacts`, the declaring model path, `chainedStringReads` and
-   `classifyPersistSourceGate`. The `persistOverMaterializedReason` refusal
+5. **Facts per table.** These are the same calls the walk makes: `plannedFacts`, the declaring model
+   path and `chainedStringReads`. The `persistOverMaterializedReason` refusal
    (`plan/downstream_upstreams.ts`) is deleted (D6).
-6. **Edges.** The leg gives each planned source the planned tables its definition reaches, through
-   `withDownstreamEdges` (`plan/addressing.ts:306`, extended to the `persist` kind). These are
-   `#@ persist` and `#(materialize)` upstreams alike. The edges among persist sources must equal
-   core's `dependsOn` from the v1 walk (`sourceBuildsOf`, `:47-125`). The plan-diff compares them.
+   - **Gate classification runs on the author's source**, in the author's model compile, with the
+     materializer that compiled it. `classifyPersistSourceGate` requires the materializer that
+     compiled `modelDef`. It does not run on the companion's `s__persist`, whose fresh annotation
+     chain can flip `attributed` and `inheritedRowFilter`. The author model is the **declaring
+     file**, including for an imported source (decision B).
+   - The plan-diff compares the whole gate outcome, both keeping and refusal (`classification`,
+     `attributed`, `inheritedRowFilter`), not only `gate.classification`.
+6. **Edges: the nearest stored upstream.** Each planned source gets an edge to each stored upstream
+   it reaches **without passing through another stored source**. Walking its definition, every
+   path stops at the first `#@ persist` or `#(materialize)` source it meets. That is the rule core's
+   `mkBuildTargets` applies, and the one `chainReachesPersisted` (`plan/materialize_plan.ts`) walks
+   by. The transitive union `withDownstreamEdges` computes from `reachableSourceIDs`
+   (`plan/addressing.ts`) would add `A → C` to an `A → B → C` chain, which v1 never lists. The
+   persist leg therefore extends `withDownstreamEdges` with a nearest-stored cut, rather than using
+   it as is. The edges among persist sources must equal core's `dependsOn` from the v1 walk
+   (`sourceBuildsOf`). The plan-diff compares them.
 7. **Isolation.** If the companion fails to compile or plan, the file's persist-leg sources become
    `omittedSources`, or the file goes in `omittedFiles` when the failure comes before selection.
    The failure is coded `persist_companion_failed` (**Signed off:** a new `OmittedSource.reason`
@@ -286,6 +346,10 @@ only in the file that declares it (`plan/persisted_view.ts:33-35`):
    - a failed `#(materialize)` leg also omits that file's views and rollups, which read its
      companion;
    - the model-level finding readers stay uncontained.
+
+   Two fixes are going into #2078: a malformed finding survives the rollback of a leg that threw,
+   so an invalid annotation still fails the load; and `declaredPersistSourceIDs` lists only the
+   file's own declarations as omitted, never imported names.
 
 **What is still asked of Malloy core (D1).** Only `Runtime.getBuildTargets` over a generated,
 flagged file, for each build source's `BuildTarget` (`sql`, `buildSQL`, `buildId`). Every v2 leg
@@ -351,7 +415,10 @@ its own refinements applied at read. An extension with its **own** `#@ persist` 
 A parity spec, `plan/persist_not_materializable_parity.spec.ts`, comes with phase 0 (#2078),
 written against today's planner. It must pass on the flip with only the changes this table marks. It
 asserts the finding's code, tier `malformed`, the exact message text, the load failure, and the
-build refusal (`run/materialization_service.ts:1360-1363`). It covers each case below:
+build refusal (`run/materialization_service.ts:1360-1363`). The message branches on
+`getMaterializeEnabled()`, and the spec runs both branches today. D9 deletes the off branch, so
+"word for word" holds for the on branch only, and the flip deletes the spec's
+`materializeOn: false` cases. It covers each case below:
 
 | Case                                                                                    | Expected                                                                                                                                                                                                                                                                                    |
 | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -387,8 +454,13 @@ The D4 bind rule is added in that release and deleted in a later one.
 ## 4. Parity inventory
 
 Every row is something the v1 walk does today, with its v2 home. "Unchanged" means the persist leg
-calls the same function on the same `PersistSource`, so behaviour cannot drift. The rows that are
-not "unchanged" are marked.
+calls the same function on an equivalent `PersistSource`: the companion's build source, carrying the
+full note chain (3.2, step 3). There is one caveat. v1 walks a source once per model that reaches it,
+and the **last** model to walk it wins: `planV1PersistSources` overwrites `parts.tables[sourceID]`.
+The declaring model path is pinned to the declaring file. But freshness, `queryMetadata` and the
+gate classification read the walking model's `##` layers and materializer. **Decision B, signed
+off:** v2 takes them from the declaring file, a behaviour change for an imported source (class
+`E10_declaring_file_layers`, section 7). The rows that are not "unchanged" are marked.
 
 | What                                                                                                      | Where today                                                                                                                                                                                                                                | v2 home                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -396,10 +468,10 @@ not "unchanged" are marked.
 | `name=` validity                                                                                          | `persistNameProblems` (`plan/persist_annotation_validation.ts:103`), `tableNameProblem` (`:69`)                                                                                                                                            | Unchanged (step 2 of 3.2)                                                                                                                                                                                                                                                                                                                                                                                                          |
 | Incremental: `refresh=`, watermark, `merge_key`, rolling terms                                            | `resolveIncrementalDeclaration` (`plan/incremental_declaration.ts:163`), `incrementalPolicyRejections` and `incrementalUnbuildableReason` (`plan/incremental_policy.ts:161`, `:178`), ledger keyed by address (`run/incremental_build.ts`) | Unchanged. The `persist-incremental-shared-address` advisory (`plan/incremental_policy.ts:516`) no longer fires where an inherited-only extension was the other sharer (expected diff E3)                                                                                                                                                                                                                                          |
 | Partitions                                                                                                | Retired: `partition=` is `persist-retired-key` (#1758/#1759, `docs/publisher-v1.md:1050`)                                                                                                                                                  | Unchanged, nothing to port                                                                                                                                                                                                                                                                                                                                                                                                         |
-| Freshness                                                                                                 | `resolveFreshness` (`plan/plan_layers.ts:115`), read from the source tag, model tags and the package                                                                                                                                       | Unchanged                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Freshness                                                                                                 | `resolveFreshness` (`plan/plan_layers.ts:115`), read from the source tag, model tags and the package                                                                                                                                       | Unchanged for a source no other model imports. **Changed (decision B, signed off):** an imported source takes its declaring file's `##` layers, not the last importer's (`E10_declaring_file_layers`)                                                                                                                                                                                                                              |
 | Schedule, refresh cadence                                                                                 | Package level only (`materialization.schedule`, `run/materialization_scheduler.ts`). Per-source `schedule=` and `sharing=` are retired (`docs/publisher-v1.md:1048`)                                                                       | Unchanged, nothing per source                                                                                                                                                                                                                                                                                                                                                                                                      |
-| Query metadata                                                                                            | `resolveQueryMetadata` (`plan/plan_layers.ts:166`), kept out of the address                                                                                                                                                                | Unchanged                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| Givens                                                                                                    | `buildSubstitutesAGiven` (`plan/materialization_eligibility.ts:413`), `inherited_where_with_given` (`:321`), `admitGivenPositions` (`plan/persist_dynamic_terms.ts:418`)                                                                   | Unchanged: eligibility is per `PersistSource` and does not depend on kind                                                                                                                                                                                                                                                                                                                                                          |
+| Query metadata                                                                                            | `resolveQueryMetadata` (`plan/plan_layers.ts:166`), kept out of the address                                                                                                                                                                | Unchanged for a source no other model imports. **Changed (decision B, signed off):** an imported source takes its declaring file's `##` layers (`E10_declaring_file_layers`). `queryMetadata` is a wire field, added to the plan-diff's comparison so the change is visible                                                                                                                                                        |
+| Givens                                                                                                    | `buildSubstitutesAGiven` (defined in `plan/persist_dynamic_terms.ts`, called from `plan/materialization_eligibility.ts`), `inherited_where_with_given` (`:321`), `admitGivenPositions` (`plan/persist_dynamic_terms.ts:418`)               | Unchanged: eligibility is per `PersistSource` and does not depend on kind                                                                                                                                                                                                                                                                                                                                                          |
 | Current time                                                                                              | `storedAsOfBuild` (`plan/persist_dynamic_terms.ts:229`), read for `kind: "persist"` (`:233`)                                                                                                                                               | Unchanged                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | Gates                                                                                                     | `classifyPersistSourceGate` (`plan/build_plan.ts`), gate-policy row `persist` (`domain/gate_policy.ts:133`, `:187`), `materialize.gatedSources`                                                                                            | Unchanged for planned sources. **Changed:** an inherited-only extension is no longer classified at plan; its gate is grafted and proven at read by the served copy, through its base's table. A base is no longer refused because such an extension's gate was refused (`refuseDatabaseTablesSharedWithARefusal`, `plan/build_plan.ts`; expected class E6, **Signed off**, D7). A security review of that read path gates the flip |
 | Content address                                                                                           | `computeSourceEntityId` (`plan/addressing.ts:376`): connection digest over `BuildTarget.sql`, plus the folds                                                                                                                               | Unchanged, proven by the address-parity gate over the persist companion. See [4.1](#41-addresses-and-table-names-do-not-move)                                                                                                                                                                                                                                                                                                      |
@@ -467,6 +539,10 @@ fleet and re-seeds every incremental source on it.
 6. **Pins. These are flip gates.** The three parity specs comes with phase 0 (#2078), written
    against today's planner. The corpus planner and fixed-digest addressing they share live in
    `src/test_helpers/corpus_plan.ts`.
+   - **Whole packages.** Both specs plan the **whole package**, not one model at a time. v1 plans
+     a source from every model that imports it: golden `92-…/cim__agg.plan.json` holds
+     `daily@cim/base.malloy` from `agg.malloy`'s import walk. Run per model, v2 would wrongly report
+     it "no longer planned" and drop `rollup@agg`'s edge.
    - **Address parity** (`plan/persist_v2_address_parity.spec.ts`). For each of the corpus's 218
      persist sources, over `test_helpers/persist_corpus.ts` (fixture models and every hammer model),
      it checks `sourceEntityId` (folds included), the compiler key (so the wire `sql` byte for byte)
@@ -474,14 +550,21 @@ fleet and re-seeds every incremental source on it.
      `tests/goldens/materialization/corpus/hammer/`. Those record each address under a fixed
      connection digest, so they hold v1's addresses after the v1 code is gone. The only allowed
      difference is E1: a missing source whose recorded address a retained source holds. Phase 2 adds
-     physical table names to it.
+     physical table names, the stored tier and `annotationFields` (the full chain's `name=`,
+     `storage=`, `refresh=`, `queryMetadata` and incremental keys) to it.
    - **Chained-build parity** (`plan/persist_chained_build_parity.spec.ts`). It checks 43 chained
      persist sources in 35 scenarios for the same build edges and the same chained build SQL as the
      goldens. 39 of them read `built.<upstream>`, meaning their persisted upstream's table is
-     substituted. Equal answers from those tables are the conformance runner's served-versus-live
-     check.
+     substituted. It runs in **both directions**: every golden chained source must be planned and
+     substituted under v2, and every v2 chained source must be in the goldens. It measures the
+     **plan's recorded over-stored build SQL** (the proof the plan records, 3.2 step 4), not SQL
+     the harness derives again. Equal answers from those tables are the conformance runner's
+     served-versus-live check.
    - **`persist-not-materializable` parity** (`plan/persist_not_materializable_parity.spec.ts`):
      see 3.4.
+   - **Unexported sources (decision A).** A file with `export { r }` and persisted `q` and `r` plans
+     both, at their v1 addresses. A file where one source's build source cannot compile still plans
+     its siblings, and omits only that source as `persist_companion_failed`.
    - **Goldens:** the plan goldens (148 hammer cases) are regenerated on the flip branch, only after
      address parity is green there. They must differ only by the expected classes in
      [5](#5-rollout).
@@ -518,13 +601,32 @@ each fixture with a base and a candidate Publisher.
 - **Output:** with `--json`, a list of `{sourceID, class, detail}`, sorted by `sourceID`. A
   `sourceID` names a source (`name@<pkg>/<file>`), an omitted file, a finding's subject, or `""`
   for the package. The class slugs are
-  `E1_inherited_only_left_plan` … `E9_preaggregate_warning_text`, plus `unexpected`.
+  `E1_inherited_only_left_plan` … `E9_preaggregate_warning_text`, plus `unexpected`. Decision B
+  adds `E10_declaring_file_layers`, which #2078's classifier gains.
 
-**The base for the flip.** No released Publisher carries `--plan-snapshot` before the flip, so the
-flip's bump PR cannot diff against the pinned release. It diffs against a `main` commit instead.
-Credible's service#8131 reads `.github/publisher-plan-diff-base`, a file holding one line: a 40-hex
-SHA. That commit is a `main` commit after #2078 merges and before the flip lands. Later bump PRs diff
-against the pinned release as usual.
+**The bases for the flip.** No released Publisher carries `--plan-snapshot` before the flip, so the
+flip's bump PR diffs against two bases:
+
+- **A `main` commit.** Credible's service#8131 reads `.github/publisher-plan-diff-base`, a file
+  holding one line: a 40-hex SHA. That commit is a `main` commit after #2078 merges and before the
+  flip lands.
+- **The pinned release tag, with `--plan-snapshot` cherry-picked onto it.** The `main` base alone
+  hides every plan change between the pinned release and that SHA: #2072, #2076, #2077 and phase
+  1's `free_parameter` change. This second diff shows them. Phase 1's change is a refusal reason
+  moving from `generated_build_failed` to `free_parameter`. It is no E-class, so it appears as an
+  `unexpected` row that is reviewed and accepted by hand, and the release notes list it.
+
+Later bump PRs diff against the pinned release as usual.
+
+**Under every settings profile.** Each diff runs under each combination of `persist.storageMode`
+(`off`, `write-only`, `on`) and `persist.addressIncludesDestination` (`true`, `false`), six
+profiles, not one. Both settings change which tables are planned and what they are addressed by.
+
+**E1–E10 only across the flip.** After the flip, a regression that happens to look like E1–E10 would
+exit `0`. So the snapshot reports a capability, the planner that produced it (`persistLeg: v1` or
+`v2`). E1–E10 are accepted only when the base is `v1` and the candidate is `v2`; on any other pair,
+every difference is `unexpected`. The classes and the capability check are deleted in the release
+after the flip.
 
 **What it compares** (as built in #2078), per package and keyed by `sourceID`:
 
@@ -538,25 +640,30 @@ against the pinned release as usual.
 - warnings, or the malformed findings when the load fails, by code, subject and exact message.
   `persist-not-materializable` must match byte for byte.
 
-Phase 2 adds two comparisons of its own: the auto-run table name given the base's recorded entry,
-and the incremental declaration and fold as facts of their own. Before the flip, a self-diff of a
+Phase 2 adds comparisons of its own: the auto-run table name given the base's recorded entry; the
+incremental declaration and fold as facts of their own; the whole gate outcome (keeping and refusal,
+not only `classification`); the stored tier and `annotationFields`; and `queryMetadata`, so that
+decision B's change is visible, not silent. Before the flip, a self-diff of a
 checkout is `[]`, and a spec runs it. `packages/server/scripts/README.md` documents the runner.
 
 It prints classed rows per fixture, and the Python wrapper fails on any diff outside the expected
-classes:
+classes. **Each class matches its definition, not something near it.** Kyle accepted imprecision
+about own versus inherited, not classes that ignore their definitions; #2078 is being tightened to
+match:
 
-| Class                                    | What                                                                                                                                                                                                                | Verdict  |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| `E1_inherited_only_left_plan`            | A base-only `sourceID` that is an inherited-only extension whose address equals a retained source's address                                                                                                         | expected |
-| `E2_materialize_on_inherited_planned`    | An `inherited_persist` refusal replaced by a planned `#(materialize)` chain over the base's table                                                                                                                   | expected |
-| `E3_shared_address_advisory_gone`        | `persist-incremental-shared-address` gone where only an inherited-only extension shared                                                                                                                             | expected |
-| `E4_omission_code_renamed`               | `v1_build_companion_failed` reported as `persist_companion_failed`                                                                                                                                                  | expected |
-| `E5_not_materializable_on_declarer_only` | A `persist-not-materializable` finding that v1 also raised on an inherited-only extension; the declaring source's finding is identical, and the load fails either way                                               | expected |
-| `E6_base_unrefused`                      | A base refused in v1 only through `refuseDatabaseTablesSharedWithARefusal` against an inherited-only extension (D7)                                                                                                 | expected |
-| `E7_persist_over_materialize_planned`    | A `storage=` `#@ persist` over a `#(materialize)` table in its destination, refused `upstream_table_unusable` by the base, now planned over that table, with its new edge (D6)                                      | expected |
-| `E8_sql_upstream_stored`                 | A view, query, rollup or persist source over a persisted `.sql()` source that now has an edge to its table and builds over it, or is refused at plan as `upstream_table_unusable` or `generated_build_failed` (D10) | expected |
-| `E9_preaggregate_warning_text`           | A `deprecated-preaggregate-annotation` warning whose message changed to the synonym text (D8); the rollup plans, addresses and tables are identical                                                                 | expected |
-| `unexpected`: everything else            | any moved address, name or edge; a changed refusal reason; a new or missing finding; a plan that fails on one side                                                                                                  | **bug**  |
+| Class                                    | What                                                                                                                                                                                                                                   | Verdict                                                                                                                                                                                                                                                                         |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `E1_inherited_only_left_plan`            | A base-only `sourceID` that is an inherited-only extension whose address equals a retained source's address                                                                                                                            | A base-only `sourceID` that is an inherited-only extension (no own `#@ persist`) whose address equals a retained source's address                                                                                                                                               |
+| `E2_materialize_on_inherited_planned`    | An `inherited_persist` refusal replaced by a planned `#(materialize)` chain over the base's table                                                                                                                                      | expected                                                                                                                                                                                                                                                                        |
+| `E3_shared_address_advisory_gone`        | `persist-incremental-shared-address` gone where only an inherited-only extension shared                                                                                                                                                | `persist-incremental-shared-address` gone where the only other sharer was an inherited-only extension at the **same** address                                                                                                                                                   |
+| `E4_omission_code_renamed`               | `v1_build_companion_failed` reported as `persist_companion_failed`                                                                                                                                                                     | expected                                                                                                                                                                                                                                                                        |
+| `E5_not_materializable_on_declarer_only` | A `persist-not-materializable` finding that v1 also raised on an inherited-only extension; the declaring source's finding is identical, and the load fails either way                                                                  | A `persist-not-materializable` finding lost on an extension of a declarer whose own finding stayed, identical; the load fails either way                                                                                                                                        |
+| `E6_base_unrefused`                      | A base refused in v1 only through `refuseDatabaseTablesSharedWithARefusal` against an inherited-only extension (D7)                                                                                                                    | A base refused in v1 only through `refuseDatabaseTablesSharedWithARefusal` against an inherited-only extension (D7), matched on the refusal's structured fields (reason and the sibling's `sourceID`), never on a message substring                                             |
+| `E7_persist_over_materialize_planned`    | A `storage=` `#@ persist` over a `#(materialize)` table in its destination, refused `upstream_table_unusable` by the base, now planned over that table, with its new edge (D6)                                                         | expected                                                                                                                                                                                                                                                                        |
+| `E8_sql_upstream_stored`                 | A view, query, rollup or persist source over a persisted `.sql()` source that now has an edge to its table and builds over it, or is refused at plan as `upstream_table_unusable` or `generated_build_failed` (D10)                    | A view, query, rollup or persist source **over a persisted `.sql()` upstream** that now has an edge to that table and builds over it, or is refused at plan as `upstream_table_unusable` or `generated_build_failed` (D10). A root source whose companion build fails is not E8 |
+| `E9_preaggregate_warning_text`           | A `deprecated-preaggregate-annotation` warning whose message changed to the synonym text (D8); the rollup plans, addresses and tables are identical                                                                                    | Only the **text** of a `deprecated-preaggregate-annotation` warning changed, to the synonym text (D8); its code, subject and everything else, and the rollup plans, addresses and tables, are identical                                                                         |
+| `E10_declaring_file_layers`              | An imported persisted source whose freshness, `queryMetadata` or gate outcome changed to what its declaring file's `##` layers give, from what the last importing model's gave (decision B); its address, name and table are unchanged | expected                                                                                                                                                                                                                                                                        |
+| `unexpected`: everything else            | any moved address, name or edge; a changed refusal reason; a new or missing finding; a plan that fails on one side                                                                                                                     | **bug**                                                                                                                                                                                                                                                                         |
 
 An E1 whose address does **not** equal a retained source's would mean the extension had a table of
 its own that v2 drops. It is a bug until shown otherwise.
@@ -588,8 +695,9 @@ service owns pinning the release in each cell.
 
 Phases 1 and 2 are in progress, on `feat/persist-v2-phase1` and `feat/persist-v2-flip`.
 
-The critical path is marked ★. Everything that changes behaviour is in phase 2, the flip release.
-Nothing here is treated as breaking.
+The critical path is marked ★. Phases 0, 1 and 2 all ship in the one flip release. Nothing here is
+treated as breaking. The behaviour changes are phase 0's containment, phase 1's `free_parameter`
+refusal, and phase 2.
 
 0. **★ Harness and groundwork: #2078** (`feat/persist-v2-phase0`, open). Planning does not change,
    except that a file whose planning throws no longer blanks the package's plan. It ships:
@@ -610,7 +718,9 @@ Nothing here is treated as breaking.
      written against today's v1 reader, so phase 2 has a fixed baseline.
    - `#(materialize)` on an unbound parameterized table source is refused `generated_build_failed`
      today. That is a bug. This phase changes it to `free_parameter` and updates the
-     `persist-not-materializable` parity spec (3.4) to match.
+     `persist-not-materializable` parity spec (3.4) to match. **This is a behaviour change**: a
+     refusal reason on the wire changes. It is listed in section 7 and in the release notes, and the
+     pinned-tag plan-diff shows it.
 2. **★ The flip release.** It holds, in this order on its branch:
    1. removing `materialize.enabled`'s off position (D9; it ships in this release and is not treated
       as a break);
@@ -622,11 +732,14 @@ Nothing here is treated as breaking.
    7. the D4 bind rule;
    8. `#@ preaggregate` read as a `#(rollup)` synonym, with its new warning text, and the v1
       synthesis, classifier and validation deleted (D8);
-   9. deleting the v1 walk and everything in 3.5.
+   9. deleting the v1 walk and everything in 3.5;
+   10. the docs: `plan/README.md`'s `persist` row and `docs/materialization-v2-plan.md:132` are
+       rewritten. `docs/publisher-v1.md:1049`, which still calls `persist-not-materializable` "never
+       refused", and `:1320`, the 1.0.0 plan for `#@ preaggregate`, are corrected.
 
    **Order on the branch:** run the address-parity spec on the flip branch **before** regenerating
    the goldens. Regenerate them only once it is green; the regenerated set must then differ only by
-   E1–E9.
+   E1–E10.
 
    Its gates:
    - **Address parity:** every persist address, compiler key, wire `sql` and physical table name is
@@ -640,11 +753,22 @@ Nothing here is treated as breaking.
      address they feed.
    - **Chained-build parity:** persisted upstreams still substitute (4.1, item 6).
    - **D7 security review:** an adversarial review of the read path for a gated inherited-only
-     extension over an ungated base's stored table.
-   - **Goldens:** regenerated only after address parity is green, and differing only by E1–E9.
+     extension over an ungated base's stored table. After the flip, a shared address binds, and core
+     substitutes the base's table by `buildId` in **any** author-model compile given the pinned
+     manifest. So the review covers every path that hands a compile that manifest:
+     - the served copy;
+     - the view and query legs (`serve/leg.ts`, through `withoutRollups`, and `model_serving.ts`);
+     - the case where `runManifestOf` returns undefined and Malloy falls back to the runtime's own
+       manifest.
+
+     The live leg compiles with `EMPTY_BUILD_MANIFEST`, so it is safe.
+
+   - **Goldens:** regenerated only after address parity is green, and differing only by E1–E10.
    - **Heuristic classes get a human look.** E1, E3, E5 and E8 are matched heuristically, and Kyle
      accepted that. Any flip-time diff in those four classes is reviewed by a person before it is
      accepted.
+   - **Unexported sources (decision A):** the `export { r }` case plans `q` and `r`, and one
+     unbuildable source does not omit its siblings (4.1, item 6).
    - **Preaggregate parity:** every `#@ preaggregate` case plans the same rollups under the synonym
      as under the v1 reader (see the preaggregate section).
    - **Service, already confirmed** (G3, Credible's review): retiring an inherited-only anchor
@@ -658,12 +782,17 @@ Nothing here is treated as breaking.
 
    The release notes name every **Signed off** item in section 7.
 
+   **Rolling deploys.** Pods on the release before the flip and pods on the flip release will serve
+   the same package version at once. A post-flip pod reads a pre-flip manifest through the D4 rule.
+   A pre-flip pod reads a post-flip manifest normally, since its plan holds the base at the same
+   address. The inherited-only anchor may retire and come back while both report plans. By G3 that
+   drops nothing; the service confirms the churn is bounded.
+
 3. **Delete the D4 bind rule** in a later release, once the service confirms that every cell runs
-   the flip release and has replanned.
-4. **Docs.** `plan/README.md`'s `persist` row and `docs/materialization-v2-plan.md:132` are
-   rewritten with the flip. `docs/publisher-v1.md:1049`, which still calls
-   `persist-not-materializable` "never refused", and `:1320`, the 1.0.0 plan for
-   `#@ preaggregate`, are corrected at the same time.
+   the flip release and has replanned. A standalone server that upgrades straight past the flip
+   release to that one serves an affected base live until its next build. That build writes the
+   entry under a name in the current plan, so it recovers without action. The deletion release's
+   notes say so.
 
 ### `#@ preaggregate` as a synonym of `#(rollup)`
 
@@ -765,7 +894,8 @@ chain re-rooting. It overlaps this design in four places:
    - this design passes them a `StoredParent` for a persist parent;
    - X1 re-roots joins in the same copies.
 
-   `StoredParent` lands in phase 1, ahead of the flip release, so X1 builds on it either way.
+   `StoredParent` lands in phase 1, before the flip branch merges; both ship in the flip release,
+   and X1 builds on it either way.
    They are **not to be changed in parallel on one branch**.
 
 4. **Addresses.** X1 must follow #1998's rule: a build reads upstream tables, but its address is the
@@ -783,8 +913,8 @@ X1 does not block the flip. The flip blocks X1 only through `tableOwnerOf`.
 
 ## 7. Contract and behaviour changes (signed off)
 
-All of these ship in the flip release, except where an item says otherwise. None is treated as
-breaking.
+All of these ship in the flip release. Item 4 is already in #2078, which is part of that release.
+None is treated as breaking.
 
 1. An inherited-only `#@ persist` source leaves `buildPlan.sources`, `graphs` and `refusedSources`.
    It gets no table of its own and is served through its base's table. Hosts retire its anchor.
@@ -794,8 +924,8 @@ breaking.
    base's stored table. Today it is refused `inherited_persist`. This is the gtme fix.
 3. `inherited_persist` is produced only where own and inherited notes cannot be told apart. That
    source is refused alone and answered live (D5).
-4. New `OmittedSource.reason` value `persist_companion_failed`. `v1_build_companion_failed` is
-   retained and no longer produced.
+4. New `OmittedSource.reason` value `persist_companion_failed` (ships in #2078, phase 0).
+   `v1_build_companion_failed` is retained and no longer produced.
 5. `persist-not-materializable` is raised on the declaring source only. An inherited-only extension
    no longer gets a second finding, and the load fails as before.
 6. A base is no longer refused because an inherited-only extension's gate was refused. The
@@ -813,6 +943,11 @@ breaking.
     and the signed-off message text (D8, revised). `#(preaggregate)` stays a synonym under the same
     code, with its "one release" wording replaced (signed off).
 11. `materialize.enabled` loses its off position (D9).
+12. `#(materialize)` on an unbound parameterized table source is refused `free_parameter`, not
+    `generated_build_failed` (phase 1; a bug fix that changes a wire refusal reason).
+13. An imported persisted source takes freshness, `queryMetadata` and its gate classification from
+    its **declaring file's** `##` layers, not the last importing model's (decision B). The flip's
+    release notes say so, and the plan-diff shows it as `E10_declaring_file_layers`.
 
 ## Decisions (Kyle, 2026-11-28)
 
@@ -845,7 +980,8 @@ signed off on this temporary relaxation of the bind's same-name check. The alter
 control-plane `inheritsPersist` flag and (c) accepting live serving, are not taken.
 
 **D5. What remains of `inherited_persist`: (a).** It stays only where own and inherited notes
-cannot be told apart. That source is refused alone and answers live.
+cannot be told apart. That source is refused alone and answers live. "Alone" holds against address
+dominance because such a source gets no table plan (3.1).
 
 **D6. A `storage=` `#@ persist` over a `#(materialize)` table in its destination: (b), lift the
 refusal in the flip.** It builds over the stored table, view-style (3.2, step 4). Those plans are
@@ -877,15 +1013,39 @@ through `tableOwnerOf`, and removes the option. #2077 (open, stacked on #2076) a
 and the run-time `upstream_contract_unread` failure. Those are run-time `SourceFailure` codes, never a
 plan refusal, so they move no plan and need no plan-diff class.
 
+## Review items decided (Kyle, 2026-11-28)
+
+An independent review raised two items that needed Kyle's call. He decided both.
+
+**A. Exports and isolation granularity: (a).** The companion is compiled within the declaring
+file's own scope, not through `import { … }`, which `export {}` curation can hide (3.2, step 3).
+v1's per-source isolation is kept. A source that cannot be built is left out alone, and its
+siblings plan. What still fails closed is listed in step 3. A parity case and a phase 2 gate pin a
+file with `export { r }` and persisted `q` and `r`.
+
+**B. Whose `##` layers apply to an imported source: (b), signed off.** An imported persisted source
+takes freshness, `queryMetadata` and its gate classification from its **declaring** file's `##`
+layers. **Why:** last-importer-wins depends on load order. The same package can give one source
+different freshness, query metadata or gate outcomes depending on which importing model the planner
+happened to walk last. The declaring file is one fixed answer. This is a behaviour change, listed in
+section 7 and the flip's release notes. It has its own plan-diff class,
+`E10_declaring_file_layers`, and `queryMetadata` is now a compared fact, so the change is visible
+rather than silent.
+
 ## Critical path, in one line
 
 1. **Phase 0:** harness, parity specs against v1, the service's required bump-PR plan-diff and
    `publisher_ref` input, per-leg containment, and the helper moves.
 2. **Phase 1:** `StoredParent`, the companion generator, the preaggregate-synonym parity spec
    against today's reader, and the `free_parameter` fix for `#(materialize)`.
-3. **Phase 2, the flip release** (with the gtme fixes): D9, D10, the persist leg through its companion, D5, D6, the D4
-   bind rule, the D8 synonym, and deleting v1. Gated on address parity, chained-build parity,
-   the D7 security review, the goldens and preaggregate parity. Cells take it after a green bump-PR plan-diff.
+3. **Phase 2:** D9, D10, the persist leg through its companion, D5, D6, the D4 bind rule, the D8
+   synonym, deleting v1, and the doc fixes. Gated on whole-package address parity (with tier and
+   `annotationFields`), two-way chained-build parity, the D7 security review across every manifest
+   path, the goldens, preaggregate parity, and the plan-diff against both bases under all six
+   profiles. Phases 0–2 ship together as the flip release, with the gtme fixes. Cells take it after
+   a green bump-PR plan-diff.
 4. **Phase 3:** delete the D4 bind rule once every cell has replanned.
+
+Review items A and B are decided: A as a phase 2 gate, B as class `E10_declaring_file_layers`.
 
 X1 follows phase 2.
