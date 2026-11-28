@@ -27,6 +27,7 @@ This file covers the question to answer **before** any annotation is written: is
 | Rows at a grain, filter selectivity, per-entity rows, fan-out | `execute_query` aggregates over the model's own sources | `counted`, with the filter it ran under |
 | Which queries a table would serve, and which it would not | the path reports of the author's own queries, run against the local server with simulation on (`SKILL.md` § Validate before publish) | `simulated`: the router's real decision over placeholder tables |
 | A source's fate (refused, would build, would serve) and its facts | the per-source materialization summary the local server returns on reload and status | each fact carries `basis`: `exact`, `predicted` or `not_knowable_locally` |
+| Key uniqueness (behind an inlined `join_many`, a key-dependent rollup) | the summary's fact: simulation runs one aggregate per key, `count()` against `count(distinct key)`. Run the same yourself only for a key it did not judge, after the first pass | `predicted`; a real build confirms it |
 | Build cost | bytes the build reads, from table stats, as an upper bound | `predicted`, wide band. There is no SQL cost estimate yet, and through a proxy connection `conn.sql()` and table functions (such as a warehouse's job history) are unreachable, so this band is the honest number |
 | Query frequency, cost basis (per byte, per slot, per hour) | the author | `stated by the author`. Ask; never invent a workload |
 
