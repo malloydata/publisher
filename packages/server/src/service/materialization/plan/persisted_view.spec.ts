@@ -131,20 +131,6 @@ source: ops_ext is ops extend { where: carrier = 'aa' }
       expect(viewFindings(c)).toEqual([]);
    });
 
-   it("plans nothing with PUBLISHER_MATERIALIZE off, and warns that the view is not built", async () => {
-      enable(false);
-      const c = await compiled(model);
-      expect(viewSources(c)).toEqual([]);
-      expect(viewFindings(c)).toEqual([
-         '#@ persist on view "by_carrier" of source "ops" is not built, so the view is served live: persisted views are built only with PUBLISHER_MATERIALIZE on.',
-      ]);
-      const [finding] = (c.annotationFindings ?? []).filter(
-         (f) => f.code === PERSIST_VIEW_NOT_BUILT,
-      );
-      expect(finding?.refused?.reason).toBe("materialization_off");
-      expect(invalidFindings(c)).toEqual([]);
-   });
-
    it("with PUBLISHER_MATERIALIZE off, an invalid line still fails the load", async () => {
       enable(false);
       const c = await compiled(`##! experimental.persistence

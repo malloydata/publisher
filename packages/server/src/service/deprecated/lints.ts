@@ -11,7 +11,6 @@
  */
 
 import { components } from "../../api";
-import { getMaterializeEnabled } from "../../config";
 import {
    GIVENS_DOCS_URL,
    MATERIALIZATION_MIGRATION_DOCS_URL,
@@ -108,13 +107,7 @@ const DEPRECATED_LINTS: readonly {
 }[] = [
    { feature: "malloynb", lint: malloynbNotebooks },
    { feature: "filter_annotation", lint: filterAnnotations },
-   // `#(rollup)` is read, built and served with the switch on, so the
-   // warning points at a spelling that works there.
-   {
-      feature: "preaggregate_annotation",
-      lint: preaggregateAnnotations,
-      shown: getMaterializeEnabled,
-   },
+   { feature: "preaggregate_annotation", lint: preaggregateAnnotations },
 ];
 
 /** Every deprecated format's warnings, in registry order. */

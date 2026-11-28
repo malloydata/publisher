@@ -647,13 +647,6 @@ interface RollupPlanContext {
     * declarations. Absent: they are.
     */
    readsPreaggregateLines?: boolean;
-   /**
-    * Whether `#(rollup)` declarations are read. Absent: they are. A
-    * caller that plans v1 rollups whatever the switch passes
-    * `getMaterializeEnabled()`, so `#(rollup)` stays unread with its
-    * switch off.
-    */
-   readsRollupDeclarations?: boolean;
 }
 
 /**
@@ -809,15 +802,12 @@ function rollupDeclarationsOf(
    const fields = (def.fields ?? []) as FieldLike[];
    const sources = scopeOf(map);
    const declarations: Declaration[] = [];
-   // `#(rollup)` is read unless the caller reads only v1's lines below
-   // (`readsRollupDeclarations: false`).
-   const readsRollupDeclarations = ctx.readsRollupDeclarations ?? true;
    // One placement rule for both spellings: a grain with no container of its
    // own (and no storage=) is created beside its base's database `name=`,
    // and a deprecated `namespace=` is read with a warning naming `name=`.
    const inherited = basePersistNamespace(
       { annotations: def.annotations },
-      { materialize: readsRollupDeclarations },
+      { materialize: true },
    );
    const deprecationWarned = new Set<string>();
    const placed = (decl: Declaration): Declaration => {
@@ -840,7 +830,7 @@ function rollupDeclarationsOf(
          ? { ...decl, namespace: inherited }
          : decl;
    };
-   for (const field of readsRollupDeclarations ? fields : []) {
+   for (const field of fields) {
       const name = fieldNameOf(field);
       if (name === undefined) continue;
       const notes = declaredRollupNotes(def, field, sources);
@@ -934,9 +924,9 @@ function rollupDeclarationsOf(
       }
    }
    // A source-level declaration names no measure.
-   const sourceNotes = (
-      readsRollupDeclarations ? ownLevelNotes(def.annotations) : []
-   ).filter((note) => isRollupRoute(routeOfNote(note.text)));
+   const sourceNotes = ownLevelNotes(def.annotations).filter((note) =>
+      isRollupRoute(routeOfNote(note.text)),
+   );
    if (new Set(sourceNotes.map((note) => routeOfNote(note.text))).size > 1) {
       refused.push({
          tier: "malformed",

@@ -69,7 +69,7 @@ import {
    persistUnparseableFinding,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
-import { declares, destinationOf, readNotesIfAny } from "./declaration";
+import { declares } from "./declaration";
 import {
    persistDeclarationProblems,
    persistNameProblems,
@@ -141,17 +141,14 @@ import {
    PERSIST_VIEW_NOT_BUILT,
    persistedQueryReadsGivenRefusal,
    persistedQueryRefusalFinding,
-   persistedQueryRefusalKey,
    persistedViewReadsGivenRefusal,
    persistedViewRefusalFinding,
-   planModelPersistedViews,
 } from "./persisted_view";
 import {
    PERSIST_QUERY_NOT_BUILT,
    declaredPersistQueries,
    persistQueryInvalidFindings,
    persistQueryKeyFindings,
-   persistQueryNotBuiltFinding,
    type DeclaredPersistQuery,
 } from "./persisted_query";
 import { tryCompilePersistedViewCompanion } from "./persisted_view_compile";
@@ -207,10 +204,7 @@ import {
    rollupReadsGivenRefusal,
    rollupRefusalFinding,
 } from "./rollup_plan";
-import {
-   getMaterializeEnabled,
-   getPersistCollisionEnforce,
-} from "../../../config";
+import { getPersistCollisionEnforce } from "../../../config";
 import {
    resolveConnectionTypes,
    resolveManagedConnections,
@@ -1877,7 +1871,6 @@ function collectPersistQueryFindings(
       modelPath: string;
       packagePath: string;
       malloyModel: MalloyModel;
-      notBuilt: boolean;
    },
 ): void {
    const modelFile = path.resolve(args.packagePath, args.modelPath);
@@ -1902,84 +1895,7 @@ function collectPersistQueryFindings(
       }
       const invalid = persistQueryInvalidFindings(query, args.modelPath);
       for (const finding of invalid) addAnnotationFinding(parts, finding);
-      if (args.notBuilt && invalid.length === 0) {
-         addAnnotationFinding(
-            parts,
-            persistQueryNotBuiltFinding(
-               query.name,
-               args.modelPath,
-               persistedQueryRefusalKey(
-                  query.name,
-                  query.declaringURL,
-                  "materialization_off",
-                  queryStorage(query),
-               ),
-            ),
-         );
-      }
    }
-}
-
-/**
- * With PUBLISHER_MATERIALIZE off, the findings on the `#@ persist` views a
- * model file DECLARES, read from the declarations alone (nothing is
- * compiled): an invalid line (one that does not parse, a misspelled or
- * retired key, an incremental key, `@env.`) fails the load, as with the
- * switch on, and every valid one warns `persist-view-not-built` with reason
- * `materialization_off`, as a persisted query's does.
- */
-function collectPersistViewFindingsSwitchedOff(
-   parts: BuildPlanParts,
-   args: { modelPath: string; packagePath: string; malloyModel: MalloyModel },
-): void {
-   const modelFile = path.resolve(args.packagePath, args.modelPath);
-   // Not caught: a declaration that cannot be read must not load as if it
-   // were absent (load versus refused), so the load fails, as it does with
-   // the switch on.
-   const planned = planModelPersistedViews(
-      modelDefIfAny(args.malloyModel),
-      (url) => {
-         try {
-            return path.resolve(fileURLToPath(url)) === modelFile;
-         } catch {
-            return false;
-         }
-      },
-   );
-   const off = {
-      reason: "persisted views are built only with PUBLISHER_MATERIALIZE on",
-      outcome: { refused: "materialization_off" as const },
-   };
-   for (const refusal of planned.refused) {
-      addAnnotationFinding(
-         parts,
-         persistedViewRefusalFinding(
-            "malformed" in refusal.outcome ? refusal : { ...refusal, ...off },
-            args.modelPath,
-         ),
-      );
-   }
-   for (const plan of planned.plans) {
-      addAnnotationFinding(
-         parts,
-         persistedViewRefusalFinding(
-            {
-               sourceID: plan.sourceID,
-               sourceName: plan.sourceName,
-               viewName: plan.viewName,
-               ...(plan.storage !== undefined ? { storage: plan.storage } : {}),
-               ...off,
-            },
-            args.modelPath,
-         ),
-      );
-   }
-}
-
-/** The destination a persisted query's `#@ persist storage=` names. */
-function queryStorage(query: DeclaredPersistQuery): string | undefined {
-   const tag = readNotesIfAny(query.notes, "@");
-   return tag ? destinationOf(tag, "persist") : undefined;
 }
 
 /** The inline run target of the named query `name`, when it has one. */
@@ -2171,7 +2087,6 @@ async function collectGeneratedTables(
          );
       }
    }
-   const materializeOn = getMaterializeEnabled();
    // `#@ persist` on a named query: its key findings always, and, with
    // PUBLISHER_MATERIALIZE off, the warning that it is not built. A query
    // needs no persistence flag.
@@ -2179,18 +2094,7 @@ async function collectGeneratedTables(
       modelPath,
       packagePath,
       malloyModel,
-      notBuilt: !materializeOn,
    });
-   // `#@ persist` on a view, read in both modes as a query's line is: with
-   // the switch off nothing is compiled, but an invalid line still fails the
-   // load and a valid one warns that it is not built.
-   if (!materializeOn) {
-      collectPersistViewFindingsSwitchedOff(parts, {
-         modelPath,
-         packagePath,
-         malloyModel,
-      });
-   }
    // Each leg is contained: its throw costs its own sources in this file.
    // The view and rollup legs read the materialize leg's stored bases, so
    // when it fails they are left out too, rather than planned as though
@@ -2206,7 +2110,7 @@ async function collectGeneratedTables(
       rollupCompanionURLOf(modelHref)?.href ??
       `${modelHref}${ROLLUP_COMPANION_SUFFIX}`;
    let materialized: MaterializedBases | undefined;
-   if (materializeOn) {
+   {
       const mat = await leg("materialize", modelHref, () =>
          collectGeneratedMaterialize(parts, {
             modelPath,
@@ -2462,11 +2366,9 @@ function reportPersistLineFindings(
             `unbound parameterized source does not. ` +
             // `#(materialize)` stores a table-shaped source too, but not
             // an unbound parameterized one, which has no single relation.
-            (getMaterializeEnabled()
-               ? `Mark a table-shaped source \`#(materialize)\` instead, ` +
-                 `which stores a table-shaped source as well as a ` +
-                 `query-shaped one; or persist a query source over it, `
-               : `Persist a query source over it, `) +
+            `Mark a table-shaped source \`#(materialize)\` instead, ` +
+            `which stores a table-shaped source as well as a ` +
+            `query-shaped one; or persist a query source over it, ` +
             `invoke a parameterized source with a bound argument, or ` +
             `remove the annotation`,
          subject: name,

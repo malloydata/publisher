@@ -39,13 +39,11 @@ import {
  * source is planned and under what name, what it stores, the parent an
  * extension builds over, and every refusal and package warning, read through
  * the companion compiled into the build plan or from `planModelMaterialize`
- * directly. With PUBLISHER_MATERIALIZE off nothing is planned. The generated
+ * directly. The generated
  * text is `build_file_generator.spec.ts`'s.
  */
 
 const packages = planPackages({}, { keepIncrementalUnbuildable: true });
-const enable = (on: boolean) =>
-   packages.settings({ PUBLISHER_MATERIALIZE: on ? "true" : "false" });
 
 const compiled = async (files: ModelFiles) => (await packages.plan(files)).c;
 
@@ -568,40 +566,6 @@ source: orders is orders_raw extend {
          );
          expect(findings.map((f) => f.subject)).toEqual(["orders"]);
          expect(findings[0].message).toContain("`regions__label`");
-      },
-      { timeout: 30000 },
-   );
-
-   it(
-      "with PUBLISHER_MATERIALIZE off, plans nothing for #(materialize) and leaves #@ persist sources as they were",
-      async () => {
-         const files = `##! experimental.persistence
-${BASE}
-#(materialize) storage="lake"
-source: orders is orders_raw
-
-#@ persist name="by_region"
-source: by_region is orders_raw -> { group_by: region; aggregate: n is count() }
-`;
-         const on = await compiled(files);
-         enable(false);
-         const off = await compiled(files);
-         expect(materializePlansIn(off)).toEqual({});
-         expect(Object.values(sourcesIn(off)).map((s) => s.name)).toEqual([
-            "by_region",
-         ]);
-         const address = (c: typeof on) => {
-            const [id, s] = Object.entries(sourcesIn(c)).find(
-               ([, x]) => x.name === "by_region",
-            )!;
-            return computeSourceEntityId(
-               s,
-               c.connectionDigests,
-               targetsIn(c)?.[id],
-            );
-         };
-         // The authored persist source keeps its address either way.
-         expect(address(on)).toBe(address(off));
       },
       { timeout: 30000 },
    );

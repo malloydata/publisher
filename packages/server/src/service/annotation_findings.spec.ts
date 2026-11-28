@@ -287,7 +287,7 @@ source: daily is raw -> { where: category = $CAT; group_by: category; aggregate:
    );
 
    it(
-      "names #(materialize) as the fix with materialization v2 on, and not with it off",
+      "names #(materialize) as the fix",
       async () => {
          const model = `${RAW}#@ persist\nsource: passthrough is duckdb.table('rows.csv') extend { where: a > 0 }\n`;
          const on = await withMaterialize(() => loadError(model));
@@ -295,12 +295,6 @@ source: daily is raw -> { where: category = $CAT; group_by: category; aggregate:
             "Mark a table-shaped source `#(materialize)` instead, which stores a table-shaped source as well as a query-shaped one",
          );
          expect(on).toContain("[persist-not-materializable]");
-         const off = await withMaterialize(() => loadError(model), {
-            PUBLISHER_MATERIALIZE: "false",
-         });
-         expect(off).not.toContain("#(materialize)");
-         expect(off).toContain("Persist a query source over it");
-         expect(off).toContain("[persist-not-materializable]");
       },
       { timeout: 60000 },
    );
@@ -539,39 +533,6 @@ describe("annotation findings on a loaded package", () => {
                expect(message).toContain("[rollup-invalid]");
             },
             { PERSIST_STORAGE_MODE: "on" },
-         );
-      },
-      { timeout: 60000 },
-   );
-
-   it(
-      "with the switch off, reads neither v2 route: no finding, and the package loads",
-      async () => {
-         await withMaterialize(
-            async () => {
-               for (const line of [
-                  '#(materialize) nmae="t"',
-                  '#(materialize) name="t',
-                  '#(rollup) grian=["category"]',
-                  '#(rollup) grain=["category"',
-               ]) {
-                  const pkg = await loadPackage(
-                     `${RAW}${line}\nsource: orders is raw\n`,
-                  );
-                  const codes = (pkg.getPackageMetadata().warnings ?? []).map(
-                     (w) => w.code,
-                  );
-                  expect(
-                     codes.filter(
-                        (c) =>
-                           c?.startsWith("materialize-") ||
-                           c?.startsWith("preaggregate-"),
-                     ),
-                  ).toEqual([]);
-                  expect(formatPublishRejections(pkg)).toBeUndefined();
-               }
-            },
-            { PUBLISHER_MATERIALIZE: "false" },
          );
       },
       { timeout: 60000 },

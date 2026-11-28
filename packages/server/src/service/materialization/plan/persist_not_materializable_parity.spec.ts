@@ -4,8 +4,7 @@
 /**
  * `persist-not-materializable`, pinned at its boundary. An OWN `#@ persist`
  * on a table-shaped source is an invalid annotation: the finding's code, its
- * `malformed` tier, its exact message (with the materialize switch on and
- * off), the load failure it causes and the run's refusal of the package are
+ * `malformed` tier, its exact message, the load failure it causes and the run's refusal of the package are
  * all fixed here, together with the query-shaped neighbours that persist and
  * the parameterized ones that are refused rather than failed.
  *
@@ -58,18 +57,16 @@ function reader(overlay: ReadonlyMap<string, string>): URLReader {
    };
 }
 
-/** The message `persist-not-materializable` carries for `name`, today. */
-function expectedMessage(name: string, materializeOn: boolean): string {
+/** The message `persist-not-materializable` carries for `name`. */
+function expectedMessage(name: string): string {
    return (
       `#@ persist source "${name}" is not a source Malloy can ` +
       `materialize: only a query or aggregate source builds, and a ` +
       `filtered pass-through, a table with only added fields, or an ` +
       `unbound parameterized source does not. ` +
-      (materializeOn
-         ? "Mark a table-shaped source `#(materialize)` instead, " +
-           "which stores a table-shaped source as well as a " +
-           "query-shaped one; or persist a query source over it, "
-         : "Persist a query source over it, ") +
+      "Mark a table-shaped source `#(materialize)` instead, " +
+      "which stores a table-shaped source as well as a " +
+      "query-shaped one; or persist a query source over it, " +
       "invoke a parameterized source with a bound argument, or " +
       "remove the annotation"
    );
@@ -93,7 +90,7 @@ interface Planned {
 }
 
 /** Plan `text` as `m.malloy` alone, as a package load plans it. */
-async function plan(text: string, materializeOn: boolean): Promise<Planned> {
+async function plan(text: string): Promise<Planned> {
    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pnm-parity-"));
    dirs.push(dir);
    fs.writeFileSync(path.join(dir, "t.csv"), "a,b\n1,x\n2,y\n");
@@ -106,7 +103,6 @@ async function plan(text: string, materializeOn: boolean): Promise<Planned> {
    );
    const { restore } = installSettings({
       env: {
-         PUBLISHER_MATERIALIZE: materializeOn ? "true" : "false",
          PERSIST_STORAGE_MODE: "on",
       },
    });
@@ -207,11 +203,10 @@ const MALFORMED: [label: string, text: string, subjects: string[]][] = [
 ];
 
 describe("persist-not-materializable: the malformed cases", () => {
-   for (const materializeOn of [true, false]) {
-      const mode = materializeOn ? "materialize on" : "materialize off";
+   {
       for (const [label, text, subjects] of MALFORMED) {
-         it(`${label} (${mode}): a malformed finding, word for word, that fails the load and the run`, async () => {
-            const out = await plan(text, materializeOn);
+         it(`${label}: a malformed finding, word for word, that fails the load and the run`, async () => {
+            const out = await plan(text);
             const findings = out.findings.filter(
                (f) => f.code === "persist-not-materializable",
             );
@@ -220,7 +215,7 @@ describe("persist-not-materializable: the malformed cases", () => {
                   code: "persist-not-materializable",
                   tier: "malformed",
                   subject,
-                  message: expectedMessage(subject, materializeOn),
+                  message: expectedMessage(subject),
                })),
             );
             // The load's text, which is also the run's refusal: one line
@@ -228,7 +223,7 @@ describe("persist-not-materializable: the malformed cases", () => {
             expect(out.gate.split("\n").sort()).toEqual(
                subjects.map(
                   (subject) =>
-                     `m.malloy: ${expectedMessage(subject, materializeOn)}. [persist-not-materializable]`,
+                     `m.malloy: ${expectedMessage(subject)}. [persist-not-materializable]`,
                ),
             );
             expect(out.planned).toEqual([]);
@@ -254,7 +249,7 @@ describe("persist-not-materializable: the query-shaped neighbours persist", () =
    ];
    for (const [label, text] of PERSISTS) {
       it(`${label}: planned, with no finding and no load failure`, async () => {
-         const out = await plan(text, true);
+         const out = await plan(text);
          expect(
             out.findings.filter((f) => f.code === "persist-not-materializable"),
          ).toEqual([]);
@@ -283,7 +278,7 @@ describe("persist-not-materializable: parameterized sources are never malformed"
 
    it("a query-shaped source with an unbound parameter, storage=: refused free_parameter", async () => {
       expect(
-         outcome(await plan(QUERY_PARAM('name="s_t" storage="lake"'), true)),
+         outcome(await plan(QUERY_PARAM('name="s_t" storage="lake"'))),
       ).toEqual({
          findings: [],
          gate: "",
@@ -294,7 +289,7 @@ describe("persist-not-materializable: parameterized sources are never malformed"
    });
 
    it("a query-shaped source with an unbound parameter it does not read, database tier: planned (Malloy keys it)", async () => {
-      expect(outcome(await plan(QUERY_PARAM('name="s_t"'), true))).toEqual({
+      expect(outcome(await plan(QUERY_PARAM('name="s_t"')))).toEqual({
          findings: [],
          gate: "",
          planned: ["s"],
@@ -308,7 +303,6 @@ describe("persist-not-materializable: parameterized sources are never malformed"
          outcome(
             await plan(
                `${FLAGS}#(materialize) name="s_t"\nsource: s(x::number) is duckdb.table('t.csv')\n`,
-               true,
             ),
          ),
       ).toEqual({
@@ -349,7 +343,7 @@ describe("persist-not-materializable: a real package load", () => {
                expect(error, label).toBeInstanceOf(BadRequestError);
                for (const subject of subjects) {
                   expect((error as Error).message, label).toContain(
-                     `m.malloy: ${expectedMessage(subject, true)}. [persist-not-materializable]`,
+                     `m.malloy: ${expectedMessage(subject)}. [persist-not-materializable]`,
                   );
                }
             }

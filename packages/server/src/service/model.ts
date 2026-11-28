@@ -46,7 +46,7 @@ import {
    NotQueryableError,
    OffSurfaceError,
 } from "../errors";
-import { getMaterializeEnabled, getPersistStorageMode } from "../config";
+import { getPersistStorageMode } from "../config";
 import { storageServes } from "./materialization/domain/placement";
 import {
    renderTagFindingsCache,
@@ -3090,14 +3090,13 @@ export class Model {
    }
 
    /**
-    * Whether the router may try the persisted-view leg: a model file, the
-    * materialize switch on, and a persisted view on a source it sees.
+    * Whether the router may try the persisted-view leg: a model file, and a
+    * persisted view on a source it sees.
     */
    private persistedViewsEnabled(): boolean {
       return (
          this.modelType === "model" &&
          !this.isNotebook() &&
-         getMaterializeEnabled() &&
          this.persistedViews.hasViews()
       );
    }
@@ -3110,7 +3109,6 @@ export class Model {
       return (
          this.modelType === "model" &&
          !this.isNotebook() &&
-         getMaterializeEnabled() &&
          this.persistedQueries.hasQueries()
       );
    }
@@ -3124,7 +3122,6 @@ export class Model {
    public persistedViewBuilds(): (PersistedResultOf & {
       buildSourceID: string;
    })[] {
-      if (!getMaterializeEnabled()) return [];
       return [
          ...this.persistedViews.plans().map((p) => ({
             buildSourceID: p.buildSourceID,

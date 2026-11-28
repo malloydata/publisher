@@ -154,21 +154,6 @@ describe("annotationNearMisses", () => {
       });
    });
 
-   it("with the materialize switch off, reads the v2 spellings as before they were registered", () => {
-      withSettings({ env: { PUBLISHER_MATERIALIZE: "false" } }, () => {
-         // `#(rollup)` does nothing off; `#@ preaggregate` works.
-         for (const spelling of ["#(rollup)", "#(preaggregate)"]) {
-            const [finding] = scan(`${spelling} grain=["a"]`);
-            expect(finding?.message).toContain(
-               "did you mean `#@ preaggregate`?",
-            );
-         }
-         expect(scan('#(materialize) name="t"')).toEqual([]);
-         expect(scan('#(materialise) name="t"')).toEqual([]);
-         expect(scan('#(preaggregates) grain=["a"]')).toEqual([]);
-      });
-   });
-
    it("reports a prefix Malloy cannot route", () => {
       const [finding] = scan("#percent");
       expect(finding).toMatchObject({

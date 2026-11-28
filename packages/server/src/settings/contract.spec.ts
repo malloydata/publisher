@@ -1664,19 +1664,6 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION"),
       },
    ],
-   "materialize.enabled": [
-      { name: "unset", expect: value(true) },
-      {
-         name: "PUBLISHER_MATERIALIZE",
-         env: { PUBLISHER_MATERIALIZE: "false" },
-         expect: value(false),
-      },
-      {
-         name: "not a boolean",
-         env: { PUBLISHER_MATERIALIZE: "sometimes" },
-         expect: fails("PUBLISHER_MATERIALIZE"),
-      },
-   ],
    "materialize.gatedSources": [
       { name: "unset", expect: value(false) },
       {

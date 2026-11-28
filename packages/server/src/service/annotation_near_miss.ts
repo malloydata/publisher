@@ -27,7 +27,6 @@
 
 import type { DocumentLocation, ModelDef, StructDef } from "@malloydata/malloy";
 import { isSourceDef } from "@malloydata/malloy";
-import { getMaterializeEnabled } from "../config";
 import {
    editDistance,
    foldRouteName,
@@ -65,27 +64,9 @@ const OWNED_ROUTES: readonly string[] = Object.keys(PUBLISHER_ROUTES)
    .filter((route) => !isReservedRoute(route))
    .sort();
 
-/** {@link OWNED_ROUTES} without the materialization v2 routes. */
-const OWNED_V1_ROUTES: readonly string[] = OWNED_ROUTES.filter(
-   (route) => !MATERIALIZE_V2_ROUTES.has(route),
-);
-
-/**
- * The owned routes in force: the v2 routes only with the materialize switch
- * on. Off, nothing reads `#(materialize)` or `#(rollup)`, so the scan
- * reads them as it did before they were registered: `#(rollup)` is
- * reaching for `#@ preaggregate`, which works there.
- */
-function ownedRoutes(): readonly string[] {
-   return getMaterializeEnabled() ? OWNED_ROUTES : OWNED_V1_ROUTES;
-}
-
-/** Whether Publisher reads `route` now (a v2 route only with the switch on). */
+/** Whether Publisher reads `route`. */
 function routeIsRead(route: string): boolean {
-   return (
-      route in PUBLISHER_ROUTES &&
-      (!MATERIALIZE_V2_ROUTES.has(route) || getMaterializeEnabled())
-   );
+   return route in PUBLISHER_ROUTES;
 }
 
 /** The routes a materialization declaration is written on. */
@@ -124,7 +105,7 @@ function misspelledOwnedRoute(name: string): Intended | undefined {
    const folded = foldRouteName(name);
    if (folded === "") return undefined;
    let best: { route: string; distance: number } | undefined;
-   for (const route of ownedRoutes()) {
+   for (const route of OWNED_ROUTES) {
       const target = foldRouteName(route);
       const distance = editDistance(folded, target);
       const limit = target.length <= 5 ? 1 : 2;

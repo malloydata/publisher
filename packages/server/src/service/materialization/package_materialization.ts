@@ -55,7 +55,6 @@ import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { components } from "../../api";
 import type { ChainBuildRequest, ChainBuildText } from "./domain/chain_build";
 import {
-   getMaterializeEnabled,
    getPersistCollisionEnforce,
    getPersistStorageMode,
 } from "../../config";
@@ -757,7 +756,6 @@ export class PackageMaterialization {
          plan.withdrawn,
          plan.compilerKeys,
          this.owner.models(),
-         getMaterializeEnabled(),
       ];
       const memo = this.snapshotMemo;
       if (memo && memo.key.every((part, i) => part === key[i])) {

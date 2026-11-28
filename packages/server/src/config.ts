@@ -929,15 +929,6 @@ export const getPersistAddressIncludesDestination = (): boolean =>
    settings.get("persist.addressIncludesDestination");
 
 /**
- * Whether materialization v2 is on: `#(materialize)` and `#(rollup)` read,
- * built and served, from `PUBLISHER_MATERIALIZE` (default `true`). `false`
- * opts out, and the build plan is exactly what it was without it. The setting
- * is removed one release after this default ships.
- */
-export const getMaterializeEnabled = (): boolean =>
-   settings.get("materialize.enabled");
-
-/**
  * Whether the served copy may answer a query through a row-level gate, with
  * the gate grafted on it (materialization v2's R3), from
  * `PUBLISHER_MATERIALIZE_GATED_SOURCES` (default `false`). The served copy
@@ -951,7 +942,9 @@ export const getMaterializeGatedSources = (): boolean =>
  * policy (`materialization/domain/gate_policy.ts`).
  */
 export const gateSwitches = (): GateSwitches => ({
-   materialize: getMaterializeEnabled(),
+   // Materialization v2 is always on: its switch has no off position, and
+   // the policy's frozen rows keep their `mz=0` half only as history.
+   materialize: true,
    gatedSources: getMaterializeGatedSources(),
 });
 

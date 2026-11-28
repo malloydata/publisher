@@ -43,7 +43,6 @@ import type {
 import { rollupLabel } from "../domain/rollup_measures";
 import { errorCodeOf } from "../../../error_code";
 import * as path from "path";
-import { getMaterializeEnabled } from "../../../config";
 import { pathToFileURL } from "url";
 import { logger } from "../../../logger";
 import { queryGivenUsageIds } from "../../governance/ir/prepared_query";
@@ -477,8 +476,6 @@ export async function tryCompileRollupCompanion(args: {
          {
             packageRelativeSourceID: (id) =>
                packageRelativeSourceID(args.packagePath, id),
-            // v1 lines are always planned; `#(rollup)` only with its switch.
-            readsRollupDeclarations: getMaterializeEnabled(),
          },
          declaredInModel(modelFile, true),
       );

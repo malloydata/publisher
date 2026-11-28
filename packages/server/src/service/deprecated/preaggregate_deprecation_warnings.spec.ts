@@ -182,12 +182,6 @@ describe("deprecation warnings for #@ preaggregate, and none for #@ -persist", (
       }
    });
 
-   it("warns about nothing while materialization v2 is switched off", async () => {
-      write("models/v1.malloy", MODEL);
-
-      expect(await deprecations(false)).toEqual([]);
-   });
-
    it("changes nothing else: the build plan is the same with the warnings on", async () => {
       write("models/v1.malloy", MODEL);
       const planned = async (materialize: boolean) =>
