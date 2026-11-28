@@ -27,7 +27,7 @@ import {
  * definition reads, judged from the catalog ({@link bigqueryCollatedPaths}),
  * complete or not at all. The project-wide region views are read first
  * (which needs the project's `bigquery.tables.list`); when they are refused
- * the caller ({@link isAccessDenied}, a dataset-scoped account) and every
+ * the caller (a dataset-scoped account) and every
  * table is known up front, each dataset those tables are in is read in its
  * own `INFORMATION_SCHEMA` instead, which a dataset's READER may read, up to
  * {@link MAX_DATASET_READS} of them. Author SQL, which may read any dataset,
@@ -90,16 +90,27 @@ async function bigqueryCollatedPaths(args: {
    tables: ReturnType<typeof sourceReads>;
    datasetReadLimit: number;
 }): Promise<CollatedPaths> {
+   // The catalog, once made: an unread whose project's project-wide read
+   // was refused the caller for want of a permission says so
+   // (`projectReadDenied`), which a rebuild does not change. A bare 403, or
+   // a refusal of another project, does not.
+   let catalog: BigQueryCatalog | undefined;
    const unknown = (unread: BigQueryBuildUnread) =>
-      ({ known: false, unread }) as const;
+      ({
+         known: false,
+         unread: catalog?.projectReadRefused(unread.project)
+            ? { ...unread, projectReadDenied: true as const }
+            : unread,
+      }) as const;
    const { sql, tables, connectionName } = args;
    // The table being read, for a read that throws.
    let at: Omit<BigQueryBuildUnread, "reason"> = {};
    try {
       if (/\bcollate\b/i.test(sql))
          return unknown({ reason: "collate_in_sql" });
-      const catalog = new BigQueryCatalog(args.reads, args.io, connectionName);
-      const { job } = catalog;
+      catalog = new BigQueryCatalog(args.reads, args.io, connectionName);
+      const cat = catalog;
+      const { job } = cat;
       if (job.projects.length === 0) {
          return unknown({ reason: "no_job_project" });
       }
@@ -124,7 +135,7 @@ async function bigqueryCollatedPaths(args: {
          where: Omit<BigQueryBuildUnread, "reason" | "project"> = {},
       ): Promise<BigQueryBuildUnread | undefined> => {
          for (const project of projects) {
-            const d = await catalog.collatedDatasets(project);
+            const d = await cat.collatedDatasets(project);
             if (d === undefined) {
                return { reason: "project_unread", project, ...where };
             }
@@ -139,7 +150,7 @@ async function bigqueryCollatedPaths(args: {
          const why = await unclean(projects);
          return why
             ? unknown(why)
-            : { known: true, collated: new Map(), catalog };
+            : { known: true, collated: new Map(), catalog: cat };
       }
       // Every table known and the project-wide region views refused the
       // caller (a dataset-scoped account): each dataset's own catalog,
@@ -151,7 +162,7 @@ async function bigqueryCollatedPaths(args: {
             at = { project: t.projects[0], ...where };
             let listed: Awaited<ReturnType<BigQueryCatalog["datasetTables"]>>;
             try {
-               listed = await catalog.datasetTables(t.dataset);
+               listed = await cat.datasetTables(t.dataset);
             } catch {
                return unknown({ reason: "dataset_unread", ...at });
             }
@@ -171,17 +182,17 @@ async function bigqueryCollatedPaths(args: {
             }
             addCollated(collated, datasetTable.collated);
          }
-         return { known: true, collated, catalog };
+         return { known: true, collated, catalog: cat };
       };
       const regionWide = async (): Promise<CollatedPaths> => {
-         const types = await catalog.tableTypes(placed);
+         const types = await cat.tableTypes(placed);
          // A failed read answers live (a refused one is read per dataset
          // instead, below); only a project with no region to read is read
          // dataset by dataset here.
          if (types === undefined) {
             return unknown({
                reason: "table_types_unread",
-               project: placed[0]?.projects[0],
+               project: cat.tableTypesFailedOn ?? placed[0]?.projects[0],
             });
          }
          const collated = new Map<string, Set<string>>();
@@ -206,7 +217,7 @@ async function bigqueryCollatedPaths(args: {
                }
                let inCollated = false;
                for (const p of t.projects) {
-                  const d = await catalog.collatedDatasets(p);
+                  const d = await cat.collatedDatasets(p);
                   if (d === undefined) {
                      return unknown({
                         reason: "project_unread",
@@ -218,7 +229,7 @@ async function bigqueryCollatedPaths(args: {
                }
                if (!inCollated) continue;
             }
-            const datasetTable = (await catalog.datasetTables(t.dataset)).get(
+            const datasetTable = (await cat.datasetTables(t.dataset)).get(
                t.name,
             );
             // Coverage, by table: the dataset's read must see it, as a table.
@@ -234,12 +245,12 @@ async function bigqueryCollatedPaths(args: {
             }
             addCollated(collated, datasetTable.collated);
          }
-         return { known: true, collated, catalog };
+         return { known: true, collated, catalog: cat };
       };
       const wide = await regionWide();
       if (
          !wide.known &&
-         catalog.projectReadDenied &&
+         cat.projectReadDenied &&
          new Set(placed.map((t) => t.dataset)).size <= args.datasetReadLimit
       ) {
          at = {};

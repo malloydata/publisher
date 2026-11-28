@@ -55,7 +55,7 @@
 import { hasEnvReference } from "../../motly";
 import { nearestKey } from "../../annotation_reader";
 import { placementOf, readNotes, type RouteTag } from "./declaration";
-import { readRollupContainer } from "./preaggregation_namespace";
+import { readRollupContainer } from "./rollup_container";
 import type { LogMessage } from "@malloydata/malloy";
 import type { DeclaredFreshness } from "../domain/freshness";
 import {
