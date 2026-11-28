@@ -58,6 +58,7 @@ import {
 } from "./materialize_stored_chain";
 import {
    chainVerdict,
+   storedParentOf,
    extensionRefusal,
    chainReachesPersisted,
    chainThroughFile,
@@ -2149,7 +2150,7 @@ function chainOver(
          (p: MaterializePlan) => p.sourceID === candidate.sourceID,
       );
       if (!parent) continue;
-      const verdict = chainVerdict(plan, parent);
+      const verdict = chainVerdict(plan, storedParentOf(parent));
       if ("refuse" in verdict) {
          return {
             refuse: extensionRefusal(plan, parent.sourceName, verdict.refuse),

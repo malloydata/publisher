@@ -9,8 +9,8 @@ import {
    generatedPlans,
    PAIRED,
 } from "../../../test_helpers/materialize_spec_models";
-import { chainVerdict } from "./materialize_plan";
-import type { MaterializePlan } from "../domain/table_plans";
+import { chainVerdict, storedParentOf } from "./materialize_plan";
+import type { MaterializePlan, StoredParent } from "../domain/table_plans";
 import { buildCopyText } from "./materialize_build_copy";
 
 /**
@@ -555,6 +555,9 @@ query: q is orders -> { group_by: region; aggregate: n is count() }`,
 });
 
 describe("chainVerdict", () => {
+   // Each parent is a #(materialize) plan, read as the chain rules read it.
+   const verdictOf = (e: MaterializePlan, p: MaterializePlan) =>
+      chainVerdict(e, storedParentOf(p));
    const parent = examplePlan({ sourceID: "p@file:///pkg/m.malloy" });
    const ext = examplePlan({
       sourceName: "ext",
@@ -562,9 +565,9 @@ describe("chainVerdict", () => {
    });
 
    it("links a pair on one tier, recording the mode", () => {
-      expect(chainVerdict(ext, parent)).toEqual({ link: { tier: "same" } });
+      expect(verdictOf(ext, parent)).toEqual({ link: { tier: "same" } });
       expect(
-         chainVerdict(
+         verdictOf(
             { ...ext, persist: { storage: "lake" } },
             { ...parent, persist: { storage: "lake" } },
          ),
@@ -573,10 +576,10 @@ describe("chainVerdict", () => {
 
    it("links a storage= extension of a database parent, or of a parent in another destination", () => {
       expect(
-         chainVerdict({ ...ext, persist: { storage: "lake" } }, parent),
+         verdictOf({ ...ext, persist: { storage: "lake" } }, parent),
       ).toEqual({ link: { tier: "storage_over_database" } });
       expect(
-         chainVerdict(
+         verdictOf(
             { ...ext, persist: { storage: "other" } },
             { ...parent, persist: { storage: "lake" } },
          ),
@@ -593,7 +596,7 @@ describe("chainVerdict", () => {
    } as unknown as NonNullable<MaterializePlan["pair"]>;
 
    it("links an extension of a pair table, naming the leaf checks its build relies on", () => {
-      expect(chainVerdict(ext, { ...parent, pair })).toEqual({
+      expect(verdictOf(ext, { ...parent, pair })).toEqual({
          link: { tier: "same", pair: { leafKeys: ["leaf:lines.line_id"] } },
       });
    });
@@ -606,7 +609,7 @@ describe("chainVerdict", () => {
          ],
          [ext, { ...parent, pair, persist: { refresh: "incremental" } }],
       ] as const) {
-         const verdict = chainVerdict(e, p);
+         const verdict = verdictOf(e, p);
          expect("refuse" in verdict && verdict.refuse).toContain(
             "neither may be incremental",
          );
@@ -614,7 +617,7 @@ describe("chainVerdict", () => {
    });
 
    it("refuses a storage= extension of several inlined paths", () => {
-      const verdict = chainVerdict(
+      const verdict = verdictOf(
          {
             ...ext,
             persist: { storage: "lake" },
@@ -649,7 +652,7 @@ describe("chainVerdict", () => {
 
    it("links an extension of a parent whose build leaves a window out, naming the term its re-root leaves out", () => {
       expect(
-         chainVerdict(ext, {
+         verdictOf(ext, {
             ...parent,
             readTimeTerms: [
                { ...window, window: { ...window.window } } as never,
@@ -666,7 +669,7 @@ describe("chainVerdict", () => {
    });
 
    it("refuses an extension of a parent whose where: reads a given", () => {
-      const verdict = chainVerdict(ext, {
+      const verdict = verdictOf(ext, {
          ...parent,
          readTimeTerms: [
             {
@@ -694,14 +697,12 @@ describe("chainVerdict", () => {
          persist: { refresh: "incremental", watermark },
       });
       // Full parent: the extension deltas over its table.
-      expect(
-         chainVerdict({ ...ext, ...wm("ts"), ...inc("ts") }, parent),
-      ).toEqual({
+      expect(verdictOf({ ...ext, ...wm("ts"), ...inc("ts") }, parent)).toEqual({
          link: { tier: "same", incremental: { coordinate: "delta" } },
       });
       // Both incremental on one stored column: a coordinated delta.
       expect(
-         chainVerdict(
+         verdictOf(
             { ...ext, ...wm("ts"), ...inc("ts") },
             { ...parent, ...wm("ts"), ...inc("ts") },
          ),
@@ -713,7 +714,7 @@ describe("chainVerdict", () => {
       });
       // Different watermarks: reseeded whenever the parent changed.
       expect(
-         chainVerdict(
+         verdictOf(
             { ...ext, ...wm("id"), ...inc("id") },
             { ...parent, ...wm("ts"), ...inc("ts") },
          ),
@@ -728,14 +729,14 @@ describe("chainVerdict", () => {
       });
       // A full extension of an incremental parent records nothing: the run
       // rebuilds a reader whenever its parent's table moves.
-      expect(
-         chainVerdict(ext, { ...parent, ...wm("ts"), ...inc("ts") }),
-      ).toEqual({ link: { tier: "same" } });
+      expect(verdictOf(ext, { ...parent, ...wm("ts"), ...inc("ts") })).toEqual({
+         link: { tier: "same" },
+      });
    });
 
    it("refuses an incremental side with a pair table", () => {
       const inc = { persist: { refresh: "incremental", watermark: "id" } };
-      const pairParent = chainVerdict(
+      const pairParent = verdictOf(
          { ...ext, ...inc },
          {
             ...parent,
@@ -763,7 +764,7 @@ describe("chainVerdict", () => {
          },
       });
       expect(
-         chainVerdict({ ...ext, ...inc("lake") }, { ...parent, ...inc() }),
+         verdictOf({ ...ext, ...inc("lake") }, { ...parent, ...inc() }),
       ).toEqual({
          link: {
             tier: "storage_over_database",
@@ -771,10 +772,7 @@ describe("chainVerdict", () => {
          },
       });
       expect(
-         chainVerdict(
-            { ...ext, ...inc("other") },
-            { ...parent, ...inc("lake") },
-         ),
+         verdictOf({ ...ext, ...inc("other") }, { ...parent, ...inc("lake") }),
       ).toEqual({
          link: {
             tier: "across_destinations",
@@ -785,13 +783,58 @@ describe("chainVerdict", () => {
    });
 
    it("refuses, with why, a database extension of a storage= parent", () => {
-      const verdict = chainVerdict(ext, {
+      const verdict = verdictOf(ext, {
          ...parent,
          persist: { storage: "lake" },
       });
       expect("refuse" in verdict && verdict.refuse).toContain(
          "a database build cannot read",
       );
+   });
+
+   // A parent of either leg is read through its StoredParent: one whose
+   // query is built whole leaves no term out, reads no given and has no pair
+   // layout, so only the tier and incremental rules decide.
+   const persistParent: StoredParent = {
+      sourceID: "p@file:///pkg/m.malloy",
+      sourceName: "p",
+      columns: [{ dimension: "ts", column: "ts", computed: false }],
+      givenTerms: [],
+      leftOutTerms: [],
+   };
+
+   it("links an extension of a parent stored whole, on its tier or over it", () => {
+      expect(chainVerdict(ext, persistParent)).toEqual({
+         link: { tier: "same" },
+      });
+      expect(
+         chainVerdict({ ...ext, persist: { storage: "lake" } }, persistParent),
+      ).toEqual({ link: { tier: "storage_over_database" } });
+      const refused = chainVerdict(ext, {
+         ...persistParent,
+         storage: "lake",
+      });
+      expect("refuse" in refused && refused.refuse).toContain(
+         "a database build cannot read",
+      );
+   });
+
+   it("coordinates an incremental extension with an incremental parent stored whole", () => {
+      expect(
+         chainVerdict(
+            {
+               ...ext,
+               columns: [{ dimension: "ts", column: "ts", computed: false }],
+               persist: { refresh: "incremental", watermark: "ts" },
+            },
+            { ...persistParent, incremental: { watermark: "ts" } },
+         ),
+      ).toEqual({
+         link: {
+            tier: "same",
+            incremental: { coordinate: "delta", parentWatermark: "ts" },
+         },
+      });
    });
 });
 

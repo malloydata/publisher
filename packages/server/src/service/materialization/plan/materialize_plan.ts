@@ -73,6 +73,7 @@ import {
    type MaterializePlan,
    type InlineUniquenessCheck,
    type ChainMode,
+   type StoredParent,
 } from "../domain/table_plans";
 import { UPSTREAM_TABLE_UNUSABLE_REASON } from "./downstream_upstreams";
 import { pairLeafContractKeys } from "./pair_reroot";
@@ -2122,7 +2123,7 @@ function chainExtensionTables(
       ) {
          continue;
       }
-      const verdict = chainVerdict(plan, parent);
+      const verdict = chainVerdict(plan, storedParentOf(parent));
       if ("refuse" in verdict) {
          refused.push(
             extensionRefusal(plan, parent.sourceName, verdict.refuse),
@@ -2165,17 +2166,53 @@ function chainExtensionTables(
 }
 
 /**
- * Whether an extension's plan links to its materialized parent's table, and
- * how ({@link ChainMode}), or why it is refused: there is no third outcome,
- * so an extension is never built by recomputing its parent from raw.
+ * Whether an extension's plan links to its stored parent's table, and how
+ * ({@link ChainMode}), or why it is refused: there is no third outcome, so
+ * an extension is never built by recomputing its parent from raw.
  * Whichever file declares the parent.
  */
 type ChainVerdict = { link: ChainMode } | { refuse: string };
 
 /**
- * {@link ChainVerdict} for one extension and its parent. Linked today: a
- * pair on one tier (both database, whose build reads the parent's build
- * source in its own warehouse, or one storage destination, whose build reads
+ * The {@link StoredParent} a `#(materialize)` parent's plan gives the chain
+ * rules: its tier, stored columns, incremental declaration, the terms its
+ * build leaves out or that read a given, and its pair layout.
+ */
+export function storedParentOf(plan: MaterializePlan): StoredParent {
+   const pairParent = plan.pair !== undefined || plan.pairBlocks !== undefined;
+   const mergeKey = plan.persist.merge_key?.trim() || undefined;
+   return {
+      sourceID: plan.sourceID,
+      sourceName: plan.sourceName,
+      ...(plan.persist.storage !== undefined
+         ? { storage: plan.persist.storage }
+         : {}),
+      columns: plan.columns.map((c) => ({
+         dimension: c.dimension,
+         column: c.column,
+         computed: c.computed,
+         ...(c.join !== undefined ? { join: c.join } : {}),
+      })),
+      ...(isIncremental(plan)
+         ? {
+              incremental: {
+                 ...(plan.persist.watermark !== undefined
+                    ? { watermark: plan.persist.watermark }
+                    : {}),
+                 ...(mergeKey !== undefined ? { mergeKey } : {}),
+              },
+           }
+         : {}),
+      givenTerms: givenReadTerms(plan).map((t) => t.code),
+      leftOutTerms: leftOutWindowTerms(plan.readTimeTerms),
+      ...(pairParent ? { pair: { leafKeys: pairLeafContractKeys(plan) } } : {}),
+   };
+}
+
+/**
+ * {@link ChainVerdict} for one extension and its stored parent. Linked
+ * today: a pair on one tier (both database, whose build reads the parent's
+ * table in its own warehouse, or one storage destination, whose build reads
  * the parent's table there, see `overStored`), or a `storage=` extension of
  * a database parent or of a parent in another destination, an incremental
  * side as {@link chainIncremental} coordinates it, and the parent with no
@@ -2188,14 +2225,12 @@ type ChainVerdict = { link: ChainMode } | { refuse: string };
  */
 export function chainVerdict(
    plan: MaterializePlan,
-   parent: MaterializePlan,
+   parent: StoredParent,
 ): ChainVerdict {
    const tiers = chainTiers(plan, parent);
    if ("refuse" in tiers) return tiers;
    const incrementalMode = chainIncremental(plan, parent);
    if ("refuse" in incrementalMode) return incrementalMode;
-   const pairParent =
-      parent.pair !== undefined || parent.pairBlocks !== undefined;
    // A table of several inlined paths unions its blocks with a `conn.sql`
    // on the source connection, which a build in a destination over the
    // parent's stored table cannot run.
@@ -2219,9 +2254,7 @@ export function chainVerdict(
             : {}),
          // The build re-roots a pair parent on its join put back, which
          // counts each level by its key: it relies on the leaf checks.
-         ...(pairParent
-            ? { pair: { leafKeys: pairLeafContractKeys(parent) } }
-            : {}),
+         ...(parent.pair ? { pair: { leafKeys: parent.pair.leafKeys } } : {}),
       },
    };
 }
@@ -2243,22 +2276,22 @@ export function chainVerdict(
  */
 function parentTermsLeftOut(
    plan: MaterializePlan,
-   parent: MaterializePlan,
+   parent: StoredParent,
 ): { leftOut: { code: string; at: TermUse[] }[] } | { refuse: string } {
    // The parent's own term, or one the extension inherits from a source
    // between them: either way its rows depend on the caller's given.
    const given =
-      givenReadTerms(parent)[0] ??
-      givenReadTerms(plan).find((t) => t.inherited);
-   if (given) {
+      parent.givenTerms[0] ??
+      givenReadTerms(plan).find((t) => t.inherited)?.code;
+   if (given !== undefined) {
       return {
          refuse:
-            `whose \`where: ${given.code}\` reads a given, so the extension's ` +
+            `whose \`where: ${given}\` reads a given, so the extension's ` +
             `own rows depend on the caller's given and one shared table cannot ` +
             `serve every caller; it answers live`,
       };
    }
-   return { leftOut: leftOutWindowTerms(parent.readTimeTerms) };
+   return { leftOut: parent.leftOutTerms };
 }
 
 /** Whether a materialized plan declares an incremental refresh. */
@@ -2287,14 +2320,14 @@ function isIncremental(p: MaterializePlan): boolean {
  */
 function chainIncremental(
    plan: MaterializePlan,
-   parent: MaterializePlan,
+   parent: StoredParent,
 ): { incremental?: ChainMode["incremental"] } | { refuse: string } {
    const own = isIncremental(plan);
-   const theirs = isIncremental(parent);
+   const theirs = parent.incremental !== undefined;
    if (!own && !theirs) return {};
    // A pair delta replaces whole parents and is open above; a watermark range
    // through a pair's re-root is unproven (extension chains, cases 3 and 4).
-   if (parent.pair || parent.pairBlocks || plan.pair || plan.pairBlocks) {
+   if (parent.pair || plan.pair || plan.pairBlocks) {
       return {
          refuse:
             "and a pair table (an inlined join_many) on either side cannot " +
@@ -2303,10 +2336,10 @@ function chainIncremental(
       };
    }
    if (!own) return {};
-   if (!theirs) return { incremental: { coordinate: "delta" } };
-   const parentWatermark = parent.persist.watermark;
+   if (!parent.incremental) return { incremental: { coordinate: "delta" } };
+   const { watermark: parentWatermark, mergeKey: parentMergeKey } =
+      parent.incremental;
    const ownWatermark = plan.persist.watermark;
-   const parentMergeKey = parent.persist.merge_key?.trim() || undefined;
    return {
       incremental: {
          coordinate:
@@ -2329,7 +2362,7 @@ function chainIncremental(
  */
 function sameStoredColumn(
    plan: MaterializePlan,
-   parent: MaterializePlan,
+   parent: StoredParent,
    own: string | undefined,
    theirs: string,
 ): boolean {
@@ -2360,12 +2393,9 @@ function sameStoredColumn(
  *  - a database extension of a `storage=` parent: refused, since a warehouse
  *    cannot read a destination and nothing copies a stored table back.
  */
-function chainTiers(
-   plan: MaterializePlan,
-   parent: MaterializePlan,
-): ChainVerdict {
+function chainTiers(plan: MaterializePlan, parent: StoredParent): ChainVerdict {
    const own = plan.persist.storage;
-   const theirs = parent.persist.storage;
+   const theirs = parent.storage;
    if (own === theirs) return { link: { tier: "same" } };
    if (theirs === undefined) return { link: { tier: "storage_over_database" } };
    if (own !== undefined) {
