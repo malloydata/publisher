@@ -23,6 +23,7 @@ import {
 } from "./catalog_admin";
 import { metadataCatalogRef } from "./dialects/ducklake_catalog";
 import {
+   CommitOutcomeUnknownError,
    createIsolatedBuildSession,
    type IsolatedSessionConnection,
 } from "./materialization/run/materialization_build_session";
@@ -32,6 +33,7 @@ import * as tableLoad from "./materialization/run/storage_table_load";
 import * as pgConninfo from "./postgres_conninfo";
 import {
    CommittedLoadError,
+   FlushOutcomeUnknownError,
    LoadRefusalError,
    PostApplyError,
    loadLayout,
@@ -1669,5 +1671,460 @@ describe("a load's fence", () => {
       }));
       expect(outcome).not.toBeInstanceOf(Error);
       expect(order).toContain("merge");
+   });
+});
+
+describe("a load whose commit or flush outcome is unknown", () => {
+   const RESULT = {
+      rowsInserted: 1,
+      rowsReplaced: 0,
+      rowsUnchanged: 0,
+      rowsDeleted: 0,
+      rowCount: 1,
+      cursorMax: null,
+   };
+   const NOOP = { ...RESULT, rowsInserted: 0, rowsUnchanged: 1 };
+   const EARLIER = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+   const lostReply = () =>
+      new CommitOutcomeUnknownError(
+         new Error("Failed to commit DuckLake transaction: connection reset"),
+         5,
+      );
+   const flushLost = (committed = true) =>
+      new FlushOutcomeUnknownError(
+         new Error("IO Error: flush reply lost"),
+         committed ? 5 : 0,
+         committed ? { result: RESULT, committedAfter: 5 } : { result: NOOP },
+      );
+
+   interface Scenario {
+      key?: string;
+      /** What the merge does; by default it commits after snapshot 5. */
+      merge?: () => Promise<unknown>;
+      /** What each fence after the acquire's (which is clean) answers. */
+      fences?: ({ ended: number; stuck: number[] } | Error)[];
+      /** Whether the read-back finds the load, or why it cannot read. */
+      committed?: boolean | Error;
+      /** A keyed retry finds this load at snapshot 9. */
+      earlier?: boolean;
+      check?: "present" | "missing" | Error;
+      flush?: Error;
+      filesError?: Error;
+      lockLost?: boolean;
+   }
+
+   /** What a load answers, and the order of what it ran, with the lock, the merge and the file checks doubled. */
+   async function run(s: Scenario, digest = "") {
+      const target = new CatalogAdmin({
+         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+      });
+      const internals = target as unknown as Record<string, unknown>;
+      const order: string[] = [];
+      let record: { id: string; requestDigest: string } | undefined;
+      const answers = [...(s.fences ?? [])];
+      let fenced = 0;
+      const stored = (snapshot: number, extra: Record<string, unknown>) => ({
+         snapshot_id: snapshot,
+         committed_at: "2026-01-01T00:00:00.000Z",
+         author: "publisher-admin",
+         commit_message: null,
+         commit_extra_info: JSON.stringify({
+            publisherLoad: 1,
+            table: "s.t",
+            mode: "merge",
+            result: RESULT,
+            ...extra,
+         }),
+      });
+      const pg = async (sql: string) => {
+         if (sql.includes("ducklake_snapshot_changes")) {
+            if (sql.includes('"keyDigest"')) {
+               order.push("earlier");
+               return s.earlier
+                  ? [
+                       stored(9, {
+                          id: EARLIER,
+                          keyDigest: sql.match(/"keyDigest":"([0-9a-f]+)"/)![1],
+                          requestDigest: digest,
+                       }),
+                    ]
+                  : [];
+            }
+            order.push("readBack");
+            if (s.committed instanceof Error) throw s.committed;
+            return s.committed === false || !record ? [] : [stored(6, record)];
+         }
+         if (sql.includes("ducklake_data_file")) {
+            order.push(`files(${sql.match(/snapshot_id <= (\d+)/)![1]})`);
+            if (s.filesError) throw s.filesError;
+            return [{ id: 7, path: "ducklake-7.parquet" }];
+         }
+         return sql.includes("ducklake_schema") ? [{}] : [];
+      };
+      const checked: unknown[] = [];
+      const spies = [
+         spyOn(target, "withTableLock").mockImplementation(((
+            _name: string,
+            _schema: string,
+            _table: string,
+            fn: (lock: unknown) => unknown,
+         ) =>
+            fn({
+               pg,
+               pgAfterCommit: pg,
+               assertLockHeld: async () => {
+                  order.push("assert");
+                  if (s.lockLost) {
+                     throw new CatalogAdminError(
+                        503,
+                        "LOAD_BUSY",
+                        "The lock was lost; retry the load.",
+                     );
+                  }
+               },
+               tag: "publisher-load:00ff00ff00ff00ff",
+               fence: async () => {
+                  order.push("fence");
+                  const answer = fenced++ === 0 ? undefined : answers.shift();
+                  if (answer instanceof Error) throw answer;
+                  return answer ?? { ended: 0, stuck: [] };
+               },
+            })) as never),
+         spyOn(internals, "requireCatalog" as never).mockResolvedValue(
+            undefined as never,
+         ),
+         spyOn(internals, "schemaOwner" as never).mockResolvedValue(
+            "o" as never,
+         ),
+         spyOn(tableLoad, "mergeStorageTable").mockImplementation(((params: {
+            record: { id: string; requestDigest: string };
+         }) => {
+            order.push("merge");
+            record = params.record;
+            return (
+               s.merge?.() ??
+               Promise.resolve({ result: RESULT, committedAfter: 5 })
+            );
+         }) as never),
+         spyOn(tableLoad, "checkFilesPresent").mockImplementation((async (p: {
+            files: unknown;
+         }) => {
+            order.push("check");
+            checked.push(p.files);
+            if (s.check instanceof Error) throw s.check;
+            return s.check ?? "present";
+         }) as never),
+         spyOn(tableLoad, "flushCommittedLoad").mockImplementation(
+            (async () => {
+               order.push("flush");
+               if (s.flush) throw s.flush;
+            }) as never,
+         ),
+      ];
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
+      const info = spyOn(logger, "info").mockImplementation(() => logger);
+      try {
+         const outcome = await target
+            .loadTable("c", "s", "t", valid, s.key)
+            .catch((e) => e);
+         return {
+            outcome,
+            order: order.slice(order.indexOf("fence") + 1),
+            record,
+            checked,
+            warns: warn.mock.calls.map((c) => String(c[0])),
+            errors: error.mock.calls.map((c) => String(c[0])),
+            usage: (
+               info.mock.calls as unknown as [
+                  string,
+                  { status: string; rows?: number },
+               ][]
+            )
+               .filter((c) => c[0] === "statement_usage")
+               .map((c) => c[1]),
+         };
+      } finally {
+         for (const spy of [...spies, warn, error, info]) spy.mockRestore();
+      }
+   }
+   /** The request's digest, which a replayed record must carry, as a first load's record has it. */
+   let digestOf: string | undefined;
+   const requestDigest = async () =>
+      (digestOf ??= (await run({})).record!.requestDigest);
+
+   const after = (order: string[]) => order.slice(order.indexOf("merge") + 1);
+
+   it("answers a commit that reported failure but committed, metered, after fencing and before reading back", async () => {
+      const { outcome, order, warns, usage, checked } = await run({
+         merge: async () => {
+            throw lostReply();
+         },
+      });
+      expect(checked).toEqual([[{ id: 7, path: "ducklake-7.parquet" }]]);
+      expect(outcome.created).toBe(true);
+      expect(outcome.load).toMatchObject({
+         mode: "merge",
+         snapshotId: 6,
+         rowsInserted: 1,
+      });
+      expect(after(order)).toEqual([
+         "fence",
+         "readBack",
+         "files(5)",
+         "check",
+         "flush",
+      ]);
+      expect(warns).toContain("A load's commit had committed");
+      expect(usage.map((u) => [u.status, u.rows])).toEqual([["ok", 1]]);
+   });
+
+   it("answers LOAD_FILES_LOST when the committed load's files are missing, with only its id and snapshot, and never flushes", async () => {
+      const { outcome, order, errors } = await run({
+         merge: async () => {
+            throw lostReply();
+         },
+         check: "missing",
+      });
+      expect(outcome).toBeInstanceOf(CatalogAdminError);
+      expect([outcome.status, outcome.reason]).toEqual([
+         500,
+         "LOAD_FILES_LOST",
+      ]);
+      expect(Object.keys(outcome.detail).sort()).toEqual(
+         [
+            ...parse(
+               readFileSync(resolve(REPO_ROOT, "admin-api-doc.yaml"), "utf8"),
+            ).components.schemas.FilesLostDetail.required,
+         ].sort(),
+      );
+      expect(outcome.detail.snapshotId).toBe(6);
+      expect(outcome.message).toContain(`load ${outcome.detail.id}`);
+      expect(outcome.message).toContain("DELETE it and load it again");
+      expect(outcome.message).not.toMatch(/s3:|gs:|https?:/);
+      expect(order).not.toContain("flush");
+      expect(errors).toContain("A table's files are missing from storage");
+   });
+
+   it("keeps the original mapping when nothing committed: a conflict is a 409, anything else a plain error", async () => {
+      const conflict = await run({
+         merge: async () => {
+            throw new CommitOutcomeUnknownError(
+               new Error(
+                  "Failed to commit DuckLake transaction: Transaction conflict: table t was altered",
+               ),
+               5,
+            );
+         },
+         committed: false,
+      });
+      expect([conflict.outcome.status, conflict.outcome.reason]).toEqual([
+         409,
+         "LOAD_CONFLICT",
+      ]);
+      const plain = await run({
+         merge: async () => {
+            throw lostReply();
+         },
+         committed: false,
+      });
+      expect(plain.outcome).toBeInstanceOf(Error);
+      expect(plain.outcome).not.toBeInstanceOf(CatalogAdminError);
+      expect(plain.outcome.message).toContain("connection reset");
+      expect(after(plain.order)).toEqual(["fence", "readBack"]);
+   });
+
+   it("answers the original error, and warns, when an earlier backend would not end, the fence failed, or the read-back could not read", async () => {
+      for (const s of [
+         { fences: [{ ended: 0, stuck: [7] }] },
+         { fences: [new Error("fence refused")] },
+         { committed: new Error("catalog database unreachable") },
+      ] as Scenario[]) {
+         const { outcome, order, warns } = await run({
+            ...s,
+            merge: async () => {
+               throw lostReply();
+            },
+         });
+         expect(outcome).not.toBeInstanceOf(CatalogAdminError);
+         expect(outcome.message).toContain("connection reset");
+         expect(warns).toContain(
+            "A load's commit outcome could not be confirmed",
+         );
+         expect(order).not.toContain("check");
+      }
+   });
+
+   it("answers a post-commit 500, never LOAD_FILES_LOST or a 201, when the store or the file list cannot be checked", async () => {
+      for (const s of [
+         { check: new CommittedLoadError(new Error("HTTP Error: HTTP 403")) },
+         { filesError: new Error("catalog database unreachable") },
+      ] as Scenario[]) {
+         const { outcome, order } = await run({
+            ...s,
+            merge: async () => {
+               throw lostReply();
+            },
+         });
+         expect(outcome).toBeInstanceOf(CommittedLoadError);
+         expect(outcome).not.toBeInstanceOf(CatalogAdminError);
+         expect(order).not.toContain("flush");
+      }
+   });
+
+   it("reads nothing back for a failure of the load's body, a refusal, a busy lock or an out-of-memory", async () => {
+      for (const failure of [
+         new Error("Binder Error: no such column"),
+         new LoadRefusalError("LOAD_COLUMN_MISMATCH", "columns differ"),
+         new CatalogAdminError(503, "LOAD_BUSY", "busy"),
+         new Error("Out of Memory Error: failed to pin block of size 256 KiB"),
+      ]) {
+         const { order } = await run({
+            merge: async () => {
+               throw failure;
+            },
+         });
+         expect(after(order).filter((step) => step !== "assert")).toEqual([]);
+      }
+   });
+
+   it("answers a flush whose reply was lost by the files it left: LOAD_FILES_LOST with the load, or the load's own answer", async () => {
+      const lost = await run({
+         merge: async () => {
+            throw flushLost();
+         },
+         check: "missing",
+      });
+      expect([lost.outcome.status, lost.outcome.reason]).toEqual([
+         500,
+         "LOAD_FILES_LOST",
+      ]);
+      expect(lost.outcome.detail.snapshotId).toBe(6);
+      expect(after(lost.order)[0]).toBe("fence");
+      expect(after(lost.order)).toContain("files(5)");
+      const present = await run({
+         merge: async () => {
+            throw flushLost();
+         },
+      });
+      expect(present.outcome.created).toBe(true);
+      expect(present.outcome.load.snapshotId).toBe(6);
+      expect(present.order).not.toContain("flush");
+   });
+
+   it("answers a lost flush after a load that changed nothing: LOAD_FILES_LOST with no detail, or 200 with its counts", async () => {
+      const lost = await run({
+         merge: async () => {
+            throw flushLost(false);
+         },
+         check: "missing",
+      });
+      expect([lost.outcome.status, lost.outcome.reason]).toEqual([
+         500,
+         "LOAD_FILES_LOST",
+      ]);
+      expect(lost.outcome.detail).toBeUndefined();
+      expect(lost.order).toContain("files(0)");
+      const present = await run({
+         merge: async () => {
+            throw flushLost(false);
+         },
+      });
+      expect(present.outcome).toEqual({
+         created: false,
+         load: { mode: "merge", ...NOOP },
+      });
+   });
+
+   it("answers a lost flush's own post-commit 500 when the files cannot be confirmed", async () => {
+      for (const s of [
+         { check: new CommittedLoadError(new Error("HTTP Error: HTTP 403")) },
+         { fences: [{ ended: 0, stuck: [7] }] },
+      ] as Scenario[]) {
+         const { outcome } = await run({
+            ...s,
+            merge: async () => {
+               throw flushLost();
+            },
+         });
+         expect(outcome).toBeInstanceOf(PostApplyError);
+         expect(outcome).not.toBeInstanceOf(CatalogAdminError);
+         expect(outcome.message).toContain("flush reply lost");
+      }
+   });
+
+   it("checks a replay's files since the snapshot before the load's: LOAD_FILES_LOST when missing, and the merge never runs", async () => {
+      const digest = await requestDigest();
+      const lost = await run(
+         { key: "k1", earlier: true, check: "missing" },
+         digest,
+      );
+      expect([lost.outcome.status, lost.outcome.reason]).toEqual([
+         500,
+         "LOAD_FILES_LOST",
+      ]);
+      expect(lost.outcome.detail).toEqual({ id: EARLIER, snapshotId: 9 });
+      expect(lost.order).toContain("files(8)");
+      expect(lost.order).not.toContain("merge");
+      expect(lost.order).not.toContain("flush");
+      const present = await run({ key: "k1", earlier: true }, digest);
+      expect(present.outcome.load.id).toBe(EARLIER);
+      expect(present.order.slice(-3)).toEqual(["files(8)", "check", "flush"]);
+      expect(present.order).not.toContain("merge");
+   });
+
+   it("answers a replay whose check fails as a post-commit 500, never a 409 or a 422", async () => {
+      const { outcome, order } = await run(
+         {
+            key: "k1",
+            earlier: true,
+            check: new CommittedLoadError(new Error("HTTP Error: HTTP 403")),
+         },
+         await requestDigest(),
+      );
+      expect(outcome).toBeInstanceOf(CommittedLoadError);
+      expect(outcome).not.toBeInstanceOf(CatalogAdminError);
+      expect(order).not.toContain("merge");
+   });
+
+   it("names a broken table for a load that reads a file of it gone, with no detail and no storage URL", async () => {
+      const { outcome } = await run({
+         merge: async () => {
+            throw new Error(
+               "HTTP Error: HTTP GET error on 'https://s3.example/b/ducklake-01.parquet' (HTTP 404)",
+            );
+         },
+      });
+      expect([outcome.status, outcome.reason]).toEqual([
+         500,
+         "LOAD_FILES_LOST",
+      ]);
+      expect(outcome.detail).toBeUndefined();
+      expect(outcome.message).not.toContain("s3.example");
+      const objectGone = await run({
+         merge: async () => {
+            throw new Error(
+               "HTTP Error: HTTP GET error on 'gs://b/p/a.parquet' (HTTP 404)",
+            );
+         },
+      });
+      expect(objectGone.outcome.reason).toBeUndefined();
+   });
+
+   it("answers 503 LOAD_BUSY lost for a session the next load's fence ended, and the plain failure when the lock is held", async () => {
+      const failure = () => {
+         throw new Error("terminating connection due to administrator command");
+      };
+      const victim = await run({
+         merge: async () => failure(),
+         lockLost: true,
+      });
+      expect([victim.outcome.status, victim.outcome.reason]).toEqual([
+         503,
+         "LOAD_BUSY",
+      ]);
+      const held = await run({ merge: async () => failure() });
+      expect(held.outcome).not.toBeInstanceOf(CatalogAdminError);
+      expect(held.outcome.message).toContain("terminating connection");
    });
 });

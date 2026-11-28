@@ -1363,7 +1363,7 @@ components:
             SCHEMA_IS_DESTINATION, LOAD_BUSY,
             LOAD_CONFLICT, LOAD_COLUMN_MISMATCH, LOAD_DELETE_LIMIT_EXCEEDED,
             LOAD_TOO_LARGE, OBJECT_UNREADABLE, LOAD_NOT_FOUND,
-            IDEMPOTENCY_KEY_REUSED.
+            IDEMPOTENCY_KEY_REUSED, LOAD_FILES_LOST.
             `SCHEMA_EXISTS`: a create-only schema PUT found the schema.
             `SCHEMA_RESERVED`: the schema name is one the engine owns, `main`,
             or a name starting `__ducklake_metadata_`; also refused as the
@@ -1408,6 +1408,14 @@ components:
             PUT), and a load's `detail` is an `ObjectUnreadableDetail`.
             A storage failure (unavailable, throttled, a refused credential)
             or a full spill disk is a `500` instead, to retry.
+            `LOAD_FILES_LOST` (500, a load): files the table needs are missing
+            from storage, so reads of it fail, and so does any load of it until
+            it is rebuilt (`DELETE` the table and load it again from its
+            sources). A load whose commit reply was lost can leave this: the
+            commit landed, then DuckLake deleted its files (DuckLake issue
+            1985). When the load that committed is known, `detail` is a
+            `FilesLostDetail`. A retry with the same `Idempotency-Key` answers
+            it too, until the rebuild.
             Treat an unrecognized value as absent.
         detail:
           description: Present on the refusals that carry what a caller can act on; its shape is per `reason`
@@ -1415,6 +1423,7 @@ components:
             - $ref: "#/components/schemas/ColumnMismatchDetail"
             - $ref: "#/components/schemas/DeleteLimitDetail"
             - $ref: "#/components/schemas/ObjectUnreadableDetail"
+            - $ref: "#/components/schemas/FilesLostDetail"
 
     ColumnMismatchDetail:
       type: object
@@ -1477,6 +1486,17 @@ components:
           format: int64
           description: The request's limit
 
+    FilesLostDetail:
+      type: object
+      description: The `detail` of a load's `LOAD_FILES_LOST`, naming the load that committed the lost files. Absent when no committed load is known (a load that found the table already broken)
+      required: [id, snapshotId]
+      properties:
+        id:
+          type: string
+          description: The load's `id`; `GET …/loads/{id}` still shows it as committed
+        snapshotId:
+          type: integer
+          description: The snapshot the load committed. Do not expire snapshots before it until the table is rebuilt
     ObjectUnreadableDetail:
       type: object
       description: The `detail` of a load's `OBJECT_UNREADABLE`. Absent when the reader's message names no object of the request

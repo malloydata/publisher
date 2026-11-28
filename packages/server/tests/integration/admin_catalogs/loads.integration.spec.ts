@@ -42,6 +42,7 @@ import {
 import { canonicalSha } from "../../../src/service/package_revision";
 import {
    CommittedLoadError,
+   FlushOutcomeUnknownError,
    type LoadRefusalError,
    mergeStatements,
    mergeStorageTable,
@@ -912,7 +913,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             }
          }
 
-         it("adds one read to a load that commits and two to a keyed one, one to a keyed no-op or replay, and none to a no-op", async () => {
+         it("adds one read to a load that commits and a keyed no-op, two to a keyed load that commits or replays, and none to a no-op", async () => {
             const a = await rowsObject("a");
             const b = await rowsObject("b");
             await merge("rd_count", [a]);
@@ -925,8 +926,9 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             expect(await lockReads(() => outcome("rd_count", [a], "k"))).toBe(
                noop + 2,
             );
+            // A replay also reads the files its load wrote, to check them.
             expect(await lockReads(() => outcome("rd_count", [a], "k"))).toBe(
-               noop + 1,
+               noop + 2,
             );
             expect(await lockReads(() => outcome("rd_count", [a], "j"))).toBe(
                noop + 1,
@@ -3085,6 +3087,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
       });
 
       it("answers an out-of-memory in the flush after the commit as a 500, not as a load that wrote nothing", async () => {
+         // The files check that follows a failed flush cannot read the store either; with it passing, the load answers as written (a 201).
          const original = DuckDBConnection.prototype.runSQL;
          const spy = spyOn(
             DuckDBConnection.prototype,
@@ -3099,7 +3102,9 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                        "Out of Memory Error: failed to pin block of size 256.0 KiB",
                     ),
                  )
-               : original.apply(this, args);
+               : args[0].includes("read_blob(")
+                 ? Promise.reject(new Error("HTTP Error: HTTP 403 (Forbidden)"))
+                 : original.apply(this, args);
          });
          const error = await merge("oom_flush", [
             await parquet("SELECT 1 AS id, 'a' AS v"),
@@ -3108,7 +3113,9 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             (e) => e,
          );
          spy.mockRestore();
-         expect(error).toBeInstanceOf(CommittedLoadError);
+         expect(error).toBeInstanceOf(FlushOutcomeUnknownError);
+         expect(error.outcome.committedAfter).toBeGreaterThan(0);
+         expect(error.fromSnapshot).toBe(error.outcome.committedAfter);
          expect(error).not.toBeInstanceOf(CatalogAdminError);
          expect(error.message).toContain("failed to pin block");
          expect(await rowsOf("oom_flush")).toEqual([{ id: 1, v: "a" }]);
@@ -3127,7 +3134,9 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          ) {
             return args[0].startsWith("CALL ducklake_flush_inlined_data")
                ? Promise.reject(new Error("IO Error: flush failed"))
-               : original.apply(this, args);
+               : args[0].includes("read_blob(")
+                 ? Promise.reject(new Error("HTTP Error: HTTP 403 (Forbidden)"))
+                 : original.apply(this, args);
          });
          const snapshot = await snapshotId();
          const error = await merge("noop_flush", [object]).then(
@@ -3135,7 +3144,9 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             (e) => e,
          );
          spy.mockRestore();
-         expect(error).toBeInstanceOf(Error);
+         expect(error).toBeInstanceOf(FlushOutcomeUnknownError);
+         expect(error.outcome.committedAfter).toBeUndefined();
+         expect(error.fromSnapshot).toBe(0);
          expect(error).not.toBeInstanceOf(CommittedLoadError);
          expect(error).not.toBeInstanceOf(CatalogAdminError);
          expect(error.message).toContain("flush failed");
@@ -3159,7 +3170,9 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                        "Out of Memory Error: failed to pin block of size 256.0 KiB",
                     ),
                  )
-               : original.apply(this, args);
+               : args[0].includes("read_blob(")
+                 ? Promise.reject(new Error("HTTP Error: HTTP 403 (Forbidden)"))
+                 : original.apply(this, args);
          });
          const error = await merge("noop_oom_flush", [object]).then(
             () => undefined,

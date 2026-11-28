@@ -27,6 +27,7 @@ import {
    notNullViolation,
    objectUnreadable,
    packColumnGroups,
+   tableFileMissing,
    typeBytes,
    parquetRowBytes,
    readerSql,
@@ -1450,5 +1451,60 @@ describe("checking a commit's files", () => {
             await read("http_retries"),
          ]).toEqual(before);
       }, 60_000);
+   });
+});
+
+describe("a read that finds a table file gone", () => {
+   const OBJECTS = ["gs://b/p/a.parquet"];
+   const local =
+      'IO Error: Cannot open file "/data/s/t/ducklake-01.parquet": No such file or directory';
+
+   it("is a missing table file for a local path, and for a store's 404", () => {
+      expect(tableFileMissing(new Error(local), OBJECTS)).toBe(true);
+      expect(
+         tableFileMissing(
+            new Error(
+               "HTTP Error: HTTP GET error on 'https://s3.example/b/ducklake-01.parquet' (HTTP 404)",
+            ),
+            OBJECTS,
+         ),
+      ).toBe(true);
+   });
+
+   it("is not one when it names an object of the request, which is a 422", () => {
+      expect(
+         tableFileMissing(
+            new Error(
+               'IO Error: Cannot open file "gs://b/p/a.parquet": No such file or directory',
+            ),
+            OBJECTS,
+         ),
+      ).toBe(false);
+      expect(
+         tableFileMissing(
+            new Error(
+               "HTTP Error: HTTP GET error on 'gs://b/p/a.parquet' (HTTP 404)",
+            ),
+            OBJECTS,
+         ),
+      ).toBe(false);
+   });
+
+   it("is not one for a spill file, a refused credential, or a failure that is no Error", () => {
+      expect(
+         tableFileMissing(
+            new Error(
+               'IO Error: Cannot open file "/tmp/duckdb_temp_storage-0.tmp": No such file or directory',
+            ),
+            OBJECTS,
+         ),
+      ).toBe(false);
+      expect(
+         tableFileMissing(
+            new Error("HTTP Error: HTTP GET error on 'x' (HTTP 403)"),
+            OBJECTS,
+         ),
+      ).toBe(false);
+      expect(tableFileMissing("IO Error: HTTP 404", OBJECTS)).toBe(false);
    });
 });

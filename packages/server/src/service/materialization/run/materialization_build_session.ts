@@ -2630,24 +2630,44 @@ export async function writePartitionedTable(
    }
 }
 
+/** A COMMIT that failed with its outcome unknown: the catalog database may have committed it before the reply was lost. */
+export class CommitOutcomeUnknownError extends Error {
+   constructor(
+      cause: unknown,
+      /** The snapshot the transaction read: what the commit landed above. */
+      readonly fromSnapshot: number,
+   ) {
+      super(cause instanceof Error ? cause.message : String(cause), { cause });
+   }
+}
+
 /**
  * Run a build's statements as one transaction: COMMIT when `body` returns,
  * ROLLBACK when it throws, which restores the previous generation of the
  * table. A failed rollback is logged as `rollbackFailure`, never raised over
- * the error that caused it.
+ * the error that caused it. A failed COMMIT of a body that read a snapshot
+ * (`snapshotOf`) is a {@link CommitOutcomeUnknownError}: it may have committed.
  */
 export async function inTransaction<T>(
    session: IsolatedSessionConnection,
    quotedTablePath: string,
    body: () => Promise<T>,
    rollbackFailure = "Failed to roll back a storage build; the served generation may have been replaced",
+   snapshotOf?: (result: T) => number | undefined,
 ): Promise<T> {
    await session.runSQL("BEGIN TRANSACTION");
    let result: T;
+   let committing = false;
    try {
       result = await body();
+      committing = true;
       await session.runSQL("COMMIT");
-   } catch (buildErr) {
+   } catch (failure) {
+      const fromSnapshot = committing ? snapshotOf?.(result!) : undefined;
+      const buildErr =
+         fromSnapshot === undefined
+            ? failure
+            : new CommitOutcomeUnknownError(failure, fromSnapshot);
       try {
          await session.runSQL("ROLLBACK");
       } catch (rollbackErr) {
@@ -2662,7 +2682,7 @@ export async function inTransaction<T>(
                code: errorCodeOf(rollbackErr),
                // The build's error can quote its SQL or a value; it is
                // rethrown to the run's record.
-               causeCode: errorCodeOf(buildErr),
+               causeCode: errorCodeOf(failure),
             });
          }
       }

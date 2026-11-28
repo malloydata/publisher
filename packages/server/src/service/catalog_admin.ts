@@ -50,7 +50,10 @@ import {
    createPgAttachSecret,
    pgClientConfig,
 } from "./postgres_conninfo";
-import { createIsolatedBuildSession } from "./materialization/run/materialization_build_session";
+import {
+   CommitOutcomeUnknownError,
+   createIsolatedBuildSession,
+} from "./materialization/run/materialization_build_session";
 import {
    cleanupStorageFiles,
    dropStorageTable,
@@ -67,15 +70,19 @@ import {
    type LoadFormat,
    type LoadOptions,
    type LoadRecord,
+   type LoadOutcome,
    type LoadResult,
    CommittedLoadError,
+   FlushOutcomeUnknownError,
    LoadRefusalError,
    PostApplyError,
+   checkFilesPresent,
    copyStorageTable,
    flushCommittedLoad,
    loadStorageTable,
    mergeStorageTable,
    quotedList,
+   tableFileMissing,
 } from "./materialization/run/storage_table_load";
 
 type ApiConnection = components["schemas"]["Connection"];
@@ -125,6 +132,27 @@ const loadBusy = (
 ) => {
    countLoadRejection(cause);
    return new CatalogAdminError(503, "LOAD_BUSY", message);
+};
+
+/** A table whose files are missing from storage (DuckLake issue 1985 deletes a lost-reply commit's), named by the load that committed them when known; only a rebuild repairs it. */
+const loadFilesLost = (
+   load?: { id: string; snapshotId: number },
+   cause?: unknown,
+) => {
+   logger.error("A table's files are missing from storage", {
+      ...(load ?? {}),
+      ...(cause === undefined
+         ? {}
+         : { error: redactPgSecrets(errMessage(cause)) }),
+   });
+   return new CatalogAdminError(
+      500,
+      "LOAD_FILES_LOST",
+      `Files the table needs are missing from storage, so reads of it fail${
+         load ? `; load ${load.id} committed snapshot ${load.snapshotId}` : ""
+      }. Rebuild the table: DELETE it and load it again from its sources. A retry with the same Idempotency-Key answers this until then.`,
+      load ? { id: load.id, snapshotId: load.snapshotId } : undefined,
+   );
 };
 
 /**
@@ -1098,44 +1126,169 @@ export class CatalogAdmin {
                   await this.schemaOwner(pg, name),
                   tag,
                );
+               const target = {
+                  destinationName: name,
+                  destinationConnection,
+                  schemaName: schema,
+                  tableName: table,
+               };
+               /** Whether the files a commit above `fromSnapshot` wrote are in storage; a check that cannot be made is a failure after the commit. */
+               const checkFiles = async (fromSnapshot: number) => {
+                  try {
+                     return await checkFilesPresent({
+                        ...target,
+                        files: await readFilesSince(
+                           pgAfterCommit,
+                           name,
+                           schema,
+                           table,
+                           fromSnapshot,
+                        ),
+                     });
+                  } catch (error) {
+                     throw error instanceof PostApplyError
+                        ? error
+                        : new CommittedLoadError(error);
+                  }
+               };
+               const readBack = (above: number) =>
+                  readLoads(pgAfterCommit, name, schema, table, {
+                     id: record.id,
+                     above,
+                     limit: 1,
+                  });
+               const unconfirmed = (why: string) =>
+                  logger.warn(
+                     "A load's commit outcome could not be confirmed",
+                     {
+                        catalog: name,
+                        schema,
+                        table,
+                        id: record.id,
+                        why: redactPgSecrets(why),
+                     },
+                  );
+               /** Ends an earlier load's backend, so what the catalog database answers next is final. */
+               const confirmed = async () => {
+                  try {
+                     if ((await fence()).stuck.length === 0) return true;
+                     unconfirmed("an earlier backend would not end");
+                  } catch (error) {
+                     unconfirmed(errMessage(error));
+                  }
+                  return false;
+               };
                if (earlier) {
                   try {
-                     await flushCommittedLoad({
-                        destinationName: name,
-                        destinationConnection,
-                        schemaName: schema,
-                        tableName: table,
-                     });
+                     // The snapshot before the load's is the floor of the file ids it wrote.
+                     const from = Math.max(0, earlier.load.snapshotId - 1);
+                     if ((await checkFiles(from)) === "missing") {
+                        throw loadFilesLost(earlier.load);
+                     }
+                     await flushCommittedLoad({ ...target, assertLockHeld });
                   } catch (error) {
                      throw this.loadFailure(error);
                   }
                   return { load: earlier.load, created: true };
                }
-               let outcome: Awaited<ReturnType<typeof mergeStorageTable>>;
+               /** What a failed merge answers when its commit or flush may have gone through: the load by what committed, else the failure itself. */
+               const settle = async (
+                  error: unknown,
+               ): Promise<{ outcome: LoadOutcome; stored?: StoredLoad }> => {
+                  if (error instanceof CommitOutcomeUnknownError) {
+                     if (!(await confirmed())) throw error;
+                     let found: StoredLoad | undefined;
+                     try {
+                        [found] = await readBack(error.fromSnapshot);
+                     } catch (readError) {
+                        unconfirmed(errMessage(readError));
+                        throw error;
+                     }
+                     if (!found) throw error;
+                     if ((await checkFiles(error.fromSnapshot)) === "missing") {
+                        throw loadFilesLost(found.load, error);
+                     }
+                     await flushCommittedLoad({ ...target, assertLockHeld });
+                     logger.warn("A load's commit had committed", {
+                        catalog: name,
+                        schema,
+                        table,
+                        id: record.id,
+                        snapshotId: found.load.snapshotId,
+                     });
+                     return {
+                        outcome: {
+                           result: found.load,
+                           committedAfter: error.fromSnapshot,
+                        },
+                        stored: found,
+                     };
+                  }
+                  if (error instanceof FlushOutcomeUnknownError) {
+                     if (!(await confirmed())) throw error;
+                     let files: "present" | "missing";
+                     try {
+                        files = await checkFiles(error.fromSnapshot);
+                     } catch (checkError) {
+                        unconfirmed(errMessage(checkError));
+                        throw error;
+                     }
+                     if (files === "present") return { outcome: error.outcome };
+                     const [found] =
+                        error.outcome.committedAfter === undefined
+                           ? []
+                           : await readBack(error.outcome.committedAfter).catch(
+                                () => [],
+                             );
+                     throw loadFilesLost(found?.load, error);
+                  }
+                  throw error;
+               };
+               let applied: { outcome: LoadOutcome; stored?: StoredLoad };
                try {
-                  outcome = await withStatementUsage(
+                  applied = await withStatementUsage(
                      {
                         environment: "",
                         connection: name,
                         catalog: name,
                         surface: "load",
                      },
-                     () =>
-                        mergeStorageTable({
-                           ...request,
-                           destinationName: name,
-                           destinationConnection,
-                           schemaName: schema,
-                           tableName: table,
-                           record,
-                           assertLockHeld,
-                        }),
-                     (r) => r.result.rowsInserted + r.result.rowsReplaced,
+                     async () => {
+                        try {
+                           return {
+                              outcome: await mergeStorageTable({
+                                 ...request,
+                                 ...target,
+                                 record,
+                                 assertLockHeld,
+                              }),
+                           };
+                        } catch (error) {
+                           return await settle(error);
+                        }
+                     },
+                     (r) =>
+                        r.outcome.result.rowsInserted +
+                        r.outcome.result.rowsReplaced,
                   );
                } catch (error) {
-                  throw this.loadFailure(error, request.key.length > 0);
+                  const failure = this.loadFailure(
+                     error,
+                     request.key.length > 0,
+                     request.objects,
+                  );
+                  // A session the next load's fence ended fails as its connection does: only its lock says why.
+                  if (
+                     failure instanceof Error &&
+                     !(failure instanceof CatalogAdminError) &&
+                     !(error instanceof PostApplyError) &&
+                     !(error instanceof CommitOutcomeUnknownError)
+                  ) {
+                     await assertLockHeld();
+                  }
+                  throw failure;
                }
-               const { result, committedAfter } = outcome;
+               const { result, committedAfter } = applied.outcome;
                logger.info("Loaded rows into a DuckLake table", {
                   catalog: name,
                   schema,
@@ -1161,15 +1314,14 @@ export class CatalogAdmin {
                      }.`,
                      { cause },
                   );
-               const [stored] = await readLoads(
-                  pgAfterCommit,
-                  name,
-                  schema,
-                  table,
-                  { id: record.id, above: committedAfter, limit: 1 },
-               ).catch((error: unknown) => {
-                  throw unread(error);
-               });
+               if (applied.stored) {
+                  return { load: applied.stored.load, created: true };
+               }
+               const [stored] = await readBack(committedAfter).catch(
+                  (error: unknown) => {
+                     throw unread(error);
+                  },
+               );
                if (!stored) throw unread();
                return { load: stored.load, created: true };
             },
@@ -1241,10 +1393,16 @@ export class CatalogAdmin {
    // ---- internals ----
 
    /** A load's failure as an admin refusal: DuckLake's commit conflict, or a table another request created first, as a 409; a memory or spill failure before the commit as a 422; the load's own 422s come through {@link redacted}. */
-   private loadFailure(error: unknown, keyed = false): unknown {
+   private loadFailure(
+      error: unknown,
+      keyed = false,
+      objects: readonly string[] = [],
+   ): unknown {
       const mapped = this.redacted(error);
       // Past the apply, a 409 or 422 with this load's advice would mislead: the rows are written, or the flush after a no-op is sized by earlier loads.
       if (error instanceof PostApplyError) return mapped;
+      if (tableFileMissing(error, objects))
+         return loadFilesLost(undefined, error);
       if (
          mapped instanceof Error &&
          !(mapped instanceof CatalogAdminError) &&

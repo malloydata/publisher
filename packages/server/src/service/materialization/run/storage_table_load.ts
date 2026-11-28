@@ -608,7 +608,7 @@ export interface LoadRecord {
 }
 
 /** What a load reports: its counts, and whether it committed a snapshot. */
-interface LoadOutcome {
+export interface LoadOutcome {
    result: LoadResult;
    /** Present when the load committed: the snapshot its transaction read, a floor below its own snapshot for finding its record. */
    committedAfter?: number;
@@ -1535,6 +1535,23 @@ export class PostApplyError extends Error {
 /** A failure after the load's rows were committed, which the admin API must not report as a load that wrote nothing. */
 export class CommittedLoadError extends PostApplyError {}
 
+/**
+ * A load's flush of inlined rows failed, which may have written files whose
+ * reply was lost (DuckLake issue 1985 then deletes them). A post-apply 500
+ * unless the caller checks the files written above `fromSnapshot`.
+ */
+export class FlushOutcomeUnknownError extends PostApplyError {
+   constructor(
+      cause: unknown,
+      /** The snapshot the load read, or 0 for a load that read none: every file of the table is then checked. */
+      readonly fromSnapshot: number,
+      /** What the load applied before its flush; `committedAfter` is absent for a load that changed nothing. */
+      readonly outcome: LoadOutcome,
+   ) {
+      super(cause);
+   }
+}
+
 const afterCommit = (error: unknown): never => {
    throw new CommittedLoadError(error);
 };
@@ -1692,6 +1709,7 @@ export async function mergeStorageTable(
             target,
             () => planAndApply(session, params, target, stage),
             "Failed to roll back a table load",
+            (applied) => applied.committedAfter,
          );
          await flushInlinedRows(
             session,
@@ -1699,11 +1717,12 @@ export async function mergeStorageTable(
             schemaName,
             tableName,
          ).catch((error: unknown) => {
-            // A load that changed nothing committed nothing, so this is no failure after its commit.
-            if (outcome.committedAfter === undefined) {
-               throw new PostApplyError(error);
-            }
-            return afterCommit(error);
+            // A load that changed nothing committed nothing, but its flush may have written files: 0 checks them all.
+            throw new FlushOutcomeUnknownError(
+               error,
+               outcome.committedAfter ?? 0,
+               outcome,
+            );
          });
          return outcome;
       },
@@ -1720,14 +1739,21 @@ export async function flushCommittedLoad(params: {
    destinationConnection: ApiConnection;
    schemaName: string;
    tableName: string;
+   /** Throws when the caller's exclusion on the table is gone; called before the flush writes. */
+   assertLockHeld: () => Promise<void>;
 }): Promise<void> {
    return withLoadSession({ ...params, purpose: "load", uris: [] }, (session) =>
-      flushInlinedRows(
-         session,
-         params.destinationName,
-         params.schemaName,
-         params.tableName,
-      ).catch(afterCommit),
+      params
+         .assertLockHeld()
+         .then(() =>
+            flushInlinedRows(
+               session,
+               params.destinationName,
+               params.schemaName,
+               params.tableName,
+            ),
+         )
+         .catch(afterCommit),
    );
 }
 
@@ -1807,6 +1833,22 @@ export async function checkFilesPresent(params: {
    return withLoadSession({ ...params, purpose: "load", uris: [] }, (session) =>
       checkTableFiles(session, params).catch(afterCommit),
    );
+}
+
+/**
+ * A read of the table that found one of its own files gone from storage: a
+ * missing path the request's `objects` do not name (those are 422s, read once
+ * into the stage). The table is then broken until it is rebuilt.
+ */
+export function tableFileMissing(
+   error: unknown,
+   objects: readonly string[],
+): boolean {
+   if (!(error instanceof Error)) return false;
+   const said = error.message.split(ECHOED_SQL)[0];
+   if (objects.some((uri) => said.includes(uri))) return false;
+   const named = [...said.matchAll(/"([^"]+\.parquet)"/g)].map((m) => m[1]);
+   return readerFault(error, named) === "missing";
 }
 
 /** Defense in depth: DuckDB's NOT NULL refusal as the load's own, should a NULL get past the staged-row check. */

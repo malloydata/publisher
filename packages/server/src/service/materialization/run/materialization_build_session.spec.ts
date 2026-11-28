@@ -30,6 +30,7 @@ import {
    buildDownstreamIntoStorage,
    buildSourceIntoStorage,
    type BuildSessionDeps,
+   CommitOutcomeUnknownError,
    createIsolatedBuildSession,
    type IsolatedSessionConnection,
    createTableAndDescribe,
@@ -2092,5 +2093,79 @@ describe("IsolatedSessionConnection", () => {
          await dispose();
       }
       expect(await countInFreshSession(dir)).toBe(3);
+   });
+});
+
+describe("inTransaction's COMMIT", () => {
+   /** A session that runs statements in order, failing the one named. */
+   const session = (failing: string, only?: string) => {
+      const ran: string[] = [];
+      const double = {
+         runSQL: async (sql: string) => {
+            ran.push(sql);
+            if (sql === failing)
+               throw new Error(`${sql} failed: ${only ?? "x"}`);
+            if (sql === "ROLLBACK" && failing === "COMMIT") {
+               throw new Error(
+                  "TransactionContext Error: cannot rollback - no transaction is active",
+               );
+            }
+         },
+      } as unknown as IsolatedSessionConnection;
+      return { double, ran };
+   };
+
+   it("is typed with the snapshot the body read, when its reply is lost", async () => {
+      const { double, ran } = session("COMMIT", "connection reset");
+      const error = await inTransaction(
+         double,
+         "lake.t",
+         async () => ({ committedAfter: 7 }),
+         undefined,
+         (outcome) => outcome.committedAfter,
+      ).then(
+         () => undefined,
+         (e) => e,
+      );
+      expect(error).toBeInstanceOf(CommitOutcomeUnknownError);
+      expect(error.message).toBe("COMMIT failed: connection reset");
+      expect(error.cause.message).toBe("COMMIT failed: connection reset");
+      expect(error.fromSnapshot).toBe(7);
+      expect(ran).toEqual(["BEGIN TRANSACTION", "COMMIT", "ROLLBACK"]);
+   });
+
+   it("is the COMMIT's own error when the body read no snapshot, since nothing was written", async () => {
+      const { double } = session("COMMIT");
+      const error = await inTransaction(
+         double,
+         "lake.t",
+         async () => ({}) as { committedAfter?: number },
+         undefined,
+         (outcome) => outcome.committedAfter,
+      ).then(
+         () => undefined,
+         (e) => e,
+      );
+      expect(error).not.toBeInstanceOf(CommitOutcomeUnknownError);
+      expect(error.message).toBe("COMMIT failed: x");
+   });
+
+   it("leaves a body's error unchanged, and never typed", async () => {
+      const { double, ran } = session("never");
+      const failure = new Error("body failed");
+      const error = await inTransaction(
+         double,
+         "lake.t",
+         async () => {
+            throw failure;
+         },
+         undefined,
+         () => 7,
+      ).then(
+         () => undefined,
+         (e) => e,
+      );
+      expect(error).toBe(failure);
+      expect(ran).toEqual(["BEGIN TRANSACTION", "ROLLBACK"]);
    });
 });
