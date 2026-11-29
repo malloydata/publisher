@@ -96,6 +96,11 @@ import {
    remoteConnectionTypeOf,
 } from "../service/connection_type";
 import { SchemaRefetches } from "./schema_refetch";
+import {
+   backoffDelayMs,
+   DEFAULT_RETRY,
+   type RetryPolicy,
+} from "../service/http_retry";
 import { sqlKey } from "@malloydata/malloy";
 
 // ──────────────────────────────────────────────────────────────────────
@@ -411,7 +416,7 @@ export class PackageLoadPool {
    private readonly schemaCacheBytes: number;
    private readonly mainThreadWorkBudgetMs: number;
    private readonly jobTimeoutMs: number;
-   private readonly refusedReadBaseMs: number;
+   private readonly refusedReadRetry: RefusedReadRetry;
    /** How long a job may run before it is terminated (see JOB_LIMIT_FACTOR). */
    private readonly jobLimitMs: number;
    /** Refreshing loads' refetches, shared while they overlap. */
@@ -432,8 +437,8 @@ export class PackageLoadPool {
          mainThreadWorkBudgetMs?: number;
          /** Overrides `packageLoad.jobTimeoutMs`. */
          jobTimeoutMs?: number;
-         /** Overrides {@link REFUSED_READ_BASE_MS}, so a test need not wait. */
-         refusedReadBaseMs?: number;
+         /** Overrides {@link REFUSED_READ_RETRY}, so a test need not wait. */
+         refusedReadRetry?: RefusedReadRetry;
       } = {},
    ) {
       if (!Number.isFinite(maxWorkers) || maxWorkers < 1) {
@@ -458,8 +463,7 @@ export class PackageLoadPool {
       this.mainThreadWorkBudgetMs =
          options.mainThreadWorkBudgetMs ??
          MAIN_THREAD_WORK_BUDGET_SHARE * this.jobTimeoutMs;
-      this.refusedReadBaseMs =
-         options.refusedReadBaseMs ?? REFUSED_READ_BASE_MS;
+      this.refusedReadRetry = options.refusedReadRetry ?? REFUSED_READ_RETRY;
    }
 
    get size(): number {
@@ -1048,9 +1052,10 @@ export class PackageLoadPool {
    }
 
    /**
-    * `read` of `tables`, with each table the database refused at once
-    * ({@link databaseRefusedRead}) read again, at most
-    * {@link REFUSED_READ_RETRIES} times, after a growing random wait. Only a
+    * `read` of `tables` on `connectionName`, with each table the database
+    * refused at once ({@link databaseRefusedRead}) read again under
+    * {@link REFUSED_READ_RETRY} (three retries, after a growing random wait),
+    * each retry logged. Only a
     * load retries: a served copy's pass reads once. Stops early when the job
     * ends or another read already found its database busy. At most 4 reads
     * per table: no caller retries a busy load on top of these (a rebind does
@@ -1064,6 +1069,7 @@ export class PackageLoadPool {
     */
    private async retryingRefusedReads(
       ctx: JobContext,
+      connectionName: string,
       tables: Record<string, string>,
       read: (
          tables: Record<string, string>,
@@ -1082,12 +1088,26 @@ export class PackageLoadPool {
       if (ctx.kind !== "load") return result;
       const running = () =>
          this.jobs.get(ctx.jobId) === ctx && ctx.databaseBusy === undefined;
-      for (let attempt = 0; attempt < REFUSED_READ_RETRIES; attempt++) {
+      const policy = this.refusedReadRetry;
+      for (let n = 1; n < policy.maxAttempts; n++) {
          const refused = Object.keys(result.errors).filter((key) =>
             databaseRefusedRead(result.errors[key]),
          );
          if (refused.length === 0 || !running()) break;
-         await sleep(refusedReadDelayMs(this.refusedReadBaseMs, attempt));
+         const delay = backoffDelayMs(policy, n);
+         logger.warn(
+            "PackageLoadPool: database refused a schema read; retrying",
+            {
+               jobId: ctx.jobId,
+               connection: connectionName,
+               attempt: n,
+               maxAttempts: policy.maxAttempts,
+               retryInMs: Math.round(delay),
+               tables: refused.length,
+               error: result.errors[refused[0]],
+            },
+         );
+         await policy.sleep(delay);
          if (!running()) break;
          const again = await read(
             Object.fromEntries(refused.map((key) => [key, tables[key]])),
@@ -1331,6 +1351,7 @@ export class PackageLoadPool {
          const options = buildFetchOptions(msg.options);
          const result = await this.retryingRefusedReads(
             ctx,
+            msg.connectionName,
             msg.tables,
             (tables, retryRequestedAt) =>
                options.refreshTimestamp !== undefined &&
@@ -1511,6 +1532,7 @@ export class PackageLoadPool {
          // As one table of one read, so it retries the same way.
          const read = await this.retryingRefusedReads(
             ctx,
+            msg.connectionName,
             { sql: "" },
             async (_tables, retryRequestedAt) => {
                const r = await readSql(retryRequestedAt);
@@ -1607,25 +1629,24 @@ function nextRefreshTimestamp(): number {
    return lastRefreshTimestamp;
 }
 
-/** How many times a load reads again a schema read the database refused. */
-const REFUSED_READ_RETRIES = 3;
-
-/** The first retry's longest wait, in ms; each later retry's doubles it. */
-const REFUSED_READ_BASE_MS = 500;
+/** How a load reads again a schema read the database refused at once. */
+export type RefusedReadRetry = Pick<
+   RetryPolicy,
+   "maxAttempts" | "baseDelayMs" | "maxDelayMs" | "sleep" | "random"
+>;
 
 /**
- * The wait before retry `attempt` (from 0): between half and all of a
- * ceiling that doubles each attempt (`baseMs`, then twice, then four
- * times), so loads refused together do not come back together.
+ * The first read and three retries. The waits are between half and all of
+ * 0.5, 1, then 2 s ({@link backoffDelayMs}), so loads refused together do
+ * not come back together.
  */
-function refusedReadDelayMs(baseMs: number, attempt: number): number {
-   const ceiling = baseMs * 2 ** attempt;
-   return ceiling / 2 + Math.random() * (ceiling / 2);
-}
-
-function sleep(ms: number): Promise<void> {
-   return new Promise((resolve) => setTimeout(resolve, ms));
-}
+export const REFUSED_READ_RETRY: RefusedReadRetry = {
+   maxAttempts: 4,
+   baseDelayMs: 500,
+   maxDelayMs: 2_000,
+   sleep: DEFAULT_RETRY.sleep,
+   random: Math.random,
+};
 
 function buildFetchOptions(options: {
    refreshTimestamp?: number;

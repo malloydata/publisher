@@ -33,6 +33,8 @@ import * as path from "path";
 import {
    DEFAULT_PACKAGE_LOAD_SCHEMA_CACHE_BYTES,
    PackageLoadPool,
+   REFUSED_READ_RETRY,
+   type RefusedReadRetry,
    __setPackageLoadPoolForTests,
    getPackageLoadSchemaCacheBytes,
    getPackageLoadWorkerCount,
@@ -578,7 +580,7 @@ describe("PackageLoadPool (work for the main thread)", () => {
       options: {
          jobTimeoutMs?: number;
          mainThreadWorkBudgetMs?: number;
-         refusedReadBaseMs?: number;
+         refusedReadRetry?: RefusedReadRetry;
       } = {},
    ) {
       const pool = new PackageLoadPool(1, undefined, options);
@@ -913,7 +915,7 @@ source: orders is duckdb.table('shared_t') extend {
    /**
     * Four models, each over its own table, and a fifth over SQL, and a
     * connection that answers each table's and the SQL's first `refusals`
-    * reads with `message`, then reads it. Retries wait 1 ms. `refresh` loads
+    * reads with `message`, then reads it. Retries wait at most 4 ms. `refresh` loads
     * as a reload does, reading every schema again. Returns how many times
     * each table, and the SQL, was read.
     */
@@ -934,7 +936,11 @@ source: orders is duckdb.table('shared_t') extend {
       );
       const { duckdb, load, tearDown } = await setUp(() => Promise.resolve(), {
          jobTimeoutMs: 60_000,
-         refusedReadBaseMs: 1,
+         refusedReadRetry: {
+            ...REFUSED_READ_RETRY,
+            baseDelayMs: 1,
+            maxDelayMs: 4,
+         },
       });
       for (let i = 0; i < 4; i++) {
          await duckdb.runSQL(
@@ -983,7 +989,21 @@ source: orders is duckdb.table('shared_t') extend {
 
    for (const refresh of [false, true]) {
       it(`reads again a table or SQL the database refused at once, and loads once it reads${refresh ? ", on a load that reads every schema again" : ""}`, async () => {
-         const { outcome, reads } = await loadRefused(REFUSED, 2, refresh);
+         const { logger } = await import("../logger");
+         const warnSpy = spyOn(logger, "warn");
+         let retryLogs: Record<string, unknown>[];
+         let result: Awaited<ReturnType<typeof loadRefused>>;
+         try {
+            result = await loadRefused(REFUSED, 2, refresh);
+            retryLogs = (warnSpy.mock.calls as unknown as unknown[][])
+               .filter(([message]) =>
+                  String(message).includes("refused a schema read; retrying"),
+               )
+               .map(([, meta]) => meta as Record<string, unknown>);
+         } finally {
+            warnSpy.mockRestore();
+         }
+         const { outcome, reads } = result;
          expect("ok" in outcome).toBe(true);
          const ok = (
             outcome as { ok: { models: { compilationError?: unknown }[] } }
@@ -994,6 +1014,14 @@ source: orders is duckdb.table('shared_t') extend {
          }
          // Two refusals, then the read that answers.
          expect([...reads.values()]).toEqual([3, 3, 3, 3, 3]);
+         // One warn per retry, naming the connection, the attempt and the wait.
+         expect(retryLogs.length).toBeGreaterThan(0);
+         for (const meta of retryLogs) {
+            expect(meta.connection).toBe("duckdb");
+            expect([1, 2]).toContain(meta.attempt as number);
+            expect(meta.retryInMs).toBeLessThanOrEqual(4);
+            expect(String(meta.error)).toContain("EMAXCONNSESSION");
+         }
       }, 30_000);
    }
 
