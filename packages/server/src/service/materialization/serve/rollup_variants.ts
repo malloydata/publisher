@@ -192,7 +192,6 @@ import {
    storedColumnReadPlan,
    storedTypeServesAs,
 } from "../stored_column_types";
-import { gateSwitches } from "../../../config";
 import { boundTablePath, buildVirtualMap, sqlReadsTable } from "./bindings";
 import {
    type Binding,
@@ -424,11 +423,6 @@ export class RollupVariantServe {
    private warnedFailures = new WeakSet<CompiledVariant>();
    private planMemo?: {
       modelDef: unknown;
-      /**
-       * The switches the plans were read under ({@link planSwitches}): a
-       * plan read with one is not the plan with the other.
-       */
-      switches: string;
       byBase: Map<string, RollupVariantPlan[]>;
       /** Each source's join branches, by its `sourceID`. */
       joinBranches?: Map<string, ReturnType<typeof joinRollupBranches>>;
@@ -463,9 +457,8 @@ export class RollupVariantServe {
    /** Every rollup a source this model can see declares, by base `sourceID`. */
    private plansByBase(): Map<string, RollupVariantPlan[]> {
       const modelDef = this.host.modelDef();
-      const switches = planSwitches();
       const memo = this.planMemo;
-      if (memo && memo.modelDef === modelDef && memo.switches === switches) {
+      if (memo && memo.modelDef === modelDef) {
          return memo.byBase;
       }
       const byBase = new Map<string, RollupVariantPlan[]>();
@@ -482,7 +475,6 @@ export class RollupVariantServe {
       }
       const built: NonNullable<typeof this.planMemo> = {
          modelDef,
-         switches,
          byBase,
       };
       this.planMemo = built;
@@ -3818,14 +3810,6 @@ function checkCoverage(
       }
    };
    visit(levels, new Set());
-}
-
-/**
- * The switches {@link planSourceRollups} reads, as a memo key: whether a
- * gated base's rollup is read.
- */
-function planSwitches(): string {
-   return String(gateSwitches().gatedSources);
 }
 
 /**

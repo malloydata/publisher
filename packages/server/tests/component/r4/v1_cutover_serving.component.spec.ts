@@ -176,6 +176,11 @@ source: gated_ext is plain extend {}
       for (const [name, q, g] of CASES) {
          // Interleave: run each case twice, around the others.
          it(`${name}: as live`, async () => {
+            // The source over a gated base answers its west caller live, so
+            // the comparison below is between two answers, not two errors.
+            if (name === "over gated base, caller 2") {
+               expect("error" in live.get(name)!).toBe(false);
+            }
             for (let i = 0; i < 2; i++) {
                const out = await fixture.run("m.malloy", q, g);
                const l = live.get(name)!;
@@ -190,31 +195,6 @@ source: gated_ext is plain extend {}
             }
          });
       }
-   });
-
-   describe("the database source over a gated base, today (switch off, tables bound)", () => {
-      it("answers each caller with live's rows", async () => {
-         await freshLoadPool();
-         const restore = withSwitch("off");
-         const loader = await loadFixture(FILES);
-         try {
-            const q =
-               "run: over_gated_base -> { group_by: region; aggregate: total }";
-            const live1 = await loader.run("m.malloy", q, {
-               REGIONS: ["west"],
-            });
-            const fixture = await loader.bind();
-            const out = await fixture.run("m.malloy", q, { REGIONS: ["west"] });
-            if ("error" in out || "error" in live1) throw new Error("failed");
-            expect(
-               rowDifference(live1.answer.rows, out.answer.rows),
-            ).toBeUndefined();
-         } finally {
-            restore();
-            await loader.dispose();
-            await freshLoadPool();
-         }
-      }, 120_000);
    });
 });
 
