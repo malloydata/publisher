@@ -5,6 +5,15 @@ import { describe, expect, it, spyOn } from "bun:test";
 import fs from "fs";
 import { Window } from "happy-dom";
 import path from "path";
+import {
+   describeBusFixture,
+   envelope,
+   fakeFrame,
+   FakeMessageChannel,
+   FakePort,
+   type Json,
+   plain,
+} from "../../../sdk/src/utils/__test__/dataAppBusHarness";
 import { testFileURL } from "../test_helpers/test_file_url";
 
 /**
@@ -36,7 +45,6 @@ const CONTEXT = {
 };
 const QUERY_URL = `${PAGE}/api/v0/environments/env1/packages/pkg1/models/m.malloy/query`;
 
-type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 interface Posted {
    msg: Json;
    port: number;
@@ -54,66 +62,6 @@ type FetchReply = {
    body?: Json;
    raw?: string;
 };
-
-// A MessagePort as a browser has it, enough for the bus: messages queue until onmessage is set,
-// a closed port (or one whose peer closed) drops them silently, a payload that cannot be
-// structured-cloned throws DataCloneError, and a transferred port is detached.
-class FakePort {
-   peer: FakePort | null = null;
-   closed = false;
-   detached = false;
-   onSent: ((data: Json) => void) | null = null;
-   private handler: ((e: { data: Json }) => void) | null = null;
-   private inbox: Json[] = [];
-
-   get onmessage() {
-      return this.handler;
-   }
-   set onmessage(fn: ((e: { data: Json }) => void) | null) {
-      if (this.detached || this.closed) return;
-      this.handler = fn;
-      if (fn) this.inbox.splice(0).forEach((data) => this.deliver(data));
-   }
-   postMessage(data: Json) {
-      if (this.detached) return;
-      const clone = structuredClone(data);
-      this.onSent?.(clone);
-      const target = this.peer;
-      if (this.closed || !target || target.closed) return;
-      target.receive(clone);
-   }
-   private receive(data: Json) {
-      if (!this.handler) this.inbox.push(data);
-      else this.deliver(data);
-   }
-   private deliver(data: Json) {
-      queueMicrotask(() => {
-         if (!this.closed && this.handler) this.handler({ data });
-      });
-   }
-   close() {
-      if (this.detached) return;
-      this.closed = true;
-      this.inbox = [];
-   }
-   // What a transfer list does: the receiving realm gets a new port, the sender's is dead.
-   transfer(): FakePort {
-      const moved = new FakePort();
-      moved.peer = this.peer;
-      if (this.peer) this.peer.peer = moved;
-      this.peer = null;
-      this.detached = true;
-      return moved;
-   }
-}
-class FakeMessageChannel {
-   port1 = new FakePort();
-   port2 = new FakePort();
-   constructor() {
-      this.port1.peer = this.port2;
-      this.port2.peer = this.port1;
-   }
-}
 
 // A virtual clock behind the window's setTimeout, so waits are advanced, not slept.
 function makeClock() {
@@ -157,7 +105,6 @@ function makeClock() {
 }
 
 const flush = () => new Promise<void>((r) => setTimeout(r, 0));
-const plain = (v: unknown): Json => JSON.parse(JSON.stringify(v));
 
 function jsonResponse(reply: FetchReply) {
    const status = reply.status ?? 200;
@@ -177,13 +124,6 @@ const rowsResult = (n: number) => ({
    body: {
       result: JSON.stringify(Array.from({ length: n }, (_, i) => ({ i }))),
    },
-});
-
-const envelope = (type: string, extra: Json = {}) => ({
-   protocol: "publisher",
-   v: 1,
-   type,
-   ...extra,
 });
 
 // One hello the page was handed: the host's end of its channel.
@@ -2470,68 +2410,35 @@ describe("Publisher.embed (host side)", () => {
       return page;
    }
 
-   // The host, driven from the page's side of each channel it opens. `transcript` is everything the host
-   // posted, in order: window messages ("window") and messages on a port ("p1" for the first hello's, ...).
+   // The host, driven from the page's side of each channel it opens (see fakeFrame).
    function mount(page: Boot, options: Json = {}) {
-      const transcript: Json[] = [];
-      const ends: FakePort[] = [];
-      const child = {
-         postMessage(
-            msg: Json,
-            targetOrigin: string,
-            transfer: FakePort[] = [],
-         ) {
-            transcript.push({
-               via: "window",
-               targetOrigin,
-               ...plain(msg),
-               ports: transfer.length,
-            });
-            for (const port of transfer) {
-               const end = port.transfer();
-               ends.push(end);
-               const via = `p${ends.length}`;
-               end.onmessage = (e) => transcript.push({ via, ...e.data });
-            }
-         },
-      };
+      let nonce = "";
+      const frame = fakeFrame(() => nonce);
       const handle = page.Publisher.embed("#slot", { src: SRC, ...options });
-      Object.defineProperty(handle.iframe, "contentWindow", { value: child });
-      const nonce = /publisher-nonce=([0-9a-f]+)$/.exec(
+      Object.defineProperty(handle.iframe, "contentWindow", {
+         value: frame.child,
+      });
+      nonce = /publisher-nonce=([0-9a-f]+)$/.exec(
          handle.iframe.getAttribute("src"),
       )![1];
-      const fromChild = (data: Json, origin = APP, source: unknown = child) =>
+      const fromChild = (
+         data: Json,
+         origin = APP,
+         source: unknown = frame.child,
+      ) =>
          page.win.dispatchEvent(
             new page.win.MessageEvent("message", { data, origin, source }),
          );
-      const pageEnd = (label?: string) =>
-         ends[label ? Number(label.slice(1)) - 1 : ends.length - 1];
       return {
+         ...frame,
          handle,
-         child,
-         transcript,
-         ends,
          nonce,
          fromChild,
-         pageEnd,
+         send: handle.send,
+         on: handle.on,
+         destroy: handle.destroy,
          load: () => handle.iframe.dispatchEvent(new page.win.Event("load")),
          offer: () => fromChild(envelope("offer")),
-         // The page proving itself on a port (by default the latest hello's).
-         proof: (o: Json = {}) => {
-            const label = o.port ?? `p${ends.length}`;
-            const payload: Json = {
-               nonce: o.nonce === undefined ? nonce : o.nonce,
-               doc: o.doc ?? "d1",
-               handles: o.handles ?? [],
-            };
-            if (o.nonce === null) delete payload.nonce;
-            pageEnd(label).postMessage(
-               envelope("hello", { id: o.id ?? `proof-${label}`, payload }),
-            );
-         },
-         fromPage: (label: string | undefined, data: Json) =>
-            pageEnd(label).postMessage(data),
-         ofType: (type: string) => transcript.filter((t) => t.type === type),
       };
    }
    const settle = async () => {
@@ -2803,201 +2710,18 @@ describe("Publisher.embed (host side)", () => {
             "utf8",
          ),
       );
-      // "$NONCE" and "$ID" in the fixture stand for the embed's nonce and the last request's id.
-      const fill = (v: unknown, subs: Record<string, string>): unknown => {
-         if (typeof v === "string") return subs[v] ?? v;
-         if (Array.isArray(v)) return v.map((x) => fill(x, subs));
-         if (v && typeof v === "object") {
-            return Object.fromEntries(
-               Object.entries(v).map(([k, x]) => [k, fill(x, subs)]),
-            );
-         }
-         return v;
-      };
-      const shape = (t: Json) => ({
-         via: t.via,
-         type: t.type,
-         id: t.id,
-         reply: !!t.reply,
-         payload: t.payload,
-         error: t.error?.code ?? t.error,
-         ports: t.ports,
-      });
-      const refuses = async (fn: () => unknown) => {
-         try {
-            await fn();
-         } catch (e) {
-            return (e as Error).name === "TypeError";
-         }
-         return false;
-      };
 
       it("is about the origin these tests mount at", () => {
          expect(fixture.appOrigin).toBe(APP);
       });
 
-      for (const c of fixture.offers) {
-         it(`offer: ${c.name}`, () => {
-            const m = mount(bootHost());
-            m.fromChild(
-               c.message,
-               c.origin,
-               c.source === "iframe" ? m.child : { postMessage() {} },
-            );
-            expect(m.ofType("hello")).toHaveLength(c.hello ? 1 : 0);
-         });
-      }
-
-      for (const [what, rules] of Object.entries(fixture.names) as [
-         string,
-         Json,
-      ][]) {
-         it(`names: host.${what} takes ${rules.allowed.join(", ")} and refuses the rest`, async () => {
-            const m = mount(bootHost());
-            const call = (type: string) =>
-               what === "send"
-                  ? m.handle.send(type, {})
-                  : m.handle.on(type, () => {});
-            for (const type of rules.allowed) {
-               expect(() => {
-                  const r = call(type) as { catch?: (f: () => void) => void };
-                  if (typeof r?.catch === "function") r.catch(() => {});
-               }).not.toThrow();
-            }
-            for (const type of rules.refused) {
-               expect(await refuses(() => call(type))).toBe(true);
-            }
-            m.handle.destroy();
-         });
-      }
-
-      for (const c of fixture.scenarios) {
-         it(`scenario: ${c.name}`, async () => {
-            const page = bootHost();
-            let tokenCalls = 0;
-            const deferred: {
-               resolve: (v: string) => void;
-               reject: (e: Error) => void;
-            }[] = [];
-            const getToken =
-               c.getToken === undefined
-                  ? undefined
-                  : () => {
-                       tokenCalls++;
-                       if (c.getToken === "throws") throw new Error("no token");
-                       if (c.getToken === "deferred") {
-                          return new Promise<string>((resolve, reject) =>
-                             deferred.push({ resolve, reject }),
-                          );
-                       }
-                       return c.getToken;
-                    };
-            const m = mount(page, getToken ? { getToken } : {});
-            const seen: Record<string, unknown[]> = {};
-            for (const type of c.on ?? []) {
-               seen[type] = [];
-               m.handle.on(type, (p: unknown) => seen[type].push(plain(p)));
-            }
-            type Outcome = { value: unknown } | { error: Json };
-            const sends: Record<string, { done: Outcome | null }> = {};
-            let mark = 0;
-            const lastRequestId = () =>
-               [...m.transcript]
-                  .reverse()
-                  .find((t) => t.id !== undefined && !t.reply)?.id;
-            const subs = () => ({ $NONCE: m.nonce, $ID: lastRequestId() });
-
-            for (const step of c.steps) {
-               if (step.load) m.load();
-               else if (step.offer) {
-                  const o = step.offer;
-                  m.fromChild(
-                     o.message === undefined
-                        ? envelope("offer")
-                        : fill(o.message, subs()),
-                     o.origin ?? APP,
-                     o.source === "other" ? { postMessage() {} } : m.child,
-                  );
-               } else if (step.proof) m.proof(step.proof);
-               else if (step.fromPage) {
-                  m.fromPage(
-                     step.fromPage.port,
-                     fill(step.fromPage.message, subs()),
-                  );
-               } else if (step.send) {
-                  const state: { done: Outcome | null } = { done: null };
-                  sends[step.as] = state;
-                  const payload =
-                     step.send.payload === "$UNCLONEABLE"
-                        ? () => {}
-                        : step.send.payload;
-                  try {
-                     m.handle.send(step.send.type, payload).then(
-                        (value: unknown) => (state.done = { value }),
-                        (error: Json) => (state.done = { error }),
-                     );
-                  } catch (error) {
-                     state.done = { error: error as Json };
-                  }
-               } else if (step.advance !== undefined) {
-                  await page.clock.advance(step.advance);
-               } else if (step.destroy) m.handle.destroy();
-               else if (step.resolveToken !== undefined) {
-                  deferred
-                     .splice(0)
-                     .forEach((d) => d.resolve(step.resolveToken));
-               } else if (step.rejectToken) {
-                  deferred.splice(0).forEach((d) => d.reject(new Error("no")));
-               } else if (step.forget) mark = m.transcript.length;
-               await settle();
-
-               if (step.expect) {
-                  const got = m.transcript.slice(mark).map(shape);
-                  mark = m.transcript.length;
-                  const want = (step.expect as Json[]).map((t) => shape(t));
-                  if (step.unordered) {
-                     const key = (t: Json) => JSON.stringify(t);
-                     expect(got.map(key).sort()).toEqual(want.map(key).sort());
-                  } else {
-                     expect(got).toEqual(want);
-                  }
-               } else if (step.result) {
-                  const { done } = sends[step.result];
-                  const is = step.is;
-                  if (is.pending) expect(done).toBeNull();
-                  else if ("resolves" in is)
-                     expect(done).toEqual({ value: is.resolves });
-                  else {
-                     expect(done).not.toBeNull();
-                     const error = (done as { error: Json }).error;
-                     if (is.rejectsWithCode)
-                        expect(error.code).toBe(is.rejectsWithCode);
-                     if (is.rejectsWithName)
-                        expect(error.name).toBe(is.rejectsWithName);
-                     if (is.rejectsWith)
-                        expect(error.message).toContain(is.rejectsWith);
-                  }
-               } else if (step.tokenCalls !== undefined) {
-                  expect(tokenCalls).toBe(step.tokenCalls);
-               } else if (step.seen) {
-                  expect(seen[step.seen.type]).toEqual(step.seen.equals);
-               } else if (step.portsClosed) {
-                  for (const label of step.portsClosed) {
-                     expect([label, m.pageEnd(label).peer!.closed]).toEqual([
-                        label,
-                        true,
-                     ]);
-                  }
-               } else if (step.portsOpen) {
-                  for (const label of step.portsOpen) {
-                     expect([label, m.pageEnd(label).peer!.closed]).toEqual([
-                        label,
-                        false,
-                     ]);
-                  }
-               }
-            }
-         });
-      }
+      describeBusFixture(fixture, () => {
+         const page = bootHost();
+         return {
+            mount: (options) => mount(page, options),
+            advance: (ms) => page.clock.advance(ms),
+            settle,
+         };
+      });
    });
 });

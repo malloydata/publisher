@@ -1,0 +1,367 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// What the two host specs share: a fake MessagePort with a browser's semantics, the frame a host is
+// mounted on, and the runner of utils/dataAppBus.fixture.json, so the SDK's createDataAppBridge and
+// the vanilla Publisher.embed are held to one list of steps. Imported by dataAppBridge.spec.ts and,
+// by relative path, packages/server/src/runtime/publisher.spec.ts. It sits under __test__ so the
+// build, the declaration emit and the bundle leave it out.
+
+import { expect, it } from "bun:test";
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type Json = any;
+
+export const plain = (v: unknown): Json => JSON.parse(JSON.stringify(v));
+
+export const envelope = (type: string, extra: Json = {}) => ({
+   protocol: "publisher",
+   v: 1,
+   type,
+   ...extra,
+});
+
+// A MessagePort as a browser has it, enough for the bus: messages queue until onmessage is set,
+// a closed port (or one whose peer closed) drops them silently, a payload that cannot be
+// structured-cloned throws DataCloneError, and a transferred port is detached.
+export class FakePort {
+   peer: FakePort | null = null;
+   closed = false;
+   detached = false;
+   onSent: ((data: Json) => void) | null = null;
+   private handler: ((e: { data: Json }) => void) | null = null;
+   private inbox: Json[] = [];
+
+   get onmessage() {
+      return this.handler;
+   }
+   set onmessage(fn: ((e: { data: Json }) => void) | null) {
+      if (this.detached || this.closed) return;
+      this.handler = fn;
+      if (fn) this.inbox.splice(0).forEach((data) => this.deliver(data));
+   }
+   postMessage(data: Json) {
+      if (this.detached) return;
+      const clone = structuredClone(data);
+      this.onSent?.(clone);
+      const target = this.peer;
+      if (this.closed || !target || target.closed) return;
+      target.receive(clone);
+   }
+   private receive(data: Json) {
+      if (!this.handler) this.inbox.push(data);
+      else this.deliver(data);
+   }
+   private deliver(data: Json) {
+      queueMicrotask(() => {
+         if (!this.closed && this.handler) this.handler({ data });
+      });
+   }
+   close() {
+      if (this.detached) return;
+      this.closed = true;
+      this.inbox = [];
+   }
+   // What a transfer list does: the receiving realm gets a new port, the sender's is dead.
+   transfer(): FakePort {
+      const moved = new FakePort();
+      moved.peer = this.peer;
+      if (this.peer) this.peer.peer = moved;
+      this.peer = null;
+      this.detached = true;
+      return moved;
+   }
+}
+export class FakeMessageChannel {
+   port1 = new FakePort();
+   port2 = new FakePort();
+   constructor() {
+      this.port1.peer = this.port2;
+      this.port2.peer = this.port1;
+   }
+}
+
+// The frame a host is mounted on, driven from the page's side of each channel the host opens.
+// `transcript` is everything the host posted, in order: window messages ("window") and messages
+// on a port ("p1" for the first hello's, ...). `nonceOf` is read when the page proves itself.
+export interface BusFrame {
+   child: {
+      postMessage(msg: Json, targetOrigin: string, transfer?: FakePort[]): void;
+   };
+   transcript: Json[];
+   // The page's end of each channel the host opened, in order.
+   ends: FakePort[];
+   pageEnd(label?: string): FakePort;
+   ofType(type: string): Json[];
+   // The page proving itself on a port (by default the latest hello's).
+   proof(o?: Json): void;
+   fromPage(label: string | undefined, data: Json): void;
+}
+
+export function fakeFrame(nonceOf: () => string): BusFrame {
+   const transcript: Json[] = [];
+   const ends: FakePort[] = [];
+   const child = {
+      postMessage(msg: Json, targetOrigin: string, transfer: FakePort[] = []) {
+         transcript.push({
+            via: "window",
+            targetOrigin,
+            ...plain(msg),
+            ports: transfer.length,
+         });
+         for (const port of transfer) {
+            const end = port.transfer();
+            ends.push(end);
+            const via = `p${ends.length}`;
+            end.onmessage = (e) => transcript.push({ via, ...e.data });
+         }
+      },
+   };
+   const pageEnd = (label?: string) =>
+      ends[label ? Number(label.slice(1)) - 1 : ends.length - 1];
+   return {
+      child,
+      transcript,
+      ends,
+      pageEnd,
+      ofType: (type) => transcript.filter((t) => t.type === type),
+      proof: (o = {}) => {
+         const label = o.port ?? `p${ends.length}`;
+         const payload: Json = {
+            nonce: o.nonce === undefined ? nonceOf() : o.nonce,
+            doc: o.doc ?? "d1",
+            handles: o.handles ?? [],
+         };
+         if (o.nonce === null) delete payload.nonce;
+         pageEnd(label).postMessage(
+            envelope("hello", { id: o.id ?? `proof-${label}`, payload }),
+         );
+      },
+      fromPage: (label, data) => pageEnd(label).postMessage(data),
+   };
+}
+
+// A host under test: the frame it is mounted on, and the API both hosts share.
+export interface BusHost extends BusFrame {
+   nonce: string;
+   send(type: string, payload?: unknown): Promise<unknown>;
+   on(type: string, fn: (payload: unknown) => unknown): () => void;
+   destroy(): void;
+   // A window message the host's window receives; by default from the frame, at the app origin.
+   fromChild(data: Json, origin?: string, source?: unknown): void;
+   // The frame's load event.
+   load(): void;
+}
+
+// One test's world: a fresh host per mount, and the clock and the microtasks it runs on.
+export interface BusFixtureEnv {
+   mount(options: { getToken?: () => string | Promise<string> }): BusHost;
+   advance(ms: number): Promise<void>;
+   settle(): Promise<void>;
+}
+
+// "$NONCE" and "$ID" in the fixture stand for the host's nonce and the last request's id.
+const fill = (v: unknown, subs: Record<string, string>): unknown => {
+   if (typeof v === "string") return subs[v] ?? v;
+   if (Array.isArray(v)) return v.map((x) => fill(x, subs));
+   if (v && typeof v === "object") {
+      return Object.fromEntries(
+         Object.entries(v).map(([k, x]) => [k, fill(x, subs)]),
+      );
+   }
+   return v;
+};
+const shape = (t: Json) => ({
+   via: t.via,
+   type: t.type,
+   id: t.id,
+   reply: !!t.reply,
+   payload: t.payload,
+   error: t.error?.code ?? t.error,
+   ports: t.ports,
+});
+// Whether `fn` throws a TypeError, or returns a promise that has already rejected with one. It never
+// waits on a pending promise: a send that was wrongly accepted settles only in 5 s, and under fake
+// timers that would hang the test instead of failing it.
+const refuses = async (fn: () => unknown) => {
+   let refused = false;
+   try {
+      const result = fn() as {
+         then?: (ok: () => void, no: (e: Error) => void) => void;
+      };
+      result?.then?.(
+         () => {},
+         (e) => {
+            refused = e.name === "TypeError";
+         },
+      );
+   } catch (e) {
+      return (e as Error).name === "TypeError";
+   }
+   await Promise.resolve();
+   await Promise.resolve();
+   return refused;
+};
+
+// Registers a test for every offer, every name rule and every scenario of the fixture.
+export function describeBusFixture(fixture: Json, newEnv: () => BusFixtureEnv) {
+   for (const c of fixture.offers) {
+      it(`offer: ${c.name}`, () => {
+         const host = newEnv().mount({});
+         host.fromChild(
+            c.message,
+            c.origin,
+            c.source === "iframe" ? host.child : { postMessage() {} },
+         );
+         expect(host.ofType("hello")).toHaveLength(c.hello ? 1 : 0);
+      });
+   }
+
+   for (const [what, rules] of Object.entries(fixture.names) as [
+      string,
+      Json,
+   ][]) {
+      it(`names: host.${what} takes ${rules.allowed.join(", ")} and refuses the rest`, async () => {
+         const host = newEnv().mount({});
+         const call = (type: string) =>
+            what === "send" ? host.send(type, {}) : host.on(type, () => {});
+         for (const type of rules.allowed) {
+            expect(() => {
+               const r = call(type) as { catch?: (f: () => void) => void };
+               if (typeof r?.catch === "function") r.catch(() => {});
+            }).not.toThrow();
+         }
+         for (const type of rules.refused) {
+            expect(await refuses(() => call(type))).toBe(true);
+         }
+         host.destroy();
+      });
+   }
+
+   for (const c of fixture.scenarios) {
+      it(`scenario: ${c.name}`, async () => {
+         const env = newEnv();
+         let tokenCalls = 0;
+         const deferred: {
+            resolve: (v: string) => void;
+            reject: (e: Error) => void;
+         }[] = [];
+         const getToken =
+            c.getToken === undefined
+               ? undefined
+               : () => {
+                    tokenCalls++;
+                    if (c.getToken === "throws") throw new Error("no token");
+                    if (c.getToken === "deferred") {
+                       return new Promise<string>((resolve, reject) =>
+                          deferred.push({ resolve, reject }),
+                       );
+                    }
+                    return c.getToken as string;
+                 };
+         const m = env.mount(getToken ? { getToken } : {});
+         const seen: Record<string, unknown[]> = {};
+         for (const type of c.on ?? []) {
+            seen[type] = [];
+            m.on(type, (p: unknown) => seen[type].push(plain(p)));
+         }
+         type Outcome = { value: unknown } | { error: Json };
+         const sends: Record<string, { done: Outcome | null }> = {};
+         let mark = 0;
+         const lastRequestId = () =>
+            [...m.transcript]
+               .reverse()
+               .find((t) => t.id !== undefined && !t.reply)?.id;
+         const subs = () => ({ $NONCE: m.nonce, $ID: lastRequestId() });
+
+         for (const step of c.steps) {
+            if (step.load) m.load();
+            else if (step.offer) {
+               const o = step.offer;
+               m.fromChild(
+                  o.message === undefined
+                     ? envelope("offer")
+                     : fill(o.message, subs()),
+                  o.origin,
+                  o.source === "other" ? { postMessage() {} } : m.child,
+               );
+            } else if (step.proof) m.proof(step.proof);
+            else if (step.fromPage) {
+               m.fromPage(
+                  step.fromPage.port,
+                  fill(step.fromPage.message, subs()),
+               );
+            } else if (step.send) {
+               const state: { done: Outcome | null } = { done: null };
+               sends[step.as] = state;
+               const payload =
+                  step.send.payload === "$UNCLONEABLE"
+                     ? () => {}
+                     : step.send.payload;
+               try {
+                  m.send(step.send.type, payload).then(
+                     (value: unknown) => (state.done = { value }),
+                     (error: Json) => (state.done = { error }),
+                  );
+               } catch (error) {
+                  state.done = { error: error as Json };
+               }
+            } else if (step.advance !== undefined) {
+               await env.advance(step.advance);
+            } else if (step.destroy) m.destroy();
+            else if (step.resolveToken !== undefined) {
+               deferred.splice(0).forEach((d) => d.resolve(step.resolveToken));
+            } else if (step.rejectToken) {
+               deferred.splice(0).forEach((d) => d.reject(new Error("no")));
+            } else if (step.forget) mark = m.transcript.length;
+            await env.settle();
+
+            if (step.expect) {
+               const got = m.transcript.slice(mark).map(shape);
+               mark = m.transcript.length;
+               const want = (step.expect as Json[]).map((t) => shape(t));
+               if (step.unordered) {
+                  const key = (t: Json) => JSON.stringify(t);
+                  expect(got.map(key).sort()).toEqual(want.map(key).sort());
+               } else {
+                  expect(got).toEqual(want);
+               }
+            } else if (step.result) {
+               const { done } = sends[step.result];
+               const is = step.is;
+               if (is.pending) expect(done).toBeNull();
+               else if ("resolves" in is)
+                  expect(done).toEqual({ value: is.resolves });
+               else {
+                  expect(done).not.toBeNull();
+                  const error = (done as { error: Json }).error;
+                  if (is.rejectsWithCode)
+                     expect(error.code).toBe(is.rejectsWithCode);
+                  if (is.rejectsWithName)
+                     expect(error.name).toBe(is.rejectsWithName);
+                  if (is.rejectsWith)
+                     expect(error.message).toContain(is.rejectsWith);
+               }
+            } else if (step.tokenCalls !== undefined) {
+               expect(tokenCalls).toBe(step.tokenCalls);
+            } else if (step.seen) {
+               expect(seen[step.seen.type]).toEqual(step.seen.equals);
+            } else if (step.portsClosed) {
+               for (const label of step.portsClosed) {
+                  expect([label, m.pageEnd(label).peer!.closed]).toEqual([
+                     label,
+                     true,
+                  ]);
+               }
+            } else if (step.portsOpen) {
+               for (const label of step.portsOpen) {
+                  expect([label, m.pageEnd(label).peer!.closed]).toEqual([
+                     label,
+                     false,
+                  ]);
+               }
+            }
+         }
+      });
+   }
+}

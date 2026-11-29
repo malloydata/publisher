@@ -3,16 +3,23 @@
 
 import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test";
 import {
+   type BusHost,
+   describeBusFixture,
+   envelope,
+   fakeFrame,
+   FakeMessageChannel,
+   type Json,
+   plain,
+} from "./__test__/dataAppBusHarness";
+import {
    createDataAppBridge,
    createDataAppNonce,
    type DataAppBridge,
    type DataAppBridgeOptions,
+   PublisherBridgeError,
    withDataAppNonce,
 } from "./dataAppBridge";
 import fixture from "./dataAppBus.fixture.json";
-
-type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
-type Posted = { msg: Json; targetOrigin: string };
 
 const APP = fixture.appOrigin;
 const SRC = `${APP}/environments/e/packages/p/index.html`;
@@ -21,28 +28,53 @@ const advance = (ms: number) =>
    (
       jest as unknown as { advanceTimersByTime(ms: number): void }
    ).advanceTimersByTime(ms);
-const flush = async () => {
-   for (let i = 0; i < 8; i++) await Promise.resolve();
+// The fake ports deliver on microtasks, so a run of them is as long as a settle needs to be.
+const settle = async () => {
+   for (let i = 0; i < 50; i++) await Promise.resolve();
 };
-const plain = (v: unknown): Json => JSON.parse(JSON.stringify(v));
 
-// A fake contentWindow with a postMessage spy, and hand-built MessageEvents: the DOM's own
-// postMessage would check origins and stamp source and origin itself.
-function mount(opts: DataAppBridgeOptions = { src: SRC }, iframeSrc?: string) {
-   const posts: Posted[] = [];
-   const child = {
-      postMessage(msg: unknown, targetOrigin: string) {
-         posts.push({ msg: plain(msg), targetOrigin });
-      },
+// What a promise has settled to once the microtasks have run. Never `await` one that may not settle: the fake
+// timers stand in for the test's own timeout too, so a regression would hang the run instead of failing it.
+async function outcome(promise: Promise<unknown>): Promise<Json> {
+   let result: Json = { pending: true };
+   promise.then(
+      (value) => (result = { value }),
+      (error) => (result = { error }),
+   );
+   await settle();
+   return result;
+}
+
+// The iframe a bridge is created on, and the frame the page's end of each channel hangs off. A
+// remount creates a second bridge on the same one.
+function frameEl(iframeSrc?: string) {
+   const el = {
+      iframe: document.createElement("iframe"),
+      bridge: undefined as DataAppBridge | undefined,
+      frame: undefined as unknown as ReturnType<typeof fakeFrame>,
    };
-   const iframe = document.createElement("iframe");
-   Object.defineProperty(iframe, "contentWindow", { value: child });
-   if (iframeSrc !== undefined) iframe.setAttribute("src", iframeSrc);
-   const bridge = createDataAppBridge(iframe, opts);
+   el.frame = fakeFrame(() => el.bridge!.nonce);
+   // The DOM's own contentWindow would check origins and stamp source and origin itself.
+   Object.defineProperty(el.iframe, "contentWindow", { value: el.frame.child });
+   if (iframeSrc !== undefined) el.iframe.setAttribute("src", iframeSrc);
+   return el;
+}
+
+let live: DataAppBridge[] = [];
+const realChannel = globalThis.MessageChannel;
+
+// A bridge on an iframe whose contentWindow is the fake frame; messages for the host's window are hand-built MessageEvents.
+function mount(
+   opts: DataAppBridgeOptions = { src: SRC },
+   iframeSrc?: string,
+   el = frameEl(iframeSrc),
+) {
+   const bridge = (el.bridge = createDataAppBridge(el.iframe, opts));
+   live.push(bridge);
    const fromChild = (
       data: unknown,
       origin: string = APP,
-      source: unknown = child,
+      source: unknown = el.frame.child,
    ) =>
       window.dispatchEvent(
          new MessageEvent("message", {
@@ -51,54 +83,27 @@ function mount(opts: DataAppBridgeOptions = { src: SRC }, iframeSrc?: string) {
             source: source as Window,
          }),
       );
-   const msg = (type: string, extra: Json = {}) => ({
-      protocol: "publisher",
-      v: 1,
-      type,
+   // The generic send and on take only the names the types allow, and the specs also drive the ones they refuse.
+   const host: BusHost = {
+      ...el.frame,
       nonce: bridge.nonce,
-      ...extra,
-   });
-   const load = () => iframe.dispatchEvent(new Event("load"));
-   const helloReply = (payload: Json = { handles: [], runtime: "1" }) =>
-      fromChild(msg("hello", { id: "hello", reply: true, payload }));
-   const ofType = (type: string) => posts.filter((p) => p.msg.type === type);
-   return {
-      bridge,
-      iframe,
-      child,
-      posts,
+      send: (type, payload) => bridge.send(type as never, payload as never),
+      on: (type, fn) => bridge.on(type as never, fn as never),
+      destroy: () => bridge.destroy(),
       fromChild,
-      msg,
-      load,
-      helloReply,
-      ofType,
+      load: () => el.iframe.dispatchEvent(new Event("load")),
    };
+   return { ...host, bridge, iframe: el.iframe };
 }
-
-// "$NONCE" and "$ID" in the shared fixture stand for the embed's nonce and the request id.
-function fill(value: unknown, subs: Record<string, string>): unknown {
-   if (typeof value === "string") return subs[value] ?? value;
-   if (Array.isArray(value)) return value.map((v) => fill(v, subs));
-   if (value && typeof value === "object") {
-      return Object.fromEntries(
-         Object.entries(value).map(([k, v]) => [k, fill(v, subs)]),
-      );
-   }
-   return value;
-}
-
-let live: DataAppBridge[] = [];
-const track = <T extends { bridge: DataAppBridge }>(m: T): T => {
-   live.push(m.bridge);
-   return m;
-};
 
 beforeEach(() => {
    jest.useFakeTimers();
+   globalThis.MessageChannel = FakeMessageChannel as never;
 });
 afterEach(() => {
    live.forEach((b) => b.destroy());
    live = [];
+   globalThis.MessageChannel = realChannel;
    jest.useRealTimers();
 });
 
@@ -115,45 +120,71 @@ describe("createDataAppBridge", () => {
       ).toThrow(TypeError);
    });
 
-   it("takes the origin from src or from origin", async () => {
-      const a = track(mount({ src: SRC }));
-      const b = track(mount({ origin: `${APP}/ignored/path` }));
+   it("refuses a blank src or origin, which would resolve against the host's own URL and trust its origin", () => {
+      const iframe = document.createElement("iframe");
+      for (const opts of [
+         { src: "" },
+         { src: "   " },
+         { origin: "" },
+         { origin: "\n" },
+         { src: SRC, origin: "" },
+         { src: "", origin: APP },
+      ]) {
+         expect(() => createDataAppBridge(iframe, opts)).toThrow(TypeError);
+      }
+      expect(live).toEqual([]);
+   });
+
+   it("takes the origin from src or from origin, and posts only to it", () => {
+      const a = mount({ src: SRC });
+      const b = mount({ origin: `${APP}/ignored/path` });
       for (const m of [a, b]) {
          m.load();
-         m.helloReply();
-         await expect(m.bridge.ready).resolves.toEqual({
-            handles: [],
-            runtime: "1",
-         });
-         expect(m.posts[0].targetOrigin).toBe(APP);
+         expect(m.transcript).toHaveLength(1);
+         expect(m.transcript[0].targetOrigin).toBe(APP);
       }
    });
+
+   it("never includes the nonce, an auth.token push or a ready, and targets the page's exact origin for every window post", async () => {
+      const m = mount({ src: SRC, getToken: () => "tok" });
+      m.bridge.on("app.ask", () => 1);
+      m.load();
+      m.proof({ handles: ["givens.set"] });
+      const sent = m.bridge.send("app.ping");
+      m.fromPage(undefined, envelope("auth.token.request", { id: "p0" }));
+      m.fromPage(undefined, envelope("app.ask", { id: "p1" }));
+      m.fromPage(undefined, envelope("nobody.ask", { id: "p2" }));
+      await settle();
+      const types = new Set(m.transcript.map((t) => t.type));
+      for (const t of [
+         "hello",
+         "app.ping",
+         "auth.token.request",
+         "app.ask",
+         "nobody.ask",
+      ]) {
+         expect(types.has(t)).toBe(true);
+      }
+      expect(types.has("auth.token")).toBe(false);
+      expect(types.has("ready")).toBe(false);
+      expect(JSON.stringify(m.transcript)).not.toContain(m.nonce);
+      for (const t of m.transcript.filter((x) => x.via === "window")) {
+         expect(t.targetOrigin).toBe(APP);
+      }
+      m.bridge.destroy();
+      await sent.catch(() => {});
+   });
 });
 
-describe("srcWithNonce", () => {
-   it("puts a random nonce in the fragment, merging with an existing fragment", () => {
-      const a = track(mount());
-      const b = track(mount());
+describe("the nonce", () => {
+   it("is a fresh random value per bridge, or the one it is given", () => {
+      const a = mount();
+      const b = mount();
       expect(a.bridge.nonce).toMatch(/^[0-9a-f]{32}$/);
       expect(a.bridge.nonce).not.toBe(b.bridge.nonce);
-      expect(a.bridge.srcWithNonce(SRC)).toBe(
-         `${SRC}#publisher-nonce=${a.bridge.nonce}`,
-      );
-      expect(a.bridge.srcWithNonce(`${SRC}#a=1&publisher-nonce=old&b=2`)).toBe(
-         `${SRC}#a=1&b=2&publisher-nonce=${a.bridge.nonce}`,
-      );
-      expect(a.bridge.srcWithNonce(`${SRC}?x=1#sec`)).toBe(
-         `${SRC}?x=1#sec&publisher-nonce=${a.bridge.nonce}`,
-      );
+      expect(mount({ src: SRC, nonce: "fixed" }).bridge.nonce).toBe("fixed");
    });
 
-   it("uses the nonce it is given", () => {
-      const m = track(mount({ src: SRC, nonce: "fixed" }));
-      expect(m.bridge.nonce).toBe("fixed");
-   });
-});
-
-describe("the nonce helpers", () => {
    it("createDataAppNonce is random hex", () => {
       expect(createDataAppNonce()).toMatch(/^[0-9a-f]{32}$/);
       expect(createDataAppNonce()).not.toBe(createDataAppNonce());
@@ -172,657 +203,276 @@ describe("the nonce helpers", () => {
       );
    });
 
-   it("a bridge made with a nonce and its src agree, so a recreated bridge still matches the page", async () => {
-      const nonce = createDataAppNonce();
-      const src = withDataAppNonce(SRC, nonce);
-      const first = mount({ src, nonce }, src);
-      first.bridge.destroy();
-      const second = track(mount({ src, nonce }, src));
-      expect(second.bridge.srcWithNonce(SRC)).toBe(src);
-      second.helloReply();
-      await expect(second.bridge.ready).resolves.toBeDefined();
+   it("withDataAppNonce encodes the nonce, so a stray character cannot end the parameter or the fragment", () => {
+      const odd = "a b&c#d=e%f";
+      const url = withDataAppNonce(SRC, odd);
+      expect(url).toBe(`${SRC}#publisher-nonce=a%20b%26c%23d%3De%25f`);
+      const read = /[#&]publisher-nonce=([^&]*)/.exec(new URL(url).hash)![1];
+      expect(decodeURIComponent(read)).toBe(odd);
    });
 });
 
-describe("handshake", () => {
-   it("says hello once on each load, and never retries", () => {
-      const m = track(mount());
-      expect(m.posts).toEqual([]);
-      m.load();
-      expect(m.posts).toEqual([
+describe("a frame that had already loaded, and a remount", () => {
+   it("is greeted at creation, and a frame with no src, or still on about:blank, is not", () => {
+      const loaded = mount({ src: SRC }, `${SRC}#publisher-nonce=n`);
+      expect(loaded.transcript).toEqual([
          {
+            via: "window",
             targetOrigin: APP,
-            msg: { protocol: "publisher", v: 1, type: "hello", id: "hello" },
+            protocol: "publisher",
+            v: 1,
+            type: "hello",
+            ports: 1,
          },
       ]);
+      expect(mount({ src: SRC }).transcript).toEqual([]);
+      expect(mount({ src: SRC }, "").transcript).toEqual([]);
+      expect(mount({ src: SRC }, "about:blank").transcript).toEqual([]);
+   });
+
+   it("says hello once at creation and once more on each load, and never retries", () => {
+      const m = mount({ src: SRC }, `${SRC}#publisher-nonce=n`);
       advance(10000);
       expect(m.ofType("hello")).toHaveLength(1);
       m.load();
       expect(m.ofType("hello")).toHaveLength(2);
    });
 
-   it("greets a frame that had already loaded when the bridge was created", () => {
-      const m = track(mount({ src: SRC }, `${SRC}#publisher-nonce=n`));
-      expect(m.ofType("hello")).toHaveLength(1);
-      expect(m.posts[0].targetOrigin).toBe(APP);
-      m.helloReply();
-      advance(10000);
-      expect(m.ofType("hello")).toHaveLength(1);
-   });
-
-   it("does not greet a frame with no src, or one still on about:blank", () => {
-      expect(track(mount({ src: SRC })).posts).toEqual([]);
-      expect(track(mount({ src: SRC }, "")).posts).toEqual([]);
-      expect(track(mount({ src: SRC }, "about:blank")).posts).toEqual([]);
-   });
-
-   it("resolves ready with the reply's payload and records what the page handles", async () => {
-      const m = track(mount());
-      m.load();
-      expect(m.bridge.handles()).toEqual([]);
-      m.helloReply({ handles: ["givens.set", "chat.prefill"], runtime: "1" });
-      await expect(m.bridge.ready).resolves.toEqual({
-         handles: ["givens.set", "chat.prefill"],
-         runtime: "1",
-      });
-      expect(m.bridge.handles()).toEqual(["givens.set", "chat.prefill"]);
-   });
-
-   it("updates handles from a later ready event", () => {
-      const m = track(mount());
-      m.load();
-      m.helloReply();
-      m.fromChild(
-         m.msg("ready", { payload: { handles: ["a"], runtime: "1" } }),
+   it("re-proves to a bridge created again on the same iframe with the same nonce, and binds it", async () => {
+      const nonce = createDataAppNonce();
+      const src = withDataAppNonce(SRC, nonce);
+      const el = frameEl(src);
+      const first = mount(
+         { src, nonce, getToken: () => "tok-1" },
+         undefined,
+         el,
       );
-      expect(m.bridge.handles()).toEqual(["a"]);
+      first.proof({ doc: "d1", handles: ["givens.set"] });
+      await settle();
+      first.destroy();
+      expect(el.frame.ends[0].peer!.closed).toBe(true);
+
+      const mark = el.frame.transcript.length;
+      const second = mount(
+         { src, nonce, getToken: () => "tok-2" },
+         undefined,
+         el,
+      );
+      expect(second.nonce).toBe(first.nonce);
+      second.proof({ doc: "d1", handles: ["givens.set"] }); // the same document, proving again
+      await settle();
+      const since = el.frame.transcript.slice(mark);
+      expect(since.map((t) => [t.via, t.type, !!t.reply])).toEqual([
+         ["window", "hello", false],
+         ["p2", "hello", true],
+      ]);
+      expect(since[1].payload).toEqual({ token: "tok-2" });
+      expect(await outcome(second.bridge.ready)).toEqual({
+         value: { handles: ["givens.set"] },
+      });
+   });
+});
+
+describe("what a host may send and listen for", () => {
+   it("throws a TypeError at once, with no promise made, for a type that is not a string or not allowed", () => {
+      const m = mount();
+      for (const type of [5, undefined, null, {}, "", "app", "app.", "hello"]) {
+         // a block body: toThrow waits for a promise the callback returns, and a send wrongly accepted settles only in 5 s
+         expect(() => {
+            m.bridge.send(type as never).catch(() => {});
+         }).toThrow(TypeError);
+         expect(() => m.bridge.on(type as never, () => {})).toThrow(TypeError);
+      }
+      expect(m.transcript).toEqual([]);
+   });
+
+   it("lets send take app.* and givens.set, and on take app.* and the page's four events", () => {
+      const m = mount();
+      for (const type of ["app.x", "givens.set"]) {
+         // a block body: toThrow waits for a promise the callback returns, and this one only settles in 5 s
+         expect(() => {
+            m.bridge.send(type as never).catch(() => {});
+         }).not.toThrow();
+      }
+      for (const type of [
+         "app.x",
+         "query.ran",
+         "givens.changed",
+         "version.unavailable",
+         "handles.changed",
+      ]) {
+         expect(() => m.bridge.on(type as never, () => {})).not.toThrow();
+      }
+      expect(() => m.bridge.on("givens.set" as never, () => {})).toThrow(
+         TypeError,
+      );
+   });
+});
+
+describe("ready and handles", () => {
+   it("resolves with the first proof's handles once the nonce is proven, and not before", async () => {
+      const m = mount();
+      let settled = false;
+      m.bridge.ready.then(() => (settled = true));
+      m.load();
+      m.proof({ nonce: "wrong", handles: ["app.no"] });
+      await settle();
+      expect(settled).toBe(false);
+      expect(m.bridge.handles()).toEqual([]);
+      m.proof({ handles: ["app.x", "givens.set"] });
+      await settle();
+      expect(settled).toBe(true);
+      const first = { value: { handles: ["app.x", "givens.set"] } };
+      expect(await outcome(m.bridge.ready)).toEqual(first);
+      // a later document does not change what it resolved with
+      m.load();
+      m.proof({ doc: "d2", handles: [] });
+      await settle();
+      expect(await outcome(m.bridge.ready)).toEqual(first);
+   });
+
+   it("reports what the page last said it handles, as a copy", async () => {
+      const m = mount();
+      expect(m.bridge.handles()).toEqual([]);
+      m.load();
+      m.proof({ handles: ["app.x"] });
+      await settle();
+      expect(m.bridge.handles()).toEqual(["app.x"]);
       const copy = m.bridge.handles();
       copy.push("mutated");
-      expect(m.bridge.handles()).toEqual(["a"]);
+      expect(m.bridge.handles()).toEqual(["app.x"]);
+      m.fromPage(
+         undefined,
+         envelope("handles.changed", { payload: { handles: ["app.y"] } }),
+      );
+      await settle();
+      expect(m.bridge.handles()).toEqual(["app.y"]);
    });
 
-   it("answers a page's unsolicited ready with a hello", () => {
-      const m = track(mount());
-      m.fromChild(m.msg("ready", { payload: { handles: [], runtime: "1" } }));
-      expect(m.ofType("hello")).toHaveLength(1);
-   });
-
-   it("re-handshakes when the frame reloads", async () => {
-      let tokens = 0;
-      const m = track(mount({ src: SRC, getToken: () => `t${++tokens}` }));
-      m.load();
-      m.helloReply();
-      await flush();
-      expect(tokens).toBe(1);
-      m.posts.length = 0;
-      m.load();
-      expect(m.posts.map((p) => p.msg.type)).toEqual(["hello"]);
-      m.helloReply();
-      await flush();
-      expect(tokens).toBe(2);
-   });
-});
-
-describe("what the host accepts, from the shared fixture", () => {
-   for (const c of fixture.events) {
-      it(c.name, () => {
-         const m = track(mount({ src: SRC }));
-         const seen: unknown[] = [];
-         m.bridge.on("probe.event", (p) => seen.push(p));
-         const other = { postMessage() {} };
-         m.fromChild(
-            fill(c.message, { $NONCE: m.bridge.nonce }),
-            c.origin,
-            c.source === "iframe" ? m.child : other,
-         );
-         expect(seen).toHaveLength(c.accept ? 1 : 0);
-      });
-   }
-
-   for (const c of fixture.handshake) {
-      it(`handshake: ${c.name}`, async () => {
-         const m = track(mount());
-         const probe = m.bridge
-            .send("probe", {})
-            .then((value) => ({ value }))
-            .catch((error: Json) => ({ error }));
-         if ("loadFirst" in c && c.loadFirst) m.load();
-         m.fromChild(fill(c.message, { $NONCE: m.bridge.nonce }));
-         await flush();
-         expect(m.ofType("probe").length > 0).toBe(c.probePosted);
-         expect(m.ofType("hello").length > 0).toBe(c.helloPosted);
-         if ("loadFirst" in c && c.loadFirst && c.probePosted) {
-            const id = m.ofType("probe")[0].msg.id;
-            m.fromChild(m.msg("probe", { id, reply: true, payload: "ok" }));
-            expect(await probe).toEqual({ value: "ok" });
-         }
-      });
-   }
-
-   for (const c of fixture.givensReplay) {
-      it(`givens replay: ${c.name}`, async () => {
-         const m = track(mount());
-         m.load();
-         m.helloReply();
-         await flush();
-         for (const step of c.before) {
-            if ("hostSends" in step) {
-               m.bridge
-                  .send("givens.set", { givens: step.hostSends })
-                  .catch(() => {});
-            } else {
-               m.fromChild(
-                  m.msg("givens.changed", {
-                     payload: { givens: step.pageReports },
-                  }),
-               );
-            }
-         }
-         await flush();
-         m.posts.length = 0;
-         m.load();
-         m.helloReply({ handles: c.rebindHandles, runtime: "1" });
-         await flush();
-         const replays = () => m.ofType("givens.set").map((p) => p.msg.payload);
-         expect(replays()).toEqual(c.replayed ? [{ givens: c.replayed }] : []);
-         for (const r of c.readies ?? []) {
-            m.posts.length = 0;
-            m.fromChild(
-               m.msg("ready", {
-                  payload: { handles: r.handles, runtime: "1" },
-               }),
-            );
-            await flush();
-            expect(replays()).toEqual(
-               r.replayed ? [{ givens: r.replayed }] : [],
-            );
-         }
-      });
-   }
-
-   it("replays nothing on the first bind, which sends only what was queued", async () => {
-      const m = track(mount());
-      m.load();
-      m.bridge.send("givens.set", { givens: { a: 1 } }).catch(() => {});
-      m.helloReply();
-      await flush();
-      expect(m.ofType("givens.set")).toHaveLength(1);
-   });
-
-   for (const c of fixture.tokenRequests) {
-      it(`token request: ${c.name}`, async () => {
-         const getToken =
-            c.getToken === "throws"
-               ? () => {
-                    throw new Error("no token");
-                 }
-               : c.getToken
-                 ? () => c.getToken as string
-                 : undefined;
-         const m = track(
-            mount(getToken ? { src: SRC, getToken } : { src: SRC }),
-         );
-         m.load();
-         m.helloReply();
-         await flush();
-         m.posts.length = 0;
-         m.fromChild(fill(c.message, { $NONCE: m.bridge.nonce }));
-         await flush();
-         if (c.reply === null) {
-            expect(m.posts).toEqual([]);
-            return;
-         }
-         expect(m.posts).toHaveLength(1);
-         const posted = m.posts[0].msg;
-         expect(posted.type).toBe("auth.token.request");
-         expect(posted.id).toBe((c.message as Json).id);
-         expect(posted.reply).toBe(true);
-         if ("payload" in c.reply) {
-            expect(posted.payload).toEqual(c.reply.payload);
-         } else {
-            expect(posted.error.code).toBe(c.reply.error.code);
-         }
-      });
-   }
-
-   for (const c of fixture.replies) {
-      it(`reply: ${c.name}`, async () => {
-         const m = track(mount());
-         m.load();
-         m.helloReply();
-         m.posts.length = 0;
-         const result = m.bridge
-            .send("probe.request", { a: 1 })
-            .then((value) => ({ value }))
-            .catch((error: Json) => ({ error }));
-         const id = m.ofType("probe.request")[0].msg.id;
-         m.fromChild(fill(c.message, { $NONCE: m.bridge.nonce, $ID: id }));
-         if ("timesOut" in c.outcome) advance(5000);
-         const settled = (await result) as Json;
-         if ("resolves" in c.outcome) {
-            expect(settled.value).toEqual(c.outcome.resolves);
-         } else if ("rejectsWithCode" in c.outcome) {
-            expect(settled.error.code).toBe(c.outcome.rejectsWithCode);
-         } else {
-            expect(settled.error.message).toContain("no reply to");
-         }
-      });
-   }
-});
-
-describe("what the host sends", () => {
-   it("never includes the nonce, and posts to the page's exact origin, for every kind of post", async () => {
-      const m = track(mount({ src: SRC, getToken: () => "tok" }));
-      m.load();
-      m.helloReply();
-      m.bridge.on("chat.ask", () => 1);
-      const sent = m.bridge.send("ping");
-      m.fromChild(m.msg("auth.token.request", { id: "p0" }));
-      m.fromChild(m.msg("chat.ask", { id: "p1" }));
-      m.fromChild(m.msg("nobody.ask", { id: "p2" }));
-      await flush();
-      const types = new Set(m.posts.map((p) => p.msg.type));
-      for (const t of [
-         "hello",
-         "auth.token",
-         "auth.token.request",
-         "ping",
-         "chat.ask",
-         "nobody.ask",
-      ]) {
-         expect(types.has(t)).toBe(true);
-      }
-      for (const p of m.posts) {
-         expect("nonce" in p.msg).toBe(false);
-         expect(p.targetOrigin).toBe(APP);
-      }
+   it("rejects ready when destroyed first, with no unhandled rejection for a host that never awaits it", async () => {
+      const m = mount();
+      const ready = m.bridge.ready.catch((e: Json) => e);
       m.bridge.destroy();
-      await sent.catch(() => {});
+      const err = (await ready) as Json;
+      expect(err).toBeInstanceOf(PublisherBridgeError);
+      expect(err.message).toContain("destroyed");
+      mount().bridge.destroy();
+      await settle();
    });
 
-   it("rejects a message from a sandboxed (null-origin) document", async () => {
-      let tokens = 0;
-      const m = track(mount({ src: SRC, getToken: () => String(++tokens) }));
+   it("leaves a settled ready alone on destroy", async () => {
+      const m = mount();
       m.load();
-      m.fromChild(m.msg("hello", { id: "hello", reply: true }), "null");
-      await flush();
-      expect(tokens).toBe(0);
-   });
-});
-
-describe("send", () => {
-   it("waits for ready, resolves with the reply, and rejects an error reply with its code", async () => {
-      const m = track(mount());
-      m.load();
-      m.posts.length = 0;
-      const ok = m.bridge.send("givens.set", { givens: { a: 1 } });
-      const bad = m.bridge.send("nobody", {});
-      expect(m.posts).toEqual([]); // queued until the page has answered hello
-      m.helloReply();
-      await flush();
-      const sent = m.posts.filter((p) => p.msg.type !== "auth.token");
-      expect(sent.map((p) => p.msg.type)).toEqual(["givens.set", "nobody"]);
-      expect(sent[0].msg.payload).toEqual({ givens: { a: 1 } });
-      m.fromChild(
-         m.msg("givens.set", {
-            id: sent[0].msg.id,
-            reply: true,
-            payload: { applied: true },
-         }),
-      );
-      m.fromChild(
-         m.msg("nobody", {
-            id: sent[1].msg.id,
-            reply: true,
-            error: { code: "unhandled", message: "No handler for 'nobody'" },
-         }),
-      );
-      expect(await ok).toEqual({ applied: true });
-      const err = (await bad.catch((e: Json) => e)) as Json;
-      expect(err.code).toBe("unhandled");
-   });
-
-   it("issued before the frame's first load, still posts once the page replies", async () => {
-      const m = track(mount());
-      const sent = m.bridge.send("ping", { a: 1 });
-      m.load();
-      m.helloReply();
-      await flush();
-      const ping = m.ofType("ping");
-      expect(ping).toHaveLength(1);
-      m.fromChild(
-         m.msg("ping", { id: ping[0].msg.id, reply: true, payload: "pong" }),
-      );
-      expect(await sent).toBe("pong");
-   });
-
-   it("queued across a reload, posts to the document that answers", async () => {
-      const m = track(mount());
-      m.load();
-      m.helloReply();
-      await flush();
-      m.load(); // navigated: not ready again until the new document answers
-      m.posts.length = 0;
-      const sent = m.bridge.send("ping");
-      expect(m.ofType("ping")).toEqual([]);
-      m.helloReply();
-      await flush();
-      const ping = m.ofType("ping");
-      expect(ping).toHaveLength(1);
-      m.fromChild(
-         m.msg("ping", { id: ping[0].msg.id, reply: true, payload: 1 }),
-      );
-      expect(await sent).toBe(1);
-   });
-
-   it("rejects after 5 s and ignores a late reply", async () => {
-      const m = track(mount());
-      m.load();
-      m.helloReply();
-      m.posts.length = 0;
-      const settled = m.bridge.send("ping", {}).catch((e: Json) => e);
-      const id = m.posts[0].msg.id;
-      advance(5000);
-      expect(((await settled) as Json).message).toContain("no reply to 'ping'");
-      m.fromChild(m.msg("ping", { id, reply: true, payload: 1 })); // no throw
-   });
-
-   it("rejects when the page never becomes ready", async () => {
-      const m = track(mount());
-      const settled = m.bridge.send("ping").catch((e: Json) => e);
-      advance(5000);
-      expect(((await settled) as Json).message).toContain("no reply to 'ping'");
-      expect(m.posts).toEqual([]);
-   });
-});
-
-describe("on", () => {
-   it("receives the page's events and answers its requests", async () => {
-      const m = track(mount());
-      const seen: unknown[] = [];
-      const off = m.bridge.on("query.ran", (p) => seen.push(plain(p)));
-      m.bridge.on("chat.ask", () => ({ ok: 1 }));
-      m.bridge.on("chat.fail", () => {
-         throw new Error("boom");
-      });
-      m.fromChild(m.msg("query.ran", { payload: { model: "m", rowCount: 2 } }));
-      expect(seen).toEqual([{ model: "m", rowCount: 2 }]);
-      off();
-      m.fromChild(m.msg("query.ran", { payload: { model: "m2" } }));
-      expect(seen).toHaveLength(1);
-
-      m.fromChild(m.msg("chat.ask", { id: "p1" }));
-      m.fromChild(m.msg("chat.fail", { id: "p2" }));
-      m.fromChild(m.msg("other.ask", { id: "p3" }));
-      m.fromChild(m.msg("other.event"));
-      await flush();
-      const byId = Object.fromEntries(m.posts.map((p) => [p.msg.id, p.msg]));
-      expect(byId.p1).toEqual({
-         protocol: "publisher",
-         v: 1,
-         type: "chat.ask",
-         id: "p1",
-         reply: true,
-         payload: { ok: 1 },
-      });
-      expect(byId.p2.error).toEqual({ code: "handler_error", message: "boom" });
-      expect(byId.p3.error.code).toBe("unhandled");
-      expect(m.posts).toHaveLength(3);
+      m.proof();
+      await settle();
+      m.bridge.destroy();
+      expect(await outcome(m.bridge.ready)).toEqual({ value: { handles: [] } });
    });
 });
 
 describe("the token", () => {
-   it("is sent when the page is ready, and not without getToken", async () => {
-      const calls: number[] = [];
-      const m = track(
-         mount({
-            src: SRC,
-            getToken: async () => {
-               calls.push(1);
-               return "tok-a";
-            },
-         }),
-      );
-      m.load();
-      m.posts.length = 0;
-      m.helloReply();
-      await flush();
-      expect(m.posts).toEqual([
-         {
-            targetOrigin: APP,
-            msg: {
-               protocol: "publisher",
-               v: 1,
-               type: "auth.token",
-               payload: { token: "tok-a" },
-            },
+   it("is asked of getToken through the options on every call, so a swapped one is heard", async () => {
+      const seen: unknown[] = [];
+      const opts: Json = {
+         src: SRC,
+         marker: "mine",
+         getToken(this: Json) {
+            seen.push(this.marker);
+            return "tok-first";
          },
-      ]);
-      expect(calls).toHaveLength(1);
-
-      const bare = track(mount());
-      bare.load();
-      bare.posts.length = 0;
-      bare.helloReply();
-      await flush();
-      expect(bare.posts).toEqual([]);
-   });
-
-   it("answers the request auth.token.request with a fresh token, and with handler_error when getToken fails", async () => {
-      let n = 0;
-      let fail = false;
-      const m = track(
-         mount({
-            src: SRC,
-            getToken: () => {
-               if (fail) throw new Error("no token");
-               return `tok-${++n}`;
-            },
-         }),
-      );
+      };
+      const m = mount(opts);
       m.load();
-      m.helloReply();
-      await flush();
-      m.posts.length = 0;
-      m.fromChild(m.msg("auth.token.request", { id: "p1" }));
-      await flush();
-      expect(m.posts).toEqual([
-         {
-            targetOrigin: APP,
-            msg: {
-               protocol: "publisher",
-               v: 1,
-               type: "auth.token.request",
-               id: "p1",
-               reply: true,
-               payload: { token: "tok-2" },
-            },
-         },
-      ]);
-      fail = true;
-      m.posts.length = 0;
-      m.fromChild(m.msg("auth.token.request", { id: "p2" }));
-      await flush();
-      expect(m.posts).toHaveLength(1);
-      expect(m.posts[0].msg.error.code).toBe("handler_error");
-   });
-
-   it("answers a token request unhandled when there is no getToken, so the page fails at once", async () => {
-      const m = track(mount());
-      m.load();
-      m.helloReply();
-      m.posts.length = 0;
-      m.fromChild(m.msg("auth.token.request", { id: "p1" }));
-      await flush();
-      expect(m.posts).toHaveLength(1);
-      expect(m.posts[0].msg.reply).toBe(true);
-      expect(m.posts[0].msg.error.code).toBe("unhandled");
-   });
-
-   it("is withheld from a request that does not carry the nonce", async () => {
-      let tokens = 0;
-      const m = track(mount({ src: SRC, getToken: () => String(++tokens) }));
-      m.load();
-      m.helloReply();
-      await flush();
-      expect(tokens).toBe(1);
-      m.posts.length = 0;
-      m.fromChild({
-         ...m.msg("auth.token.request", { id: "p1" }),
-         nonce: undefined,
+      m.proof();
+      await settle();
+      expect(m.ofType("hello").find((t) => t.reply)!.payload).toEqual({
+         token: "tok-first",
       });
-      m.fromChild(m.msg("auth.token.request", { id: "p2", nonce: "wrong" }));
-      await flush();
-      expect(tokens).toBe(1);
-      expect(m.posts).toEqual([]);
-   });
+      expect(seen).toEqual(["mine"]);
 
-   it("is withheld from a page that has not proved the nonce after a reload", async () => {
-      let tokens = 0;
-      const m = track(mount({ src: SRC, getToken: () => String(++tokens) }));
-      m.load();
-      m.helloReply();
-      await flush();
-      expect(tokens).toBe(1);
-      // The frame navigated to a document that never had the fragment.
-      m.load();
-      m.posts.length = 0;
-      const stranger = (type: string, extra: Json = {}) => ({
-         ...m.msg(type, extra),
-         nonce: undefined,
+      opts.getToken = () => "tok-swapped";
+      m.fromPage(undefined, envelope("auth.token.request", { id: "r1" }));
+      await settle();
+      expect(m.ofType("auth.token.request")[0].payload).toEqual({
+         token: "tok-swapped",
       });
-      m.fromChild(stranger("hello", { id: "hello", reply: true }));
-      m.fromChild(m.msg("hello", { id: "hello", reply: true, nonce: "wrong" }));
-      m.fromChild(stranger("ready"));
-      m.fromChild(stranger("auth.token.request", { id: "p1" }));
-      const queued = m.bridge.send("secret", {});
-      queued.catch(() => {});
-      await flush();
-      expect(tokens).toBe(1);
-      expect(m.posts.filter((p) => p.msg.type !== "hello")).toEqual([]);
-      // The real page, with the fragment, still proves itself.
-      m.load();
-      m.helloReply();
-      await flush();
-      expect(tokens).toBe(2);
-   });
-});
-
-describe("destroy", () => {
-   it("rejects pending sends and ready, stops listening and timing", async () => {
-      let tokens = 0;
-      const m = mount({ src: SRC, getToken: () => String(++tokens) });
-      m.load();
-      const pending = m.bridge.send("ping").catch((e: Json) => e);
-      const ready = m.bridge.ready.catch((e: Json) => e);
-      m.bridge.destroy();
-      expect(((await pending) as Json).message).toContain("destroyed");
-      expect(((await ready) as Json).message).toContain("destroyed");
-      m.helloReply();
-      m.load();
-      advance(10000);
-      await flush();
-      expect(tokens).toBe(0);
-      expect(m.ofType("hello")).toHaveLength(1);
-      await expect(m.bridge.send("again")).rejects.toThrow("destroyed");
-      m.bridge.destroy(); // idempotent
    });
 
-   it("leaves a settled ready alone", async () => {
+   it("is not asked for at all by a bridge with no getToken, and the page's request is unhandled", async () => {
       const m = mount();
       m.load();
-      m.helloReply();
-      m.bridge.destroy();
-      await expect(m.bridge.ready).resolves.toBeDefined();
+      m.proof();
+      m.fromPage(undefined, envelope("auth.token.request", { id: "r1" }));
+      await settle();
+      expect(m.ofType("hello").find((t) => t.reply)!.payload).toEqual({});
+      expect(m.ofType("auth.token.request")[0].error.code).toBe("unhandled");
    });
 });
 
-describe("never posting across a reload", () => {
-   const deferred = <T>() => {
-      let resolve!: (v: T) => void;
-      const promise = new Promise<T>((r) => (resolve = r));
-      return { promise, resolve };
-   };
-
-   it("posts the token on the normal path", async () => {
-      const d = deferred<string>();
-      const m = track(mount({ src: SRC, getToken: () => d.promise }));
+describe("a port the host has closed", () => {
+   it("is ignored if something still reaches its handler, whichever document owned it", async () => {
+      let tokens = 0;
+      const m = mount({ src: SRC, getToken: () => `t${++tokens}` });
+      const seen: Json[] = [];
+      m.bridge.on("givens.changed", (p) => seen.push(plain(p)));
+      const proofOn = (doc: string) =>
+         envelope("hello", {
+            id: "x",
+            payload: { nonce: m.nonce, doc, handles: [] },
+         });
       m.load();
-      m.helloReply();
-      d.resolve("tok");
-      await flush();
-      expect(m.ofType("auth.token").map((p) => p.msg.payload)).toEqual([
-         { token: "tok" },
-      ]);
+      m.fromChild(envelope("offer")); // a second hello closes the first, unproved, port
+      // a browser would drop this; the host must not rely on that
+      m.ends[0].peer!.onmessage!({ data: proofOn("d1") });
+      await settle();
+      expect(tokens).toBe(0);
+      expect(m.transcript.filter((t) => t.via === "p1")).toEqual([]);
+
+      m.proof({ doc: "d1" });
+      await settle();
+      m.load();
+      m.proof({ doc: "d2" }); // a different document: the first one's ports close
+      await settle();
+      expect(tokens).toBe(2);
+      m.ends[1].peer!.onmessage!({
+         data: envelope("givens.changed", {
+            payload: { givens: { stale: 1 } },
+         }),
+      });
+      expect(seen).toEqual([]);
+      m.fromPage(
+         "p3",
+         envelope("givens.changed", { payload: { givens: { a: 1 } } }),
+      );
+      await settle();
+      expect(seen).toEqual([{ givens: { a: 1 } }]);
    });
+});
 
-   it("drops a token that resolves after the frame reloaded", async () => {
-      const d = deferred<string>();
-      const m = track(mount({ src: SRC, getToken: () => d.promise }));
-      m.load();
-      m.helloReply();
-      m.load();
-      d.resolve("tok");
-      await flush();
-      expect(m.ofType("auth.token")).toHaveLength(0);
-   });
-
-   it("drops a token that resolves after destroy", async () => {
-      const d = deferred<string>();
-      const m = track(mount({ src: SRC, getToken: () => d.promise }));
-      m.load();
-      m.helloReply();
+describe("send after destroy", () => {
+   it("rejects with a PublisherBridgeError, and destroy is idempotent", async () => {
+      const m = mount();
       m.bridge.destroy();
-      d.resolve("tok");
-      await flush();
-      expect(m.ofType("auth.token")).toHaveLength(0);
+      const err = (await m.bridge
+         .send("app.again")
+         .catch((e: Json) => e)) as Json;
+      expect(err).toBeInstanceOf(PublisherBridgeError);
+      expect(err.message).toContain("destroyed");
+      m.bridge.destroy();
+   });
+});
+
+describe("what the host accepts and does, from the shared fixture", () => {
+   it("is about the origin these tests mount at", () => {
+      expect(fixture.appOrigin).toBe(APP);
    });
 
-   it("drops a handler reply that resolves after a reload, or after destroy", async () => {
-      const d = deferred<unknown>();
-      const m = track(mount());
-      m.bridge.on("ask", () => d.promise);
-      m.load();
-      m.helloReply();
-      m.fromChild(m.msg("ask", { id: "r1" }));
-      m.load();
-      d.resolve(1);
-      await flush();
-      expect(m.ofType("ask")).toHaveLength(0);
-
-      const e = deferred<unknown>();
-      const n = track(mount());
-      n.bridge.on("ask", () => e.promise);
-      n.load();
-      n.helloReply();
-      n.fromChild(n.msg("ask", { id: "r2" }));
-      n.bridge.destroy();
-      e.resolve(1);
-      await flush();
-      expect(n.ofType("ask")).toHaveLength(0);
-   });
-
-   it("drops a handler error reply that settles after a reload", async () => {
-      let reject!: (e: Error) => void;
-      const p = new Promise<unknown>((_, r) => (reject = r));
-      const m = track(mount());
-      m.bridge.on("ask", () => p);
-      m.load();
-      m.helloReply();
-      m.fromChild(m.msg("ask", { id: "r1" }));
-      m.load();
-      reject(new Error("boom"));
-      await flush();
-      expect(m.ofType("ask")).toHaveLength(0);
-   });
-
-   it("still answers a handler in the same load", async () => {
-      const m = track(mount());
-      m.bridge.on("ask", async () => 7);
-      m.load();
-      m.helloReply();
-      m.fromChild(m.msg("ask", { id: "r1" }));
-      await flush();
-      expect(m.ofType("ask").map((p) => p.msg.payload)).toEqual([7]);
-   });
+   describeBusFixture(fixture, () => ({
+      mount: (options) => mount({ src: SRC, ...options }),
+      advance: async (ms) => {
+         advance(ms);
+         await settle();
+      },
+      settle,
+   }));
 });

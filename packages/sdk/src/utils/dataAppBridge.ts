@@ -3,17 +3,23 @@
 
 // Host side of the data-app event bus, for React hosts that own their iframe.
 //
-// A deliberate duplicate of `Publisher.embed` in
-// packages/server/src/runtime/publisher.js, which cannot import TypeScript. Both specs
-// read utils/dataAppBus.fixture.json, which is what keeps the two on one protocol.
+// A deliberate duplicate of `Publisher.embed` in packages/server/src/runtime/publisher.js, which
+// cannot import TypeScript: the functions share its names, so the two read side by side. Both
+// specs run utils/dataAppBus.fixture.json, which is what keeps the two on one protocol.
+//
+// Window messages carry only the handshake: the page posts `offer`, the host answers every offer
+// and every iframe load with `hello`, transferring a fresh MessagePort. All else rides the port.
+// The page proves the nonce on it with the request `hello`, and the host sends nothing on a port
+// until that checks out, so a document that navigated into the frame gets nothing. The reply to
+// the proof is the bind { token?, givens? }, once per document.
 
 /** Payload of each known event type. */
 export interface PublisherPayloads {
-   hello: ReadyPayload;
-   ready: ReadyPayload;
+   offer: undefined;
+   hello: PublisherHelloProof | PublisherHelloReply;
+   "handles.changed": ReadyPayload;
    "givens.set": PublisherGivensPayload;
    "givens.changed": PublisherGivensPayload;
-   "auth.token": { token: string };
    "auth.token.request": Record<string, never>;
    "version.unavailable": {
       versionId: string;
@@ -22,15 +28,25 @@ export interface PublisherPayloads {
    "query.ran": PublisherQueryRan;
 }
 
-/** An envelope's `type`: the known events, or any string a page and its host agree on. */
-export type PublisherEventType = keyof PublisherPayloads | (string & {});
+/** An envelope's `type`: the known events, or `app.*` for what a page and its host agree on. */
+export type PublisherEventType = keyof PublisherPayloads | `app.${string}`;
 
-/** What a page's `ready` event and its reply to `hello` carry. */
+/** What the page's first proof and each of its `handles.changed` events carry. */
 export interface ReadyPayload {
    /** Event types the page has handlers for. */
    handles: string[];
-   /** The runtime's protocol revision. */
-   runtime: string;
+}
+
+/** The page's request `hello`: it proves the nonce, names the document, and lists its handles. */
+export interface PublisherHelloProof extends ReadyPayload {
+   nonce: string;
+   doc: string;
+}
+
+/** The host's reply to the proof, the bind: what the new document starts with. */
+export interface PublisherHelloReply {
+   token?: string;
+   givens?: Record<string, unknown>;
 }
 
 export interface PublisherGivensPayload {
@@ -38,7 +54,9 @@ export interface PublisherGivensPayload {
 }
 
 export interface PublisherQueryRan {
-   model: string;
+   environment: string;
+   package: string;
+   modelPath: string;
    sourceName?: string;
    queryName?: string;
    /** Query text, truncated by the runtime. */
@@ -46,17 +64,13 @@ export interface PublisherQueryRan {
    givens: Record<string, unknown>;
    versionId: string | null;
    rowCount: number | null;
-   ms: number;
+   elapsedMs: number;
 }
 
 export type PublisherPayload<T extends PublisherEventType> =
    T extends keyof PublisherPayloads ? PublisherPayloads[T] : unknown;
 
-/**
- * A request or event, in either direction. An `id` makes it a request. Only the
- * page sends `nonce`: the host never does, so a document that navigated into the
- * frame cannot learn it.
- */
+/** A request or event, in either direction. An `id` makes it a request. */
 export interface PublisherEnvelope<
    T extends PublisherEventType = PublisherEventType,
 > {
@@ -64,7 +78,6 @@ export interface PublisherEnvelope<
    v: 1;
    type: T;
    id?: string | number;
-   nonce?: string;
    payload?: PublisherPayload<T>;
 }
 
@@ -95,9 +108,10 @@ export interface DataAppBridgeOptions {
    /** The page's origin, when `src` is not at hand. */
    origin?: string;
    /**
-    * The bearer token for the page: pushed once the page proves the nonce, and returned in
-    * the reply to the page's `auth.token.request`. Without it that request is answered
-    * `unhandled`, so the page's 401 fails at once instead of waiting.
+    * The bearer token for the page: the bind carries it, and the reply to the page's
+    * `auth.token.request` does again. It is read from these options on every call, so a
+    * host may swap it. Without it that request is answered `unhandled`, so the page's 401
+    * fails at once instead of waiting.
     */
    getToken?: () => string | Promise<string>;
    /**
@@ -110,19 +124,25 @@ export interface DataAppBridgeOptions {
 
 export interface DataAppBridge {
    nonce: string;
-   /** `withDataAppNonce(src, nonce)`: `src` with this bridge's nonce in its fragment. */
-   srcWithNonce(src: string): string;
-   /** A request to the page. Waits for the page to be ready; rejects after 5 s. */
+   /**
+    * A request to the page, taking `app.*` and `givens.set`; any other type throws a
+    * TypeError before a request exists. Waits for a document that has proved the nonce;
+    * rejects after 5 s.
+    */
    send<T extends PublisherEventType>(
       type: T,
       payload?: PublisherPayload<T>,
    ): Promise<unknown>;
-   /** Listens for the page's events and requests; returns the unsubscribe. */
+   /**
+    * Listens for the page's events and requests, of `app.*`, `query.ran`, `givens.changed`,
+    * `version.unavailable` and `handles.changed`; any other type throws a TypeError.
+    * Returns the unsubscribe.
+    */
    on<T extends PublisherEventType>(
       type: T,
       fn: PublisherHandler<T>,
    ): () => void;
-   /** Resolves when the page first answers `hello`; rejects if the bridge is destroyed first. */
+   /** Resolves when a page first proves the nonce; rejects if the bridge is destroyed first. */
    ready: Promise<ReadyPayload>;
    /** Event types the page last said it handles. */
    handles(): string[];
@@ -135,6 +155,13 @@ export class PublisherBridgeError extends Error {
 }
 
 const SEND_TIMEOUT_MS = 5000;
+const SEND_TYPES = ["givens.set"];
+const ON_TYPES = [
+   "query.ran",
+   "givens.changed",
+   "version.unavailable",
+   "handles.changed",
+];
 
 /** A fresh random nonce. Make it before the iframe's `src`, and hand the same one to `createDataAppBridge`. */
 export function createDataAppNonce(): string {
@@ -157,58 +184,94 @@ export function withDataAppNonce(src: string, nonce: string): string {
               .slice(hash + 1)
               .replace(/(^|&)publisher-nonce=[^&]*/g, "")
               .replace(/^&/, "");
-   return `${base}#${fragment ? `${fragment}&` : ""}publisher-nonce=${nonce}`;
+   return `${base}#${fragment ? `${fragment}&` : ""}publisher-nonce=${encodeURIComponent(nonce)}`;
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
 function isEnvelope(m: unknown): m is PublisherEnvelope & {
    reply?: unknown;
    error?: { code?: string; message?: string };
 } {
-   if (typeof m !== "object" || m === null) return false;
-   const e = m as Record<string, unknown>;
+   if (!isPlainObject(m)) return false;
    return (
-      e.protocol === "publisher" &&
-      e.v === 1 &&
-      typeof e.type === "string" &&
-      e.type !== "" &&
-      (e.id === undefined ||
-         typeof e.id === "string" ||
-         typeof e.id === "number")
+      m.protocol === "publisher" &&
+      m.v === 1 &&
+      typeof m.type === "string" &&
+      m.type !== "" &&
+      (m.id === undefined ||
+         typeof m.id === "string" ||
+         typeof m.id === "number")
    );
+}
+
+// The types a local call may name: app.* and the few Publisher types its caller may use. The rest is Publisher's.
+function checkType(type: unknown, allowed: string[], api: string): void {
+   if (
+      typeof type === "string" &&
+      ((type.startsWith("app.") && type.length > 4) || allowed.includes(type))
+   ) {
+      return;
+   }
+   throw new TypeError(
+      `${api}: type must be 'app.<name>'${allowed.length ? ` or one of ${allowed.join(", ")}` : ""}`,
+   );
+}
+
+// extra: { id?, reply?, error? }
+function makeEnvelope(
+   type: string,
+   payload?: unknown,
+   extra?: {
+      id?: string | number;
+      reply?: boolean;
+      error?: { code: string; message: string };
+   },
+) {
+   const msg: Record<string, unknown> = { protocol: "publisher", v: 1, type };
+   if (extra?.id !== undefined) msg.id = extra.id;
+   if (extra?.reply) msg.reply = true;
+   if (extra?.error) msg.error = extra.error;
+   if (payload !== undefined) msg.payload = payload;
+   return msg;
 }
 
 function givensOf(p: unknown): Record<string, unknown> | undefined {
    const givens = (p as { givens?: unknown } | null | undefined)?.givens;
-   return typeof givens === "object" &&
-      givens !== null &&
-      !Array.isArray(givens)
-      ? (givens as Record<string, unknown>)
-      : undefined;
+   return isPlainObject(givens) ? givens : undefined;
 }
 
-function readyPayloadOf(p: unknown): ReadyPayload | undefined {
-   if (typeof p !== "object" || p === null) return undefined;
-   const { handles, runtime } = p as Record<string, unknown>;
-   return {
-      handles: Array.isArray(handles)
-         ? handles.filter((h): h is string => typeof h === "string")
-         : [],
-      runtime: typeof runtime === "string" ? runtime : "",
-   };
+function handlesOf(p: unknown): string[] {
+   const h = (p as { handles?: unknown } | null | undefined)?.handles;
+   return Array.isArray(h)
+      ? h.filter((x): x is string => typeof x === "string")
+      : [];
 }
 
+/**
+ * The host side of one iframe's bus. One bridge per iframe at a time: destroy the old one
+ * before creating the next, and pass the same `nonce` (and `src`) on a remount, so the page,
+ * which read its nonce once, proves itself to the new bridge as it did to the old.
+ */
 export function createDataAppBridge(
    iframe: HTMLIFrameElement,
    opts: DataAppBridgeOptions = {},
 ): DataAppBridge {
    const win = iframe.ownerDocument.defaultView ?? window;
-   const source = opts.origin ?? opts.src;
-   if (source === undefined) {
+   const given = [opts.origin, opts.src].filter((v) => v !== undefined);
+   // A blank URL resolves against the host's own, whose origin the bridge would then trust.
+   if (
+      given.length === 0 ||
+      given.some((v) => typeof v !== "string" || v.trim() === "")
+   ) {
       throw new TypeError(
-         "createDataAppBridge: opts.src or opts.origin is required",
+         "createDataAppBridge: opts.src or opts.origin is required, and not blank",
       );
    }
-   const pageOrigin = new URL(source, win.location.href).origin;
+   const pageOrigin = new URL(opts.origin ?? opts.src!, win.location.href)
+      .origin;
    if (pageOrigin === "null") {
       throw new TypeError(
          "createDataAppBridge: the page needs an http(s) origin",
@@ -225,20 +288,22 @@ export function createDataAppBridge(
       }
    >();
    const handlers = new Map<string, PublisherHandler[]>();
-   let readyWaiters: (() => void)[] = [];
-   let pageHandles: string[] = [];
-   let lastReady: ReadyPayload = { handles: [], runtime: "" };
-   let isReady = false;
-   let readySettled = false;
-   let gone = false;
-   // Bumped on every load and on destroy: a token or a reply to a page request is dropped if the frame moved on while it was pending.
-   let generation = 0;
+   let queued: (() => void)[] = [];
    let seq = 0;
-   let binds = 0;
-   // A rebound page gets the held givens once it handles givens.set; a replay sooner would be dropped unheard.
-   let replayPending = false;
+   // The host's end of the latest hello's channel, until its proof arrives.
+   let candidate: MessagePort | null = null;
+   // The document that proved last: its ports (kept until another proves), its handles, and whether it has had the held givens.
+   let doc: {
+      id: string;
+      ports: MessagePort[];
+      handles: string[];
+      delivered: boolean;
+   } | null = null;
    // The givens the page should hold: what the host last sent with givens.set (merged) or the page last reported.
    let heldGivens: Record<string, unknown> | undefined;
+   let tokenFlight: Promise<unknown> | null = null;
+   let gone = false;
+   let readySettled = false;
    let resolveReady: (p: ReadyPayload) => void = () => {};
    let rejectReady: (e: Error) => void = () => {};
    const ready = new Promise<ReadyPayload>((resolve, reject) => {
@@ -248,35 +313,44 @@ export function createDataAppBridge(
    // A host that never awaits `ready` must not see an unhandled rejection on destroy.
    ready.catch(() => {});
 
-   // The nonce is never posted: only the page may echo it, so the host's messages teach a stranger nothing.
-   function post(
+   // false when nothing was posted; a payload that cannot be cloned throws DataCloneError, which `onError` gets.
+   function hostPost(
+      port: MessagePort,
       type: string,
       payload?: unknown,
-      extra?: {
-         id?: string | number;
-         reply?: boolean;
-         error?: { code: string; message: string };
-      },
+      extra?: Parameters<typeof makeEnvelope>[2],
+      onError?: (err: unknown) => void,
    ): boolean {
-      const msg: Record<string, unknown> = {
-         protocol: "publisher",
-         v: 1,
-         type,
-      };
-      if (extra?.id !== undefined) msg.id = extra.id;
-      if (extra?.reply) msg.reply = true;
-      if (extra?.error) msg.error = extra.error;
-      if (payload !== undefined) msg.payload = payload;
       try {
-         iframe.contentWindow?.postMessage(msg, pageOrigin);
+         port.postMessage(makeEnvelope(type, payload, extra));
          return true;
-      } catch {
+      } catch (err) {
+         onError?.(err);
          return false;
       }
    }
 
+   function newestPort(): MessagePort {
+      return doc!.ports[doc!.ports.length - 1];
+   }
+
+   // A fresh channel per hello: the page's end rides the message, ours is the candidate until it proves the nonce.
    function sayHello() {
-      if (!gone) post("hello", undefined, { id: "hello" });
+      if (gone) return;
+      const channel = new MessageChannel();
+      candidate?.close();
+      candidate = channel.port1;
+      const port = candidate;
+      port.onmessage = (e) => onPortMessage(port, e);
+      try {
+         iframe.contentWindow!.postMessage(makeEnvelope("hello"), pageOrigin, [
+            channel.port2,
+         ]);
+      } catch {
+         candidate = null;
+         port.close();
+         channel.port2.close();
+      }
    }
 
    function holdGivens(payload: unknown) {
@@ -290,108 +364,125 @@ export function createDataAppBridge(
       heldGivens = next;
    }
 
-   function sendToken() {
-      if (!opts.getToken) return;
-      const gen = generation;
-      Promise.resolve()
-         .then(opts.getToken)
-         .then(
-            (token) => {
-               if (token && gen === generation && !gone)
-                  post("auth.token", { token: String(token) });
-            },
-            () => {
-               /* the page's own 401 handling surfaces a missing token */
-            },
-         );
+   // The held givens, once per document and only once it handles givens.set (a push sooner would be dropped unheard).
+   function takeGivens(): Record<string, unknown> | undefined {
+      if (!doc || doc.delivered || !doc.handles.includes("givens.set")) {
+         return undefined;
+      }
+      doc.delivered = true;
+      return heldGivens && Object.keys(heldGivens).length > 0
+         ? heldGivens
+         : undefined;
+   }
+
+   function setHandles(handles: string[]) {
+      doc!.handles = handles;
+      const givens = takeGivens();
+      if (givens) hostPost(newestPort(), "givens.set", { givens });
+   }
+
+   // One getToken at a time, shared by the bind and the page's auth.token.request.
+   function fetchToken(): Promise<unknown> {
+      if (!tokenFlight) {
+         // Called through the options, not detached from them, so a host that swaps getToken is heard.
+         tokenFlight = Promise.resolve().then(() => opts.getToken?.());
+         const done = () => {
+            tokenFlight = null;
+         };
+         tokenFlight.then(done, done);
+      }
+      return tokenFlight;
    }
 
    // The reply to the page's auth.token.request; a getToken that fails answers with handler_error.
-   async function answerTokenRequest() {
-      const token = await opts.getToken?.();
-      if (!token) throw new Error("no token");
-      return { token: String(token) };
+   function answerTokenRequest() {
+      return fetchToken().then((token) => {
+         if (!token) throw new Error("no token");
+         return { token: String(token) };
+      });
    }
 
-   function noteReady(payload: unknown) {
-      const p = readyPayloadOf(payload);
-      if (!p) return;
-      pageHandles = p.handles;
-      lastReady = p;
+   // The bind: the reply to a new document's proof, with the token (a failing getToken sends none) and the givens held for it.
+   function bindReply(
+      port: MessagePort,
+      id: string | number,
+      forDoc: NonNullable<typeof doc>,
+   ) {
+      Promise.resolve(
+         opts.getToken ? fetchToken().catch(() => undefined) : undefined,
+      ).then((token) => {
+         if (gone || doc !== forDoc) return;
+         const state: PublisherHelloReply = {};
+         if (token) state.token = String(token);
+         const givens = takeGivens();
+         if (givens) state.givens = givens;
+         hostPost(port, "hello", state, { id, reply: true });
+      });
    }
 
-   function replayGivens() {
-      if (!isReady || !replayPending || !pageHandles.includes("givens.set")) {
+   function takePending(id: string | number | undefined) {
+      const waiting = id === undefined ? undefined : pending.get(String(id));
+      if (waiting) {
+         pending.delete(String(id));
+         clearTimeout(waiting.timer);
+      }
+      return waiting;
+   }
+
+   // The page's proof, on the candidate port. Until the nonce checks out the host sends nothing on it.
+   function onProof(
+      port: MessagePort,
+      m: PublisherEnvelope & { id: string | number },
+   ) {
+      const p = m.payload as Partial<PublisherHelloProof> | undefined;
+      if (
+         !isPlainObject(p) ||
+         p.nonce !== nonce ||
+         typeof p.doc !== "string" ||
+         p.doc === ""
+      ) {
          return;
       }
-      replayPending = false;
-      if (heldGivens) post("givens.set", { givens: heldGivens });
-   }
-
-   function onReady() {
-      if (isReady) return;
-      isReady = true;
-      // A reloaded page starts with no givens; the first bind has none to replay.
-      if (++binds > 1) replayPending = true;
-      replayGivens();
+      candidate = null;
+      const fresh = !doc || doc.id !== p.doc;
+      if (fresh) {
+         doc?.ports.forEach((old) => old.close());
+         doc = {
+            id: p.doc,
+            ports: [port],
+            handles: handlesOf(p),
+            delivered: false,
+         };
+      } else {
+         doc!.ports.push(port);
+      }
       if (!readySettled) {
          readySettled = true;
-         resolveReady(lastReady);
+         resolveReady({ handles: doc!.handles.slice() });
       }
-      sendToken();
-      readyWaiters.splice(0).forEach((fn) => fn());
+      queued.splice(0).forEach((go) => go());
+      if (fresh) {
+         bindReply(port, m.id, doc!);
+      } else {
+         hostPost(port, "hello", {}, { id: m.id, reply: true });
+         setHandles(handlesOf(p));
+      }
    }
 
-   function onMessage(e: MessageEvent) {
-      const frame = iframe.contentWindow;
-      if (gone || !frame || e.source !== frame || e.origin !== pageOrigin) {
-         return;
-      }
-      const m = e.data;
-      // The page echoes the nonce from its own fragment; a document that navigated in has none.
-      if (!isEnvelope(m) || m.nonce !== nonce) return;
-      const isRequest = m.id !== undefined && !m.reply;
-      if (m.reply) {
-         if (m.type === "hello") {
-            noteReady(m.payload);
-            onReady();
-            return;
-         }
-         const key = String(m.id);
-         const waiting = m.id === undefined ? undefined : pending.get(key);
-         if (!waiting) return;
-         pending.delete(key);
-         clearTimeout(waiting.timer);
-         if (m.error) {
-            const err = new PublisherBridgeError(
-               `Publisher bridge: ${m.error.message ?? m.type}`,
-            );
-            err.code = m.error.code;
-            waiting.reject(err);
-         } else {
-            waiting.resolve(m.payload);
-         }
-         return;
-      }
-      if (m.type === "ready") {
-         noteReady(m.payload);
-         // The page is up and offered itself before our hello landed; answer now.
-         if (!isReady) sayHello();
-         replayGivens();
-      }
-      if (m.type === "givens.changed") {
-         const held = givensOf(m.payload);
-         if (held) heldGivens = { ...held };
-      }
-      const list = (handlers.get(m.type) ?? []).slice();
-      if (m.type === "auth.token.request" && isRequest && opts.getToken) {
-         list.unshift(answerTokenRequest);
-      }
+   // Runs an inbound message's handlers; a request is answered through reply(payload, extra) with the first defined result, "unhandled", or handler_error.
+   function dispatchMessage(
+      list: PublisherHandler[],
+      m: PublisherEnvelope,
+      meta: PublisherMessageMeta,
+      reply: (
+         payload?: unknown,
+         extra?: { error: { code: string; message: string } },
+      ) => void,
+   ) {
+      const isRequest = m.id !== undefined;
       if (list.length === 0) {
          if (isRequest) {
-            post(m.type, undefined, {
-               id: m.id,
-               reply: true,
+            reply(undefined, {
                error: {
                   code: "unhandled",
                   message: `No handler for '${m.type}'`,
@@ -400,8 +491,6 @@ export function createDataAppBridge(
          }
          return;
       }
-      const gen = generation;
-      const meta: PublisherMessageMeta = { type: m.type, id: m.id };
       const results = list.map((fn) => {
          try {
             return Promise.resolve(fn(m.payload as never, meta));
@@ -415,45 +504,104 @@ export function createDataAppBridge(
       }
       Promise.all(results).then(
          (values) => {
-            if (gen !== generation || gone) return;
             const answer = values.find((v) => v !== undefined);
-            post(m.type, answer === undefined ? null : answer, {
-               id: m.id,
-               reply: true,
-            });
+            reply(answer === undefined ? null : answer);
          },
-         (err) => {
-            if (gen !== generation || gone) return;
-            post(m.type, undefined, {
-               id: m.id,
-               reply: true,
+         (err) =>
+            reply(undefined, {
                error: {
                   code: "handler_error",
                   message: String(err?.message ?? err),
                },
-            });
-         },
+            }),
       );
    }
 
-   // A (re)load is a fresh page that has not proved the nonce yet.
-   function onLoad() {
-      generation++;
-      isReady = false;
-      replayPending = false;
-      sayHello();
+   // Only the latest hello's port can prove; once a document has, only its ports are heard.
+   function onPortMessage(port: MessagePort, e: MessageEvent) {
+      const m = e.data;
+      if (gone || !isEnvelope(m)) return;
+      if (port === candidate) {
+         if (m.type === "hello" && m.id !== undefined && !m.reply) {
+            onProof(port, m as PublisherEnvelope & { id: string | number });
+         }
+         return;
+      }
+      if (!doc || !doc.ports.includes(port)) return;
+      if (m.reply) {
+         const waiting = takePending(m.id);
+         if (!waiting) return;
+         if (m.error) {
+            const err = new PublisherBridgeError(
+               `Publisher bridge: ${m.error.message ?? m.type}`,
+            );
+            err.code = m.error.code;
+            waiting.reject(err);
+         } else {
+            waiting.resolve(m.payload);
+         }
+         return;
+      }
+      const isRequest = m.id !== undefined;
+      if (m.type === "givens.changed") {
+         const held = givensOf(m.payload);
+         if (held) heldGivens = { ...held };
+      }
+      if (m.type === "handles.changed") setHandles(handlesOf(m.payload));
+      const list = (handlers.get(m.type) ?? []).slice();
+      if (m.type === "auth.token.request" && isRequest && opts.getToken) {
+         list.unshift(answerTokenRequest);
+      }
+      dispatchMessage(list, m, { type: m.type, id: m.id }, (payload, extra) => {
+         if (!gone) {
+            hostPost(port, m.type, payload, {
+               id: m.id,
+               reply: true,
+               ...extra,
+            });
+         }
+      });
    }
 
+   // The offer that starts a handshake
+   function onMessage(e: MessageEvent) {
+      const frame = iframe.contentWindow;
+      if (!frame || e.source !== frame || e.origin !== pageOrigin) return;
+      if (isEnvelope(e.data) && e.data.type === "offer") sayHello();
+   }
    win.addEventListener("message", onMessage);
-   iframe.addEventListener("load", onLoad);
-   // Created after the frame loaded (an effect that re-runs): no load event is coming, so greet it now.
+   // A (re)load is a fresh document that has not proved itself yet.
+   iframe.addEventListener("load", sayHello);
+   // Created after the frame loaded (a remount): no load event is coming, so greet it now.
    const loaded = iframe.getAttribute("src");
    if (loaded && loaded !== "about:blank") sayHello();
 
+   function cleanup() {
+      gone = true;
+      win.removeEventListener("message", onMessage);
+      iframe.removeEventListener("load", sayHello);
+      candidate?.close();
+      doc?.ports.forEach((port) => port.close());
+      candidate = null;
+      doc = null;
+      pending.forEach((waiting) => {
+         clearTimeout(waiting.timer);
+         waiting.reject(
+            new PublisherBridgeError("Publisher bridge: destroyed"),
+         );
+      });
+      pending.clear();
+      queued = [];
+      if (!readySettled) {
+         readySettled = true;
+         rejectReady(new PublisherBridgeError("Publisher bridge: destroyed"));
+      }
+   }
+
    return {
       nonce,
-      srcWithNonce: (src) => withDataAppNonce(src, nonce),
       send(type, payload) {
+         checkType(type, SEND_TYPES, "DataAppBridge.send");
          return new Promise((resolve, reject) => {
             if (gone) {
                reject(new PublisherBridgeError("Publisher bridge: destroyed"));
@@ -463,7 +611,8 @@ export function createDataAppBridge(
             if (type === "givens.set") holdGivens(payload);
             const timer = setTimeout(() => {
                pending.delete(id);
-               readyWaiters = readyWaiters.filter((w) => w !== go);
+               const at = queued.indexOf(go);
+               if (at !== -1) queued.splice(at, 1);
                reject(
                   new PublisherBridgeError(
                      `Publisher bridge: no reply to '${type}' in 5 s`,
@@ -471,15 +620,18 @@ export function createDataAppBridge(
                );
             }, SEND_TIMEOUT_MS);
             pending.set(id, { resolve, reject, timer });
-            // Not generation-guarded: a queued send posts once the current document has proved itself.
-            const go = () => {
-               if (pending.has(id)) post(type, payload, { id });
-            };
-            if (isReady) go();
-            else readyWaiters.push(go);
+            function go() {
+               if (!pending.has(id)) return;
+               hostPost(newestPort(), type, payload, { id }, (err) => {
+                  takePending(id)?.reject(err as Error);
+               });
+            }
+            if (doc && !candidate) go();
+            else queued.push(go);
          });
       },
       on(type, fn) {
+         checkType(type, ON_TYPES, "DataAppBridge.on");
          const list = handlers.get(type) ?? [];
          list.push(fn as PublisherHandler);
          handlers.set(type, list);
@@ -489,25 +641,9 @@ export function createDataAppBridge(
          };
       },
       ready,
-      handles: () => pageHandles.slice(),
+      handles: () => (doc ? doc.handles.slice() : []),
       destroy() {
-         if (gone) return;
-         gone = true;
-         generation++;
-         win.removeEventListener("message", onMessage);
-         iframe.removeEventListener("load", onLoad);
-         readyWaiters = [];
-         pending.forEach((p) => {
-            clearTimeout(p.timer);
-            p.reject(new PublisherBridgeError("Publisher bridge: destroyed"));
-         });
-         pending.clear();
-         if (!readySettled) {
-            readySettled = true;
-            rejectReady(
-               new PublisherBridgeError("Publisher bridge: destroyed"),
-            );
-         }
+         if (!gone) cleanup();
       },
    };
 }

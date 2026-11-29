@@ -1121,7 +1121,8 @@
                   }
                }
             },
-            { "expect": [] }
+            { "expect": [] },
+            { "tokenCalls": 1 }
          ]
       },
       {
