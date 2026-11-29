@@ -412,6 +412,16 @@ for (const lake of LAKES) {
                await cutover?.dispose();
             });
 
+            // Conservation: every bound materialized source serves, or its
+            // verdict names why; nothing falls through unnamed.
+            it("every bound materialized source serves or names why not", () => {
+               if (loadError) return; // Each query's case fails on it.
+               expect({
+                  bound: fixture?.unnamedVerdicts,
+                  cutover: cutover?.unnamedVerdicts,
+               }).toEqual({ bound: [], cutover: [] });
+            });
+
             for (const on of SWITCHES) {
                for (const q of shape.queries) {
                   const want = expectedTier(q, variant, on, lake);

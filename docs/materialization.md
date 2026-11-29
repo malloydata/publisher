@@ -1328,7 +1328,10 @@ imports it) but does not read its table, with `reasons`:
   database a `%{ x -> { … } }` reads its table. Elsewhere, persist the `.sql()` source itself with
   the same `storage=` as what it reads, or drop `storage=` from what it reads; on a DuckLake or
   managed connection, build what it reads into a warehouse table read with `.table()`;
-- `not_rerooted` alone when no warning names one.
+- `not_rerooted` alone when no warning names one. Every case an author can fix has a reason of its
+  own, so `not_rerooted` means a Publisher defect: each such source is counted in
+  `publisher_materialization_not_rerooted_total` and logged once at WARN, with `environmentName`,
+  `packageName`, `sourceName`, the models and `reason`, per compile of the served copies. Report it.
 
 When a model's whole copy is off, every stored source it holds lists it, not only the one whose join
 failed it. A source no model's copy holds and none reads lists its declaring model, `not_rerooted`.

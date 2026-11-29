@@ -40,6 +40,7 @@ import {
    recordUpstreamReadUnchecked,
    recordStoredColumnTypeMismatch,
    recordTableCollision,
+   recordNotRerooted,
    recordStorageTableRetained,
    recordChainedStorageBuild,
    recordConnectionDigestSkipped,
@@ -449,6 +450,8 @@ const EMISSIONS: Record<string, () => void> = {
       recordSharedAddressInstructions(),
    publisher_materialization_table_collision_total: () =>
       recordTableCollision(),
+   publisher_materialization_not_rerooted_total: () =>
+      recordNotRerooted("storage"),
    publisher_materialization_drop_tables_total: () =>
       recordDropTables("success", "database", "reclaim"),
    publisher_materialization_scheduled_fires_total: () =>

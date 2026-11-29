@@ -21,6 +21,10 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — a source the served copy leaves for no named reason is counted and logged as a defect
+
+**[observability] `publisher_materialization_not_rerooted_total{tier}` and one WARN log per source.** A bound materialized source whose serve verdict lists a model with the reason `not_rerooted` is held by that model's served copy, which neither re-roots it on its table nor names why, so its queries are answered live. Every case an author can fix has a reason of its own, so this one is a Publisher defect. It is now counted, by `tier`, and logged once at WARN with `environmentName`, `packageName`, `sourceName`, the models that leave it and `reason: "not_rerooted"`. Both fire once per source per compile of the served copies, not on each `/status` poll or query that reads the verdicts. **What to do:** nothing unless it fires; then report it, with the log line. The conformance suite now asserts that every bound materialized source it binds serves or names its reason.
+
 ## [Unreleased] — `malloy-pub materialize --wait` prints what each item serves, builds named sources, and waits 15 minutes
 
 **[cli] `malloy-pub materialize --wait` prints the package's materialization summary when the run settles**, one line per item: what it is, where its table lives, its state, whether queries are answered from it, and the reason and fix when they are not. The rows are the server's own `materializationSummary`, now also on `GET …/packages/{pkg}/status`, so the CLI judges nothing itself. A server that predates the field prints a warning instead of the summary, and the exit code is decided as before.

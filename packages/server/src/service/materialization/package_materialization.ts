@@ -210,6 +210,8 @@ interface CarriedHold {
 /** What a {@link PackageMaterialization} reads of the package that holds it. */
 export interface PackageMaterializationOwner {
    packageName(): string;
+   /** The environment that holds the package, for the logs. */
+   environmentName?(): string | undefined;
    versionId(): string | undefined;
    metadata(): ApiPackage;
    /** The models in service now; replaced wholesale on a reload. */
@@ -422,6 +424,7 @@ export class PackageMaterialization {
       this.verdicts = new ServeVerdicts({
          plan: this.plan,
          packageName: () => owner.packageName(),
+         environmentName: () => owner.environmentName?.(),
          models: () => owner.models(),
          publishedSurface: () => owner.publishedSurface(),
          snapshot: () => this.snapshot(),

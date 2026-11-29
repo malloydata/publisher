@@ -7,13 +7,16 @@
  * anything is built (a preview), the tables the path report treats as live,
  * and the entry-point index both read.
  *
- * Effects: logs a verdict that cannot be computed, and reports none.
+ * Effects: logs a verdict that cannot be computed, and reports none; counts
+ * and warns once about each bound source a served copy leaves unserved for no
+ * named reason (`not_rerooted`).
  */
 
 import { isRollupOrigin, originOf } from "./domain/table_plans";
 import { isSourceDef, type SourceDef } from "@malloydata/malloy";
 import { gateSwitches } from "../../config";
 import { logger } from "../../logger";
+import { recordNotRerooted } from "../../materialization_metrics";
 import { errorCodeOf } from "../../error_code";
 import type { Model } from "../model";
 import { collectEntryPointGates } from "../gate_classification";
@@ -91,6 +94,8 @@ export interface DeploymentFacts {
 interface ServeVerdictsHost {
    readonly plan: PlanLifecycle;
    packageName(): string;
+   /** The environment that holds the package, for the logs; absent when none does. */
+   environmentName?(): string | undefined;
    models(): Map<string, Model>;
    publishedSurface():
       | { modelPath: string; names: string[]; queries?: string[] }[]
@@ -164,6 +169,12 @@ export class ServeVerdicts {
     * debug.
     */
    private verdictFailureWarnedFor: object | undefined;
+   /**
+    * Each source signalled `not_rerooted`, with the served-copy signature it
+    * was signalled under: a status poll or a query reads the verdicts again
+    * and again, and each compile of the copies decides it once.
+    */
+   private readonly notRerootedSignalled = new Map<string, string>();
 
    constructor(private readonly host: ServeVerdictsHost) {}
 
@@ -392,7 +403,7 @@ export class ServeVerdicts {
          sourceID !== undefined
             ? ids.has(sourceID)
             : [...ids].some((id) => id.startsWith(`${sourceName}@`));
-      return computeServeVerdicts({
+      const verdicts = computeServeVerdicts({
          plan: buildPlan,
          reachable: (sourceID, sourceName) =>
             index?.reached === undefined ||
@@ -464,6 +475,40 @@ export class ServeVerdicts {
          connectionCanHoldTable: (name) =>
             host.deploymentFacts()?.connectionCanHoldTable(name),
       });
+      this.signalNotRerooted(verdicts, servedCopy.signature);
+      return verdicts;
+   }
+
+   /**
+    * A bound source a model's served copy holds and leaves as written with no
+    * `served-copy-not-served` reason (`not_rerooted`) is a Publisher defect,
+    * not an author's mistake: counted, and warned with the models that leave
+    * it, once per source per compile of the served copies.
+    */
+   private signalNotRerooted(
+      verdicts: readonly ServeVerdict[],
+      signature: string,
+   ): void {
+      for (const v of verdicts) {
+         const models = (v.notServedIn ?? [])
+            .filter((n) => n.reasons.includes("not_rerooted"))
+            .map((n) => n.model);
+         if (models.length === 0) continue;
+         if (this.notRerootedSignalled.get(v.sourceID) === signature) continue;
+         this.notRerootedSignalled.set(v.sourceID, signature);
+         recordNotRerooted(v.tier);
+         logger.warn(
+            "A bound materialized source is not re-rooted on its table, for no named reason, so its queries in those models are answered live. This is a Publisher defect",
+            {
+               environmentName: this.host.environmentName?.(),
+               packageName: this.host.packageName(),
+               sourceName: v.sourceName,
+               models,
+               tier: v.tier,
+               reason: "not_rerooted",
+            },
+         );
+      }
    }
 
    /** {@link declaredMaterializeMemo}'s read. */

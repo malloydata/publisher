@@ -283,6 +283,13 @@ export interface LoadedFixture {
    warnings: { code?: string; subject?: string; message?: string }[];
    /** Each planned source's serve verdict after the bind, `name:verdict[:reason]`. */
    verdicts: string[];
+   /**
+    * Each bound materialized source whose verdict after the bind neither
+    * serves nor names why: a `live` verdict with no reason, or a model that
+    * leaves it for no named reason (`not_rerooted`, a Publisher defect).
+    * Conservation holds when it is empty.
+    */
+   unnamedVerdicts: string[];
    /** The plan's sources that were built, by name and tier. */
    built: { name: string; tier: "storage" | "database" }[];
    /** The table each built content address was written to, by sourceEntityId. */
@@ -647,6 +654,26 @@ export async function loadFixture(
                   (v) =>
                      `${v.sourceName}:${v.verdict}${v.reason ? `:${v.reason}` : ""}`,
                );
+         const unnamedVerdictsOf = () =>
+            pkg
+               .materialization()
+               .serveVerdicts()
+               .filter((v) => v.verdict !== "awaiting_build")
+               .flatMap((v) => [
+                  ...(v.verdict === "live" && !v.reason
+                     ? [`${v.sourceName}: live, for no reason`]
+                     : []),
+                  ...(v.notServedIn ?? [])
+                     .filter(
+                        (n) =>
+                           n.reasons.length === 0 ||
+                           n.reasons.includes("not_rerooted"),
+                     )
+                     .map(
+                        (n) =>
+                           `${v.sourceName}: left as written in ${n.model}, for no named reason`,
+                     ),
+               ]);
          const warningsOf = () =>
             (pkg.getPackageMetadata().warnings ?? []).map((w) => ({
                code: (w as { code?: string }).code,
@@ -683,6 +710,7 @@ export async function loadFixture(
             },
             warnings: warningsOf(),
             verdicts: verdictsOf(),
+            unnamedVerdicts: unnamedVerdictsOf(),
             run,
             dispose,
          };
