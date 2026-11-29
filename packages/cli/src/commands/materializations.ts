@@ -21,11 +21,104 @@ const SETTLED_STATUSES = ["MANIFEST_FILE_READY", "FAILED", "CANCELLED"];
 const SUCCESS_STATUSES = ["MANIFEST_FILE_READY"];
 
 /**
- * The exit code of `--wait` for a run that built but whose manifest did not
- * load into the package (`metadata.autoLoad: "failed"`): not 0, since queries
- * are not answered from the new tables, and not 1, which is a failed build.
+ * The exit code of `--wait` for a run that built but is not served: its
+ * manifest did not load into the package (`metadata.autoLoad: "failed"`), or
+ * an item it built answers live (the package's materialization summary says
+ * `state: built`, `serves: live`). Not 0, since queries are not answered from
+ * those tables, and not 1, which is a failed build.
  */
 export const BUILT_NOT_SERVED_EXIT_CODE = 2;
+
+/** How long `--wait` waits for a run to settle unless `--timeout` says. */
+export const DEFAULT_WAIT_TIMEOUT_MS = 900_000;
+
+/** One row of the server's `MaterializationSummary`, as the CLI prints it. */
+interface SummaryItem {
+  name: string;
+  kind: string;
+  source?: string;
+  tier: string;
+  destination?: string;
+  state: string;
+  serves: string;
+  reason?: string;
+  fixes?: string[];
+}
+
+const SERVES_TEXT: Record<string, string> = {
+  serves: "served from its table",
+  after_build: "served from its table once built",
+  live: "answered live",
+  not_judged: "serving not judged",
+};
+
+/**
+ * One line per item of a materialization summary: what it is, where its
+ * table lives, its state, whether queries are answered from it, and the
+ * server's reason and fix when it gives them.
+ */
+export function summaryLines(items: readonly SummaryItem[]): string[] {
+  return items.map((item) => {
+    const named =
+      item.kind === "view" && item.source
+        ? `${item.source} -> ${item.name}`
+        : item.name;
+    const where = item.destination
+      ? `${item.tier} on ${item.destination}`
+      : item.tier;
+    const serves = SERVES_TEXT[item.serves] ?? item.serves;
+    const reason = item.reason !== undefined ? `, reason ${item.reason}` : "";
+    const fix =
+      item.fixes && item.fixes.length > 0
+        ? `; fix: ${item.fixes.join(" ")}`
+        : "";
+    return `${item.kind} ${named} (${where}): ${item.state.replace(/_/g, " ")}; ${serves}${reason}${fix}`;
+  });
+}
+
+/**
+ * The package's materialization summary as the server computes it, read off
+ * its serving state; undefined (with a warning) when the server answers none,
+ * as a server that predates it does.
+ */
+async function readSummary(
+  client: PublisherClient,
+  environmentName: string,
+  packageName: string,
+): Promise<SummaryItem[] | undefined> {
+  try {
+    const state = await client.getPackageStatus(environmentName, packageName);
+    const items = state?.materializationSummary?.items;
+    if (Array.isArray(items)) return items as SummaryItem[];
+    logWarning(
+      `No materialization summary for package ${packageName}: the server does not report one`,
+    );
+  } catch (error) {
+    logWarning(
+      `Could not read the materialization summary for package ${packageName}: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
+  return undefined;
+}
+
+/** Print the summary, one line per item, and return its items. */
+async function printSummary(
+  client: PublisherClient,
+  environmentName: string,
+  packageName: string,
+): Promise<SummaryItem[] | undefined> {
+  const items = await readSummary(client, environmentName, packageName);
+  if (items === undefined) return undefined;
+  if (items.length === 0) {
+    logInfo(`Package ${packageName} materializes nothing.`);
+    return items;
+  }
+  logOutput(`Materialization summary (${packageName}):`);
+  for (const line of summaryLines(items)) logOutput(`  ${line}`);
+  return items;
+}
 
 // Each run records metadata.trigger (scheduler | on_demand; servers before
 // 0.15 wrote SCHEDULER | ON_DEMAND) so a scheduled rebuild is distinguishable
@@ -89,8 +182,9 @@ export async function getMaterialization(
 
 /**
  * Create a materialization (auto-run): the publisher compiles, self-assigns
- * table names, builds every persist source, and auto-loads the manifest,
- * settling at MANIFEST_FILE_READY. With `wait`, poll until the run settles;
+ * table names, builds every persist source (or those `sourceNames` names), and
+ * auto-loads the manifest, settling at MANIFEST_FILE_READY. With `wait`, poll
+ * until the run settles and print the package's materialization summary;
  * without it, return immediately with a status hint.
  *
  * Resolves to the process exit code the caller should set: 0, or
@@ -105,6 +199,7 @@ export async function materialize(
   options: {
     forceRefresh?: boolean;
     reseed?: boolean;
+    sourceNames?: string[];
     wait?: boolean;
     pollIntervalMs?: number;
     timeoutMs?: number;
@@ -116,6 +211,8 @@ export async function materialize(
     {
       forceRefresh: options.forceRefresh,
       reseed: options.reseed,
+      ...(options.sourceNames &&
+        options.sourceNames.length > 0 && { sourceNames: options.sourceNames }),
     },
   );
   const id = created.id as string | undefined;
@@ -135,7 +232,7 @@ export async function materialize(
   const successStatuses = SUCCESS_STATUSES;
 
   const pollIntervalMs = options.pollIntervalMs ?? 2000;
-  const timeoutMs = options.timeoutMs ?? 120000;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
 
   let current = created;
@@ -147,6 +244,11 @@ export async function materialize(
   // Always print the final record for visibility.
   logOutput(JSON.stringify(current, null, 2));
 
+  // A settled run, built or not: what each item's state now is, and why.
+  const items = settledStatuses.includes(current.status)
+    ? await printSummary(client, environmentName, packageName)
+    : undefined;
+
   if (successStatuses.includes(current.status)) {
     // Built, but its manifest did not load into the package: queries are not
     // answered from the new tables. Not a failure of the build, so its own
@@ -157,6 +259,18 @@ export async function materialize(
         `Materialization ${id} built but not served: ${String(
           metadata.autoLoadError ?? current.error ?? "the manifest load failed",
         )}`,
+      );
+      return BUILT_NOT_SERVED_EXIT_CODE;
+    }
+    // Built and loaded, but an item it built answers live: the same exit.
+    const builtLive = (items ?? []).filter(
+      (item) => item.state === "built" && item.serves === "live",
+    );
+    if (builtLive.length > 0) {
+      logWarning(
+        `Materialization ${id} built but not served: ${builtLive
+          .map((item) => `${item.name} (${item.reason ?? "live"})`)
+          .join(", ")} answered live`,
       );
       return BUILT_NOT_SERVED_EXIT_CODE;
     }

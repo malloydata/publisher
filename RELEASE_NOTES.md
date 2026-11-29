@@ -21,6 +21,18 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — `malloy-pub materialize --wait` prints what each item serves, builds named sources, and waits 15 minutes
+
+**[cli] `malloy-pub materialize --wait` prints the package's materialization summary when the run settles**, one line per item: what it is, where its table lives, its state, whether queries are answered from it, and the reason and fix when they are not. The rows are the server's own `materializationSummary`, now also on `GET …/packages/{pkg}/status`, so the CLI judges nothing itself. A server that predates the field prints a warning instead of the summary, and the exit code is decided as before.
+
+**[cli, breaking for scripts] Exit code 2 also covers a built item that is answered live.** `--wait` exited 2 only when the run's manifest did not load into the package. It now also exits 2 when the manifest loaded but an item the summary reports as `built` answers `live` (an inherited gate, a served copy that does not read its table, a stale table, and the like), since queries on it are not answered from the table the run built. 0 (built and served) and 1 (failed, cancelled, refused, or timed out) are unchanged. **What to do:** a CI step that treats only 0 as success needs no change; one that ignored 2 should read the line the summary prints for the item.
+
+**[cli] `--source <name>` builds only the sources it names.** Repeat it for several; it is sent as the build request's `sourceNames`. Omit it to build every source, as before.
+
+**[cli] `--wait` waits 900 seconds by default, up from 120**, so a real build no longer times out (and exits 1 while it keeps running) at two minutes. `--timeout <seconds>` still sets it.
+
+**[api] `PackageServingState.materializationSummary`.** `GET …/packages/{pkg}/status` carries the loaded copy's materialization summary, the rows a reload's response carries, recomputed on every read like `serveVerdicts`. Absent when the package materializes nothing or no copy is loaded.
+
 ## [Unreleased] — chained string reads: an inline `extend` of a stored base builds when its reads can be traced, and an aliased column is judged by the column it reads
 
 **[fix] A `storage=` `#@ persist` downstream whose query runs on an inline `extend` of a stored base is built over that base's table.** Its build runs in the destination, which compares strings byte for byte, so Publisher checks that each string the downstream groups, orders or filters compares there as it does live. That check followed a string only to a named stored upstream, so a downstream over an inline extend was refused, `upstream_table_unusable`, with "the base its strings are read on is not named", even when every string it compared was safe. It now follows each field and `where:` the inline extend declares through its expression to the base's columns: in `(orders_base extend { dimension: r is lower(region_name) }) -> { group_by: r … }`, `r` reads `orders_base.region_name`, so its `region` column. Each string is then judged exactly as through the same extend declared as a named source: a column under a binary collation (`C`) may be grouped and ordered, one under a deterministic one (a Postgres `en_US` default) only grouped, and one under a nondeterministic one (a case-insensitive ICU collation) neither, so such a downstream is refused, as before, and answers live.

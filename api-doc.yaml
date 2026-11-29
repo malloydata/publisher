@@ -5959,6 +5959,16 @@ components:
             views checked as well.
           items:
             $ref: "#/components/schemas/ServeVerdict"
+        materializationSummary:
+          readOnly: true
+          $ref: "#/components/schemas/MaterializationSummary"
+          description: >-
+            Server-computed, read-only: each materialized item of the loaded
+            copy, with its tier, destination, state, whether queries are
+            answered from it, and why not, as a reload's response carries it.
+            Recomputed on every read, like `serveVerdicts`. Absent when the
+            package materializes nothing or no copy is loaded. `malloy-pub
+            materialize --wait` prints it when a run settles.
 
     PackageStatusEntry:
       description: |
