@@ -4019,6 +4019,11 @@ export class Environment {
       } = {},
    ): Promise<Package> {
       assertSafePackageName(packageName);
+      // Before the download: the update would bind the manifest under the
+      // install's lock, past the guard updatePackage applies.
+      if (options.update?.manifestLocation) {
+         refuseUnderSimulation("installing a package with a manifestLocation");
+      }
       // The largest allocation a package can ask for (a reinstall holds two
       // copies until the swap), so gate it before the download.
       this.assertCanAdmitNewPackage(

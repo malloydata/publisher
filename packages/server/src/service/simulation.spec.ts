@@ -150,6 +150,14 @@ describe("with simulation on, the materialization service refuses", () => {
          expect(mocks.repository.deleteMaterialization.called).toBe(false);
       });
 
+      it("refuses a stop, which would write CANCELLED to an earlier server's run", async () => {
+         await expectRefused(() =>
+            mocks.service.stopMaterialization("my-env", "pkg", "m1"),
+         );
+         expect(mocks.repository.getMaterializationById.called).toBe(false);
+         expect(mocks.repository.updateMaterialization.called).toBe(false);
+      });
+
       it("refuses a scheduled run, which calls the service directly", async () => {
          await expectRefused(() =>
             mocks.service.createMaterialization("my-env", "pkg", {
@@ -169,6 +177,7 @@ describe("with simulation on, the materialization service refuses", () => {
          for (const res of [
             await request(app).post(`${pkg}/materializations`).send({}),
             await request(app).delete(`${pkg}/materializations/m1`),
+            await request(app).post(`${pkg}/materializations/m1?action=stop`),
             await request(app).delete(
                `${pkg}/connections/pg/materializedTables/orders`,
             ),

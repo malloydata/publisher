@@ -533,6 +533,11 @@ export class VersionService<P = unknown> {
       const store = this.requireStore();
       // Before any path is built from it.
       assertSafePackageName(packageName);
+      // A manifest binding, on a new version or one published again, writes
+      // the version's row: refused as PATCH and PUT refuse it.
+      if (options.manifestLocation) {
+         refuseUnderSimulation("publishing a version with a manifestLocation");
+      }
       await this.refuseWatchMounted(packageName);
       host.admit(packageName, "publish a package version");
       const publish = async () =>

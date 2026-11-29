@@ -192,6 +192,49 @@ describe("publishing a version id a deleted version left run records under", () 
    });
 });
 
+describe("a publish carrying a manifestLocation", () => {
+   const MANIFEST = "gs://bucket/manifest.json";
+
+   it("is refused under simulation when it publishes a version again, and the row keeps its manifest", async () => {
+      await publish("1.0.0");
+      useSettings(SIMULATE);
+      await expectRefused(() => publish("1.0.0", MANIFEST));
+      const row = await repo.getVersion(ENV_ID, PKG, "1.0.0");
+      expect(row?.manifestPath ?? null).toBeNull();
+      // The same publish again with no manifest is a placement, as before.
+      await publish("1.0.0");
+   });
+
+   it("is refused under simulation for a new version, before anything is downloaded", async () => {
+      useSettings(SIMULATE);
+      await expectRefused(() => publish("2.0.0", MANIFEST));
+      expect(downloads).toEqual([]);
+      expect(await repo.getVersion(ENV_ID, PKG, "2.0.0")).toBeNull();
+   });
+
+   it("is refused under simulation for an install with versioning off, before the download", async () => {
+      useSettings({ ...SIMULATE, PUBLISHER_PACKAGE_VERSIONING: "off" });
+      await expectRefused(() =>
+         controller.addPackage(ENV_NAME, {
+            name: "unv",
+            location: source("unv"),
+            manifestLocation: MANIFEST,
+         }),
+      );
+      expect(downloads).toEqual([]);
+      expect(env.getPackageStatus("unv")).toBeUndefined();
+   });
+
+   it("still installs with versioning off under simulation when it carries none", async () => {
+      useSettings({ ...SIMULATE, PUBLISHER_PACKAGE_VERSIONING: "off" });
+      await controller.addPackage(ENV_NAME, {
+         name: "unv",
+         location: source("unv"),
+      });
+      expect(env.getPackageStatus("unv")).toBeDefined();
+   });
+});
+
 describe("deleting an unversioned package", () => {
    async function installUnversioned(): Promise<void> {
       useSettings({ PUBLISHER_PACKAGE_VERSIONING: "off" });

@@ -2096,6 +2096,9 @@ export class MaterializationService {
       id: string,
       versionId: VersionRef = VersionRef.LATEST,
    ): Promise<Materialization> {
+      // No run starts under simulation, so a run to stop was left by an
+      // earlier server, and stopping it writes CANCELLED to its record.
+      refuseUnderSimulation("stopping a materialization");
       const m = await this.getMaterialization(
          environmentName,
          packageName,
