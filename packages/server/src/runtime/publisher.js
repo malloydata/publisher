@@ -241,10 +241,15 @@
          .replace(/(^|&)publisher-nonce=[^&]*/g, "")
          .replace(/^&/, "");
    }
-   function setFragment(fragment) {
+   // `nonce`, when given, also goes into the entry's state (beside the page's own, if it keeps an object there).
+   function setFragment(fragment, nonce) {
       try {
+         var state = history.state;
+         if (nonce && (state === null || isPlainObject(state))) {
+            state = Object.assign({}, state, { publisherNonce: nonce });
+         }
          history.replaceState(
-            history.state,
+            state,
             "",
             location.pathname +
                location.search +
@@ -254,13 +259,27 @@
          /* a frame that cannot rewrite its URL keeps the nonce in it */
       }
    }
-   // Read once at load; the host puts it in the fragment so it never reaches a log or Referer,
-   // and the page drops it from the URL so its own scripts and router never see it.
+   // Read once at load; the host puts it in the fragment so it never reaches a log or Referer, and the page drops it
+   // from the URL so its own scripts and router never see it. It stays in this history entry's state, which a reload
+   // of the entry keeps and a document that navigates into the frame (a new entry) never sees.
    var pageNonce = (function () {
       var m = /[#&]publisher-nonce=([^&]*)/.exec(location.hash || "");
-      if (!m || !m[1]) return null;
-      setFragment(withoutNonce(location.hash.slice(1)));
-      return safeDecode(m[1]);
+      if (m && m[1]) {
+         var nonce = safeDecode(m[1]);
+         setFragment(withoutNonce(location.hash.slice(1)), nonce);
+         return nonce;
+      }
+      var state = null;
+      try {
+         state = history.state;
+      } catch (_e) {
+         /* no history to read */
+      }
+      return isPlainObject(state) &&
+         isString(state.publisherNonce) &&
+         state.publisherNonce
+         ? state.publisherNonce
+         : null;
    })();
    // A reload re-reads the URL, so the nonce goes back into it first.
    function reloadWithNonce() {
@@ -340,8 +359,12 @@
          return null;
       }
    }
-   // Where a page may offer itself: each exact origin, and the parent's when it matches a pattern (what lets a wildcard host bind early); never "null".
+   // Where a page offers itself: the parent alone when its origin is known (and allowed, which lets a wildcard host bind
+   // early), since Firefox logs an error for every mismatched target; else each exact origin. Never "null".
    function offerOrigins(parent) {
+      if (parent !== null) {
+         return parent !== "null" && originAllowed(parent) ? [parent] : [];
+      }
       var out = [];
       function add(origin) {
          if (
@@ -355,7 +378,6 @@
       for (var i = 0; i < hostOrigins.length; i++) {
          add(hostOrigins[i] === "'self'" ? location.origin : hostOrigins[i]);
       }
-      if (parent && originAllowed(parent)) add(parent);
       return out;
    }
 
@@ -812,7 +834,7 @@
       } else {
          proofReleased = true;
       }
-      // A mismatched targetOrigin drops silently, so offering to each candidate is safe.
+      // With no parent known, the offers to the other origins are dropped by the browser (and logged, in Firefox).
       offerOrigins(parent).forEach(function (origin) {
          try {
             window.parent.postMessage(makeEnvelope("offer"), origin);

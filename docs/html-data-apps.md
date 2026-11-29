@@ -635,9 +635,14 @@ does. `Publisher.embed` and `createDataAppBridge` both do this.
 URL fragment (a fragment, so it never reaches a log or a `Referer`; `embed` does it
 for you; with `createDataAppBridge` you load the frame from
 `withDataAppNonce(src, nonce)`). The page reads it once at load, removes it
-from its own URL with `history.replaceState` (any other fragment content, such as a hash router's route, is left exactly as it was), keeps it in memory, and
-sends it once, in the proof. Before the runtime's own live-reload `location.reload()` it puts the nonce back in the URL, so the reloaded page can
-prove itself again; a reload the runtime did not start (the browser's own, from inside the frame) loses it, so reload a frame by setting its `src` again. **The host never sends the nonce**, and once the proof
+from its own URL with `history.replaceState` (any other fragment content, such as a hash router's route, is left exactly as it was), keeps it in memory and in
+that history entry's state, and sends it once, in the proof. A reload of the entry keeps its state, so a
+page that reloads itself, or the browser's "Reload frame", proves itself again; a document that navigates
+into the frame starts a new entry and never sees it. A page that has since moved to another entry (with
+`history.pushState` or a hash change) comes back from a reload without the nonce, and its bus stays off.
+The runtime's own live reload puts the nonce back in the URL first, so it keeps the bus either way. To
+reload a frame from the host, embed it again: setting the same `src` again changes only the fragment, which
+the browser treats as a scroll, not a reload. **The host never sends the nonce**, and once the proof
 checks out the port is the capability: only the document that took the port can
 read it, so a token or a reply goes nowhere if that document has navigated away.
 

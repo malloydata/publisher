@@ -178,6 +178,7 @@ function boot(
       referrer?: string;
       loading?: boolean;
       noStructuredClone?: boolean;
+      state?: unknown;
    } = {},
 ): Boot {
    const win: Json = new Window({
@@ -251,6 +252,10 @@ function boot(
       };
    }
 
+   // The session history entry's state, as a reload of that entry finds it.
+   if (opts.state !== undefined) {
+      win.history.replaceState(opts.state, "", win.location.href);
+   }
    win.eval(SOURCE);
    clock.runDue();
 
@@ -597,13 +602,25 @@ describe("host origin patterns", () => {
 });
 
 describe("handshake", () => {
-   it("offers itself, with no payload and no nonce, to each exact origin, never to a wildcard or *", () => {
+   it("offers itself, with no payload and no nonce, to each exact origin when the parent is unknown, never to a wildcard or *", () => {
       const page = boot();
       expect(page.offers.map((o) => o.targetOrigin)).toEqual([PAGE, HOST]);
       for (const o of page.offers) {
          expect(o.msg).toEqual({ protocol: "publisher", v: 1, type: "offer" });
       }
       expect(page.posted).toEqual([]);
+   });
+
+   it("offers only to the parent when its origin is known and allowed (Firefox logs an error for each mismatched target)", () => {
+      for (const opts of [
+         { ancestorOrigins: [HOST] },
+         { referrer: `${HOST}/embedding/page?x=1` },
+      ]) {
+         expect(boot(opts).offers.map((o) => o.targetOrigin)).toEqual([HOST]);
+      }
+      expect(
+         boot({ ancestorOrigins: [PAGE] }).offers.map((o) => o.targetOrigin),
+      ).toEqual([PAGE]);
    });
 
    it("offers nothing when only wildcards are allowed and the parent is unknown, outside an iframe, with no origins, with no nonce, or with no context", () => {
@@ -1062,6 +1079,45 @@ describe("handshake", () => {
       it("leaves a fragment without a nonce alone", () => {
          const page = boot({ url: at("#sec") });
          expect(page.win.location.hash).toBe("#sec");
+      });
+
+      it("survives a reload of the stripped URL, through the history entry's state", () => {
+         const first = boot({ url: at("#/route&publisher-nonce=abc") });
+         const reloaded = boot({
+            url: first.win.location.href,
+            state: first.win.history.state,
+         });
+         expect(reloaded.win.location.hash).toBe("#/route");
+         reloaded.hello();
+         expect(reloaded.posted[0].msg.payload.nonce).toBe("abc");
+      });
+
+      it("keeps the page's own state beside it, and a fragment nonce replaces a stale one", () => {
+         const page = boot({
+            url: at("#publisher-nonce=new"),
+            state: { route: "x", publisherNonce: "old" },
+         });
+         expect(page.win.history.state).toEqual({
+            route: "x",
+            publisherNonce: "new",
+         });
+         page.hello();
+         expect(page.posted[0].msg.payload.nonce).toBe("new");
+      });
+
+      it("leaves a state that is not an object alone, and still proves this load", () => {
+         const page = boot({ url: at("#publisher-nonce=abc"), state: "mine" });
+         expect(page.win.history.state).toBe("mine");
+         page.hello();
+         expect(page.posted[0].msg.payload.nonce).toBe("abc");
+      });
+
+      it("takes no nonce from a state that is not an object or holds no string", () => {
+         for (const state of ["abc", { publisherNonce: 7 }, { other: "abc" }]) {
+            const page = boot({ url: at(""), state });
+            page.hello();
+            expect(page.posted).toEqual([]);
+         }
       });
 
       function reloadable(hash: string) {
