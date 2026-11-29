@@ -21,6 +21,19 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — the path report gives the real reason a stored answer was declined
+
+**[change] A read-admission decline now carries its own reason, where it said `ROW_LEVEL_GATE` (or `MISSING_FIELD`).** When a stored table could answer a query but its read would not compare as live does, the query answers live, as before; only the reason reported changes. The path report's `reason` and the `reason` label of `publisher_query_route_total` now say why:
+
+- **A new `SkipReason`, `COMPARISON_SEMANTICS`:** a rollup, persisted view or persisted query whose query's own filters, or the string its result orders or groups by, compare a string the table does not compare as its source does (a collation, or a zoned timestamp), or that could not be read to tell. A rollup said `ROW_LEVEL_GATE` for these, and a persisted view or query `MISSING_FIELD`.
+- **Past an entry-point gate**, every such decline on the served copy and on a rollup said `ROW_LEVEL_GATE`, because only whether the answer was used survived. It now keeps its own reason: on a rollup `COMPARISON_SEMANTICS` for filters and the result, `ROW_LEVEL_GATE` for a row scope or an access decision over a table stored as of its build; on the served copy `NOT_SERVED` with `code` `served_copy`, as before the gate. A gate the answer does not keep is still `ROW_LEVEL_GATE`.
+- **A persisted view or query** whose access decision (a gate, or a given) would read a table stored as of its build said `MISSING_FIELD`; it now says `ROW_LEVEL_GATE`.
+- The served copy's declines before the gate, and a rollup's row-scope declines, are unchanged.
+
+**Who is affected:** a dashboard or alert keyed on `publisher_query_route_total{reason="ROW_LEVEL_GATE"}` (or `MISSING_FIELD` for `leg="view"` or `leg="query"`) counts fewer skips, since collation and result-order declines move to `COMPARISON_SEMANTICS`, and past-gate declines on the served copy to `NOT_SERVED`. A client of the path report should accept `COMPARISON_SEMANTICS`; the `SkipReason` list was always one codes may be added to, so a client that treats an unknown one as a skip it cannot explain needs no change. No serve verdict, plan, build or answer changes.
+
+**[fix] A gate verdict on a stored answer's own read fails closed.** If read admission ever judged a stored answer's own read not to keep a gate, the stored answer would have been used. Admission does not return that verdict today, so nothing observable changes; such an answer now declines its leg (`ROW_LEVEL_GATE`) and the query answers live.
+
 ## [Unreleased] — materialization coverage: five legs brought into line
 
 **[change] A source with an unbound parameter is never stored, on any mechanism.** A source that declares a parameter with no value (`source: s(x::number) is …`) is refused `free_parameter` under database and `storage=` `#@ persist`, `#(materialize)` on both tiers, and `#(rollup)`, whether or not its rows read the parameter, and every query on it is answered live. The package still loads. A source whose parameters are all bound (`source: east is s(x is 1) -> { … }`), or bound by its defaults, is an ordinary source and is unaffected, even when it shares a database table address with a refused source: the refusal is that source's alone. The refusal now reads "it declares unbound parameter(s) 'x'; a source with an unbound parameter is not stored. Bind it (`s(x is …)`) to store it".

@@ -155,8 +155,14 @@ export function variantsOf(
       kind: leg.kind,
       applicable: leg.applies(facts, pinned),
       keepsContracts: admission.mayAttempt(leg.kind),
-      keepsContractsFor: async (answer: LegAnswer) =>
-         (await admission.admit(leg.kind, answer, true)).used,
+      // Past the gate: a gate the answer does not keep is the router's
+      // `row_level_gate`; any other decline is thrown, so the path report
+      // and the route metric give its own reason.
+      keepsContractsFor: async (answer: LegAnswer) => {
+         const outcome = await admission.admit(leg.kind, answer, true);
+         if (!outcome.used && "decline" in outcome) throw outcome.decline;
+         return outcome.used;
+      },
       attempt: async () => {
          const answer = await leg.attempt(facts, pinned);
          // A table a failed reload found built from a changed upstream

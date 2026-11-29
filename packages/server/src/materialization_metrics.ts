@@ -188,6 +188,7 @@ export const ROUTE_REASONS = [
    "TIME_ZONE",
    "CROSS_CONNECTION",
    "COUNT_SEMANTICS",
+   "COMPARISON_SEMANTICS",
    "STALE",
    "READ_FAILED",
    // Retained SkipReasons, no longer produced: listed so the enum stays covered.

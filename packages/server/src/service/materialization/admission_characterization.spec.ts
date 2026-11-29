@@ -462,11 +462,12 @@ const ADMISSION: Record<string, Record<string, Record<string, string>>> = {
    "no gate, a where: on a float column": {
       "gated sources off": {
          "served, database": "used",
-         "served, storage": "skipped does_not_answer (served_copy_not_served)",
+         "served, storage":
+            "skipped does_not_answer (served_copy_row_scope_inexact)",
          "served, storage, kept past its own gate":
-            "skipped does_not_answer (served_copy_not_served)",
+            "skipped does_not_answer (served_copy_row_scope_inexact)",
          "served, storage, holding only ungated rows":
-            "skipped does_not_answer (served_copy_not_served)",
+            "skipped does_not_answer (served_copy_row_scope_inexact)",
          "rollup, database": "used",
          "rollup, storage": "used",
          "rollup, storage, kept past its own gate": "used",
@@ -482,11 +483,12 @@ const ADMISSION: Record<string, Record<string, Record<string, string>>> = {
       },
       "gated sources on": {
          "served, database": "used",
-         "served, storage": "skipped does_not_answer (served_copy_not_served)",
+         "served, storage":
+            "skipped does_not_answer (served_copy_row_scope_inexact)",
          "served, storage, kept past its own gate":
-            "skipped does_not_answer (served_copy_not_served)",
+            "skipped does_not_answer (served_copy_row_scope_inexact)",
          "served, storage, holding only ungated rows":
-            "skipped does_not_answer (served_copy_not_served)",
+            "skipped does_not_answer (served_copy_row_scope_inexact)",
          "rollup, database": "used",
          "rollup, storage": "used",
          "rollup, storage, kept past its own gate": "used",
@@ -913,22 +915,22 @@ const COLLATION: Record<string, Record<string, string>> = {
    "no gate, a where: on a float column": {
       "author instance nocase, database": "used",
       "author instance nocase, storage, kept past its own gate":
-         "skipped does_not_answer (served_copy_not_served)",
+         "skipped does_not_answer (served_copy_row_scope_inexact)",
       "stored table nocase, database": "used",
       "stored table nocase, storage, kept past its own gate":
-         "skipped does_not_answer (served_copy_not_served)",
+         "skipped does_not_answer (served_copy_row_scope_inexact)",
    },
    // An ungated scope on a database table is judged by the stored side's
    // collation too, whatever its columns' types.
    "no gate, a where: ordering a string": {
       "author instance nocase, database":
-         "skipped does_not_answer (served_copy_not_served)",
+         "skipped does_not_answer (served_copy_row_scope_comparison)",
       "author instance nocase, storage, kept past its own gate":
-         "skipped does_not_answer (served_copy_not_served)",
+         "skipped does_not_answer (served_copy_row_scope_comparison)",
       "stored table nocase, database":
-         "skipped does_not_answer (served_copy_not_served)",
+         "skipped does_not_answer (served_copy_row_scope_comparison)",
       "stored table nocase, storage, kept past its own gate":
-         "skipped does_not_answer (served_copy_not_served)",
+         "skipped does_not_answer (served_copy_row_scope_comparison)",
    },
 };
 
@@ -1013,40 +1015,40 @@ const ROW_SCOPE: Record<string, Record<string, string>> = {
       "readable, rollup, storage": "used",
       "unreadable, served, database": "used",
       "unreadable, served, database, amount moved to a float":
-         "skipped does_not_answer (served_copy_not_served)",
+         "skipped does_not_answer (served_copy_row_scope_inexact)",
       "unreadable, served, database, id moved to a float":
-         "skipped does_not_answer (served_copy_not_served)",
+         "skipped does_not_answer (served_copy_row_scope_inexact)",
       "unreadable, served, storage":
-         "skipped does_not_answer (served_copy_not_served)",
+         "skipped does_not_answer (served_copy_row_scope_inexact)",
       "unreadable, rollup, database": "used",
       "unreadable, rollup, database, amount moved to a float": "used",
       "unreadable, rollup, database, id moved to a float": "used",
       "unreadable, rollup, storage":
-         "skipped does_not_answer (rollup_row_level_gate)",
+         "skipped does_not_answer (rollup_row_scope_comparison)",
    },
    "no gate, a where: on a float column": {
       "readable, served, database": "used",
       "readable, served, database, amount moved to a float":
-         "skipped does_not_answer (served_copy_not_served)",
+         "skipped does_not_answer (served_copy_row_scope_inexact)",
       "readable, served, database, id moved to a float": "used",
       "readable, served, storage":
-         "skipped does_not_answer (served_copy_not_served)",
+         "skipped does_not_answer (served_copy_row_scope_inexact)",
       "readable, rollup, database": "used",
       "readable, rollup, database, amount moved to a float": "used",
       "readable, rollup, database, id moved to a float": "used",
       "readable, rollup, storage": "used",
       "unreadable, served, database": "used",
       "unreadable, served, database, amount moved to a float":
-         "skipped does_not_answer (served_copy_not_served)",
+         "skipped does_not_answer (served_copy_row_scope_inexact)",
       "unreadable, served, database, id moved to a float":
-         "skipped does_not_answer (served_copy_not_served)",
+         "skipped does_not_answer (served_copy_row_scope_inexact)",
       "unreadable, served, storage":
-         "skipped does_not_answer (served_copy_not_served)",
+         "skipped does_not_answer (served_copy_row_scope_inexact)",
       "unreadable, rollup, database": "used",
       "unreadable, rollup, database, amount moved to a float": "used",
       "unreadable, rollup, database, id moved to a float": "used",
       "unreadable, rollup, storage":
-         "skipped does_not_answer (rollup_row_level_gate)",
+         "skipped does_not_answer (rollup_row_scope_comparison)",
    },
    "row filter, number": {
       "readable, served, database": "used, past the gate",
@@ -1063,18 +1065,18 @@ const ROW_SCOPE: Record<string, Record<string, string>> = {
       "readable, rollup, storage": "skipped row_level_gate",
       "unreadable, served, database": "used, past the gate",
       "unreadable, served, database, amount moved to a float":
-         "skipped does_not_answer (served_copy_not_served)",
+         "skipped does_not_answer (served_copy_row_scope_inexact)",
       "unreadable, served, database, id moved to a float":
-         "skipped does_not_answer (served_copy_not_served)",
+         "skipped does_not_answer (served_copy_row_scope_inexact)",
       "unreadable, served, storage":
-         "skipped does_not_answer (served_copy_not_served)",
+         "skipped does_not_answer (served_copy_row_scope_inexact)",
       "unreadable, rollup, database": "used, past the gate",
       "unreadable, rollup, database, amount moved to a float":
          "skipped row_level_gate",
       "unreadable, rollup, database, id moved to a float":
          "skipped row_level_gate",
       "unreadable, rollup, storage":
-         "skipped does_not_answer (rollup_row_level_gate)",
+         "skipped does_not_answer (rollup_row_scope_comparison)",
    },
 };
 
@@ -1145,37 +1147,37 @@ const QUERY_FILTERS: Record<string, Record<string, string>> = {
       "binary, query, database": "used",
       "binary, query, storage": "used",
       "author instance nocase, served, database":
-         "skipped does_not_answer (served_copy_not_served): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (served_copy_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "author instance nocase, served, storage":
-         "skipped does_not_answer (served_copy_not_served): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
+         "skipped does_not_answer (served_copy_filter_comparison): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
       "author instance nocase, rollup, database":
-         "skipped does_not_answer (rollup_row_level_gate): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (rollup_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "author instance nocase, rollup, storage":
-         "skipped does_not_answer (rollup_row_level_gate): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
+         "skipped does_not_answer (rollup_filter_comparison): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
       "author instance nocase, view, database":
-         "skipped does_not_answer (view_missing_field): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (view_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "author instance nocase, view, storage":
-         "skipped does_not_answer (view_missing_field): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
+         "skipped does_not_answer (view_filter_comparison): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
       "author instance nocase, query, database":
-         "skipped does_not_answer (query_missing_field): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (query_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "author instance nocase, query, storage":
-         "skipped does_not_answer (query_missing_field): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
+         "skipped does_not_answer (query_filter_comparison): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
       "stored table nocase, served, database":
-         "skipped does_not_answer (served_copy_not_served): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (served_copy_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "stored table nocase, served, storage":
-         "skipped does_not_answer (served_copy_not_served): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (served_copy_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "stored table nocase, rollup, database":
-         "skipped does_not_answer (rollup_row_level_gate): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (rollup_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "stored table nocase, rollup, storage":
-         "skipped does_not_answer (rollup_row_level_gate): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (rollup_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "stored table nocase, view, database":
-         "skipped does_not_answer (view_missing_field): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (view_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "stored table nocase, view, storage":
-         "skipped does_not_answer (view_missing_field): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (view_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "stored table nocase, query, database":
-         "skipped does_not_answer (query_missing_field): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (query_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "stored table nocase, query, storage":
-         "skipped does_not_answer (query_missing_field): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (query_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
    },
    "a string ordering filter": {
       "binary, served, database": "used",
@@ -1187,37 +1189,37 @@ const QUERY_FILTERS: Record<string, Record<string, string>> = {
       "binary, query, database": "used",
       "binary, query, storage": "used",
       "author instance nocase, served, database":
-         "skipped does_not_answer (served_copy_not_served): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (served_copy_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "author instance nocase, served, storage":
-         "skipped does_not_answer (served_copy_not_served): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
+         "skipped does_not_answer (served_copy_filter_comparison): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
       "author instance nocase, rollup, database":
-         "skipped does_not_answer (rollup_row_level_gate): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (rollup_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "author instance nocase, rollup, storage":
-         "skipped does_not_answer (rollup_row_level_gate): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
+         "skipped does_not_answer (rollup_filter_comparison): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
       "author instance nocase, view, database":
-         "skipped does_not_answer (view_missing_field): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (view_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "author instance nocase, view, storage":
-         "skipped does_not_answer (view_missing_field): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
+         "skipped does_not_answer (view_filter_comparison): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
       "author instance nocase, query, database":
-         "skipped does_not_answer (query_missing_field): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (query_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "author instance nocase, query, storage":
-         "skipped does_not_answer (query_missing_field): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
+         "skipped does_not_answer (query_filter_comparison): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
       "stored table nocase, served, database":
-         "skipped does_not_answer (served_copy_not_served): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (served_copy_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "stored table nocase, served, storage":
-         "skipped does_not_answer (served_copy_not_served): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (served_copy_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "stored table nocase, rollup, database":
-         "skipped does_not_answer (rollup_row_level_gate): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (rollup_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "stored table nocase, rollup, storage":
-         "skipped does_not_answer (rollup_row_level_gate): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (rollup_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "stored table nocase, view, database":
-         "skipped does_not_answer (view_missing_field): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (view_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "stored table nocase, view, storage":
-         "skipped does_not_answer (view_missing_field): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (view_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "stored table nocase, query, database":
-         "skipped does_not_answer (query_missing_field): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (query_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "stored table nocase, query, storage":
-         "skipped does_not_answer (query_missing_field): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
+         "skipped does_not_answer (query_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
    },
 };
 
@@ -1593,6 +1595,14 @@ function handFacts(args: {
    return { tables, facts };
 }
 
+/** The router's outcome for an answer admission declined on `leg` for `reason`. */
+function declinedAs(leg: Leg, reason: string): string {
+   const prefix = leg === "served" ? "served_copy" : leg;
+   const suffix =
+      reason === "query_filter_comparison" ? "filter_comparison" : reason;
+   return `skipped does_not_answer (${prefix}_${suffix})`;
+}
+
 /** admitRead's verdict for one row, written as the router's outcome reads. */
 function admitted(args: {
    leg: Leg;
@@ -1612,9 +1622,7 @@ function admitted(args: {
       return verdict.pastEntryPointGate ? "used, past the gate" : "used";
    }
    if (verdict.reason === "row_level_gate") return "skipped row_level_gate";
-   return args.leg === "served"
-      ? "skipped does_not_answer (served_copy_not_served)"
-      : "skipped does_not_answer (rollup_row_level_gate)";
+   return declinedAs(args.leg, verdict.reason);
 }
 
 /**
@@ -1683,9 +1691,7 @@ function admittedOverMoves(args: {
       return verdict.pastEntryPointGate ? "used, past the gate" : "used";
    }
    if (verdict.reason === "row_level_gate") return "skipped row_level_gate";
-   return args.leg === "served"
-      ? "skipped does_not_answer (served_copy_not_served)"
-      : "skipped does_not_answer (rollup_row_level_gate)";
+   return declinedAs(args.leg, verdict.reason);
 }
 
 describe("admitRead reproduces the router's admission", () => {
