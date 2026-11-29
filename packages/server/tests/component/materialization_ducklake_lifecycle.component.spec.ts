@@ -140,6 +140,9 @@ type Answer = {
       tableId?: string;
       tier?: string;
       via?: string;
+      mode?: string;
+      measuredOn?: string;
+      tableSql?: string;
    };
 };
 

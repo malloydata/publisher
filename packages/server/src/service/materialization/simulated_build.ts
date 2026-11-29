@@ -95,6 +95,11 @@ interface SimulatedTable {
    physicalTableName: string;
    /** What a build would run: the CTAS's SELECT, or the destination's read. */
    buildSQL: string;
+   /**
+    * The SQL its reads were made over: the build SQL with every stored
+    * upstream inlined, so no read reaches a table a build would write.
+    */
+   readSQL: string;
    columns: readonly PredictedColumn[];
    collations: TableCollations;
    /** What a bind's read would observe of the table. */
