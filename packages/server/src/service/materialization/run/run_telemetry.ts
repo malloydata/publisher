@@ -140,6 +140,13 @@ export function failureClassOf(
    return "unclassified";
 }
 
+/** Where a run builds, for {@link RunTelemetry}. */
+export interface RunLocation {
+   environmentName?: string;
+   /** The package version the run builds; absent or null when unversioned. */
+   version?: string | null;
+}
+
 type SourceTally = Record<
    "built" | "reused" | "refused" | "failed" | "cancelled",
    number
@@ -166,13 +173,34 @@ export class RunTelemetry {
       readonly packageName: string,
       /** When the run started, which its duration is measured from. */
       readonly startedAtMs: number = Date.now(),
+      /**
+       * Where the run builds: its environment, and the package version it
+       * builds (absent on an unversioned package). On every run and build
+       * event, so a log pipeline can attribute a build without the run record.
+       */
+      readonly where: RunLocation = {},
    ) {}
+
+   /** The fields every run and build event of this run carries. */
+   identity(): {
+      runId: string;
+      packageName: string;
+      environmentName?: string;
+      version?: string;
+   } {
+      const { environmentName, version } = this.where;
+      return {
+         runId: this.runId,
+         packageName: this.packageName,
+         ...(environmentName ? { environmentName } : {}),
+         ...(version ? { version } : {}),
+      };
+   }
 
    /** `materialization.run.started`, once the run holds its tables. */
    started(trigger: RunTrigger, sourceCount: number): void {
       logger.info("materialization.run.started", {
-         runId: this.runId,
-         packageName: this.packageName,
+         ...this.identity(),
          mode: this.mode,
          trigger,
          sourceCount,
@@ -201,8 +229,7 @@ export class RunTelemetry {
               ? "warn"
               : "info";
       logger[level]("materialization.run.finished", {
-         runId: this.runId,
-         packageName: this.packageName,
+         ...this.identity(),
          mode: this.mode,
          outcome,
          durationMs,
@@ -265,7 +292,7 @@ interface SourceIdentity {
 
 function sourceFields(source: SourceIdentity, run: RunTelemetry | undefined) {
    return {
-      ...(run ? { runId: run.runId, packageName: run.packageName } : {}),
+      ...(run ? run.identity() : {}),
       sourceEntityId: source.sourceEntityId,
       sourceName: source.sourceName,
       kind: source.kind,
@@ -285,7 +312,11 @@ export function reportSourceBuilt(
    source: SourceIdentity,
    entry: Pick<
       ManifestEntry,
-      "buildDurationMs" | "rowCount" | "queryCostBytes" | "refresh"
+      | "buildDurationMs"
+      | "rowCount"
+      | "queryCostBytes"
+      | "refresh"
+      | "storageDestinationName"
    >,
 ): void {
    const run = currentRun.getStore();
@@ -313,8 +344,14 @@ export function reportSourceBuilt(
       method,
       ...(durationMs !== undefined ? { durationMs } : {}),
       ...(typeof entry.rowCount === "number" ? { rows: entry.rowCount } : {}),
-      ...(typeof entry.queryCostBytes === "number" && entry.queryCostBytes > 0
+      // Whenever the warehouse reported it, 0 included (a cached BigQuery read
+      // bills nothing). Absent means not reported, never zero: queryCostBytes
+      // is null when the backend reports no cost.
+      ...(typeof entry.queryCostBytes === "number"
          ? { bytesRead: entry.queryCostBytes }
+         : {}),
+      ...(entry.storageDestinationName
+         ? { destinationName: entry.storageDestinationName }
          : {}),
       ...(entry.refresh === "none" ? { refresh: "skipped" } : {}),
    });
@@ -408,7 +445,7 @@ export function reportSourceRefused(
    logger[run?.mode === "orchestrated" ? "warn" : "info"](
       "materialization.build.refused",
       {
-         ...(run ? { runId: run.runId, packageName: run.packageName } : {}),
+         ...(run ? run.identity() : {}),
          ...(source.sourceEntityId
             ? { sourceEntityId: source.sourceEntityId }
             : {}),

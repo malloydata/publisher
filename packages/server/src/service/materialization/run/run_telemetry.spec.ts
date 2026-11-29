@@ -229,6 +229,8 @@ describe("run telemetry through the build loop", () => {
          "run-1",
          opts.mode ?? "orchestrated",
          "pkg",
+         Date.now(),
+         { environmentName: "acme___prod", version: "1.2.0" },
       );
       const result = await withRunTelemetry(telemetry, () =>
          (
@@ -315,6 +317,8 @@ describe("run telemetry through the build loop", () => {
          meta: {
             runId: "run-1",
             packageName: "pkg",
+            environmentName: "acme___prod",
+            version: "1.2.0",
             sourceEntityId: "a1aaaaaaaaaaaaaa",
             sourceName: "s1",
             kind: "persist",
@@ -326,6 +330,30 @@ describe("run telemetry through the build loop", () => {
             // An auto-run made the name.
             physicalTable: "s1_v1",
          },
+      });
+      expect(finished[0].meta).not.toHaveProperty("destinationName");
+   });
+
+   it("logs a reported zero as bytesRead 0, and a storage build's destination name", async () => {
+      const build = sinon
+         .stub()
+         .callsFake(
+            async ({ instruction: i }: { instruction: BuildInstruction }) =>
+               entryFor(i.sourceEntityId, {
+                  queryCostBytes: 0,
+                  rowCount: 0,
+                  storageDestinationName: "lake",
+               }),
+         );
+      await runLoop(build, { mode: "orchestrated" });
+
+      const [finished] = captured.logs.filter(
+         (l) => l.message === "materialization.build.finished",
+      );
+      expect(finished.meta).toMatchObject({
+         bytesRead: 0,
+         rows: 0,
+         destinationName: "lake",
       });
    });
 
