@@ -362,6 +362,7 @@ source: events is duckdb.sql("select 1 as id") -> { select: id }
             kind: "persist",
             // Package-relative, as every compile answer names a file.
             sourceID: "events@base.malloy",
+            sourceEntityId: expect.any(String),
             modelPath: "base.malloy",
             tier: "database",
             destination: "duckdb",
