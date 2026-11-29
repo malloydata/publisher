@@ -317,7 +317,7 @@ describe("bytes_out and a record that waits for its response", () => {
       expect(records()[0]).not.toHaveProperty("bytes_out");
    });
 
-   it("withStatementUsage emits at once, with no bytes_out: a build, load or copy answers no rows", async () => {
+   it("withStatementUsage emits at once, with no bytes_out: a build or load answers no rows", async () => {
       const { spy, records } = captureUsage();
       restore = () => spy.mockRestore();
       await withStatementUsage({ ...base, surface: "build" }, async () => 1);

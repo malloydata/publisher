@@ -36,12 +36,9 @@ import {
    createTableAndDescribe,
    inTransaction,
    interruptOnAbort,
-   partitionKeySql,
-   partitionOrderSql,
    passthroughSourceType,
    removeStaleBuildDirs,
    wrapPassthrough,
-   writePartitionedTable,
    oneFileModel,
    assertSingleSelect,
 } from "./materialization_build_session";
@@ -926,110 +923,6 @@ describe("createTableAndDescribe (schema read-back window)", () => {
 
       expect(schema).toEqual([{ name: "a", type: "VARCHAR" }]);
       expect(issued.some((s) => /^DROP TABLE/i.test(s))).toBe(false);
-   });
-});
-
-describe("partitionKeySql", () => {
-   it.each([
-      [{ column: "region", transform: "identity" }, `"region"`],
-      [{ column: "day", transform: "year" }, `year("day")`],
-      [{ column: "day", transform: "month" }, `month("day")`],
-      [{ column: "ts", transform: "day" }, `day("ts")`],
-      [{ column: "ts", transform: "hour" }, `hour("ts")`],
-      [{ column: "sku", transform: "bucket(16)" }, `bucket(16, "sku")`],
-      [{ column: "Mixed Case", transform: "identity" }, `"Mixed Case"`],
-   ])("renders %j as %s", (key, sql) => {
-      expect(partitionKeySql(key)).toBe(sql);
-   });
-
-   it.each(["upper", "bucket(x)", "bucket(16", "truncate(4)", ""])(
-      "refuses the transform %j rather than writing another layout",
-      (transform) => {
-         expect(() => partitionKeySql({ column: "c", transform })).toThrow(
-            BadRequestError,
-         );
-      },
-   );
-});
-
-describe("partitionOrderSql", () => {
-   it.each([
-      [[["region", "identity"]], [`"region"`]],
-      [
-         [
-            ["day", "year"],
-            ["category", "identity"],
-         ],
-         [`year("day")`, `"category"`, `"day"`],
-      ],
-      [
-         [
-            ["ts", "month"],
-            ["ts", "day"],
-         ],
-         [`month("ts")`, `day("ts")`, `"ts"`],
-      ],
-      // No scalar `bucket` exists, so a bucket key orders by its column only.
-      [
-         [
-            ["sku", "bucket(16)"],
-            ["region", "identity"],
-         ],
-         [`"region"`, `"sku"`],
-      ],
-   ] as [string[][], string[]][])("orders %j by %j", (keys, terms) => {
-      expect(
-         partitionOrderSql(
-            keys.map(([column, transform]) => ({ column, transform })),
-         ),
-      ).toEqual(terms);
-   });
-});
-
-describe("writePartitionedTable", () => {
-   const recordingSession = () => {
-      const issued: string[] = [];
-      const session = {
-         runSQL: async (sql: string) => {
-            issued.push(sql.trim());
-            return { rows: [] };
-         },
-      } as unknown as IsolatedSessionConnection;
-      return { session, issued };
-   };
-
-   it("creates empty, lays out, then inserts in partition order, in one transaction", async () => {
-      const { session, issued } = recordingSession();
-
-      await writePartitionedTable(session, {
-         quotedTablePath: `"lake"."main"."events"`,
-         selectSQL: `SELECT * FROM "src"."main"."events"`,
-         keys: [
-            { column: "day", transform: "year" },
-            { column: "category", transform: "identity" },
-            { column: "day", transform: "month" },
-         ],
-         createStatement: "CREATE TABLE",
-      });
-
-      const transaction = issued.slice(issued.indexOf("BEGIN TRANSACTION"));
-      expect(transaction[1]).toBe(
-         `CREATE TABLE "lake"."main"."events" AS (SELECT * FROM "src"."main"."events") WITH NO DATA`,
-      );
-      expect(transaction[2]).toBe(
-         `ALTER TABLE "lake"."main"."events" SET PARTITIONED BY (year("day"), "category", month("day"))`,
-      );
-      // Ordered by the keys as DuckLake partitions on them, then by the
-      // transformed column, so a year's categories are not interleaved.
-      expect(transaction[3]).toBe(
-         `INSERT INTO "lake"."main"."events" (SELECT * FROM (\nSELECT * FROM "src"."main"."events"\n) ` +
-            `AS partitioned_build ORDER BY year("day"), "category", month("day"), "day")`,
-      );
-      expect(transaction[4]).toBe("COMMIT");
-      // The bounds are set before the transaction and threads restored after.
-      expect(issued).toContain("SET partitioned_write_flush_threshold = 8192");
-      expect(issued).toContain("SET threads = 1");
-      expect(issued[issued.length - 1]).toBe("RESET threads");
    });
 });
 

@@ -3,8 +3,7 @@
 
 /**
  * Loading a file into a DuckLake destination as a table
- * ({@link loadStorageTable}), copying a table between catalogs for a
- * migration ({@link copyStorageTable}), and applying Parquet objects to a table
+ * ({@link loadStorageTable}), and applying Parquet objects to a table
  * by key under a schema contract ({@link mergeStorageTable}), with the reader
  * SQL and the refusals around them. Read by catalog_admin.ts.
  *
@@ -22,15 +21,10 @@ import {
    ConflictError,
    logInternalFailure,
 } from "../../../errors";
+import { attachDuckLakeReadWrite } from "../../connection";
 import {
-   attachDuckLakeReadOnly,
-   attachDuckLakeReadWrite,
-} from "../../connection";
-import {
-   type PartitionKey,
    recordedCatalogSettings,
    stripTrailingSlashes,
-   tablePartitionKeys,
 } from "../../dialects/ducklake_catalog";
 import { redactStorageUrls } from "../../../pg_helpers";
 import { runInternalSQL } from "../../duckdb_lockdown";
@@ -45,7 +39,6 @@ import {
    lockDownDestinationSession,
    pinSessionToUTC,
    withIsolatedSession,
-   writePartitionedTable,
 } from "./materialization_build_session";
 import { nullSafeKeyMatch } from "./incremental_apply";
 import { quoteIdentifier } from "../../quoting";
@@ -328,149 +321,6 @@ function readerWords(
 }
 
 /**
- * Copies a table from one DuckLake catalog into a table of another (or the
- * same) catalog, both in the same catalog database: a migration's copy, run on
- * the bytes the source catalog already holds.
- *
- * - A source in another catalog is attached read-only and the destination
- *   read-write, each as its own owner; a source within the destination's own
- *   catalog is read through the destination's attach. The rows are rewritten
- *   as the destination's own Parquet, so an encrypted destination stays
- *   encrypted whatever the source is.
- * - The same table guarantees as {@link loadStorageTable}: one DuckLake
- *   transaction, `create` refusing a table that exists (409), a transient
- *   session with the build session's teardown.
- * - A partitioned source (one an earlier release's `partition=` build wrote) is
- *   written with its partition spec and in partition order, and the spec is
- *   returned. A partitioned table copied onto itself is refused (400).
- *   Copied with `replace` onto a table an incremental build manages, the
- *   spec stays until that build's next full refresh, and its deltas into it
- *   run without the copy's memory bounds.
- * - The caller checks that the source exists and that the destination may
- *   hold its rows before calling: this attaches and writes.
- *
- * Exists for one migration (legacy per-organization catalogs into per-database
- * ones); remove it with the `table` source once those catalogs are dropped.
- */
-export async function copyStorageTable(params: {
-   destinationName: string;
-   destinationConnection: ApiConnection;
-   schemaName: string;
-   tableName: string;
-   source: {
-      catalogName: string;
-      connection: ApiConnection;
-      schemaName: string;
-      tableName: string;
-   };
-   mode: "create" | "replace";
-}): Promise<{
-   rowCount: number;
-   columns: { name: string; type: string }[];
-   partitionedBy: PartitionKey[];
-}> {
-   const { destinationName, destinationConnection, source } = params;
-   for (const conn of [destinationConnection, source.connection]) {
-      if (!isCatalogDestination(conn) || !conn.ducklakeConnection) {
-         throw new BadRequestError(
-            "Only a DuckLake catalog is a copy's source or destination.",
-         );
-      }
-   }
-   for (const part of [
-      params.schemaName,
-      params.tableName,
-      source.schemaName,
-      source.tableName,
-   ]) {
-      if (!IDENT.test(part)) {
-         throw new BadRequestError(
-            "Schema and table names must be plain identifiers.",
-         );
-      }
-   }
-   const sameCatalog = source.catalogName === destinationName;
-   // Attached under its own alias, so it never shadows the destination: the
-   // attach is ATTACH OR REPLACE, so a destination catalog named like the alias
-   // would otherwise be replaced by the read-only source.
-   const sourceAlias = sameCatalog
-      ? destinationName
-      : destinationName === COPY_SOURCE_ALIAS
-        ? `${COPY_SOURCE_ALIAS}_2`
-        : COPY_SOURCE_ALIAS;
-
-   return withIsolatedSession(`copy_${destinationName}`, async (session) => {
-      await applyLoadSessionSettings(session);
-      await attachDuckLakeReadWrite(
-         session,
-         destinationName,
-         destinationConnection.ducklakeConnection!,
-      );
-      // The destination's own data path, before the read-only source is
-      // attached: only the catalog written into is created.
-      const destinationPath =
-         destinationConnection.ducklakeConnection?.storage?.bucketUrl;
-      createLocalDataPaths(session, destinationPath ? [destinationPath] : []);
-      if (!sameCatalog) {
-         await attachDuckLakeReadOnly(
-            session,
-            sourceAlias,
-            source.connection.ducklakeConnection!,
-         );
-      }
-      // Confined to the two catalogs' data paths (configured, or recorded by
-      // the attaches) before it reads or writes (duckdb_lockdown.ts).
-      await lockDownDestinationSession(
-         session,
-         [destinationConnection, source.connection].flatMap((conn) => {
-            const dataPath = conn.ducklakeConnection?.storage?.bucketUrl;
-            return dataPath ? [dataPath] : [];
-         }),
-      );
-      const from = [sourceAlias, source.schemaName, source.tableName]
-         .map((part) => quoteIdentifier(part, STORAGE_DIALECT))
-         .join(".");
-      // The copy keeps the source's layout: DuckLake applies a partition spec
-      // only to files written after it is set, so a copy written without it
-      // stays unpartitioned until something rewrites it.
-      const partitionedBy = await tablePartitionKeys(
-         session,
-         sourceAlias,
-         source.connection.ducklakeConnection!.catalog?.metadataSchema,
-         source.schemaName,
-         source.tableName,
-      );
-      if (
-         partitionedBy.length > 0 &&
-         sameCatalog &&
-         fold(source.schemaName) === fold(params.schemaName) &&
-         fold(source.tableName) === fold(params.tableName)
-      ) {
-         // The partitioned write replaces the table empty before it reads the
-         // source, so onto itself it would commit zero rows. DuckDB resolves
-         // names case-insensitively, so `Events` onto `events` is itself too.
-         throw new BadRequestError(
-            `Table '${source.schemaName}.${source.tableName}' is partitioned and cannot ` +
-               "be copied onto itself; copy it to another name.",
-         );
-      }
-      return {
-         ...(await writeTableAs(
-            session,
-            params,
-            from,
-            undefined,
-            partitionedBy,
-         )),
-         partitionedBy,
-      };
-   });
-}
-
-/** The alias a copy attaches its source catalog under. */
-const COPY_SOURCE_ALIAS = "__copy_source";
-
-/**
  * `CREATE [OR REPLACE] TABLE <destination>.<schema>.<table> AS SELECT * FROM
  * <from>` on a session that has the destination attached read-write, with
  * inlining off, and the table's row count and columns after.
@@ -493,7 +343,6 @@ export async function writeTableAs(
    },
    from: string,
    refused?: (error: unknown) => Error | null,
-   partitionedBy: readonly PartitionKey[] = [],
 ): Promise<{ rowCount: number; columns: { name: string; type: string }[] }> {
    const { destinationName, schemaName, tableName } = params;
    // Rows go to Parquet, never into the catalog database: inlining off for this
@@ -505,18 +354,7 @@ export async function writeTableAs(
    const create =
       params.mode === "replace" ? "CREATE OR REPLACE TABLE" : "CREATE TABLE";
    try {
-      if (partitionedBy.length === 0) {
-         await session.runSQL(`${create} ${target} AS SELECT * FROM ${from}`);
-      } else {
-         // Bounded: the writer's memory, not the source's, is what a wide
-         // many-partition insert exhausts.
-         await writePartitionedTable(session, {
-            quotedTablePath: target,
-            selectSQL: `SELECT * FROM ${from}`,
-            keys: partitionedBy,
-            createStatement: create,
-         });
-      }
+      await session.runSQL(`${create} ${target} AS SELECT * FROM ${from}`);
    } catch (error) {
       if (
          params.mode === "create" &&
