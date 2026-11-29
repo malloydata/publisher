@@ -74,11 +74,18 @@ static AdbcStatusCode open_database(struct AdbcDriver* driver, const char* value
     if (err.release) err.release(&err);
   }
   if (reported && reported_len) {
-    reported[0] = '\0';
+    // The ADBC spec says a string option is copied with its terminator, but a
+    // driver may copy only the bytes, so the buffer starts zeroed and is cut at
+    // the length the driver returns. Without this, whatever was on the stack
+    // after the value reads as part of it.
+    memset(reported, 0, reported_len);
     size_t len = reported_len;
-    if (s == ADBC_STATUS_OK && driver->DatabaseGetOption &&
-        driver->DatabaseGetOption(&db, APP_NAME_OPTION, reported, &len, &err) != ADBC_STATUS_OK) {
+    if (s != ADBC_STATUS_OK || !driver->DatabaseGetOption ||
+        driver->DatabaseGetOption(&db, APP_NAME_OPTION, reported, &len, &err) != ADBC_STATUS_OK ||
+        len >= reported_len) {
       reported[0] = '\0';
+    } else {
+      reported[len] = '\0';
     }
   }
   if (driver->DatabaseRelease) driver->DatabaseRelease(&db, &err);
