@@ -1,0 +1,100 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import type { Environment } from "./environment";
+import { EnvironmentStore } from "./environment_store";
+import { installSettings } from "../test_helpers/settings_env";
+import { startedStore } from "../test_helpers/started_store";
+
+/**
+ * A new environment is served only once its version rules are bound. A
+ * publish from a location is always a version, so an environment in the map
+ * with no version rules could only refuse one; and an add whose database
+ * write fails must not leave the environment mapped and unbound until a
+ * restart.
+ */
+
+let restoreSettings: (() => void) | undefined;
+let root: string;
+let store: EnvironmentStore | undefined;
+
+type StoreInternals = {
+   environments: Map<string, Environment>;
+   storageManager: {
+      getRepository(): { getEnvironmentByName(name: string): Promise<unknown> };
+      close(): Promise<void>;
+   };
+};
+
+beforeEach(async () => {
+   root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "environment-add-binding-")),
+   );
+   const server = path.join(root, "server");
+   fs.mkdirSync(server);
+   restoreSettings = installSettings({ env: {}, cwd: server }).restore;
+   store = startedStore(new EnvironmentStore(server));
+   await store.finishedInitialization;
+});
+
+afterEach(async () => {
+   if (store) {
+      for (const environment of store.getLoadedEnvironments()) {
+         await environment.closeAllConnections();
+      }
+      await (store as unknown as StoreInternals).storageManager.close();
+      store = undefined;
+   }
+   restoreSettings?.();
+   restoreSettings = undefined;
+   fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe("adding an environment", () => {
+   it("binds its version rules before it is in the map", async () => {
+      const internals = store as unknown as StoreInternals;
+      const set = internals.environments.set.bind(internals.environments);
+      const boundAtSet: boolean[] = [];
+      internals.environments.set = (name, environment) => {
+         boundAtSet.push(environment.getVersionService() !== null);
+         return set(name, environment);
+      };
+      const added = await store!.addEnvironment({
+         name: "fresh",
+         packages: [],
+         connections: [],
+      });
+      expect(boundAtSet).toEqual([true]);
+      expect(added.getVersionService()).not.toBeNull();
+   });
+
+   it("leaves nothing mapped when its database row cannot be written", async () => {
+      const internals = store as unknown as StoreInternals;
+      const repository = internals.storageManager.getRepository();
+      const original = repository.getEnvironmentByName.bind(repository);
+      repository.getEnvironmentByName = async () => {
+         throw new Error("catalog database unreachable");
+      };
+      try {
+         await expect(
+            store!.addEnvironment({
+               name: "unwritten",
+               packages: [],
+               connections: [],
+            }),
+         ).rejects.toThrow("catalog database unreachable");
+      } finally {
+         repository.getEnvironmentByName = original;
+      }
+      expect(internals.environments.has("unwritten")).toBe(false);
+      expect(
+         store!
+            .getLoadedEnvironments()
+            .map((environment) => environment.getEnvironmentName()),
+      ).not.toContain("unwritten");
+   });
+});

@@ -1729,6 +1729,9 @@ paths:
           hold immutable versions: publishing a version of it is refused with 400.
         - The request's `description`, when sent, is the package's description. Each version
           keeps the `description` from its own publisher.json.
+        - An environment whose version registry is not bound yet (its database row was not
+          written) refuses a publish, and a dry run, with 503 naming the environment. It never
+          installs the package in place instead.
 
         A request without a `location` registers a directory already in the environment as a
         single unversioned package. A

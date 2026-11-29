@@ -15,6 +15,7 @@ import {
    internalErrorToHttpError,
    ServiceUnavailableError,
    InstalledFromLocationError,
+   VersionRegistryUnboundError,
 } from "../errors";
 import { logger } from "../logger";
 import { installSettings } from "../test_helpers/settings_env";
@@ -146,69 +147,6 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
       expect(addPackageToDatabase.called).toBe(false);
    });
 
-   it("location: validation runs inside installPackage's rollback window, not as a controller delete", async () => {
-      // For the location path the tree was freshly downloaded, so validation is
-      // delegated to installPackage (which rolls the swap back on failure). The
-      // controller passes a validator and does NOT call delete/unload itself.
-      const invalidMsg =
-         "Invalid explores entry 'missing.malloy' in publisher.json: file not found";
-      const mockPackage = {
-         formatInvalidExplores: () => invalidMsg,
-         formatInvalidPersistencePolicy: () => "",
-         formatLoadGateText: () => "",
-      };
-      // installPackage mimics the real contract: invoke the validator and, if it
-      // returns a message, throw BadRequestError (after its internal rollback).
-      const installPackage = sinon
-         .stub()
-         .callsFake(
-            async (
-               _name: string,
-               _downloader: unknown,
-               validate?: (pkg: unknown) => string | undefined,
-            ) => {
-               const msg = validate?.(mockPackage);
-               if (msg) throw new BadRequestError(msg);
-               return mockPackage;
-            },
-         );
-      const unloadPackage = sinon.stub().resolves(undefined);
-      const deletePackage = sinon.stub().resolves(undefined);
-      const environment = {
-         getVersionService: () => null,
-         installPackage,
-         unloadPackage,
-         deletePackage,
-      };
-      const getEnvironment = sinon.stub().resolves(environment);
-      const addPackageToDatabase = sinon.stub().resolves(undefined);
-      const environmentStore = fakeOf<PackageAdmin>({
-         publisherConfigIsFrozen: false,
-         getEnvironment,
-         addPackageToDatabase,
-      });
-
-      const controller = new PackageController(
-         environmentStore,
-         testRetrieval(environmentStore),
-      );
-
-      await expect(
-         controller.addPackage("env", {
-            name: "pkg",
-            description: "test",
-            location: "gs://bucket/pkg.zip",
-            explores: ["missing.malloy"],
-         }),
-      ).rejects.toBeInstanceOf(BadRequestError);
-
-      expect(installPackage.calledOnce).toBe(true);
-      expect(typeof installPackage.firstCall.args[2]).toBe("function");
-      expect(deletePackage.called).toBe(false);
-      expect(unloadPackage.called).toBe(false);
-      expect(addPackageToDatabase.called).toBe(false);
-   });
-
    it("persists when explores are valid (no-location)", async () => {
       const mockPackage = {
          formatInvalidExplores: () => "",
@@ -300,53 +238,6 @@ describe("PackageController.addPackage persistence policy validation", () => {
       const environment = {
          getVersionService: () => versionsPublishing(mockPackage),
       };
-      const getEnvironment = sinon.stub().resolves(environment);
-      const addPackageToDatabase = sinon.stub().resolves(undefined);
-      const environmentStore = fakeOf<PackageAdmin>({
-         publisherConfigIsFrozen: false,
-         getEnvironment,
-         addPackageToDatabase,
-      });
-
-      const controller = new PackageController(
-         environmentStore,
-         testRetrieval(environmentStore),
-      );
-
-      await expect(
-         controller.addPackage("env", {
-            name: "pkg",
-            description: "test",
-            location: "gs://bucket/pkg.zip",
-         }),
-      ).rejects.toThrow(cronMsg);
-
-      expect(addPackageToDatabase.called).toBe(false);
-   });
-
-   it("location path: the persistence-policy gate runs inside installPackage's rollback window", async () => {
-      const cronMsg =
-         'materialization.schedule (cron) in publisher.json requires "scope": ' +
-         '"version".';
-      const mockPackage = {
-         formatInvalidExplores: () => "",
-         formatInvalidPersistencePolicy: () => cronMsg,
-         formatLoadGateText: () => "",
-      };
-      const installPackage = sinon
-         .stub()
-         .callsFake(
-            async (
-               _name: string,
-               _downloader: unknown,
-               validate?: (pkg: unknown) => string | undefined,
-            ) => {
-               const msg = validate?.(mockPackage);
-               if (msg) throw new BadRequestError(msg);
-               return mockPackage;
-            },
-         );
-      const environment = { getVersionService: () => null, installPackage };
       const getEnvironment = sinon.stub().resolves(environment);
       const addPackageToDatabase = sinon.stub().resolves(undefined);
       const environmentStore = fakeOf<PackageAdmin>({
@@ -1355,115 +1246,6 @@ describe("PackageController.addPackage manifestLocation", () => {
       expect(versions.publish.secondCall.args[2].manifestLocation).toBeNull();
    });
 
-   it("a null manifestLocation is not forwarded into the install", async () => {
-      // A fresh install serves live already. Forwarded, a null would take the
-      // revert-to-live branch and recompile every model a second time inside
-      // the install's lock hold, and write `manifestLocation: null` to disk.
-      const installPackage = sinon.stub().resolves(installedPackage);
-      const controller = addPackageController({ installPackage });
-
-      await controller.addPackage("env", {
-         name: "pkg",
-         location: "gs://bucket/pkg___1.0.0.zip",
-         manifestLocation: null,
-      });
-
-      expect(installPackage.firstCall.args[3]).toEqual({
-         update: { location: "gs://bucket/pkg___1.0.0.zip" },
-      });
-   });
-
-   it("a publish with a location binds the body's manifestLocation as part of the install", async () => {
-      // The downloaded tree's publisher.json does not carry the manifest the
-      // orchestrator computed, so the body is the only place it arrives. Left
-      // unapplied, the package came up unbound and was fully reloaded by the
-      // next drift check.
-      const installPackage = sinon.stub().resolves({
-         formatInvalidExplores: () => "",
-         formatInvalidPersistencePolicy: () => "",
-         formatLoadGateText: () => "",
-      });
-      const environment = { getVersionService: () => null, installPackage };
-      const environmentStore = fakeOf<PackageAdmin>({
-         publisherConfigIsFrozen: false,
-         getEnvironment: sinon.stub().resolves(environment),
-         addPackageToDatabase: sinon.stub().resolves(undefined),
-      });
-      const controller = new PackageController(
-         environmentStore,
-         testRetrieval(environmentStore),
-      );
-
-      await controller.addPackage("env", {
-         name: "pkg",
-         location: "gs://bucket/pkg___1.0.0.zip",
-         manifestLocation: "gs://bucket/pkg___1.0.0.manifest.json",
-      });
-
-      expect(installPackage.calledOnce).toBe(true);
-      expect(installPackage.firstCall.args[3]).toEqual({
-         update: {
-            location: "gs://bucket/pkg___1.0.0.zip",
-            manifestLocation: "gs://bucket/pkg___1.0.0.manifest.json",
-         },
-      });
-   });
-
-   it("an admission refusal is answered, not recorded as a load failure", async () => {
-      // The refusal is this request's answer; the caller places the package
-      // elsewhere. Recorded, it would sit in /status's load errors until this
-      // server next loaded that package, which it may never do. A failure of
-      // the server's own (any other 5xx) is still recorded.
-      const recordPackageAddFailure = sinon.stub();
-      const refused = sinon
-         .stub()
-         .rejects(new PackageAdmissionRefusedError("under memory pressure"));
-      const refusing = addPackageController({
-         installPackage: refused,
-         recordPackageAddFailure,
-      });
-      await expect(
-         refusing.addPackage("env", {
-            name: "pkg",
-            location: "gs://bucket/pkg___1.0.0.zip",
-         }),
-      ).rejects.toBeInstanceOf(ServiceUnavailableError);
-      expect(recordPackageAddFailure.called).toBe(false);
-
-      // Any other 5xx is the server's own problem and is recorded, including
-      // a worker-pool failure that is also a ServiceUnavailableError: its
-      // message carries the cause (an errno) an operator has to fix.
-      const failing = addPackageController({
-         installPackage: sinon.stub().rejects(new Error("bucket unreachable")),
-         recordPackageAddFailure,
-      });
-      await expect(
-         failing.addPackage("env", {
-            name: "pkg",
-            location: "gs://bucket/pkg___1.0.0.zip",
-         }),
-      ).rejects.toThrow("bucket unreachable");
-      expect(recordPackageAddFailure.calledOnce).toBe(true);
-
-      const workerPool = addPackageController({
-         installPackage: sinon
-            .stub()
-            .rejects(
-               new ServiceUnavailableError(
-                  "Package-load worker pool unavailable: EACCES: permission denied",
-               ),
-            ),
-         recordPackageAddFailure,
-      });
-      await expect(
-         workerPool.addPackage("env", {
-            name: "pkg",
-            location: "gs://bucket/pkg___1.0.0.zip",
-         }),
-      ).rejects.toBeInstanceOf(ServiceUnavailableError);
-      expect(recordPackageAddFailure.calledTwice).toBe(true);
-   });
-
    it("a versioned publish: an admission refusal is answered, not recorded as a load failure", async () => {
       // The refusal is this request's answer; the caller places the package
       // elsewhere. Recorded, it would sit in /status's load errors until this
@@ -1589,7 +1371,7 @@ describe("PackageController.updatePackage on a versioned package", () => {
    });
 });
 
-describe("PackageController.addPackage with package versioning off or on", () => {
+describe("PackageController.addPackage from a location", () => {
    const installedPackage = {
       formatInvalidExplores: () => "",
       formatInvalidPersistencePolicy: () => "",
@@ -1614,6 +1396,19 @@ describe("PackageController.addPackage with package versioning off or on", () =>
          testRetrieval(environmentStore),
       );
    }
+
+   it("refuses a location publish with 503 when the environment's version registry is not bound, never installing in place", async () => {
+      const installPackage = sinon.stub().resolves(installedPackage);
+      const error = await controllerWith(null as never, installPackage)
+         .addPackage("env", { name: "pkg", location: "gs://bucket/pkg.zip" })
+         .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(VersionRegistryUnboundError);
+      expect((error as Error).message).toContain("Environment env");
+      expect(
+         internalErrorToHttpError(error as Error, { log: false }).status,
+      ).toBe(503);
+      expect(installPackage.called).toBe(false);
+   });
 
    it("publishes a version even where PUBLISHER_PACKAGE_VERSIONING=off is still set", async () => {
       // The retired setting is not read: nothing turns versioning off.
@@ -1810,7 +1605,7 @@ describe("PackageController.dryRunPackage", () => {
    /** A controller whose environment answers a dry run with `answer`. */
    function controllerWith(
       answer: (options: DryRunOptions) => Promise<unknown>,
-      { frozen = false, versioned = false } = {},
+      { frozen = false, versioned = true } = {},
    ) {
       const seen: DryRunOptions[] = [];
       const environment = {
@@ -1867,7 +1662,7 @@ describe("PackageController.dryRunPackage", () => {
          warnings: [],
          location: "gs://bucket/pkg.zip",
       });
-      expect(seen[0].readVersion).toBe(false);
+      expect(seen[0].readVersion).toBe(true);
    });
 
    // ms2data/service#7090: what a publish would build and serve.
@@ -1931,6 +1726,22 @@ describe("PackageController.dryRunPackage", () => {
          manifestLocation: "gs://bucket/manifest.json",
       });
       expect(seen).toHaveLength(1);
+   });
+
+   it("answers 503 naming the environment when its version registry is not bound, loading nothing", async () => {
+      const { controller, seen } = controllerWith(
+         async (options) => options.describe(loadedPackage, undefined),
+         { versioned: false },
+      );
+      const error = await controller
+         .dryRunPackage("env", body)
+         .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(VersionRegistryUnboundError);
+      expect((error as Error).message).toContain("Environment env");
+      expect(
+         internalErrorToHttpError(error as Error, { log: false }).status,
+      ).toBe(503);
+      expect(seen).toHaveLength(0);
    });
 
    it("reads a version even where PUBLISHER_PACKAGE_VERSIONING=off is still set", async () => {
