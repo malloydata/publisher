@@ -5,6 +5,7 @@ import { describe, expect, it } from "bun:test";
 import {
    compatible,
    contractColumn,
+   contractDefect,
    contractDigest,
    declaredMoves,
    deriveContract,
@@ -210,7 +211,7 @@ describe("deriveContract", () => {
          deriveContract({
             tier: "storage",
             stored: stored([name]),
-            stackedOn: "equality",
+            stackedOn: { compare: "equality", from: "read" },
          }).columns[0].compare,
       ).toBe("equality");
    });
@@ -308,6 +309,39 @@ describe("deriveContract", () => {
          producer: "0.0.0",
       });
       expect(parseContract(JSON.parse(JSON.stringify(c)))).toEqual(c);
+   });
+});
+
+describe("contractDefect", () => {
+   it("names the check a contract failed, and nothing for one the reader reads", () => {
+      expect(contractDefect(undefined)).toBe("it is absent");
+      expect(contractDefect(null)).toBe("it is absent");
+      expect(contractDefect("{not json")).toBe(
+         "it is text that does not parse as JSON",
+      );
+      expect(contractDefect([one])).toBe("it is an array, not an object");
+      expect(contractDefect(3)).toBe("it is a number, not an object");
+      expect(contractDefect({ columns: [] })).toBe("it has no version (`v`)");
+      expect(contractDefect({ ...one, v: "1" })).toBe(
+         "its version (`v`) is a string, not a number",
+      );
+      expect(contractDefect({ ...one, v: null })).toBe(
+         "its version (`v`) is null, not a number",
+      );
+      expect(contractDefect({ ...one, v: {} })).toBe(
+         "its version (`v`) is an object, not a number",
+      );
+      expect(contractDefect({ ...one, v: [1] })).toBe(
+         "its version (`v`) is an array, not a number",
+      );
+      expect(contractDefect(one)).toBeUndefined();
+      expect(contractDefect(JSON.stringify(one))).toBeUndefined();
+      // Exactly when the reader reads none.
+      for (const raw of [undefined, "{x", [one], { columns: [] }, one]) {
+         expect(contractDefect(raw) === undefined).toBe(
+            parseContract(raw) !== undefined,
+         );
+      }
    });
 });
 

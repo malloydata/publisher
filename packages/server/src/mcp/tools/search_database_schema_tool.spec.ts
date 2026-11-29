@@ -19,7 +19,40 @@ const fakeController = {
       controllerCalls.push("listTables");
       return tablesResult;
    },
+   async getTable(...args: unknown[]) {
+      controllerCalls.push("getTable");
+      metadataArgs.push(args);
+      if (metadataResult instanceof Error) throw metadataResult;
+      return metadataResult;
+   },
+   async getTableStats(...args: unknown[]) {
+      controllerCalls.push("getTableStats");
+      statsArgs.push(args);
+      return statsResult;
+   },
 } as unknown as ConnectionController;
+const metadataArgs: unknown[][] = [];
+const statsArgs: unknown[][] = [];
+let metadataResult: unknown = {
+   resource: "sales.customers",
+   source: "{}",
+   method: "catalog",
+   asOf: "2026-11-28T00:00:00.000Z",
+   columns: [
+      { name: "x", type: "int", nativeType: "integer", collation: null },
+   ],
+   defaultCollation: "binary",
+};
+const statsResult = {
+   status: "answered",
+   resource: "sales.customers",
+   method: "catalog",
+   asOf: "2026-11-28T00:00:00.000Z",
+   rowCount: 12,
+   rowCountBand: { low: 10, high: 12 },
+   bytes: 8192,
+   lastModified: null,
+};
 import type { ConnectionController } from "../../controller/connection.controller";
 import type { EnvironmentStore } from "../../service/environment_store";
 import { EnvironmentNotFoundError } from "../../errors";
@@ -31,13 +64,17 @@ import {
    registerSearchDatabaseSchemaTool,
 } from "./search_database_schema_tool";
 import { testRetrieval } from "../../test_helpers/test_retrieval";
+import type { QuerySlots } from "../../query_concurrency";
 
 type Handler = (params: Record<string, unknown>) => Promise<{
    isError?: boolean;
    content: Array<{ resource: { text: string } }>;
 }>;
 
-function captureHandler(store: Partial<EnvironmentStore>): Handler {
+function captureHandler(
+   store: Partial<EnvironmentStore>,
+   querySlots?: QuerySlots,
+): Handler {
    let handler: Handler | undefined;
    const fakeServer = {
       registerTool: (_name: string, _config: unknown, h: Handler) => {
@@ -49,6 +86,7 @@ function captureHandler(store: Partial<EnvironmentStore>): Handler {
       store as EnvironmentStore,
       fakeController,
       testRetrieval(store as EnvironmentStore),
+      querySlots,
    );
    if (!handler) throw new Error("handler was not registered");
    return handler;
@@ -384,6 +422,100 @@ describe("tiers 3, 4 and 5 through the handler", () => {
       );
       expect(payload.tables[0].tableName).toBe("customers");
       expect(admitted).toEqual(["examples"]);
+   });
+
+   it("tier 5 adds the columns' collations and the table's stats", async () => {
+      tablesResult = [
+         { resource: "sales.customers", columns: [{ name: "x", type: "int" }] },
+      ];
+      metadataArgs.length = 0;
+      const payload = parse(
+         await captureHandler(store())({
+            ...base,
+            schemaName: "sales",
+            tableName: "customers",
+         }),
+      );
+      expect(payload.tables[0].columns[0]).toEqual({
+         name: "x",
+         type: "int",
+         nativeType: "integer",
+         collation: null,
+      });
+      expect(payload.tables[0].defaultCollation).toBe("binary");
+      expect(payload.tables[0].stats).toMatchObject({
+         method: "catalog",
+         rowCount: 12,
+         rowCountBand: { low: 10, high: 12 },
+      });
+      // Read for the table the listing resolved, by its resource.
+      expect(metadataArgs[0].slice(1, 4)).toEqual([
+         base.connectionName,
+         "sales",
+         "sales.customers",
+      ]);
+      // Read with the collations included.
+      expect(metadataArgs[0][6]).toEqual({ include: new Set(["collations"]) });
+      // Never counts rows here: the stats route counts on request.
+      expect(statsArgs.at(-1)?.[6]).toEqual({ countRows: false });
+   });
+
+   it("tier 5 holds a query slot for each metadata read", async () => {
+      tablesResult = [
+         { resource: "sales.customers", columns: [{ name: "x", type: "int" }] },
+      ];
+      const events: string[] = [];
+      const slots = {
+         tryAcquire: (label: string) => {
+            events.push(`acquire ${label}`);
+            return { release: () => events.push("release") };
+         },
+      } as unknown as QuerySlots;
+      await captureHandler(
+         store(),
+         slots,
+      )({
+         ...base,
+         schemaName: "sales",
+         tableName: "customers",
+      });
+      expect(events).toEqual([
+         "acquire mcp:searchDatabaseSchema",
+         "release",
+         "acquire mcp:searchDatabaseSchema",
+         "release",
+      ]);
+   });
+
+   it("tier 5 still answers when the metadata read fails, and says so", async () => {
+      tablesResult = [
+         { resource: "sales.customers", columns: [{ name: "x", type: "int" }] },
+      ];
+      const saved = metadataResult;
+      metadataResult = new Error("catalog unreachable at 10.0.0.5");
+      try {
+         const payload = parse(
+            await captureHandler(store())({
+               ...base,
+               schemaName: "sales",
+               tableName: "customers",
+            }),
+         );
+         expect(payload.tables[0].tableName).toBe("customers");
+         expect(payload.tables[0].columns[0]).toEqual({
+            name: "x",
+            type: "int",
+         });
+         expect(payload.tables[0].defaultCollation).toBeUndefined();
+         expect(payload.tables[0].stats.rowCount).toBe(12);
+         expect(payload.warnings.join(" ")).toContain(
+            "columns' collations of sales.customers did not read",
+         );
+         // A driver's text never reaches the warning.
+         expect(payload.warnings.join(" ")).not.toContain("10.0.0.5");
+      } finally {
+         metadataResult = saved;
+      }
    });
 
    // The filter runs client-side over a listing, so its case sensitivity is

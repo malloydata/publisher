@@ -13,6 +13,7 @@ import {
    Settings,
    type SettingKey,
 } from ".";
+import { namesOf } from "./settings";
 import {
    BooleanType,
    EnumType,
@@ -49,6 +50,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    useBundledDefault: "PUBLISHER_USE_BUNDLED_DEFAULT",
    initializeStorage: "PUBLISHER_INITIALIZE_STORAGE",
    watchEnvironments: "PUBLISHER_WATCH_ENVIRONMENTS",
+   check: "PUBLISHER_CHECK",
+   checkFailOnWarnings: "PUBLISHER_CHECK_FAIL_ON_WARNINGS",
    "mcp.port": "PUBLISHER_MCP_PORT",
    "mcp.host": "PUBLISHER_MCP_HOST",
    "mcp.corsOrigins": "PUBLISHER_MCP_CORS_ORIGINS",
@@ -96,6 +99,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
       "PUBLISHER_PERSIST_COLLISION_ENFORCEMENT_ENABLED",
    "materialize.enabled": "PUBLISHER_MATERIALIZE_ENABLED",
    "materialize.gatedSources": "PUBLISHER_MATERIALIZE_GATED_SOURCES",
+   "materialize.simulate": "PUBLISHER_MATERIALIZE_SIMULATE",
    "materialization.schedulerEnabled":
       "PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED",
    "materialization.schedulerIntervalMs":
@@ -157,6 +161,8 @@ const DESIGN_FLAGS: Partial<Record<SettingKey, string>> = {
    config: "--config",
    initializeStorage: "--initialize-storage",
    watchEnvironments: "--watch-environments",
+   check: "--check",
+   checkFailOnWarnings: "--check-fail-on-warnings",
    "mcp.port": "--mcp-port",
    "mcp.configFileEnabled": "--mcp-config-file-enabled",
    "mcp.includeHiddenFilesAndSources": "--mcp-include-hidden-files-and-sources",
@@ -214,8 +220,9 @@ describe("the registry", () => {
          if (entry.secret || entry.noFlag) {
             expect(entry.aliases.flags ?? []).toEqual([]);
          }
-         if (entry.kind === "launch") {
+         if (entry.kind === "launch" || entry.fileForbidden) {
             expect(entry.aliases.file ?? []).toEqual([]);
+            expect(namesOf(entry).file, entry.key).toEqual([]);
          }
          if (entry.kind === "structured") {
             expect(entry.aliases.env ?? []).toEqual([]);
@@ -566,6 +573,24 @@ describe("step 1's rules", () => {
       );
    });
 
+   it("ignores a setting the file must not carry, says so, and reads it from a variable", () => {
+      const [message] = warningsFor({
+         file: { materialize: { simulate: true } },
+      });
+      expect(message).toEndWith(
+         "is a variable or a flag only (PUBLISHER_MATERIALIZE_SIMULATE, --materialize-simulate).",
+      );
+      withSettings({ file: { materialize: { simulate: true } } }, () => {
+         expect(settings.get("materialize.simulate")).toBe(false);
+      });
+      withSettings({ env: { PUBLISHER_MATERIALIZE_SIMULATE: "true" } }, () => {
+         expect(settings.get("materialize.simulate")).toBe(true);
+      });
+      withSettings({ argv: ["--materialize-simulate"] }, () => {
+         expect(settings.get("materialize.simulate")).toBe(true);
+      });
+   });
+
    it("leaves a structured setting's own keys to its parser", () => {
       expect(
          warningsFor({
@@ -785,7 +810,9 @@ describe("step 2: the derived names", () => {
    });
 
    it("reads every setting but a launch setting from its key in the file", () => {
-      for (const entry of named.filter((entry) => entry.kind !== "launch")) {
+      for (const entry of named.filter(
+         (entry) => entry.kind !== "launch" && !entry.fileForbidden,
+      )) {
          const { json, value } = sample(entry);
          const file: Record<string, unknown> = {};
          let node = file;
@@ -839,7 +866,9 @@ describe("step 2: the derived names", () => {
                });
             }
          }
-         if (entry.kind === "launch" || entry.secret) continue;
+         if (entry.kind === "launch" || entry.fileForbidden || entry.secret) {
+            continue;
+         }
          const file: Record<string, unknown> = {};
          let node = file;
          const parts = entry.key.split(".");

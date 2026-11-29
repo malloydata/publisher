@@ -11,6 +11,10 @@
 
 import type { Connection } from "@malloydata/malloy";
 import { runAsInternalStatement } from "../../../duckdb_lockdown";
+import {
+   bigqueryTableGet,
+   type BigQueryTableResource,
+} from "../../../bigquery_table_get";
 import type { Collation } from "../../domain/collation";
 
 export type { Collation };
@@ -48,6 +52,16 @@ export interface CatalogIO {
     * project is not resolved yet) and its location, lower-cased.
     */
    jobContext(): { projects: string[]; location: string | undefined };
+   /**
+    * BigQuery: `tables.get` of the table `parts` names, through the client
+    * the connection holds (`service/bigquery_table_get.ts`), which needs
+    * only `bigquery.tables.get`, so an account refused a dataset's
+    * `INFORMATION_SCHEMA` may still read it; `bigqueryTableGetColumns`
+    * (`domain/collation.ts`) reads its answer with the identities the
+    * catalog reads give. The collation verdicts read the catalog and do not
+    * call it. Absent on a stand-in I/O.
+    */
+   tableGet?(parts: readonly string[]): Promise<BigQueryTableResource>;
 }
 
 /** One dialect's collation reads, each through a {@link CatalogIO}. */
@@ -361,6 +375,7 @@ export function catalogIO(connection: Connection): CatalogIO {
          }
          return [...locations];
       },
+      tableGet: (parts) => bigqueryTableGet(connection, parts),
       jobContext() {
          const c = connection as unknown as {
             projectId?: unknown;

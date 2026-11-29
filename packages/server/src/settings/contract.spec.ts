@@ -704,6 +704,45 @@ export const CONTRACT: Record<string, Case[]> = {
       },
    ],
 
+   check: [
+      { name: "unset", expect: value(false) },
+      { name: "--check", argv: ["--check"], expect: value(true) },
+      {
+         name: "PUBLISHER_CHECK",
+         env: { PUBLISHER_CHECK: "true" },
+         expect: value(true),
+      },
+      {
+         name: "--no-check wins over the variable",
+         env: { PUBLISHER_CHECK: "true" },
+         argv: ["--no-check"],
+         expect: value(false),
+      },
+      {
+         name: "not a boolean fails",
+         env: { PUBLISHER_CHECK: "maybe" },
+         expect: fails("PUBLISHER_CHECK"),
+      },
+      {
+         name: "not read from the file",
+         file: { check: true },
+         expect: warned(false, "it decides which file is read"),
+      },
+   ],
+   checkFailOnWarnings: [
+      { name: "unset", expect: value(false) },
+      {
+         name: "--check-fail-on-warnings",
+         argv: ["--check-fail-on-warnings"],
+         expect: value(true),
+      },
+      {
+         name: "PUBLISHER_CHECK_FAIL_ON_WARNINGS",
+         env: { PUBLISHER_CHECK_FAIL_ON_WARNINGS: "true" },
+         expect: value(true),
+      },
+   ],
+
    // ── mcp ───────────────────────────────────────────────────────────────
    "mcp.port": [
       { name: "unset", expect: value(4040) },
@@ -1688,6 +1727,35 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "not a boolean",
          env: { PUBLISHER_MATERIALIZE_GATED_SOURCES: "sometimes" },
          expect: fails("PUBLISHER_MATERIALIZE_GATED_SOURCES"),
+      },
+   ],
+   "materialize.simulate": [
+      { name: "unset", expect: value(false) },
+      {
+         name: "PUBLISHER_MATERIALIZE_SIMULATE",
+         env: { PUBLISHER_MATERIALIZE_SIMULATE: "true" },
+         expect: value(true),
+      },
+      {
+         name: "--materialize-simulate",
+         argv: ["--materialize-simulate"],
+         expect: value(true),
+      },
+      {
+         name: "--no-materialize-simulate over the variable",
+         env: { PUBLISHER_MATERIALIZE_SIMULATE: "true" },
+         argv: ["--no-materialize-simulate"],
+         expect: value(false),
+      },
+      {
+         name: "in the file: ignored",
+         file: { materialize: { simulate: true } },
+         expect: warned(false, "it is a variable or a flag only"),
+      },
+      {
+         name: "not a boolean",
+         env: { PUBLISHER_MATERIALIZE_SIMULATE: "sometimes" },
+         expect: fails("PUBLISHER_MATERIALIZE_SIMULATE"),
       },
    ],
    "persist.collisionEnforcementEnabled": [

@@ -177,6 +177,9 @@ export type ErrorReason =
    // 409: a create-only report write found a file at the path; another name
    // may be free.
    | "FILE_EXISTS"
+   // 409: simulated materialization is on (`materialize.simulate`), so the
+   // server makes no materialization write; a restart without it does.
+   | "SIMULATION_ACTIVE"
    // 502: the database answered with fewer rows than it reported, and no row
    // limit cut them (a BigQuery results page cut at its byte size).
    | "RESULT_TRUNCATED"
@@ -1274,6 +1277,60 @@ export class SchemaIncompatibleError extends Error {
 }
 
 /**
+ * A chained build compares strings over a stored upstream whose table records
+ * no column contract (built before contracts were recorded), so it cannot
+ * tell whether the destination compares those strings as the source does.
+ * The source fails with SourceFailure code `upstream_contract_insufficient`
+ * (non-terminal, not a refusal), naming the upstreams to rebuild in
+ * `staleUpstreams`; once they are rebuilt, it builds.
+ */
+export class UpstreamContractInsufficientError extends Error {
+   get kind(): "upstream_contract_insufficient" {
+      return "upstream_contract_insufficient";
+   }
+
+   /** The SourceFailure `code`. */
+   readonly code = "upstream_contract_insufficient";
+
+   constructor(
+      message: string,
+      /** The upstreams to rebuild, by content address (`sourceEntityId`). */
+      readonly staleUpstreams: readonly string[],
+   ) {
+      super(message);
+      this.name = "UpstreamContractInsufficientError";
+   }
+}
+
+/**
+ * A chained build compares a string over a stored upstream whose column
+ * contract records it compared unlike live only as the fallback of a catalog
+ * read that did not complete when that upstream was built (`compareFrom:
+ * unread`, or such a verdict recorded by a release before 0.18.5, before
+ * `compareFrom` was recorded). The source fails with SourceFailure code
+ * `upstream_contract_unread` (non-terminal, not a refusal), naming the
+ * upstreams to rebuild in `staleUpstreams`; a rebuild reads the catalog
+ * again, and once it records a verdict the build can use, it builds.
+ */
+export class UpstreamContractUnreadError extends Error {
+   get kind(): "upstream_contract_unread" {
+      return "upstream_contract_unread";
+   }
+
+   /** The SourceFailure `code`. */
+   readonly code = "upstream_contract_unread";
+
+   constructor(
+      message: string,
+      /** The upstreams to rebuild, by content address (`sourceEntityId`). */
+      readonly staleUpstreams: readonly string[],
+   ) {
+      super(message);
+      this.name = "UpstreamContractUnreadError";
+   }
+}
+
+/**
  * The config file exists but cannot be read (malformed JSON, a rejected shape,
  * an unset `${VAR}`). Unlike an absent file, which falls back to the bundled
  * default, this must not degrade to serving nothing while reporting healthy.
@@ -1331,6 +1388,26 @@ export class FrozenConfigError extends Error {
       message = `Publisher config can't be updated when ${PUBLISHER_CONFIG_NAME} has { "frozenConfig": true }`,
    ) {
       super(message);
+   }
+}
+
+/**
+ * A materialization write refused because simulated materialization is on
+ * (`materialize.simulate`): 409 `SIMULATION_ACTIVE`. A simulating server is an
+ * authoring server and makes no materialization write on any path, so the
+ * request fails the same way until the server restarts without it.
+ */
+export class SimulationActiveError extends Error {
+   get kind(): "simulation_active" {
+      return "simulation_active";
+   }
+
+   /** `action` names the write as a gerund phrase ("deleting a version"). */
+   constructor(readonly action: string) {
+      super(
+         `${action.charAt(0).toUpperCase()}${action.slice(1)} is refused while simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE): this server makes no materialization write. To make it, restart the server with --no-materialize-simulate.`,
+      );
+      this.name = "SimulationActiveError";
    }
 }
 
@@ -1406,9 +1483,12 @@ export class AccessDeniedError extends Error {
    static inheritedFilterUnverified(
       source: string,
       reason: InheritedFilterReason,
+      /** `access_filter`: a row-level gate's condition the model's own text rebinds. */
+      kind: "where" | "access_filter" = "where",
    ): AccessDeniedError {
+      const what = kind === "where" ? "a where:" : "a row-level access filter";
       return new AccessDeniedError(
-         `Access denied for source "${source}": a where: it inherits from a source it is built from could not be verified here (${INHERITED_FILTER_WHY[reason]}; reason: ${reason}). This is not a permission rule: the model's author can find the filter and the source that declares it in the server log.`,
+         `Access denied for source "${source}": ${what} it inherits from a source it is built from could not be verified here (${INHERITED_FILTER_WHY[reason]}; reason: ${reason}). This is not a permission rule: the model's author can find the filter and the source that declares it in the server log.`,
          { source, gate: "row_filter", inheritedFilter: reason },
       );
    }
@@ -1421,7 +1501,9 @@ const INHERITED_FILTER_WHY: Record<InheritedFilterReason, string> = {
    unrecorded_join: "it reads through a join whose inputs are not recorded",
    unresolved_declaration:
       "the source that declares it could not be found from this model",
-   resolution_bound: "it is nested past the depth the check follows",
+   resolution_bound:
+      "it is nested past the depth the check follows, or its proof leads back to itself",
+   check_failed: "the check itself failed unexpectedly",
 };
 
 /**
@@ -1897,9 +1979,12 @@ interface ErrorByKind {
    chained_shape_not_carried: ChainedShapeNotCarriedError;
    contract_capture_failed: ContractCaptureFailedError;
    schema_incompatible: SchemaIncompatibleError;
+   upstream_contract_insufficient: UpstreamContractInsufficientError;
+   upstream_contract_unread: UpstreamContractUnreadError;
    publisher_config: PublisherConfigError;
    server_configuration: ServerConfigurationError;
    frozen_config: FrozenConfigError;
+   simulation_active: SimulationActiveError;
    access_denied: AccessDeniedError;
    query_compile: QueryCompileError;
    not_queryable: NotQueryableError;
@@ -1990,9 +2075,12 @@ const ERROR_CLASSES: {
    chained_shape_not_carried: ChainedShapeNotCarriedError,
    contract_capture_failed: ContractCaptureFailedError,
    schema_incompatible: SchemaIncompatibleError,
+   upstream_contract_insufficient: UpstreamContractInsufficientError,
+   upstream_contract_unread: UpstreamContractUnreadError,
    publisher_config: PublisherConfigError,
    server_configuration: ServerConfigurationError,
    frozen_config: FrozenConfigError,
+   simulation_active: SimulationActiveError,
    access_denied: AccessDeniedError,
    query_compile: QueryCompileError,
    not_queryable: NotQueryableError,
@@ -2248,6 +2336,17 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: { advice: "internal" },
    },
    frozen_config: { status: 403, mcp: { advice: "internal" } },
+   simulation_active: {
+      status: 409,
+      reason: "SIMULATION_ACTIVE",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient: the server runs simulated materialization, which makes no materialization write, so retrying fails the same way.",
+            "Simulation is for authoring; a real build, drop or manifest binding needs a server started without it (--no-materialize-simulate).",
+         ],
+      },
+   },
    access_denied: {
       status: 403,
       // Every gate 403, a gate that could not be decided included: the caller
@@ -2561,6 +2660,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    chained_shape_not_carried: UNHANDLED,
    contract_capture_failed: UNHANDLED,
    schema_incompatible: UNHANDLED,
+   upstream_contract_insufficient: UNHANDLED,
+   upstream_contract_unread: UNHANDLED,
    publisher_config: UNHANDLED,
    write_verify: UNHANDLED,
    unknown: UNHANDLED,

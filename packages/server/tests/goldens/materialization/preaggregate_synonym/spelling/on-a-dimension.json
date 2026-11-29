@@ -1,0 +1,8 @@
+{
+  "rollups": [],
+  "refused": [],
+  "gate": [
+    "m.malloy: `cat` on `orders` carries `#@ preaggregate`, but it is a dimension, not a measure. Dimensions are named in a measure's `grain=`; annotate the measure you want pre-aggregated and list `cat` in its grain. [rollup-not-a-measure]"
+  ],
+  "findings": []
+}

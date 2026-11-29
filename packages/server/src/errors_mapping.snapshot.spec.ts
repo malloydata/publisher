@@ -15,6 +15,8 @@ import {
    ChainedShapeNotCarriedError,
    ContractCaptureFailedError,
    SchemaIncompatibleError,
+   UpstreamContractInsufficientError,
+   UpstreamContractUnreadError,
    ChainedUpstreamMissingError,
    CompileRefusedError,
    ConflictError,
@@ -32,6 +34,7 @@ import {
    DryRunCapacityError,
    EnvironmentNotFoundError,
    FrozenConfigError,
+   SimulationActiveError,
    internalErrorToHttpError,
    InvalidArgumentError,
    InvalidModelPathError,
@@ -382,6 +385,22 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "UpstreamContractInsufficientError",
+      () =>
+         new UpstreamContractInsufficientError(
+            "'web_sessions' compares strings over its stored upstreams, and the table of 'ga4_events' records none",
+            ["abc123"],
+         ),
+   ],
+   [
+      "UpstreamContractUnreadError",
+      () =>
+         new UpstreamContractUnreadError(
+            "'web_sessions' compares 'permission', which the table of 'ga4_events' records as compared unlike live only because its build's catalog read did not complete",
+            ["abc123"],
+         ),
+   ],
+   [
       "PublisherConfigError",
       () =>
          new PublisherConfigError(
@@ -394,6 +413,10 @@ const CASES: Array<[string, () => unknown]> = [
       () => new ServerConfigurationError("credentials path is a directory"),
    ],
    ["FrozenConfigError", () => new FrozenConfigError()],
+   [
+      "SimulationActiveError",
+      () => new SimulationActiveError("creating a materialization"),
+   ],
    ["AccessDeniedError", () => new AccessDeniedError("access refused")],
    [
       "AccessDeniedError row filter",

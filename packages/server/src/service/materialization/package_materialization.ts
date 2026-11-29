@@ -61,6 +61,7 @@ import {
    getPersistStorageMode,
 } from "../../config";
 import { logger } from "../../logger";
+import { callerVisibleText } from "../../package_relative_text";
 import {
    recordIncompatibleDetected,
    recordSourceBound,
@@ -69,6 +70,14 @@ import {
 } from "../../materialization_metrics";
 import { errorCodeOf } from "../../error_code";
 import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
+import {
+   materializationDigest,
+   materializationSummary,
+   type MaterializationDigest,
+   type MaterializationItem,
+   type MaterializationSummary,
+   type MaterializationSummaryInput,
+} from "./materialization_summary";
 import type { Model } from "../model";
 import type { PackageModelPolicy } from "../model_policy";
 import type { BuildPlanPackage } from "./plan/build_plan";
@@ -229,6 +238,9 @@ export interface PackageMaterializationOwner {
 }
 
 /** The facade as `Package.materialization()` hands it out: without the plan's state. */
+/** How long a `/status` digest is reused while what it reads stands. */
+const DIGEST_TTL_MS = 5_000;
+
 export type PackageMaterializationView = Omit<PackageMaterialization, "plan">;
 
 export class PackageMaterialization {
@@ -371,6 +383,30 @@ export class PackageMaterialization {
     * a later clear leaves the version live, not back on this server's store.
     */
    private hostOwned = false;
+   /**
+    * Simulated materialization serves this package: its tables are
+    * predicted, never built ({@link markSimulated}).
+    */
+   private simulated = false;
+   /**
+    * Simulated materialization left this package's `manifestLocation`
+    * unbound and unfetched, so it serves live
+    * ({@link markManifestSkippedUnderSimulation}).
+    */
+   private manifestSkippedUnderSimulation = false;
+   /**
+    * The sources this server's builds last failed, by sourceEntityId, with
+    * why: each run adds its failures and clears the addresses it built.
+    */
+   private buildFailures: Record<string, { reason: string }> = {};
+   /** {@link materializationDigest}, briefly kept for `/status` polls. */
+   private digestMemo:
+      | {
+           key: readonly unknown[];
+           at: number;
+           digest: MaterializationDigest | undefined;
+        }
+      | undefined;
    /**
     * The declined bindings already warned of under the plan they were
     * judged by ({@link logDecline}); a new plan warns afresh.
@@ -954,6 +990,23 @@ export class PackageMaterialization {
    markManifestBound(uri: string): void {
       this.boundManifestUri = uri;
       this.manifestBindingStatus = "bound";
+      this.clearFailuresOfBoundTables();
+   }
+
+   /**
+    * Forget the recorded build failure of each address a host's manifest
+    * just bound a table for: that table is newer than the failed build.
+    */
+   private clearFailuresOfBoundTables(): void {
+      const bound = new Set(Object.keys(this.databaseEntries ?? {}));
+      const sources = this.plan.buildPlan?.sources ?? {};
+      for (const binding of this.storageBindings) {
+         for (const sourceID of binding.sourceIDs ?? []) {
+            const address = sources[sourceID]?.sourceEntityId;
+            if (address) bound.add(address);
+         }
+      }
+      this.noteRunOutcome(bound, {});
    }
 
    /**
@@ -966,6 +1019,25 @@ export class PackageMaterialization {
    markServingLive(): void {
       this.boundManifestUri = null;
       this.manifestBindingStatus = "unbound";
+   }
+
+   /**
+    * Record that simulated materialization serves this package, so its
+    * summary, digest and `/status` entry say `simulated` rather than
+    * `local`. A published version or a host-owned one stays `published`.
+    */
+   markSimulated(): void {
+      this.simulated = true;
+   }
+
+   /**
+    * Record that simulated materialization left this package's
+    * `manifestLocation` unbound, its manifest never fetched: it serves live,
+    * and says why in a `simulation-manifest-bound` warning.
+    */
+   markManifestSkippedUnderSimulation(): void {
+      this.manifestSkippedUnderSimulation = true;
+      this.markServingLive();
    }
 
    /** Record that a host owns this version's binding ({@link hostOwned}). */
@@ -2289,6 +2361,194 @@ export class PackageMaterialization {
       return this.withAsOfBuild(this.verdicts.verdicts(views));
    }
 
+   // ---- The materialization summary ---------------------------------------
+
+   /**
+    * Record a run's outcome for the summary: the addresses it built clear
+    * any failure recorded for them, and its failures are recorded.
+    */
+   noteRunOutcome(
+      built: Iterable<string>,
+      failures: Readonly<Record<string, { reason: string }>>,
+   ): void {
+      const next = { ...this.buildFailures };
+      for (const sourceEntityId of built) delete next[sourceEntityId];
+      for (const [sourceEntityId, failure] of Object.entries(failures)) {
+         next[sourceEntityId] = { reason: failure.reason };
+      }
+      this.buildFailures = next;
+   }
+
+   /**
+    * How this package's tables came to be: `published` for a published
+    * version or one a host owns, `simulated` for a package simulated
+    * materialization serves ({@link markSimulated}), `local` for a package
+    * this server builds in place.
+    */
+   materializationMode(): MaterializationSummary["mode"] {
+      if (this.owner.versionId() !== undefined || this.hostOwned) {
+         return "published";
+      }
+      return this.simulated ? "simulated" : "local";
+   }
+
+   /**
+    * One row per materialized item; undefined when it materializes nothing.
+    * With `draft`, a plan a compile derived from files not yet served: its
+    * items are judged against the tables bound here and this server's build
+    * failures, by the same addresses, and serving is not judged.
+    */
+   materializationSummary(
+      draft?: MaterializationSummaryInput["plan"],
+   ): MaterializationSummary | undefined {
+      const storage = new Map<
+         string,
+         { destinationName: string; tablePath?: string }
+      >();
+      for (const binding of this.storageBindings) {
+         for (const sourceID of binding.sourceIDs ?? []) {
+            storage.set(sourceID, {
+               destinationName: binding.destinationName,
+               tablePath: binding.tablePath,
+            });
+         }
+      }
+      const summary = materializationSummary({
+         plan: draft ?? {
+            plan: this.plan.buildPlan,
+            persistedViews: this.plan.persistedViews,
+            refusedRollups: this.plan.refusedRollups,
+         },
+         mode: this.materializationMode(),
+         ...(draft === undefined && { verdicts: this.serveVerdicts() }),
+         bound: { database: this.databaseEntries ?? {}, storage },
+         storageMode: getPersistStorageMode(),
+         failures: this.buildFailures,
+      });
+      return summary && this.callerVisible(summary);
+   }
+
+   /**
+    * `summary` as a caller may read it, on every surface: each `sourceID`
+    * package-relative, and every message, fix and fact naming the package's
+    * files package-relative and no other place the server keeps anything (a
+    * build failure's text can quote either).
+    */
+   private callerVisible(
+      summary: MaterializationSummary,
+   ): MaterializationSummary {
+      const packagePath = this.owner.packagePath();
+      const visible = (text: string) => callerVisibleText(text, packagePath);
+      return {
+         ...summary,
+         items: summary.items.map((item) => ({
+            ...item,
+            sourceID: visible(
+               packageRelativeSourceID(packagePath, item.sourceID),
+            ),
+            ...(item.message !== undefined && {
+               message: visible(item.message),
+            }),
+            ...(item.fixes && { fixes: item.fixes.map(visible) }),
+            ...(item.facts && {
+               facts: item.facts.map((f) => ({
+                  ...f,
+                  value: visible(f.value),
+               })),
+            }),
+         })),
+      };
+   }
+
+   /**
+    * Whether an item may be named to an unauthenticated `/status` poll: it is
+    * reached by a name on the package's published surface (a source, a
+    * view's source, a rollup's base, a named query). Everything is, when the
+    * package curates nothing.
+    */
+   private onPublishedSurface(): (item: MaterializationItem) => boolean {
+      const surface = this.owner.publishedSurface();
+      // No surface: the package curates nothing, or declares
+      // `queryableSources: "all"`. Every source is then queryable by name,
+      // so naming every item tells a poll nothing it could not query.
+      if (surface === undefined) return () => true;
+      const exported = this.exportedDeclarations(surface);
+      return (item) => {
+         const root =
+            item.kind === "view" || item.kind === "rollup"
+               ? item.source
+               : item.name;
+         return (
+            root !== undefined &&
+            item.modelPath !== undefined &&
+            exported.has(`${root}@${item.modelPath}`)
+         );
+      };
+   }
+
+   /**
+    * Each name the published surface exports, as `name@file` with the file
+    * that declares it: a hidden source that shares an exported source's name
+    * in another file is not on the surface.
+    */
+   private exportedDeclarations(
+      surface: { modelPath: string; names: string[]; queries?: string[] }[],
+   ): Set<string> {
+      const root = this.owner.packagePath();
+      const models = this.owner.models();
+      const exported = new Set<string>();
+      for (const { modelPath, names, queries } of surface) {
+         const contents = models.get(modelPath)?.getModelDef()?.contents;
+         for (const name of [...names, ...(queries ?? [])]) {
+            const url = (
+               contents?.[name] as { location?: { url?: string } } | undefined
+            )?.location?.url;
+            let file = modelPath;
+            if (url?.startsWith("file:")) {
+               try {
+                  file = path
+                     .relative(root, fileURLToPath(url))
+                     .split(path.sep)
+                     .join("/");
+               } catch {
+                  // Not a file this package holds: named by its model.
+               }
+            }
+            exported.add(`${name}@${file}`);
+         }
+      }
+      return exported;
+   }
+
+   /**
+    * {@link materializationSummary} as `/status` carries it. Kept for a few
+    * seconds while the plan, the bindings and the failures stand, since a
+    * control plane polls it and a verdict's freshness moves only with time.
+    */
+   materializationDigest(): MaterializationDigest | undefined {
+      const key = [
+         this.plan.buildPlan,
+         this.snapshot(),
+         this.buildFailures,
+         this.materializationMode(),
+      ];
+      const now = Date.now();
+      const memo = this.digestMemo;
+      if (
+         memo &&
+         now - memo.at < DIGEST_TTL_MS &&
+         memo.key.every((part, i) => part === key[i])
+      ) {
+         return memo.digest;
+      }
+      const summary = this.materializationSummary();
+      const digest = summary
+         ? materializationDigest(summary, this.onPublishedSurface())
+         : undefined;
+      this.digestMemo = { key, at: now, digest };
+      return digest;
+   }
+
    /** See {@link ServeVerdicts.preview}. */
    async previewServeVerdicts(): Promise<ServeVerdict[]> {
       return this.withAsOfBuild(await this.verdicts.preview());
@@ -2403,6 +2663,13 @@ export class PackageMaterialization {
       return warnings.unprovenGenerationWarnings(
          this.plan.buildPlan,
          this.unprovenGenerations,
+      );
+   }
+
+   /** See package_warnings.ts, `simulationManifestWarnings`. */
+   simulationManifestWarnings(): ApiPackageWarning[] {
+      return warnings.simulationManifestWarnings(
+         this.manifestSkippedUnderSimulation,
       );
    }
 

@@ -243,8 +243,8 @@ export interface SettingName {
  * flag (with `--no-` for a boolean) and file key; the short flags the design
  * keeps; and today's names where the design renamed them, which are
  * deprecated. A secret has no flag, nor has a setting the design gives none
- * (`noFlag`); a structured setting is file-only and a
- * launch setting has no file key.
+ * (`noFlag`); a structured setting is file-only, and neither a launch
+ * setting nor one the file must not carry (`fileForbidden`) has a file key.
  */
 export function namesOf(entry: RegisteredSetting): {
    env: SettingName[];
@@ -277,7 +277,7 @@ export function namesOf(entry: RegisteredSetting): {
       for (const name of entry.aliases.flags ?? []) addFlag(name, true);
    }
    const file =
-      entry.kind === "launch"
+      entry.kind === "launch" || entry.fileForbidden
          ? []
          : [
               { path: entry.key, old: false },
@@ -507,6 +507,12 @@ class Loader {
             if (launch?.kind === "launch") {
                this.warnings.push({
                   message: `"${key}" in ${file} is ignored: it decides which file is read, or must not come from one, so it is a variable or a flag only (${derivedEnvName(key)}, ${derivedFlagName(key)}).`,
+               });
+               continue;
+            }
+            if (launch?.fileForbidden) {
+               this.warnings.push({
+                  message: `"${key}" in ${file} is ignored: a config file can travel between servers, so it is a variable or a flag only (${derivedEnvName(key)}, ${derivedFlagName(key)}).`,
                });
                continue;
             }

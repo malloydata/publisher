@@ -261,7 +261,8 @@ type CompanionKind =
    | "rollup_blanking"
    | "materialize"
    | "persisted_view"
-   | "v1_build";
+   | "v1_build"
+   | "persist";
 
 /** The omission reason a failed companion of each kind is reported with. */
 const COMPANION_FAILED = {
@@ -270,6 +271,7 @@ const COMPANION_FAILED = {
    materialize: "materialize_companion_failed",
    persisted_view: "persisted_view_companion_failed",
    v1_build: "v1_build_companion_failed",
+   persist: "persist_companion_failed",
 } as const satisfies Record<CompanionKind, OmittedSourceReason>;
 
 /**

@@ -1099,6 +1099,16 @@ at plan. One table generation never fails `schema_incompatible` twice in a row. 
 extension holds its parent's table to the parent's recorded columns as any chained build does, and a
 `storage=` upstream's table is held to its contract as its destination reads it.
 
+Two more failures name the upstreams that clear them, in `staleUpstreams`:
+`upstream_contract_insufficient` (an upstream's entry carries no contract this build can read) and
+`upstream_contract_unread` (an upstream's contract records a string verdict its build's catalog
+read never obtained). Both are `retryable` and not `refused`: the source builds once those upstreams
+are rebuilt. A control plane rebuilds them for you. A standalone server does not rebuild them on
+its own: run the named upstreams with `forceRefresh` (`POST …/materializations` with
+`{"forceRefresh": true, "sourceNames": [...]}`, the names of the sources `staleUpstreams` lists),
+then build the downstream again. If an upstream's rebuild still cannot read its catalog, the
+downstream keeps failing `upstream_contract_unread`, and the upstream's build log says why.
+
 A standalone run of named sources (`sourceNames`) also takes in every persisted upstream they read,
 through the plan's edges. It carries each upstream whose table it can serve and rebuilds the rest:
 a missing table, one at another tier or destination, one past its freshness window, one with no
@@ -1343,7 +1353,57 @@ This is a cost guard on the run target's **own** declaration, not a guarantee fo
 of the same data. An import rename (`import { pub is orders } from "…"`) keeps the source's
 identity and is refused like the source itself. These still run live, built or not: a rename in a
 model file (`source: renamed is orders`), an inline extension in the query
-(`run: orders extend { … } -> { index: * }`), and a `compose(…)` that resolves to a stored member.
+(`run: orders extend { … } -> { index: * }`), a `compose(…)` that resolves to a stored member, and
+an index through a join into a stored source (`run: joiner -> { index: lk.* }`, with `lk` joined to
+a source that declares `#(materialize)`): the guard reads the run target's own declaration, and
+`index: *` does not descend into joins.
+
+## The materialization summary
+
+A source's fate is spread over the plan's refusals, the last build's failures, the bound tables and
+its serve verdict. The **materialization summary** joins them into one row per `#(materialize)` or
+`#@ persist` source, `#@ persist` view or named query, and `#(rollup)` rollup. It is computed from the
+verdicts above, never apart from them, and reported in four places:
+
+| Where                                                                           | Field                                                 | What it holds                                                                                                                                                                         |
+| ------------------------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--check`                                                                       | a `note:` line per item                               | See [check mode](configuration.md#check-mode-for-ci).                                                                                                                                 |
+| `compile_model` at scope `package`; `POST …/models/{path}/compile` with `package` | `materializationSummary`                              | The rows of the draft the compile plans, before a save. `serves` is `not_judged`: a compile binds nothing. `built` and `failed` read the served package's tables at the same address. |
+| `reload_package`; `GET …/packages/{pkg}?reload=true`                              | `materializationSummary`                              | The rows of the package as reloaded, with each verdict.                                                                                                                               |
+| `get_status`; `GET /api/v0/status`                                              | `materialization` (MCP), `materializationDigest` (REST) | Counts by state, and the items not answered from a table, with reason codes.                                                                                                          |
+
+A `materializationSummary` is `{ mode, counts, items }`. `counts` has `built`, `awaiting_build`,
+`not_buildable`, `refused` and `failed`. Each item:
+
+| Field         | Meaning                                                                                                                                                                                                                                       |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`        | The declared name: the source's, the view's, or the named query's. A rollup's is the name the plan generated, with `source` (its base) and `grain`.                                                                                            |
+| `kind`        | `persist`, `materialize`, `view`, `query` or `rollup`.                                                                                                                                                                                        |
+| `source`      | A view's source, or a rollup's base.                                                                                                                                                                                                          |
+| `sourceID`    | `name@modelPath`, package-relative on every surface: the `buildPlan` key with its file URL read relative to the package.                                                                                                                                                                    |
+| `modelPath`   | The model that declares it.                                                                                                                                                                                                                   |
+| `tier`        | `database` or `storage`, as the verdict judges it.                                                                                                                                                                                            |
+| `destination` | The storage destination's name, or the connection a database table is built on.                                                                                                                                                               |
+| `mode`        | `local` (an unversioned package this server builds in place) or `published` (a published version, or one whose tables a host bound). `simulated` is for a package [simulated materialization](#simulated-materialization-groundwork) serves, and is not produced yet; `draft` is reserved. |
+| `state`       | `built` (a table is bound), `awaiting_build` (valid, planned, nothing bound, and a build would make one), `not_buildable` (planned, but a build skips it here: `destination_missing`, `connection_cannot_hold_table`, `materialization_off`, `upstream_unread`, or `storage_mode` under `PERSIST_STORAGE_MODE=off`; under `write-only` a storage item is built and answered live, so it reads `awaiting_build`, then `built`, with `serves: live`), `refused` (valid, and the plan or the bind does not build or serve it here, for `reason`), or `failed` (this server's last build of it failed since the package loaded, until a build or a host's manifest binds a table at its address; an older table may still serve). |
+| `serves`      | How queries are answered right now: `serves` (from its bound table), `after_build` (nothing bound yet; live now, from its table once a build binds one), `live` (answered live, for `reason`, and a build alone does not change it; a failed item with nothing bound), or `not_judged` (a refused item, or a compile's draft).                                                                                                 |
+| `queries`     | What a query names to be answered from it: the source (a rollup's base), `source -> view`, or the named query.                                                                                                                               |
+| `reason`      | A `RefusedSource.reason` when refused, `build_failed` when failed, else the verdict's `reason`.                                                                                                                                               |
+| `message`     | The verdict's or the failure's sentence.                                                                                                                                                                                                      |
+| `fixes`       | The verdict's fixes.                                                                                                                                                                                                                          |
+| `facts`       | `{ fact, value, basis }`: `table` and `builtAt` of a bound table, `basis: exact`.                                                                                                                                                             |
+
+The `/status` digest, `materializationDigest` on each loaded package's entry, is `{ mode, counts,
+hiddenNotServed, notServed }`. `counts` covers every item. `notServed` lists each item that is not
+`built`, or is built and answered live, as `{ name, kind, sourceID, modelPath, tier, state, serves,
+reason }`, but only items on the package's published surface: an `index.malloy` export names the
+item's source (a view's source, a rollup's base, a named query) as declared in the item's own file,
+so a hidden source that shares an exported name in another file does not count. `/status` is
+unauthenticated, so an item off the surface is counted in `hiddenNotServed` and never named. A
+package that curates nothing, or declares `queryableSources: "all"`, lets every source be queried by
+name, so every item is named there. A package that materializes
+nothing carries no digest. It is recomputed at most every five seconds while the plan, the bindings
+and the recorded failures stand.
 
 ## Freshness: a window and a fallback
 
@@ -1579,19 +1639,20 @@ A host that retires a table when its source leaves a version's build plan (a v1 
 
 In both lists `reason` is a code, never the failure's message (which could quote SQL or a value; the message is logged at the Publisher with the model it was planned from), and the set of codes is open, so read an unknown one as a failure:
 
-| `reason`                           | What failed                                                                                                                                                       |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `unkeyable`                        | Malloy could not key the source's build (an unbound parameter, a given with no value) and no eligibility gate refused it first.                                   |
-| `eligibility_check_failed`         | An eligibility gate failed with an error rather than a refusal.                                                                                                   |
-| `projection_failed`                | The source's plan entry could not otherwise be computed.                                                                                                          |
-| `rollup_companion_failed`          | The rollup companion (`<model>.preaggregate.malloy`: `#(rollup)`, and v1 `#@ preaggregate`) did not plan or compile.                                              |
-| `rollup_companion_blanking_failed` | That companion was not built because a `#@` line of the author's files could not be set aside.                                                                    |
-| `materialize_companion_failed`     | The generated `#(materialize)` companion did not plan or compile.                                                                                                 |
-| `persisted_view_companion_failed`  | The persisted-view companion did not plan or compile.                                                                                                             |
-| `v1_build_companion_failed`        | The build copy of a model file without `##! experimental.persistence` could not be read or did not compile, so none of its `#@ persist` sources were planned.     |
-| `persist_annotation_unparseable`   | Retained in the API, no longer produced: a `#@` line that does not parse now fails the load (`persist-unparseable`), so no plan is derived to list the source in. |
+| `reason`                           | What failed                                                                                                                                                                                            |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `unkeyable`                        | Malloy could not key the source's build (an unbound parameter, a given with no value) and no eligibility gate refused it first.                                                                        |
+| `eligibility_check_failed`         | An eligibility gate failed with an error rather than a refusal.                                                                                                                                        |
+| `projection_failed`                | The source's plan entry could not otherwise be computed.                                                                                                                                               |
+| `rollup_companion_failed`          | The rollup companion (`<model>.preaggregate.malloy`: `#(rollup)`, and v1 `#@ preaggregate`) did not plan or compile.                                                                                   |
+| `rollup_companion_blanking_failed` | That companion was not built because a `#@` line of the author's files could not be set aside.                                                                                                         |
+| `materialize_companion_failed`     | The generated `#(materialize)` companion did not plan or compile.                                                                                                                                      |
+| `persisted_view_companion_failed`  | The persisted-view companion did not plan or compile.                                                                                                                                                  |
+| `v1_build_companion_failed`        | The build copy of a model file without `##! experimental.persistence` could not be read or did not compile, so none of its `#@ persist` sources were planned.                                          |
+| `persist_companion_failed`         | Planning a model file's `#@ persist` sources failed, so none of the ones it declares were planned. The model's other legs (`#(materialize)`, views, rollups) and the package's other files still plan. |
+| `persist_annotation_unparseable`   | Retained in the API, no longer produced: a `#@` line that does not parse now fails the load (`persist-unparseable`), so no plan is derived to list the source in.                                      |
 
-So: retire an anchor whose source is absent from `sources` and `refusedSources` only when no `omittedSources` entry names the source and no `omittedFiles` entry names the file it is declared in. A plan from a Publisher that predates the fields carries neither; read their absence as "completeness unknown", not as empty. Both fields are on every surface that returns a build plan, `[]` when nothing was lost: `GET …/packages/{pkg}/build-plan`, the dry run (`POST …/packages?dryRun=true`) and the deprecated `Package.buildPlan`. A plan that could not be derived at all (a model that does not compile, an import cycle) still answers 409 `BUILD_PLAN_UNAVAILABLE` rather than a partial plan.
+So: retire an anchor whose source is absent from `sources` and `refusedSources` only when no `omittedSources` entry names the source and no `omittedFiles` entry names the file it is declared in. A plan from a Publisher that predates the fields carries neither; read their absence as "completeness unknown", not as empty. Both fields are on every surface that returns a build plan, `[]` when nothing was lost: `GET …/packages/{pkg}/build-plan`, the dry run (`POST …/packages?dryRun=true`) and the deprecated `Package.buildPlan`. A plan that could not be derived at all (a model that does not compile, an import cycle) still answers 409 `BUILD_PLAN_UNAVAILABLE` rather than a partial plan. A failure while planning one model file is contained to the leg that failed (the `#(materialize)` companion, persisted views and queries, rollups, or the `#@ persist` sources): that leg's sources in that file are reported here, and every other leg and file still plans. When the `#(materialize)` leg fails, the file's views and rollups are reported too, since they read its stored tables. A source in another file built over one the failed leg would have stored (a `#(materialize)` extension, a chained `#@ persist`) is refused `upstream_table_unusable`, never built over a table no build writes, and a `#@ persist` source whose declaring file's leg failed stays omitted even where another file imports it. An invalid annotation the failed leg read still fails the load.
 
 **A mixed fleet mid-rollout** (some workers on a release where the v1 cutover is the only path, some on a release before 0.13.0, which shipped it) is safe to bind one manifest to: each worker matches a manifest entry only against its own plan, by `sourceEntityId` (a current worker matches a `storage=` entry by source name and `sourceEntityId` together, never by name alone). An entry built on the other side matches nothing and is ignored, so its source answers live until this side builds its own table: it costs a rebuild, never an answer from the other side's table.
 
@@ -1859,6 +1920,79 @@ source: top_carriers_result is top_carriers
 ```
 
 A misspelled key on the query's `#@` line fails the load as on a source (`persist-unknown-key`). A persisted query that loads never refuses a build run.
+
+## Simulated materialization (groundwork)
+
+Simulated materialization is an authoring mode for a local watch-mode server: it will plan, simulate
+the build of, and serve through the real router every materialized source of the watched packages,
+over tables that are never created, with rows coming back live, so an author learns locally whether
+each materialization will build and will serve before publishing it. The design is
+[materialization-dev-experience-design.md](materialization-dev-experience-design.md#step-2-simulated-materialization).
+
+**What exists now is its guard, not the simulation.** `PUBLISHER_MATERIALIZE_SIMULATE=true` (or
+`--materialize-simulate`) turns the mode on, and today that only means the server makes no
+materialization write: nothing is built, so no package is served from a table and every query is
+answered live. The simulated plan, build, bind and path report come in a later release.
+
+**The setting is a variable or a flag only.** A config file can travel between servers, so the file
+cannot turn it on: `materialize.simulate` in `publisher.config.json` is ignored, with a warning.
+Nothing turns it on by default and the Docker image never sets it, which is what keeps it off hosted
+workers.
+
+**Startup refuses** (`PUBLISHER_INIT_FAILED`, a non-zero exit, before anything binds) a server with
+simulation on and `frozenConfig` on, since a frozen server cannot be authored, or with no watched
+environment (`--watch-env <environment>`), since simulation authors the packages watch mode mounts in
+place. Once the environments load, and before the server reports ready, every watched environment
+must have loaded, from the config or the database (one created over the API), and watch mode must
+start for the first; otherwise the server prints `PUBLISHER_INIT_FAILED`, never `PUBLISHER_READY`,
+naming each environment that did not load, and exits non-zero.
+
+**While it is on, every materialization write answers 409 `SIMULATION_ACTIVE`,** on every package of
+the server, watched or not. A real build means restarting with `--no-materialize-simulate`. Refused:
+
+| Write | Where |
+| --- | --- |
+| Create or stop a materialization | `POST …/packages/{pkg}/materializations`, the CLI, and the scheduler; `POST …/materializations/{id}?action=stop` |
+| Delete a materialization; drop a materialized table | `DELETE …/materializations/{id}`; `DELETE …/connections/{conn}/materializedTables/{table}` |
+| A storage destination's table drop and file cleanup | `DELETE …/storageDestinations/{dest}/schemas/{schema}/tables/{table}`; `POST …/storageDestinations/{dest}/fileCleanups` |
+| Every admin catalog write | the admin API's catalog, schema, table, load and snapshot writes |
+| Delete or archive a version; delete a package that has versions, run records or incremental-ledger rows; delete an environment | `DELETE …/versions/{v}`, `PATCH …/versions/{v}` archiving it; `DELETE …/packages/{pkg}`; `DELETE /api/v0/environments/{env}` |
+| Publish a version whose id a deleted version left run records under | `POST …/environments/{env}/packages` |
+| Change watch mode at runtime | `PUT` and `DELETE /api/v0/watch-mode` on the admin API; the deprecated `POST …/watch-mode/start` and `…/stop` |
+| Bind a manifest | `PATCH …/packages/{pkg}` or `POST …/environments/{env}/packages` (a publish or an install) with a `manifestLocation`; `PUT …/versions/{v}/manifest`. A reload re-applies the manifest a package already names, which binds nothing here, so it is not refused |
+
+The deletes are refused because each hands tables to the reclaimer, which is skipped, or removes the
+records naming them. So is the publish: it would clear the records a deleted version of the same id
+left for its reclaim. A package with no run records and no incremental-ledger rows still deletes, and
+a publish that clears nothing still publishes. Writes to the
+author's own connection, such as `POST …/connections/{conn}/sqlTemporaryTable`, still work.
+
+**Nothing runs in the background, and nothing real is bound.** The scheduler does not start, even with
+`PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER` on, and the reclaimer is skipped, at startup and on every
+occasion, and the boot sweep that marks an earlier server's unsettled runs `FAILED` does not run. No
+host manifest is bound and no table this server's run store records is rebound, so an
+earlier local run's tables never serve beside simulated ones. A package or version with a
+`manifestLocation` (in its `publisher.json` or on its version row) loads serving live with a
+`simulation-manifest-bound` warning; its manifest is never fetched.
+
+**A host's lake as a destination entry.** Under simulation a `storageDestinations` entry of type
+`publisher` (a proxy to another Publisher's connection, which needs `PUBLISHER_ALLOW_PROXY_CONNECTIONS`)
+is accepted, for the coming simulation to read the host's existing tables from. No lookup of a
+destination by name finds it, so nothing builds into it, drops from it or queries through it. Without
+simulation it is rejected, as before.
+
+**A proxy's remote type.** Every `publisher` proxy under `connections` is now recorded with the type
+of the connection it proxies (`duckdb`, `ducklake`, `postgres`, ...), read from its remote's
+`getConnection` answer. Planning against a host needs the type: the proxy's dialect is the remote's,
+and a dialect does not tell DuckDB from DuckLake. A `publisher` destination entry's type is not
+recorded yet: no destination connection is built for it, so the coming simulation reads the lake's
+type itself.
+
+**Coming next**, after the planner work in progress lands: planning a proxy's `storage=` source as
+the host would, the simulated build (build SQL, address, column schema, contract, a manifest entry
+with `mode: "simulated"`), binding it and serving through the real router with rows coming back
+live, `mode: "simulated"` on the summary, the `/status` digest and the path report, predicted
+key-uniqueness verdicts, and re-simulating on each save in watch mode.
 
 ## Standalone vs. hosted (control-plane) deployments
 

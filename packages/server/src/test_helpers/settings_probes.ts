@@ -103,6 +103,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       getUnresolvedPublisherConfigPath(serverRoot) === null,
    initializeStorage: () => settings.get("initializeStorage"),
    watchEnvironments: () => settings.get("watchEnvironments"),
+   check: () => settings.get("check"),
+   checkFailOnWarnings: () => settings.get("checkFailOnWarnings"),
 
    "mcp.port": () => readiness().mcpPort,
    "mcp.host": () => settings.get("mcp.host"),
@@ -176,6 +178,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "persist.collisionEnforcementEnabled": () => getPersistCollisionEnforce(),
    "materialize.enabled": () => getMaterializeEnabled(),
    "materialize.gatedSources": () => settings.get("materialize.gatedSources"),
+   "materialize.simulate": () => settings.get("materialize.simulate"),
    "materialization.schedulerEnabled": () =>
       getMaterializationSchedulerConfig() !== null,
    "materialization.schedulerIntervalMs": () =>
