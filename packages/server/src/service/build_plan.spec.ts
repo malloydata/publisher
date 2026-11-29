@@ -1,7 +1,14 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { makeDigest, Runtime, type PersistSource } from "@malloydata/malloy";
+import {
+   InMemoryURLReader,
+   makeDigest,
+   Runtime,
+   type PersistSource,
+} from "@malloydata/malloy";
+import * as path from "path";
+import { pathToFileURL } from "url";
 import { overlayKey } from "./overlay_key";
 import { afterEach, describe, expect, it } from "bun:test";
 import * as sinon from "sinon";
@@ -27,7 +34,6 @@ import {
    compilePersistSources,
    duckdbTestConnections,
    loadTestRuntime,
-   TEST_MODEL_URL,
    tempBuildPlanPackages,
 } from "../test_helpers/incremental_test_harness";
 import {
@@ -181,15 +187,28 @@ source: open is base -> { group_by: category }
    });
 });
 
-/** Plan the single-file model `text` with its companions served from their overlay. */
+/**
+ * Plan the single-file model `text` with its companions served from their
+ * overlay. The model is served at the URL `pathToFileURL` gives its path, as
+ * a served package's model is: the planner names the file it owns that way,
+ * and a hand-written `file:///spec/m.malloy` names another file on Windows,
+ * where `/spec` resolves under a drive.
+ */
 async function planSingleModel(table: string, text: string) {
    const { duckdb, connections } = duckdbTestConnections();
    await duckdb.runSQL(`CREATE OR REPLACE TABLE ${table} AS SELECT 1 AS a`);
-   const { runtime, materializer } = loadTestRuntime(connections, text);
+   const packagePath = path.resolve("/spec");
+   const modelURL = pathToFileURL(path.join(packagePath, "m.malloy"));
+   const importBaseURL = new URL(".", modelURL);
+   const runtime = new Runtime({
+      urlReader: new InMemoryURLReader(new Map([[modelURL.href, text]])),
+      connections,
+   });
+   const materializer = runtime.loadModel(modelURL, { importBaseURL });
    const parts = emptyBuildPlanParts();
    await collectModelBuildPlan(parts, {
       modelPath: "m.malloy",
-      packagePath: "/spec",
+      packagePath,
       materializer,
       malloyModel: await materializer.getModel(),
       runtime,
@@ -198,11 +217,11 @@ async function planSingleModel(table: string, text: string) {
             urlReader: {
                readURL: async (url: URL) =>
                   overlay.get(overlayKey(url)) ??
-                  (url.href === TEST_MODEL_URL ? text : ""),
+                  (url.href === modelURL.href ? text : ""),
             },
             connections,
          }),
-         importBaseURL: new URL(".", TEST_MODEL_URL),
+         importBaseURL,
       }),
    });
    return parts;
