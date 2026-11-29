@@ -106,7 +106,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "06f65db1905c6c613f21f6fa5ce13753ab3247676cb1dea31390e0370d60d5c2",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COUNT(1) as \"n\"\nFROM \"lake\".\"pkg__m__recent__p77894211\" as base\nWHERE (base.\"created_at\">=((LOCALTIMESTAMP - INTERVAL (30) day)))\nAND (base.\"created_at\">=((LOCALTIMESTAMP - INTERVAL (30) day)))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:27aebab57238ddf1",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -199,7 +199,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COUNT(1) as \"n\"\nFROM \"lake\".\"pkg__m__older__p864f43ea\" as base\nWHERE (base.\"created_at\"<((LOCALTIMESTAMP - INTERVAL (30) day)))\nAND (base.\"created_at\"<((LOCALTIMESTAMP - INTERVAL (30) day)))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:30604dd490d69612",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -292,7 +292,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "5e2703da57e062e1d9937960233fffd5f765019c6495e5879eeca4f87d84e11d",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COUNT(1) as \"n\"\nFROM \"lake\".\"pkg__m__between__p22158325\" as base\nWHERE (base.\"created_at\">=((LOCALTIMESTAMP - INTERVAL (60) day)))\nAND (base.\"created_at\"<((LOCALTIMESTAMP - INTERVAL (30) day)))\nAND ((base.\"created_at\">=((LOCALTIMESTAMP - INTERVAL (60) day))) and (base.\"created_at\"<((LOCALTIMESTAMP - INTERVAL (30) day))))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:61dcf97d84a489ea",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -385,7 +385,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COUNT(1) as \"n\"\nFROM \"lake\".\"pkg__m__older__p864f43ea\" as base\nWHERE base.\"created_at\"<((LOCALTIMESTAMP - INTERVAL (30) day))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:18de13b48bc9a575",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -488,7 +488,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COUNT(1) as \"n\"\nFROM \"lake\".\"pkg__m__older__p864f43ea\" as base\nWHERE (base.\"created_at\"<((LOCALTIMESTAMP - INTERVAL (60) day)))\nAND (base.\"created_at\"<((LOCALTIMESTAMP - INTERVAL (30) day)))\nAND (base.\"created_at\"<((LOCALTIMESTAMP - INTERVAL (30) day)))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:c68d2c2507baa76a",
           "tier": "storage",
           "via": "served_copy"
         },

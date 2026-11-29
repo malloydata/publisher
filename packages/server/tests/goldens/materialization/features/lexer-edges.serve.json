@@ -97,7 +97,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"größe\"),0) as \"summe\"\nFROM \"lake\".\"pkg__m__caf__p6bbeeb42\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:c8df833054a36a3c",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -182,7 +182,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "f82b7a7c65d7a942ab50f90ce47c7d11515bc1234214e9c8e799d4dfe78ac652",
-          "tableSql": "SELECT \n   base.\"地域\" as \"地域\",\n   COUNT(1) as \"件数\"\nFROM \"lake\".\"orders_cjk\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:10067365471384bc",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -256,7 +256,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "2405df3b7488da9e3e7d9cdeedb73b54628640971bb8f1bb5af19c95e29c6ede",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   base.\"total\" as \"total\"\nFROM \"lake\".\"pkg__m__via_sql__pfb636a5e\" as base\n",
+          "tableSql": "sha256:e4bc0e1c65c8604e",
           "tier": "storage",
           "via": "served_copy"
         },

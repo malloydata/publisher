@@ -1089,12 +1089,14 @@ PUBLISHER_CHECK_FAILED environments=1 packages=1 load_errors=1 errors=2 warnings
 ```
 
 - **A problem line** is `<file>:<line>:<col>: <severity>: <message> [<environment>/<package>]`. The
-  file is relative to the working directory when it is inside it, and absolute otherwise. Line and
+  file is relative to the working directory when it is inside it, and absolute otherwise, written
+  with the platform's separator, so Windows prints `models\sales\orders.malloy`. Line and
   column are one-based. A Malloy diagnostic code, when there is one, follows the message in
   parentheses.
 - **On GitHub Actions** (`GITHUB_ACTIONS=true`, which the runner sets), each line is followed by its
   workflow command, `::error file=…,line=…,col=…::<message>` (or `::warning`), so the annotation
-  lands on the file in the pull request; a setting that does not parse is a bare `::error::`. GitHub
+  lands on the file in the pull request; a setting that does not parse is a bare `::error::`. The
+  workflow command always writes the file with `/` separators, on Windows too. GitHub
   hides those lines from the log. The file must be
   relative to the checkout for the annotation to attach, so run the check from the repository root.
 - **Every model's errors, not only the first.** A package that fails to load stops at its first model
