@@ -21,6 +21,10 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — `--check` annotations name files with `/` on Windows
+
+**[server] On a Windows runner, `--check`'s GitHub annotations (`::error file=…`) now write the file with `/` separators**, so they attach to the file in the pull request; the human-readable problem lines keep the native `\`.
+
 ## [Unreleased] — statement metering keeps a connection apart from a same-named storage destination
 
 **[fix] An unmanaged connection is no longer metered because a storage destination shares its name.** A connection and a storage destination may share a name, and statement metering looked the name up in both. A live query through an unmanaged connection whose name a storage destination also used logged a `statement_usage` record, carrying the destination's catalog, as if the statement had run on the destination. A name that is a connection is now decided by that connection alone: it is metered only when the connection is `managed`, with its own catalog. Affected: deployments where an unmanaged connection and a storage destination share a name. A managed connection, and a name that is not a connection, are metered as before. Known gap, unchanged by this fix: reads served from a storage destination are not metered today, pending a decision.
