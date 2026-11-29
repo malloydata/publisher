@@ -366,11 +366,13 @@ the release commit, by the same test as above.
 ```bash
 gh run list --workflow hammer-nightly.yml --branch main --limit 3 \
   --json databaseId,status,conclusion,headSha,createdAt,url
-gh run view <run-id> --log-failed | sed 's/\x1b\[[0-9;]*m//g' | grep -E 'FAIL  |FIXED  ' | sort -u
+gh run view <run-id> --log-failed | sed 's/\x1b\[[0-9;]*m//g' | grep -oE '(FAIL|FIXED)  +[a-z0-9-]+ +[0-9]+/[0-9]+' | tr -s ' ' | sort -u
 ```
 
-Each scenario line reads `FAIL  <scenario-id>  n/m` after a log prefix, and
-prints once per matrix leg, hence the `sort -u`. Three outcomes matter:
+The pipeline prints one line per failing scenario: outcome, id, checks passed
+(`FAIL <scenario-id> n/m`). The raw log repeats each scenario once per matrix leg,
+with different timings, so the `grep -o` keeps only those three fields before
+`sort -u`. Three outcomes matter:
 
 - `FAIL` on a scenario that passed on the previous release is new and blocks.
 - `FAIL` on one that fails on the previous release too is pre-existing and does
