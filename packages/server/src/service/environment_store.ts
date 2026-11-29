@@ -20,7 +20,6 @@ import {
    getModelPageMode,
    getUnresolvedPublisherConfigPath,
    getVersionPromotionMode,
-   isVersioningEnabled,
    isMcpIncludeHiddenFilesAndSources,
    isPublisherConfigFrozen,
    ProcessedEnvironment,
@@ -616,13 +615,12 @@ export class EnvironmentStore
    }
 
    private async addConfiguredEnvironment(environment: ProcessedEnvironment) {
-      // With package versioning on, a configured package loads as a publish of
-      // its location, exactly as `POST .../packages` with that location
-      // publishes it: as the version its publisher.json declares, by the same
-      // checks. A watched environment mounts its packages' sources in place,
-      // which are no immutable versions, so it loads them as before.
-      const asVersions =
-         isVersioningEnabled() && !this.inPlaceEnvs.has(environment.name);
+      // A configured package loads as a publish of its location, exactly as
+      // `POST .../packages` with that location publishes it: as the version
+      // its publisher.json declares, by the same checks. A watched environment
+      // mounts its packages' sources in place, which are no immutable
+      // versions, so it loads them in place.
+      const asVersions = !this.inPlaceEnvs.has(environment.name);
       try {
          const added = await this.addEnvironment(
             {
@@ -1237,7 +1235,14 @@ export class EnvironmentStore
     */
    public async addEnvironmentToDatabase(
       environment: Environment,
-      { syncPath = "request" }: { syncPath?: EnvironmentSyncPath } = {},
+      {
+         syncPath = "request",
+         row,
+      }: {
+         syncPath?: EnvironmentSyncPath;
+         /** The row {@link bindEnvironmentRow} already wrote and bound. */
+         row?: { id: string };
+      } = {},
    ): Promise<void> {
       if (!environment) {
          logger.error("Cannot sync: environment is null or undefined");
@@ -1250,19 +1255,7 @@ export class EnvironmentStore
       }
 
       const repository = this.storageManager.getRepository();
-
-      const dbEnvironment = await this.addEnvironmentMetadata(
-         environment,
-         repository,
-      );
-      // Its version rules as soon as it has a row: the environment is already
-      // served, and a publish to it needs them. A sync below that fails must
-      // not leave it without them.
-      await this.bindVersionRegistry(
-         environment,
-         dbEnvironment.id,
-         dbEnvironment.created,
-      );
+      const dbEnvironment = row ?? (await this.bindEnvironmentRow(environment));
 
       const connectionFailures = await this.addConnections(
          environment,
@@ -1293,6 +1286,27 @@ export class EnvironmentStore
             message: error.message,
          },
       );
+   }
+
+   /**
+    * Write the environment's row and bind its version rules to it: what a
+    * publish to it needs. A sync after this that fails must not leave it
+    * without them, so they come first; a new environment is bound before it
+    * is served (see addEnvironment).
+    */
+   private async bindEnvironmentRow(
+      environment: Environment,
+   ): Promise<{ id: string }> {
+      const dbEnvironment = await this.addEnvironmentMetadata(
+         environment,
+         this.storageManager.getRepository(),
+      );
+      await this.bindVersionRegistry(
+         environment,
+         dbEnvironment.id,
+         dbEnvironment.created,
+      );
+      return dbEnvironment;
    }
 
    public async deleteEnvironmentFromDatabase(
@@ -1973,10 +1987,6 @@ export class EnvironmentStore
          operationalState,
          version: SERVER_VERSION,
       };
-      // Whether a publish from a location publishes versions, so an
-      // orchestrator mid-rollout can tell. A server from before versions sends
-      // no field, which means "off".
-      status.packageVersioning = isVersioningEnabled() ? "on" : "off";
       status.versionPromotion = getVersionPromotionMode();
       // The Console's model page. Absent, as from a server that predates the
       // setting, reads as "explorer".
@@ -2267,6 +2277,23 @@ export class EnvironmentStore
          newEnvironment.setPackageMountError(packageName, message);
       }
 
+      // Its row and version rules before it is served: an environment in the
+      // map with no version rules would take a publish from a location it
+      // could only refuse. A metadata write that fails leaves it unmapped,
+      // so a failed add registers nothing half-way.
+      let row: { id: string };
+      try {
+         row = await this.bindEnvironmentRow(newEnvironment);
+      } catch (error) {
+         // Never served: release its connections and DuckDB handle.
+         await newEnvironment.closeAllConnections().catch((closeError) =>
+            logger.warn("Could not close an environment whose add failed", {
+               environmentName,
+               error: closeError,
+            }),
+         );
+         throw error;
+      }
       this.environments.set(environmentName, newEnvironment);
       // It loaded, so any earlier failure for this name is stale.
       this.failedEnvironments.delete(environmentName);
@@ -2285,6 +2312,7 @@ export class EnvironmentStore
       }
       await this.addEnvironmentToDatabase(newEnvironment, {
          syncPath,
+         row,
       });
 
       return newEnvironment;

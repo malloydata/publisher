@@ -43,12 +43,13 @@
  */
 
 import { identifier } from "../../malloy_text";
-import type {
-   MaterializeColumn,
-   MaterializePair,
-   MaterializePlan,
+import {
+   pairKeyColumns,
+   pairLevelRowColumn,
+   type MaterializeColumn,
+   type MaterializePair,
+   type MaterializePlan,
 } from "../domain/table_plans";
-import { pairKeyColumns, pairLevelRowColumn } from "./build_file_generator";
 
 /** The field each level of the re-root carries its parent level's key in. */
 const PAIR_PARENT_KEY_FIELD = "__pair_parent_key";
@@ -66,25 +67,39 @@ export function pairRerootJoins(plan: MaterializePlan): string[] {
    return pairsOf(plan).map((p) => p.join);
 }
 
-// The run reads it too (a carried pair table's checks), so it lives in domain/.
-export { pairLeafContractKeys } from "../domain/table_plans";
-
 /**
  * The source expression a pair table re-roots its source on (see the module
  * comment), in place of the bare build source a plain table re-roots on.
  * Undefined when the plan stores no pair, or a level's key is not a stored
  * column.
  */
-export function pairRerootBase(plan: MaterializePlan): string | undefined {
+export function pairRerootBase(
+   plan: MaterializePlan,
+   options: {
+      /**
+       * The table's source expression, in place of the build source by
+       * name: a chained `storage=` build reads the table as a virtual source
+       * in its destination.
+       */
+      from?: string;
+      /**
+       * The source's own stored columns the table can be read for (a column
+       * the reader cannot declare is left out); absent, every one.
+       */
+      columns?: ReadonlySet<string>;
+   } = {},
+): string | undefined {
    const pairs = pairsOf(plan);
    if (pairs.length === 0) return undefined;
-   const mat = identifier(plan.buildSourceName);
+   const mat = options.from ?? identifier(plan.buildSourceName);
    const firstJoins = new Set(pairs.map((p) => p.join));
    const lane = plan.pairBlocks?.laneColumn;
    const laneTerm = (k: number) =>
       lane === undefined ? [] : [`${identifier(lane)} = ${k}`];
    const own = plan.columns.filter(
-      (c) => c.join === undefined || !firstJoins.has(c.join),
+      (c) =>
+         (c.join === undefined || !firstJoins.has(c.join)) &&
+         (options.columns === undefined || options.columns.has(c.column)),
    );
    if (own.length === 0) return undefined;
    const parentKey = pairs[0].parentKey;

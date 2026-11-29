@@ -28,7 +28,6 @@ import type {
    ProviderName,
 } from "./retrieval/llm/types";
 import {
-   DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES,
    loadedRetrievalConfig,
    parseRetrievalConfig,
    type RetrievalConfig,
@@ -39,7 +38,6 @@ import {
 // Re-exported: callers import these from here.
 export {
    DEFAULT_EMBEDDING_MIN_SIMILARITY,
-   DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES,
    parseRetrievalConfig,
    type RetrievalConfig,
 };
@@ -154,16 +152,6 @@ export type PublisherConfig = {
    retrieval?: RetrievalConfig;
    environments: Environment[];
 };
-
-/**
- * `PUBLISHER_PACKAGE_VERSIONING`: `on` (the default) or `off`. A TRANSITION
- * flag, read from the environment only, and checked in one place: the publish
- * from a location. Off, that publish installs the package in place as before
- * versions; on, it publishes the version its publisher.json declares and
- * refuses a tree that declares none. The flag and the off branch go together,
- * once every deployment runs with it on.
- */
-export type PackageVersioningMode = "off" | "on";
 
 /**
  * `PUBLISHER_MODEL_PAGE`: which page the Console shows for a model, `explorer`
@@ -752,8 +740,11 @@ export const schemaEmbeddingEnabled = (): boolean =>
 export interface MaterializationSchedulerConfig {
    /** Cadence of the due-schedule sweep, in milliseconds. */
    tickIntervalMs: number;
-   /** Max packages fired per tick — a stampede guard for large deployments. */
-   maxFiresPerTick: number;
+   /**
+    * Max packages fired per tick, a stampede guard. Not a setting: the
+    * scheduler's own MAX_FIRES_PER_TICK unless a test sets it.
+    */
+   maxFiresPerTick?: number;
 }
 
 /**
@@ -772,9 +763,6 @@ export const getMaterializationSchedulerConfig =
       }
       return {
          tickIntervalMs: settings.get("materialization.schedulerIntervalMs"),
-         maxFiresPerTick: settings.get(
-            "materialization.schedulerMaxFiresPerTick",
-         ),
       };
    };
 
@@ -1201,13 +1189,6 @@ export const isPackageInlineFieldsEnabled = (): boolean =>
    settings.get("packageInlineFields") === "on";
 
 /**
- * Whether a publish from a location publishes versions
- * (`PUBLISHER_PACKAGE_VERSIONING`, on unless set to `off`).
- */
-export const isVersioningEnabled = (): boolean =>
-   settings.get("packageVersioning") === "on";
-
-/**
  * The Console's model page, {@link ModelPageMode}: `PUBLISHER_MODEL_PAGE`, or
  * `explorer` when unset.
  */
@@ -1220,33 +1201,6 @@ export const getModelPageMode = (): ModelPageMode => settings.get("modelPage");
  */
 export const getVersionPromotionMode = (): VersionPromotionMode =>
    settings.get("versionPromotion");
-
-/**
- * The entity cap for the semantic index: `retrieval.indexing.maxEntities`
- * from publisher.config.json, or {@link DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES}.
- * Read once at startup. Throws, with the fix, on an invalid value; a config
- * file that cannot be read or parsed gives the default.
- */
-export const getSemanticIndexMaxEntities = (serverRoot: string): number => {
-   try {
-      return (
-         getPublisherConfig(serverRoot).retrieval?.indexing?.maxEntities ??
-         DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES
-      );
-   } catch (error) {
-      // An unparseable file is reported where the config is used (/status
-      // names it). This runs at module load, before /status exists, so
-      // throwing would kill the process unexplained. An invalid `retrieval`
-      // value still throws.
-      if (
-         error instanceof Error &&
-         error.message.startsWith("Failed to parse ")
-      ) {
-         return DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES;
-      }
-      throw error;
-   }
-};
 
 /** The `retrieval` block's leaves that the block's parser reads; not its secrets. */
 const RETRIEVAL_LEAVES = REGISTRY.filter(

@@ -375,15 +375,17 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
             skip(t, "ROW_LEVEL_GATE");
             gateNamed = true;
          } else if (
-            (storageDecision?.code === "served_copy_column_left_out" ||
-               storageDecision?.code === "served_copy_not_served") &&
+            storageDecision !== undefined &&
+            (storageDecision.code === "served_copy_column_left_out" ||
+               declineOfCode(storageDecision.code)?.code === "served_copy") &&
             storageDecision.outcome !== "used" &&
             t.tableId !== undefined &&
             storageDecision.tableIds?.includes(t.tableId)
          ) {
             // The served copy read this table and declined the query for it
-            // (a stored column its type leaves out, or a scope the table does
-            // not compare as its source does): that is why it was not read.
+            // (a stored column its type leaves out, or a read admission
+            // declined: a scope, a filter or the result the table does not
+            // compare as its source does): that is why it was not read.
             skip(
                t,
                skipReasonOf(storageDecision),

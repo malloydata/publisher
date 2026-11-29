@@ -151,14 +151,4 @@ export const storage = [
       defaultText: "`60000` (1 min)",
       aliases: { env: ["PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS"] },
    }),
-   setting({
-      key: "materialization.schedulerMaxFiresPerTick",
-      type: integer({ min: 1 }),
-      default: 10,
-      description: "Packages the scheduler fires per look.",
-      notes: "Stampede guard: max packages fired per sweep. A capped package fires on a later tick. Must be a positive integer.",
-      aliases: {
-         env: ["PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK"],
-      },
-   }),
 ];

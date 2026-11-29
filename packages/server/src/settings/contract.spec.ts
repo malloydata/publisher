@@ -349,39 +349,6 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value("x-publisher-caller"),
       },
    ],
-   packageVersioning: [
-      { name: "unset", expect: value(true) },
-      {
-         name: "PUBLISHER_PACKAGE_VERSIONING on",
-         env: { PUBLISHER_PACKAGE_VERSIONING: "on" },
-         expect: value(true),
-      },
-      {
-         name: "off",
-         env: { PUBLISHER_PACKAGE_VERSIONING: "off" },
-         expect: value(false),
-      },
-      {
-         name: "any case, with surrounding space",
-         env: { PUBLISHER_PACKAGE_VERSIONING: " On " },
-         expect: value(true),
-      },
-      {
-         name: "blank",
-         env: { PUBLISHER_PACKAGE_VERSIONING: "" },
-         expect: value(true),
-      },
-      {
-         name: "a boolean spelling is not one of its two values, and fails",
-         env: { PUBLISHER_PACKAGE_VERSIONING: "true" },
-         expect: fails("PUBLISHER_PACKAGE_VERSIONING"),
-      },
-      {
-         name: "the file, under its key, under the default of on",
-         file: { packageVersioning: "off" },
-         expect: value(false),
-      },
-   ],
    versionPromotion: [
       { name: "unset", expect: value("on-publish") },
       {
@@ -1790,35 +1757,6 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS"),
       },
    ],
-   "materialization.schedulerMaxFiresPerTick": [
-      { name: "unset", env: SCHEDULER, expect: value(10) },
-      {
-         name: "PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK",
-         env: {
-            ...SCHEDULER,
-            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK: "3",
-         },
-         expect: value(3),
-      },
-      {
-         name: "blank",
-         env: {
-            ...SCHEDULER,
-            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK: "",
-         },
-         expect: value(10),
-      },
-      {
-         name: "0 is refused",
-         env: {
-            ...SCHEDULER,
-            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK: "0",
-         },
-         expect: fails(
-            "PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK",
-         ),
-      },
-   ],
 
    // ── allow, authorize, logging, shutdown ───────────────────────────────
    "allow.proxyConnections": [
@@ -1977,70 +1915,6 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "blank",
          env: { DISABLE_RESPONSE_LOGGING: "" },
          expect: value(true),
-      },
-   ],
-   "workloadLog.store": [
-      { name: "unset", expect: value("off") },
-      {
-         name: "PUBLISHER_WORKLOAD_LOG_STORE on",
-         env: { PUBLISHER_WORKLOAD_LOG_STORE: "on" },
-         expect: value("on"),
-      },
-      {
-         name: "any case, with surrounding space",
-         env: { PUBLISHER_WORKLOAD_LOG_STORE: " On " },
-         expect: value("on"),
-      },
-      {
-         name: "blank",
-         env: { PUBLISHER_WORKLOAD_LOG_STORE: "" },
-         expect: value("off"),
-      },
-      {
-         name: "another value fails",
-         env: { PUBLISHER_WORKLOAD_LOG_STORE: "yes" },
-         expect: fails("PUBLISHER_WORKLOAD_LOG_STORE"),
-      },
-   ],
-   "workloadLog.retentionDays": [
-      { name: "unset", expect: value(30) },
-      {
-         name: "PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS",
-         env: { PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS: "7" },
-         expect: value(7),
-      },
-      {
-         name: "blank",
-         env: { PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS: "" },
-         expect: value(30),
-      },
-      {
-         name: "zero fails",
-         env: { PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS: "0" },
-         expect: fails("PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS"),
-      },
-      {
-         name: "not a number fails",
-         env: { PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS: "a week" },
-         expect: fails("PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS"),
-      },
-   ],
-   "workloadLog.maxRows": [
-      { name: "unset", expect: value(1000000) },
-      {
-         name: "PUBLISHER_WORKLOAD_LOG_MAX_ROWS",
-         env: { PUBLISHER_WORKLOAD_LOG_MAX_ROWS: "5000" },
-         expect: value(5000),
-      },
-      {
-         name: "blank",
-         env: { PUBLISHER_WORKLOAD_LOG_MAX_ROWS: "" },
-         expect: value(1000000),
-      },
-      {
-         name: "not a number fails",
-         env: { PUBLISHER_WORKLOAD_LOG_MAX_ROWS: "lots" },
-         expect: fails("PUBLISHER_WORKLOAD_LOG_MAX_ROWS"),
       },
    ],
    "shutdown.drainDurationSeconds": [
@@ -2552,25 +2426,6 @@ export const CONTRACT: Record<string, Case[]> = {
          env: { PUBLISHER_RETRIEVAL_EMBEDDING_DOCUMENT_PREFIX: "d: " },
          file: EMBEDDING({ documentPrefix: "search_document: " }),
          expect: value("d: "),
-      },
-   ],
-   // Retired: a set preset is accepted and ignored, never in force.
-   "retrieval.egress.preset": [
-      { name: "unset", expect: value(false) },
-      {
-         name: "the file",
-         file: { retrieval: { egress: { preset: "full" } } },
-         expect: value(true),
-      },
-      {
-         name: "PUBLISHER_RETRIEVAL_EGRESS_PRESET",
-         env: { PUBLISHER_RETRIEVAL_EGRESS_PRESET: "full" },
-         expect: value(true),
-      },
-      {
-         name: "not a preset",
-         env: { PUBLISHER_RETRIEVAL_EGRESS_PRESET: "all" },
-         expect: fails("PUBLISHER_RETRIEVAL_EGRESS_PRESET"),
       },
    ],
    "retrieval.dimensionValues.enabled": [

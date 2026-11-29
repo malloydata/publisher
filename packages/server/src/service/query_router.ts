@@ -110,7 +110,9 @@ export interface Variant<Extra = unknown> {
     * skips that answer (`row_level_gate`) as if the candidate did not keep
     * the contracts. For a candidate that keeps them only for some of the
     * tables it may read (the served copy, judged by the tables its answer
-    * read). Absent: every answer keeps them.
+    * read). Absent: every answer keeps them. A throw declines the answer
+    * for another reason, as a failed {@link attempt} does
+    * (`does_not_answer`, explained by {@link explain}).
     */
    keepsContractsFor?(extra: Extra): boolean | Promise<boolean>;
 }

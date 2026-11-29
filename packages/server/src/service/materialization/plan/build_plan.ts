@@ -100,6 +100,8 @@ import type { RollupPlan } from "../domain/rollup_measures";
 import {
    isPersistedResultSourceID,
    materializeKindOf,
+   pairKeyColumns,
+   pairLevelRowColumn,
    isRollupOrigin,
    originOfTable,
    splitSourceID,
@@ -118,7 +120,6 @@ import {
    extensionFullRefreshFinding,
    extensionKeepsMovedRowsFinding,
 } from "./materialize_plan";
-import { pairKeyColumns, pairLevelRowColumn } from "./build_file_generator";
 import { runContainedLeg, type LegOutcome } from "./leg_containment";
 import {
    persistedViewCompanionHref,

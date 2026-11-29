@@ -25,11 +25,12 @@ import type {
    ChainBuildRequest,
    PlanChainBuildText,
 } from "../domain/chain_build";
-import type {
-   MaterializePlan,
-   PersistedQueryPlan,
-   PersistedViewPlan,
-   StoredInDestination,
+import {
+   pairLeafContractKeys,
+   type MaterializePlan,
+   type PersistedQueryPlan,
+   type PersistedViewPlan,
+   type StoredInDestination,
 } from "../domain/table_plans";
 import { compileInMemory } from "../text/generated_files";
 import {
@@ -108,18 +109,20 @@ export async function compileStorageOverStored(args: {
       const upstreams = reached.filter((u) => !parents.has(u.sourceID));
       if (upstreams.length === 0) continue;
       // A pair table holds a row per pair of its inlined join_many, not one
-      // per row of its source: the stand-in would be read as the source's
-      // rows, and a count over it would count pairs. An extension of a pair
-      // parent is built over the parent's table, so it is refused the same.
-      const pair = upstreams.find((u) =>
-         overPairTable(u.sourceID, materialized),
+      // per row of its source: its text re-roots it with its join put back
+      // (text/pair_reroot.ts), one row per parent, as a database view over
+      // it is built. An extension table of a pair parent, built over the
+      // parent's table, is not yet built over in its destination.
+      const overPair = upstreams.find((u) =>
+         overPairParent(u.sourceID, materialized),
       );
       out.set(
          c.plan.buildSourceID,
-         pair
+         overPair
             ? {
                  refused:
-                    `its upstream '${pair.name}' is a pair table, one row ` +
+                    // Its table is built over its parent's pair table.
+                    `its upstream '${overPair.name}' is a pair table, one row ` +
                     `per pair of an inlined join_many, which a view or ` +
                     `query is not yet built over in its destination`,
               }
@@ -130,17 +133,17 @@ export async function compileStorageOverStored(args: {
 }
 
 /**
- * Whether `sourceID`'s `#(materialize)` table is a pair table, or is built
- * over one through its `buildsOver` chain (an extension of a pair parent,
- * whose own plan declares no pair).
+ * Whether `sourceID`'s `#(materialize)` table is built over a pair table
+ * through its `buildsOver` chain (an extension of a pair parent, whose own
+ * plan declares no pair). A pair table itself is not.
  */
-function overPairTable(
+function overPairParent(
    sourceID: string,
    materialized: Readonly<Record<string, MaterializePlan>>,
 ): boolean {
-   const seen = new Set<string>();
+   const seen = new Set<string>([sourceID]);
    for (
-      let id: string | undefined = sourceID;
+      let id: string | undefined = materialized[sourceID]?.buildsOver?.sourceID;
       id !== undefined && !seen.has(id);
       id = materialized[id]?.buildsOver?.sourceID
    ) {
@@ -259,10 +262,18 @@ async function compileOverStandIns(
             `its upstream '${u.name}' is not a query whose output columns a stored table holds`,
          );
       }
+      // A pair table is read with its join put back: its build relies on
+      // the leaf key checks the table's build recorded (pair_leaf_gate.ts).
+      const plan = args.materializePlans?.[u.sourceID];
+      const leafKeys =
+         plan && (plan.pair || plan.pairBlocks)
+            ? pairLeafContractKeys(plan)
+            : [];
       standIns.push({
          sourceID: u.sourceID,
          handle: `publisher_stand_in_${i}`,
          columns,
+         ...(leafKeys.length > 0 ? { pairLeafKeys: leafKeys } : {}),
       });
    }
    const request: ChainBuildRequest = {

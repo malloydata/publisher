@@ -1704,7 +1704,7 @@ paths:
         it, in the shape a package's serving state carries. Since the dry run builds and binds
         nothing, no item is `built` and none `serves`: each is `awaiting_build` (with `serves`
         `after_build`, or `live` and the reason it would answer live), `not_buildable`, or
-        `refused` with its reason. With package versioning on, the tree's `publisher.json`
+        `refused` with its reason. The tree's `publisher.json`
         must declare a valid version, as a versioned publish requires (400
         `MANIFEST_VERSION_MISSING` or `MANIFEST_VERSION_INVALID`), and the 200 names it as
         `versionId`. Version lifecycle checks (a version that already exists, `latest`) are not
@@ -1712,24 +1712,14 @@ paths:
         package being served. A frozen configuration refuses a dry run as it refuses a publish,
         since the server still downloads and loads the caller's content; so does memory
         backpressure (503).
-        A server runs at most 2 dry runs at once and refuses more with 503. With package
-        versioning on, a `description` that is not a string or a
+        A server runs at most 2 dry runs at once and refuses more with 503. A
+        `description` that is not a string or a
         `manifestLocation` that names no manifest is the 400 a versioned
         publish answers.
 
         ## Versioned publish
 
-        Package versioning is a server setting, `PUBLISHER_PACKAGE_VERSIONING` (`on` by
-        default; `ServerStatus.packageVersioning` reports it), and a transition: a later release
-        removes the setting and always publishes versions.
-
-        With it off, a request that carries a `location` installs the package in place,
-        replacing the previous publish, as before versions, whatever its `publisher.json`
-        declares; the package has no versions, and the server logs a warning that names it. A
-        package that already has published versions refuses that with 409 (`reason`
-        `PACKAGE_IS_VERSIONED`).
-
-        With it on, a request that carries a `location` publishes an immutable version of the
+        A request that carries a `location` publishes an immutable version of the
         package: the one its own `publisher.json` declares. The request takes no version
         parameter: the version is that field, the way `npm publish` reads `package.json`, so
         bumping it is the release action.
@@ -1754,10 +1744,12 @@ paths:
           hold immutable versions: publishing a version of it is refused with 400.
         - The request's `description`, when sent, is the package's description. Each version
           keeps the `description` from its own publisher.json.
+        - An environment whose version registry is not bound yet (its database row was not
+          written) refuses a publish, and a dry run, with 503 naming the environment. It never
+          installs the package in place instead.
 
         A request without a `location` registers a directory already in the environment as a
-        single unversioned package, as packages loaded from `publisher.config.json` are with
-        versioning off. A
+        single unversioned package. A
         package that already has versions refuses that with 409 (`reason`
         `PACKAGE_IS_VERSIONED`).
       parameters:
@@ -2044,7 +2036,7 @@ paths:
         Lists every version published to the package, highest version first, including archived
         ones (marked by `archiveStatus`). The entry marked `latest` is the version served when a
         request names no `versionId`. An unversioned package (one registered from a directory,
-        mounted in a watched environment, or loaded or published with versioning off) has no
+        mounted in a watched environment, or installed by an earlier release with versioning off) has no
         versions and returns an empty list.
       parameters:
         - $ref: "#/components/parameters/environmentName"
@@ -4850,18 +4842,6 @@ components:
             This server's release version, for example "0.8.2". Use it to tell
             which build answered, for instance to rule out an old copy served
             from the npx cache.
-        packageVersioning:
-          type: string
-          enum: ["off", "on"]
-          readOnly: true
-          description: >-
-            "on" when a publish from a location publishes an immutable
-            version (`PUBLISHER_PACKAGE_VERSIONING=on`, the default); "off" when
-            it installs the package in place, as before versions
-            (`PUBLISHER_PACKAGE_VERSIONING=off`). Reads and the versions
-            routes answer in both. Absent from a server that predates
-            versions, which reads as "off": how an orchestrator talking to
-            servers mid-rollout tells which ones publish native versions.
         versionPromotion:
           type: string
           enum: ["on-publish", "explicit"]
@@ -9659,6 +9639,7 @@ components:
         - TIME_ZONE
         - CROSS_CONNECTION
         - COUNT_SEMANTICS
+        - COMPARISON_SEMANTICS
         - STALE
         - READ_FAILED
       description: >-
@@ -9676,18 +9657,31 @@ components:
         than live, or the source's ungated `where:` reads a column the table
         does not hold exactly or does not compare as its source does (a
         zoned timestamp, or a collation: on Postgres a database table's
-        stored collation that differs from its source's or cannot be read).
-        A database table is `NOT_SERVED` this way only for that last case,
-        with a `detail` and no `code`. A query that itself names a column a
-        stored table leaves out is `MISSING_FIELD`, and a gate the table
-        cannot keep is `ROW_LEVEL_GATE`; `OPTED_OUT`, the queried source opts out of its tables with
+        stored collation that differs from its source's or cannot be read),
+        the caller's own filters or the result's string ordering or grouping
+        compare a string the table does not compare as its source does, or
+        an access decision (a gate, or a given) would read a table stored as
+        of its build. A database table is `NOT_SERVED` this way only for
+        those last cases, with a `detail` and no `code`. A query that itself
+        names a column a stored table leaves out is `MISSING_FIELD`, and a
+        gate the table cannot keep is `ROW_LEVEL_GATE`; `OPTED_OUT`, the queried source opts out of its tables with
         `#@ -persist`; `MISSING_FIELD`, the query reads a field the table
         lacks (or otherwise does not compile against it); `SHAPE_MISMATCH`,
         the query is not the shape the stored result answers: it is not a
         call of the persisted view or query, it refines the call, or its text
         names beside the call a name the stored result's variant takes over;
         `ROW_LEVEL_GATE`, answering from it would bypass a row-level gate on
-        the queried source; `GRAIN_TOO_COARSE`, a rollup's grain does not
+        the queried source, or, from a rollup, persisted view or persisted
+        query, the source's ungated `where:` reads a column the table does
+        not hold exactly or does not compare as its source does, or an
+        access decision (a gate, or a given) would read a table stored as of
+        its build; `COMPARISON_SEMANTICS`, from a rollup, persisted view or
+        persisted query, the caller's own filters, or the string the result
+        orders or groups by, compare a string the table does not compare as
+        the source does (a collation, or a zoned timestamp), or could not be
+        read to tell (releases through 0.18.7 said `ROW_LEVEL_GATE` for
+        these on a rollup or past a gate, and `MISSING_FIELD` on a persisted
+        view or query); `GRAIN_TOO_COARSE`, a rollup's grain does not
         cover the query's groups or filters; `TIME_ZONE`, it was built in
         another time zone than the query's; `CROSS_CONNECTION`, the query
         needs a join the table's connection cannot reach; `COUNT_SEMANTICS`,
@@ -10982,15 +10976,15 @@ components:
             The package-version values let a caller tell "forgot to bump the
             version" from "the model is broken", which share a status code:
 
-              * MANIFEST_VERSION_MISSING (400): with package versioning on, a
-                publish whose publisher.json has no `version`.
+              * MANIFEST_VERSION_MISSING (400): a publish whose publisher.json
+                has no `version`.
               * MANIFEST_VERSION_INVALID (400): such a publish whose `version`
                 is not a semantic version.
               * VERSION_CONFLICT (409): that version is already published with
                 different content.
               * PACKAGE_IS_VERSIONED (409): the package has published versions,
-                so it cannot be changed in place (a write, or a publish with
-                package versioning off).
+                so it cannot be changed in place (a write, or registering a
+                directory under its name).
               * PACKAGE_INSTALLED_FROM_LOCATION (409): the package is fetched
                 again from a `location` on reload, which would discard a report
                 write or a package update's change to its settings.
