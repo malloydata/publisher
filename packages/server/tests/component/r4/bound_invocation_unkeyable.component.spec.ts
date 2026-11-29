@@ -48,8 +48,29 @@ source: rs is reads_x(x is 50) extend {
   measure: total is amount.sum()
 }
 
-// What works, unchanged: a query source over the invocation, and an
-// extension of a call whose source reads no parameter.
+// Through another source: an extension of the refused mc, a
+// #(materialize) and a rollup over an un-annotated bound-invocation extend.
+#(materialize) name="bi_two"
+source: e_two is mc extend { dimension: k3 is 3 }
+
+source: e_mid is reads_x(x is 50) extend { dimension: km is 1 }
+
+#(materialize) name="bi_over_mid"
+source: e_over_mid is e_mid extend { dimension: k4 is 4 }
+
+source: r_mid is e_mid extend {
+  #(rollup) grain=["status"]
+  measure: t is amount.sum()
+}
+
+// What works, unchanged: a query source over the invocation, an extension
+// of a call whose source reads no parameter, and one joining a call whose
+// source does (the reference is the joined call's, not its own).
+#(materialize) name="bi_join"
+source: e_join is ignores_x(x is 3) extend {
+  join_one: j is reads_x(x is 50) on id = j.id
+}
+
 #@ persist name="bi_query"
 source: as_query is reads_x(x is 50) -> { group_by: status; aggregate: n is count() }
 
@@ -86,6 +107,31 @@ const CASES: Case[] = [
       cell: "#(rollup) storage=",
       malloy:
          "run: rs -> { group_by: region; aggregate: total; order_by: region }",
+      servedBy: "live",
+   },
+   {
+      cell: "an extension of the refused source",
+      malloy:
+         "run: e_two -> { group_by: status; aggregate: c is count(); order_by: status }",
+      servedBy: "live",
+   },
+   {
+      cell: "#(materialize) over an un-annotated bound-invocation extend",
+      malloy:
+         "run: e_over_mid -> { group_by: status; aggregate: c is count(); order_by: status }",
+      servedBy: "live",
+   },
+   {
+      cell: "#(rollup) over an un-annotated bound-invocation extend",
+      malloy:
+         "run: r_mid -> { group_by: status; aggregate: t; order_by: status }",
+      servedBy: "live",
+   },
+   {
+      // Built, as on main; its queries are answered live, as on main.
+      cell: "an extension joining a call whose source reads its parameter",
+      malloy:
+         "run: e_join -> { group_by: status; aggregate: c is count(); order_by: status }",
       servedBy: "live",
    },
    {
@@ -139,6 +185,9 @@ describe("an extension of a bound invocation that cannot be keyed", () => {
          [
             "mc:database:bound_invocation_unkeyable",
             "ms:storage:bound_invocation_unkeyable",
+            "e_two:database:upstream_table_unusable",
+            "e_over_mid:database:bound_invocation_unkeyable",
+            "r_mid.t:database:bound_invocation_unkeyable",
             "rc.total:database:bound_invocation_unkeyable",
             "rs.total:storage:bound_invocation_unkeyable",
          ].sort(),
@@ -148,7 +197,13 @@ describe("an extension of a bound invocation that cannot be keyed", () => {
             [],
       ).toEqual([]);
       const warned = fixture.warnings
-         .filter((w) => (w.message ?? "").includes("bound invocation"))
+         .filter(
+            (w) =>
+               (w.message ?? "").includes("bound invocation") &&
+               ["mc", "ms", "rc", "rs"].includes(
+                  (w.subject ?? "").split(".")[0],
+               ),
+         )
          .map((w) => `${w.code}:${w.subject}`)
          .sort();
       expect(warned).toEqual(
@@ -159,8 +214,10 @@ describe("an extension of a bound invocation that cannot be keyed", () => {
             "rollup-not-built:rs.total",
          ].sort(),
       );
-      for (const w of fixture.warnings.filter((w) =>
-         (w.message ?? "").includes("bound invocation"),
+      for (const w of fixture.warnings.filter(
+         (w) =>
+            (w.message ?? "").includes("bound invocation") &&
+            ["mc", "ms", "rc", "rs"].includes((w.subject ?? "").split(".")[0]),
       )) {
          expect(w.message).toContain(
             "Write it as a query source over the invocation",
@@ -185,9 +242,22 @@ describe("an extension of a bound invocation that cannot be keyed", () => {
       );
    });
 
+   it("refuses the shapes through another source by name, with a warning, as main refused the extension of a refused parent", () => {
+      const warned = (subject: string) =>
+         fixture.warnings.find((w) => w.subject === subject);
+      expect(warned("e_two")?.message).toContain(
+         "extends a bound invocation that cannot be keyed",
+      );
+      expect(warned("e_over_mid")?.message).toContain(
+         "it extends 'e_mid', which extends a bound invocation",
+      );
+      expect(warned("r_mid.t")?.code).toBe("rollup-not-built");
+   });
+
    it("plans and builds the shapes that work", () => {
       expect(fixture.built.map((b) => `${b.name}:${b.tier}`).sort()).toEqual([
          "as_query:database",
+         "e_join:database",
          "over_ignores:database",
       ]);
    });
@@ -196,7 +266,16 @@ describe("an extension of a bound invocation that cannot be keyed", () => {
       it(`${c.cell}: answered from ${c.servedBy}, equal to live`, async () => {
          const before = live.get(c.malloy)!;
          const after = await fixture.run("m.malloy", c.malloy);
-         if ("error" in before) throw new Error(before.error);
+         if ("error" in before) {
+            // Malloy answers a query on an extension of an extension of a
+            // bound invocation with an error, live: the refused source
+            // answers the same.
+            expect(c.servedBy).toBe("live");
+            expect("error" in after ? after.error : "answered").toBe(
+               before.error,
+            );
+            return;
+         }
          if ("error" in after) throw new Error(after.error);
          expect(before.answer.rows.length).toBeGreaterThan(0);
          expect(

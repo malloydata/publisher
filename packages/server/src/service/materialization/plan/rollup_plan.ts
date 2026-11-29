@@ -125,7 +125,7 @@ import {
 import type { RefusedReason } from "../domain/types";
 import {
    boundInvocationReason,
-   readsBoundArgument,
+   unkeyableInChain,
    unboundParameterNamesOf,
    unboundParameterReason,
 } from "./persist_source_fields";
@@ -1154,7 +1154,7 @@ function rollupFactsOf(
       dialect: typeof def.dialect === "string" ? def.dialect : undefined,
       compositeRowFilter: rowFilterOnComposite(def, map.model()),
       unboundParameters: unboundParametersOf(def),
-      readsBoundArgument: readsBoundArgument(def),
+      readsBoundArgument: unkeyableInChain(map, node.sourceID) !== undefined,
       unservable,
    };
 }

@@ -616,17 +616,24 @@ function namedSqlUpstream(
 const UNBOUND_PARAMETER_TEXT = /unbound parameter/;
 
 /**
- * Whether either side's compiled models record the source `name` with an
- * unbound parameter (`unboundParameters`): the evidence E13 needs, so a
- * bound source refused `free_parameter` by mistake is never expected.
+ * Whether either side's compiled models record the source a refusal names
+ * with an unbound parameter (`unboundParameters`), by its sourceID: its name
+ * (a rollup's `<source>.<measure>` by its source) at its declaring file (a
+ * rollup's companion by the file it was generated beside). The evidence E13
+ * needs, so a bound source refused `free_parameter` by mistake, or one that
+ * only shares its name with a parameterized source in another file, is never
+ * expected.
  */
 function declaresUnboundParameter(
+   refusalID: string,
    name: string,
    base: PlanSnapshot,
    candidate: PlanSnapshot,
 ): boolean {
+   const file = splitLabel(refusalID)[1].replace(/\.preaggregate\.malloy$/, "");
+   const id = `${name.split(".")[0]}@${file}`;
    return [base, candidate].some(
-      (s) => (s.unboundParameters?.[name] ?? []).length > 0,
+      (s) => (s.unboundParameters?.[id] ?? []).length > 0,
    );
 }
 
@@ -640,10 +647,13 @@ function unboundParameterRefused(
    candidate: PlanSnapshot,
 ): Set<string> {
    return new Set(
-      Object.values(candidate.refused)
-         .filter((r) => r.reason === "free_parameter")
-         .map((r) => r.name.split(".")[0])
-         .filter((name) => declaresUnboundParameter(name, base, candidate)),
+      Object.entries(candidate.refused)
+         .filter(
+            ([id, r]) =>
+               r.reason === "free_parameter" &&
+               declaresUnboundParameter(id, r.name, base, candidate),
+         )
+         .map(([, r]) => r.name.split(".")[0]),
    );
 }
 
@@ -760,7 +770,7 @@ function diffRefusals(
       }
       if (
          c.reason === "free_parameter" &&
-         declaresUnboundParameter(c.name.split(".")[0], base, candidate)
+         declaresUnboundParameter(id, c.name, base, candidate)
       ) {
          rows.push({
             sourceID: id,

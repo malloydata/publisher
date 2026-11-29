@@ -49,6 +49,7 @@ import {
 import {
    boundInvocationReason,
    readsBoundArgument,
+   unkeyableInChain,
    unboundParameterNamesOf,
    unboundParameterReason,
 } from "./persist_source_fields";
@@ -1249,17 +1250,15 @@ export function planModelMaterialize(
       }
    }
    const unbuilt = new Map(
-      refused
-         .filter(
-            (r) =>
-               "refused" in r.outcome &&
-               r.outcome.refused.reason === "free_parameter",
-         )
-         .flatMap((r) =>
-            r.sourceID === undefined
-               ? []
-               : [[r.sourceID, r.sourceName] as const],
-         ),
+      refused.flatMap((r) => {
+         const why =
+            "refused" in r.outcome
+               ? UNBUILT_BY_REASON[r.outcome.refused.reason]
+               : undefined;
+         return r.sourceID === undefined || why === undefined
+            ? []
+            : [[r.sourceID, { name: r.sourceName, why }] as const];
+      }),
    );
    const chained = chainExtensionTables(plans, map, ctx.contents, unbuilt);
    refused.push(...chained.refused);
@@ -1583,24 +1582,37 @@ function boundInvocationRefusal(
    def: PlannedDef,
    ctx: Pick<PlanContext, "map">,
 ): Declined | undefined {
-   if (!readsBoundArgument(def)) return undefined;
-   // Over a #(materialize) parent refused for its unbound parameter, the
-   // parent's refusal explains it (upstream_table_unusable, never built from
-   // raw), as before.
+   const at =
+      typeof def.sourceID === "string"
+         ? unkeyableInChain(ctx.map, def.sourceID)
+         : readsBoundArgument(def)
+           ? def.sourceID
+           : undefined;
+   if (at === undefined) return undefined;
+   // Over a #(materialize) parent refused for its unbound parameter or its
+   // own unkeyable build, the parent's refusal explains it
+   // (upstream_table_unusable, never built from raw): chainExtensionTables.
    const model = ctx.map.model() as Parameters<
-      typeof materializedWithFreeParameter
+      typeof materializedUnbuiltReason
    >[0];
    if (
       ctx.map
          .chainOf(def)
          .slice(1)
-         .some((id) => materializedWithFreeParameter(model, id))
+         .some((id) => materializedUnbuiltReason(model, id) !== undefined)
    ) {
       return undefined;
    }
-   return new Declined(boundInvocationReason(name), {
-      refused: "bound_invocation_unkeyable",
-   });
+   const via =
+      at === def.sourceID
+         ? ""
+         : `it extends '${ctx.map.node(at)?.name ?? at}', which `;
+   return new Declined(
+      via
+         ? `${via}${boundInvocationReason(name).replace(/^it /, "")}`
+         : boundInvocationReason(name),
+      { refused: "bound_invocation_unkeyable" },
+   );
 }
 
 /** The joins a declaration's `inline=` names, resolved against the source. */
@@ -2118,11 +2130,11 @@ function chainExtensionTables(
    map: SourceMap,
    contents: Readonly<Record<string, unknown>>,
    /**
-    * The `#(materialize)` sources refused for an unbound parameter, by
-    * sourceID: no table is built for one, so an extension of it is refused
-    * too, never built over the raw chain.
+    * The `#(materialize)` sources refused for an unbound parameter or an
+    * unkeyable build, by sourceID, with why: no table is built for one, so
+    * an extension of it is refused too, never built over the raw chain.
     */
-   unbuilt: ReadonlyMap<string, string> = new Map(),
+   unbuilt: ReadonlyMap<string, { name: string; why: string }> = new Map(),
 ): { plans: MaterializePlan[]; refused: MaterializeRefusal[] } {
    const byID = new Map(plans.map((p) => [p.sourceID, p]));
    const declarationOfID = (sourceID: string) =>
@@ -2132,7 +2144,7 @@ function chainExtensionTables(
       let node = map.node(plan.sourceID);
       let parent: StoredParent | undefined;
       let persistParent: PersistRerootParent | undefined;
-      let unbuiltParent: string | undefined;
+      let unbuiltParent: { name: string; why: string } | undefined;
       // The sources from the extension up to just below the parent.
       const below: string[] = [];
       for (let hops = 0; node && hops < 64 && !parent; hops++) {
@@ -2152,7 +2164,9 @@ function chainExtensionTables(
          node = map.node(base.sourceID);
       }
       if (unbuiltParent !== undefined) {
-         refused.push(extensionRefusal(plan, unbuiltParent, UNBUILT_PARENT));
+         refused.push(
+            extensionRefusal(plan, unbuiltParent.name, unbuiltParent.why),
+         );
          continue;
       }
       if (!parent || parent.sourceID === plan.sourceID) continue;
@@ -2208,24 +2222,31 @@ function chainExtensionTables(
 }
 
 /**
- * Whether the source `sourceID` of `modelDef` declares `#(materialize)` and
- * has a parameter left unbound, so it is refused `free_parameter` and builds
- * no table (an unreadable parameter surface counts as unbound).
+ * Why the source `sourceID` of `modelDef`, which declares `#(materialize)`,
+ * builds no table that an extension of it could build over: it has a
+ * parameter left unbound (an unreadable parameter surface counts as
+ * unbound), or its build cannot be keyed (readsBoundArgument). Undefined
+ * when it is not such a source.
  */
-export function materializedWithFreeParameter(
+export function materializedUnbuiltReason(
    modelDef: { contents?: unknown; sourceRegistry?: unknown },
    sourceID: string,
-): boolean {
+): string | undefined {
    const map = SourceMap.of(modelDef);
    const def = map.node(sourceID)?.def as PlannedDef | undefined;
-   if (!def) return false;
+   if (!def) return undefined;
    const contents = (modelDef.contents ?? {}) as Record<string, unknown>;
    try {
-      if (readMaterializeDeclaration(def, contents) === undefined) return false;
+      if (readMaterializeDeclaration(def, contents) === undefined) {
+         return undefined;
+      }
    } catch {
-      return false;
+      return undefined;
    }
-   return freeParameterRefusal("", def) !== undefined;
+   if (freeParameterRefusal("", def) !== undefined) return UNBUILT_PARENT;
+   return unkeyableInChain(map, sourceID) !== undefined
+      ? UNKEYABLE_PARENT
+      : undefined;
 }
 
 /**
@@ -2234,6 +2255,19 @@ export function materializedWithFreeParameter(
  */
 export const UNBUILT_PARENT =
    "whose table is not built because it has an unbound parameter";
+
+/**
+ * Why an extension of a `#(materialize)` parent refused
+ * `bound_invocation_unkeyable` is refused: the parent has no table.
+ */
+export const UNKEYABLE_PARENT =
+   "whose table is not built because it extends a bound invocation that cannot be keyed";
+
+/** The parent refusals an extension is refused over, with why. */
+const UNBUILT_BY_REASON: Partial<Record<string, string>> = {
+   free_parameter: UNBUILT_PARENT,
+   bound_invocation_unkeyable: UNKEYABLE_PARENT,
+};
 
 /**
  * Whether an extension's plan links to its stored parent's table, and how

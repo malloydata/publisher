@@ -185,8 +185,9 @@ export interface PlanSnapshot {
    tableOwners?: Record<string, string>;
    /**
     * Each source the package's models declare with a parameter left
-    * unbound, by name, to those parameters' names: read from the compiled
-    * models. E13 is claimed only for a source this records on either side.
+    * unbound, by its sourceID (`<name>@<declaring file>`, normalized), to
+    * those parameters' names: read from the compiled models. E13 is claimed
+    * only for a source this records on either side.
     */
    unboundParameters?: Record<string, string[]>;
 }
@@ -327,7 +328,7 @@ async function planStaged(args: {
       );
       const owners = await tableOwnersOf(pkg, norm);
       if (owners) snapshot.tableOwners = owners;
-      snapshot.unboundParameters = unboundParametersOf(pkg);
+      snapshot.unboundParameters = unboundParametersOf(pkg, norm);
       const wire = pkg.getBuildPlan();
       if (!wire) {
          snapshot.planUnavailable = true;
@@ -519,18 +520,23 @@ async function tableOwnersOf(
  * Each source the package's models declare with an unbound parameter (see
  * `unboundParameters`): a declared parameter whose value is unset.
  */
-function unboundParametersOf(pkg: {
-   getModelPaths(): string[];
-   getModel(
-      modelPath: string,
-   ):
-      | { getModelDef(): { contents?: Record<string, unknown> } | undefined }
-      | undefined;
-}): Record<string, string[]> {
+function unboundParametersOf(
+   pkg: {
+      getModelPaths(): string[];
+      getModel(
+         modelPath: string,
+      ):
+         | { getModelDef(): { contents?: Record<string, unknown> } | undefined }
+         | undefined;
+   },
+   norm: (text: string) => string,
+): Record<string, string[]> {
    const out: Record<string, string[]> = {};
    for (const modelPath of pkg.getModelPaths()) {
       const contents = pkg.getModel(modelPath)?.getModelDef()?.contents ?? {};
-      for (const [name, def] of Object.entries(contents)) {
+      for (const def of Object.values(contents)) {
+         const id = (def as { sourceID?: unknown }).sourceID;
+         if (typeof id !== "string") continue;
          const parameters = (def as { parameters?: unknown }).parameters;
          if (!parameters || typeof parameters !== "object") continue;
          const unbound = Object.entries(
@@ -538,7 +544,7 @@ function unboundParametersOf(pkg: {
          )
             .filter(([, p]) => p?.value === null || p?.value === undefined)
             .map(([p]) => p);
-         if (unbound.length > 0) out[name] = unbound.sort();
+         if (unbound.length > 0) out[norm(id)] = unbound.sort();
       }
    }
    return out;

@@ -258,7 +258,7 @@ describe("diffPlans", () => {
          message: refusal.message,
          tier: "warn",
       } as SnapshotFinding;
-      const unboundParameters = { p: ["x"] };
+      const unboundParameters = { [ID]: ["x"] };
       const base = snapshot({
          sources: {
             "base@<pkg>/m.malloy": source({ name: "base" }),
@@ -302,7 +302,7 @@ describe("diffPlans", () => {
             snapshot({
                persistLeg: "v2",
                refused: {
-                  "p.total@<pkg>/m.malloy": {
+                  "p.total@<pkg>/m.malloy.preaggregate.malloy": {
                      ...refusal,
                      name: "p.total",
                   },
@@ -320,8 +320,12 @@ describe("diffPlans", () => {
          const bound = snapshot({
             refused: { [ID]: refusal },
             findings: [finding],
-            // Another source's unbound parameter is no evidence for this one.
-            unboundParameters: { other: ["x"] },
+            // Another source's unbound parameter is no evidence for this
+            // one, nor is a same-named source's in another file.
+            unboundParameters: {
+               "other@<pkg>/m.malloy": ["x"],
+               "p@<pkg>/other.malloy": ["x"],
+            },
          });
          for (const rows of [
             diffPlans(base, bound),

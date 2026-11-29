@@ -9,6 +9,7 @@
  * source without importing build_plan back.
  */
 
+import type { SourceMap } from "../text/source_map";
 import { exploreOf } from "../../governance/ir/compiled_model";
 import { errorCodeOf } from "../../../error_code";
 import type { AtomicField, PersistSource } from "@malloydata/malloy";
@@ -130,12 +131,13 @@ const MAX_ARGUMENT_WALK_DEPTH = 200;
  * Whether a compiled source extends a bound invocation of a source that
  * reads the parameter it binds (`source: e is s(x is 50) extend { … }`, `s`
  * reading `x` in a `where:` or a field): its definition carries the call's
- * `arguments` and a `{ node: "parameter" }` reference outside them. Malloy
- * cannot key such a source's build as a stored relation. A query source over
- * the invocation (`s(x is 50) -> { … }`) carries the call inside its query,
- * not at its top level, and is not one; nor is an extension of a call whose
- * source reads no parameter. Fail closed: a definition too deep to read is
- * one.
+ * `arguments` and a `{ node: "parameter" }` reference to one of them outside
+ * them. Malloy cannot key such a source's build as a stored relation. A
+ * query source over the invocation (`s(x is 50) -> { … }`) carries the call
+ * inside its query, not at its top level, and is not one; nor is an
+ * extension of a call whose source reads no parameter. A joined source is
+ * never looked into: a reference there belongs to the joined call, not the
+ * outer one. Fail closed: a definition too deep to read is one.
  */
 export function readsBoundArgument(def: unknown): boolean {
    if (def === null || typeof def !== "object") return false;
@@ -147,6 +149,7 @@ export function readsBoundArgument(def: unknown): boolean {
    ) {
       return false;
    }
+   const bound = new Set(Object.keys(args as object));
    const seen = new WeakSet<object>();
    const reads = (node: unknown, depth: number, top: boolean): boolean => {
       if (node === null || typeof node !== "object" || seen.has(node)) {
@@ -154,7 +157,13 @@ export function readsBoundArgument(def: unknown): boolean {
       }
       if (depth > MAX_ARGUMENT_WALK_DEPTH) return true;
       seen.add(node);
-      if ((node as { node?: unknown }).node === "parameter") return true;
+      const n = node as { node?: unknown; path?: unknown; join?: unknown };
+      // A join field (`join: "one"`): never an array, whose `join` is a method.
+      if (!top && typeof n.join === "string") return false;
+      if (n.node === "parameter") {
+         const [name] = Array.isArray(n.path) ? (n.path as unknown[]) : [];
+         return typeof name === "string" && bound.has(name);
+      }
       return Object.entries(node).some(
          ([key, value]) =>
             !(top && (key === "arguments" || key === "parameters")) &&
@@ -176,4 +185,27 @@ export function boundInvocationReason(sourceName: string): string {
       `(\`source: ${sourceName} is s(x is …) -> { select: * } extend { … }\`), ` +
       `which is stored, or persist that query shape with #@ persist`
    );
+}
+
+/**
+ * The first source in `sourceID`'s extend chain, itself first, that
+ * {@link readsBoundArgument}: a source extending one inherits a build that
+ * cannot be keyed. The walk stops at a query hop, whose output is a relation
+ * of its own (`s(x is 50) -> { … } extend { … }` is stored). Undefined when
+ * none does.
+ */
+export function unkeyableInChain(
+   map: SourceMap,
+   sourceID: string,
+): string | undefined {
+   let node = map.node(sourceID);
+   for (let hops = 0; node && hops < 64; hops++) {
+      if (readsBoundArgument(node.def)) return node.sourceID;
+      const base = node.base;
+      if (!base || base.hop === "query" || base.sourceID === undefined) {
+         return undefined;
+      }
+      node = map.node(base.sourceID);
+   }
+   return undefined;
 }

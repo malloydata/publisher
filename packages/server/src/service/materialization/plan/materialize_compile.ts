@@ -66,9 +66,8 @@ import {
    crossFileEntries,
    type ModelContext,
    planModelMaterialize,
-   materializedWithFreeParameter,
+   materializedUnbuiltReason,
    persistParentOf,
-   UNBUILT_PARENT,
    type MaterializeRefusal,
 } from "./materialize_plan";
 import { splitSourceID, type MaterializePlan } from "../domain/table_plans";
@@ -2285,22 +2284,22 @@ function chainOver(
          };
       }
       if (!parent || !generated) {
-         // A parent refused for an unbound parameter builds no table: its
-         // extension is refused, never built over the raw chain.
-         if (
-            materializedWithFreeParameter(
-               companion.modelDef as {
-                  contents?: unknown;
-                  sourceRegistry?: unknown;
-               },
-               candidate.sourceID,
-            )
-         ) {
+         // A parent refused for an unbound parameter, or an unkeyable
+         // build, builds no table: its extension is refused, never built
+         // over the raw chain.
+         const unbuiltWhy = materializedUnbuiltReason(
+            companion.modelDef as {
+               contents?: unknown;
+               sourceRegistry?: unknown;
+            },
+            candidate.sourceID,
+         );
+         if (unbuiltWhy !== undefined) {
             return {
                refuse: extensionRefusal(
                   plan,
                   splitSourceID(candidate.sourceID)?.name,
-                  UNBUILT_PARENT,
+                  unbuiltWhy,
                ),
             };
          }
