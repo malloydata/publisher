@@ -26,7 +26,11 @@ import {
    checkRequested,
    githubErrorCommand,
 } from "./check_signals";
-import { pinnedLoadSettings, sweepStaleRoots } from "./load_and_exit";
+import {
+   guardTempRoot,
+   pinnedLoadSettings,
+   sweepStaleRoots,
+} from "./load_and_exit";
 import { Settings } from "./settings";
 
 const report = (over: Partial<CheckReport> = {}): CheckReport => ({
@@ -227,6 +231,54 @@ describe("stale temporary roots", () => {
       expect(fs.existsSync(live)).toBe(true);
       expect(fs.existsSync(other)).toBe(true);
       fs.rmSync(dir, { recursive: true, force: true });
+   });
+});
+
+describe("the temporary root's signal guard", () => {
+   const mode = {
+      name: "Check mode",
+      errorLine: (message: string) => `publisher: error: ${message}\n`,
+      crashCode: 70,
+   };
+
+   /** Emit `signal` to the guard's handler with exit and stderr stubbed; the exit code it asked for. */
+   const signalled = (signal: NodeJS.Signals): unknown => {
+      const exit = spyOn(process, "exit").mockImplementation(
+         (() => undefined) as never,
+      );
+      const stderr = spyOn(process.stderr, "write").mockImplementation(
+         () => true,
+      );
+      try {
+         process.emit(signal);
+         return exit.mock.calls[0]?.[0];
+      } finally {
+         exit.mockRestore();
+         stderr.mockRestore();
+      }
+   };
+
+   it("exits 128 + n on a signal that arrives before the root exists", () => {
+      const unguard = guardTempRoot(() => undefined, mode);
+      try {
+         expect(signalled("SIGTERM")).toBe(143);
+      } finally {
+         unguard();
+      }
+   });
+
+   it("removes a root created after it was installed", () => {
+      let root: string | undefined;
+      const unguard = guardTempRoot(() => root, mode);
+      try {
+         root = fs.mkdtempSync(path.join(os.tmpdir(), "check-guard-"));
+         expect(signalled("SIGINT")).toBe(130);
+         expect(fs.existsSync(root)).toBe(false);
+      } finally {
+         unguard();
+         if (root !== undefined)
+            fs.rmSync(root, { recursive: true, force: true });
+      }
    });
 });
 
