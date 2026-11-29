@@ -288,6 +288,8 @@ interface RunTarget {
     * `compiled`, so an instruction naming one is failed with its refusal.
     */
    planRefusals: Record<string, RefusedSource>;
+   /** The sources the run's own plan plans, by sourceID. */
+   plannedSourceIDs: ReadonlySet<string>;
 }
 
 /** A run's instructions, and what deriving them decided. */
@@ -1199,6 +1201,12 @@ export class MaterializationService {
             incremental,
             state,
          );
+         // The warehouse may have moved since the package's plan was
+         // derived (a `name=` schema created after the load): a source this
+         // run's plan built that the package's plan refused would serve
+         // live from it until a reload. Derive it again first, so the bind
+         // below, and a host's bind of this run's manifest, can admit it.
+         await this.replanWhereRunPlans(run, target);
          const committed = await this.commitRun(run, target, derived, built);
          // The failures as the run records them: package-relative, redacted.
          pkg.noteRunOutcome?.(Object.keys(built.entries), committed.failures);
@@ -1399,6 +1407,9 @@ export class MaterializationService {
          reader,
          compiled,
          planRefusals: packagePlan.plan?.refusedSources ?? {},
+         plannedSourceIDs: new Set(
+            Object.keys(packagePlan.plan?.sources ?? {}),
+         ),
       };
    }
 
@@ -1757,6 +1768,27 @@ export class MaterializationService {
             this.buildInFlight(run, instruction.physicalTableName);
          },
       });
+   }
+
+   /**
+    * See {@link RunTarget.pkg}'s `replanWhereRunPlans`. Never fails the run:
+    * its tables are built, and a plan not derived again serves them live.
+    */
+   private async replanWhereRunPlans(
+      run: RunScope,
+      target: RunTarget,
+   ): Promise<void> {
+      try {
+         await target.pkg.replanWhereRunPlans?.(target.plannedSourceIDs);
+      } catch (err) {
+         logger.warn(
+            "Could not re-derive the build plan for the sources a run built that it refused",
+            {
+               packageName: run.packageName,
+               code: errorCodeOf(err),
+            },
+         );
+      }
    }
 
    /**

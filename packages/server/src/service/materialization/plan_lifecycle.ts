@@ -553,16 +553,22 @@ export class PlanLifecycle {
     * waiters are released only by a refresh that started after the latest
     * edit. Resolves true when the plan was derived, false when it failed;
     * a failure keeps the last good record for serving ({@link PlanState}).
+    * With `keepOnFailure`, a failure leaves the plan in force exactly as it
+    * was: a re-derivation nothing invalidated (a run's plan found a refusal
+    * the warehouse no longer gives) improves on a plan that still holds, so
+    * its failure must not make the package's plan unavailable.
     */
    refresh(
       derive: () => Promise<LoadPackageOutcome["buildPlan"]>,
       {
          retryFailed = false,
          isStale,
+         keepOnFailure = false,
       }: {
          retryFailed?: boolean;
          /** Whether the package serves an older model than its files. */
          isStale?: () => boolean;
+         keepOnFailure?: boolean;
       } = {},
    ): Promise<boolean> {
       const run = this.refreshChain.then(async () => {
@@ -599,8 +605,15 @@ export class PlanLifecycle {
             workerPlan = failedPlan(errMessage(err));
          }
          const record = await this.derive(workerPlan);
-         this.refreshFailedTransiently = !record && poolFailed;
-         if (record) {
+         if (
+            !record &&
+            keepOnFailure &&
+            this.connectionsChangedSinceDerived.size === 0
+         ) {
+            // As it was. A connection edit marked since takes the failure
+            // as its own refresh would, below.
+         } else if (record) {
+            this.refreshFailedTransiently = false;
             this.connectionsChangedSinceDerived.clear();
             this.state = {
                current: record,
@@ -609,6 +622,7 @@ export class PlanLifecycle {
                failed: false,
             };
          } else {
+            this.refreshFailedTransiently = poolFailed;
             const { lastGood } = this.state;
             this.state = {
                current: null,

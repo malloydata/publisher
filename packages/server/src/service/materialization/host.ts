@@ -144,6 +144,13 @@ interface MaterializationPackage extends BuildPlanPackage {
       failures: Readonly<Record<string, { reason: string }>>,
    ): void;
    /**
+    * Re-derive the package's plan when a run's own plan (`planned`, its
+    * sources by sourceID) plans a source the package's plan refused for what
+    * it read of the warehouse, before the run's manifest binds (see
+    * Package.replanWhereRunPlans). Nothing when they agree.
+    */
+   replanWhereRunPlans?(planned: ReadonlySet<string>): Promise<boolean>;
+   /**
     * The physical names of the database tables this copy is bound to now,
     * as the bind wrote them (possibly quoted): a caller's drop refuses any of
     * them (Reclaimer.dropConnectionTable).

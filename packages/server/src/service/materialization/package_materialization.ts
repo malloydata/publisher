@@ -158,6 +158,7 @@ import type {
    FreshnessManifest,
    ManifestEntry,
    ObservedColumns,
+   RefusedReason,
 } from "./domain/types";
 
 type ApiPackage = components["schemas"]["Package"];
@@ -199,6 +200,18 @@ const UNREAD_RETRY_MAX_MS = 60_000;
  * since nothing else checks the table a delta writes into.
  */
 const CARRIED_READ_BUDGET_MS = 60_000;
+
+/**
+ * The refusals a plan makes for what it read of the warehouse, which a later
+ * reading may contradict: a `name=` container that did not exist yet, an
+ * upstream table whose columns could not be read. A run's own plan that
+ * plans such a source finds the held plan out of date
+ * ({@link PackageMaterialization.refusalsPlannedBy}).
+ */
+const REREAD_REFUSALS: ReadonlySet<RefusedReason> = new Set<RefusedReason>([
+   "container_not_found",
+   "upstream_unread",
+]);
 
 /**
  * What {@link PackageMaterialization.holdCarriedToContracts} found: the
@@ -505,7 +518,11 @@ export class PackageMaterialization {
     */
    async refreshBuildPlan(
       derive: () => Promise<LoadPackageOutcome["buildPlan"]>,
-      options: { retryFailed?: boolean; isStale?: () => boolean } = {},
+      options: {
+         retryFailed?: boolean;
+         isStale?: () => boolean;
+         keepOnFailure?: boolean;
+      } = {},
    ): Promise<boolean> {
       const judged = this.plan.stringCapabilityReads;
       const derived = await this.plan.refresh(derive, options);
@@ -513,6 +530,25 @@ export class PackageMaterialization {
          await this.capabilitiesRead();
       }
       return derived;
+   }
+
+   /**
+    * The sources the plan bindings are matched against refused for what it
+    * read of the warehouse ({@link REREAD_REFUSALS}) that `planned`, a run's
+    * own plan of this package, plans: the warehouse moved since this plan
+    * was derived (a schema created after the load), so the run built tables
+    * this plan would decline to serve until it is derived again. Sorted
+    * sourceIDs; empty when the two agree.
+    */
+   refusalsPlannedBy(planned: ReadonlySet<string>): string[] {
+      const refused = this.plan.servingPlan()?.refusedSources ?? {};
+      return Object.entries(refused)
+         .filter(
+            ([sourceID, refusal]) =>
+               REREAD_REFUSALS.has(refusal.reason) && planned.has(sourceID),
+         )
+         .map(([sourceID]) => sourceID)
+         .sort();
    }
 
    /** See {@link PlanLifecycle.whenCurrent}. */
@@ -2058,17 +2094,29 @@ export class PackageMaterialization {
       ))
          recordSourceBound();
       recordBindRenamedEntries(admitted.renamed);
+      // A source the plan refused has no address to match: its entry was
+      // built under a plan that planned it (a run's own, after the warehouse
+      // moved), not from another definition.
+      const refusedByName = new Map(
+         Object.values(this.plan.servingPlan()?.refusedSources ?? {}).map(
+            (r) => [r.name, r.reason] as const,
+         ),
+      );
       for (const sourceName of admitted.otherDefinition) {
          // Its own table is missing: the one there is another definition's.
          recordSourceDeclined("missing_table");
+         const refused = refusedByName.get(sourceName);
          logger.info(
-            "Serving a source live: its stored table was built from another definition",
+            refused !== undefined
+               ? "Serving a source live: its build plan refused it, so its stored table is not served until the plan is derived again"
+               : "Serving a source live: its stored table was built from another definition",
             {
                packageName: this.owner.packageName(),
                ...(this.owner.versionId() !== undefined
                   ? { versionId: this.owner.versionId() }
                   : {}),
                sourceName,
+               ...(refused !== undefined ? { reason: refused } : {}),
             },
          );
       }

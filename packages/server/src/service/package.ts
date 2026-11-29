@@ -2530,7 +2530,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * Resolves true when it was derived.
     */
    public refreshBuildPlan(
-      options: { retryFailed?: boolean; isStale?: () => boolean } = {},
+      options: {
+         retryFailed?: boolean;
+         isStale?: () => boolean;
+         keepOnFailure?: boolean;
+      } = {},
    ): Promise<boolean> {
       return this.mz.refreshBuildPlan(async () => {
          const outcome = await loadOutcomeOrThrow(
@@ -2554,6 +2558,38 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          );
          return outcome.buildPlan;
       }, options);
+   }
+
+   /**
+    * Re-derive the build plan when a run's own plan, `planned` (its sources
+    * by sourceID), plans a source this plan refused for what it read of the
+    * warehouse (see {@link PackageMaterialization.refusalsPlannedBy}): a
+    * schema created after the load, say. Run before the run's manifest is
+    * bound, so the bind matches the run's tables against a plan that plans
+    * them; every bind check (address, eligibility, gates, freshness) still
+    * applies. Nothing when the two agree, so a run whose plan matches this
+    * one costs nothing, and never loops: the plan derived again reads the
+    * warehouse as the run's did. A failed re-derivation keeps the plan in
+    * force. Resolves true when it re-derived the plan.
+    */
+   public async replanWhereRunPlans(
+      planned: ReadonlySet<string>,
+   ): Promise<boolean> {
+      const contradicted = this.mz.refusalsPlannedBy(planned);
+      if (contradicted.length === 0) return false;
+      logger.info(
+         "Re-deriving the build plan: a run planned sources it refused for what it read of the warehouse",
+         {
+            environmentName: this.environmentName,
+            packageName: this.packageName,
+            ...(this.getVersionId() !== undefined
+               ? { versionId: this.getVersionId() }
+               : {}),
+            sourceCount: contradicted.length,
+         },
+      );
+      this.mz.markBuildPlanStale();
+      return this.refreshBuildPlan({ keepOnFailure: true });
    }
 
    /** See {@link PackageMaterialization.whenBuildPlanCurrent}. */
