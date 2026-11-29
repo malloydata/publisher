@@ -281,11 +281,13 @@ function sqlRunFailure(
 
 /**
  * Runs `wrapped`, the statement {@link driverStatement} made, and falls back to
- * the caller's statement as sent when Postgres rejects the wrapped form as a
- * syntax error (SQLSTATE 42601). That catches a statement the first-keyword
- * check lets through but a subquery cannot hold, such as a WITH whose main
- * statement writes. A caller's own syntax error fails both times, and the
- * second error is the one about the caller's text.
+ * the caller's statement as sent when Postgres rejects the wrapped form: a
+ * syntax error (SQLSTATE 42601), or a feature it does not support there
+ * (0A000). That catches a statement the first-keyword check lets through but a
+ * subquery cannot hold, such as a WITH whose main statement writes (42601) or
+ * whose CTE writes (0A000, "must be at the top level"). A caller's own syntax
+ * error fails both times, and the second error is the one about the caller's
+ * text.
  *
  * The statement still runs once: only a rejection of the wrapped text itself
  * falls back, and Postgres raises that before anything runs. Such an error
@@ -303,7 +305,10 @@ async function runWrappedOrAsSent<T>(
       return await run(wrapped);
    } catch (error) {
       const rejected = error as { code?: unknown; position?: unknown } | null;
-      if (rejected?.code !== "42601" || rejected.position === undefined)
+      if (
+         (rejected?.code !== "42601" && rejected?.code !== "0A000") ||
+         rejected.position === undefined
+      )
          throw error;
       return run(asSent);
    }

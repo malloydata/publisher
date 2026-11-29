@@ -158,6 +158,20 @@ describe.skipIf(!url)("raw SQL on a Postgres connection", () => {
       expect((await run(`DROP TABLE ${table}`)).status).toBe(200);
    });
 
+   it("runs a WITH whose CTE writes once, and answers 400 rather than 502", async () => {
+      // Postgres refuses the wrapped form with 0A000 before anything runs, so
+      // the statement runs as sent. Its rows have no `row` column to read.
+      const table = `raw_sql_${Math.random().toString(36).slice(2, 8)}`;
+      expect((await run(`CREATE TABLE ${table} (id int)`)).status).toBe(200);
+      const out = await run(
+         `WITH d AS (INSERT INTO ${table} VALUES (9) RETURNING id) SELECT * FROM d`,
+      );
+      expect(out.status).toBe(400);
+      const read = await run(`SELECT id FROM ${table}`);
+      expect(read.rows).toEqual([{ id: 9 }]);
+      expect((await run(`DROP TABLE ${table}`)).status).toBe(200);
+   });
+
    it("refuses SHOW and EXPLAIN with a 400 that says what to run instead", async () => {
       for (const sql of ["SHOW search_path", "EXPLAIN SELECT 1"]) {
          const out = await run(sql);
