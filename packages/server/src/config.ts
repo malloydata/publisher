@@ -816,6 +816,16 @@ export const getPostgresPoolMax = (): number =>
    settings.get("postgres.poolMax");
 
 /**
+ * The client application every Snowflake session reports
+ * (`PUBLISHER_SNOWFLAKE_APPLICATION_NAME`), or undefined to leave each driver's
+ * own. A variable only, as the ADBC driver shim reads it too. The registry's
+ * type refuses a value snowflake-sdk would refuse, when the settings load, so
+ * every startup path fails on it before any connection is built.
+ */
+export const getSnowflakeApplicationName = (): string | undefined =>
+   settings.get("snowflake.applicationName");
+
+/**
  * DuckDB extension-fetch policy. Governs whether Publisher's explicit extension
  * INSTALL step (see `installAndLoadExtension` in service/connection.ts) may
  * reach the DuckDB extension network.
