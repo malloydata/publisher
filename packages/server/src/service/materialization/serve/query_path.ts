@@ -36,6 +36,7 @@ import type { FreshnessManifest } from "../domain/types";
 import type { TableOrigin } from "../domain/table_plans";
 import { forEachFieldPath } from "../../governance/ir/array_query";
 import { declineOfCode } from "../domain/leg_decline";
+import { splitSourceID } from "../domain/table_plans";
 
 export type ApiQueryPath = components["schemas"]["QueryPath"];
 type ApiQueryShape = components["schemas"]["QueryShape"];
@@ -1282,8 +1283,7 @@ function nearestFirst(
 
 /** A `sourceID`'s declared name (`name@<url>`). */
 function nameOf(sourceID: string): string {
-   const at = sourceID.lastIndexOf("@");
-   return at > 0 ? sourceID.slice(0, at) : sourceID;
+   return splitSourceID(sourceID)?.name ?? sourceID;
 }
 
 // --- Reading the compiled IR ---------------------------------------------

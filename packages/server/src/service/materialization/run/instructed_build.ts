@@ -176,6 +176,7 @@ import {
    reportSourceFailed,
    reportSourceRefused,
 } from "./run_telemetry";
+import { splitSourceID } from "../domain/table_plans";
 
 /** The tiers a key check runs through, where its table lives. */
 const DATABASE = new DatabaseTier();
@@ -1669,7 +1670,11 @@ function recordUnresolvedInstructions(
             kind: buildKindOf(run.compiled, instruction.sourceID),
             tier,
             sourceEntityId: key,
-            sourceName: instruction.sourceID?.split("@")[0] ?? key,
+            sourceName:
+               (instruction.sourceID !== undefined
+                  ? (splitSourceID(instruction.sourceID)?.name ??
+                    instruction.sourceID)
+                  : undefined) ?? key,
             method: "full",
             ...(instruction.destination
                ? { destination: instruction.destination }

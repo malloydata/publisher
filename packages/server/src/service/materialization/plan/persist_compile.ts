@@ -37,6 +37,7 @@ import {
    type PersistSource,
 } from "@malloydata/malloy";
 import { overlayKey } from "../../overlay_key";
+import { splitSourceID } from "../domain/table_plans";
 import { routeOfNote } from "../../annotation_reader";
 import type { GeneratedFiles } from "../text/generated_files";
 import { noteSpanKey } from "../text/persist_blanking";
@@ -113,46 +114,13 @@ const ATOMIC_TYPES = new Set([
 ]);
 
 /**
- * A literal default, as a compiled parameter's `value` holds one: a date at
- * day grain (a coarser one would be written back finer) and a timestamp with
- * no zone, as their text.
+ * The parameters a source's build source declares and forwards, or why one
+ * cannot be: each parameter with no default, by name and type. A parameter
+ * with a default is not redeclared; the build source leaves it out of its
+ * invocation, so Malloy applies the source's own default, whatever its type
+ * or expression (a zoned timestamp, a month, a computed value), exactly as
+ * it does for the source itself.
  */
-function literalDefault(
-   value: unknown,
-): string | number | boolean | { time: string } | undefined {
-   const v = value as
-      | {
-           node?: unknown;
-           literal?: unknown;
-           timezone?: unknown;
-           typeDef?: { timeframe?: unknown };
-        }
-      | null
-      | undefined;
-   if (!v || typeof v !== "object") return undefined;
-   if (
-      (v.node === "dateLiteral" || v.node === "timestampLiteral") &&
-      typeof v.literal === "string" &&
-      v.timezone === undefined &&
-      (v.node === "timestampLiteral" ||
-         v.typeDef?.timeframe === undefined ||
-         v.typeDef.timeframe === "day")
-   ) {
-      return { time: v.literal };
-   }
-   if (v.node === "stringLiteral" && typeof v.literal === "string") {
-      return v.literal;
-   }
-   if (v.node === "numberLiteral" && typeof v.literal === "string") {
-      const n = Number(v.literal);
-      return Number.isFinite(n) ? n : undefined;
-   }
-   if (v.node === "true") return true;
-   if (v.node === "false") return false;
-   return undefined;
-}
-
-/** The parameters a source forwards, or why one cannot be. */
 function forwardedParameters(
    def: Record<string, unknown>,
 ): ForwardedParameter[] | { refuse: string } {
@@ -163,25 +131,13 @@ function forwardedParameters(
       params as Record<string, unknown>,
    )) {
       const p = raw as { type?: unknown; value?: unknown };
+      if (p.value !== undefined && p.value !== null) continue;
       if (typeof p.type !== "string" || !ATOMIC_TYPES.has(p.type)) {
          return {
-            refuse: `its parameter '${name}' is of a type the companion cannot forward`,
+            refuse: `its parameter '${name}', which has no default, is of a type the companion cannot forward`,
          };
       }
-      const forwarded: ForwardedParameter = {
-         name,
-         type: p.type as ForwardedParameter["type"],
-      };
-      if (p.value !== undefined && p.value !== null) {
-         const d = literalDefault(p.value);
-         if (d === undefined) {
-            return {
-               refuse: `its parameter '${name}' has a default the companion cannot forward`,
-            };
-         }
-         forwarded.default = d;
-      }
-      out.push(forwarded);
+      out.push({ name, type: p.type as ForwardedParameter["type"] });
    }
    return out;
 }
@@ -308,13 +264,11 @@ function collectTargets(
    >();
    // A build source is ours by its sourceID: an appended name, in this file.
    const ours = (source: PersistSource): string | undefined => {
-      const at = source.sourceID.lastIndexOf("@");
-      if (at < 0) return undefined;
-      if (overlayKey(source.sourceID.slice(at + 1)) !== overlayKey(href)) {
+      const at = splitSourceID(source.sourceID);
+      if (at === undefined || overlayKey(at.url) !== overlayKey(href)) {
          return undefined;
       }
-      const buildName = source.sourceID.slice(0, at);
-      const a = appended.find((x) => x.buildSourceName === buildName);
+      const a = appended.find((x) => x.buildSourceName === at.name);
       return sources.find((x) => x.sourceName === a?.sourceName)?.sourceID;
    };
    for (const connection of targets.connections) {
@@ -336,11 +290,11 @@ function collectTargets(
 
 /** Whether `sourceID` names the source `name` declared in the file at `href`. */
 function sameSourceID(sourceID: string, name: string, href: string): boolean {
-   const at = sourceID.lastIndexOf("@");
+   const at = splitSourceID(sourceID);
    return (
-      at >= 0 &&
-      sourceID.slice(0, at) === name &&
-      overlayKey(sourceID.slice(at + 1)) === overlayKey(href)
+      at !== undefined &&
+      at.name === name &&
+      overlayKey(at.url) === overlayKey(href)
    );
 }
 

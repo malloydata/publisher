@@ -929,10 +929,8 @@ export class PackageMaterialization {
     * own file first. Declines when no model of the package declares it.
     */
    chainBuildText(request: ChainBuildRequest): ChainBuildText {
-      const declaringURL = request.downstream.sourceID
-         .split("@")
-         .slice(1)
-         .join("@");
+      const declaringURL =
+         splitSourceID(request.downstream.sourceID)?.url ?? "";
       const models = [...this.owner.models()].sort(
          ([a], [b]) =>
             Number(declaringURL.endsWith(`/${b}`)) -
