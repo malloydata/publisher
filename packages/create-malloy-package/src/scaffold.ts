@@ -421,7 +421,12 @@ export function scriptReadsDerivedFlags(script: string | undefined): boolean {
    }
    const prefix = "@malloy-publisher/server@";
    const command = tokens.find((token) => token.startsWith(prefix));
-   const version = command?.slice(prefix.length).match(/^(\d+)\.(\d+)\.\d+/);
+   // A caret, tilde, `=` or `v` in front still names that version's line; a
+   // `>=` range may resolve to a current server, so it reads as one.
+   const version = command
+      ?.slice(prefix.length)
+      .replace(/^[\^~=v]*/, "")
+      .match(/^(\d+)\.(\d+)\.\d+/);
    if (!version) {
       return true;
    }
