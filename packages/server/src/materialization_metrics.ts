@@ -542,7 +542,8 @@ const chainedStorageBuildCounter = lazyCounter(
 );
 const uncheckedUpstreamReadCounter = lazyCounter(
    "publisher_materialization_upstream_read_unchecked_total",
-   "Builds that read a stored upstream's table unchecked: a host's " +
+   "Stored upstream tables a build read unchecked, one per upstream per " +
+      "build: a host's " +
       "reference carried no nativeSchema (a storage= one, no contract), so the " +
       "table's columns could not be checked against its build. Label: build " +
       "('chained' for a build over the upstream, 'rollup' for a database " +

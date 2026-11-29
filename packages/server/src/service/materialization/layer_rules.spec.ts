@@ -402,15 +402,53 @@ function importedNames(files: string[]): Map<string, Set<string>> {
    return used;
 }
 
-/** Whether `name` appears in `sf` other than where it is declared. */
+/**
+ * Whether code in `sf` outside the declaration of `name` refers to it. Not a
+ * reference: a declaration's own name, an export clause, a property name
+ * (`x.name`, `{ name: … }`), or a use inside the declaration itself (a
+ * recursive call, an overload). A local that shadows the name still counts:
+ * the check reads names, not symbols.
+ */
 function usedInOwnFile(sf: ts.SourceFile, name: string): boolean {
-   let seen = 0;
+   const declarations = sf.statements.filter(
+      (st) =>
+         hasExport(st) &&
+         (ts.isVariableStatement(st)
+            ? st.declarationList.declarations.some(
+                 (d) => ts.isIdentifier(d.name) && d.name.text === name,
+              )
+            : (ts.isFunctionDeclaration(st) ||
+                 ts.isClassDeclaration(st) ||
+                 ts.isInterfaceDeclaration(st) ||
+                 ts.isTypeAliasDeclaration(st) ||
+                 ts.isEnumDeclaration(st)) &&
+              st.name?.text === name),
+   );
+   const notAReference = (n: ts.Identifier): boolean => {
+      const p = n.parent;
+      return (
+         ts.isExportSpecifier(p) ||
+         (ts.isPropertyAccessExpression(p) && p.name === n) ||
+         (ts.isQualifiedName(p) && p.right === n) ||
+         ((ts.isPropertyAssignment(p) ||
+            ts.isPropertySignature(p) ||
+            ts.isPropertyDeclaration(p) ||
+            ts.isMethodDeclaration(p) ||
+            ts.isMethodSignature(p)) &&
+            p.name === n)
+      );
+   };
+   let found = false;
    const visit = (n: ts.Node): void => {
-      if (ts.isIdentifier(n) && n.text === name) seen++;
+      if (found || declarations.includes(n as ts.Statement)) return;
+      if (ts.isIdentifier(n) && n.text === name && !notAReference(n)) {
+         found = true;
+         return;
+      }
       ts.forEachChild(n, visit);
    };
    visit(sf);
-   return seen > 1;
+   return found;
 }
 
 // H4 counts PRODUCTION uses only: a spec, a test helper and a script are not
