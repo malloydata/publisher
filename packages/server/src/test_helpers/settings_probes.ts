@@ -176,6 +176,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       getPersistAddressIncludesDestination(),
    "persist.collisionEnforcementEnabled": () => getPersistCollisionEnforce(),
    "materialize.gatedSources": () => settings.get("materialize.gatedSources"),
+   "materialize.simulate": () => settings.get("materialize.simulate"),
    "materialization.schedulerEnabled": () =>
       getMaterializationSchedulerConfig() !== null,
    "materialization.schedulerIntervalMs": () =>

@@ -143,6 +143,15 @@ export const storage = [
       aliases: { env: ["PUBLISHER_MATERIALIZE_GATED_SOURCES"] },
    }),
    setting({
+      key: "materialize.simulate",
+      type: boolean(),
+      default: false,
+      fileForbidden: true,
+      description:
+         "Simulated materialization: an authoring mode that makes no materialization write. A variable or flag only, never the config file.",
+      notes: "Simulated materialization, an authoring mode for a local watch-mode server: it is meant to plan, simulate the build of, and serve through the real router every materialized source of the watched packages, over tables that are never created, with rows coming back live. **What ships now is its guard, not the simulation**: while it is on, nothing materializes, so no package is served from a table. While it is on, the server makes no materialization write on any path. Every write route answers 409 `SIMULATION_ACTIVE`: creating a materialization (REST, the CLI and the scheduler), deleting one, dropping a materialized table, a storage destination's table drop and file cleanup, every admin catalog write, deleting or archiving a version, deleting a package that has versions, deleting an environment, changing watch mode at runtime, and binding a manifest (`PATCH …/packages/{pkg}` with a `manifestLocation`, `PUT …/versions/{v}/manifest`). The scheduler does not start and the reclaimer is skipped. No host manifest is bound and no table from this server's run store is rebound: a package or version with a `manifestLocation` serves live with a `simulation-manifest-bound` warning, and its manifest is never fetched. A storage destination entry of type `publisher` is accepted, but no lookup of a destination by name finds it and nothing queries through it. Startup fails (`PUBLISHER_INIT_FAILED`) with it on and `frozenConfig` on, or with no watched environment (`--watch-env`). A variable or flag only: a config file can travel between servers, so the file cannot turn it on. See [materialization.md](materialization.md#simulated-materialization-groundwork).",
+   }),
+   setting({
       key: "persist.collisionEnforcementEnabled",
       type: boolean(),
       default: true,

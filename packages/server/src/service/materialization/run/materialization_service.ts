@@ -48,6 +48,7 @@ import {
    VersionRef,
 } from "../../identity";
 import { resolveEnvironmentId } from "../../resolve_environment";
+import { refuseUnderSimulation } from "../../simulation";
 import {
    ownedVersionOf,
    ServingReader,
@@ -645,6 +646,9 @@ export class MaterializationService {
       packageName: string,
       options: CreateMaterializationOptions = {},
    ): Promise<Materialization> {
+      // Here, not in a controller: the scheduler and the CLI's route reach
+      // this too.
+      refuseUnderSimulation("creating a materialization");
       const creating = this.lifecycle.beginCreate({
          environmentName,
          packageName,
@@ -2092,6 +2096,9 @@ export class MaterializationService {
       id: string,
       versionId: VersionRef = VersionRef.LATEST,
    ): Promise<Materialization> {
+      // No run starts under simulation, so a run to stop was left by an
+      // earlier server, and stopping it writes CANCELLED to its record.
+      refuseUnderSimulation("stopping a materialization");
       const m = await this.getMaterialization(
          environmentName,
          packageName,
@@ -2120,6 +2127,8 @@ export class MaterializationService {
       id: string,
       options: { versionId?: VersionRef } = {},
    ): Promise<void> {
+      // The delete rebinds the loaded versions from the run store.
+      refuseUnderSimulation("deleting a materialization");
       const m = await this.getMaterialization(
          environmentName,
          packageName,
@@ -2168,6 +2177,7 @@ export class MaterializationService {
       tableName: string,
       options: { materializationId?: string; versionId?: VersionRef } = {},
    ): Promise<"dropped" | "absent"> {
+      refuseUnderSimulation("dropping a materialized table");
       const versionId = options.versionId ?? VersionRef.LATEST;
       const environmentId = await this.resolveEnvironmentId(environmentName);
       const environment = await this.host.getEnvironment(

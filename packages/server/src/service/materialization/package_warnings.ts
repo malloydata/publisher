@@ -279,6 +279,32 @@ export function unprovenGenerationWarnings(
    });
 }
 
+/** The warning on a package whose manifest simulated materialization left unbound. */
+const SIMULATION_MANIFEST_BOUND_CODE = "simulation-manifest-bound";
+
+/**
+ * The one warning on a package or version whose `manifestLocation` simulated
+ * materialization left unbound and unfetched (`skipped`): it serves live
+ * here, whatever the host's manifest binds. The location is not quoted: it
+ * can carry a signed URL's secrets.
+ */
+export function simulationManifestWarnings(
+   skipped: boolean,
+): ApiPackageWarning[] {
+   if (!skipped) return [];
+   return [
+      {
+         code: SIMULATION_MANIFEST_BOUND_CODE,
+         severity: "warn",
+         message:
+            `This package names a manifestLocation, which binds a host's build manifest, ` +
+            `but simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE), so the manifest is ` +
+            `neither fetched nor bound and the package serves live. Restart without simulation ` +
+            `(--no-materialize-simulate) to serve from the host's tables.`,
+      },
+   ];
+}
+
 /**
  * One warning per source whose bound entry reports late rows.
  */
