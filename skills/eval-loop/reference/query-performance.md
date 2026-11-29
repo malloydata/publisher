@@ -203,7 +203,7 @@ is a limit, not the goal: `max_usd_per_day`, `max_build_ms_per_day` and
 `max_query_ms`. Between two sets equally fast, the cheaper wins. With no
 `max_usd_per_day`, any table that saves any time is chosen, so set one to say
 what speed is worth. Choosing which tables to build is materialized view
-selection. Up to 16 useful candidates every combination is scored, so it is
+selection. Up to 12 useful candidates every combination is scored, so it is
 the fastest under these estimates; past that a greedy pick says it is not
 proven best. A query that runs over `max_query_ms` live and that no candidate
 can answer makes `fastest` infeasible, and the reason names it: that query

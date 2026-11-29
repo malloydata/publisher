@@ -230,7 +230,7 @@ on a warehouse like BigQuery, and the speed side guards against each:
   and approved on its own.
 
 **Checking the speed guesses.** `simulate` picks tables exactly (every
-combination of up to 16 candidates); what it can get wrong is its inputs. After
+combination of up to 12 candidates); what it can get wrong is its inputs. After
 the pick is built and replayed, check it:
 
 ```bash

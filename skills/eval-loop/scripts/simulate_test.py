@@ -338,6 +338,11 @@ class Mergeable(unittest.TestCase):
         (d / "m.malloy").write_text(MODEL)
         return sim.measure_kinds(d)
 
+    def test_an_aggregate_written_in_the_query_is_not_one_a_rollup_holds(self):
+        kinds = {"birds_counted": None}
+        got = sim.unmergeable({"measures": ["bird_count", "birds_counted"]}, kinds)
+        self.assertEqual(got, ["bird_count is aggregated in the query, not a measure the model names"])
+
     def test_a_name_two_sources_define_differently_counts_as_the_one_that_cannot_merge(self):
         import tempfile
         d = pathlib.Path(tempfile.mkdtemp())

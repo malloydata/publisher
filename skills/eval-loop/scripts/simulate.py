@@ -183,6 +183,11 @@ def unmergeable(shape: dict[str, Any] | None, kinds: dict[str, str | None]) -> l
     """The query's measures a rollup cannot store, each with why."""
     out = []
     for m in (shape or {}).get("measures") or []:
+        if "." not in m and kinds and m not in kinds:
+            # Not a measure the model names: an aggregate written in the query
+            # (`aggregate: biggest is bird_count.max()`), which no rollup holds.
+            out.append(f"{m} is aggregated in the query, not a measure the model names")
+            continue
         why = kinds.get(m.split(".")[-1]) if "." not in m else None
         if why:
             out.append(f"{m} is {why}")
@@ -495,7 +500,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     return option, preds
 
 
-EXACT_LIMIT = 16   # candidates tried in every combination; 2**16 scorings is about a second
+EXACT_LIMIT = 12   # candidates tried in every combination: 4,096 scorings, a few seconds on 70 queries
 
 
 def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
