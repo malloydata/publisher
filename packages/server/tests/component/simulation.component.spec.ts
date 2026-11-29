@@ -509,6 +509,62 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
          }
       });
 
+      it("reads again on the next save what failed, and says a failed native read's types are declared", async () => {
+         const p = await pkg();
+         const caches = (
+            env as unknown as {
+               simulationCaches: Map<string, SimulationCache>;
+            }
+         ).simulationCaches;
+         caches.get("pkg")!.clear();
+         // The connection a save's plan reads with: the environment's shared
+         // Postgres one, or (DuckDB) the sandbox the reloaded package opens,
+         // reached through its class.
+         const target = (warehouse === DUCKDB
+            ? MalloyDuckDBConnection.prototype
+            : await p
+                 .getMalloyConfig()
+                 .connections.lookupConnection("warehouse")) as unknown as {
+            runSQL: (sql: string, options?: unknown) => Promise<unknown>;
+         };
+         const runSQL = target.runSQL;
+         // The native-type read fails; every other read answers.
+         const failing = spyOn(target, "runSQL").mockImplementation(
+            async function (this: unknown, sql: string, options?: unknown) {
+               if (/^DESCRIBE SELECT|pg_typeof\(/.test(sql)) {
+                  throw new Error("the native read failed");
+               }
+               return runSQL.call(this, sql, options);
+            },
+         );
+         let guessed: Package;
+         try {
+            guessed = await env.getPackage(parsePackageName("pkg"), true);
+         } finally {
+            failing.mockRestore();
+         }
+         const typed = mz(guessed).find((t) => t.sourceName === "typed")!;
+         expect(typed.method).toBe("declared");
+         expect(
+            guessed
+               .materialization()
+               .simulatedBuild()!
+               .notes.some((n) => n.step === "describe"),
+         ).toBe(true);
+         // A guessed type is never judged gate-exact: the computed columns
+         // (a plain copy keeps its catalog type, never guessed).
+         for (const name of ["n", "s"]) {
+            expect(
+               typed.contract.columns.find((c) => c.name === name)?.gateExact,
+            ).toBe(false);
+         }
+         // Not kept: the next save reads it again.
+         const again = await env.getPackage(parsePackageName("pkg"), true);
+         const read = mz(again).find((t) => t.sourceName === "typed")!;
+         expect(read.method).toBe("described");
+         expect(again.materialization().simulatedBuild()!.notes).toEqual([]);
+      });
+
       it("writes nothing: no table, no run record, no ledger row", async () => {
          const p = await pkg();
          const look = await warehouse.look(p);
@@ -681,40 +737,43 @@ describe("a watched package with a manifestLocation", () => {
    });
 });
 
-describe.skipIf(!POSTGRES_URL)(
-   "simulated materialization of storage= tables, a DuckLake destination with a Postgres catalog",
-   () => {
-      let rootDir: string;
-      let env: Environment;
-      let drop: () => Promise<void>;
-      let restore: () => void;
-      let catalogDb: string;
-      let dataDir: string;
-      const admin = () =>
-         new PostgresConnection({
-            name: "admin",
-            connectionString: POSTGRES_URL,
-         });
-      const configOf = (db: string) => {
-         const parsed = new URL(POSTGRES_URL!);
-         return {
-            host: parsed.hostname,
-            port: Number(parsed.port || 5432),
-            userName: decodeURIComponent(parsed.username),
-            password: decodeURIComponent(parsed.password),
-            databaseName: db,
+for (const made of [true, false])
+   describe.skipIf(!POSTGRES_URL)(
+      `simulated materialization of storage= tables, a DuckLake destination with a Postgres catalog ${made ? "that exists" : "no build has created"}`,
+      () => {
+         let rootDir: string;
+         let env: Environment;
+         let drop: () => Promise<void>;
+         let restore: () => void;
+         let catalogDb: string;
+         let dataDir: string;
+         const admin = () =>
+            new PostgresConnection({
+               name: "admin",
+               connectionString: POSTGRES_URL,
+            });
+         const configOf = (db: string) => {
+            const parsed = new URL(POSTGRES_URL!);
+            return {
+               host: parsed.hostname,
+               port: Number(parsed.port || 5432),
+               userName: decodeURIComponent(parsed.username),
+               password: decodeURIComponent(parsed.password),
+               databaseName: db,
+            };
          };
-      };
 
-      beforeAll(async () => {
-         rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "simulation-lake-"));
-         const envPath = path.join(rootDir, "env");
-         fs.mkdirSync(envPath);
-         dataDir = path.join(rootDir, "lake-data");
-         fs.mkdirSync(dataDir);
-         const sourceDir = path.join(rootDir, "src", "pkg");
-         writePackageFiles(sourceDir, {
-            "model.malloy": `##! experimental.persistence
+         beforeAll(async () => {
+            rootDir = fs.mkdtempSync(
+               path.join(os.tmpdir(), "simulation-lake-"),
+            );
+            const envPath = path.join(rootDir, "env");
+            fs.mkdirSync(envPath);
+            dataDir = path.join(rootDir, "lake-data");
+            fs.mkdirSync(dataDir);
+            const sourceDir = path.join(rootDir, "src", "pkg");
+            writePackageFiles(sourceDir, {
+               "model.malloy": `##! experimental.persistence
 source: orders is warehouse.table('public.orders') extend { primary_key: id }
 
 #@ persist storage="lake" name="daily"
@@ -728,114 +787,147 @@ source: orders_lake is orders extend {
   measure: total is amount.sum()
 }
 `,
-         });
-         fs.symlinkSync(sourceDir, path.join(envPath, "pkg"), "dir");
-         ({ restore } = installSettings({
-            env: { PUBLISHER_MATERIALIZE_SIMULATE: "true" },
-         }));
-         const set = await POSTGRES.setup();
-         drop = set.drop;
-         catalogDb = `${postgresDb}_lake`;
-         const a = admin();
-         await a.runSQL(`CREATE DATABASE ${catalogDb}`);
-         await a.close();
-         // The lake exists, as a host's does; it holds no table. A served
-         // copy compiles over a catalog it can attach read-only.
-         const c = configOf(catalogDb);
-         const lake = new MalloyDuckDBConnection(
-            "make_lake",
-            ":memory:",
-            rootDir,
-         );
-         await lake.runSQL(
-            "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
-         );
-         await lake.runSQL(
-            `ATTACH 'ducklake:postgres:host=${c.host} port=${c.port} dbname=${c.databaseName} user=${c.userName} password=${c.password}' AS made (DATA_PATH '${dataDir}/')`,
-         );
-         await lake.runSQL("DETACH made");
-         await lake.close();
-         env = await Environment.create(
-            "e",
-            envPath,
-            set.connections as never,
-            [
-               {
-                  name: "lake",
-                  type: "ducklake",
-                  ducklakeConnection: {
-                     catalog: { postgresConnection: configOf(catalogDb) },
-                     storage: { bucketUrl: dataDir },
-                  },
-               } as never,
-            ],
-         );
-      });
-
-      afterAll(async () => {
-         await env.closeAllConnections().catch(() => undefined);
-         const a = admin();
-         await a
-            .runSQL(`DROP DATABASE IF EXISTS ${catalogDb} WITH (FORCE)`)
-            .catch(() => undefined);
-         await a.close();
-         await drop();
-         restore();
-         fs.rmSync(rootDir, { recursive: true, force: true });
-      });
-
-      it("predicts and binds the storage= tables, answers live, and writes nothing to the destination", async () => {
-         const p = await env.getPackage(parsePackageName("pkg"), false);
-         const tables = mz(p);
-         expect(tables.map((t) => [t.sourceName, t.tier]).sort()).toEqual([
-            ["daily", "storage"],
-            ["orders_lake", "storage"],
-         ]);
-         const daily = tables.find((t) => t.sourceName === "daily")!;
-         expect(daily.entry.storageDestinationName).toBe("lake");
-         expect(daily.columns.map((c) => [c.name, c.type])).toEqual([
-            ["region", "VARCHAR"],
-            ["total", "DECIMAL(38,0)"],
-            ["n", "BIGINT"],
-         ]);
-         const ask = (query: string) =>
-            p
-               .getModel("model.malloy")!
-               .runQuery(unrecordedAudit(), { query }, QueryPrivileges.of({}));
-         const result = await ask(
-            "run: daily -> { aggregate: grand is total.sum() }",
-         );
-         expect(result.compactResult).toEqual([{ grand: 21 }]);
-         expect(result.servedFrom).toBe("storage");
-         expect(result.path?.servedBy.mode).toBe("simulated");
-         expect(result.path?.servedBy.measuredOn).toBe("live");
-         // Ordering a string the destination compares bytewise, where the
-         // source compares it under a deterministic collation, is declined,
-         // as it would be over a built table: a faithful prediction.
-         const ordered = await ask(
-            "run: daily -> { select: region, total; order_by: region }",
-         );
-         expect(ordered.compactResult).toEqual([
-            { region: "east", total: 17.5 },
-            { region: "west", total: 3.5 },
-         ]);
-         expect(ordered.path?.servedBy.kind).toBe("live");
-         expect(ordered.path?.considered[0]?.reason).toBe("NOT_SERVED");
-         // The destination is untouched: no table in the lake's catalog, no
-         // data file.
-         const look = new PostgresConnection({
-            name: "look",
-            connectionString: `${POSTGRES_URL!.replace(/\/[^/]*$/, "")}/${catalogDb}`,
-         });
-         try {
-            const rows = await look.runSQL(
-               "SELECT row_to_json(t) AS row FROM (SELECT count(*) AS n FROM ducklake_table) t",
+            });
+            fs.symlinkSync(sourceDir, path.join(envPath, "pkg"), "dir");
+            ({ restore } = installSettings({
+               env: { PUBLISHER_MATERIALIZE_SIMULATE: "true" },
+            }));
+            const set = await POSTGRES.setup();
+            drop = set.drop;
+            catalogDb = `${postgresDb}_lake`;
+            const a = admin();
+            await a.runSQL(`CREATE DATABASE ${catalogDb}`);
+            await a.close();
+            // The lake exists, as a host's does; it holds no table. A served
+            // copy compiles over a catalog it can attach read-only.
+            const c = configOf(catalogDb);
+            if (made) {
+               const lake = new MalloyDuckDBConnection(
+                  "make_lake",
+                  ":memory:",
+                  rootDir,
+               );
+               await lake.runSQL(
+                  "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
+               );
+               await lake.runSQL(
+                  `ATTACH 'ducklake:postgres:host=${c.host} port=${c.port} dbname=${c.databaseName} user=${c.userName} password=${c.password}' AS made (DATA_PATH '${dataDir}/')`,
+               );
+               await lake.runSQL("DETACH made");
+               await lake.close();
+            }
+            env = await Environment.create(
+               "e",
+               envPath,
+               set.connections as never,
+               [
+                  {
+                     name: "lake",
+                     type: "ducklake",
+                     ducklakeConnection: {
+                        catalog: { postgresConnection: configOf(catalogDb) },
+                        storage: { bucketUrl: dataDir },
+                     },
+                  } as never,
+               ],
             );
-            expect(Number((rows.rows[0] as { n: unknown }).n)).toBe(0);
-         } finally {
-            await look.close();
-         }
-         expect(fs.readdirSync(dataDir)).toEqual([]);
-      });
-   },
-);
+         });
+
+         afterAll(async () => {
+            await env.closeAllConnections().catch(() => undefined);
+            const a = admin();
+            await a
+               .runSQL(`DROP DATABASE IF EXISTS ${catalogDb} WITH (FORCE)`)
+               .catch(() => undefined);
+            await a.close();
+            await drop();
+            restore();
+            fs.rmSync(rootDir, { recursive: true, force: true });
+         });
+
+         it("predicts and binds the storage= tables, answers live, and writes nothing to the destination", async () => {
+            const p = await env.getPackage(parsePackageName("pkg"), false);
+            const tables = mz(p);
+            // With no catalog locally, each storage= item says why it is
+            // predicted answered live.
+            for (const item of p.materialization().materializationSummary()!
+               .items) {
+               const destination = item.facts?.find(
+                  (f) => f.fact === "destination",
+               );
+               if (made) expect(destination).toBeUndefined();
+               else expect(destination?.basis).toBe("not_knowable_locally");
+            }
+            expect(tables.map((t) => [t.sourceName, t.tier]).sort()).toEqual([
+               ["daily", "storage"],
+               ["orders_lake", "storage"],
+            ]);
+            const daily = tables.find((t) => t.sourceName === "daily")!;
+            expect(daily.entry.storageDestinationName).toBe("lake");
+            expect(daily.columns.map((c) => [c.name, c.type])).toEqual([
+               ["region", "VARCHAR"],
+               ["total", "DECIMAL(38,0)"],
+               ["n", "BIGINT"],
+            ]);
+            const ask = (query: string) =>
+               p
+                  .getModel("model.malloy")!
+                  .runQuery(
+                     unrecordedAudit(),
+                     { query },
+                     QueryPrivileges.of({}),
+                  );
+            const result = await ask(
+               "run: daily -> { aggregate: grand is total.sum() }",
+            );
+            expect(result.compactResult).toEqual([{ grand: 21 }]);
+            if (!made) {
+               // The served copy could not re-root onto a lake that does not
+               // exist: answered live, as the fact says.
+               expect(result.path?.servedBy.kind).toBe("live");
+               const look = new PostgresConnection({
+                  name: "look",
+                  connectionString: `${POSTGRES_URL!.replace(/\/[^/]*$/, "")}/${catalogDb}`,
+               });
+               try {
+                  // Nothing created the catalog.
+                  expect(await tablesIn(look as unknown as Look)).toEqual([]);
+               } finally {
+                  await look.close();
+               }
+               expect(fs.readdirSync(dataDir)).toEqual([]);
+               return;
+            }
+            expect(result.servedFrom).toBe("storage");
+            expect(result.path?.servedBy.mode).toBe("simulated");
+            expect(result.path?.servedBy.measuredOn).toBe("live");
+            // Ordering a string the destination compares bytewise, where the
+            // source compares it under a deterministic collation, is declined,
+            // as it would be over a built table: a faithful prediction.
+            const ordered = await ask(
+               "run: daily -> { select: region, total; order_by: region }",
+            );
+            expect(ordered.compactResult).toEqual([
+               { region: "east", total: 17.5 },
+               { region: "west", total: 3.5 },
+            ]);
+            expect(ordered.path?.servedBy.kind).toBe("live");
+            expect(ordered.path?.considered[0]?.reason).toBe("NOT_SERVED");
+            // The destination is untouched: no table in the lake's catalog, no
+            // data file.
+            const look = new PostgresConnection({
+               name: "look",
+               connectionString: `${POSTGRES_URL!.replace(/\/[^/]*$/, "")}/${catalogDb}`,
+            });
+            try {
+               const rows = await look.runSQL(
+                  "SELECT row_to_json(t) AS row FROM (SELECT count(*) AS n FROM ducklake_table) t",
+               );
+               expect(Number((rows.rows[0] as { n: unknown }).n)).toBe(0);
+            } finally {
+               await look.close();
+            }
+            expect(fs.readdirSync(dataDir)).toEqual([]);
+         });
+      },
+   );

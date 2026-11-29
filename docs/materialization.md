@@ -2022,6 +2022,15 @@ read reaches a table at a name a build would write, neither the placeholder simu
 creates nor a table an earlier local run left there. Each read is bounded (15 seconds, and 2
 minutes for all of one package's), so a reload never holds a package's load on a slow warehouse; a
 read that fails or runs out of time is logged by its code and its fact says `not_knowable_locally`.
+Such a read is not cached: the next save reads it again, so a large package's tables are read over
+successive saves rather than never. A key count, a stats read and a native-type read are aborted
+when their time is up; a describe and a collation read (one catalog statement each) are abandoned.
+What did not read never reaches the contract as if it had: a database string column whose collation
+read failed is recorded `compareFrom: unread`, as a build whose catalog read failed records it, and
+when the native-type read fails after a describe the types are Malloy's guesses, said
+`method: declared`, and never recorded gate-exact.
+Which connectors are described is decided per dialect (`describesWithoutRunning`), never inferred
+from another capability.
 
 What is read, by connector:
 
@@ -2106,7 +2115,8 @@ permission change is seen, as it is for models.
   serves the same Malloy type.
 - **A destination whose catalog no build has created** (a DuckLake lake nothing has written) cannot
   be attached, so its `storage=` tables are bound but the served copy cannot re-root onto them, and
-  their queries are reported answered live. Against an existing lake, they serve as predicted.
+  their queries are reported answered live. Each such item carries a `destination` fact,
+  `not_knowable_locally`, that says so. Against an existing lake, they serve as predicted.
 - **`persist.addressIncludesDestination` is read locally.** Hosted cells pin it `false`; a local
   server with it on predicts addresses, physical names and reuse that differ from the host's.
 
@@ -2189,6 +2199,7 @@ Publisher decides what it may build, refresh and serve on a warehouse by one tab
 | `containerCatalog`              | **`duckdb_schemas`** | **`pg_namespace`** | `dataset`?    | `schemata`? | none         | none    | none     | none    | none        |
 | `decodedTablePath`              | **yes**              | **yes**            | yes?          | yes?        | no           | no      | no       | no      | no          |
 | `dependencyGuard`               | no                   | **yes**            | no            | no          | no           | no      | no       | no      | no          |
+| `describesWithoutRunning`       | yes?                 | yes?               | yes?          | no          | no           | no      | no       | no      | no          |
 | `driverKeepsBigIntegers`        | **yes**              | no                 | no            | no          | no           | no      | no       | no      | no          |
 | `foldsTableNameCase`            | **yes**              | no                 | no            | no          | yes?         | **yes** | yes?     | no      | yes?        |
 | `incrementalSourceRange`        | no                   | **yes**            | yes?          | yes?        | no           | no      | no       | no      | no          |
