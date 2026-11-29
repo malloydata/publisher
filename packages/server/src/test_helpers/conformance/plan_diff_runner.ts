@@ -25,11 +25,13 @@ import {
    incrementalTwinRows,
    onlyExpectedOrAccepted,
    rollupTwinDifferences,
+   strippedBaseRows,
    withAccepted,
    type DiffRow,
 } from "./plan_diff";
 import {
    incrementalTwinText,
+   preaggregateStrippedText,
    rollupTwinText,
    writeTwin,
 } from "./plan_diff_twins";
@@ -152,6 +154,7 @@ async function twinRows(args: {
    rows: readonly DiffRow[];
    base: PlanSnapshot;
    candidate: PlanSnapshot;
+   baseRoot: string;
    candidateRoot: string;
    packageDir: string;
    stage: string;
@@ -191,6 +194,44 @@ async function twinRows(args: {
               ]
             : rollupTwinDifferences(twin, args.candidate)),
       );
+   }
+   // A base that failed to load only on the dropped rules compared none of
+   // the package's other sources: plan it without its #@ preaggregate lines.
+   if (
+      args.base.loadFailed &&
+      !args.candidate.loadFailed &&
+      args.rows.some(
+         (r) =>
+            r.class === "E11_preaggregate_judged_as_rollup" &&
+            r.sourceID === "",
+      )
+   ) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "publisher-twin-"));
+      try {
+         const twin = path.join(dir, path.basename(args.packageDir));
+         writeTwin(args.packageDir, twin, preaggregateStrippedText);
+         const baseTwin = await snapshotWith(
+            "base (#@ preaggregate lines removed)",
+            args.baseRoot,
+            twin,
+            args.stage,
+            args.profile,
+         );
+         out.push(
+            ...(baseTwin.loadFailed
+               ? [
+                    {
+                       sourceID: "",
+                       class: "unexpected" as const,
+                       detail:
+                          "E11 is not proven: the base still fails to load with its #@ preaggregate lines removed",
+                    },
+                 ]
+               : strippedBaseRows(baseTwin, args.candidate)),
+         );
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
    }
    if (args.rows.some((r) => r.class === "E12_incremental_judged_on_refused")) {
       const names = incrementalRejectionsOf(args.candidate);
@@ -265,6 +306,7 @@ export async function runPlanDiff(args: {
             rows: diffed,
             base,
             candidate,
+            baseRoot,
             candidateRoot: path.resolve(args.candidateRoot),
             packageDir,
             stage,

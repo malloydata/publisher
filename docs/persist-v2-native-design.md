@@ -812,7 +812,7 @@ match:
 
 E11 and E12 are proven by twins the candidate also plans: E11's package with each `#@ preaggregate`
 line written as its `#(rollup)` line must plan exactly as the package, apart from the deprecation
-warning, and a new rollup counts only at a grain a `#@ preaggregate` line on its base declares;
+warning, and a new rollup counts only at a grain a `#@ preaggregate` line on its base declares; when the base's load failed only on those rules, the base also plans the package without its `#@ preaggregate` lines, so every source but a rollup is still compared with v1's;
 E12's package with the rejected sources' incremental keys removed is compared, source by source,
 with the base's plan, so a load the candidate now fails still compares every other source.
 

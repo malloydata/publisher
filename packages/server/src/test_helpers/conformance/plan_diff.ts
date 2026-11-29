@@ -1380,3 +1380,57 @@ export function incrementalRejectionsOf(candidate: PlanSnapshot): Set<string> {
          .filter((n): n is string => n !== undefined),
    );
 }
+
+/**
+ * The rows the base's plan of the package with its `#@ preaggregate` lines
+ * removed (`baseTwin`, planned by the base) and the candidate's plan differ
+ * by, for every source but a rollup: an E11 package whose base load failed
+ * only on the rules v1 applied to that spelling compared none of its other
+ * sources with v1, and this does. A rollup's rows, and the findings a
+ * `#@ preaggregate` line raises, are the rollup twin's to compare
+ * ({@link rollupTwinDifferences}); every other row that is not an expected
+ * class is returned, `unexpected`.
+ */
+export function strippedBaseRows(
+   baseTwin: PlanSnapshot,
+   candidate: PlanSnapshot,
+): DiffRow[] {
+   const rollups = new Set(
+      [baseTwin, candidate].flatMap((s) =>
+         Object.entries(s.sources)
+            .filter(([, src]) => src.origin === "rollup")
+            .flatMap(([id, src]) => [id, src.name]),
+      ),
+   );
+   const measures = new Set(candidate.preaggregateMeasures ?? []);
+   const preaggregateFinding = (f: SnapshotFinding) =>
+      raisedByPreaggregate(f, measures) || rollups.has(subjectOf(f));
+   const findingOf = (r: DiffRow) =>
+      /^finding on the (?:base|candidate) only: \[([a-z0-9-]+)\]/.exec(
+         r.detail,
+      )?.[1];
+   // With its rollups' lines gone the base may plan nothing, and so have no
+   // build plan: that is no sources, compared as such.
+   return diffPlans(
+      baseTwin.planUnavailable
+         ? { ...baseTwin, planUnavailable: candidate.planUnavailable }
+         : baseTwin,
+      candidate,
+   )
+      .filter((r) => r.class === "unexpected")
+      .filter((r) => !rollups.has(r.sourceID))
+      .filter((r) => {
+         const code = findingOf(r);
+         if (code === undefined) return true;
+         return ![...baseTwin.findings, ...candidate.findings].some(
+            (f) =>
+               f.code === code &&
+               subjectOf(f) === r.sourceID &&
+               preaggregateFinding(f),
+         );
+      })
+      .map((r) => ({
+         ...r,
+         detail: `with its #@ preaggregate lines removed on the base: ${r.detail}`,
+      }));
+}

@@ -7,8 +7,16 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { incrementalTwinRows, rollupTwinDifferences } from "./plan_diff";
-import { incrementalTwinText, rollupTwinText } from "./plan_diff_twins";
+import {
+   incrementalTwinRows,
+   rollupTwinDifferences,
+   strippedBaseRows,
+} from "./plan_diff";
+import {
+   incrementalTwinText,
+   preaggregateStrippedText,
+   rollupTwinText,
+} from "./plan_diff_twins";
 import type { PlanSnapshot, SnapshotSource } from "./plan_snapshot";
 
 const ADDR = "a".repeat(64);
@@ -154,5 +162,90 @@ describe("the twin comparisons", () => {
       expect(incrementalTwinRows(base, moved).map((r) => r.sourceID)).toEqual([
          "other@<pkg>/m.malloy",
       ]);
+   });
+});
+
+describe("E11's base twin: a base that failed only on the dropped rules", () => {
+   it("drops every #@ preaggregate line, and no other", () => {
+      expect(
+         preaggregateStrippedText(
+            [
+               '#@ persist name="t"',
+               "source: q is t -> { group_by: a }",
+               "source: o is t extend {",
+               '  #@ preaggregate grain="a" storage="la\\"ke"',
+               "  #@ -preaggregate",
+               '  #@ persist preaggregate grain="a"',
+               "  measure: total is amount.sum()",
+               "}",
+            ].join("\n"),
+         ),
+      ).toBe(
+         [
+            '#@ persist name="t"',
+            "source: q is t -> { group_by: a }",
+            "source: o is t extend {",
+            "  measure: total is amount.sum()",
+            "}",
+         ].join("\n"),
+      );
+   });
+
+   const persist = source({ name: "q" });
+   const rollup = source({
+      name: "orders__rollup__region__1",
+      origin: "rollup",
+   });
+   const deprecation = {
+      code: "deprecated-preaggregate-annotation",
+      subject: "orders",
+      message: "Measure `total` uses `#@ preaggregate`",
+      tier: "deprecated",
+   };
+   const baseTwin = snapshot({
+      persistLeg: "v1",
+      sources: { "q@<pkg>/m.malloy": persist },
+   });
+   const candidate = snapshot({
+      sources: { "q@<pkg>/m.malloy": persist, "r@<pkg>/m.malloy": rollup },
+      findings: [deprecation],
+      preaggregateMeasures: ["orders.total"],
+   });
+
+   it("compares every source but a rollup, the deprecation warning aside", () => {
+      expect(strippedBaseRows(baseTwin, candidate)).toEqual([]);
+      // A base left with nothing to plan has no build plan: no sources.
+      const empty = snapshot({ persistLeg: "v1", planUnavailable: true });
+      const onlyRollup = snapshot({
+         sources: { "r@<pkg>/m.malloy": rollup },
+         findings: [deprecation],
+         preaggregateMeasures: ["orders.total"],
+      });
+      expect(strippedBaseRows(empty, onlyRollup)).toEqual([]);
+      expect(strippedBaseRows(empty, candidate).map((r) => r.sourceID)).toEqual(
+         ["q@<pkg>/m.malloy"],
+      );
+   });
+
+   it("a non-rollup source that moved surfaces as unexpected", () => {
+      const moved = strippedBaseRows(baseTwin, {
+         ...candidate,
+         sources: {
+            ...candidate.sources,
+            "q@<pkg>/m.malloy": source({ name: "q", sql: "SELECT 2" }),
+         },
+      });
+      expect(moved.map((r) => [r.sourceID, r.class])).toEqual([
+         ["q@<pkg>/m.malloy", "unexpected"],
+      ]);
+      // And one the candidate alone plans.
+      const added = strippedBaseRows(baseTwin, {
+         ...candidate,
+         sources: {
+            ...candidate.sources,
+            "x@<pkg>/m.malloy": source({ name: "x" }),
+         },
+      });
+      expect(added.map((r) => r.sourceID)).toEqual(["x@<pkg>/m.malloy"]);
    });
 });
