@@ -4852,19 +4852,6 @@ export class Environment {
    }
 
    /**
-    * Rebind an unversioned package from the store: `read` answers what the
-    * store says it serves, and is called under the package's lock, which
-    * the bind holds too, so nothing created under the same lock (a load, a
-    * reload, an unversioned run's start) lands between the read and the
-    * bind. The database entries recompile the models when there is
-    * something to substitute or clear (a build's auto-load baked the
-    * substitution in); the `storage=` entries, when `read` returns them,
-    * replace the storage bindings, empty reverting to live. Used after a
-    * run and after a delete, so a reclaimed table is not left routed.
-    * Skipped under a `manifestLocation` (the host is authoritative), and a
-    * logged no-op when the package is not loaded.
-    */
-   /**
     * {@link Package.replanIfContainersAppeared} for `pkg`, judged stale as a
     * connection edit's re-derivation is: an unversioned package whose last
     * reload refused its files keeps the plan it has. Before a bind of
@@ -4891,6 +4878,19 @@ export class Environment {
       );
    }
 
+   /**
+    * Rebind an unversioned package from the store: `read` answers what the
+    * store says it serves, and is called under the package's lock, which
+    * the bind holds too, so nothing created under the same lock (a load, a
+    * reload, an unversioned run's start) lands between the read and the
+    * bind. The database entries recompile the models when there is
+    * something to substitute or clear (a build's auto-load baked the
+    * substitution in); the `storage=` entries, when `read` returns them,
+    * replace the storage bindings, empty reverting to live. Used after a
+    * run and after a delete, so a reclaimed table is not left routed.
+    * Skipped under a `manifestLocation` (the host is authoritative), and a
+    * logged no-op when the package is not loaded.
+    */
    public async rebindPackageFromStore(
       packageName: string,
       read: () => Promise<{
