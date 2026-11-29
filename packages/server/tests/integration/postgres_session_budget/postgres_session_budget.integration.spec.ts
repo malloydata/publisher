@@ -357,6 +357,9 @@ describe.skipIf(!enabled && !required)(
             const server = await spawn(["p1"]);
             const loaded = await fetch(`${envUrl(server)}/packages/p1`);
             expect(loaded.status).toBe(200);
+            // The startup load's collation probes run after it answers; they
+            // are not the reloads'.
+            await waitQuiet();
             baseline = parseSessionLog(readLog(), role).sessions.length;
             const res = await Promise.all(
                Array.from({ length: 10 }, () =>
