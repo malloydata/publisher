@@ -948,19 +948,7 @@ export function holdsOnlyUngatedRows(source: PersistSource): boolean {
 function inheritedRowFilterRefusal(
    sourceName: string,
    tier: "database" | "storage",
-   /** A rollup's base, whose own gate the rollup reads. */
-   rollupBase?: string,
 ): string {
-   if (rollupBase !== undefined) {
-      return (
-         `Rollup '${sourceName}' cannot be materialized (${tier}): it is ` +
-         `built from '${rollupBase}', whose #(access_filter) row-level gate ` +
-         `it reads through that base rather than declaring it. A table of the ` +
-         `rollup would hold every caller's rows, and the served copy cannot ` +
-         `apply that gate to it, so every query would be answered live ` +
-         `anyway. It is not built: no answer changes.`
-      );
-   }
    return (
       `Source '${sourceName}' cannot be materialized (${tier}): it reads an ` +
       `#(access_filter) row-level gate from a source it derives from or ` +
@@ -975,8 +963,16 @@ function inheritedRowFilterRefusal(
 
 /**
  * Refuse a `storage=` table admitted at read but for a row filter it
- * inherits (a rollup reads its base's): say so, rather than the generic gate
- * refusal. The build's storage gate ({@link assertTierEligible}) runs it.
+ * inherits: say so, rather than the generic gate refusal. The build's storage
+ * gate ({@link assertTierEligible}) runs it.
+ *
+ * Not for a rollup. A rollup's table always derives from its base, so its own
+ * gate outcome reads the base's gate as inherited whatever the base declares;
+ * its admission is decided at the base instead ({@link gateEnforcedAtRead}
+ * asks `rollupGateEnforcedAtRead`, from the base's proven gates), and
+ * `govern()` grafts and re-proves the base's gates on the rollup variant at
+ * read. Applying this check to one refused every gated base's `storage=`
+ * rollup at build while the plan listed it.
  */
 function assertStorageRowFilterNotInherited(
    source: PersistSource,
@@ -986,6 +982,7 @@ function assertStorageRowFilterNotInherited(
    const outcome = table?.gate;
    if (
       table &&
+      table.rollup === undefined &&
       outcome?.inheritedRowFilter &&
       gateEnforcedAtRead(
          source.sourceID,
@@ -1004,11 +1001,7 @@ function assertStorageRowFilterNotInherited(
       throw new MaterializationEligibilityError({
          // An inherited row filter is a row filter.
          reason: "access_filter",
-         message: inheritedRowFilterRefusal(
-            source.name,
-            "storage",
-            table.rollup?.baseSourceName,
-         ),
+         message: inheritedRowFilterRefusal(source.name, "storage"),
       });
    }
 }

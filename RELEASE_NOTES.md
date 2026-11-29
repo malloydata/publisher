@@ -21,13 +21,13 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
-## [Unreleased] — a computed parameter default is a compile error, not a 500
+## [Unreleased] — gated `storage=` rollups build and serve; a parameter default Malloy cannot describe is a compile error, not a 500
 
-**[fix] A source parameter whose default is computed, not a literal, now fails the load with a compile error (424) naming the parameter and its source.** `source: s(p::string is concat('ac', 'me')) is …` or `p::string is $REG` compiled, but describing the model threw, so the publish answered 500 "Internal server error". Write the default as a literal value instead. A literal default is unaffected.
+**[fix] A `storage=` rollup over a base with a row-level gate is now built and served, with the base's gate applied at read.** Since #1876 such a rollup was planned (listed in `buildPlan.sources`, no refusal) but every build refused it, so its queries were always answered live. The build now admits it on the same question the plan asks: the base's gates are its own, or proven on the rollup's grain (any proven gate with `PUBLISHER_MATERIALIZE_GATED_SOURCES` on), and the router grafts and re-proves them on every read. Answers are unchanged, every caller's equal to live; queries can now be served from the rollup. A rollup the plan refuses (a gate column off the grain; an inherited gate with the switch off) is still refused, and nothing changes for `#(materialize)` or `#@ persist`.
 
-**[change] A gated base's `storage=` rollup refused by the build names its base.** The build's refusal said the rollup read its row-level gate "from a source it derives from or extends"; it now names the base the rollup is built from, whose gate it reads. The refusal itself is unchanged.
+**[fix] A source parameter whose default Malloy cannot describe now fails the load with a compile error (424) naming the parameter and its source.** A computed default (`p::string is concat('ac', 'me')`, `p::string is $REG`) or a negated number (`p::number is -1`) compiled, but describing the model threw, so the publish answered 500 "Internal server error". `/compile` and MCP `compile_model` report the same error, code `parameter-default-not-literal`, at every scope. Write a literal default instead (for a negative number, a default of zero or more, or none, with the value passed where the source is used). A literal default is unaffected.
 
-**Who is affected:** authors with a computed parameter default, who now see the reason instead of a 500. **What to do:** write the default as a literal.
+**Who is affected:** packages with a gated base's `storage=` rollup, whose queries can now be served from the rollup; authors with such a parameter default, who now see the reason instead of a 500. **What to do:** nothing for the rollups; write the default as a literal.
 
 ## [Unreleased] — simulated materialization's guard: a setting that makes no materialization write
 
