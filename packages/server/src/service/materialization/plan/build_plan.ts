@@ -310,21 +310,17 @@ import {
 // modules; re-exported here for build_plan's importers.
 export {
    addressSQL,
-   addressText,
    buildSQLOf,
-   buildTargetOf,
    compiledSourceIDOf,
    compilerBuildId,
    computeSourceEntityId,
    foldDistinctTableNames,
    planAddresses,
    plannedSources,
-   setTestAddressForTarget,
    sourceBuildsOf,
 } from "./addressing";
 export {
    materializePlansOf,
-   sourcesInBuildOrder,
    type SourceBuild,
 } from "../domain/compiled_build_plan";
 export type { TableFolds } from "./addressing";
@@ -356,14 +352,6 @@ export type { BuildPlanPackage };
  * annotation findings typed as the planner reports them.
  */
 export type CompiledBuildPlan = PlannedBuild<PackageAnnotationFinding>;
-
-/**
- * Which planner plans `#@ persist` sources: `v2`, the persist leg and its
- * companion (persist_plan.ts, persist_compile.ts). Reported by the
- * conformance runner's plan snapshot, so a plan-diff knows which pair of
- * planners it compares.
- */
-export const PERSIST_LEG = "v2" as const;
 
 /**
  * A compiled build plan {@link finishBuildPlan} finished: its folds and
@@ -2473,11 +2461,15 @@ async function persistOverMaterialized(
            ? undefined
            : "its build over them did not compile to the planned table (a Publisher bug worth reporting)";
    if (why === undefined && "stored" in compiled) return compiled.stored;
+   const names = upstreams.map((id) => `'${map.node(id)?.name ?? id}'`);
+   // refuseUncomparableStrings adds "a downstream is never built by
+   // recomputing its upstreams from raw".
    return {
       unusable:
-         `its upstreams are stored in its storage= destination ` +
-         `'${destination}', where it is built over their tables, and ${why}; ` +
-         `a downstream is never built by recomputing its upstreams from raw`,
+         `its upstream${names.length === 1 ? "" : "s"} ${names.join(", ")} ` +
+         `${names.length === 1 ? "is a #(materialize) table" : "are #(materialize) tables"} ` +
+         `in its storage= destination '${destination}', which this ` +
+         `#@ persist source is not yet built over: ${why}`,
    };
 }
 

@@ -90,6 +90,7 @@ import {
    type Pinned,
    storageLookupOf,
 } from "../domain/binding";
+import { freshTwinReadsDatabase } from "../domain/placement";
 import type { MaterializedTableCatalog } from "./query_path";
 import { fieldNotes, noteSource } from "../text/field_notes";
 import { TIMEFRAMES } from "./served_copy";
@@ -432,11 +433,19 @@ export class PersistedViewServe {
          plan.storage !== undefined,
       );
       // No storage destination is configured: a database table bound beside
-      // the storage one answers, as with the storage tier removed.
-      const lookup = !storageServes && bound ? undefined : stored;
+      // the storage one answers, as with the storage tier removed. A stale
+      // storage table gives way to a fresh database twin, as on the served
+      // copy.
+      const databaseFresh =
+         tableId !== undefined && freshManifest?.entries[tableId] !== undefined;
+      const lookup =
+         (!storageServes && bound) ||
+         freshTwinReadsDatabase(stored, databaseFresh)
+            ? undefined
+            : stored;
       // The storage table read in its place, named by the path report.
       const databaseId =
-         !lookup && stored && stored.state !== "not_built"
+         !lookup && !storageServes && stored && stored.state !== "not_built"
             ? { ...withId, storageTwinNotServed: true as const }
             : withId;
       if (lookup) {

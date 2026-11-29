@@ -153,6 +153,12 @@ export function bindStorageEntries(args: {
    /** Entries built from another definition of their source, by source name. */
    otherDefinition: string[];
    declined: StorageBindDecline[];
+   /**
+    * Entries bound under a `#@ persist` holder of their address because the
+    * source each names has left the plan ({@link renamedLeftPlanEntries}),
+    * for the facade's counter.
+    */
+   renamed: number;
 } {
    const { plan, eligibility } = args;
    const sourceIDsFor = planSourceIds(plan?.sources ?? {});
@@ -176,6 +182,7 @@ export function bindStorageEntries(args: {
    // A renamed entry's other holders the plan admits, by the address and the
    // holder it was bound under: each is bound too, so none serves live.
    const alsoHeld = new Map<string, string[]>();
+   let renamed = 0;
    for (const [key, written] of Object.entries(args.entries)) {
       const offered = rename(written);
       const entry =
@@ -184,6 +191,7 @@ export function bindStorageEntries(args: {
          offered[0];
       if (planned(entry)) {
          own[key] = entry;
+         if (entry.sourceName !== written.sourceName) renamed++;
          const others = offered
             .filter(
                (e) =>
@@ -305,7 +313,7 @@ export function bindStorageEntries(args: {
          ? { ...binding, holdsOnlyUngatedRows: true }
          : binding,
    );
-   return { bindings: marked, otherDefinition, declined };
+   return { bindings: marked, otherDefinition, declined, renamed };
 }
 
 /**
@@ -482,16 +490,17 @@ export function deriveDatabaseServeBindings(args: {
    /** Whether the bind admits a planned source (positive eligibility). */
    eligible: (sourceID: string) => boolean;
    /**
-    * A v1 `#@ persist` source's stored columns derived
+    * A `#@ persist` source's stored columns derived
     * from its compiled output, for a table whose build captured no schema;
-    * undefined when it cannot be derived. Absent, no v1 source is bound.
+    * undefined when it cannot be derived. Absent, no `#@ persist` source is
+    * bound.
     */
-   v1Schema?: (sourceID: string) => StoredColumn[] | undefined;
+   persistSchema?: (sourceID: string) => StoredColumn[] | undefined;
    /**
-    * Planned sources that are not v1 `#@ persist` sources of the author's
-    * (a persisted view's generated build source), never bound as v1.
+    * Planned sources that are not `#@ persist` sources of the author's
+    * (a persisted view's generated build source), never bound as one.
     */
-   notV1?: (sourceID: string) => boolean;
+   notPersist?: (sourceID: string) => boolean;
 }): Binding[] {
    const { entries, planSources, materializePlans } = args;
    if (!entries) return [];
@@ -499,7 +508,8 @@ export function deriveDatabaseServeBindings(args: {
    for (const [sourceID, source] of Object.entries(planSources)) {
       const plan = materializePlans[sourceID];
       if (isRollupOrigin(source.origin)) continue;
-      if (!plan && (!args.v1Schema || args.notV1?.(sourceID))) continue;
+      if (!plan && (!args.persistSchema || args.notPersist?.(sourceID)))
+         continue;
       // A `storage=` table is bound from the storage manifest, never here.
       if (
          plan?.persist.storage !== undefined ||
@@ -520,7 +530,7 @@ export function deriveDatabaseServeBindings(args: {
            // (a table built before the capture).
            entry.schema?.length
            ? entry.schema
-           : args.v1Schema?.(sourceID);
+           : args.persistSchema?.(sourceID);
       if (!schema?.length) continue;
       // Built on another connection than the plan names (a manifest from
       // another configuration): not this source's table.
@@ -641,7 +651,9 @@ function capturedOfNative(
  * faithful stored spelling is left out ({@link storedColumnsOfOutput}), so
  * the served copy finds it missing and that source serves live.
  */
-export function v1StoredColumnsOf(def: unknown): StoredColumn[] | undefined {
+export function persistStoredColumnsOf(
+   def: unknown,
+): StoredColumn[] | undefined {
    const d = def as
       | {
            fields?: unknown[];

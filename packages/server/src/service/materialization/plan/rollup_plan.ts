@@ -20,7 +20,7 @@
  *       aggregate: flight_count__partial is count()
  *     }
  *
- * and Malloy's own persistence planner builds on v1's pipeline. The serve side
+ * and Malloy's own persistence planner builds it. The serve side
  * (serve/rollup_variants.ts) offers it to the router as a variant.
  *
  * - **On the measure.** A declaration belongs to the source that wrote it:
@@ -83,8 +83,7 @@ import {
    timezoneOf,
 } from "../../governance/ir/compiled_model";
 import type { ModelDef, SourceDef } from "@malloydata/malloy";
-import { gateSwitches } from "../../../config";
-import { tableKeepsGates } from "../domain/gate_policy";
+import { DEPLOYED_GATE_SWITCHES, tableKeepsGates } from "../domain/gate_policy";
 import {
    gateRefusalReason,
    type GateRefusalReason,
@@ -123,6 +122,12 @@ import {
    type RefusalKey,
 } from "../../annotation_reader";
 import type { RefusedReason } from "../domain/types";
+import {
+   boundInvocationReason,
+   unkeyableInChain,
+   unboundParameterNamesOf,
+   unboundParameterReason,
+} from "./persist_source_fields";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { storedMalloyType } from "../stored_column_types";
 import {
@@ -234,11 +239,11 @@ function rollupsServeGatedBases(
       {
          kind: "rollup",
          tier: placement.storage === undefined ? "database" : "storage",
-         v1: false,
+         declaredByPersist: false,
          baseGateProven: true,
          gate: baseGateOf(own, lockOnly),
       },
-      gateSwitches(),
+      DEPLOYED_GATE_SWITCHES,
    );
 }
 
@@ -299,14 +304,14 @@ export function rollupGateEnforcedAtRead(plan: unknown): boolean {
             (plan as { storage?: unknown }).storage === undefined
                ? "database"
                : "storage",
-         v1: !variant,
+         declaredByPersist: !variant,
          baseGateProven: variant && plan.baseGated === true,
          gate: baseGateOf(
             variant && plan.baseGateOwn === true,
             variant && plan.baseGateLocksOnly === true,
          ),
       },
-      gateSwitches(),
+      DEPLOYED_GATE_SWITCHES,
    );
 }
 
@@ -714,10 +719,9 @@ export function planSourceRollups(
    }
 
    // One table has one freshness: measures at one grain and placement that
-   // declare different ones are malformed, and the rollup is not planned. A
-   // conflict among v1 lines alone is v1 validation's to report
-   // (`conflicting_freshness`); one that a `#(rollup)` takes part in,
-   // which v1 validation does not see, is reported here.
+   // declare different ones are malformed, and the rollup is not planned.
+   // Every such conflict is reported here, whether `#(rollup)` measures,
+   // `#@ preaggregate` lines or both declare it.
    const plans: RollupVariantPlan[] = [];
    const baseFreshness = declaredBaseFreshness(def);
    for (const group of groups.values()) {
@@ -990,6 +994,13 @@ interface RollupFacts {
    joinsRead(path: readonly string[]): string[] | undefined;
    /** The base's dialect. */
    dialect: string | undefined;
+   /**
+    * The base's unbound parameters (unreadable: one named so). A base with
+    * one is never rolled up.
+    */
+   unboundParameters: string[];
+   /** The base extends a bound invocation it cannot be keyed over (readsBoundArgument). */
+   readsBoundArgument: boolean;
    unservable(
       reason: RefusedReason,
       decl: Declaration,
@@ -1140,8 +1151,22 @@ function rollupFactsOf(
       joinsRead,
       dialect: typeof def.dialect === "string" ? def.dialect : undefined,
       compositeRowFilter: rowFilterOnComposite(def, map.model()),
+      unboundParameters: unboundParametersOf(def),
+      readsBoundArgument: unkeyableInChain(map, node.sourceID) !== undefined,
       unservable,
    };
+}
+
+/**
+ * {@link RollupFacts.unboundParameters} of a base. Fail-closed: a parameter
+ * surface that cannot be read reads as one unbound parameter.
+ */
+function unboundParametersOf(def: unknown): string[] {
+   try {
+      return unboundParameterNamesOf(def);
+   } catch {
+      return ["(unreadable)"];
+   }
 }
 
 /**
@@ -1173,6 +1198,21 @@ function declarationRefusal(
          sourceName,
          measure: decl.measure,
       };
+   }
+   // A source with an unbound parameter is never stored, read or not.
+   if (facts.unboundParameters.length > 0) {
+      return unservable(
+         "free_parameter",
+         decl,
+         unboundParameterReason(sourceName, facts.unboundParameters),
+      );
+   }
+   if (facts.readsBoundArgument) {
+      return unservable(
+         "bound_invocation_unkeyable",
+         decl,
+         boundInvocationReason(sourceName),
+      );
    }
    const timeRead = facts.windowed
       ? "the source's rows read the current time (a `where:` with `now` or a relative time filter such as `f'last 7 days'`, a rolling window)"

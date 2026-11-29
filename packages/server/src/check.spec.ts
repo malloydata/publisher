@@ -400,12 +400,15 @@ describe("materialization notes", () => {
          path.join(cwd, "pkgs", "p"),
          cwd,
       );
+      // Relative to the cwd in the platform's own separators, as every
+      // finding's file is (displayPath).
+      const file = path.join("pkgs", "p", "orders.malloy");
       expect(notes.map(formatFinding)).toEqual([
-         "pkgs/p/orders.malloy: note: materialize orders (storage on lake): awaiting build; served from its table once built (materialization-summary) [e/p]",
-         "pkgs/p/orders.malloy: note: view orders -> by_region (database): refused; serving not judged, reason given (materialization-summary) [e/p]",
+         `${file}: note: materialize orders (storage on lake): awaiting build; served from its table once built (materialization-summary) [e/p]`,
+         `${file}: note: view orders -> by_region (database): refused; serving not judged, reason given (materialization-summary) [e/p]`,
       ]);
       expect(githubAnnotation(notes[0])).toStartWith(
-         "::notice file=pkgs/p/orders.malloy,title=",
+         `::notice file=${file},title=`,
       );
       expect(
          checkExitCode(report({ findings: notes }), { failOnWarnings: true }),

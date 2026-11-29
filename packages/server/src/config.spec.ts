@@ -11,7 +11,6 @@ import {
    getEmbeddingConfig,
    getMaxConcurrentQueries,
    getMaxQueryRows,
-   gateSwitches,
    getMaxResponseBytes,
    getMemoryGovernorConfig,
    getPostgresPoolMax,
@@ -31,7 +30,7 @@ import {
    DEFAULT_QUERY_TIMEOUT_MS,
    PUBLISHER_CONFIG_NAME,
 } from "./constants";
-import { installSettings, withSettings } from "./test_helpers/settings_env";
+import { withSettings } from "./test_helpers/settings_env";
 
 describe("Config Environment Variable Substitution", () => {
    const testServerRoot = path.join(process.cwd(), "test-temp-config");
@@ -1650,22 +1649,5 @@ describe("EMBEDDING_MIN_SIMILARITY", () => {
 
    it("names the variable and the range it takes in the error", () => {
       expect(() => config("2")).toThrow(invalid("2"));
-   });
-});
-
-describe("gateSwitches", () => {
-   it("keeps gated sources off, whatever the retired variable says", () => {
-      const envs: Record<string, string>[] = [
-         {},
-         { PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" },
-      ];
-      for (const env of envs) {
-         const { restore } = installSettings({ env });
-         try {
-            expect(gateSwitches().gatedSources).toBe(false);
-         } finally {
-            restore();
-         }
-      }
    });
 });

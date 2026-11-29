@@ -4,8 +4,8 @@
 /**
  * The deployment switches materialization reads, as one type, so a pure rule
  * takes the ones it needs as an input rather than reading the environment.
- * The rules take a part of it today (`GateSwitches`, read at a shell by
- * `gateSwitches()` in `config.ts`); nothing yet reads the whole value at once.
+ * The gate policy takes a part of it (`GateSwitches`), always the constant
+ * `DEPLOYED_GATE_SWITCHES`; nothing yet reads the whole value at once.
  */
 export interface Switches {
    /**
@@ -15,8 +15,9 @@ export interface Switches {
    readonly materialize: boolean;
    /**
     * Whether a gated source's stored tables may answer past its gate beyond
-    * own-gate keeping. Always false in a deployment (`gateSwitches()`); the
-    * pure policy keeps it as an input so its reviewed rows stay pinned.
+    * own-gate keeping. Always false in a deployment
+    * (`DEPLOYED_GATE_SWITCHES`); the pure policy keeps it as an input so its
+    * reviewed rows stay pinned.
     */
    readonly gatedSources: boolean;
    /**

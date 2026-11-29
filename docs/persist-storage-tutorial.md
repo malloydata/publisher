@@ -646,7 +646,8 @@ term where the build leaves it out, and the source materializes. Remove
 `givens.malloy` and reload to continue.
 
 The other refusal is an **unbound (free) parameter** — a source with a free
-parameter is a template with no single relation to freeze. Naming it in
+parameter is never stored, on any tier or mechanism, whether or not its rows
+read it. Naming it in
 `sourceNames` asks for exactly that table, so the run fails:
 
 ```bash
@@ -668,7 +669,7 @@ curl -s http://localhost:4000/api/v0/environments/examples/packages/persist-tuto
 ```json
 {
   "status": "FAILED",
-  "error": "Source 'param_rollup' cannot be materialized into a storage destination: it has unbound parameter(s) 'threshold'. A source with a free parameter is a template instantiated per query, so there is no single relation to materialize. Bind the parameter to a constant, or drop 'storage=' to serve it live from the source warehouse."
+  "error": "'param_rollup' cannot be materialized: it declares unbound parameter(s) 'threshold'; a source with an unbound parameter is not stored. Bind it (`param_rollup(threshold is …)`) to store it. It serves live."
 }
 ```
 

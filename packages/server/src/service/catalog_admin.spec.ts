@@ -1420,14 +1420,16 @@ describe("readFilesSince", () => {
          }
          if ((await stranded()) > 0) strandedAt ??= statement;
          const found = (await since(session, 0)).map((f) => f.path);
-         const resolve = (p: string) =>
-            found.filter((f) => p === f || p.endsWith(`/${f}`));
+         // As checkTableFiles resolves a file: its whole path, or its tail
+         // after a separator (DuckLake joins a local path on Windows with `\`).
+         const names = (p: string, f: string) =>
+            p === f ||
+            p.replaceAll("\\", "/").endsWith(`/${f.replaceAll("\\", "/")}`);
+         const resolve = (p: string) => found.filter((f) => names(p, f));
          // Both ways: every file listed is a live one, and every live one is listed once.
          expect([
             statement,
-            found.filter(
-               (f) => !listed.some((p) => p === f || p.endsWith(`/${f}`)),
-            ),
+            found.filter((f) => !listed.some((p) => names(p, f))),
             listed.filter((p) => resolve(p).length !== 1),
          ]).toEqual([statement, [], []]);
       }

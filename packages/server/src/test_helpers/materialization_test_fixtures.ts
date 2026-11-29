@@ -14,9 +14,9 @@ import {
 import type { PackagePlan } from "../service/materialization/domain/package_plan";
 import {
    CompiledBuildPlan,
-   setTestAddressForTarget,
    plannedSources,
 } from "../service/materialization/plan/build_plan";
+import { setTestAddressForTarget } from "../service/materialization/plan/addressing";
 import type { WorkerBuildPlan } from "../package_load/protocol";
 import type {
    PersistSourceGateOutcome,
