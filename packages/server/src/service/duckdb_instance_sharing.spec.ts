@@ -1076,3 +1076,172 @@ describe("a first open still in its preload when a joiner kills the instance", (
       }
    });
 });
+
+/** What the fixture's `serving` and `store` modes print: one `RESULT` line, in a child that must exit 0. */
+async function fixtureResult<T>(...args: string[]): Promise<T> {
+   const child = Bun.spawn(
+      [
+         process.execPath,
+         path.join(import.meta.dir, "../test_helpers/fatal_session_fixture.ts"),
+         ...args,
+      ],
+      {
+         cwd: path.join(import.meta.dir, "../.."),
+         // A child ignores the settings an in-process override would make.
+         env: { ...process.env, PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
+         stdout: "pipe",
+         stderr: "pipe",
+         timeout: 100_000,
+      },
+   );
+   try {
+      const [stdout, stderr, exitCode] = await Promise.all([
+         new Response(child.stdout).text(),
+         new Response(child.stderr).text(),
+         child.exited,
+      ]);
+      // Exit 134 (SIGABRT) is DuckDB 1.5 destroying a handle that holds a transaction on a dead instance.
+      expect({
+         exitCode,
+         signal: child.signalCode,
+         stderr: exitCode === 0 ? "" : stderr,
+      }).toEqual({ exitCode: 0, signal: null, stderr: "" });
+      const line = stdout.split("\n").find((l) => l.startsWith("RESULT "));
+      return JSON.parse(line!.slice("RESULT ".length)) as T;
+   } finally {
+      child.kill();
+   }
+}
+
+const INTERNAL = /^INTERNAL Error:/;
+
+type ServingRound = {
+   error: string;
+   invalidated: boolean;
+   rollback?: string;
+   freshWrapper?: boolean;
+   freshInvalidated?: boolean;
+   rows?: number[];
+   refusal?: string | null;
+   abandoned: number;
+   livenessFault: boolean;
+   livenessFaultAfterLookup?: boolean;
+};
+type Serving = {
+   rounds: ServingRound[];
+   abandoned: number;
+   livenessFault: boolean;
+   released: boolean;
+};
+
+// A DuckLake catalog and its encrypted data need the ducklake extension and a file lock the Windows runner does not give.
+const lakeIt = process.platform === "win32" ? it.skip : it;
+
+describe("a real DuckDB invalidation, in a child process", () => {
+   async function recovered(args: string[]) {
+      const { rounds, abandoned, livenessFault, released } =
+         await fixtureResult<Serving>("serving", ...args);
+      const [round] = rounds;
+      expect(round.error).toMatch(INTERNAL);
+      expect(round.invalidated).toBe(true);
+      // Releasing the generation and exiting is clean: the child exits 0.
+      expect(released).toBe(true);
+      return { round, abandoned, livenessFault };
+   }
+
+   async function recoversOnNextLookup(kind: "duckdb" | "lake") {
+      const { round, abandoned, livenessFault } = await recovered([kind]);
+      expect(round.freshWrapper).toBe(true);
+      expect(round.freshInvalidated).toBe(false);
+      expect(round.rows).toEqual([1, 2, 3]);
+      expect(abandoned).toBe(0);
+      expect(livenessFault).toBe(false);
+   }
+
+   // The transaction's handle is held for good, and with it the connection's file: the next lookup opens a wrapper that is refused.
+   async function abandonedInTransaction(kind: "duckdb" | "lake") {
+      const { round, abandoned } = await recovered([kind, "txn"]);
+      // The ROLLBACK after the fatal error finds the wrapper closed by the death.
+      expect(round.rollback).toContain("is closed");
+      expect(round.abandoned).toBe(1);
+      expect(round.livenessFault).toBe(false);
+      expect(round.freshWrapper).toBe(true);
+      expect(round.refusal).toBe("DuckDBInstanceInvalidatedError");
+      expect(round.livenessFaultAfterLookup).toBe(true);
+      expect(abandoned).toBe(1);
+   }
+
+   it("a real invalidation is recovered on the next lookup: duckdb", () =>
+      recoversOnNextLookup("duckdb"));
+   lakeIt("a real invalidation is recovered on the next lookup: lake", () =>
+      recoversOnNextLookup("lake"),
+   );
+   it("a real invalidation inside a transaction is abandoned, not aborted: duckdb txn", () =>
+      abandonedInTransaction("duckdb"));
+   lakeIt(
+      "a real invalidation inside a transaction is abandoned, not aborted: lake txn",
+      () => abandonedInTransaction("lake"),
+   );
+
+   it("the same bad query five times recovers five times", async () => {
+      const { rounds, abandoned, livenessFault } = await fixtureResult<Serving>(
+         "serving",
+         "duckdb",
+         "5",
+      );
+      expect(rounds).toHaveLength(5);
+      for (const round of rounds) {
+         expect(round.error).toMatch(INTERNAL);
+         expect(round.freshWrapper).toBe(true);
+         expect(round.rows).toEqual([1, 2, 3]);
+         expect(round.abandoned).toBe(0);
+         expect(round.livenessFault).toBe(false);
+      }
+      expect(abandoned).toBe(0);
+      expect(livenessFault).toBe(false);
+   });
+
+   it("the same bad query in a transaction five times fails liveness on the fifth", async () => {
+      const { rounds, abandoned, livenessFault } = await fixtureResult<Serving>(
+         "serving",
+         "duckdb",
+         "txn",
+         "5",
+      );
+      expect(rounds.map((round) => round.abandoned)).toEqual([1, 2, 3, 4, 5]);
+      // The cap is more than four abandoned instances.
+      expect(rounds.map((round) => round.livenessFault)).toEqual([
+         false,
+         false,
+         false,
+         false,
+         true,
+      ]);
+      expect(abandoned).toBe(5);
+      expect(livenessFault).toBe(true);
+   });
+
+   it("a real store invalidation reopens publisher.db with its data", async () => {
+      const result = await fixtureResult<{
+         error: string;
+         cause: string;
+         rows: number[];
+         rowsAfterWrite: number[];
+         livenessFault: boolean;
+      }>("store");
+      expect(result.error).toContain("INTERNAL Error:");
+      expect(result.cause).toMatch(INTERNAL);
+      expect(result.rows).toEqual([1, 2, 3]);
+      expect(result.rowsAfterWrite).toEqual([1, 2, 3, 4]);
+      expect(result.livenessFault).toBe(false);
+   });
+
+   // TODO(duckdb-2.0): duckdb#24311 is closed by #24312 (no release named); once released, trigger with pg_terminate_backend on the catalog connection mid-transaction instead.
+   it("the trigger still raises an INTERNAL error", async () => {
+      const { rounds } = await fixtureResult<Serving>("serving", "duckdb");
+      expect(
+         rounds[0].error,
+         "A second read of a cached encrypted Parquet file no longer raises: DuckDB fixed duckdb#24311, so the child-process invalidation tests have no trigger left",
+      ).toMatch(INTERNAL);
+   });
+});

@@ -14,17 +14,42 @@
  *   (named in full) of a Postgres-catalog DuckLake `lake`, or a session
  *   disposed with its transaction open after its metadata connection died. The
  *   conninfo is in the environment, out of `ps`.
+ * - `serving duckdb|lake [txn] [rounds]`: a real invalidation of a serving
+ *   instance, built through the environment path (the parent sets
+ *   PUBLISHER_ALLOW_DUCKDB_SETUP_SQL in the child's environment, since a child
+ *   ignores in-process settings overrides). Each round fires the fatal error,
+ *   looks the connection up again and reads the committed rows; `txn` fires it
+ *   inside BEGIN…COMMIT.
+ * - `store`: the same invalidation on the publisher.db store.
  */
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { DuckDBInstance } from "@duckdb/node-api";
+import type { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
+import {
+   existsSync,
+   mkdirSync,
+   mkdtempSync,
+   realpathSync,
+   rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { attachDuckLakeReadWrite } from "../service/connection";
+import { livenessFault } from "../liveness";
+import {
+   attachDuckLakeReadWrite,
+   buildEnvironmentMalloyConfig,
+} from "../service/connection";
+import {
+   abandonedDuckDBInstanceCount,
+   isInvalidatedDuckDBConnection,
+} from "../service/duckdb_hard_close";
+import { runAsInternalStatement } from "../service/duckdb_lockdown";
 import {
    createIsolatedBuildSession,
    inTransaction,
    type IsolatedSessionConnection,
    withIsolatedSession,
 } from "../service/materialization/run/materialization_build_session";
+import { DuckDBConnection as StoreConnection } from "../storage/duckdb/DuckDBConnection";
 
 async function count(
    session: IsolatedSessionConnection,
@@ -176,6 +201,226 @@ async function postgresDead(table: string) {
    return { disposed: true };
 }
 
+/** A path as DuckDB SQL reads it on every platform. */
+const sqlPath = (p: string): string => p.replace(/\\/g, "/");
+
+const PARQUET_KEY = "PRAGMA add_parquet_key('key128', '0123456789112345')";
+const ENCRYPTION = "encryption_config={footer_key: 'key128'}";
+
+type ServingKind = "duckdb" | "lake";
+
+/** Write the encrypted Parquet file the plain trigger reads: ids 1, 2, 3. */
+async function writeEncryptedParquet(file: string): Promise<void> {
+   const instance = await DuckDBInstance.create(":memory:");
+   try {
+      const connection = await instance.connect();
+      await connection.run(PARQUET_KEY);
+      await connection.run(
+         `COPY (SELECT 1 + range AS id FROM range(3)) TO '${sqlPath(file)}' ` +
+            "(FORMAT parquet, ENCRYPTION_CONFIG {footer_key: 'key128'})",
+      );
+      connection.disconnectSync();
+   } finally {
+      instance.closeSync();
+   }
+}
+
+// TODO(duckdb-2.0): duckdb#24311 is closed by #24312 (no release named); once released, trigger with pg_terminate_backend on the catalog connection mid-transaction instead.
+/** The read that raises DuckDB 1.5.5's INTERNAL error when it runs again against a cached encrypted Parquet file. */
+const triggerSQL = (kind: ServingKind, parquet: string): string =>
+   kind === "lake"
+      ? "SELECT * FROM lake.t"
+      : `SELECT * FROM read_parquet('${sqlPath(parquet)}', ${ENCRYPTION}) WHERE id > 1`;
+
+/** The committed rows, read from the data the trigger reads. */
+const rowsSQL = (kind: ServingKind, parquet: string): string =>
+   kind === "lake"
+      ? "SELECT id FROM lake.t ORDER BY id"
+      : `SELECT id FROM read_parquet('${sqlPath(parquet)}', ${ENCRYPTION}) ORDER BY id`;
+
+/** Run the trigger until it raises: it fires on a read after the cache is warm, so within a few tries. */
+async function fire(
+   connection: MalloyDuckDBConnection,
+   sql: string,
+   txn: boolean,
+): Promise<Error> {
+   if (txn) {
+      // Publisher's own BEGIN…COMMIT script, as database_build_strategy.ts runs a swap.
+      const script = `BEGIN TRANSACTION; ${sql}; ${sql}; ${sql}; COMMIT`;
+      try {
+         await runAsInternalStatement(script, () => connection.runSQL(script));
+      } catch (error) {
+         return error as Error;
+      }
+      throw new Error("The trigger did not raise inside the transaction");
+   }
+   for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+         await connection.runSQL(sql);
+      } catch (error) {
+         return error as Error;
+      }
+   }
+   throw new Error("The trigger did not raise");
+}
+
+/** An environment with one `duckdb` connection `c` whose setupSQL arms the trigger's cache, and the data it reads. */
+async function servingEnvironment(kind: ServingKind) {
+   const dir = realpathSync(mkdtempSync(join(tmpdir(), "fatal-serving-")));
+   const data = join(dir, "data");
+   mkdirSync(data);
+   const parquet = join(dir, "enc.parquet");
+   let setupSQL: string;
+   if (kind === "lake") {
+      // A locked instance cannot fetch the extension Publisher then preloads, and its read-only crypto module refuses ENCRYPTED without force_mbedtls_unsafe.
+      const installer = await DuckDBInstance.create(":memory:");
+      await installer.connect().then((c) => c.run("INSTALL ducklake"));
+      installer.closeSync();
+      setupSQL =
+         `SET force_mbedtls_unsafe = 'true'; ATTACH 'ducklake:${sqlPath(join(dir, "catalog.ducklake"))}' AS lake ` +
+         `(DATA_PATH '${sqlPath(data)}/', ENCRYPTED true, DATA_INLINING_ROW_LIMIT 0); ` +
+         "SET parquet_metadata_cache = true";
+   } else {
+      await writeEncryptedParquet(parquet);
+      setupSQL = `${PARQUET_KEY}; SET parquet_metadata_cache = true`;
+   }
+   const environment = buildEnvironmentMalloyConfig(
+      [{ name: "c", type: "duckdb", duckdbConnection: { setupSQL } }],
+      dir,
+   );
+   const lookup = () =>
+      environment.malloyConfig.connections.lookupConnection(
+         "c",
+      ) as Promise<MalloyDuckDBConnection>;
+   const first = await lookup();
+   await first.runSQL("SELECT 1");
+   if (kind === "lake") {
+      // Past the caller gate, which refuses DDL on a configured instance.
+      const raw = (sql: string) =>
+         (
+            first as unknown as { runRawSQL(sql: string): Promise<unknown> }
+         ).runRawSQL(sql);
+      await raw("CREATE TABLE IF NOT EXISTS lake.t(id INTEGER)");
+      await raw("INSERT INTO lake.t VALUES (1), (2), (3)");
+   }
+   return { environment, lookup, first, parquet, dir };
+}
+
+/** The ids the committed data holds, read on `connection`. */
+async function committedIds(
+   connection: MalloyDuckDBConnection,
+   kind: ServingKind,
+   parquet: string,
+): Promise<number[]> {
+   const { rows } = await connection.runSQL(rowsSQL(kind, parquet));
+   return rows.map((row) => Number((row as { id: unknown }).id));
+}
+
+/**
+ * A real invalidation of a serving instance. Without `txn` it is recovered on
+ * the next lookup, `rounds` times over. With `txn` the fatal error lands inside
+ * an open transaction, so the instance is abandoned and its file stays held:
+ * each round is a connection of its own, and a single round's next lookup is
+ * probed for the refusal that follows.
+ */
+async function serving(kind: ServingKind, txn: boolean, rounds: number) {
+   const out: Record<string, unknown>[] = [];
+   const environments: Array<{ releaseConnections(): Promise<void> }> = [];
+   let current = await servingEnvironment(kind);
+   let connection = current.first;
+   for (let round = 0; round < rounds; round++) {
+      if (txn && round > 0) {
+         current = await servingEnvironment(kind);
+         connection = current.first;
+      }
+      if (round === 0 || txn) environments.push(current.environment);
+      const { lookup, parquet } = current;
+      const error = await fire(connection, triggerSQL(kind, parquet), txn);
+      const result: Record<string, unknown> = {
+         error: message(error),
+         invalidated: isInvalidatedDuckDBConnection(connection),
+      };
+      if (txn) {
+         result.rollback = await connection.runSQL("ROLLBACK").then(
+            () => "ok",
+            (e) => message(e),
+         );
+         result.abandoned = abandonedDuckDBInstanceCount();
+         result.livenessFault = livenessFault();
+         if (rounds === 1) {
+            const fresh = await lookup();
+            result.freshWrapper = fresh !== connection;
+            result.refusal = await committedIds(fresh, kind, parquet).then(
+               () => null,
+               (e: Error) => e.name,
+            );
+            result.livenessFaultAfterLookup = livenessFault();
+         }
+      } else {
+         const fresh = await lookup();
+         result.freshWrapper = fresh !== connection;
+         result.freshInvalidated = isInvalidatedDuckDBConnection(fresh);
+         result.rows = await committedIds(fresh, kind, parquet);
+         result.abandoned = abandonedDuckDBInstanceCount();
+         result.livenessFault = livenessFault();
+         connection = fresh;
+      }
+      out.push(result);
+   }
+   for (const environment of environments) {
+      await environment.releaseConnections();
+   }
+   // With a transaction the files stay for the OS: the abandoned instance still holds them.
+   if (!txn) rmSync(current.dir, { recursive: true, force: true });
+   return {
+      rounds: out,
+      abandoned: abandonedDuckDBInstanceCount(),
+      livenessFault: livenessFault(),
+      released: true,
+   };
+}
+
+/** The publisher.db store hit by the same invalidation: it reopens with its committed rows. */
+async function store() {
+   const dir = realpathSync(mkdtempSync(join(tmpdir(), "fatal-store-")));
+   const parquet = join(dir, "enc.parquet");
+   const db = new StoreConnection(join(dir, "publisher.db"));
+   await db.initialize();
+   await db.run(PARQUET_KEY);
+   await db.run(
+      `COPY (SELECT 1 + range AS id FROM range(3)) TO '${sqlPath(parquet)}' ` +
+         "(FORMAT parquet, ENCRYPTION_CONFIG {footer_key: 'key128'})",
+   );
+   await db.run("SET parquet_metadata_cache = true");
+   await db.run("CREATE TABLE kept(id INTEGER)");
+   await db.run("INSERT INTO kept VALUES (1), (2), (3)");
+   const sql = triggerSQL("duckdb", parquet);
+   let error: Error | undefined;
+   for (let attempt = 0; attempt < 3 && !error; attempt++) {
+      error = await db.all(sql).then(
+         () => undefined,
+         (e) => e as Error,
+      );
+   }
+   if (!error) throw new Error("The trigger did not raise");
+   const ids = async () =>
+      (await db.all<{ id: number }>("SELECT id FROM kept ORDER BY id")).map(
+         (row) => Number(row.id),
+      );
+   const rows = await ids();
+   await db.run("INSERT INTO kept VALUES (4)");
+   const rowsAfterWrite = await ids();
+   await db.close();
+   rmSync(dir, { recursive: true, force: true });
+   return {
+      error: message(error),
+      cause: message(error.cause),
+      rows,
+      rowsAfterWrite,
+      livenessFault: livenessFault(),
+   };
+}
+
 const [mode, scenarioName, table] = process.argv.slice(2);
 const result =
    mode === undefined
@@ -184,10 +429,19 @@ const result =
         ? await postgresFatal(table)
         : mode === "postgres" && scenarioName === "dead"
           ? await postgresDead(table)
-          : (() => {
-               throw new Error(
-                  `Unknown fixture scenario: ${mode} ${scenarioName}`,
-               );
-            })();
+          : mode === "serving" &&
+              (scenarioName === "duckdb" || scenarioName === "lake")
+            ? await serving(
+                 scenarioName,
+                 process.argv.includes("txn"),
+                 Number(process.argv.find((arg) => /^\d+$/.test(arg)) ?? 1),
+              )
+            : mode === "store"
+              ? await store()
+              : (() => {
+                   throw new Error(
+                      `Unknown fixture scenario: ${mode} ${scenarioName}`,
+                   );
+                })();
 console.log(`RESULT ${JSON.stringify(result)}`);
 process.exit(0);

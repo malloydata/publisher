@@ -707,6 +707,42 @@ describe("DuckDB instance death", () => {
       });
    });
 
+   it("a dead instance's handles stay strongly referenced until the decision", async () => {
+      await inTempDir(async (dir) => {
+         const failing = await openIn(dir);
+         const queued = await openIn(dir);
+         const activeDB = activeDBOf(failing);
+         const failingProbe = failOn(failing, INTERNAL_ERROR);
+         const queuedProbe = failOn(queued, "", () => false);
+         const held = holdStatement(queued, () => ({
+            getRowObjectsJson: async () => [],
+         }));
+         const inFlight = queued.runSQL("SELECT 5");
+         await held.started;
+
+         await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
+            /^INTERNAL Error:/,
+         );
+         await settle();
+
+         // The decision waits on the call in flight, and the held record is what it waits on: a dropped record would read as already closed.
+         const undecided = Symbol("undecided");
+         expect(
+            await Promise.race([
+               deadInstanceClosed(activeDB),
+               settle().then(() => undecided),
+            ]),
+         ).toBe(undecided);
+         expect(queuedProbe.disconnects).toBe(0);
+
+         held.release();
+         await inFlight;
+         expect(await deadInstanceClosed(activeDB)).toBe("closed");
+         expect(failingProbe.disconnects).toBe(1);
+         expect(queuedProbe.disconnects).toBe(1);
+      });
+   });
+
    it("a successful BEGIN…COMMIT script leaves no transaction", async () => {
       await inTempDir(async (dir) => {
          const connection = await openIn(dir);
