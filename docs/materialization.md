@@ -2023,7 +2023,9 @@ rows coming back live. An author learns locally, before publishing, what each ta
 each query would be answered from one, and what only the host can say. The design is
 [materialization-dev-experience-design.md](materialization-dev-experience-design.md#step-2-simulated-materialization).
 Start the server with `PUBLISHER_MATERIALIZE_SIMULATE=true` (or `--materialize-simulate`) and
-`--watch-env <environment>`. This release simulates **direct connections** (DuckDB, Postgres,
+`--watch-env <environment>`. A workspace `create-malloy-package` scaffolds does both: its `npm start`
+and `reset` scripts carry `--materialize-simulate` beside `--watch-env`, and
+`npm start -- --no-materialize-simulate` starts it without (see [scaffolding.md](scaffolding.md)). This release simulates **direct connections** (DuckDB, Postgres,
 BigQuery and the rest, read with your own credentials). Predicting a host's plan through a
 `publisher` proxy, and its DuckLake lake, comes later: those facts are `not_knowable_locally`.
 
@@ -2160,8 +2162,8 @@ permission change is seen, as it is for models.
 
 **The setting is a variable or a flag only.** A config file can travel between servers, so the file
 cannot turn it on: `materialize.simulate` in `publisher.config.json` is ignored, with a warning.
-Nothing turns it on by default and the Docker image never sets it, which is what keeps it off hosted
-workers.
+It is off by default and the Docker image never sets it, which is what keeps it off hosted workers;
+only a scaffolded workspace's `npm start` turns it on.
 
 **Startup refuses** (`PUBLISHER_INIT_FAILED`, a non-zero exit, before anything binds) a server with
 simulation on and `frozenConfig` on, since a frozen server cannot be authored, or with no watched

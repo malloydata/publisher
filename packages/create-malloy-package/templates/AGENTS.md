@@ -37,6 +37,16 @@ Five flags decide whether the rest of this file is true:
 - `--host` decides whether the endpoint is reachable from off this machine. That one
   has a section of its own further down; read it before you assume this is private.
 
+One more flag changes what a materialized source does here, not where anything is.
+`--materialize-simulate`, which the generated start and reset commands carry beside
+`--watch-env`, simulates materialization for the watched packages: each `#(materialize)`
+source is planned and its build simulated, so `/status`, the materialization summary
+and each query's path report show what publishing would build and serve
+(`mode: "simulated"`), while every row comes back live and no table is written. To run
+without it, add `--no-materialize-simulate` at the end of the command, after npm's `--`
+separator where the command is an npm script; the last flag wins. A server older than
+the setting warns that the flag is unknown and starts as before.
+
 The server settles all of it on boot, printing
 `Publisher server listening at http://<address>:<port>` and a
 `MCP server listening at ...` line beside it, so read those two lines rather than
