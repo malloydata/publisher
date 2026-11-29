@@ -952,6 +952,11 @@ describe("databaseBusyMarker", () => {
          // A .sql() source's read, as a Postgres role at its connection limit answers it.
          'Invalid SQL, too many connections for role "reader"',
          'too many connections for role "reader"',
+         'too many connections for database "warehouse"',
+         "the database system is starting up",
+         "the database system is in recovery mode",
+         "Error fetching schema for etl.persons: no more connections allowed (max_client_conn)",
+         "User 'reader'@'%' already has more than 'max_user_connections' active connections",
          // This server's session cap, built by the code the connection uses.
          `Error fetching schema for etl.persons: ${noFreeDatabaseSessionMessage("pg", 10, 30)}`,
       ]) {
