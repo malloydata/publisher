@@ -10,10 +10,8 @@
  * live, and a gate over a hidden column is answered from the stored table
  * with each caller's live rows.
  *
- * Each scenario runs twice, gated serving on and off
- * (PUBLISHER_MATERIALIZE_GATED_SOURCES, plan question 14): on, the gated
- * source is answered from storage; off, it stays live. An ungated source is
- * answered from storage either way.
+ * Gated serving is off until a security review, so a gated source stays
+ * live; an ungated source is answered from storage.
  *
  * The scenarios:
  *
@@ -33,7 +31,6 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { AccessDeniedError } from "../../../src/errors";
-import type { MaterializePlan } from "../../../src/service/materialization/domain/table_plans";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
@@ -55,19 +52,19 @@ async function failure(run: () => Promise<unknown>): Promise<unknown> {
 
 type Givens = Record<string, string[]>;
 
-/** A query answered from storage (or live, for a gated one with gated serving off). */
+/** A query answered from storage when ungated, else live. */
 interface AnsweredRow {
    name: string;
    malloy: string;
    /** The caller's groups. */
    groups: string[];
-   /** Ungated: answered from storage even with gated serving off. */
+   /** Ungated: answered from storage. */
    ungated?: boolean;
 }
 
 /** One scenario: its package, what live refuses and answers, and its own checks. */
 interface GatedHiddenScenario {
-   title: (gated: "on" | "off") => string;
+   title: string;
    files: Record<string, string>;
    seedSql: string[];
    /** The hidden values a refusal must never carry. */
@@ -86,11 +83,11 @@ interface GatedHiddenScenario {
       error?: RegExp;
    };
    /** Checks of the scenario's own, ahead of the answered rows. */
-   before: (gated: boolean, fixture: () => R4Fixture) => void;
+   before: (fixture: () => R4Fixture) => void;
    /** Checks of the scenario's own, between the answered and refused rows. */
-   between: (gated: boolean, fixture: () => R4Fixture) => void;
+   between?: (fixture: () => R4Fixture) => void;
    /** Checks of the scenario's own, after the refused rows. */
-   after: (gated: boolean, fixture: () => R4Fixture) => void;
+   after?: (fixture: () => R4Fixture) => void;
 }
 
 /** Each field's access modifier on a source of the compiled served copy. */
@@ -396,26 +393,9 @@ const timeframeRefused: [string, string][] = [
    ],
 ];
 
-/** The served copy's materialize plans, which a mutation test edits in place. */
-function plansOf(fixture: R4Fixture): {
-   served: ReturnType<R4Fixture["servedCopy"]>;
-   plans: MaterializePlan[];
-} {
-   const served = fixture.servedCopy();
-   const plans = Object.values(
-      (
-         served as unknown as {
-            materializePlans: Record<string, MaterializePlan>;
-         }
-      ).materializePlans,
-   );
-   return { served, plans };
-}
-
 const scenarios: GatedHiddenScenario[] = [
    {
-      title: (gated) =>
-         `R4 P3: hidden fields stored and kept hidden, gated serving ${gated}`,
+      title: "R4 P3: hidden fields stored and kept hidden",
       files: { "m.malloy": plainModel },
       seedSql: plainSeedSql,
       hiddenValues: /acme|globex|initech/,
@@ -426,7 +406,7 @@ const scenarios: GatedHiddenScenario[] = [
       // The served copy's own compile refuses it: the stored column carries
       // the author's modifier, so no fallback is needed.
       copyCompile: { virtualMap: false, error: /private|internal|not defined/ },
-      before: (gated, get) => {
+      before: (get) => {
          it("stores every hidden field under its own name, and never one private on a source it extends", async () => {
             const fixture = get();
             const rows = await fixture.storedSQL(
@@ -455,38 +435,8 @@ const scenarios: GatedHiddenScenario[] = [
             );
             expect(Number(wide[0].s)).toBe(150);
          });
-
-         it("keeps each field's access modifier on the served source", async () => {
-            if (!gated) return;
-            const servedDef = (await get()
-               .servedCopy()
-               .compiledModelDef()) as ServedDef;
-            const access = Object.fromEntries(
-               servedDef.contents.orders.fields.map((f) => [
-                  f.as ?? f.name,
-                  f.accessModifier ?? "public",
-               ]),
-            );
-            // `id`, private on the source it extends, is not stored, and the
-            // served source does not have it: it could not read it anyway.
-            expect(access.id).toBeUndefined();
-            expect(access).toMatchObject({
-               org_id: "internal",
-               secret: "private",
-               region_code: "internal",
-               region: "public",
-               amount: "public",
-            });
-            const wide = Object.fromEntries(
-               servedDef.contents.wide.fields.map((f) => [
-                  f.as ?? f.name,
-                  f.accessModifier ?? "public",
-               ]),
-            );
-            expect(wide).toMatchObject({ amount: "private", region: "public" });
-         });
       },
-      between: (_gated, get) => {
+      between: (get) => {
          it("gives two callers different rows, each its own", async () => {
             const a = await get().run({
                name: "acme",
@@ -502,76 +452,17 @@ const scenarios: GatedHiddenScenario[] = [
             expect(b.served).toEqual([{ total: 70 }]);
          });
       },
-      after: (gated, get) => {
+      after: (get) => {
          it("never answers a caller who supplies no group", async () => {
             const refusal = await failure(() =>
                get().run({ name: "anonymous", malloy: byRegion }),
             );
             expect(refusal).toBeInstanceOf(AccessDeniedError);
          });
-
-         if (!gated) return;
-
-         it("mutation: a re-root that loses the modifiers is refused by the access check, never served", async () => {
-            const fixture = get();
-            const { served, plans } = plansOf(fixture);
-            const kept = plans.map((p) => p.columns);
-            try {
-               // As if the plan forgot which columns are hidden: the re-root
-               // then writes no `include`, and drops `secret`'s definition.
-               for (const p of plans) {
-                  p.columns = p.columns.map((c) => {
-                     const { access: _access, ...rest } = c;
-                     return rest;
-                  });
-               }
-               served.invalidate();
-               const problems = await fixture.servedCopyProblems();
-               expect(problems).toContainEqual({
-                  sourceName: "orders",
-                  reason: "fields_not_carried",
-               });
-               expect(problems).toContainEqual({
-                  sourceName: "wide",
-                  reason: "fields_not_carried",
-               });
-               for (const [, malloy] of plainRefused) {
-                  const error = await failure(async () => {
-                     const { runnable } = await fixture
-                        .servedCopy()
-                        .loadQuery(malloy, { GROUPS: ["acme"] });
-                     await runnable.getSQL();
-                  });
-                  expect(error).toBeDefined();
-               }
-            } finally {
-               plans.forEach((p, i) => (p.columns = kept[i]));
-               served.invalidate();
-            }
-            expect(await fixture.servedCopyProblems()).toEqual([]);
-         });
-
-         // Last: it empties the origin table, so only the stored table can
-         // answer, and the gate over the hidden org_id must still hold.
-         it("answers from the stored table alone, the gate over the hidden org_id grafted on it", async () => {
-            const fixture = get();
-            await fixture.storedSQL(() => "DELETE FROM orders");
-            const run = await fixture.run({
-               name: "after the origin emptied",
-               malloy: "run: orders -> { aggregate: total, n }",
-               givens: { GROUPS: ["globex"] },
-            });
-            expect(run.live.map((r) => Number(r.n))).toEqual([0]);
-            expect(run.servedVia).toBe("served_copy");
-            expect(
-               run.served.map((r) => [Number(r.total), Number(r.n)]),
-            ).toEqual([[70, 2]]);
-         });
       },
    },
    {
-      title: (gated) =>
-         `R4: hidden timeframe fields stored, gated serving ${gated}`,
+      title: "R4: hidden timeframe fields stored",
       files: { "m.malloy": timeframeModel, "base.malloy": timeframeBase },
       seedSql: timeframeSeedSql,
       hiddenValues: /acme|globex|initech|2026-0[123]/,
@@ -580,12 +471,11 @@ const scenarios: GatedHiddenScenario[] = [
       refused: timeframeRefused,
       refusedGivens: { GROUPS: TIMEFRAME_GROUPS },
       copyCompile: { virtualMap: true },
-      before: (gated, get) => {
+      before: (get) => {
          it("stores each hidden timeframe field under its own name", async () => {
-            const table = gated ? "orders" : "wide";
             const rows = await get().storedSQL(
                (t) =>
-                  `SELECT id, order_month::DATE::VARCHAR AS m, order_day::DATE::VARCHAR AS d FROM ${t(table)} ORDER BY id`,
+                  `SELECT id, order_month::DATE::VARCHAR AS m, order_day::DATE::VARCHAR AS d FROM ${t("wide")} ORDER BY id`,
             );
             expect(rows.map((r) => [Number(r.id), r.m, r.d])).toEqual([
                [1, "2026-01-01", "2026-01-03"],
@@ -598,11 +488,10 @@ const scenarios: GatedHiddenScenario[] = [
 
          it("serves each field exactly as hidden as the author's, its stored column private, with its timeframe", async () => {
             const fixture = get();
-            if (gated) expect(await fixture.servedCopyProblems()).toEqual([]);
             const def = (await fixture
                .servedCopy()
                .compiledModelDef()) as ServedDef;
-            for (const source of gated ? ["orders", "wide"] : ["wide"]) {
+            for (const source of ["wide"]) {
                const fields = new Map(
                   def.contents[source].fields.map((f) => [f.as ?? f.name, f]),
                );
@@ -617,202 +506,81 @@ const scenarios: GatedHiddenScenario[] = [
             }
          });
       },
-      between: (gated, get) => {
-         it("scopes two callers to their own rows through the gate over the internal timeframe field", async () => {
-            if (!gated) return;
-            const a = await get().run({
-               name: "acme",
-               malloy: "run: orders -> { aggregate: total }",
-               givens: { GROUPS: ["acme"] },
-            });
-            const b = await get().run({
-               name: "globex",
-               malloy: "run: orders -> { aggregate: total }",
-               givens: { GROUPS: ["globex"] },
-            });
-            // order_month >= February: acme's January order is never admitted.
-            expect(a.served).toEqual([{ total: 20 }]);
-            expect(b.served).toEqual([{ total: 70 }]);
-         });
-      },
-      after: (gated, get) => {
-         if (!gated) return;
-         const GIVENS = { GROUPS: TIMEFRAME_GROUPS };
-
-         it("mutation: a re-root that loses a timeframe field's modifier is refused by the access check, never served", async () => {
-            const fixture = get();
-            const { served, plans } = plansOf(fixture);
-            const kept = plans.map((p) => p.columns);
-            try {
-               // As if the plan forgot the timeframe columns are hidden: the
-               // redefinition is then public and its stored column internal.
-               for (const p of plans) {
-                  p.columns = p.columns.map((c) => {
-                     if (
-                        c.dimension !== "order_month" &&
-                        c.dimension !== "order_day"
-                     ) {
-                        return c;
-                     }
-                     const { access: _access, ...rest } = c;
-                     return rest;
-                  });
-               }
-               served.invalidate();
-               const problems = await fixture.servedCopyProblems();
-               expect(problems).toContainEqual({
-                  sourceName: "orders",
-                  reason: "fields_not_carried",
-               });
-               expect(problems).toContainEqual({
-                  sourceName: "wide",
-                  reason: "fields_not_carried",
-               });
-               for (const [, malloy] of timeframeRefused) {
-                  const error = await failure(async () => {
-                     const { runnable, virtualMap } = await fixture
-                        .servedCopy()
-                        .loadQuery(malloy, GIVENS);
-                     await runnable.getSQL({ virtualMap } as never);
-                  });
-                  expect(error).toBeDefined();
-               }
-            } finally {
-               plans.forEach((p, i) => (p.columns = kept[i]));
-               served.invalidate();
-            }
-            expect(await fixture.servedCopyProblems()).toEqual([]);
-         });
-
-         it("mutation: a private field's stored column served internal is refused by the access check", async () => {
-            const fixture = get();
-            const { served, plans } = plansOf(fixture);
-            const kept = plans.map((p) => p.columns);
-            try {
-               // `order_day` as internal: its redefinition and stored column
-               // are then internal, less hidden than the author's private.
-               for (const p of plans) {
-                  p.columns = p.columns.map((c) =>
-                     c.dimension === "order_day"
-                        ? { ...c, access: "internal" as const }
-                        : c,
-                  );
-               }
-               served.invalidate();
-               const problems = await fixture.servedCopyProblems();
-               expect(problems).toContainEqual({
-                  sourceName: "orders",
-                  reason: "fields_not_carried",
-               });
-            } finally {
-               plans.forEach((p, i) => (p.columns = kept[i]));
-               served.invalidate();
-            }
-            expect(await fixture.servedCopyProblems()).toEqual([]);
-         });
-
-         // Last: it empties the origin table, so only the stored table can
-         // answer, and the gate over the internal timeframe field must hold.
-         it("answers from the stored table alone, the gate over the internal timeframe field grafted on it", async () => {
-            const fixture = get();
-            await fixture.storedSQL(() => "DELETE FROM orders");
-            const run = await fixture.run({
-               name: "after the origin emptied",
-               malloy: "run: orders -> { aggregate: total, n }",
-               givens: { GROUPS: ["acme"] },
-            });
-            expect(run.live.map((r) => Number(r.n))).toEqual([0]);
-            expect(run.servedVia).toBe("served_copy");
-            expect(
-               run.served.map((r) => [Number(r.total), Number(r.n)]),
-            ).toEqual([[20, 1]]);
-         });
-      },
    },
 ];
 
 for (const scenario of scenarios) {
-   for (const gated of [true, false]) {
-      describe(scenario.title(gated ? "on" : "off"), () => {
-         let restore: () => void;
-         let fixture: R4Fixture;
-         beforeAll(async () => {
-            restore = installSettings({
-               env: {
-                  PERSIST_STORAGE_MODE: "on",
-                  PUBLISHER_MATERIALIZE: "true",
-                  ...(gated
-                     ? { PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" }
-                     : {}),
-               },
-            }).restore;
-            fixture = await buildScenario({
-               files: scenario.files,
-               seedSql: scenario.seedSql,
-               materialize: true,
-            });
+   describe(scenario.title, () => {
+      let restore: () => void;
+      let fixture: R4Fixture;
+      beforeAll(async () => {
+         restore = installSettings({
+            env: {},
+         }).restore;
+         fixture = await buildScenario({
+            files: scenario.files,
+            seedSql: scenario.seedSql,
+            materialize: true,
          });
-         afterAll(async () => {
-            restore();
-            await disposeScenarios();
-         });
-         const get = () => fixture;
-
-         scenario.before(gated, get);
-
-         for (const { name, malloy, groups, ungated } of scenario.answered) {
-            it(`answers ${name} ${scenario.answeredPhrase}`, async () => {
-               const run = await fixture.run({
-                  name,
-                  malloy,
-                  givens: { GROUPS: groups },
-               });
-               expect(run.live.length).toBeGreaterThan(0);
-               expect(rowDifference(run.live, run.served)).toBeUndefined();
-               if (gated || ungated) {
-                  expect(run.servedVia).toBe("served_copy");
-                  expect(run.servedFrom).toBe("storage");
-               } else {
-                  expect(run.servedFrom).not.toBe("storage");
-               }
-            });
-         }
-
-         scenario.between(gated, get);
-
-         for (const [name, malloy] of scenario.refused) {
-            it(`refuses ${name}, from the served copy as from live`, async () => {
-               const givens = scenario.refusedGivens;
-               fixture.setBindings([]);
-               let live: Row[] | undefined;
-               const liveError = await failure(async () => {
-                  live = (await fixture.runAsIs(malloy, givens)).rows;
-               });
-               expect(live).toBeUndefined();
-               expect(liveError).toBeDefined();
-               expect(liveError).not.toBeInstanceOf(AccessDeniedError);
-               const copy = await failure(async () => {
-                  const { runnable, virtualMap } = await fixture
-                     .servedCopy()
-                     .loadQuery(malloy, givens);
-                  await (scenario.copyCompile.virtualMap
-                     ? runnable.getSQL({ virtualMap } as never)
-                     : runnable.getSQL());
-               });
-               expect(copy).toBeDefined();
-               if (scenario.copyCompile.error) {
-                  expect(String(copy)).toMatch(scenario.copyCompile.error);
-               }
-               fixture.setBindings(fixture.bindings);
-               const served = await failure(() =>
-                  fixture.runAsIs(malloy, givens),
-               );
-               expect(served).toBeDefined();
-               expect(String(served)).not.toMatch(scenario.hiddenValues);
-            });
-         }
-
-         scenario.after(gated, get);
       });
-   }
+      afterAll(async () => {
+         restore();
+         await disposeScenarios();
+      });
+      const get = () => fixture;
+
+      scenario.before(get);
+
+      for (const { name, malloy, groups, ungated } of scenario.answered) {
+         it(`answers ${name} ${scenario.answeredPhrase}`, async () => {
+            const run = await fixture.run({
+               name,
+               malloy,
+               givens: { GROUPS: groups },
+            });
+            expect(run.live.length).toBeGreaterThan(0);
+            expect(rowDifference(run.live, run.served)).toBeUndefined();
+            if (ungated) {
+               expect(run.servedVia).toBe("served_copy");
+               expect(run.servedFrom).toBe("storage");
+            } else {
+               expect(run.servedFrom).not.toBe("storage");
+            }
+         });
+      }
+
+      scenario.between?.(get);
+
+      for (const [name, malloy] of scenario.refused) {
+         it(`refuses ${name}, from the served copy as from live`, async () => {
+            const givens = scenario.refusedGivens;
+            fixture.setBindings([]);
+            let live: Row[] | undefined;
+            const liveError = await failure(async () => {
+               live = (await fixture.runAsIs(malloy, givens)).rows;
+            });
+            expect(live).toBeUndefined();
+            expect(liveError).toBeDefined();
+            expect(liveError).not.toBeInstanceOf(AccessDeniedError);
+            const copy = await failure(async () => {
+               const { runnable, virtualMap } = await fixture
+                  .servedCopy()
+                  .loadQuery(malloy, givens);
+               await (scenario.copyCompile.virtualMap
+                  ? runnable.getSQL({ virtualMap } as never)
+                  : runnable.getSQL());
+            });
+            expect(copy).toBeDefined();
+            if (scenario.copyCompile.error) {
+               expect(String(copy)).toMatch(scenario.copyCompile.error);
+            }
+            fixture.setBindings(fixture.bindings);
+            const served = await failure(() => fixture.runAsIs(malloy, givens));
+            expect(served).toBeDefined();
+            expect(String(served)).not.toMatch(scenario.hiddenValues);
+         });
+      }
+
+      scenario.after?.(get);
+   });
 }

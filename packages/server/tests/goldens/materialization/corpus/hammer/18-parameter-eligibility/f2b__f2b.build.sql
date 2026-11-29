@@ -15,3 +15,25 @@ FROM public.f2b_orders as base
 WHERE base."amount">=100
 GROUP BY 1
 ORDER BY 1 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/f2b/f2b.malloy
+##! experimental.persistence
+##! experimental.persistence
+##! experimental.parameters
+
+source: orders is orders_pg.table('public.f2b_orders')
+
+source: high_value(min_amount::number) is orders extend {
+  where: amount >= min_amount
+}
+
+                                                   
+source: high_value_daily is high_value(min_amount is 100) -> {
+  group_by: order_date
+  aggregate: total is amount.sum()
+}
+
+#@ persist name="f2b_high_value_daily" storage=lake
+source: high_value_daily__persist is high_value_daily

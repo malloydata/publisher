@@ -22,10 +22,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import {
-   installSettings,
-   useMaterializationOn,
-} from "../../../src/test_helpers/settings_env";
+import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -96,12 +93,7 @@ for (const kind of ["join_one", "pair"] as const) {
          for (const [shape, h] of Object.entries(hiddenShapes)) {
             const label = `${kind} ${database ? "database" : "storage"}, join ${access || "public "}, hidden by ${shape}`;
             it(label, async () => {
-               const { restore } = installSettings({
-                  env: {
-                     PERSIST_STORAGE_MODE: database ? "off" : "on",
-                     PUBLISHER_MATERIALIZE: "true",
-                  },
-               });
+               const { restore } = installSettings({ env: {} });
                try {
                   const join =
                      kind === "join_one"
@@ -176,7 +168,6 @@ async function failure(run: () => Promise<unknown>): Promise<unknown> {
  */
 describe("R4: a pair table beside a hidden column refuses exactly where live refuses", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {

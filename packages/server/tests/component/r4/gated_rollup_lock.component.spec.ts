@@ -6,7 +6,7 @@
  * reading no row field (coverage row g-inh-lock). Such a lock admits or
  * refuses the whole query, decided per request on the live entry point, so
  * pre-grouped rows cannot change its outcome. The rollup is built and read
- * past it on both tiers, with the gated-sources switch on and off, for a lock
+ * past it on both tiers, for a lock
  * the base inherits (at depth one and two, through an `extend` chain, from an
  * imported file), its own, its own replacing an inherited one, and a locked base re-opened by
  * `true`.
@@ -14,8 +14,8 @@
  * Every caller equals live: an admitted caller gets live's rows from the
  * rollup; a refused caller and a caller missing the given are denied exactly
  * as live denies them. A query on an extension that adds a row filter of its
- * own over a `storage=` rollup is not a lock-only entry point, so with the
- * switch off it answers live; a base with an inherited lock and a row filter
+ * own over a `storage=` rollup is not a lock-only entry point, so it answers
+ * live; a base with an inherited lock and a row filter
  * is not lock-only either.
  */
 
@@ -254,254 +254,239 @@ async function expectDeniedAsLive(
 }
 
 for (const placement of ["database", "storage"] as const) {
-   for (const gatedSources of [false, true]) {
-      describe(`R4: lock-only gates on ${placement} rollups (gated sources ${gatedSources ? "on" : "off"})`, () => {
-         let restore: () => void;
-         let fixture: R4Fixture;
-         beforeAll(async () => {
-            restore = installSettings({
-               env: {
-                  PERSIST_STORAGE_MODE: "on",
-                  PUBLISHER_MATERIALIZE: "true",
-                  PUBLISHER_MATERIALIZE_GATED_SOURCES: String(gatedSources),
-               },
-            }).restore;
-            fixture = await buildScenario({
-               files: {
-                  "m.malloy": model(
-                     placement === "storage" ? ` storage="${DESTINATION}"` : "",
-                  ),
-                  "base.malloy": baseFile(),
-               },
-               seedSql,
-               preaggregate: true,
-            });
+   describe(`R4: lock-only gates on ${placement} rollups`, () => {
+      let restore: () => void;
+      let fixture: R4Fixture;
+      beforeAll(async () => {
+         restore = installSettings({
+            env: {},
+         }).restore;
+         fixture = await buildScenario({
+            files: {
+               "m.malloy": model(
+                  placement === "storage" ? ` storage="${DESTINATION}"` : "",
+               ),
+               "base.malloy": baseFile(),
+            },
+            seedSql,
+            preaggregate: true,
          });
-         afterAll(async () => {
-            restore();
-            await disposeScenarios();
-         });
+      });
+      afterAll(async () => {
+         restore();
+         await disposeScenarios();
+      });
 
-         it("builds every lock-only base's rollups", () => {
-            const refused = new Set(
-               fixture.rollupRefusals.map((r) => r.sourceName),
-            );
-            for (const c of CASES) expect(refused.has(c.source)).toBe(false);
-         });
+      it("builds every lock-only base's rollups", () => {
+         const refused = new Set(
+            fixture.rollupRefusals.map((r) => r.sourceName),
+         );
+         for (const c of CASES) expect(refused.has(c.source)).toBe(false);
+      });
 
-         for (const c of CASES) {
-            it(`answers an admitted caller of ${c.source} from the rollup, equal to live`, async () => {
-               // Interleaved and repeated with the refusals below.
-               for (const round of [1, 2]) {
-                  for (const givens of c.admitted) {
-                     for (const malloy of QUERIES(c.source)) {
-                        expectRollup(
-                           await fixture.run({
-                              name: `${c.source} ${JSON.stringify(givens)} ${round}`,
-                              malloy,
-                              givens,
-                           }),
-                        );
-                     }
-                  }
-                  for (const givens of [...c.refused, ...c.missing]) {
-                     await expectDeniedAsLive(
-                        fixture,
-                        QUERIES(c.source)[0],
-                        givens,
+      for (const c of CASES) {
+         it(`answers an admitted caller of ${c.source} from the rollup, equal to live`, async () => {
+            // Interleaved and repeated with the refusals below.
+            for (const round of [1, 2]) {
+               for (const givens of c.admitted) {
+                  for (const malloy of QUERIES(c.source)) {
+                     expectRollup(
+                        await fixture.run({
+                           name: `${c.source} ${JSON.stringify(givens)} ${round}`,
+                           malloy,
+                           givens,
+                        }),
                      );
                   }
                }
-            });
-         }
-
-         it("governs a served answer on the author's source, gates and decision equal to live's", async () => {
-            const { unrecordedAudit } = await import(
-               "../../../src/service/access_record"
-            );
-            const { QueryPrivileges } = await import(
-               "../../../src/service/model_query_request"
-            );
-            const governed = async (malloy: string, givens: Givens) => {
-               const audit = unrecordedAudit();
-               const result = await fixture.model.runQuery(
-                  audit,
-                  { query: malloy, filterParams: {}, givens },
-                  QueryPrivileges.of({ bypassFilters: true }),
-               );
-               return { audit, result };
-            };
-            for (const c of CASES) {
-               const malloy = QUERIES(c.source)[0];
-               fixture.setBindings([]);
-               const live = await governed(malloy, c.admitted[0]);
-               fixture.setBindings(fixture.bindings);
-               const served = await governed(malloy, c.admitted[0]);
-               expect(served.result.path?.servedBy?.kind).toBe("rollup");
-               expect(served.audit.summary?.source).toBe(
-                  live.audit.summary?.source,
-               );
-               expect(served.audit.summary?.decision).toBe(
-                  live.audit.summary?.decision,
-               );
-               const sorted = (g?: {
-                  authorize: string[];
-                  accessFilter: string[];
-               }) =>
-                  g && {
-                     authorize: [...new Set(g.authorize)].sort(),
-                     accessFilter: [...new Set(g.accessFilter)].sort(),
-                  };
-               expect(sorted(served.audit.summary?.gates)).toEqual(
-                  sorted(live.audit.summary?.gates),
-               );
-            }
-         });
-
-         it("builds a lock beside a given-reading where: as its gates allow, and answers every caller as live does", async () => {
-            const refused = fixture.rollupRefusals.map((r) => r.sourceName);
-            const database = placement === "database";
-            // This harness binds no `storage=` table as plan-admitted
-            // (`ownGateKept`), so with the switch off a `storage=` answer
-            // past a column-reading gate is live here;
-            // storage_rollup_gates.component.spec.ts takes the bind.
-            const fromRollup = database || gatedSources;
-            for (const [source, malloy, admitted, refusedCallers] of [
-               [
-                  "lw",
-                  "run: lw -> { group_by: category; aggregate: lw_total }",
-                  [
-                     { ROLE: "admin", CAT: "A" },
-                     { ROLE: "admin", CAT: "Z" },
-                  ],
-                  [{ ROLE: "viewer", CAT: "A" }, { CAT: "A" }, ADMIN],
-               ],
-               [
-                  "inh_w",
-                  "run: inh_w -> { group_by: category; aggregate: iw_total }",
-                  [
-                     { ROLE: "admin", REGION: "east" },
-                     { ROLE: "admin", REGION: "north" },
-                  ],
-                  [{ ROLE: "viewer", REGION: "east" }, ADMIN],
-               ],
-            ] as [string, string, Givens[], Givens[]][]) {
-               // `lw`'s lock is its own (G3 on either tier); `inh_w`'s is
-               // inherited and, beside its `where:`, not lock-only on
-               // `storage=`, so it is built there only with the switch on.
-               expect(refused.includes(source)).toBe(
-                  source === "inh_w" && !database && !gatedSources,
-               );
-               for (const givens of admitted) {
-                  const run = await fixture.run({
-                     name: `${source} ${JSON.stringify(givens)}`,
-                     malloy,
+               for (const givens of [...c.refused, ...c.missing]) {
+                  await expectDeniedAsLive(
+                     fixture,
+                     QUERIES(c.source)[0],
                      givens,
-                     expectLive: !fromRollup,
-                  });
-                  expect(rowDifference(run.live, run.served)).toBeUndefined();
-                  if (fromRollup) expect(run.servedBy?.kind).toBe("rollup");
-                  else expectLive(run);
-               }
-               for (const givens of refusedCallers) {
-                  await expectDeniedAsLive(fixture, malloy, givens);
+                  );
                }
             }
          });
+      }
 
-         it("answers a lock with a row filter as live does", async () => {
-            for (const givens of <Givens[]>[
-               { ROLE: "admin", REGION: "east" },
-               { ROLE: "admin", REGION: "west" },
-               { ROLE: "admin", REGION: "north" },
-            ]) {
+      it("governs a served answer on the author's source, gates and decision equal to live's", async () => {
+         const { unrecordedAudit } = await import(
+            "../../../src/service/access_record"
+         );
+         const { QueryPrivileges } = await import(
+            "../../../src/service/model_query_request"
+         );
+         const governed = async (malloy: string, givens: Givens) => {
+            const audit = unrecordedAudit();
+            const result = await fixture.model.runQuery(
+               audit,
+               { query: malloy, filterParams: {}, givens },
+               QueryPrivileges.of({ bypassFilters: true }),
+            );
+            return { audit, result };
+         };
+         for (const c of CASES) {
+            const malloy = QUERIES(c.source)[0];
+            fixture.setBindings([]);
+            const live = await governed(malloy, c.admitted[0]);
+            fixture.setBindings(fixture.bindings);
+            const served = await governed(malloy, c.admitted[0]);
+            expect(served.result.path?.servedBy?.kind).toBe("rollup");
+            expect(served.audit.summary?.source).toBe(
+               live.audit.summary?.source,
+            );
+            expect(served.audit.summary?.decision).toBe(
+               live.audit.summary?.decision,
+            );
+            const sorted = (g?: {
+               authorize: string[];
+               accessFilter: string[];
+            }) =>
+               g && {
+                  authorize: [...new Set(g.authorize)].sort(),
+                  accessFilter: [...new Set(g.accessFilter)].sort(),
+               };
+            expect(sorted(served.audit.summary?.gates)).toEqual(
+               sorted(live.audit.summary?.gates),
+            );
+         }
+      });
+
+      it("builds a lock beside a given-reading where: as its gates allow, and answers every caller as live does", async () => {
+         const refused = fixture.rollupRefusals.map((r) => r.sourceName);
+         const database = placement === "database";
+         // This harness binds no `storage=` table as plan-admitted
+         // (`ownGateKept`), so a `storage=` answer past a column-reading
+         // gate is live here; storage_rollup_gates.component.spec.ts takes
+         // the bind.
+         const fromRollup = database;
+         for (const [source, malloy, admitted, refusedCallers] of [
+            [
+               "lw",
+               "run: lw -> { group_by: category; aggregate: lw_total }",
+               [
+                  { ROLE: "admin", CAT: "A" },
+                  { ROLE: "admin", CAT: "Z" },
+               ],
+               [{ ROLE: "viewer", CAT: "A" }, { CAT: "A" }, ADMIN],
+            ],
+            [
+               "inh_w",
+               "run: inh_w -> { group_by: category; aggregate: iw_total }",
+               [
+                  { ROLE: "admin", REGION: "east" },
+                  { ROLE: "admin", REGION: "north" },
+               ],
+               [{ ROLE: "viewer", REGION: "east" }, ADMIN],
+            ],
+         ] as [string, string, Givens[], Givens[]][]) {
+            // `lw`'s lock is its own (G3 on either tier); `inh_w`'s is
+            // inherited and, beside its `where:`, not lock-only on
+            // `storage=`, so it is not built there.
+            expect(refused.includes(source)).toBe(
+               source === "inh_w" && !database,
+            );
+            for (const givens of admitted) {
                const run = await fixture.run({
-                  name: `lock_and_filter ${givens.REGION}`,
-                  malloy:
-                     "run: lock_and_filter -> { group_by: category; aggregate: total }",
+                  name: `${source} ${JSON.stringify(givens)}`,
+                  malloy,
                   givens,
-                  // With the switch on, a rollup on either tier keeps an
-                  // inherited gate (row 1, and P3/P4 on `storage=`);
-                  // with it off this base is not lock-only.
-                  expectLive: !gatedSources,
+                  expectLive: !fromRollup,
                });
                expect(rowDifference(run.live, run.served)).toBeUndefined();
-               if (!gatedSources) {
-                  expectLive(run);
-               }
+               if (fromRollup) expect(run.servedBy?.kind).toBe("rollup");
+               else expectLive(run);
             }
-            for (const givens of <Givens[]>[
-               { ROLE: "viewer", REGION: "east" },
-               ADMIN,
-            ]) {
-               await expectDeniedAsLive(
-                  fixture,
-                  "run: lock_and_filter -> { group_by: category; aggregate: total }",
-                  givens,
-               );
+            for (const givens of refusedCallers) {
+               await expectDeniedAsLive(fixture, malloy, givens);
             }
-         });
+         }
+      });
 
-         it("answers an extension adding a row filter over a lock-only base as live does", async () => {
-            for (const region of ["east", "west", "north"]) {
-               const run = await fixture.run({
-                  name: `inh1_filtered ${region}`,
-                  malloy:
-                     "run: inh1_filtered -> { group_by: category; aggregate: total }",
-                  givens: { ROLE: "admin", REGION: region },
-                  expectLive: true,
-               });
-               // Its row filter reads `region`, which the rollup does not
-               // keep: never answered from it, on any tier or switch.
+      it("answers a lock with a row filter as live does", async () => {
+         for (const givens of <Givens[]>[
+            { ROLE: "admin", REGION: "east" },
+            { ROLE: "admin", REGION: "west" },
+            { ROLE: "admin", REGION: "north" },
+         ]) {
+            const run = await fixture.run({
+               name: `lock_and_filter ${givens.REGION}`,
+               malloy:
+                  "run: lock_and_filter -> { group_by: category; aggregate: total }",
+               givens,
+               // This base is not lock-only.
+               expectLive: true,
+            });
+            expect(rowDifference(run.live, run.served)).toBeUndefined();
+            expectLive(run);
+         }
+         for (const givens of <Givens[]>[
+            { ROLE: "viewer", REGION: "east" },
+            ADMIN,
+         ]) {
+            await expectDeniedAsLive(
+               fixture,
+               "run: lock_and_filter -> { group_by: category; aggregate: total }",
+               givens,
+            );
+         }
+      });
+
+      it("answers an extension adding a row filter over a lock-only base as live does", async () => {
+         for (const region of ["east", "west", "north"]) {
+            const run = await fixture.run({
+               name: `inh1_filtered ${region}`,
+               malloy:
+                  "run: inh1_filtered -> { group_by: category; aggregate: total }",
+               givens: { ROLE: "admin", REGION: region },
+               expectLive: true,
+            });
+            // Its row filter reads `region`, which the rollup does not
+            // keep: never answered from it, on any tier.
+            expectLive(run);
+         }
+         for (const givens of <Givens[]>[
+            { ROLE: "viewer", REGION: "east" },
+            { REGION: "east" },
+            ADMIN,
+         ]) {
+            await expectDeniedAsLive(
+               fixture,
+               "run: inh1_filtered -> { group_by: category; aggregate: total }",
+               givens,
+            );
+         }
+      });
+
+      it("reads a rollup past an extension's row filter on a grain field when it keeps the gate", async () => {
+         for (const cat of ["A", "B", "Z"]) {
+            // Database only: a `storage=` answer is kept only for a table
+            // the bind marks, which this harness does not run.
+            const servedFromRollup = placement === "database";
+            const run = await fixture.run({
+               name: `inh1_by_cat ${cat}`,
+               malloy:
+                  "run: inh1_by_cat -> { group_by: category; aggregate: total }",
+               givens: { ROLE: "admin", CAT: cat },
+               expectLive: !servedFromRollup,
+            });
+            expect(rowDifference(run.live, run.served)).toBeUndefined();
+            if (servedFromRollup) {
+               expect(run.servedBy?.kind).toBe("rollup");
+            } else {
                expectLive(run);
             }
-            for (const givens of <Givens[]>[
-               { ROLE: "viewer", REGION: "east" },
-               { REGION: "east" },
-               ADMIN,
-            ]) {
-               await expectDeniedAsLive(
-                  fixture,
-                  "run: inh1_filtered -> { group_by: category; aggregate: total }",
-                  givens,
-               );
-            }
-         });
-
-         it("reads a rollup past an extension's row filter on a grain field when it keeps the gate", async () => {
-            for (const cat of ["A", "B", "Z"]) {
-               // Database always; `storage=` with the switch on. With it
-               // off, a `storage=` answer is kept only for a table the bind
-               // marks, which this harness does not run.
-               const servedFromRollup =
-                  placement === "database" || gatedSources;
-               const run = await fixture.run({
-                  name: `inh1_by_cat ${cat}`,
-                  malloy:
-                     "run: inh1_by_cat -> { group_by: category; aggregate: total }",
-                  givens: { ROLE: "admin", CAT: cat },
-                  expectLive: !servedFromRollup,
-               });
-               expect(rowDifference(run.live, run.served)).toBeUndefined();
-               if (servedFromRollup) {
-                  expect(run.servedBy?.kind).toBe("rollup");
-               } else {
-                  expectLive(run);
-               }
-            }
-            for (const givens of <Givens[]>[
-               { ROLE: "viewer", CAT: "A" },
-               ADMIN,
-            ]) {
-               await expectDeniedAsLive(
-                  fixture,
-                  "run: inh1_by_cat -> { group_by: category; aggregate: total }",
-                  givens,
-               );
-            }
-         });
+         }
+         for (const givens of <Givens[]>[{ ROLE: "viewer", CAT: "A" }, ADMIN]) {
+            await expectDeniedAsLive(
+               fixture,
+               "run: inh1_by_cat -> { group_by: category; aggregate: total }",
+               givens,
+            );
+         }
       });
-   }
+   });
 }
 
 /**
@@ -562,74 +547,67 @@ source: parent_inherited is parent_locked extend {}
 }
 
 for (const placement of ["database", "storage"] as const) {
-   for (const gatedSources of [false, true]) {
-      describe(`R4: the join-to-rollup leg over a stored parent behind a lock, ${placement} (gated sources ${gatedSources ? "on" : "off"})`, () => {
-         let restore: () => void;
-         let fixture: R4Fixture;
-         beforeAll(async () => {
-            restore = installSettings({
-               env: {
-                  PERSIST_STORAGE_MODE: "on",
-                  PUBLISHER_MATERIALIZE: "true",
-                  PUBLISHER_MATERIALIZE_GATED_SOURCES: String(gatedSources),
-               },
-            }).restore;
-            const at =
-               placement === "storage" ? ` storage="${DESTINATION}"` : "";
-            fixture = await buildScenario({
-               files: { "m.malloy": joinModel(at, at) },
-               seedSql: KIDS_SEED,
-               preaggregate: true,
-            });
+   describe(`R4: the join-to-rollup leg over a stored parent behind a lock, ${placement}`, () => {
+      let restore: () => void;
+      let fixture: R4Fixture;
+      beforeAll(async () => {
+         restore = installSettings({
+            env: {},
+         }).restore;
+         const at = placement === "storage" ? ` storage="${DESTINATION}"` : "";
+         fixture = await buildScenario({
+            files: { "m.malloy": joinModel(at, at) },
+            seedSql: KIDS_SEED,
+            preaggregate: true,
          });
-         afterAll(async () => {
-            restore();
-            await disposeScenarios();
+      });
+      afterAll(async () => {
+         restore();
+         await disposeScenarios();
+      });
+
+      const query = (s: string) =>
+         `run: ${s} -> { group_by: category; aggregate: kids.kid_amt }`;
+
+      it("engages for the ungated parent, equal to live", async () => {
+         const run = await fixture.run({
+            name: "parent",
+            malloy: query("parent"),
+            expectLive: placement === "storage",
          });
+         expect(rowDifference(run.live, run.served)).toBeUndefined();
+         if (placement === "database") {
+            expect(run.servedBy?.kind).toBe("rollup");
+            return;
+         }
+         // A DuckDB parent is not stored in a destination here, so the
+         // leg is tried and declines across connections.
+         fixture.setBindings(fixture.bindings);
+         const served = await fixture.runAsIs(query("parent"));
+         expect(rollupStep(served.path)?.reason).toBe("CROSS_CONNECTION");
+      });
 
-         const query = (s: string) =>
-            `run: ${s} -> { group_by: category; aggregate: kids.kid_amt }`;
-
-         it("engages for the ungated parent, equal to live", async () => {
+      for (const source of ["parent_locked", "parent_inherited"]) {
+         // A lock reads no field of the parent, so on the database tier
+         // the join branch answers past it (g-mixed for rollups, #1854):
+         // the variant redeclares the parent with its lock, which admits
+         // or denies the caller as live does. In a destination the
+         // parent is not stored here, so it declines as for `parent`.
+         it(`answers every caller of ${source} as live does, from the rollup on the database tier`, async () => {
             const run = await fixture.run({
-               name: "parent",
-               malloy: query("parent"),
+               name: `${source} admin`,
+               malloy: query(source),
+               givens: ADMIN,
                expectLive: placement === "storage",
             });
+            expect(run.servedBy?.kind === "rollup").toBe(
+               placement === "database",
+            );
             expect(rowDifference(run.live, run.served)).toBeUndefined();
-            if (placement === "database") {
-               expect(run.servedBy?.kind).toBe("rollup");
-               return;
+            for (const givens of <Givens[]>[{ ROLE: "viewer" }, {}]) {
+               await expectDeniedAsLive(fixture, query(source), givens);
             }
-            // A DuckDB parent is not stored in a destination here, so the
-            // leg is tried and declines across connections.
-            fixture.setBindings(fixture.bindings);
-            const served = await fixture.runAsIs(query("parent"));
-            expect(rollupStep(served.path)?.reason).toBe("CROSS_CONNECTION");
          });
-
-         for (const source of ["parent_locked", "parent_inherited"]) {
-            // A lock reads no field of the parent, so on the database tier
-            // the join branch answers past it (g-mixed for rollups, #1854):
-            // the variant redeclares the parent with its lock, which admits
-            // or denies the caller as live does. In a destination the
-            // parent is not stored here, so it declines as for `parent`.
-            it(`answers every caller of ${source} as live does, from the rollup on the database tier`, async () => {
-               const run = await fixture.run({
-                  name: `${source} admin`,
-                  malloy: query(source),
-                  givens: ADMIN,
-                  expectLive: placement === "storage",
-               });
-               expect(run.servedBy?.kind === "rollup").toBe(
-                  placement === "database",
-               );
-               expect(rowDifference(run.live, run.served)).toBeUndefined();
-               for (const givens of <Givens[]>[{ ROLE: "viewer" }, {}]) {
-                  await expectDeniedAsLive(fixture, query(source), givens);
-               }
-            });
-         }
-      });
-   }
+      }
+   });
 }

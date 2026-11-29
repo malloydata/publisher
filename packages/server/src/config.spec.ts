@@ -11,10 +11,8 @@ import {
    getEmbeddingConfig,
    getMaxConcurrentQueries,
    getMaxQueryRows,
-   getMaterializeGatedSources,
    getMaxResponseBytes,
    getMemoryGovernorConfig,
-   getPersistCollisionEnforce,
    getPostgresPoolMax,
    getProcessedPublisherConfig,
    getPublisherConfig,
@@ -32,7 +30,7 @@ import {
    DEFAULT_QUERY_TIMEOUT_MS,
    PUBLISHER_CONFIG_NAME,
 } from "./constants";
-import { installSettings, withSettings } from "./test_helpers/settings_env";
+import { withSettings } from "./test_helpers/settings_env";
 
 describe("Config Environment Variable Substitution", () => {
    const testServerRoot = path.join(process.cwd(), "test-temp-config");
@@ -1587,38 +1585,6 @@ describe("getPublisherConfigDir", () => {
    });
 });
 
-describe("PERSIST_COLLISION_ENFORCE", () => {
-   // The flag decides whether a persist-target collision blocks a publish, so
-   // mis-parsing it leaves the check warn-only — failing open in exactly the
-   // direction it exists to prevent. An ad-hoc `=== "true"` did that for `1`,
-   // `yes` and `on`.
-   const enforce = (value?: string) =>
-      readWith("PERSIST_COLLISION_ENFORCE", value, getPersistCollisionEnforce);
-
-   it("enforces by default, when unset or empty", () => {
-      expect(enforce()).toBe(true);
-      expect(enforce("   ")).toBe(true);
-   });
-
-   it("enforces for every spelling of true an operator might use", () => {
-      for (const raw of ["true", "TRUE", " True ", "1", "yes", "on"]) {
-         expect(enforce(raw)).toBe(true);
-      }
-   });
-
-   it("stays warn-only for every spelling of false", () => {
-      for (const raw of ["false", "FALSE", "0", "no", "off"]) {
-         expect(enforce(raw)).toBe(false);
-      }
-   });
-
-   it("throws on a value that is neither, rather than guessing", () => {
-      expect(() => enforce("enabled")).toThrow(
-         'persist.collisionEnforcementEnabled from PERSIST_COLLISION_ENFORCE: expected a boolean (true/false, 1/0, yes/no or on/off), got "enabled"',
-      );
-   });
-});
-
 describe("EMBEDDING_MIN_SIMILARITY", () => {
    // The floor is a property of the embedding model, not of Publisher:
    // cosine similarity is not calibrated across models, so an operator
@@ -1684,22 +1650,4 @@ describe("EMBEDDING_MIN_SIMILARITY", () => {
    it("names the variable and the range it takes in the error", () => {
       expect(() => config("2")).toThrow(invalid("2"));
    });
-});
-
-describe("getMaterializeGatedSources", () => {
-   const cases: [Record<string, string>, boolean][] = [
-      // The gated switch alone decides.
-      [{ PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" }, true],
-      [{}, false],
-   ];
-   for (const [env, expected] of cases) {
-      it(`is ${expected} with ${JSON.stringify(env)}`, () => {
-         const { restore } = installSettings({ env });
-         try {
-            expect(getMaterializeGatedSources()).toBe(expected);
-         } finally {
-            restore();
-         }
-      });
-   }
 });

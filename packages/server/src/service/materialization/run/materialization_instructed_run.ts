@@ -15,7 +15,6 @@
  * The checks throw before any table is touched.
  */
 
-import { instructsUnwritableDestination } from "../domain/placement";
 import type { Manifest, PersistSource } from "@malloydata/malloy";
 import {
    BadRequestError,
@@ -23,6 +22,8 @@ import {
    TableOwnershipError,
    ContractCaptureFailedError,
    SchemaIncompatibleError,
+   UpstreamContractInsufficientError,
+   UpstreamContractUnreadError,
 } from "../../../errors";
 import { logger } from "../../../logger";
 import type {
@@ -42,10 +43,6 @@ import type {
    SourceFailure,
 } from "../domain/types";
 import { errMessage } from "../../../utils";
-import {
-   getPersistCollisionEnforce,
-   getPersistStorageMode,
-} from "../../../config";
 import { redactPgSecrets, redactStorageUrls } from "../../../pg_helpers";
 import {
    addressSQL,
@@ -56,6 +53,7 @@ import {
 import { sourcesInBuildOrder } from "../domain/compiled_build_plan";
 import {
    classifySourceFailure,
+   strictMissReason,
    failedUpstreamsOf,
    type FailedUpstream,
 } from "./build_failure_class";
@@ -435,10 +433,8 @@ export function planRefusalOf(
  * replaced, and nothing restores it: the failure path reclaims storage tables
  * only, and even a reclaimed one cannot restore the rows it overwrote.
  *
- * Not host-only: collisions are always warn-only at load whatever
- * PERSIST_COLLISION_ENFORCE says (see loadPackage), so a package with a
- * model-declared collision can still reach this build. Refused unless that
- * setting is `false` (it is on by default).
+ * Not host-only: a host's instructions can put two definitions on one table
+ * that the model does not, so this build refuses them itself.
  */
 export function assertNoTableCollisions(
    builds: RunPlan["builds"],
@@ -538,7 +534,7 @@ export function assertNoTableCollisions(
          sourceNames: [c.first, c.second],
       });
    }
-   if (collisions.length > 0 && getPersistCollisionEnforce()) {
+   if (collisions.length > 0) {
       const detail = collisions
          .map(
             (c) =>
@@ -570,16 +566,6 @@ export function assertInstructedDestinationWritable(
    instruction: BuildInstruction,
    compiled: RunPlan,
 ): void {
-   if (instructsUnwritableDestination(instruction, getPersistStorageMode())) {
-      throw new BadRequestError(
-         `Source '${persistSource.name}' was instructed to build into ` +
-            `storage destination '${instruction.destination}', but ` +
-            `PERSIST_STORAGE_MODE is off, so no destination can be ` +
-            `written. Refusing rather than building the table into the ` +
-            `source warehouse instead.`,
-      );
-   }
-
    // The source DECLARES `storage=` but the instruction carries no
    // destination (org not enabled, resolution failed, field omitted).
    // Unchecked, `isStorageBuild` is false in buildOneSource and the source is
@@ -594,25 +580,73 @@ export function assertInstructedDestinationWritable(
    // sources too.
    const declared = declaredStorage(persistSource);
    if (declared && !instruction.destination) {
-      // A rollup's source name and `#@ persist storage=` line are
-      // synthesized, so it is named by its base and grain, which the author
-      // wrote. The grain renders as a set: the wire plan sorts and dedupes
-      // dimensions, so quoting it would misrepresent the author's order.
-      const rollup = compiled.tables[persistSource.sourceID]?.rollup;
       throw new BadRequestError(
-         (rollup
-            ? `Measures of \`${rollup.baseSourceName}\` ` +
-              `pre-aggregated at grain ` +
-              `(${rollup.grainDimensions.join(", ")}) declare ` +
-              `\`storage=${declared}\``
-            : `Source '${persistSource.name}' declares ` +
-              `\`#@ persist storage=${declared}\``) +
+         `${declaredStorageSubject(persistSource, compiled, declared)}` +
             `, but the build was instructed with no storage ` +
             `destination, so there is nowhere it may be written. ` +
             `Refusing rather than building the table into the source ` +
             `warehouse, which the annotation asked it not to be ` +
             `written to.`,
       );
+   }
+}
+
+/**
+ * What declared a source's `storage=`, in the words its author wrote: the
+ * planned table's `origin` decides it, never the `#@ persist storage=` line
+ * the planner reads, which a `#(materialize)` source's build source and a
+ * rollup carry synthesized. A rollup is named by its base and grain, as
+ * `#(rollup)` (or v1's `#@ preaggregate`), whose grain renders as a set: the
+ * wire plan sorts and dedupes dimensions, so quoting it would misrepresent the
+ * author's order. A `#(materialize)` source by its own name, not its build
+ * source's.
+ */
+function declaredStorageSubject(
+   persistSource: PersistSource,
+   compiled: RunPlan,
+   declared: string,
+): string {
+   const table = compiled.tables[persistSource.sourceID];
+   const origin = table
+      ? originOfTable(table.kind, persistSource.sourceID)
+      : "persist";
+   switch (origin) {
+      case "rollup": {
+         const rollup = table?.rollup;
+         const at = rollup
+            ? `Measures of \`${rollup.baseSourceName}\` pre-aggregated at ` +
+              `grain (${rollup.grainDimensions.join(", ")})`
+            : `Rollup '${persistSource.name}'`;
+         return (
+            `${at} declare \`storage=${declared}\` on ` +
+            `\`#(rollup)\` (or v1's \`#@ preaggregate\`)`
+         );
+      }
+      case "materialize":
+         return (
+            `Source '${table?.materialize?.sourceName ?? persistSource.name}' ` +
+            `declares \`#(materialize) storage=${declared}\``
+         );
+      case "view": {
+         // A persisted view's build source is `<source>__<view>__view`.
+         const [, source, view] =
+            /^(.+)__(.+)__view$/.exec(persistSource.name) ?? [];
+         return view
+            ? `\`#@ persist storage=${declared}\` on view '${view}' of ` +
+                 `source '${source}'`
+            : `View source '${persistSource.name}' declares ` +
+                 `\`#@ persist storage=${declared}\``;
+      }
+      case "query": {
+         // A persisted named query's build source is `<query>__query`.
+         const [, query] = /^(.+)__query$/.exec(persistSource.name) ?? [];
+         return `\`#@ persist storage=${declared}\` on query '${query ?? persistSource.name}'`;
+      }
+      default:
+         return (
+            `Source '${persistSource.name}' declares ` +
+            `\`#@ persist storage=${declared}\``
+         );
    }
 }
 
@@ -654,16 +688,28 @@ export function recordInstructedBuildFailure(
    // Classified against the upstreams that already failed in this run: a
    // dependent refused because its upstream failed fails for the upstream's
    // reason, which it names, and inherits the upstream's classification.
+   const failedUpstreams = failedUpstreamsOf(
+      persistSource.sourceID,
+      buildErr,
+      run.upstreamsBySourceID,
+      run.failedBySourceID,
+   );
    const { retryable, upstreamDetail } = classifySourceFailure(
       buildErr,
-      failedUpstreamsOf(
-         persistSource.sourceID,
-         buildErr,
-         run.upstreamsBySourceID,
-         run.failedBySourceID,
-      ),
+      failedUpstreams,
    );
-   if (upstreamDetail) reason = `${reason}; ${upstreamDetail}`;
+   // Malloy's strict manifest miss is the compiler's wording (a source id, a
+   // build id): said instead as the upstream by name and file, and why it has
+   // no table, with what Malloy adds after it read from the redacted
+   // message. The upstreams' reasons were redacted when recorded.
+   const missReason = strictMissReason(
+      persistSource.name,
+      buildErr,
+      failedUpstreams,
+      { message: reason, packagePath: run.environment.getPackagePath?.() },
+   );
+   if (missReason !== undefined) reason = missReason;
+   else if (upstreamDetail) reason = `${reason}; ${upstreamDetail}`;
    run.failedBySourceID.set(persistSource.sourceID, {
       name: persistSource.name,
       reason,
@@ -712,8 +758,14 @@ export function recordInstructedBuildFailure(
       // A bounded code beside the prose, for a refusal a client branches on.
       ...(buildErr instanceof TableOwnershipError ||
       buildErr instanceof ContractCaptureFailedError ||
-      buildErr instanceof SchemaIncompatibleError
+      buildErr instanceof SchemaIncompatibleError ||
+      buildErr instanceof UpstreamContractInsufficientError ||
+      buildErr instanceof UpstreamContractUnreadError
          ? { code: buildErr.code }
+         : {}),
+      ...(buildErr instanceof UpstreamContractInsufficientError ||
+      buildErr instanceof UpstreamContractUnreadError
+         ? { staleUpstreams: [...buildErr.staleUpstreams] }
          : {}),
    };
    // Deprecated mirror into `entries` for consumers that read the failure

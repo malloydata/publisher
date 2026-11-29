@@ -28,3 +28,43 @@ FROM public.hbi_orders as base
 WHERE base."region" = 'US'
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/hbi/hbi.malloy
+##! experimental.persistence
+##! experimental.persistence
+##! experimental.givens
+
+given: REGION :: filter<string> is f'US'
+
+source: base is orders_pg.table('public.hbi_orders')
+
+// Eligible: no given anywhere in its lineage. This one really materializes.
+                                      
+source: all_rollup is base -> {
+  group_by: region
+  aggregate: t is amount.sum()
+}
+
+// INELIGIBLE: the persisted query READS `scoped`'s given-filtered `where:`, so the
+// build would bake `$REGION`'s value into the artifact. Annotated, and query-shaped,
+// so it is a build root Malloy hands to the plan — but the storage-tier eligibility
+// gate refuses it there (`givens-refused` pins the same refusal on the build path),
+// so it lands in `refusedSources` and never reaches `sources`. No honest manifest
+// can carry this source.
+source: scoped is base extend {
+  where: region ~ $REGION
+}
+
+                                         
+source: scoped_rollup is scoped -> {
+  group_by: region
+  aggregate: t is amount.sum()
+}
+
+#@ persist name="hbi_all" storage=lake
+source: all_rollup__persist is all_rollup
+
+#@ persist name="hbi_scoped" storage=lake
+source: scoped_rollup__persist is scoped_rollup

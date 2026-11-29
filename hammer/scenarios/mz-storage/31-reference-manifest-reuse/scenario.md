@@ -25,8 +25,6 @@ storage fields via resolve-local).
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.rmr_orders
 
 | order_id:int | order_date:date | region:text | amount:num |

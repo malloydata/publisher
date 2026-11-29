@@ -264,8 +264,6 @@ class Fixture {
    async open(model: string): Promise<void> {
       this.restore = installSettings({
          env: {
-            PUBLISHER_MATERIALIZE: "true",
-            PERSIST_STORAGE_MODE: this.tier.storage ? "on" : "off",
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
          },
       }).restore;

@@ -9,3 +9,19 @@
 -- compiler key: 3a00145107d56d0efac2c2b9848ad4d707d854074c6ed879aa92ea34cd113ba8 (the sourceEntityId)
 -- build SQL:
 SELECT order_id, amount FROM public.fsc_orders
+
+-- generated files
+
+-- ==== <hammer>/fsc/fsc.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+source: raw is orders_pg.sql('SELECT order_id, amount FROM public.fsc_orders')
+
+                                
+source: high_value is raw extend {
+  where: amount >= 100
+}
+
+#@ persist name="fsc_high_value"
+source: high_value__persist is high_value

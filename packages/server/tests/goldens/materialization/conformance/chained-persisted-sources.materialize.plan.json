@@ -23,7 +23,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "orders_base@<pkg>/base.malloy": "materialize",
       "orders_rollup@<pkg>/base.malloy": "materialize",

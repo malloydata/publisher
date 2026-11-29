@@ -8,6 +8,7 @@
  * overlap (the `models/*?` routes), so keep it.
  */
 
+import { TABLE_INCLUDES } from "../controller/connection.controller";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import type { GivenValue } from "@malloydata/malloy";
 import type express from "express";
@@ -24,6 +25,7 @@ import {
 } from "../query_param_utils";
 import { timeReportRead } from "../report_metrics";
 import {
+   includeParam,
    assertListingTakesNoVersionId,
    booleanParam,
    optionalBooleanParam,
@@ -37,6 +39,7 @@ import { processStorageDestinationsOrThrow } from "../service/connection_config"
 import { refuseListedDestinationSchema } from "../service/destination_overlap";
 import {
    apiRoute,
+   disconnectSignal,
    legacyErrorBody,
    logRefusal,
    recordGateRefusal,
@@ -410,6 +413,30 @@ function registerConnectionRoutes(
                req.params.tablePath,
                packageName(req),
                versionId(req),
+               { include: includeParam(req, TABLE_INCLUDES) },
+            ),
+         ),
+      );
+      // Metadata only, never a row; a stats read may count, and every one
+      // loads a catalog, so it holds a query slot like a query, taken in the
+      // controller once the connection is known.
+      app.get(
+         `${prefix}/schemas/:schemaName/tables/:tablePath/stats`,
+         apiRoute((req, res) =>
+            connectionController.getTableStats(
+               req.params.environmentName,
+               req.params.connectionName,
+               req.params.schemaName,
+               req.params.tablePath,
+               packageName(req),
+               versionId(req),
+               {
+                  identity: accessIdentityOf(req.headers),
+                  signal: disconnectSignal(res),
+                  // Held for the read, from the shared pool.
+                  admit: () =>
+                     querySlots.tryAcquire(req.route?.path ?? req.path),
+               },
             ),
          ),
       );

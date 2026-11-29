@@ -197,10 +197,7 @@ source: live_events is ev -> { select: id, loaded_at, amt }
                warehouse = `wid_wh_${token}`;
                catalog = `wid_lake_${token}`;
                restore = installSettings({
-                  env: {
-                     PUBLISHER_MATERIALIZE: "true",
-                     PERSIST_STORAGE_MODE: "on",
-                  },
+                  env: {},
                }).restore;
                await freshLoadPool();
                ({ root, db, repo } = await openTempStorage("widened-", {

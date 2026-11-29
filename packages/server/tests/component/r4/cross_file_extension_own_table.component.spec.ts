@@ -361,7 +361,7 @@ for (const variant of VARIANTS) {
             { id: "env-1", name: "e1" },
          ));
          restore = installSettings({
-            env: { PUBLISHER_MATERIALIZE: "true" },
+            env: {},
          }).restore;
          await __setPackageLoadPoolForTests(null);
          writePackageFiles(path.join(envPath, "pkg"), variant.files, {

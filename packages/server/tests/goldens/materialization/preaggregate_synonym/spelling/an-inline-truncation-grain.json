@@ -1,0 +1,15 @@
+{
+  "rollups": [],
+  "refused": [],
+  "gate": [
+    "m.malloy: #(rollup) on measure \"total\" of source \"orders\": the grain names `order_time.day`, which reads no join of the source; a truncation or a field of a record is named through a dimension on the source that reads it. [rollup-unknown-grain]"
+  ],
+  "findings": [
+    {
+      "code": "rollup-unknown-grain",
+      "subject": "orders.total",
+      "tier": "malformed",
+      "message": "#(rollup) on measure \"total\" of source \"orders\": the grain names `order_time.day`, which reads no join of the source; a truncation or a field of a record is named through a dimension on the source that reads it"
+    }
+  ]
+}

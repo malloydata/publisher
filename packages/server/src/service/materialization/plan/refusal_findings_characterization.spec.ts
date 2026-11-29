@@ -64,7 +64,7 @@ describe("refusal findings, byte for byte", () => {
       pool = new PackageLoadPool(1);
       await __setPackageLoadPoolForTests(pool);
       restore = installSettings({
-         env: { PUBLISHER_MATERIALIZE: "true" },
+         env: {},
       }).restore;
       tempDir = writeTempPackage(
          {},

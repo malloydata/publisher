@@ -13,13 +13,12 @@
     ],
     "verdicts": [
       "dim_c:serves",
-      "fact_s:serves",
-      "fact_joined:serves"
+      "fact_s:serves"
     ],
     "warnings": [
       {
         "code": "served-copy-not-served",
-        "message": "This source is stored in a destination its join `c` cannot reach: the joined source reads another connection. Queries that use the join are answered live; the others read the stored table. To serve them too, inline the join (inline=), materialize the joined source into the same destination, or build this source in its own database (drop `storage=`).",
+        "message": "This source's join `c` reads a source the served copy reads from its storage destination, which this source's own connection cannot reach. Queries that use the join are answered live; the others are answered as before. To serve them too, store this source in the same destination, or build the joined source in its own database (drop its `storage=`).",
         "subject": "fact_joined"
       }
     ]
@@ -80,219 +79,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "820d6af004bafcff7762f225f8837cdf222b2d7dfa966299a5f66b074f48d280",
-          "tier": "database",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "the database source alone",
-      "servedBy": "materialized",
-      "servedFrom": "database",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "region"
-          },
-          {
-            "classifications": [],
-            "path": "total"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "region"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "eff5d3b6be404aa4",
-          "kind": "reduce",
-          "measures": [
-            "total"
-          ],
-          "source": "fact_s",
-          "stages": 1
-        },
-        "source": "fact_s"
-      },
-      "equalToLive": true,
-      "malloy": "run: fact_s -> { group_by: region; aggregate: total }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "region"
-          ],
-          "measures": [
-            "total"
-          ],
-          "sourceName": "fact_s"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee",
-          "tier": "storage",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "the storage= source alone",
-      "servedBy": "materialized",
-      "servedFrom": "storage",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "c.segment"
-          },
-          {
-            "classifications": [],
-            "path": "total"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "c.segment"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "3f4ef3caab1bf020",
-          "kind": "reduce",
-          "measures": [
-            "total"
-          ],
-          "source": "fact_joined",
-          "stages": 1
-        },
-        "source": "fact_joined"
-      },
-      "equalToLive": true,
-      "malloy": "run: fact_joined -> { group_by: c.segment; aggregate: total }",
-      "path": {
-        "considered": [
-          {
-            "detail": "The query uses a join to a source on another connection than the destination this table is stored in, so it is answered live.",
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "skipped",
-            "reason": "CROSS_CONNECTION",
-            "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "c.segment"
-          ],
-          "measures": [
-            "total"
-          ],
-          "sourceName": "fact_joined"
-        },
-        "servedBy": {
-          "kind": "live"
-        },
-        "warnings": []
-      },
-      "query": "the storage= source joined to the database one",
-      "servedBy": "live",
-      "servedFrom": null,
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "segment"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "segment"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "7d710d22ba364f32",
-          "kind": "reduce",
-          "measures": [
-            "aggregate:count()"
-          ],
-          "source": "dim_c",
-          "stages": 1
-        },
-        "source": "dim_c"
-      },
-      "equalToLive": true,
-      "malloy": "run: dim_c -> { group_by: segment; aggregate: n is count() }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "820d6af004bafcff7762f225f8837cdf222b2d7dfa966299a5f66b074f48d280"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "segment"
-          ],
-          "measures": [],
-          "sourceName": "dim_c"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "820d6af004bafcff7762f225f8837cdf222b2d7dfa966299a5f66b074f48d280",
+          "tableSql": "sha256:f2ac081f89111a57",
           "tier": "database",
           "via": "served_copy"
         },
@@ -364,8 +155,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee",
+          "tableSql": "sha256:8f210262def724e1",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -418,7 +212,7 @@
       "path": {
         "considered": [
           {
-            "detail": "The query uses a join to a source on another connection than the destination this table is stored in, so it is answered live.",
+            "detail": "The query uses the join `c` of `fact_joined` (connection 'duckdb' into storage destination 'lake'), whose joined source is on another connection than the storage destination its table is read from, so it is answered live.",
             "kind": "materialized",
             "origin": "persist",
             "outcome": "skipped",

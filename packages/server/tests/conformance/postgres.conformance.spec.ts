@@ -8,7 +8,7 @@
  * a real server: each test runs what the capability promises against the
  * engine, through the statements Publisher sends where they exist, and
  * asserts the observation matches `CAPABILITIES.postgres`. A test name here
- * is a probe reference in `domain/dialect_evidence.ts`; renaming one fails
+ * is a probe reference in `test_helpers/dialect_evidence.ts`; renaming one fails
  * `dialect_evidence.spec.ts`.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a server the test may create
@@ -46,12 +46,13 @@ import {
    relationProbeSql,
    tableCommentSql,
    transactionalSwapSql,
-   viewReadsSql,
    ownedTableProbeSql,
 } from "../../src/service/materialization/run/warehouse_sql";
 
 const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
 setDefaultTimeout(120_000);
+
+import { readTargetContainer } from "../../src/service/materialization/run/target_container_read";
 
 const CAN = CAPABILITIES.postgres;
 
@@ -108,7 +109,6 @@ describe.skipIf(!url)("Postgres conformance", () => {
       // Publisher's own swap text, failing after its drop: the implicit
       // transaction keeps the physical table.
       const failing = transactionalSwapSql("postgres", {
-         before: [],
          quotedPhysical: t("phys"),
          quotedStaging: t("no_such_stage"),
          renameTarget: `"phys"`,
@@ -119,7 +119,6 @@ describe.skipIf(!url)("Postgres conformance", () => {
       // And the same text swaps when it succeeds.
       await run(
          transactionalSwapSql("postgres", {
-            before: [],
             quotedPhysical: t("phys"),
             quotedStaging: t("stage"),
             renameTarget: `"phys"`,
@@ -238,35 +237,6 @@ describe.skipIf(!url)("Postgres conformance", () => {
       }
       expect(counts).toEqual({ d: 1, ts: 1, tz: 1, n: 1, s: 1 });
       expect(CAN.incrementalSourceRange).toBe(true);
-   });
-
-   it("dependencyGuard: a view's dependency on its table is read from the catalog", async () => {
-      await run(`CREATE TABLE ${t("base")} AS SELECT 1 AS v`);
-      await run(`CREATE TABLE ${t("other")} AS SELECT 1 AS v`);
-      await run(`CREATE VIEW ${t("vw")} AS SELECT v FROM ${t("base")}`);
-      const reads = async (table: string) => {
-         const probe = viewReadsSql(
-            [schema, "vw"],
-            [schema, table],
-            "postgres",
-         );
-         expect(probe.answer).toBe("reads");
-         const result = await pg.runSQL(probe.sql);
-         return (result.rows[0] as { reads?: unknown } | undefined)?.reads;
-      };
-      const readsBase = await reads("base");
-      const readsOther = await reads("other");
-      // Repointed with CREATE OR REPLACE, which keeps a comment: the catalog
-      // still tells the tables apart.
-      await run(
-         `CREATE OR REPLACE VIEW ${t("vw")} AS SELECT v FROM ${t("other")}`,
-      );
-      expect([readsBase, readsOther, await reads("other")]).toEqual([
-         true,
-         false,
-         true,
-      ]);
-      expect(CAN.dependencyGuard).toBe(true);
    });
 
    it("decodedTablePath: a bare and a quoted path find the table's columns through the target probe", async () => {
@@ -426,6 +396,23 @@ describe.skipIf(!url)("Postgres conformance", () => {
          ),
       ).toBeUndefined();
       expect(CAN.ungroupableTypes?.malloy).toEqual([]);
+   });
+
+   it("containerCatalog: pg_namespace finds a schema exactly as quoted, and not a missing one", async () => {
+      const read = (c: string) => readTargetContainer(pg, c);
+      const [db] = await rows(`SELECT current_database() AS db`);
+      expect({
+         schema: await read(schema),
+         qualified: await read(`${String(db?.["db"])}.${schema}`),
+         otherCase: await read(schema.toUpperCase()),
+         missing: await read(`${schema}_missing`),
+      }).toEqual({
+         schema: { found: true },
+         qualified: { found: true },
+         otherCase: { notFound: true },
+         missing: { notFound: true },
+      });
+      expect(CAN.containerCatalog).toBe("pg_namespace");
    });
 
    it("stringCollation: pg_collation_for reads each column's collation", async () => {

@@ -45,11 +45,15 @@ import { destinationOverlaps } from "./destination_overlap";
 import { applySessionResourceLimits, escapeSQL } from "./duckdb_session_setup";
 import type { LoadedEnvironmentsReader } from "./environment_ports";
 import {
+   connectionStringWithApplicationName,
    connectPgClient,
    createPgAttachSecret,
    pgClientConfig,
 } from "./postgres_conninfo";
-import { createIsolatedBuildSession } from "./materialization/run/materialization_build_session";
+import {
+   CommitOutcomeUnknownError,
+   createIsolatedBuildSession,
+} from "./materialization/run/materialization_build_session";
 import {
    cleanupStorageFiles,
    dropStorageTable,
@@ -59,6 +63,7 @@ import { canonicalSha } from "./package_revision";
 import { redactPgSecrets } from "../pg_helpers";
 import { errMessage } from "../utils";
 import { quoteIdentifier } from "./quoting";
+import { refuseUnderSimulation } from "./simulation";
 import { containsStatementSeparator } from "./single_select";
 import { withStatementUsage } from "./statement_usage";
 import {
@@ -66,15 +71,18 @@ import {
    type LoadFormat,
    type LoadOptions,
    type LoadRecord,
+   type LoadOutcome,
    type LoadResult,
    CommittedLoadError,
+   FlushOutcomeUnknownError,
    LoadRefusalError,
    PostApplyError,
-   copyStorageTable,
-   flushStorageTable,
+   checkFilesPresent,
+   flushCommittedLoad,
    loadStorageTable,
    mergeStorageTable,
    quotedList,
+   tableFileMissing,
 } from "./materialization/run/storage_table_load";
 
 type ApiConnection = components["schemas"]["Connection"];
@@ -118,13 +126,37 @@ const notFound = (name: string) =>
 const badRequest = (message: string) =>
    new CatalogAdminError(400, "INVALID_REQUEST", message);
 /** A refusal to start or finish a load (503 `LOAD_BUSY`), counted by what was busy. */
-const loadBusy = (cause: "slot" | "lock" | "lost", message: string) => {
+const loadBusy = (
+   cause: "slot" | "lock" | "lost" | "predecessor",
+   message: string,
+) => {
    countLoadRejection(cause);
    return new CatalogAdminError(503, "LOAD_BUSY", message);
 };
 
+/** A table whose files are missing from storage (DuckLake issue 1985 deletes a lost-reply commit's), named by the load that committed them when known; only a rebuild repairs it. */
+const loadFilesLost = (
+   load?: { id: string; snapshotId: number },
+   cause?: unknown,
+) => {
+   logger.error("A table's files are missing from storage", {
+      ...(load ?? {}),
+      ...(cause === undefined
+         ? {}
+         : { error: redactPgSecrets(errMessage(cause)) }),
+   });
+   return new CatalogAdminError(
+      424,
+      "LOAD_FILES_LOST",
+      `Files the table needs are missing from storage, so reads of it fail${
+         load ? `; load ${load.id} committed snapshot ${load.snapshotId}` : ""
+      }. Rebuild the table: DELETE it and load it again from its sources. A retry with the same Idempotency-Key answers this until then.`,
+      load ? { id: load.id, snapshotId: load.snapshotId } : undefined,
+   );
+};
+
 /**
- * Runs one heavy load or copy: this process holds one slot for them, and a busy
+ * Runs one heavy load or table write: this process holds one slot for them, and a busy
  * slot is refused (503 `LOAD_BUSY`), not queued, so the caller retries, possibly
  * on another replica.
  */
@@ -157,6 +189,15 @@ export interface TableLock {
     * dies with its connection, so call it right before the commit it guards.
     */
    assertLockHeld: () => Promise<void>;
+   /** The `application_name` this table's load sessions connect to the catalog database with. */
+   tag: string;
+   /**
+    * Ends every backend in this database carrying `tag` (an earlier load's
+    * lingering catalog connection) and waits for each to exit, which makes a
+    * commit it had in doubt final: aborted, or committed. `stuck` are the pids
+    * that were still there when their wait ran out.
+    */
+   fence: () => Promise<{ ended: number; stuck: number[] }>;
 }
 
 /** Postgres's advisory-lock key for a table's name, as {@link tableLockName} spells it. */
@@ -165,6 +206,9 @@ const TABLE_LOCK_KEY = "hashtextextended($1, 0)";
 /** A table's name within a catalog, folded as the engine folds it: how a load's record and the table's lock name it. */
 const foldedTableName = (schema: string, table: string) =>
    `${schema.toLowerCase()}.${table.toLowerCase()}`;
+
+/** How long the fence waits for each backend it ends. */
+const FENCE_WAIT_MILLIS = 3_000;
 
 /** A table's lock name: the folded table name under the catalog as given. */
 const tableLockName = (catalog: string, schema: string, table: string) =>
@@ -403,6 +447,7 @@ export class CatalogAdmin {
       fileDeletionGrace?: unknown;
       schemas?: unknown;
    }): Promise<Catalog> {
+      refuseUnderSimulation("creating a catalog");
       const name = identifier(request.name, "name");
       if (typeof request.dataPath !== "string" || !request.dataPath.trim()) {
          throw badRequest(
@@ -471,6 +516,7 @@ export class CatalogAdmin {
       name: string,
       request: { dataInliningRowLimit?: unknown; fileDeletionGrace?: unknown },
    ): Promise<Catalog> {
+      refuseUnderSimulation("changing a catalog");
       const limit = optionalLimit(request.dataInliningRowLimit);
       const grace = optionalGrace(request.fileDeletionGrace);
       await this.withAttached(name, "write", (s) =>
@@ -489,6 +535,7 @@ export class CatalogAdmin {
       request: unknown,
       ifAbsent: boolean,
    ): Promise<{ schema: { name: string }; created: boolean }> {
+      refuseUnderSimulation("creating a catalog schema");
       if (request && Object.keys(request).length > 0) {
          throw badRequest("The request takes no body.");
       }
@@ -529,6 +576,7 @@ export class CatalogAdmin {
 
    /** Drops a schema and every table in it. A schema that does not exist is not an error. */
    async deleteSchema(name: string, schema: string): Promise<void> {
+      refuseUnderSimulation("deleting a catalog schema");
       identifier(schema, "schema");
       refuseReserved(schema);
       this.refuseDestinationSchema(name, schema);
@@ -635,10 +683,9 @@ export class CatalogAdmin {
    }
 
    /**
-    * Creates or replaces a table from a source: one object under the catalog's
-    * data path, or a table of a catalog in the same catalog database (a
-    * migration's copy). `ifAbsent` refuses a table that exists (the
-    * `If-None-Match: *` precondition). Returns the table and whether it is new.
+    * Creates or replaces a table from one object under the catalog's data path.
+    * `ifAbsent` refuses a table that exists (the `If-None-Match: *`
+    * precondition). Returns the table and whether it is new.
     */
    async putTable(
       name: string,
@@ -647,24 +694,17 @@ export class CatalogAdmin {
       request: { source?: unknown },
       ifAbsent: boolean,
    ): Promise<{ table: CatalogTable; created: boolean }> {
+      refuseUnderSimulation("writing a catalog table");
       identifier(schema, "schema");
       identifier(table, "table");
       this.refuseDestinationSchema(name, schema);
       const source = tableSource(request.source);
       // Taken first, as a load takes it, so a busy server refuses before reading anything.
       const created = await withLoadSlot(async () => {
-         const { owner, sourceOwner } = await this.withCatalogDatabase(
-            async (pg) => {
-               await this.requireCatalog(pg, name);
-               const owner = await this.schemaOwner(pg, name);
-               if (source.kind !== "table")
-                  return { owner, sourceOwner: undefined };
-               return {
-                  owner,
-                  sourceOwner: await this.copySource(pg, name, owner, source),
-               };
-            },
-         );
+         const owner = await this.withCatalogDatabase(async (pg) => {
+            await this.requireCatalog(pg, name);
+            return this.schemaOwner(pg, name);
+         });
          // A schema that does not exist answers 404 (SCHEMA_NOT_FOUND) here,
          // before anything is read.
          const existing = await this.listTables(name, schema);
@@ -684,36 +724,19 @@ export class CatalogAdmin {
                   connection: name,
                   // The admin API addresses a catalog by its own name.
                   catalog: name,
-                  surface: source.kind === "table" ? "copy" : "load",
+                  surface: "load",
                },
                () =>
-                  source.kind === "table"
-                     ? copyStorageTable({
-                          destinationName: name,
-                          destinationConnection: this.connection(name, owner),
-                          schemaName: schema,
-                          tableName: table,
-                          source: {
-                             catalogName: source.catalog,
-                             connection: this.connection(
-                                source.catalog,
-                                sourceOwner,
-                             ),
-                             schemaName: source.schema,
-                             tableName: source.table,
-                          },
-                          mode,
-                       })
-                     : loadStorageTable({
-                          destinationName: name,
-                          destinationConnection: this.connection(name, owner),
-                          schemaName: schema,
-                          tableName: table,
-                          uri: source.uri,
-                          format: source.format,
-                          options: source.options,
-                          mode,
-                       }),
+                  loadStorageTable({
+                     destinationName: name,
+                     destinationConnection: this.connection(name, owner),
+                     schemaName: schema,
+                     tableName: table,
+                     uri: source.uri,
+                     format: source.format,
+                     options: source.options,
+                     mode,
+                  }),
                (r) => r.rowCount,
             );
          } catch (error) {
@@ -732,22 +755,13 @@ export class CatalogAdmin {
                ? mapped
                : (this.tooLarge(mapped, "Write less") ?? mapped);
          }
-         logger.info(
-            source.kind === "table"
-               ? "Copied a table into a DuckLake catalog"
-               : "Loaded a table into a DuckLake catalog",
-            {
-               catalog: name,
-               schema,
-               table,
-               ...(source.kind === "table"
-                  ? {
-                       source: `${source.catalog}.${source.schema}.${source.table}`,
-                    }
-                  : { format: source.format }),
-               created: !exists,
-            },
-         );
+         logger.info("Loaded a table into a DuckLake catalog", {
+            catalog: name,
+            schema,
+            table,
+            format: source.format,
+            created: !exists,
+         });
          return !exists;
       });
       return { table: await this.getTable(name, schema, table), created };
@@ -759,6 +773,7 @@ export class CatalogAdmin {
       schema: string,
       table: string,
    ): Promise<void> {
+      refuseUnderSimulation("dropping a catalog table");
       identifier(schema, "schema");
       identifier(table, "table");
       const owner = await this.withCatalogDatabase(async (pg) => {
@@ -815,6 +830,7 @@ export class CatalogAdmin {
       name: string,
       olderThan: Date,
    ): Promise<{ snapshotsExpired: number; filesDeleted: number }> {
+      refuseUnderSimulation("expiring a catalog's snapshots");
       const { owner, filesOlderThan } = await this.withCatalogDatabase(
          async (pg) => {
             await this.requireCatalog(pg, name);
@@ -870,6 +886,7 @@ export class CatalogAdmin {
       fn: (lock: TableLock) => Promise<T>,
    ): Promise<T> {
       const key = tableLockName(catalog, schema, table);
+      const tag = `publisher-load:${createHash("sha256").update(key).digest("hex").slice(0, 16)}`;
       let lost = false;
       let client: Client;
       try {
@@ -926,6 +943,64 @@ export class CatalogAdmin {
                   }
                },
                pgAfterCommit: (sql) => query(sql),
+               tag,
+               fence: async () => {
+                  const gone = () =>
+                     loadBusy(
+                        "lost",
+                        `The lock on '${key}' was lost; retry the load.`,
+                     );
+                  if (lost) throw gone();
+                  try {
+                     const answered = await query(
+                        `SELECT pid::int AS pid, pg_terminate_backend(pid, ${FENCE_WAIT_MILLIS}) AS ended FROM pg_stat_activity ` +
+                           "WHERE application_name = $1 AND datname = current_database() AND pid <> pg_backend_pid()",
+                        [tag],
+                     );
+                     // false is a backend that outlived its wait, or one already gone: only pg_stat_activity tells which.
+                     const refused = answered
+                        .filter((row) => row.ended !== true)
+                        .map((row) => Number(row.pid));
+                     const stuck = refused.length
+                        ? (
+                             await query(
+                                "SELECT pid::int AS pid FROM pg_stat_activity WHERE pid = ANY($1::int[])",
+                                [`{${refused.join(",")}}`],
+                             )
+                          ).map((row) => Number(row.pid))
+                        : [];
+                     const ended = answered.length - refused.length;
+                     if (ended > 0 || stuck.length > 0) {
+                        logger.warn(
+                           "Ended an earlier load's catalog connection",
+                           {
+                              table: key,
+                              ended,
+                              stuck: stuck.length,
+                           },
+                        );
+                     }
+                     return { ended, stuck };
+                  } catch (error) {
+                     // A query that got no answer has marked the lock lost.
+                     if (lost) throw gone();
+                     const code = (error as { code?: string }).code;
+                     const requirement =
+                        code === "42883"
+                           ? "needs PostgreSQL 14 or later (pg_terminate_backend with a wait)"
+                           : code === "42501"
+                             ? "needs the lock's client and the DuckLake connection to log in as the same login role"
+                             : undefined;
+                     if (!requirement) throw error;
+                     logger.error(`The load fence ${requirement}`, {
+                        table: key,
+                        code,
+                     });
+                     throw new Error(`The load fence ${requirement}.`, {
+                        cause: error,
+                     });
+                  }
+               },
                assertLockHeld: async () => {
                   try {
                      if (lost) throw new Error("connection lost");
@@ -977,6 +1052,7 @@ export class CatalogAdmin {
    ): Promise<
       { load: Load; created: true } | { load: LoadNoOp; created: false }
    > {
+      refuseUnderSimulation("loading a catalog table");
       identifier(name, "catalog");
       identifier(schema, "schema");
       identifier(table, "table");
@@ -995,7 +1071,14 @@ export class CatalogAdmin {
             name,
             schema,
             table,
-            async ({ pg, pgAfterCommit, assertLockHeld }) => {
+            async ({ pg, pgAfterCommit, assertLockHeld, fence, tag }) => {
+               // An earlier load's backend may still be committing: end it before anything is read.
+               if ((await fence()).stuck.length > 0) {
+                  throw loadBusy(
+                     "predecessor",
+                     "An earlier load of this table has not ended; retry the load.",
+                  );
+               }
                await this.requireCatalog(pg, name);
                await requireRecordedSchema(pg, name, schema);
                const [earlier] = keyDigest
@@ -1014,45 +1097,191 @@ export class CatalogAdmin {
                const destinationConnection = this.connection(
                   name,
                   await this.schemaOwner(pg, name),
+                  tag,
                );
+               const target = {
+                  destinationName: name,
+                  destinationConnection,
+                  schemaName: schema,
+                  tableName: table,
+               };
+               /** Whether the files a commit above `fromSnapshot` (and through `throughSnapshot`) wrote are in storage; a check that cannot be made is a failure after the commit. */
+               const checkFiles = async (
+                  fromSnapshot: number,
+                  throughSnapshot?: number,
+               ) => {
+                  try {
+                     return await checkFilesPresent({
+                        ...target,
+                        files: await readFilesSince(
+                           pgAfterCommit,
+                           name,
+                           schema,
+                           table,
+                           fromSnapshot,
+                           throughSnapshot,
+                        ),
+                     });
+                  } catch (error) {
+                     throw error instanceof PostApplyError
+                        ? error
+                        : new CommittedLoadError(error);
+                  }
+               };
+               const readBack = (above: number) =>
+                  readLoads(pgAfterCommit, name, schema, table, {
+                     id: record.id,
+                     above,
+                     limit: 1,
+                  });
+               const unconfirmed = (why: string) =>
+                  logger.warn(
+                     "A load's commit outcome could not be confirmed",
+                     {
+                        catalog: name,
+                        schema,
+                        table,
+                        id: record.id,
+                        why: redactPgSecrets(why),
+                     },
+                  );
+               /** Ends an earlier load's backend, so what the catalog database answers next is final. */
+               const confirmed = async () => {
+                  try {
+                     if ((await fence()).stuck.length === 0) return true;
+                     unconfirmed("an earlier backend would not end");
+                  } catch (error) {
+                     unconfirmed(errMessage(error));
+                  }
+                  return false;
+               };
                if (earlier) {
                   try {
-                     await flushStorageTable({
-                        destinationName: name,
-                        destinationConnection,
-                        schemaName: schema,
-                        tableName: table,
+                     // The snapshot before the load's is the floor of the file ids it wrote.
+                     const from = Math.max(0, earlier.load.snapshotId - 1);
+                     // A later load's files are its own, and a gone one must not fail this load's replay.
+                     const [next] = await readLoads(pg, name, schema, table, {
+                        above: earlier.load.snapshotId,
+                        oldestFirst: true,
+                        limit: 1,
                      });
+                     if (
+                        (await checkFiles(
+                           from,
+                           next ? next.load.snapshotId - 1 : undefined,
+                        )) === "missing"
+                     ) {
+                        throw loadFilesLost(earlier.load);
+                     }
+                     await flushCommittedLoad({ ...target, assertLockHeld });
                   } catch (error) {
                      throw this.loadFailure(error);
                   }
                   return { load: earlier.load, created: true };
                }
-               let outcome: Awaited<ReturnType<typeof mergeStorageTable>>;
+               /** What a failed merge answers when its commit or flush may have gone through: the load by what committed, else the failure itself. */
+               const settle = async (
+                  error: unknown,
+               ): Promise<{ outcome: LoadOutcome; stored?: StoredLoad }> => {
+                  if (error instanceof CommitOutcomeUnknownError) {
+                     if (!(await confirmed())) throw error;
+                     let found: StoredLoad | undefined;
+                     try {
+                        [found] = await readBack(error.fromSnapshot);
+                     } catch (readError) {
+                        unconfirmed(errMessage(readError));
+                        throw error;
+                     }
+                     if (!found) throw error;
+                     if ((await checkFiles(error.fromSnapshot)) === "missing") {
+                        throw loadFilesLost(found.load, error);
+                     }
+                     await flushCommittedLoad({ ...target, assertLockHeld });
+                     logger.warn("A load's commit had committed", {
+                        catalog: name,
+                        schema,
+                        table,
+                        id: record.id,
+                        snapshotId: found.load.snapshotId,
+                     });
+                     return {
+                        outcome: {
+                           result: found.load,
+                           committedAfter: error.fromSnapshot,
+                        },
+                        stored: found,
+                     };
+                  }
+                  if (error instanceof FlushOutcomeUnknownError) {
+                     // A flush that failed leaves rows inlined: the caller's retry (a keyed replay) flushes them, so only lost files change the answer.
+                     const failed = () =>
+                        error.outcome.committedAfter === undefined
+                           ? new PostApplyError(error.cause)
+                           : new CommittedLoadError(error.cause);
+                     if (!(await confirmed())) throw failed();
+                     let files: "present" | "missing";
+                     try {
+                        files = await checkFiles(error.fromSnapshot);
+                     } catch (checkError) {
+                        unconfirmed(errMessage(checkError));
+                        throw failed();
+                     }
+                     if (files === "present") throw failed();
+                     const [found] =
+                        error.outcome.committedAfter === undefined
+                           ? []
+                           : await readBack(error.outcome.committedAfter).catch(
+                                () => [],
+                             );
+                     throw loadFilesLost(found?.load, error);
+                  }
+                  throw error;
+               };
+               let applied: { outcome: LoadOutcome; stored?: StoredLoad };
                try {
-                  outcome = await withStatementUsage(
+                  applied = await withStatementUsage(
                      {
                         environment: "",
                         connection: name,
                         catalog: name,
                         surface: "load",
                      },
-                     () =>
-                        mergeStorageTable({
-                           ...request,
-                           destinationName: name,
-                           destinationConnection,
-                           schemaName: schema,
-                           tableName: table,
-                           record,
-                           assertLockHeld,
-                        }),
-                     (r) => r.result.rowsInserted + r.result.rowsReplaced,
+                     async () => {
+                        try {
+                           return {
+                              outcome: await mergeStorageTable({
+                                 ...request,
+                                 ...target,
+                                 record,
+                                 assertLockHeld,
+                              }),
+                           };
+                        } catch (error) {
+                           return await settle(error);
+                        }
+                     },
+                     (r) =>
+                        r.outcome.result.rowsInserted +
+                        r.outcome.result.rowsReplaced,
                   );
                } catch (error) {
-                  throw this.loadFailure(error, request.key.length > 0);
+                  const failure = this.loadFailure(
+                     error,
+                     request.key.length > 0,
+                     request.objects,
+                  );
+                  // A session the next load's fence ended fails as its connection does: only its lock says why.
+                  if (
+                     failure instanceof Error &&
+                     !(failure instanceof CatalogAdminError) &&
+                     !(error instanceof PostApplyError) &&
+                     !(error instanceof CommitOutcomeUnknownError)
+                  ) {
+                     await assertLockHeld();
+                  }
+                  throw failure;
                }
-               const { result, committedAfter } = outcome;
+               const { result, committedAfter } = applied.outcome;
                logger.info("Loaded rows into a DuckLake table", {
                   catalog: name,
                   schema,
@@ -1078,15 +1307,14 @@ export class CatalogAdmin {
                      }.`,
                      { cause },
                   );
-               const [stored] = await readLoads(
-                  pgAfterCommit,
-                  name,
-                  schema,
-                  table,
-                  { id: record.id, above: committedAfter, limit: 1 },
-               ).catch((error: unknown) => {
-                  throw unread(error);
-               });
+               if (applied.stored) {
+                  return { load: applied.stored.load, created: true };
+               }
+               const [stored] = await readBack(committedAfter).catch(
+                  (error: unknown) => {
+                     throw unread(error);
+                  },
+               );
                if (!stored) throw unread();
                return { load: stored.load, created: true };
             },
@@ -1158,10 +1386,16 @@ export class CatalogAdmin {
    // ---- internals ----
 
    /** A load's failure as an admin refusal: DuckLake's commit conflict, or a table another request created first, as a 409; a memory or spill failure before the commit as a 422; the load's own 422s come through {@link redacted}. */
-   private loadFailure(error: unknown, keyed = false): unknown {
+   private loadFailure(
+      error: unknown,
+      keyed = false,
+      objects: readonly string[] = [],
+   ): unknown {
       const mapped = this.redacted(error);
       // Past the apply, a 409 or 422 with this load's advice would mislead: the rows are written, or the flush after a no-op is sized by earlier loads.
       if (error instanceof PostApplyError) return mapped;
+      if (tableFileMissing(error, objects))
+         return loadFilesLost(undefined, error);
       if (
          mapped instanceof Error &&
          !(mapped instanceof CatalogAdminError) &&
@@ -1240,13 +1474,14 @@ export class CatalogAdmin {
       name: string,
       owner: string | undefined,
       dataPath?: string,
+      applicationName = "publisher-admin",
    ): components["schemas"]["DucklakeConnection"] {
       return {
          catalog: {
             postgresConnection: {
-               connectionString: connectionStringAsRole(
-                  this.config.catalogDatabase,
-                  owner,
+               connectionString: connectionStringWithApplicationName(
+                  connectionStringAsRole(this.config.catalogDatabase, owner),
+                  applicationName,
                ),
             },
             metadataSchema: name,
@@ -1262,11 +1497,20 @@ export class CatalogAdmin {
       } as components["schemas"]["DucklakeConnection"];
    }
 
-   private connection(name: string, owner: string | undefined): ApiConnection {
+   private connection(
+      name: string,
+      owner: string | undefined,
+      applicationName?: string,
+   ): ApiConnection {
       return {
          name,
          type: "ducklake",
-         ducklakeConnection: this.ducklake(name, owner),
+         ducklakeConnection: this.ducklake(
+            name,
+            owner,
+            undefined,
+            applicationName,
+         ),
       } as ApiConnection;
    }
 
@@ -1330,76 +1574,6 @@ export class CatalogAdmin {
       } finally {
          await dispose();
       }
-   }
-
-   /**
-    * Checks a copy's source before anything attaches or is metered: the source
-    * catalog and its live table exist, the configured role can act as the
-    * source's owner, and the copy would not write an encrypted catalog's rows
-    * into an unencrypted one. Returns the role the source attaches as.
-    */
-   private async copySource(
-      pg: (sql: string) => Promise<Record<string, unknown>[]>,
-      name: string,
-      owner: string | undefined,
-      source: { catalog: string; schema: string; table: string },
-   ): Promise<string | undefined> {
-      const same = source.catalog === name;
-      let sourceOwner = owner;
-      if (!same) {
-         // Ownership first, from pg_namespace: a catalog owned by a role this
-         // one cannot act as would otherwise read as missing, since
-         // information_schema lists only tables the role has a privilege on.
-         // USAGE, not MEMBER: the reads below run as this role without SET
-         // ROLE, which a member granted INHERIT FALSE cannot make.
-         const found = (await pg(
-            "SELECT pg_get_userbyid(nspowner) AS owner, current_user AS me, " +
-               "pg_has_role(current_user, nspowner, 'USAGE') AS member " +
-               `FROM pg_namespace WHERE nspname = ${pgLiteral(source.catalog)}`,
-         )) as { owner: string; me: string; member: unknown }[];
-         const row = found[0];
-         if (!row) {
-            throw sourceNotFound(
-               `Source catalog '${source.catalog}' does not exist.`,
-            );
-         }
-         if (row.member !== true) {
-            throw new CatalogAdminError(
-               409,
-               "CATALOG_OWNER_UNSUPPORTED",
-               `Source catalog '${source.catalog}' is owned by a role this server's catalog role cannot act as.`,
-            );
-         }
-         if (!(await this.catalogExists(pg, source.catalog))) {
-            throw sourceNotFound(
-               `Source catalog '${source.catalog}' does not exist.`,
-            );
-         }
-         sourceOwner = row.owner === row.me ? undefined : row.owner;
-      }
-      const catalog = pgIdent(source.catalog);
-      const live = await pg(
-         `SELECT 1 FROM ${catalog}.ducklake_table t JOIN ${catalog}.ducklake_schema s ` +
-            "ON t.schema_id = s.schema_id " +
-            `WHERE s.schema_name = ${pgLiteral(source.schema)} ` +
-            `AND t.table_name = ${pgLiteral(source.table)} ` +
-            "AND s.end_snapshot IS NULL AND t.end_snapshot IS NULL",
-      );
-      if (live.length === 0) {
-         throw sourceNotFound(
-            `Source table '${source.schema}.${source.table}' does not exist in catalog '${source.catalog}'.`,
-         );
-      }
-      if (!same) {
-         const from = await this.metadata(pg, source.catalog);
-         const to = await this.metadata(pg, name);
-         if (from.encrypted === "true" && to.encrypted !== "true") {
-            throw badRequest(
-               `Source catalog '${source.catalog}' is encrypted and '${name}' is not; a copy would write its rows unencrypted.`,
-            );
-         }
-      }
-      return sourceOwner;
    }
 
    private async catalogExists(
@@ -1537,35 +1711,17 @@ async function rows(
 
 const q = (name: string) => quoteIdentifier(name, "duckdb");
 
-/**
- * A table write's source, validated: an object to read, or a catalog's table.
- * The `table` kind exists for one migration, moving an orchestrator's tables out
- * of its legacy per-organization catalogs into per-database ones without
- * rebuilding them, and can be removed (with copyStorageTable) once those legacy
- * catalogs are dropped.
- */
-type TableSource =
-   | { kind: "object"; uri: string; format: LoadFormat; options: LoadOptions }
-   | { kind: "table"; catalog: string; schema: string; table: string };
+/** A table write's source, validated: one object under the catalog's data path. */
+interface TableSource {
+   uri: string;
+   format: LoadFormat;
+   options: LoadOptions;
+}
 
 function tableSource(value: unknown): TableSource {
    const source = value as Record<string, unknown> | undefined;
    if (!source || typeof source !== "object") {
       throw badRequest("'source' is required.");
-   }
-   if ("catalog" in source || "table" in source || "schema" in source) {
-      if ("uri" in source || "format" in source || "options" in source) {
-         throw badRequest(
-            "'source' is either an object ({uri, format}) or a table ({catalog, schema, table}), not both.",
-         );
-      }
-      onlyKeys(source, ["catalog", "schema", "table"]);
-      return {
-         kind: "table",
-         catalog: identifier(source.catalog, "source.catalog"),
-         schema: identifier(source.schema, "source.schema"),
-         table: identifier(source.table, "source.table"),
-      };
    }
    onlyKeys(source, ["uri", "format", "options"]);
    if (typeof source.uri !== "string") {
@@ -1581,7 +1737,6 @@ function tableSource(value: unknown): TableSource {
       }
    }
    return {
-      kind: "object",
       uri: source.uri,
       format: source.format as LoadFormat,
       options,
@@ -1788,6 +1943,8 @@ interface LoadFilter {
    /** Snapshots below, and above, these ids. */
    below?: number;
    above?: number;
+   /** The oldest loads first, not the newest. */
+   oldestFirst?: boolean;
 }
 
 /** The loads {@link readLoadRows} found, without the rows that held none. */
@@ -1845,7 +2002,7 @@ async function readLoadRows(
          `to_char(s.snapshot_time AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS committed_at, ` +
          "c.author, c.commit_message, c.commit_extra_info " +
          `FROM ${meta}.ducklake_snapshot_changes c JOIN ${meta}.ducklake_snapshot s ON s.snapshot_id = c.snapshot_id ` +
-         `WHERE ${where.join(" AND ")} ORDER BY c.snapshot_id DESC LIMIT ${filter.limit}`,
+         `WHERE ${where.join(" AND ")} ORDER BY c.snapshot_id ${filter.oldestFirst ? "ASC" : "DESC"} LIMIT ${filter.limit}`,
    );
    const folded = foldedTableName(schema, table);
    return found.map((row) => {
@@ -1883,15 +2040,58 @@ async function readLoadRows(
    });
 }
 
+/**
+ * The table's live data and delete files that a commit made after snapshot
+ * `fromSnapshot` wrote: by file id, not by `begin_snapshot`, which a repeated
+ * delete on one data file keeps from the first delete and a flushed file takes
+ * from the earliest inlined row. Data and delete files draw their ids from one
+ * counter (`next_file_id` of the snapshot), so everything written after that
+ * snapshot has an id at or above its `next_file_id`; with that snapshot
+ * expired, the nearest one before it, or 0. With `throughSnapshot`, the files
+ * of commits after it are left out, by the same rule. The paths are as the
+ * metadata stores them, relative to the data path or absolute.
+ */
+export async function readFilesSince(
+   pg: CatalogQuery,
+   catalog: string,
+   schema: string,
+   table: string,
+   fromSnapshot: number,
+   throughSnapshot?: number,
+): Promise<{ id: number; path: string }[]> {
+   for (const snapshot of [fromSnapshot, throughSnapshot ?? 0]) {
+      if (!Number.isSafeInteger(snapshot) || snapshot < 0) {
+         throw new Error("not a snapshot id");
+      }
+   }
+   const meta = pgIdent(catalog);
+   const liveTable =
+      `(SELECT t.table_id FROM ${meta}.ducklake_table t JOIN ${meta}.ducklake_schema sc ON t.schema_id = sc.schema_id ` +
+      `WHERE sc.schema_name = ${pgLiteral(schema)} AND lower(t.table_name) = ${pgLiteral(table.toLowerCase())} ` +
+      "AND sc.end_snapshot IS NULL AND t.end_snapshot IS NULL)";
+   const nextFileId = (snapshot: number) =>
+      `COALESCE((SELECT next_file_id FROM ${meta}.ducklake_snapshot WHERE snapshot_id = ` +
+      `(SELECT MAX(snapshot_id) FROM ${meta}.ducklake_snapshot WHERE snapshot_id <= ${snapshot})), 0)`;
+   // A delete file of an ended data file keeps no end_snapshot but is never read, and `ducklake_list_files` no longer lists it.
+   const readByLiveData = `data_file_id IN (SELECT data_file_id FROM ${meta}.ducklake_data_file WHERE end_snapshot IS NULL)`;
+   const live = (idColumn: string, from: string, extra = "") =>
+      `SELECT ${idColumn} AS id, path FROM ${meta}.${from} ` +
+      `WHERE table_id = ${liveTable} AND end_snapshot IS NULL AND ${idColumn} >= ${nextFileId(fromSnapshot)}` +
+      (throughSnapshot === undefined
+         ? ""
+         : ` AND ${idColumn} < ${nextFileId(throughSnapshot)}`) +
+      extra;
+   const found = await pg(
+      `${live("data_file_id", "ducklake_data_file")} UNION ALL ${live("delete_file_id", "ducklake_delete_file", ` AND ${readByLiveData}`)} ORDER BY id`,
+   );
+   return found.map((row) => ({ id: Number(row.id), path: String(row.path) }));
+}
+
 /** Drops a connection that has stopped answering by destroying its socket: node-pg has no public destroy, and `end()` waits for an `end` event a dead socket may never emit. */
 function destroyConnection(client: Client): void {
    (
       client as unknown as { connection?: { stream?: { destroy(): void } } }
    ).connection?.stream?.destroy();
-}
-
-function sourceNotFound(message: string): CatalogAdminError {
-   return new CatalogAdminError(404, "SOURCE_NOT_FOUND", message);
 }
 
 function identifier(value: unknown, what: string): string {

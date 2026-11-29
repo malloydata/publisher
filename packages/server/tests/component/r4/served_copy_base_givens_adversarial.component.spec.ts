@@ -22,7 +22,6 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { AccessDeniedError } from "../../../src/errors";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -315,7 +314,6 @@ for (const [shape, ev, tiers, labels, expectedBuilt] of [
    describe(`R4 adversarial: a base scoped by a given, with a defaulted given (over a ${shape})`, () => {
       let fixture: R4Fixture;
       let built: string[];
-      useMaterializationOn();
       beforeAll(async () => {
          fixture = await buildScenario({
             files: {
@@ -605,7 +603,6 @@ source: viewer is tiers extend {
 describe("R4 adversarial: stored dimensions, joins and extension tables over a scoped base", () => {
    let fixture: R4Fixture;
    let built: string[];
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": chainModel },
@@ -750,7 +747,6 @@ source: incremental_own is duckdb.table('ev') extend {
 describe("R4 adversarial: database and incremental over a scoped base", () => {
    let fixture: R4Fixture;
    let built: string[];
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": databaseModel },

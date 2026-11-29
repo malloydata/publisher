@@ -22,8 +22,6 @@ is a child that always agrees with its parent's current table.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.ivc_orders
 
 | order_id:int | batch:int | amount:num |

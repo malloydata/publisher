@@ -22,10 +22,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import {
-   installSettings,
-   useMaterializationOn,
-} from "../../../src/test_helpers/settings_env";
+import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -103,7 +100,6 @@ const READS_NO_LIST = (source: string) => [
 
 describe("a #(materialize) storage= list column stored as a scalar", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": MODEL },
@@ -220,66 +216,57 @@ source: gated is duckdb.table('ex') extend {
 }
 `;
 
-describe.each([true, false])(
-   "a list stored as a scalar, gated (gated serving %p)",
-   (gatedServing) => {
-      let fixture: R4Fixture;
-      let restore: () => void;
-      beforeAll(async () => {
-         restore = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
-               ...(gatedServing
-                  ? { PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" }
-                  : {}),
-            },
-         }).restore;
-         fixture = await buildScenario({
-            files: { "m.malloy": GATED_MODEL },
-            seedSql: SEED,
-            materialize: true,
+describe("a list stored as a scalar, gated", () => {
+   let fixture: R4Fixture;
+   let restore: () => void;
+   beforeAll(async () => {
+      restore = installSettings({
+         env: {},
+      }).restore;
+      fixture = await buildScenario({
+         files: { "m.malloy": GATED_MODEL },
+         seedSql: SEED,
+         materialize: true,
+      });
+      await storeAsText(fixture, "gated");
+   }, 120_000);
+   afterAll(async () => {
+      restore();
+      await disposeScenarios();
+   });
+
+   it("answers each caller's query reading the list live, under its gate", async () => {
+      const malloy = "run: gated -> { select: id, v; order_by: id }";
+      for (const org of ["acme", "globex"]) {
+         const run = await fixture.run({
+            name: org,
+            malloy,
+            givens: { ORG: org },
+            expectLive: true,
          });
-         await storeAsText(fixture, "gated");
-      }, 120_000);
-      afterAll(async () => {
-         restore();
-         await disposeScenarios();
-      });
+         expect(run.live.length).toBe(2);
+         expect(rowDifference(run.live, run.served)).toBeUndefined();
+         expect(run.servedFrom).not.toBe("storage");
+      }
+   });
 
-      it("answers each caller's query reading the list live, under its gate", async () => {
-         const malloy = "run: gated -> { select: id, v; order_by: id }";
-         for (const org of ["acme", "globex"]) {
-            const run = await fixture.run({
-               name: org,
-               malloy,
-               givens: { ORG: org },
-               expectLive: true,
-            });
-            expect(run.live.length).toBe(2);
-            expect(rowDifference(run.live, run.served)).toBeUndefined();
-            expect(run.servedFrom).not.toBe("storage");
-         }
-      });
-
-      it("scopes each caller to its own rows on a query not reading it", async () => {
-         for (const [org, n] of [
-            ["acme", 2],
-            ["globex", 2],
-         ] as const) {
-            const run = await fixture.run({
-               name: org,
-               malloy: "run: gated -> { aggregate: n, total is amount.sum() }",
-               givens: { ORG: org },
-               expectLive: !gatedServing,
-            });
-            expect(rowDifference(run.live, run.served)).toBeUndefined();
-            expect(run.served).toEqual([{ n, total: org === "acme" ? 4 : 8 }]);
-            expect(run.servedFrom).toBe(gatedServing ? "storage" : null);
-         }
-      });
-   },
-);
+   it("scopes each caller to its own rows on a query not reading it", async () => {
+      for (const [org, n] of [
+         ["acme", 2],
+         ["globex", 2],
+      ] as const) {
+         const run = await fixture.run({
+            name: org,
+            malloy: "run: gated -> { aggregate: n, total is amount.sum() }",
+            givens: { ORG: org },
+            expectLive: true,
+         });
+         expect(rowDifference(run.live, run.served)).toBeUndefined();
+         expect(run.served).toEqual([{ n, total: org === "acme" ? 4 : 8 }]);
+         expect(run.servedFrom).toBe(null);
+      }
+   });
+});
 
 const V1_MODEL = `##! experimental.persistence
 source: ex_base is duckdb.table('ex')
@@ -293,7 +280,6 @@ source: p_list is ex_base -> { select: id, org, amount, v }
 
 describe("a v1 #@ persist storage= list column stored as a scalar", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": V1_MODEL },
