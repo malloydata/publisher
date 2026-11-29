@@ -96,6 +96,29 @@ async function packagePath(name: string): Promise<string> {
    ).getPackagePath();
 }
 
+/**
+ * Install `location` as `name` in place, with no versions, as an earlier
+ * release with versioning off left a package: a publish today makes a
+ * version, so the environment installs it directly. A reload fetches it from
+ * `location` again.
+ */
+async function installUnversioned(
+   name: string,
+   location: string,
+): Promise<void> {
+   const { bootMainServer } = await import("../../harness/main_server");
+   const { environmentStore } = await bootMainServer();
+   const environment = await environmentStore.getEnvironment(
+      parseEnvironmentName(ENV_NAME),
+   );
+   await environment.installPackage(
+      name,
+      (staging) => fs.promises.cp(location, staging, { recursive: true }),
+      undefined,
+      { update: { location } },
+   );
+}
+
 async function answerOf(pkg: string, model: string, query: string) {
    const res = await fetch(api(`/${pkg}/models/${model}/query`), {
       method: "POST",
@@ -293,6 +316,32 @@ describe("a sibling package", () => {
       } finally {
          fs.rmSync(link);
       }
+   });
+   it("refuses the escape when a reload fetches a package an earlier release installed from a location, and keeps serving the model compiled before it", async () => {
+      // A reload of such a package fetches it from its location again, so a
+      // file added there since is read, and confined, on that fetch.
+      const location = writePackage("legacy", { "ok.malloy": BASE });
+      await installUnversioned("legacy", location);
+      expect(
+         await answerOf(
+            "legacy",
+            "ok.malloy",
+            "run: numbers -> { select: answer }",
+         ),
+      ).toBe(1);
+      fs.writeFileSync(
+         path.join(location, "late.malloy"),
+         `import "../sibling/x.malloy"\nsource: s is secret\n`,
+      );
+      const res = await fetch(api(`/legacy?reload=true`));
+      expectRefusedImport({ status: res.status, text: await res.text() });
+      expect(
+         await answerOf(
+            "legacy",
+            "ok.malloy",
+            "run: numbers -> { select: answer }",
+         ),
+      ).toBe(1);
    });
 });
 

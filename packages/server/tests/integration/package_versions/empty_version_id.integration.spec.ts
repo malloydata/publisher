@@ -5,7 +5,8 @@
 
 /**
  * An empty `versionId` (`?versionId=`, or `"versionId": ""` in a body) names
- * no version: a versioned package answers from its `latest`. Credible's router sends "" on API
+ * no version: a versioned package answers from its `latest`, and a package
+ * with no versions answers as itself. Credible's router sends "" on API
  * calls, so on every route that reads a version, "" must answer exactly as
  * leaving it out does.
  *
@@ -15,8 +16,10 @@
  * (and one table), the report write, a materialization's create (body),
  * get, stop and delete, and the model query with the version in its URL.
  *
- * The package probed has two published versions (`latest` is the higher,
- * 2.0.0). Each package tree answers its own number from its model, report titles, notebook,
+ * Two packages are probed: one with two published versions (`latest` is the
+ * higher, 2.0.0), and one an earlier release installed in place with
+ * versioning off, so it has none. Each
+ * package tree answers its own number from its model, report titles, notebook,
  * skills and agent, so an answer proves which tree served it. A route's
  * answer with "" is compared to its answer with nothing, status and body.
  */
@@ -26,15 +29,40 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { RestE2EEnv, startRestE2E } from "../../harness/rest_e2e";
+import { parseEnvironmentName } from "../../../src/service/identity";
 
 const ENV_NAME = "empty-version-id-env";
 const VERSIONED = "versioned";
+const PLAIN = "plain";
 const TERMINAL = ["MANIFEST_FILE_READY", "FAILED", "CANCELLED"];
 const JSON_HEADERS = { "content-type": "application/json" };
 
 let env: (RestE2EEnv & { stop(): Promise<void> }) | undefined;
 let baseUrl = "";
 let root = "";
+/**
+ * Install `location` as `name` in place, with no versions, as an earlier
+ * release with versioning off left a package: a publish today makes a
+ * version, so the environment installs it directly.
+ */
+async function installUnversioned(
+   name: string,
+   location: string,
+): Promise<void> {
+   const { bootMainServer } = await import("../../harness/main_server");
+   const { environmentStore } = await bootMainServer();
+   const environment = await environmentStore.getEnvironment(
+      parseEnvironmentName(ENV_NAME),
+   );
+   await environment.installPackage(
+      name,
+      (staging) => fs.promises.cp(location, staging, { recursive: true }),
+      undefined,
+      { update: { location } },
+   );
+   await environmentStore.addPackageToDatabase(ENV_NAME, name);
+}
+
 /**
  * One package tree whose every surface names `answer`, with a persisted
  * source so the package can be materialized.
@@ -316,6 +344,12 @@ const KINDS: Kind[] = [
       n: 2,
       runVersion: { versionId: "2.0.0", scope: "package" },
    },
+   {
+      title: "a package with no versions, installed in place by an earlier release",
+      pkg: PLAIN,
+      n: 0,
+      runVersion: {},
+   },
 ];
 
 describe("an empty versionId answers as no versionId", () => {
@@ -335,6 +369,12 @@ describe("an empty versionId answers as no versionId", () => {
          }),
       });
       expect(created.status).toBeLessThan(300);
+
+      // Installed in place, with no versions, as an earlier release left it.
+      await installUnversioned(
+         PLAIN,
+         writePackage(path.join(root, "plain"), { name: PLAIN }, 0),
+      );
 
       // Two published versions, the later one latest.
       for (const [version, answer] of [
@@ -543,6 +583,42 @@ describe("an empty versionId answers as no versionId", () => {
                "notes.malloynb",
             ]);
          }
+      });
+
+      it("answers a report write to a package with no versions the same with ?versionId= as with none", async () => {
+         // PLAIN was installed from a location, so both writes are refused (409):
+         // a reload fetches it again and would discard the report. What this
+         // pins is that an empty versionId reads exactly as none.
+         const results: Record<string, unknown> = {};
+         for (const [label, stem, q] of [
+            ["none", "written_with_none", ""],
+            ["empty", "written_with_empty", "?versionId="],
+         ] as const) {
+            const file = `${stem}.malloy`;
+            const created = await put(PLAIN, file, q, {
+               source: report("First"),
+            });
+            const hash = (created.body as { contentHash?: string }).contentHash;
+            const replaced = await put(PLAIN, file, q, {
+               source: report("Second"),
+               expectedHash: hash,
+            });
+            const served = await answerOf(
+               await fetch(`${pkgApi(PLAIN)}/reports/written/${file}${q}`),
+            );
+            // The file's name is the one thing the two writes differ in.
+            results[label] = JSON.parse(
+               JSON.stringify({ created, replaced, served }).replaceAll(
+                  stem,
+                  "<stem>",
+               ),
+            );
+         }
+         expect(results.empty).toEqual(results.none);
+         expect(results.none).toMatchObject({
+            created: { status: 409 },
+            replaced: { status: 409 },
+         });
       });
    });
 });
