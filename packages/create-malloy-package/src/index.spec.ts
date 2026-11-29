@@ -352,6 +352,21 @@ describe("formatSuccess: the busy-port remedy", () => {
       expect(output).toContain(`If port 4000 is taken`);
    });
 
+   test("spells --mcp_port for an adopted boot of a server before 0.15.0", () => {
+      // That server reads only --mcp_port, so --mcp-port would leave it on the
+      // very MCP port the remedy is moving it off.
+      writeForeignPackageJson({
+         start:
+            "npx -y @malloy-publisher/server@0.14.2 --root . " +
+            "--config ./publisher.config.json --host 127.0.0.1 --watch-env default",
+      });
+      const result = runHere({ name: undefined });
+      expect(result.hasStartScript).toBe(true);
+      const output = formatSuccess(result);
+      expect(output).toContain("npm start -- --port 4100 --mcp_port 4140");
+      expect(output).not.toContain("--mcp-port");
+   });
+
    test("names the workspace whose Publisher this does NOT fix", () => {
       // Moving ports is no remedy at all when the conflict is a server already
       // serving THIS workspace: the lock is on the workspace, so the second one

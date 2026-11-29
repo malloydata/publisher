@@ -199,6 +199,12 @@ export interface ScaffoldResult {
     * says about the endpoint being private would then be wrong.
     */
    hasStartScript: boolean;
+   /**
+    * False when the adopted `start` script boots a server from before the
+    * derived setting names (it pins one below 0.15.0, or still spells
+    * `--server_root`), so a flag added to it is spelled `--mcp_port`.
+    */
+   startScriptReadsDerivedFlags: boolean;
    /** The command that boots Publisher, for when `npm start` is not available. */
    startCommand: string;
    /**
@@ -215,6 +221,8 @@ export interface ScaffoldResult {
    declinedStartScript?: DeclinedScript;
    /** True when `npm run reset` will boot that same loopback server with --init. */
    hasResetScript: boolean;
+   /** The same as startScriptReadsDerivedFlags, for the adopted `reset` script. */
+   resetScriptReadsDerivedFlags: boolean;
    /** The same boot, told to rebuild its state from publisher.config.json. */
    resetCommand: string;
    /** The `reset` script that was there and was not adopted, and why. */
@@ -347,10 +355,12 @@ function resetCommandFor(envName: string): string {
 export function portOverrideCommandFor(result: {
    hasStartScript: boolean;
    startCommand: string;
+   startScriptReadsDerivedFlags?: boolean;
 }): string {
    return withAlternatePorts(
       result.hasStartScript ? "npm start" : result.startCommand,
       result.hasStartScript,
+      !result.hasStartScript || result.startScriptReadsDerivedFlags !== false,
    );
 }
 
@@ -364,19 +374,60 @@ export function portOverrideCommandFor(result: {
 export function resetPortOverrideCommandFor(result: {
    hasResetScript: boolean;
    resetCommand: string;
+   resetScriptReadsDerivedFlags?: boolean;
 }): string {
    return withAlternatePorts(
       result.hasResetScript ? "npm run reset" : result.resetCommand,
       result.hasResetScript,
+      !result.hasResetScript || result.resetScriptReadsDerivedFlags !== false,
    );
 }
 
-/** npm's `--` separator belongs on the npm-script form only. */
-function withAlternatePorts(command: string, viaNpmScript: boolean): string {
+/**
+ * npm's `--` separator belongs on the npm-script form only. The MCP port flag
+ * is spelled for the server the boot runs: an adopted script that boots a
+ * server from before the derived names reads `--mcp_port` and ignores
+ * `--mcp-port`.
+ */
+function withAlternatePorts(
+   command: string,
+   viaNpmScript: boolean,
+   readsDerivedFlags: boolean,
+): string {
+   const mcpPortFlag = readsDerivedFlags ? "--mcp-port" : "--mcp_port";
    return (
       `${command}${viaNpmScript ? " --" : ""} ` +
-      `--port ${ALT_PUBLISHER_PORT} --mcp-port ${ALT_MCP_PORT}`
+      `--port ${ALT_PUBLISHER_PORT} ${mcpPortFlag} ${ALT_MCP_PORT}`
    );
+}
+
+/** The first server release that reads the derived setting names (#1481). */
+const FIRST_DERIVED_NAMES_VERSION: readonly [number, number] = [0, 15];
+
+/**
+ * Whether the server an adopted script boots reads the derived flags
+ * (`--mcp-port`). Not when the script pins a release before 0.15.0, and not
+ * when it still spells `--server_root`, the mark of a workspace an earlier
+ * scaffolder wrote. An unpinned or tag-pinned server is a current one, which
+ * does.
+ */
+export function scriptReadsDerivedFlags(script: string | undefined): boolean {
+   if (script === undefined) {
+      return true;
+   }
+   const tokens = splitOnShellWhitespace(script).map(unquote);
+   if (tokens.includes("--server_root")) {
+      return false;
+   }
+   const prefix = "@malloy-publisher/server@";
+   const command = tokens.find((token) => token.startsWith(prefix));
+   const version = command?.slice(prefix.length).match(/^(\d+)\.(\d+)\.\d+/);
+   if (!version) {
+      return true;
+   }
+   const [major, minor] = [Number(version[1]), Number(version[2])];
+   const [firstMajor, firstMinor] = FIRST_DERIVED_NAMES_VERSION;
+   return major > firstMajor || (major === firstMajor && minor >= firstMinor);
 }
 
 /**
@@ -493,8 +544,10 @@ export function scaffold(options: ScaffoldOptions): ScaffoldResult {
       configExtended: false,
       needsReset: false,
       hasStartScript: false,
+      startScriptReadsDerivedFlags: true,
       startCommand: startCommandFor(ENV_NAME),
       hasResetScript: false,
+      resetScriptReadsDerivedFlags: true,
       resetCommand: resetCommandFor(ENV_NAME),
       mcpConfigPath,
       mcpWired: false,
@@ -822,9 +875,15 @@ function wireWorkspace(
    result.hasStartScript =
       typeof scripts?.start === "string" && declinedStart === undefined;
    result.declinedStartScript = declinedStart;
+   result.startScriptReadsDerivedFlags =
+      !result.hasStartScript ||
+      scriptReadsDerivedFlags(scripts?.start as string);
    result.hasResetScript =
       typeof scripts?.reset === "string" && declinedReset === undefined;
    result.declinedResetScript = declinedReset;
+   result.resetScriptReadsDerivedFlags =
+      !result.hasResetScript ||
+      scriptReadsDerivedFlags(scripts?.reset as string);
 
    // Before AGENTS.md, which tells the agent whether the endpoint is wired.
    writeMcpConfig(cwd, result.mcpConfigPath, result);
@@ -2101,6 +2160,11 @@ function renderAgentsFile(
          : "A Malloy Publisher workspace",
       startCommand,
       portOverrideCommand,
+      // Spelled the way the server that boot runs reads it.
+      mcpPortFlag:
+         !result.hasStartScript || result.startScriptReadsDerivedFlags
+            ? "--mcp-port"
+            : "--mcp_port",
       // A second package is in the config but not in the already-persisted state,
       // so the reset command is the one that makes the server serve it.
       resetCommand: result.hasResetScript

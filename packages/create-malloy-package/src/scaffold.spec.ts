@@ -8,7 +8,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
    SERVER_VALUE_FLAGS,
+   portOverrideCommandFor,
+   resetPortOverrideCommandFor,
    scaffold,
+   scriptReadsDerivedFlags,
    shellTokens,
    type ScaffoldOptions,
    type ScaffoldResult,
@@ -3004,5 +3007,65 @@ describe("scaffold: a start script whose server spec is not a version", () => {
       const result = run();
       expect(result.hasStartScript).toBe(true);
       expect(result.declinedStartScript).toBeUndefined();
+   });
+});
+
+/**
+ * The alternate-port boot adds a flag to whatever script `npm start` runs, so
+ * it has to be spelled for that script's server. A server before 0.15.0 reads
+ * only `--mcp_port` and ignores `--mcp-port`, which would boot it on the very
+ * MCP port the hint exists to move off.
+ */
+describe("scaffold: the alternate-port flag matches the server it boots", () => {
+   const pinned = (version: string) =>
+      `npx -y @malloy-publisher/server@${version} --root . ` +
+      `--config ./publisher.config.json --host 127.0.0.1 --watch-env default`;
+
+   test("scriptReadsDerivedFlags reads the pin and the root flag", () => {
+      expect(scriptReadsDerivedFlags(undefined)).toBe(true);
+      expect(scriptReadsDerivedFlags(OUR_START)).toBe(true);
+      expect(scriptReadsDerivedFlags(pinned("latest"))).toBe(true);
+      expect(scriptReadsDerivedFlags(pinned("0.15.0"))).toBe(true);
+      expect(scriptReadsDerivedFlags(pinned("0.18.7"))).toBe(true);
+      expect(scriptReadsDerivedFlags(pinned("1.0.0"))).toBe(true);
+      expect(scriptReadsDerivedFlags(pinned("0.14.9"))).toBe(false);
+      expect(scriptReadsDerivedFlags(pinned("0.0.228"))).toBe(false);
+      expect(
+         scriptReadsDerivedFlags(OUR_START.replace("--root", "--server_root")),
+      ).toBe(false);
+   });
+
+   test("a fresh workspace's hint says --mcp-port", () => {
+      const result = run();
+      expect(result.startScriptReadsDerivedFlags).toBe(true);
+      expect(portOverrideCommandFor(result)).toContain("--mcp-port 4140");
+      expect(resetPortOverrideCommandFor(result)).toContain("--mcp-port 4140");
+      expect(agentsFile()).toContain("--mcp-port 4140");
+      expect(agentsFile()).not.toContain("--mcp_port");
+   });
+
+   test("an adopted script pinning a server before 0.15.0 keeps --mcp_port", () => {
+      writePackageJson({ start: pinned("0.14.2") });
+      const result = run();
+      expect(result.hasStartScript).toBe(true);
+      expect(result.startScriptReadsDerivedFlags).toBe(false);
+      expect(portOverrideCommandFor(result)).toBe(
+         "npm start -- --port 4100 --mcp_port 4140",
+      );
+      expect(agentsFile()).toContain("--mcp_port 4140");
+      expect(agentsFile()).not.toContain("--mcp-port");
+   });
+
+   test("an adopted script still spelling --server_root keeps --mcp_port", () => {
+      writePackageJson({
+         start: OUR_START.replace("--root .", "--server_root ."),
+      });
+      const result = run();
+      expect(result.hasStartScript).toBe(true);
+      expect(result.startScriptReadsDerivedFlags).toBe(false);
+      expect(portOverrideCommandFor(result)).toBe(
+         "npm start -- --port 4100 --mcp_port 4140",
+      );
+      expect(agentsFile()).not.toContain("--mcp-port");
    });
 });

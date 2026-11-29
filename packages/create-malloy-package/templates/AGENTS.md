@@ -25,7 +25,7 @@ is written in the command, and this paragraph cannot see what yours says. Go and
 read it, and where it is an `npm` script, read the script `package.json` runs for it.
 Five flags decide whether the rest of this file is true:
 
-- `--port` and `--mcp-port` are absent from a command that uses the defaults above,
+- `--port` and `{{mcpPortFlag}}` are absent from a command that uses the defaults above,
   which is the usual case. Where either one is present, it moves every URL here.
 - `--watch-env` is not a default, so watch mode is on only if you can see it. Without
   it, each package is published at boot as the immutable version its `publisher.json`
@@ -148,7 +148,7 @@ the config, then go back to the normal start:
 Stop the running server first. It wants the ports and the `publisher.db` the live
 one already holds, so with the server up it fails twice over: `EADDRINUSE` on both
 ports, then `Could not set lock on file "publisher.db"` (which names the PID holding
-it). If you moved the ports above, add the same `--port` and `--mcp-port` flags to
+it). If you moved the ports above, add the same `--port` and `{{mcpPortFlag}}` flags to
 this command as well, spelled exactly the way the port-override command above spells
 them, `--` separator and all where that command carries one; nothing carries them
 over for you. Note also that `--init` clears persisted runtime state, so materialized
