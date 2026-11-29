@@ -151,12 +151,12 @@ function metadataReader(
    metadataSchema: string | undefined,
    dialect: string,
 ): MetadataReader {
-   // DuckDB and Postgres quote an identifier alike (in double quotes, each
-   // one doubled), so the connection's own dialect quotes for both.
-   const ident = (name: string) => quoteIdentifier(name, dialect);
    // `ducklake_settings` names a Postgres catalog by the connection type's name.
    if (catalogType === POSTGRES.type) {
       const database = `${METADATA_CATALOG_PREFIX}${catalog}`;
+      // What `postgres_query` runs is Postgres SQL, quoted as Postgres quotes.
+      const pg = POSTGRES.attributes?.dialectName ?? POSTGRES.type;
+      const ident = (name: string) => quoteIdentifier(name, pg);
       return {
          ref: (table) =>
             metadataSchema
@@ -169,9 +169,10 @@ function metadataReader(
             ),
       };
    }
+   // In process, the statement runs in the connection's own engine.
    const meta = metadataCatalogRef(catalog, metadataSchema);
    return {
-      ref: (table) => `${meta}.${ident(table)}`,
+      ref: (table) => `${meta}.${quoteIdentifier(table, dialect)}`,
       lit: duckdbLiteral,
       run: rows,
    };
