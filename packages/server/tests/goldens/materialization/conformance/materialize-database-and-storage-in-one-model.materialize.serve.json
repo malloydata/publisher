@@ -85,8 +85,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "d97e22c42cac6734195188c4a825c6947067a776f362f519546a5e1190f1d900",
+          "tableSql": "SELECT \n   base.\"segment\" as \"segment\",\n   COUNT(1) as \"customers\"\nFROM \"mz_dim_database\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "database",
           "via": "served_copy"
         },
@@ -158,8 +161,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"pkg__m__mz_fact__p8010144d\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
