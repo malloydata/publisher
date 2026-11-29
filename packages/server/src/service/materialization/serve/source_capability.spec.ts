@@ -368,7 +368,7 @@ describe.skipIf(!url)("a Postgres source's capability", () => {
       return { connection, sent };
    }
 
-   it("reads a batch again column by column only when a column's type takes no collation", async () => {
+   it("reads a batch again column by column on a statement's own error, never on the database failing", async () => {
       const [m] = await packageOver(pg as unknown as Connection, 1);
       // Too many clients: one statement per source, and the two defaults.
       const busy = failingWith("53300");
@@ -398,7 +398,70 @@ describe.skipIf(!url)("a Postgres source's capability", () => {
          connection: async () => uncollatable.connection,
       });
       expect(uncollatable.sent.length).toBeGreaterThan(sources + 2);
+      // A value one column cannot read (division by zero): the same.
+      const dataError = failingWith("22012");
+      await readStringCapabilities({
+         ...m,
+         connection: async () => dataError.connection,
+      });
+      expect(dataError.sent).toHaveLength(uncollatable.sent.length);
+      // A statement timeout, and a pool with no free session (no SQLSTATE):
+      // the database failing, so nothing is read again.
+      for (const code of ["57014", undefined]) {
+         const failing = failingWith(code as string);
+         await readStringCapabilities({
+            ...m,
+            connection: async () => failing.connection,
+         });
+         expect(failing.sent).toHaveLength(sources + 2);
+      }
       await pg.runSQL("DROP TABLE IF EXISTS cap_pkg").catch(() => {});
+   });
+
+   // A source's SQL is the author's, and runs on the session the round
+   // holds. One that changes the session (`set_config(..., false)` of the
+   // search path) must not change what a later source's unqualified table
+   // names: there, a collation `C` table instead of the nondeterministic one.
+   it("keeps one source's SQL from changing the session a later source is read in", async () => {
+      const pooled = new EnvironmentPooledPostgresConnection({
+         name: "pg",
+         connectionString: url!,
+      });
+      const conn = pooled as unknown as Connection;
+      try {
+         await pg.runSQL("DROP SCHEMA IF EXISTS cap_other CASCADE");
+         await pg.runSQL("CREATE SCHEMA cap_other");
+         await pg.runSQL("DROP TABLE IF EXISTS public.cap_sp");
+         await pg.runSQL(
+            "CREATE TABLE public.cap_sp (id int, v text COLLATE cap_ci)",
+         );
+         await pg.runSQL(
+            `CREATE TABLE cap_other.cap_sp (id int, v text COLLATE "C")`,
+         );
+         await pg.runSQL("INSERT INTO public.cap_sp VALUES (1, 'x')");
+         await pg.runSQL("INSERT INTO cap_other.cap_sp VALUES (1, 'x')");
+         const m = await modelOver(
+            conn,
+            `source: a is pg.sql("""SELECT id, set_config('search_path', 'cap_other', false) AS sp FROM public.cap_sp""")
+source: b is pg.sql("SELECT id, v FROM cap_sp")`,
+         );
+         const round = new CapabilityReadRound();
+         const caps = await readStringCapabilities({
+            ...m,
+            connection: async () => conn,
+            round,
+         });
+         round.end();
+         expect(
+            caps.sources.get("b")!.fields.get(fieldKey(["v"]))?.collation,
+         ).toBe("unknown");
+      } finally {
+         await pg.runSQL("DROP TABLE IF EXISTS public.cap_sp").catch(() => {});
+         await pg
+            .runSQL("DROP SCHEMA IF EXISTS cap_other CASCADE")
+            .catch(() => {});
+         await pooled.close();
+      }
    });
 
    it("sends nothing once its round is stopped", async () => {

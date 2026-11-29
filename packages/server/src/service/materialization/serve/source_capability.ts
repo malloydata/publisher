@@ -70,6 +70,7 @@ import {
    heldCatalogIO,
 } from "./collation/catalog_io";
 import {
+   isStatementError,
    isUncollatableType,
    POSTGRES_COLLATION,
    unfinalizedPostgresSQL,
@@ -751,12 +752,13 @@ async function postgresFields(
          if (c?.[0]) reads.push({ leaf: leaves[j], ...c[0] });
       });
    }
-   // One statement per batch. A batch that fails because one column's type
-   // takes no collation (a `bytea` or an `interval` Malloy reads as a
-   // string) is read column by column, so only that column is unknown. Any
-   // other failure (a refused or lost connection, a timeout) leaves the
-   // batch unknown: reading it again column by column would only send more
-   // statements to a database that is already failing.
+   // One statement per batch. A batch that fails on a statement's own error
+   // (a column whose type takes no collation, a `bytea` or an `interval`
+   // Malloy reads as a string; a value one column cannot read) is read
+   // column by column, so only that column is unknown. A database or
+   // connection failing (refused, lost, out of resources, a timeout) leaves
+   // the batch unknown: reading it again column by column would only send
+   // more statements to a database that is already failing.
    const read = async (
       batch: typeof reads,
    ): Promise<(Record<string, unknown> | undefined)[]> => {
@@ -773,7 +775,7 @@ async function postgresFields(
                : undefined,
          );
       }
-      if (batch.length === 1 || !isUncollatableType(failure)) {
+      if (batch.length === 1 || !isStatementError(failure)) {
          return batch.map(() => undefined);
       }
       const each: (Record<string, unknown> | undefined)[] = [];

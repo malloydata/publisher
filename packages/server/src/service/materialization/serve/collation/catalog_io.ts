@@ -133,6 +133,10 @@ const SESSION_IDLE_MS = 1_000;
  * Undefined when the connection offers neither: each statement then runs
  * through `runSQL`.
  *
+ * Each statement runs alone in a read-only transaction that is rolled
+ * back, so no statement changes the session another one runs in: every
+ * statement reads what it would read on a session of its own.
+ *
  * Given back after {@link SESSION_IDLE_MS} idle and opened again on the next
  * statement. A session that fails to open, or that the database ends (a
  * terminated backend, a failover), fails every later statement: nothing
@@ -219,7 +223,21 @@ function postgresSession(connection: Connection): PostgresSession | undefined {
          try {
             const { client } = await current;
             isOpen = true;
-            const answered = await client.query(sql);
+            // Each statement in a read-only transaction rolled back after it:
+            // a source's SQL is the author's, and a `set_config(...,
+            // false)` in it would otherwise change the session (its
+            // `search_path`, say) for every later statement, which would then
+            // read a different table's collation.
+            await client.query("BEGIN READ ONLY");
+            let answered: PgResult | PgResult[];
+            try {
+               answered = await client.query(sql);
+            } finally {
+               await client.query("ROLLBACK").catch((err: unknown) => {
+                  // A session that cannot roll back is in a state unknown.
+                  failed ??= err;
+               });
+            }
             const result = Array.isArray(answered) ? answered.at(-1) : answered;
             // As Malloy's `runSQL` reads it: each row's one `row` column.
             return (result?.rows ?? []).map(

@@ -24,8 +24,8 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 ## [Unreleased] — a package load sends far fewer collation reads to Postgres
 
 **[fix] Reading how Postgres sources compare strings no longer opens a database session per statement.** Since 0.18.1, every package load reads the collation of each string field of each Postgres source. Each model of a package read every source it could see, imported ones included, and each statement opened its own session. One package with 7 models over 29 shared sources opened about 300 sessions per load instead of about 30. When a batch of columns failed for any reason, including a refused connection, it was sent again one column at a time. Every failure was discarded without a log line. Now:
-- a package's models read together, over one session per connection, one statement at a time, and a statement two models send reaches the database once;
-- a batch is read again column by column only when a column's type takes no collation (a `bytea` or an `interval`). Any other failure leaves those fields unknown, and comparisons over them answer live, as before;
+- a package's models read together, over one session per connection, one statement at a time, and a statement two models send reaches the database once. Each statement runs in a read-only transaction that is rolled back, so a source's SQL cannot change the session for a later one;
+- a batch is read again column by column only when the statement itself failed (a column whose type takes no collation, such as a `bytea`, or a value it cannot read). When the database or connection fails (refused, lost, out of resources, timed out), those fields are left unknown and comparisons over them answer live, as before;
 - failed reads are logged, one warning per connection per load, with counts by error code;
 - unloading a package stops its reads.
 

@@ -36,6 +36,30 @@ export function isUncollatableType(err: unknown): boolean {
    return (err as { code?: unknown } | undefined)?.code === "42804";
 }
 
+/**
+ * SQLSTATE classes of a database or connection failing, not of one
+ * statement: connection exception (08), insufficient resources (53),
+ * operator intervention (57, a cancel or a shutdown), system error (58) and
+ * internal error (XX).
+ */
+const DATABASE_FAILURE_CLASSES = new Set(["08", "53", "57", "58", "XX"]);
+
+/**
+ * Whether `err` is one statement's own failure (a column's type, a value it
+ * cannot read), which the same columns read one at a time may avoid. A
+ * database or connection failing (the classes above), or an error with no
+ * SQLSTATE (a pool with no free session, a timeout, a refused socket), is
+ * not: reading again would only send more to a database already failing.
+ */
+export function isStatementError(err: unknown): boolean {
+   const code = (err as { code?: unknown } | undefined)?.code;
+   return (
+      typeof code === "string" &&
+      /^[0-9FHPX][0-9A-Z]{4}$/.test(code) &&
+      !DATABASE_FAILURE_CLASSES.has(code.slice(0, 2))
+   );
+}
+
 /** The Postgres database's default collation, as {@link postgresJudged} reads it. */
 async function postgresDefaultCollation(io: CatalogIO): Promise<Collation> {
    const [row] = await pgRows(
