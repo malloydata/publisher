@@ -54,6 +54,7 @@ import type {
 import type { InlineUniquenessCheck } from "../domain/table_plans";
 import { pairLeafContractKeys } from "../domain/table_plans";
 import {
+   assertKeyable,
    assertNoUnboundParameter,
    assertPlacementNamed,
    assertTierEligible,
@@ -1334,6 +1335,7 @@ export class InstructedBuild {
          // (assertPlacementNamed, assertNoUnboundParameter).
          assertPlacementNamed(persistSource);
          assertNoUnboundParameter(persistSource);
+         assertKeyable(persistSource);
          const cleared = run.clearedTiers?.get(persistSource.sourceID);
          if (storage ? cleared !== "storage" : cleared === undefined) {
             assertTierEligible(

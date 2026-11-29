@@ -25,6 +25,7 @@
  * caller.
  */
 
+import { isUnkeyable } from "./addressing";
 import { sourceDefOf } from "../../governance/ir/compiled_model";
 import type { PersistSource } from "@malloydata/malloy";
 import { gateSwitches } from "../../../config";
@@ -41,6 +42,8 @@ import {
    declaresEmptyStorage,
    deriveAnnotationFields,
    deriveColumns,
+   boundInvocationReason,
+   readsBoundArgument,
    unboundParameterNamesOf,
    unboundParameterReason,
 } from "./persist_source_fields";
@@ -1010,6 +1013,51 @@ export interface TierGateInputs {
     * reads the current time.
     */
    accessReads?: readonly string[];
+}
+
+/**
+ * The refusal of `source` alone when Malloy could not key its build
+ * (`isUnkeyable`) and computing its address threw `err`, so one source that
+ * cannot be keyed never fails a whole run, whatever shape made it so: named
+ * `bound_invocation_unkeyable` for an extension of a bound invocation
+ * (readsBoundArgument), else `unkeyable`. Undefined for any other failure,
+ * which the caller rethrows.
+ */
+export function unkeyableRefusal(
+   source: PersistSource,
+   err: unknown,
+): MaterializationEligibilityError | undefined {
+   if (!isUnkeyable(source)) return undefined;
+   let bound = false;
+   try {
+      bound = readsBoundArgument(sourceDefOf(source));
+   } catch {
+      bound = false;
+   }
+   return new MaterializationEligibilityError({
+      reason: bound ? "bound_invocation_unkeyable" : "unkeyable",
+      message:
+         `'${source.name}' cannot be materialized: ` +
+         (bound
+            ? boundInvocationReason(source.name)
+            : `its build cannot be keyed as a stored relation (${err instanceof Error ? err.message : String(err)})`) +
+         ". It is not built and serves live; the package's other sources are built.",
+   });
+}
+
+/**
+ * Refuse a source Malloy could not key (`isUnkeyable`) alone, by name
+ * ({@link unkeyableRefusal}): a host's instruction for it is refused as a
+ * self-instructed run's is, so neither run fails for it.
+ *
+ * @throws {MaterializationEligibilityError} when the source is refused.
+ */
+export function assertKeyable(source: PersistSource): void {
+   const refusal = unkeyableRefusal(
+      source,
+      new Error("Malloy could not key its build"),
+   );
+   if (refusal) throw refusal;
 }
 
 /**

@@ -11899,6 +11899,7 @@ components:
               upstream_table_unusable,
               container_not_found,
               bound_invocation_unkeyable,
+              unkeyable,
             ]
           description: >-
             The bounded refusal reason; `message` says the specifics.
@@ -11910,8 +11911,10 @@ components:
             (the source extends a bound invocation of a source that reads
             the parameter it binds, `s(x is 50) extend { … }`, whose build
             cannot be keyed: write it as a query source over the invocation,
-            `s(x is 50) -> { select: * } extend { … }`, which is stored); a
-            row-level gate the
+            `s(x is 50) -> { select: * } extend { … }`, which is stored);
+            `unkeyable` (a run's own refusal of a source whose build
+            Malloy could not key, of any other shape: it alone is not built,
+            and the rest of the package is); a row-level gate the
             table could not keep, named by the gate's kind, `access_filter`
             for a row filter (`#(access_filter)`, any of the gates that
             refused it) and `authorize` for a lock (`#(authorize)`);

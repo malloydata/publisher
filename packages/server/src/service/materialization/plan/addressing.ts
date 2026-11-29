@@ -174,8 +174,10 @@ export function isUnkeyable(source: PersistSource): boolean {
  */
 export function attachBuildTarget(
    source: PersistSource,
-   built: { target: BuildTarget } | { unkeyable: string },
+   attached: { target: BuildTarget } | { unkeyable: string },
 ): void {
+   const forced = forcedUnkeyable?.(source);
+   const built = forced !== undefined ? { unkeyable: forced } : attached;
    if ("target" in built) {
       buildTargets.set(source, built.target);
       unkeyable.delete(source);
@@ -193,6 +195,23 @@ export function attachBuildTarget(
  * `test_helpers/materialization_test_fixtures`, never on a real target.
  */
 const testAddresses = new WeakMap<BuildTarget, string>();
+
+/**
+ * A test seam: a source this names is attached as one Malloy could not key,
+ * with the problem it returns, wherever its build target is attached, so a
+ * spec can prove that one unkeyable source of a shape nobody has found yet
+ * never fails a whole run. Undefined (the default) forces nothing.
+ */
+let forcedUnkeyable:
+   | ((source: PersistSource) => string | undefined)
+   | undefined;
+
+/** See {@link forcedUnkeyable}. For tests only; pass undefined to clear it. */
+export function forceUnkeyableForTests(
+   force: ((source: PersistSource) => string | undefined) | undefined,
+): void {
+   forcedUnkeyable = force;
+}
 
 /** See {@link testAddresses}. For test fixtures only. */
 export function setTestAddressForTarget(

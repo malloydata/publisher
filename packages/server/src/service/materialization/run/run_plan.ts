@@ -132,9 +132,11 @@ export {
 } from "../plan/build_plan";
 export { generatedNameOwner } from "../plan/build_file_generator";
 export {
+   assertKeyable,
    assertNoUnboundParameter,
    assertPlacementNamed,
    assertTierEligible,
+   unkeyableRefusal,
 } from "../plan/materialization_eligibility";
 export { extensionOverStoredModel } from "../plan/materialize_stored_chain";
 export { declaredStorage } from "../plan/persist_source_fields";
