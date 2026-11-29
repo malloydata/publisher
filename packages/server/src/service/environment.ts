@@ -9,6 +9,7 @@ import { isUnderPublicDir, reportWritePathProblem } from "./report";
 import {
    lazyCounter,
    resetInstrumentsForTesting,
+   withoutMetrics,
    withSpan,
 } from "../telemetry";
 import { measurePackageOperation } from "../package_load_metrics";
@@ -2535,8 +2536,18 @@ export class Environment {
     * (`PackageMaterialization.applySimulation`). Nothing is written. A
     * simulation that fails leaves the package serving live, still
     * `simulated`. Caller holds the package lock.
+    *
+    * Records no metric: the build, its reads, the plan it derives, and the
+    * bind and recompile over its predicted tables run under
+    * {@link withoutMetrics}, so a dashboard of builds, refusals, binds and
+    * served-copy outcomes never counts a table that does not exist.
     */
-   private async bindSimulation(pkg: Package): Promise<void> {
+   private bindSimulation(pkg: Package): Promise<void> {
+      return withoutMetrics(() => this.simulateAndBind(pkg));
+   }
+
+   /** {@link bindSimulation}'s work, metered as the caller runs it. */
+   private async simulateAndBind(pkg: Package): Promise<void> {
       const packageName = pkg.getPackageName();
       const mz = pkg.materialization();
       let cache = this.simulationCaches.get(packageName);

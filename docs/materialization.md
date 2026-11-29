@@ -2103,7 +2103,7 @@ report. `servedFrom` stays the routed answer's, so it names the tier that would 
 | The path report | `path.servedBy.mode: "simulated"`, `measuredOn: "live"`, and, in the full response only, `tableSql`, the SQL that would have read the table |
 | The materialization summary, `/status` digest and status entry | `mode: "simulated"`; each item's `table` and `builtAt` facts are `predicted` |
 | The access record | `mode: "simulated"` and `path.servedBy.mode`/`measuredOn` (never the SQL) |
-| Query metrics | `malloy.materialization.mode: simulated` and `malloy.model.query.measured_on: live`, with no `served_from`, so a dashboard of stored hits never counts one |
+| Query metrics | `malloy.materialization.mode: simulated` and `malloy.model.query.measured_on: live`, with no `served_from`, so a dashboard of stored hits never counts one. No route metric (`publisher_query_route_total`, `publisher_query_route_duration_ms`) counts a simulated query, and the simulated build and its bind record no metric at all (no eligibility refusal, key check, bind or served-copy outcome), since none of its tables exists |
 
 `path.servedBy.tableSql` and `measuredOn` are given in every mode, `tableSql` only in the full
 response, beside the result's own `sql` (a `compactJson` response stays SQL-free): on a server that builds, a stored
