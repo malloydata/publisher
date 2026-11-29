@@ -245,6 +245,34 @@ describe("E11's base twin: a base that failed only on the dropped rules", () => 
          ],
       });
       expect(strippedBaseRows(empty, advised)).toEqual([]);
+      // A storage= base's own advisory of the same code, on its own name,
+      // is still compared: it is not its rollup's.
+      const advisory = (message: string) => ({
+         code: "materialization-storage-mode",
+         subject: "orders",
+         message,
+         tier: "warn",
+      });
+      const own = 'Source `orders` declares storage="lake"';
+      const baseOwn = snapshot({
+         ...empty,
+         findings: [advisory(own)],
+      });
+      const changedOwn = snapshot({
+         ...advised,
+         findings: [
+            ...advised.findings,
+            advisory('Source `orders` declares storage="lake2"'),
+         ],
+      });
+      expect(
+         strippedBaseRows(baseOwn, changedOwn).map((r) => r.detail),
+      ).toEqual([
+         expect.stringContaining(
+            `finding on the base only: [materialization-storage-mode] ${own}`,
+         ),
+         expect.stringContaining('declares storage="lake2"'),
+      ]);
       expect(strippedBaseRows(empty, candidate).map((r) => r.sourceID)).toEqual(
          ["q@<pkg>/m.malloy"],
       );

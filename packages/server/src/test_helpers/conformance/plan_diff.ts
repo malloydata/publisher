@@ -174,6 +174,13 @@ export function diffPlans(
       );
 }
 
+/** A row's digest, as {@link diffPlans} computes it from its whole detail. */
+function rowDigest(sourceID: string, cls: string, full: string): string {
+   return createHash("sha256")
+      .update(JSON.stringify([sourceID, cls, full]))
+      .digest("hex");
+}
+
 /** Whether `rows` holds only expected classes. */
 export function onlyExpected(rows: readonly DiffRow[]): boolean {
    return rows.every((r) => r.class !== "unexpected");
@@ -1441,13 +1448,23 @@ export function strippedBaseRows(
       .filter((r) => r.class === "unexpected")
       .filter((r) => !rollups.has(r.sourceID))
       .filter((r) => {
-         const code = findingOf(r);
-         if (code === undefined) return true;
-         return ![...baseTwin.findings, ...candidate.findings].some(
+         if (findingOf(r) === undefined) return true;
+         // Matched by the whole finding, its full message included (the
+         // row's digest holds it), so a base's own advisory of the same code
+         // that changed is never taken for its rollup's.
+         const side = r.detail.startsWith("finding on the base only")
+            ? { label: "base", findings: baseTwin.findings }
+            : { label: "candidate", findings: candidate.findings };
+         return !side.findings.some(
             (f) =>
-               f.code === code &&
+               preaggregateFinding(f) &&
                subjectOf(f) === r.sourceID &&
-               preaggregateFinding(f),
+               r.digest ===
+                  rowDigest(
+                     r.sourceID,
+                     r.class,
+                     `finding on the ${side.label} only: [${f.code}] ${f.message}`,
+                  ),
          );
       })
       .map((r) => ({
