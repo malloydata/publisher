@@ -33,7 +33,6 @@ for (const mode of ["cutover"] as const) {
       beforeAll(() => {
          restoreSettings = installSettings({
             env: {
-               PERSIST_STORAGE_MODE: "on",
                ...(servedCopy ? {} : {}),
             },
          }).restore;

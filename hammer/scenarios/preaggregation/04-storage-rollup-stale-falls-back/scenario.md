@@ -27,8 +27,6 @@ recomputes under the other.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.pf_orders
 
 | order_id:int | category:text | amount:num |

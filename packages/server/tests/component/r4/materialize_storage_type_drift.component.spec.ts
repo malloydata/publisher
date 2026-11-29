@@ -187,7 +187,7 @@ for (const tier of TIERS) {
       let fixture: R4Fixture;
       beforeAll(async () => {
          restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on" },
+            env: {},
          }).restore;
          fixture = await buildScenario({
             files: {
@@ -317,7 +317,7 @@ describe("R4 (storage=): a #(materialize) table whose inlined join's column type
    let fixture: R4Fixture;
    beforeAll(async () => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on" },
+         env: {},
       }).restore;
       fixture = await buildScenario({
          files: {
@@ -385,7 +385,7 @@ describe("R4 (rollup database): a rollup table whose column types drifted", () =
    let fixture: R4Fixture;
    beforeAll(async () => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on" },
+         env: {},
       }).restore;
       fixture = await buildScenario({
          files: {
@@ -468,7 +468,7 @@ describe.skipIf(!POSTGRES_URL)(
       let pg: PostgresConnection;
       beforeAll(async () => {
          restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "off" },
+            env: {},
          }).restore;
          pg = new PostgresConnection({
             name: "pg",

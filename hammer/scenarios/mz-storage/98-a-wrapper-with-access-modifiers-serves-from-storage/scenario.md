@@ -20,8 +20,6 @@ surface runs live.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.wam_orders
 
 | order_id:int | order_date:date | amount:num |

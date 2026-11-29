@@ -17,8 +17,6 @@ is still planned, from its own file's compile.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.ddp_orders
 
 | order_id:int | region:text | order_date:date | amount:num |

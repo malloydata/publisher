@@ -52,7 +52,7 @@ import {
    incrementalPolicyRejections,
    incrementalUnbuildableReason,
 } from "./incremental_policy";
-import { nearMissGateLines, relaxedCollision } from "./load_gate_text";
+import { nearMissGateLines } from "./load_gate_text";
 import {
    annotationNearMisses,
    authoredNotes,
@@ -209,7 +209,6 @@ import {
    rollupReadsGivenRefusal,
    rollupRefusalFinding,
 } from "./rollup_plan";
-import { getPersistCollisionEnforce } from "../../../config";
 import {
    resolveConnectionTypes,
    resolveManagedConnections,
@@ -3548,13 +3547,9 @@ export function derivePackagePlan(
       compiled.builds.length === 0 && !compiled.omittedSources.length
          ? null
          : deriveBuildPlan(compiled, materializationConfig, verdicts);
-   // A collision this deployment refuses alone, rather than failing the
-   // load, is a refusal record like any other.
    const projected = projectRefusals(
       derived,
-      compiled.annotationFindings.map((f) =>
-         relaxedCollision(f, getPersistCollisionEnforce()),
-      ),
+      compiled.annotationFindings,
       counts,
    );
    const { annotationFindings, refusalNotices } = projected;

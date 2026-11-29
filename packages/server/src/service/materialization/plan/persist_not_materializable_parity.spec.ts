@@ -101,9 +101,7 @@ async function plan(text: string): Promise<Planned> {
       "duckdb",
    );
    const { restore } = installSettings({
-      env: {
-         PERSIST_STORAGE_MODE: "on",
-      },
+      env: {},
    });
    try {
       const base = pathToFileURL(dir + "/");
@@ -148,7 +146,6 @@ async function plan(text: string): Promise<Planned> {
             message: f.message,
          })),
          gate: runLoadGateText(packagePlan, {
-            enforceCollisions: true,
             versionScoped: false,
          }),
          planned: Object.values(wire?.sources ?? {})
@@ -452,7 +449,7 @@ describe("persist-not-materializable: a real package load", () => {
       "fails, with each finding's line in the error, for every malformed case",
       async () => {
          const { restore } = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on" },
+            env: {},
          });
          // The load worker reads its settings when it starts.
          await __setPackageLoadPoolForTests(new PackageLoadPool(1));

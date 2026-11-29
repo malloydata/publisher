@@ -89,7 +89,7 @@ source: k is raw extend {
 ];
 
 describe("a gated base's storage= rollup the plan lists, the build builds", () => {
-   const packages = planPackages({ PERSIST_STORAGE_MODE: "on" });
+   const packages = planPackages();
    for (const [label, model] of BUILT) {
       it(label, async () => {
          const { c } = await packages.plan(`${HEAD}${model}\n`);
@@ -100,7 +100,7 @@ describe("a gated base's storage= rollup the plan lists, the build builds", () =
 });
 
 describe("a gated base's storage= rollup the plan refuses, the build refuses", () => {
-   const packages = planPackages({ PERSIST_STORAGE_MODE: "on" });
+   const packages = planPackages();
 
    it("a gate column off the grain", async () => {
       const { c } = await packages.plan(

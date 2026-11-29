@@ -15,9 +15,9 @@
  *
  * Every query, for every caller, must answer exactly as live (the same rows,
  * or the same denial), and the admitted callers' answers must come from the
- * rollup. With the gated-sources switch off, an inherited gate's rollup is
- * refused at plan; with it on, it is built and served. A gate column off the
- * grain is refused at plan on both.
+ * rollup. An inherited gate's rollup is refused at plan (gated-source
+ * serving beyond a table's own gate is off, and no longer a setting), and
+ * answered live. A gate column off the grain is refused at plan too.
  */
 
 import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
@@ -201,10 +201,7 @@ describe.skipIf(process.platform === "win32")(
 
       beforeEach(async () => {
          restore = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
-            },
+            env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
          }).restore;
          await __setPackageLoadPoolForTests(null);
          const storage = await openTempStorage("storage-gated-rollup-", {
@@ -497,14 +494,10 @@ source: x_r2 is redef extend {
          "missing given": undefined,
       };
 
-      for (const gatedSources of [false, true]) {
-         it(`every caller answers as live, gated sources ${gatedSources ? "on" : "off"}`, async () => {
+      {
+         it("every caller answers as live, an inherited gate's rollup refused", async () => {
             const r = installSettings({
-               env: {
-                  PERSIST_STORAGE_MODE: "on",
-                  PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
-                  PUBLISHER_MATERIALIZE_GATED_SOURCES: String(gatedSources),
-               },
+               env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
             }).restore;
             try {
                await setUp({ "m.malloy": MODEL, "x.malloy": CROSS_FILE });
@@ -514,19 +507,16 @@ source: x_r2 is redef extend {
                const refused = Object.values(plan.refusedSources ?? {}).map(
                   (s) => s.name,
                );
-               // The gate column off the grain is refused at plan on both.
+               // The gate column off the grain is refused at plan.
                expect(refused).toContain("by_cat_only.total");
                expect(planned.some((n) => n.startsWith("by_cat_only__"))).toBe(
                   false,
                );
-               // An inherited gate's rollup: refused at plan with the switch
-               // off, planned with it on.
-               expect(refused.includes("by_inherited.total")).toBe(
-                  !gatedSources,
-               );
+               // An inherited gate's rollup: refused at plan.
+               expect(refused).toContain("by_inherited.total");
                expect(
                   planned.some((n) => n.startsWith("by_inherited__rollup__")),
-               ).toBe(gatedSources);
+               ).toBe(false);
                expect(
                   planned.some((n) => n.startsWith("by_region__rollup__")),
                ).toBe(true);
@@ -540,13 +530,8 @@ source: x_r2 is redef extend {
 
                const m = await build();
                expect(m.status).toBe("MANIFEST_FILE_READY");
-               // One table per address: by_region's and by_inherited's
-               // rollups have the same SQL, so one entry holds both when both
-               // are planned.
                expect(
-                  entriesOf(m).some((n) =>
-                     /^(by_region|by_inherited)__rollup__/.test(n),
-                  ),
+                  entriesOf(m).some((n) => /^by_region__rollup__/.test(n)),
                ).toBe(true);
 
                const fromRollup = new Set<string>();
@@ -584,11 +569,6 @@ source: x_r2 is redef extend {
                   expect(fromRollup, caller).toContain(
                      `${caller}|${byCategory("lock_ext")}`,
                   );
-                  if (gatedSources) {
-                     expect(fromRollup, caller).toContain(
-                        `${caller}|${byCategory("lock_inherited")}`,
-                     );
-                  }
                }
                for (const denied of ["missing given|", "the lock refuses|"]) {
                   expect(
@@ -609,10 +589,10 @@ source: x_r2 is redef extend {
                      expect(fromRollup.has(`${caller}|${q}`), q).toBe(false);
                   }
                }
-               // by_inherited is read from the rollup only with the switch on.
+               // by_inherited is never read from a rollup: answered live.
                expect(
                   [...fromRollup].some((k) => k.includes("by_inherited")),
-               ).toBe(gatedSources);
+               ).toBe(false);
                expect(
                   [...fromRollup].some((k) => k.includes("by_cat_only")),
                ).toBe(false);

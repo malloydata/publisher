@@ -86,9 +86,7 @@ query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
    });
 
    it("is offered for a storage= view over a database table, whose build runs in the warehouse", async () => {
-      packages.settings({
-         PERSIST_STORAGE_MODE: "on",
-      });
+      packages.settings({});
       const { c } = await packages.plan({
          "m.malloy": `${RAW}
 #@ persist storage="lake"
@@ -283,9 +281,7 @@ query: q2 is s -> { timezone: 'America/New_York'; group_by: cat; aggregate: tota
    });
 
    it("decides each view alone: a storage= view first on the same source leaves a database view over the table", async () => {
-      packages.settings({
-         PERSIST_STORAGE_MODE: "on",
-      });
+      packages.settings({});
       const { c } = await packages.plan({
          "m.malloy": `${RAW}
 #(materialize)

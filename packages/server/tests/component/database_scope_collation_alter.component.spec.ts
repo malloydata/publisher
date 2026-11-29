@@ -274,7 +274,6 @@ for (const tier of tiers) {
       beforeAll(async () => {
          restore = installSettings({
             env: {
-               PERSIST_STORAGE_MODE: "off",
                PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
             },
          }).restore;
@@ -451,9 +450,7 @@ source: comp_x is compose(cm_a, cm_b) extend { where: category = 'books' }
       const live = new Map<string, unknown>();
       beforeAll(async () => {
          restore = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: "off",
-            },
+            env: {},
          }).restore;
          await freshLoadPool();
          const w = await postgresWarehouse([CI]);

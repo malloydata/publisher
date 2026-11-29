@@ -177,9 +177,7 @@ describe.skipIf(!url)("tables of packages that share a schema", () => {
       }));
       server = await spawnServer({
          config: { frozenConfig: false, environments },
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-         },
+         env: {},
       });
       await server.waitUntilServing();
    });

@@ -447,8 +447,6 @@ export const PERSIST_QUERY_UNPARSEABLE_CODE = "persist-query-unparseable";
 /** Two sources an author's `name=` puts on one table. */
 export const MATERIALIZATION_TABLE_COLLISION_CODE =
    "materialization-table-collision";
-/** A storage source the deployment's `PERSIST_STORAGE_MODE` does not honour. */
-export const MATERIALIZATION_STORAGE_MODE_CODE = "materialization-storage-mode";
 /** A misspelled materialization route or directive (`#(materialise)`). */
 export const MATERIALIZATION_NEAR_MISS_CODE = "materialization-near-miss";
 /** A valid `#@ persist` source Publisher refuses alone. */

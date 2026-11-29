@@ -96,7 +96,6 @@ async function planText(model: string): Promise<string> {
          await packages.create({ "model.malloy": model }),
       );
       return loadGateText(outcome, {
-         enforceCollisions: true,
          versionScoped: false,
       });
    } finally {

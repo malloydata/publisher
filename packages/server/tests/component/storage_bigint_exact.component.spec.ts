@@ -352,7 +352,6 @@ describe.skipIf(process.platform === "win32")(
       beforeAll(async () => {
          restore = installSettings({
             env: {
-               PERSIST_STORAGE_MODE: "on",
                // The `warehouse` DuckDB connection needs a setupSQL or an
                // attached database to be valid; a no-op setupSQL is enough.
                PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",

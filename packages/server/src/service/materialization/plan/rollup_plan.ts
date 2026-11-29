@@ -223,8 +223,7 @@ export interface ParentKeyNeed {
 /**
  * Whether a rollup at `placement` over a gated base may be read past its
  * base's gate (and so is worth building), by the gate policy: on either
- * tier, under `materialize.gatedSources` or, with it off, under own-gate
- * keeping when every gate is the base's `own`, or a lock reading no row field.
+ * tier, under own-gate keeping (gated sources stay off) when every gate is the base's `own`, or a lock reading no row field.
  */
 function rollupsServeGatedBases(
    placement: { storage?: string },
@@ -1299,7 +1298,7 @@ function declarationRefusal(
       return unservable(
          gate.reason.base,
          decl,
-         `the source's row-level gate (\`#(access_filter)\` or \`#(authorize)\`) ${notOwnGate(gate)}, and a rollup keeps only its base's own gate unless PUBLISHER_MATERIALIZE_GATED_SOURCES is on, so its table would cost a build no query reads`,
+         `the source's row-level gate (\`#(access_filter)\` or \`#(authorize)\`) ${notOwnGate(gate)}, and a rollup keeps only its base's own gate, so its table would cost a build no query reads`,
       );
    }
    // A gate on a source the base joins is not the base's to graft: the
@@ -1816,6 +1815,21 @@ function reaggregateOf(leaf: AggregateLeaf | undefined): Reaggregate {
 }
 
 /**
+ * Whether field `id` of a source reads through a join (`joinUsage`, the
+ * source map's `fieldJoinsOf`): a joined source's value, a nested one, or one
+ * whose reach is unknown. The judgement of a gate field computed through a
+ * join, which a rollup's grain cannot keep.
+ */
+function fieldReadsThroughJoin(
+   id: string,
+   joinUsage: ReturnType<SourceMap["fieldJoinsOf"]>,
+): boolean {
+   if (!joinUsage.has(id)) return false;
+   const usage = joinUsage.get(id);
+   return usage === undefined || usage.nested || usage.joins.size > 0;
+}
+
+/**
  * The base's field names its row-level gates read, as the governor walks
  * them (`collectEntryPointGates`: own, inherited, a derivation's base), so
  * the build and the read-time proof walk the same gates. `unkeepable` holds
@@ -1890,12 +1904,11 @@ function gateFieldNames(
          for (const id of malloyIdentifiers(expr)) {
             const f = byName.get(id);
             if (!f) continue;
-            const usage = joinUsage.get(id);
-            const throughJoin =
-               joinUsage.has(id) &&
-               (usage === undefined || usage.nested || usage.joins.size > 0);
-            if (isDimension(f) && !throughJoin) dimensions.add(id);
-            else unkeepable.add(id);
+            if (isDimension(f) && !fieldReadsThroughJoin(id, joinUsage)) {
+               dimensions.add(id);
+            } else {
+               unkeepable.add(id);
+            }
          }
       }
    }

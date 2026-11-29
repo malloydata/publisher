@@ -336,8 +336,9 @@ stream in batches:
 - `Idempotency-Key` (optional, at most 255 characters) makes the retry of a load that committed safe even
   after other loads committed. A load that repeats a key an earlier committed load of this table was sent
   under, with the same body (`key` and `objects` in the order sent), writes nothing and answers that
-  load's `201`, `Location` and body again, after flushing any rows the table holds inlined (so a retry
-  still heals a load that failed after its commit). The same key with a different body is `409
+  load's `201`, `Location` and body again, after checking that the files the load wrote are still in
+  storage and flushing any rows the table holds inlined (so a retry still heals a load that failed
+  after its commit; if the files are gone it answers `424 LOAD_FILES_LOST`, below). The same key with a different body is `409
   IDEMPOTENCY_KEY_REUSED`. A key belongs to its table and does not outlive a table DELETE or a PUT that
   replaces it; the server keeps only its SHA-256.
   The key replays a load that committed, for as long as its snapshot is kept. A load that changed nothing
@@ -374,6 +375,24 @@ stream in batches:
   unnoticed but does not close it. The lock is a session advisory lock, so the catalog database
   connection must be a session-mode one: a transaction-mode pooler such as PgBouncer does not hold it,
   and two loads of a table could then run together.
+- A load first ends any connection an earlier load of the table left open on the catalog database
+  (`pg_terminate_backend(pid, timeout)`, found by the `application_name` Publisher gives each table's
+  load sessions), so a commit that was in doubt is final before the load reads. One that will not end
+  is `503 LOAD_BUSY`: retry. This needs **PostgreSQL 14 or later** for the catalog database, and the lock's
+  connection and the DuckLake connection to log in as the same role. Publisher sets the
+  `application_name` of every catalog session it opens for the admin API (an `application_name` in
+  `catalogDatabase` is replaced), so a pooler between Publisher and the catalog database must not
+  rewrite it (PgBouncer's `application_name_add_host`, for one).
+- A retry after a `500` is safe: a load never commits its rows twice, even when the reply to its commit
+  was lost and the retry arrives while that commit is still in doubt. A load whose commit or flush may
+  have gone through answers by what committed. The commit's reply being lost has a known cost: DuckLake
+  then deletes the files the commit wrote (DuckLake issue 1985) although the catalog database kept the
+  snapshot, so the table reads nothing but an error. That is `424 LOAD_FILES_LOST`, with the `id` and
+  `snapshotId` of the load that committed in `detail` when known, and so is every later load of the
+  table, and a retry with the same `Idempotency-Key`, until the table is rebuilt: `DELETE` it, then load
+  it again from its sources (a retry does not cure it). `GET …/loads/{id}` still shows that load as committed. Do not expire
+  snapshots before its `snapshotId` until the rebuild. Any other failure after a commit that cannot be
+  confirmed is a plain `500`, which a retry handles.
 - The load reads the table inside the transaction that writes it, so a load that races a table PUT or
   DELETE of the same table (or a schema drop) on another replica is refused when it commits, `409
   LOAD_CONFLICT`: nothing is written, retry. A schema dropped before that transaction begins is a `404

@@ -282,10 +282,7 @@ for (const g3 of G3_CASES) {
    describe(`served copy on the load worker: G3 gates [${g3.name}]`, () => {
       it("grafts each caller's gate as the main thread's copy does", async () => {
          const restore = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-            },
+            env: {},
          }).restore;
          await freshLoadPool();
          const loader = await loadFixture({

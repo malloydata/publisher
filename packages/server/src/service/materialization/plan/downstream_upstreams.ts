@@ -87,9 +87,7 @@ export function reachedSourceIDsOf(
  * `#(materialize)`, in sourceID order, with the destination its own notes
  * place it in (`tableOwnerOf`). A `#@ persist` on a source that is not
  * query-shaped builds no table, so it is no upstream; a `.sql()` source is
- * query-shaped, and is one. Read from the declaration alone, whatever
- * `PERSIST_STORAGE_MODE` says: with `storage=` off such a source has no
- * table at all, and a downstream refused over it is answered live too.
+ * query-shaped, and is one. Read from the declaration alone.
  */
 export function reachedUpstreams(
    root: unknown,

@@ -17,8 +17,6 @@ own scope, so `q`, which the file does not export, plans beside `r`.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.uxp_orders
 
 | order_id:int | region:text | order_date:date | amount:num |

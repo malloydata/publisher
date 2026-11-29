@@ -25,10 +25,7 @@ import { tmpdir } from "os";
 import path from "path";
 import { SingleConnectionRuntime } from "@malloydata/malloy";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import {
-   installSettings,
-   useMaterializationOn,
-} from "../../../src/test_helpers/settings_env";
+import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    rerootDeclaration,
    typeDeclaration,
@@ -166,7 +163,6 @@ ${measures}
 
 describe("R4: a path of join_manys and more than one join_many, served flat from one pair table, answer equal to live", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": model },
@@ -546,7 +542,6 @@ describe("R4: the pair-layout guards, mutated", () => {
    let fixture: R4Fixture;
    let duckdb: DuckDBConnection;
    let dir: string;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": model },
@@ -1077,15 +1072,14 @@ source: one_hop is duckdb.table('orders') extend {
 }
 `;
 
+// A gated storage= table is read past its gate only when the bind marks it,
+// which this harness does not run: every answer here is live's.
 describe("R4: row-level gates on multi-join and multi-hop pair sources", () => {
    let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-         },
+         env: {},
       }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": gatedModel },
@@ -1105,72 +1099,62 @@ describe("R4: row-level gates on multi-join and multi-hop pair sources", () => {
          "a parent gate, the path's block",
          "run: by_cat -> { group_by: cat; aggregate: order_n, amt_sum, opt_n, extra_sum }",
          { C: "a" },
-         true,
       ],
       [
          "a parent gate, the path's middle level",
          "run: by_cat -> { group_by: cat; aggregate: order_n, item_n }",
          { C: "a" },
-         true,
       ],
       [
          "a parent gate, the other block",
          "run: by_cat -> { group_by: cat; aggregate: order_n, pay_n, paid_sum }",
          { C: "b" },
-         true,
       ],
       [
          "a middle gate, leaf measures",
          "run: by_color -> { group_by: cat; aggregate: opt_n, extra_sum }",
          { K: "red" },
-         true,
       ],
       [
          "a middle gate, middle measures",
          "run: by_color -> { group_by: cat; aggregate: item_n, price_sum }",
          { K: "red" },
-         true,
       ],
       [
          "a middle gate, a parent measure (filtered by a level below it)",
          "run: by_color -> { group_by: cat; aggregate: order_n, opt_n }",
          { K: "red" },
-         false,
       ],
       [
          "a gate on one block's join, that block's measures",
          "run: by_method -> { group_by: cat; aggregate: pay_n, paid_sum }",
          { M: "card" },
-         true,
       ],
       [
          "a gate on one block's join, a parent measure",
          "run: by_method -> { group_by: cat; aggregate: order_n, pay_n }",
          { M: "card" },
-         false,
       ],
       [
          "a gate on one block's join, the other block's measures (it fans out that block's rows)",
          "run: by_method -> { group_by: cat; aggregate: opt_n, extra_sum }",
          { M: "card" },
-         false,
       ],
       [
          "a gate through a join_many the pair table does not inline (it fans out the pair rows)",
          "run: one_hop -> { group_by: cat; aggregate: pay_n, paid_sum }",
          { K: "red" },
-         false,
       ],
    ] as const;
-   for (const [name, malloy, givens, servedHere] of cases) {
-      it(`${servedHere ? "serves" : "answers live"}: ${name}`, async () => {
+   for (const [name, malloy, givens] of cases) {
+      it(`answers live: ${name}`, async () => {
          const run = await fixture.run({
             name,
             malloy,
             givens,
-            ...(servedHere ? {} : { expectLive: true }),
+            expectLive: true,
          });
-         expectPairServedVia(run, PATH_COUNTS, servedHere);
+         expect(run.servedVia).toBeUndefined();
          expect(run.live.length).toBeGreaterThan(0);
          expect(rowDifference(run.live, run.served)).toBeUndefined();
       });
@@ -1227,7 +1211,6 @@ const keySeeds = {
 for (const [label, overrides] of Object.entries(keySeeds)) {
    describe(`R4: a pair table over ${label} is not built, and answers live`, () => {
       let fixture: R4Fixture;
-      useMaterializationOn();
       beforeAll(async () => {
          const replaced = new Set(overrides.map((sql) => sql.split(" ")[2]));
          fixture = await buildScenario({
@@ -1280,7 +1263,6 @@ for (const [label, overrides] of Object.entries(keySeeds)) {
 // column to it, and a key past 2^53 would be stored rounded.
 describe("R4: a block table keeps each column's own type across the union", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": keyModel },
@@ -1382,10 +1364,7 @@ describe("R4: a join_many reached through a join_one, beside a pair table", () =
    let fixture: R4Fixture;
    beforeAll(async () => {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-         },
+         env: {},
       }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": fanOutModel },

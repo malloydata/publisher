@@ -80,7 +80,7 @@ source: gated_entry is open_storage extend {}
 const packages = tempBuildPlanPackages();
 let restore: () => void = () => {};
 beforeEach(() => {
-   restore = installSettings({ env: { PERSIST_STORAGE_MODE: "on" } }).restore;
+   restore = installSettings({ env: {} }).restore;
 });
 afterEach(async () => {
    restore();

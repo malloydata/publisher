@@ -33,7 +33,6 @@ import {
    materializes,
    releasingEach,
 } from "../../../test_helpers/persist_corpus";
-import { useMaterializationOn } from "../../../test_helpers/settings_env";
 
 const GOLDENS = path.resolve(
    import.meta.dir,
@@ -42,11 +41,11 @@ const GOLDENS = path.resolve(
 
 /**
  * The scenarios the design names as the corpus's chained persist cases
- * whose chain is in the plan. Two more it names, 73 and 91, chain only at
- * run time (one planned source, or two with no build edge between them), so
- * only a real build shows their chain.
+ * whose chain is in the plan. One more it names, 91, chains only at run
+ * time (two planned sources with no build edge between them), so only a
+ * real build shows its chain.
  */
-const NAMED_CHAINS = [11, 54, 71, 72, 74, 85, 95, 96, 101, 106, 107, 114];
+const NAMED_CHAINS = [11, 54, 85, 95, 96, 101, 106, 107, 114];
 
 /** One chained source as a golden records it. */
 interface RecordedChain {
@@ -121,7 +120,7 @@ function recordedChains(stem: string): Map<string, RecordedChain> {
 }
 
 /** How many chained persist sources the goldens record today. */
-const RECORDED_CHAINS = 43;
+const RECORDED_CHAINS = 40;
 
 /**
  * Every chained `persist` source the goldens record, as `<stem> <sourceID>`:
@@ -157,7 +156,6 @@ function recordedPersistChains(): Map<string, RecordedChain> {
 }
 
 afterAll(closeCorpus);
-useMaterializationOn();
 
 describe("#@ persist chained-build parity over the hammer corpus", () => {
    it(
