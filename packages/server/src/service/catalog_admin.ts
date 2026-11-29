@@ -775,6 +775,7 @@ export class CatalogAdmin {
       table: string,
    ): Promise<void> {
       refuseUnderSimulation("dropping a catalog table");
+      attachableCatalogName(name, "catalog");
       identifier(schema, "schema");
       identifier(table, "table");
       const owner = await this.withCatalogDatabase(async (pg) => {
@@ -1054,7 +1055,7 @@ export class CatalogAdmin {
       { load: Load; created: true } | { load: LoadNoOp; created: false }
    > {
       refuseUnderSimulation("loading a catalog table");
-      identifier(name, "catalog");
+      attachableCatalogName(name, "catalog");
       identifier(schema, "schema");
       identifier(table, "table");
       refuseReserved(schema, TABLE_SCHEMA_HINT);
@@ -1592,7 +1593,7 @@ export class CatalogAdmin {
       pg: (sql: string) => Promise<Record<string, unknown>[]>,
       name: string,
    ): Promise<void> {
-      identifier(name, "catalog");
+      attachableCatalogName(name, "catalog");
       if (!(await this.catalogExists(pg, name))) throw notFound(name);
    }
 
