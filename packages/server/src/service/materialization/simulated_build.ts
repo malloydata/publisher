@@ -724,11 +724,11 @@ interface UpstreamRelation {
  * (`refuseOverMissingUpstreams`). A database build renders strictly, so a
  * database upstream it reads must have its table, and a `storage=` build is
  * refused when a persisted upstream it reads (the ones it stacks on,
- * `buildDownstreamViaParents`) is not in its manifest. A database build's
- * warehouse SQL inlines a `storage=` upstream (as {@link renderedSQL} does,
- * with only the database tables in its manifest), so that edge is left out
- * here; `buildReadsTable`'s render holds every upstream's table, so it
- * cannot say so.
+ * `buildDownstreamViaParents`) is not in its manifest. A database table's
+ * edge to a `storage=` upstream is left out without a render: the plan
+ * already refuses any database build that reads a `storage=` upstream's
+ * table (`refuseAcrossPlacements`), so such an edge that survives to a run
+ * is unread, and skipping it only saves asking.
  *
  * A persisted view's or a rollup's edges (`withDownstreamEdges`) only order
  * the run: without an over-stored build, its SQL reads the warehouse.
