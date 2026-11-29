@@ -43,6 +43,7 @@ import { readOneTable } from "./database_column_read";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import {
    builtCollationIdentityReads,
+   describedNativeTypeReads,
    liveCollationReads,
    readsCollations,
 } from "./warehouse_sql";
@@ -339,6 +340,29 @@ export function liveCollationsOf(
       }
       return liveCollations(connection, sql, columns, failsEveryRetry);
    };
+}
+
+/**
+ * The native type of each of `columns` of `sql`, read without running it
+ * (`describedNativeTypeReads`): what a simulated table's columns hold.
+ * Undefined when the dialect's are not read this way; throws when the read
+ * fails, for the caller to note.
+ */
+export async function describedNativeTypes(
+   connection: ReadConnection,
+   sql: string,
+   columns: readonly string[],
+   abortSignal?: AbortSignal,
+): Promise<Map<string, string> | undefined> {
+   const read = describedNativeTypeReads(connection.dialectName, sql, columns);
+   if (!read) return undefined;
+   const result = await runAsInternalStatement(read.statement, () =>
+      connection.runSQL(read.statement, {
+         rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
+         ...(abortSignal ? { abortSignal } : {}),
+      }),
+   );
+   return read.typesOf(result.rows as Record<string, unknown>[]);
 }
 
 /**

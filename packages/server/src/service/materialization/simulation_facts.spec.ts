@@ -12,7 +12,7 @@ import { describe, expect, it } from "bun:test";
 import { testFilePath, testSourceID } from "../../test_helpers/test_file_url";
 import type { RunPlan } from "./run/run_plan";
 import { SimulationCache } from "./simulated_build";
-import { predictKeys, simulationFacts } from "./simulation_facts";
+import { predictKeys, ReadBudget, simulationFacts } from "./simulation_facts";
 
 const TABLE = {
    address: "addr-1",
@@ -21,7 +21,9 @@ const TABLE = {
    tier: "storage" as const,
    connectionName: "warehouse",
    dialect: "postgres",
-   buildSQL: "SELECT id, region FROM orders",
+   buildSQL: 'SELECT id, region FROM "pkg__orders_up"',
+   // Its reads are over the SQL with every stored upstream inlined.
+   readSQL: "SELECT id, region FROM orders",
    columns: [
       {
          name: "id",
@@ -49,9 +51,11 @@ function connection(answer: (sql: string) => Record<string, unknown>[]) {
       statements,
       connection: {
          dialectName: "postgres",
+         // As Malloy's Postgres driver answers: each row is its `row` column.
          runSQL: async (sql: string) => {
             statements.push(sql);
-            return { rows: answer(sql), totalRows: 1 };
+            const rows = /AS "row"/.test(sql) ? answer(sql) : [undefined];
+            return { rows, totalRows: 1 };
          },
       },
    };
@@ -70,6 +74,7 @@ const context = (cache = new SimulationCache()) => ({
    packagePath: testFilePath("pkg"),
    cache,
    note: () => {},
+   budget: new ReadBudget(60_000, 15_000),
 });
 
 describe("a predicted key check", () => {
@@ -95,7 +100,7 @@ describe("a predicted key check", () => {
          },
       ]);
       expect(c.statements).toEqual([
-         "SELECT COUNT(*) AS found FROM (\nSELECT region FROM t GROUP BY 1 HAVING count(*) > 1 LIMIT 1\n) AS key_check",
+         'SELECT row_to_json(__p) AS "row" FROM (SELECT COUNT(*) AS found FROM (\nSELECT region FROM t GROUP BY 1 HAVING count(*) > 1 LIMIT 1\n) AS key_check) AS __p',
       ]);
    });
 
@@ -113,8 +118,9 @@ describe("a predicted key check", () => {
             counts: { rows: 3, distinct: 2 },
          },
       ]);
+      // Over the inlined SQL, never the name the build would write.
       expect(c.statements[0]).toBe(
-         'SELECT COUNT(*) AS row_count, COUNT(DISTINCT "id") AS distinct_count FROM (\nSELECT id, region FROM orders\n) AS key_rows',
+         'SELECT row_to_json(__p) AS "row" FROM (SELECT COUNT(*) AS row_count, COUNT(DISTINCT "id") AS distinct_count FROM (\nSELECT id, region FROM orders\n) AS key_rows) AS __p',
       );
    });
 
@@ -147,7 +153,7 @@ describe("a predicted key check", () => {
          ),
          { ...context(), note: (n: unknown) => notes.push(n) },
       );
-      expect(keys).toEqual([]);
+      expect(keys).toEqual([{ contractKey: "rollup:region", unread: true }]);
       expect(notes).toEqual([
          { step: "key_check", sourceName: "orders", code: expect.any(String) },
       ]);
@@ -161,6 +167,7 @@ describe("a simulated table's facts", () => {
          runPlan: runPlan(c.connection),
          cache: new SimulationCache(),
          note: () => {},
+         budget: new ReadBudget(60_000, 15_000),
       });
       const byFact = new Map(facts.map((f) => [f.fact, f]));
       expect(byFact.get("storedTypes")).toEqual({
@@ -197,10 +204,95 @@ describe("a simulated table's facts", () => {
             runPlan: runPlan(connection(() => []).connection),
             cache: new SimulationCache(),
             note: () => {},
+            budget: new ReadBudget(60_000, 15_000),
          },
       );
       expect(facts.find((f) => f.fact === "collation")?.basis).toBe(
          "not_knowable_locally",
       );
+   });
+});
+
+describe("a simulation's reads", () => {
+   it("run out of time, and their key stays not knowable, with a note", async () => {
+      const notes: unknown[] = [];
+      const keys = await predictKeys(
+         { ...TABLE, tier: "database" },
+         runPlan(
+            {
+               dialectName: "postgres",
+               runSQL: () => new Promise(() => {}),
+            },
+            { rollup: { keyCheck: { keyColumn: "region", sql: "SELECT 1" } } },
+         ),
+         {
+            ...context(),
+            note: (n: unknown) => notes.push(n),
+            budget: new ReadBudget(60_000, 20),
+         },
+      );
+      expect(keys).toEqual([{ contractKey: "rollup:region", unread: true }]);
+      expect(notes).toEqual([
+         { step: "key_check", sourceName: "orders", code: "timed_out" },
+      ]);
+      const facts = await simulationFacts(TABLE, {} as never, keys, {
+         runPlan: runPlan(connection(() => []).connection),
+         cache: new SimulationCache(),
+         note: () => {},
+         budget: new ReadBudget(60_000, 15_000),
+      });
+      expect(facts.find((f) => f.fact === "keyUniqueness")?.basis).toBe(
+         "not_knowable_locally",
+      );
+   });
+
+   it("stop once the budget is spent, reading nothing more", async () => {
+      const budget = new ReadBudget(0, 15_000);
+      let ran = false;
+      expect(
+         await budget.run(async () => {
+            ran = true;
+         }),
+      ).toEqual({ timedOut: true });
+      expect(ran).toBe(false);
+   });
+
+   it("say a string whose collation did not read is not knowable, apart from the ones that did", async () => {
+      const facts = await simulationFacts(
+         {
+            ...TABLE,
+            columns: [
+               ...TABLE.columns,
+               {
+                  name: "city",
+                  type: "VARCHAR",
+                  nativeType: "VARCHAR",
+                  declaredType: "string",
+                  isString: true,
+               },
+            ],
+         },
+         {} as never,
+         [],
+         {
+            runPlan: runPlan(connection(() => []).connection),
+            cache: new SimulationCache(),
+            note: () => {},
+            budget: new ReadBudget(60_000, 15_000),
+         },
+      );
+      expect(facts.filter((f) => f.fact === "collation")).toEqual([
+         {
+            fact: "collation",
+            value: "binary: region",
+            basis: "exact",
+            method: "build_sql",
+         },
+         {
+            fact: "collation",
+            value: "unread: city",
+            basis: "not_knowable_locally",
+         },
+      ]);
    });
 });

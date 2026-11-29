@@ -49,6 +49,7 @@ import type { RunPlan } from "./run/run_plan";
 import { readTableStats, type TableStats } from "./run/table_metadata_read";
 import type { Collation } from "./domain/collation";
 import type { PredictedColumn, PredictionMethod } from "./simulated_columns";
+import { probeSelect } from "./run/warehouse_sql";
 import { fromSubselect } from "./subselect";
 import { packageRelativeSourceID } from "./text/read_text";
 
@@ -63,6 +64,12 @@ interface PredictedTable {
    connectionName: string;
    dialect: string;
    buildSQL: string;
+   /**
+    * The SQL its reads are made over: the build SQL with every stored
+    * upstream inlined, so no read reaches a table at a name the build would
+    * write (one simulation never creates, or an earlier local run's).
+    */
+   readSQL: string;
    columns: readonly PredictedColumn[];
    method: PredictionMethod;
    /** Each string column's live collation, when the build SQL's were read. */
@@ -87,6 +94,54 @@ export interface SimulationNote {
 /** Where a simulation's notes go. */
 type Note = (note: SimulationNote) => void;
 
+/** A read that ran out of time: its fact is not knowable locally. */
+export const TIMED_OUT = "timed_out";
+
+/** A bounded read's answer, or that it ran out of time. */
+type Bounded<T> = { value: T } | { timedOut: true };
+
+/**
+ * The time a simulation's warehouse reads may take: each read at most
+ * `perReadMs`, all of them together at most `totalMs`, so a reload (which
+ * reads every table again) never holds a package load past the budget. A
+ * read past its time is aborted where its driver takes a signal, and answers
+ * `timedOut`, never an error.
+ */
+export class ReadBudget {
+   private readonly deadline: number;
+
+   constructor(
+      totalMs: number,
+      private readonly perReadMs: number,
+   ) {
+      this.deadline = Date.now() + totalMs;
+   }
+
+   async run<T>(
+      read: (signal: AbortSignal) => Promise<T>,
+   ): Promise<Bounded<T>> {
+      const left = Math.min(this.perReadMs, this.deadline - Date.now());
+      if (left <= 0) return { timedOut: true };
+      const abort = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<Bounded<T>>((resolve) => {
+         timer = setTimeout(() => {
+            abort.abort();
+            resolve({ timedOut: true });
+         }, left);
+         (timer as { unref?: () => void }).unref?.();
+      });
+      const answer = read(abort.signal).then((value) => ({ value }));
+      // A read that loses the race may still fail: nobody is waiting on it.
+      answer.catch(() => undefined);
+      try {
+         return await Promise.race([answer, timeout]);
+      } finally {
+         clearTimeout(timer);
+      }
+   }
+}
+
 /** One key check a build of a table would run, as its prediction reads it. */
 interface PlannedKeyCheck {
    /** The name its verdict is recorded under in the contract. */
@@ -109,11 +164,19 @@ interface KeyCount {
 }
 
 /** A predicted key check, with what it counted. */
-export interface PredictedKey {
-   contractKey: string;
-   check: ContractKeyCheck;
-   counts: KeyCount["counts"];
-}
+export type PredictedKey =
+   | {
+        contractKey: string;
+        check: ContractKeyCheck;
+        counts: KeyCount["counts"];
+        unread?: undefined;
+     }
+   | {
+        /** The aggregate did not run, or ran out of time: the key stays unknown. */
+        contractKey: string;
+        unread: true;
+        check?: undefined;
+     };
 
 /** The rollup plan's checks a build runs over the rollup's base. */
 function rollupChecks(
@@ -208,20 +271,30 @@ function plannedKeyChecks(
          ),
          level: "stored",
          keyColumn: storedKey,
-         sql: table.buildSQL,
+         sql: table.readSQL,
          form: "rows",
       });
    }
    return out;
 }
 
-/** The one aggregate a key prediction runs: counts, never a key value. */
+/**
+ * The one aggregate a key prediction runs: counts, never a key value,
+ * wrapped so every driver hands its columns back by name
+ * ({@link probeSelect}: Postgres's driver keeps only a `row` column).
+ */
 function countSQL(check: PlannedKeyCheck, dialect: string): string {
    if (check.form === "check") {
-      return `SELECT COUNT(*) AS found ${fromSubselect(check.sql, "key_check")}`;
+      return probeSelect(
+         dialect,
+         `SELECT COUNT(*) AS found ${fromSubselect(check.sql, "key_check")}`,
+      );
    }
    const key = quoteIdentifier(check.keyColumn, dialect);
-   return `SELECT COUNT(*) AS row_count, COUNT(DISTINCT ${key}) AS distinct_count ${fromSubselect(check.sql, "key_rows")}`;
+   return probeSelect(
+      dialect,
+      `SELECT COUNT(*) AS row_count, COUNT(DISTINCT ${key}) AS distinct_count ${fromSubselect(check.sql, "key_rows")}`,
+   );
 }
 
 /** A row's number in `column`, read case-blind (a warehouse may fold it). */
@@ -235,16 +308,24 @@ function numberIn(row: Record<string, unknown>, column: string): number {
    return n;
 }
 
-/** What one key prediction counted, or undefined when it could not run. */
+/** What one key prediction counted, or why it did not. */
 async function countKey(
    check: PlannedKeyCheck,
    connection: MalloyConnection,
+   budget: ReadBudget,
    failed: (code: string) => void,
-): Promise<KeyCount | undefined> {
+): Promise<KeyCount | "unread"> {
    try {
-      const result = await connection.runSQL(
-         countSQL(check, connection.dialectName),
+      const bounded = await budget.run((abortSignal) =>
+         connection.runSQL(countSQL(check, connection.dialectName), {
+            abortSignal,
+         }),
       );
+      if ("timedOut" in bounded) {
+         failed(TIMED_OUT);
+         return "unread";
+      }
+      const result = bounded.value;
       const row = (result.rows[0] ?? {}) as Record<string, unknown>;
       if (check.form === "check") {
          const found = numberIn(row, "found");
@@ -255,7 +336,7 @@ async function countKey(
       return { unique: rows === distinct, counts: { rows, distinct } };
    } catch (err) {
       failed(errorCodeOf(err));
-      return undefined;
+      return "unread";
    }
 }
 
@@ -267,7 +348,12 @@ async function countKey(
 export async function predictKeys(
    table: PredictedTable,
    runPlan: RunPlan,
-   context: { packagePath: string; cache: Memo; note: Note },
+   context: {
+      packagePath: string;
+      cache: Memo;
+      note: Note;
+      budget: ReadBudget;
+   },
 ): Promise<PredictedKey[]> {
    const out: PredictedKey[] = [];
    for (const check of plannedKeyChecks(table, runPlan, context.packagePath)) {
@@ -279,7 +365,7 @@ export async function predictKeys(
       const counted = await context.cache.memo(
          `key\u0000${address}\u0000${check.contractKey}\u0000${check.sql}`,
          () =>
-            countKey(check, connection, (code) =>
+            countKey(check, connection, context.budget, (code) =>
                context.note({
                   step: "key_check",
                   sourceName: table.sourceName,
@@ -287,12 +373,15 @@ export async function predictKeys(
                }),
             ),
       );
-      if (!counted) continue;
-      out.push({
-         contractKey: check.contractKey,
-         check: { unique: counted.unique, level: check.level },
-         counts: counted.counts,
-      });
+      out.push(
+         counted === "unread"
+            ? { contractKey: check.contractKey, unread: true }
+            : {
+                 contractKey: check.contractKey,
+                 check: { unique: counted.unique, level: check.level },
+                 counts: counted.counts,
+              },
+      );
    }
    return out;
 }
@@ -304,6 +393,7 @@ async function baseTableStats(
    runPlan: RunPlan,
    cache: Memo,
    note: Note,
+   budget: ReadBudget,
 ): Promise<TableStats[] | string> {
    let reads: ReturnType<typeof upstreamTablesOf>;
    try {
@@ -322,11 +412,23 @@ async function baseTableStats(
       const statsKey = upstreamTableKey(read);
       const stats = await cache.memo(`stats\u0000${statsKey}`, async () => {
          try {
-            return await readTableStats({
-               connection,
-               tablePath: read.table,
-               countRows: true,
-            });
+            const bounded = await budget.run((signal) =>
+               readTableStats({
+                  connection,
+                  tablePath: read.table,
+                  countRows: true,
+                  signal,
+               }),
+            );
+            if ("timedOut" in bounded) {
+               note({
+                  step: "stats",
+                  sourceName: table.sourceName,
+                  code: TIMED_OUT,
+               });
+               return undefined;
+            }
+            return bounded.value;
          } catch (err) {
             note({
                step: "stats",
@@ -388,39 +490,69 @@ function storedTypesFact(table: PredictedTable): Fact {
    };
 }
 
-/** The `collation` fact: how the table's strings compare, read off the build SQL. */
-function collationFact(table: PredictedTable): Fact {
+/**
+ * The `collation` facts: how the table's strings compare, read off the build
+ * SQL, `exact` for the columns that read and `not_knowable_locally` for the
+ * ones that did not.
+ */
+function collationFacts(table: PredictedTable): Fact[] {
    const strings = table.columns.filter((c) => c.isString);
    if (strings.length === 0) {
-      return {
-         fact: "collation",
-         value: "no string columns",
-         basis: "exact",
-         method: "build_sql",
-      };
+      return [
+         {
+            fact: "collation",
+            value: "no string columns",
+            basis: "exact",
+            method: "build_sql",
+         },
+      ];
    }
    const read = capabilitiesOf(table.dialect).stringCollation !== undefined;
    if (!read || !table.liveCollations) {
-      return {
-         fact: "collation",
-         value: read
-            ? "the build SQL's collations could not be read"
-            : `collations are not read on ${table.dialect}`,
-         basis: "not_knowable_locally",
-      };
+      return [
+         {
+            fact: "collation",
+            value: read
+               ? "the build SQL's collations could not be read"
+               : `collations are not read on ${table.dialect}`,
+            basis: "not_knowable_locally",
+         },
+      ];
    }
    const byVerdict = new Map<string, string[]>();
+   const unread: string[] = [];
    for (const c of strings) {
-      const verdict = table.liveCollations.get(c.name) ?? "unread";
+      const verdict = table.liveCollations.get(c.name);
+      if (verdict === undefined) {
+         unread.push(c.name);
+         continue;
+      }
       byVerdict.set(verdict, [...(byVerdict.get(verdict) ?? []), c.name]);
    }
-   const value =
-      byVerdict.size === 1 && byVerdict.has("binary")
-         ? "binary"
-         : [...byVerdict]
-              .map(([v, names]) => `${v}: ${names.join(", ")}`)
-              .join("; ");
-   return { fact: "collation", value, basis: "exact", method: "build_sql" };
+   const out: Fact[] = [];
+   if (byVerdict.size > 0) {
+      out.push({
+         fact: "collation",
+         value:
+            byVerdict.size === 1 &&
+            byVerdict.has("binary") &&
+            unread.length === 0
+               ? "binary"
+               : [...byVerdict]
+                    .map(([v, names]) => `${v}: ${names.join(", ")}`)
+                    .join("; "),
+         basis: "exact",
+         method: "build_sql",
+      });
+   }
+   if (unread.length > 0) {
+      out.push({
+         fact: "collation",
+         value: `unread: ${unread.join(", ")}`,
+         basis: "not_knowable_locally",
+      });
+   }
+   return out;
 }
 
 /** The facts only the host knows. */
@@ -452,7 +584,7 @@ export async function simulationFacts(
    table: PredictedTable,
    source: Parameters<typeof upstreamTablesOf>[0],
    keys: readonly PredictedKey[],
-   context: { runPlan: RunPlan; cache: Memo; note: Note },
+   context: { runPlan: RunPlan; cache: Memo; note: Note; budget: ReadBudget },
 ): Promise<Fact[]> {
    const stats = await baseTableStats(
       table,
@@ -460,20 +592,28 @@ export async function simulationFacts(
       context.runPlan,
       context.cache,
       context.note,
+      context.budget,
    );
    const bytes = summedFact("bytes", stats, (s) => s.bytes);
    return [
       storedTypesFact(table),
-      collationFact(table),
+      ...collationFacts(table),
       summedFact("rowCount", stats, (s) => s.rowCount),
       bytes,
       ...keys.map(
-         (k): Fact => ({
-            fact: "keyUniqueness",
-            value: `${k.contractKey}: ${k.check.unique ? "unique" : "repeated"}`,
-            basis: "predicted",
-            method: "aggregate",
-         }),
+         (k): Fact =>
+            k.check
+               ? {
+                    fact: "keyUniqueness",
+                    value: `${k.contractKey}: ${k.check.unique ? "unique" : "repeated"}`,
+                    basis: "predicted",
+                    method: "aggregate",
+                 }
+               : {
+                    fact: "keyUniqueness",
+                    value: `${k.contractKey}: its aggregate could not run, or ran out of time`,
+                    basis: "not_knowable_locally",
+                 },
       ),
       ...HOST_FACTS,
       // What the build reads, as the most it costs.

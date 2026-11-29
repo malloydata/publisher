@@ -73,13 +73,47 @@ function fieldName(f: OutputField): string | undefined {
    return typeof name === "string" && name !== "" ? name : undefined;
 }
 
+/** The native types a prediction reads, by column. */
+interface NativeTypes {
+   /** Each column's type as the warehouse types the build SQL's output. */
+   described?: ReadonlyMap<string, string>;
+   /**
+    * Each column that is a plain copy of a warehouse column: that column's
+    * catalog type, modifier and all (`numeric(10,2)`), which a
+    * `CREATE TABLE AS` keeps.
+    */
+   upstream?: ReadonlyMap<string, { dialect: string; nativeType: string }>;
+}
+
+/** A column's native type as the warehouse typed the output, when it said one. */
+function readNativeTypeOf(
+   f: OutputField,
+   name: string,
+   natives: NativeTypes,
+): string | undefined {
+   const described = natives.described?.get(name);
+   if (described) return described;
+   return typeof f.rawType === "string" && f.rawType !== ""
+      ? f.rawType
+      : undefined;
+}
+
 /**
- * The native type a field's column holds in `dialect`: the type the
- * warehouse described it as when it says one, else the dialect's own
- * spelling of its Malloy type.
+ * The native type a field's column holds in `dialect`: a plain copy's
+ * catalog type, else the type the warehouse typed the build SQL's output
+ * as, else the one Malloy's description names, else the dialect's own
+ * spelling of its Malloy type (which loses a decimal or a float4).
  */
-function nativeTypeOf(f: OutputField, dialect: string): string | undefined {
-   if (typeof f.rawType === "string" && f.rawType !== "") return f.rawType;
+function nativeTypeOf(
+   f: OutputField,
+   name: string,
+   dialect: string,
+   natives: NativeTypes,
+): string | undefined {
+   const upstream = natives.upstream?.get(name);
+   if (upstream && upstream.dialect === dialect) return upstream.nativeType;
+   const read = readNativeTypeOf(f, name, natives);
+   if (read !== undefined) return read;
    try {
       return getDialect(dialect).malloyTypeToSQLType(
          f as Parameters<
@@ -100,6 +134,7 @@ function databaseColumns(
    fields: readonly OutputField[],
    dialect: string,
    declared: ReadonlyMap<string, string>,
+   natives: NativeTypes,
 ): PredictedColumn[] {
    const out: PredictedColumn[] = [];
    for (const f of fields) {
@@ -111,7 +146,8 @@ function databaseColumns(
          timestamptz: true,
       });
       if (!spelled) continue;
-      const nativeType = nativeTypeOf(f, dialect) ?? spelled.type;
+      const nativeType =
+         nativeTypeOf(f, name, dialect, natives) ?? spelled.type;
       out.push({
          name,
          type: spelledNativeType(nativeType, dialect) ?? spelled.type,
@@ -131,8 +167,10 @@ function databaseColumns(
  */
 function storageColumns(
    fields: readonly OutputField[],
+   dialect: string,
    declared: ReadonlyMap<string, string>,
    queryTimezone: string | undefined,
+   natives: NativeTypes,
 ): PredictedColumn[] {
    const out: PredictedColumn[] = [];
    for (const f of fields) {
@@ -145,10 +183,21 @@ function storageColumns(
       });
       if (!spelled) continue;
       const declaredType = declared.get(name) ?? String(f.type ?? "");
-      const cast = keepsWarehouseType(spelled.type, declaredType)
+      // Only a type the warehouse named: a Malloy type's spelling would
+      // lose a decimal's or an integer's width the session reads.
+      const upstream = natives.upstream?.get(name);
+      const native =
+         upstream && upstream.dialect === dialect
+            ? upstream.nativeType
+            : readNativeTypeOf(f, name, natives);
+      const read =
+         (native !== undefined
+            ? destinationTypeOf(native, dialect)
+            : undefined) ?? spelled.type;
+      const cast = keepsWarehouseType(read, declaredType)
          ? undefined
          : buildCastTarget(declaredType, { queryTimezone });
-      const [stored] = storedTypesAsBuilt(cast ?? spelled.type);
+      const [stored] = storedTypesAsBuilt(cast ?? read);
       out.push({
          name,
          type: stored,
@@ -159,6 +208,50 @@ function storageColumns(
    }
    return out;
 }
+
+/**
+ * A warehouse type as a `storage=` build's DuckDB session reads the column:
+ * DuckDB's own as it is; a Postgres type as the scanner reads it, a
+ * `numeric(p,s)` that fits as `DECIMAL(p,s)` and an unconstrained one as the
+ * `DECIMAL(38,s)` a build stores it as (its scale set by the values it reads,
+ * so predicted as 0); undefined for a type with no rule here, which then
+ * reads as its Malloy type's DuckDB spelling.
+ */
+function destinationTypeOf(
+   native: string,
+   dialect: string,
+): string | undefined {
+   if (dialect === STORAGE_DIALECT) return native.toUpperCase();
+   const type = native.trim().toLowerCase();
+   const decimal = /^numeric\((\d+)\s*(?:,\s*(\d+))?\)$/.exec(type);
+   if (decimal) {
+      const precision = Number(decimal[1]);
+      return precision <= 38
+         ? `DECIMAL(${precision},${decimal[2] ?? 0})`
+         : "DECIMAL(38,0)";
+   }
+   return POSTGRES_READ_AS[type.replace(/\(.*\)$/, "")];
+}
+
+/** The Postgres types a DuckDB session reads as another spelling. */
+const POSTGRES_READ_AS: Readonly<Record<string, string>> = {
+   smallint: "SMALLINT",
+   integer: "INTEGER",
+   bigint: "BIGINT",
+   real: "FLOAT",
+   "double precision": "DOUBLE",
+   numeric: "DECIMAL(38,0)",
+   text: "VARCHAR",
+   "character varying": "VARCHAR",
+   character: "VARCHAR",
+   boolean: "BOOLEAN",
+   date: "DATE",
+   "timestamp without time zone": "TIMESTAMP",
+   "timestamp with time zone": "TIMESTAMP WITH TIME ZONE",
+   uuid: "UUID",
+   bytea: "BLOB",
+   interval: "INTERVAL",
+};
 
 /**
  * The columns a simulated build of `fields` predicts, for `tier`. `fields`
@@ -173,13 +266,22 @@ export function predictStoredColumns(args: {
    fields: readonly unknown[];
    declared: ReadonlyMap<string, string>;
    queryTimezone?: string;
+   /** The native types read of the build SQL's output, and the plain copies'. */
+   natives?: NativeTypes;
 }): PredictedColumn[] {
    const fields = args.fields.filter(
       (f): f is OutputField => f !== null && typeof f === "object",
    );
+   const natives = args.natives ?? {};
    return args.tier === "storage"
-      ? storageColumns(fields, args.declared, args.queryTimezone)
-      : databaseColumns(fields, args.dialect, args.declared);
+      ? storageColumns(
+           fields,
+           args.dialect,
+           args.declared,
+           args.queryTimezone,
+           natives,
+        )
+      : databaseColumns(fields, args.dialect, args.declared, natives);
 }
 
 /**

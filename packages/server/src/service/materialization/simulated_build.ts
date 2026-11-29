@@ -39,8 +39,10 @@ import { upstreamTypesOf } from "./domain/upstream_schemas";
 import type { Tier } from "./domain/vocabulary";
 import {
    builtCollationIdentities,
+   describedNativeTypes,
    liveCollationsOf,
 } from "./run/column_contract_capture";
+import { capabilitiesOf } from "./domain/dialect";
 import {
    buildSQLOf,
    compileRunPlan,
@@ -60,11 +62,18 @@ import { persistSourceQueryTimezone } from "./stored_column_types";
 import {
    predictKeys,
    type PredictedKey,
+   ReadBudget,
    simulationFacts,
    type SimulationNote,
+   TIMED_OUT,
 } from "./simulation_facts";
 
 type MaterializationFact = components["schemas"]["MaterializationFact"];
+
+/** The longest one metadata read of a simulation may take. */
+const READ_TIMEOUT_MS = 15_000;
+/** The longest all of one simulation's metadata reads may take together. */
+const READ_BUDGET_MS = 120_000;
 
 /** One table a simulated build predicts. */
 interface SimulatedTable {
@@ -119,6 +128,8 @@ interface CachedRead {
    live: ReadonlyMap<string, Collation> | undefined;
    /** A database table's: each string column's collation identity. */
    identities?: ReadonlyMap<string, string | null>;
+   /** Each column's native type, as the warehouse types the output. */
+   natives?: ReadonlyMap<string, string>;
 }
 
 /**
@@ -151,6 +162,17 @@ export class SimulationCache {
    clear(): void {
       this.reads.clear();
       this.values.clear();
+   }
+
+   /** Forget what was read of a table no longer in the plan. */
+   retain(addresses: ReadonlySet<string>): void {
+      for (const address of [...this.reads.keys()]) {
+         if (!addresses.has(address)) this.reads.delete(address);
+      }
+      for (const key of [...this.values.keys()]) {
+         const [kind, address] = key.split("\u0000");
+         if (kind === "key" && !addresses.has(address)) this.values.delete(key);
+      }
    }
 }
 
@@ -255,23 +277,40 @@ function declaredFields(source: PersistSource): readonly unknown[] {
    }
 }
 
-/** The build SQL's output as the warehouse describes it, without running it. */
+/**
+ * The build SQL's output as the warehouse describes it, without running it
+ * or creating anything. Only on a connector known to (DuckDB's `DESCRIBE`,
+ * Postgres's `LIMIT 0`, BigQuery's dry run), which are the connectors
+ * whose collations are read; elsewhere a describe may run the statement
+ * (MySQL's `CREATE TEMPORARY TABLE … AS`) or create an object (a Snowflake
+ * or Databricks temporary view), so it is not asked, and the columns are
+ * predicted from the declared output. Throws a failed describe, for the
+ * caller to note.
+ */
 async function describedFields(
    connection: MalloyConnection,
    connectionName: string,
    sql: string,
 ): Promise<readonly unknown[] | undefined> {
+   if (capabilitiesOf(connection.dialectName).stringCollation === undefined) {
+      return undefined;
+   }
    const read = await connection.fetchSchemaForSQLStruct(
       { connection: connectionName, selectStr: sql },
       { refreshTimestamp: Date.now() },
    );
-   if ("error" in read && read.error) return undefined;
+   if ("error" in read && read.error) throw new Error(String(read.error));
    const fields = (read as { structDef?: { fields?: unknown[] } }).structDef
       ?.fields;
    return fields && fields.length > 0 ? fields : undefined;
 }
 
-/** The SQL each table's build would run, over the database tables the run builds. */
+/**
+ * The SQL each table's build would run, over `databaseEntries`: the database
+ * tables the run builds before it, or none, for the SQL its reads are made
+ * over (every stored upstream inlined, so no read reaches a table the
+ * simulation never creates, nor an earlier local run's at the same name).
+ */
 function renderedSQL(
    planned: PlannedInstruction,
    databaseEntries: Record<string, { tableName: string }>,
@@ -294,63 +333,92 @@ function renderedSQL(
       : buildSQL;
 }
 
+/** A read's names: the string columns, and every column, of `fields`. */
+function columnNames(fields: readonly unknown[]): {
+   all: string[];
+   strings: string[];
+} {
+   const all: string[] = [];
+   const strings: string[] = [];
+   for (const f of fields) {
+      const x = f as { name?: unknown; as?: unknown; type?: unknown };
+      const name = x.as ?? x.name;
+      if (typeof name !== "string") continue;
+      all.push(name);
+      if (x.type === "string") strings.push(name);
+   }
+   return { all, strings };
+}
+
+/**
+ * One bounded read of a table's metadata: its answer, or undefined when it
+ * failed or ran out of time, noted.
+ */
+async function noted<T>(
+   budget: ReadBudget,
+   note: () => (code: string) => void,
+   read: (signal: AbortSignal) => Promise<T>,
+): Promise<T | undefined> {
+   try {
+      const bounded = await budget.run(read);
+      if ("timedOut" in bounded) {
+         note()(TIMED_OUT);
+         return undefined;
+      }
+      return bounded.value;
+   } catch (err) {
+      note()(errorCodeOf(err));
+      return undefined;
+   }
+}
+
 /** What one table's metadata reads found, from the cache or read now. */
 async function tableReads(
    planned: PlannedInstruction,
-   sql: string,
+   readSQL: string,
    connection: MalloyConnection | undefined,
-   cache: SimulationCache,
-   note: (note: SimulationNote) => void,
+   context: {
+      cache: SimulationCache;
+      note: (note: SimulationNote) => void;
+      budget: ReadBudget;
+   },
 ): Promise<CachedRead> {
-   const cached = cache.read(planned.address, sql);
+   const cached = context.cache.read(planned.address, readSQL);
    if (cached) return cached;
+   const noteOf = (step: SimulationNote["step"]) => () => (code: string) =>
+      context.note({ step, sourceName: planned.source.name, code });
    let fields: readonly unknown[] | undefined;
+   let natives: ReadonlyMap<string, string> | undefined;
    let live: ReadonlyMap<string, Collation> | undefined;
    let identities: ReadonlyMap<string, string | null> | undefined;
    if (connection) {
-      try {
-         fields = await describedFields(
-            connection,
-            planned.source.connectionName,
-            sql,
-         );
-      } catch (err) {
-         // Predicted from its declared output instead.
-         note({
-            step: "describe",
-            sourceName: planned.source.name,
-            code: errorCodeOf(err),
-         });
-      }
-      const strings = (fields ?? declaredFields(planned.source)).flatMap(
-         (f) => {
-            const x = f as { name?: unknown; as?: unknown; type?: unknown };
-            const name = x.as ?? x.name;
-            return x.type === "string" && typeof name === "string"
-               ? [name]
-               : [];
-         },
+      const name = planned.source.connectionName;
+      fields = await noted(context.budget, noteOf("describe"), () =>
+         describedFields(connection, name, readSQL),
       );
+      const names = columnNames(fields ?? declaredFields(planned.source));
+      if (fields) {
+         natives = await noted(context.budget, noteOf("describe"), (signal) =>
+            describedNativeTypes(connection, readSQL, names.all, signal),
+         );
+      }
       if (planned.tier === "database") {
-         identities = await builtCollationIdentities(connection, sql, strings);
+         identities = await noted(context.budget, noteOf("collations"), () =>
+            builtCollationIdentities(connection, readSQL, names.strings),
+         );
       }
-      try {
-         live = await liveCollationsOf(connection, sql)(strings);
-      } catch (err) {
-         note({
-            step: "collations",
-            sourceName: planned.source.name,
-            code: errorCodeOf(err),
-         });
-      }
+      live = await noted(context.budget, noteOf("collations"), () =>
+         liveCollationsOf(connection, readSQL)(names.strings),
+      );
    }
    const read: CachedRead = {
-      sql,
+      sql: readSQL,
       fields,
       live,
+      ...(natives ? { natives } : {}),
       ...(identities ? { identities } : {}),
    };
-   cache.keep(planned.address, read);
+   context.cache.keep(planned.address, read);
    return read;
 }
 
@@ -360,11 +428,13 @@ async function simulateTable(
    context: {
       runPlan: RunPlan;
       sql: string;
+      readSQL: string;
       builtAt: string;
       cache: SimulationCache;
       origin: ManifestEntry["origin"] | undefined;
       packagePath: string;
       note: (note: SimulationNote) => void;
+      budget: ReadBudget;
    },
 ): Promise<SimulatedTable> {
    const { runPlan, sql, builtAt } = context;
@@ -373,18 +443,25 @@ async function simulateTable(
    const dialect = connection?.dialectName ?? source.dialect.name;
    const reads = await tableReads(
       planned,
-      sql,
+      context.readSQL,
       connection,
-      context.cache,
-      context.note,
+      context,
    );
    const method: PredictionMethod = reads.fields ? "described" : "declared";
+   const upstreamTypes = upstreamTypesOf(
+      runPlan.tables[planned.sourceID]?.columnOrigins,
+      runPlan.upstreamSchemas,
+   );
    const columns = predictStoredColumns({
       tier: planned.tier,
       dialect,
       fields: reads.fields ?? declaredFields(source),
       declared: declaredTypes(source),
       queryTimezone: persistSourceQueryTimezone(source),
+      natives: {
+         ...(reads.natives ? { described: reads.natives } : {}),
+         ...(upstreamTypes ? { upstream: upstreamTypes } : {}),
+      },
    });
    const collations = predictedCollations({
       tier: planned.tier,
@@ -404,6 +481,7 @@ async function simulateTable(
          : {}),
       physicalTableName: planned.physicalTableName,
       buildSQL: sql,
+      readSQL: context.readSQL,
       columns,
       collations,
       observed: predictedObservedColumns({
@@ -423,11 +501,10 @@ async function simulateTable(
       columns,
       collations,
       ...(reads.live ? { live: reads.live } : {}),
-      upstreamTypes: upstreamTypesOf(
-         runPlan.tables[planned.sourceID]?.columnOrigins,
-         runPlan.upstreamSchemas,
+      upstreamTypes,
+      keys: Object.fromEntries(
+         keys.flatMap((k) => (k.check ? [[k.contractKey, k.check]] : [])),
       ),
-      keys: Object.fromEntries(keys.map((k) => [k.contractKey, k.check])),
       producer: SERVER_VERSION,
    });
    const schema = columns.map((c) => ({ name: c.name, type: c.type }));
@@ -489,8 +566,10 @@ export async function simulateBuild(
    const entries: Record<string, ManifestEntry> = {};
    const notes: SimulationNote[] = [];
    const note = (n: SimulationNote) => notes.push(n);
+   const budget = new ReadBudget(READ_BUDGET_MS, READ_TIMEOUT_MS);
    for (const p of planned) {
       let sql: string;
+      let readSQL: string;
       try {
          sql = renderedSQL(
             p,
@@ -498,6 +577,7 @@ export async function simulateBuild(
             packagePlan.compilerKeys,
             runPlan,
          );
+         readSQL = renderedSQL(p, {}, packagePlan.compilerKeys, runPlan);
       } catch (err) {
          // A table whose build would not render is not simulated: its
          // source answers live, as an unbuilt one does.
@@ -514,14 +594,17 @@ export async function simulateBuild(
       const table = await simulateTable(p, {
          runPlan,
          sql,
+         readSQL,
          builtAt,
          cache: request.cache,
          origin,
          packagePath: request.packagePath,
          note,
+         budget,
       });
       tables.set(p.address, table);
       entries[p.address] = table.entry;
    }
+   request.cache.retain(new Set(planned.map((p) => p.address)));
    return { builtAt, tables, entries, notes };
 }

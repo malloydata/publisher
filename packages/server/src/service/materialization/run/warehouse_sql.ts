@@ -24,6 +24,7 @@
  */
 
 import { sqlLiteral } from "../../introspection_sql";
+import { fromSubselect } from "../subselect";
 import { quoteIdentifier, quotePathParts, quoteTablePath } from "../../quoting";
 import {
    bigqueryColumnCollation,
@@ -1806,55 +1807,6 @@ export function collationCatalogBatches(
  * Undefined for a dialect whose source collation is not read here: its
  * strings compare unknown. `judge` takes each statement's rows, in order.
  */
-/**
- * The collation identity each of `columns` of `sql` would hold in a table a
- * `CREATE TABLE AS` of it wrote in the same database, read without running
- * it (`WHERE false`): the identity a read of that table's catalog gives
- * (`PG_COLLATION_IDENTITY`), since the statement keeps each column's
- * collation. Null for a column with no collation. Undefined for a dialect
- * whose table collations are not read off a statement this way (DuckDB's
- * read from a table's definition, where a column with no `COLLATE` is
- * binary).
- */
-export function builtCollationIdentityReads(
-   dialect: string,
-   sql: string,
-   columns: readonly string[],
-):
-   | {
-        statement: string;
-        identities(
-           row: Record<string, unknown> | undefined,
-        ): Map<string, string | null>;
-     }
-   | undefined {
-   // Postgres's, the one engine whose collations are per column.
-   if (
-      capabilitiesOf(dialect).stringCollation !== "column" ||
-      columns.length === 0
-   ) {
-      return undefined;
-   }
-   const select = columns
-      .map(
-         (c, i) =>
-            `(SELECT ${PG_COLLATION_IDENTITY} FROM pg_collation c, pg_database d ` +
-            `WHERE c.oid = (pg_collation_for((SELECT b.${quoteIdentifier(c, dialect)} FROM (${sql}) b WHERE false)))::regcollation ` +
-            `AND d.datname = current_database()) AS c${i}`,
-      )
-      .join(", ");
-   return {
-      statement: `SELECT row_to_json(x) AS row FROM (SELECT ${select}) x`,
-      identities: (row) =>
-         new Map(
-            columns.map((c, i) => {
-               const id = row ? field(row, `c${i}`) : undefined;
-               return [c, typeof id === "string" ? id : null];
-            }),
-         ),
-   };
-}
-
 export function liveCollationReads(
    dialect: string,
    sql: string,
@@ -1915,6 +1867,113 @@ export function liveCollationReads(
       default:
          return undefined;
    }
+}
+
+/**
+ * The collation identity each of `columns` of `sql` would hold in a table a
+ * `CREATE TABLE AS` of it wrote in the same database, read without running
+ * it (`WHERE false`): the identity a read of that table's catalog gives
+ * (`PG_COLLATION_IDENTITY`), since the statement keeps each column's
+ * collation. Null for a column with no collation. Undefined for a dialect
+ * whose table collations are not read off a statement this way (DuckDB's
+ * read from a table's definition, where a column with no `COLLATE` is
+ * binary).
+ */
+export function builtCollationIdentityReads(
+   dialect: string,
+   sql: string,
+   columns: readonly string[],
+):
+   | {
+        statement: string;
+        identities(
+           row: Record<string, unknown> | undefined,
+        ): Map<string, string | null>;
+     }
+   | undefined {
+   // Postgres's, the one engine whose collations are per column.
+   if (
+      capabilitiesOf(dialect).stringCollation !== "column" ||
+      columns.length === 0
+   ) {
+      return undefined;
+   }
+   const select = columns
+      .map(
+         (c, i) =>
+            `(SELECT ${PG_COLLATION_IDENTITY} FROM pg_collation c, pg_database d ` +
+            `WHERE c.oid = (pg_collation_for((SELECT b.${quoteIdentifier(c, dialect)} FROM (${sql}) b WHERE false)))::regcollation ` +
+            `AND d.datname = current_database()) AS c${i}`,
+      )
+      .join(", ");
+   return {
+      statement: `SELECT row_to_json(x) AS row FROM (SELECT ${select}) x`,
+      identities: (row) =>
+         new Map(
+            columns.map((c, i) => {
+               const id = row ? field(row, `c${i}`) : undefined;
+               return [c, typeof id === "string" ? id : null];
+            }),
+         ),
+   };
+}
+
+/**
+ * The native type of each of `columns` of `sql` as the warehouse types the
+ * statement's output, read without running it or creating anything: DuckDB
+ * describes the SELECT (`DESCRIBE`, planned, never executed); Postgres types
+ * each column of one all-NULL row joined to the SELECT under `WHERE false`
+ * (`pg_typeof`, which names a type without its modifier: `numeric`, never
+ * `numeric(10,2)`). Undefined elsewhere. What a simulated table's columns
+ * hold, with the precision Malloy's types lose (a decimal, a float4).
+ */
+export function describedNativeTypeReads(
+   dialect: string,
+   sql: string,
+   columns: readonly string[],
+):
+   | {
+        statement: string;
+        typesOf(rows: Record<string, unknown>[]): Map<string, string>;
+     }
+   | undefined {
+   const catalog = capabilitiesOf(dialect).containerCatalog;
+   if (catalog === "duckdb_schemas") {
+      return {
+         statement: `DESCRIBE SELECT * ${fromSubselect(sql, "s")}`,
+         typesOf: (rows) =>
+            new Map(
+               rows.flatMap((r) => {
+                  const name = field(r, "column_name");
+                  const type = field(r, "column_type");
+                  return typeof name === "string" && typeof type === "string"
+                     ? [[name, type] as [string, string]]
+                     : [];
+               }),
+            ),
+      };
+   }
+   if (catalog !== "pg_namespace" || columns.length === 0) return undefined;
+   const select = columns
+      .map(
+         (c, i) => `pg_typeof(b.${quoteIdentifier(c, dialect)})::text AS c${i}`,
+      )
+      .join(", ");
+   return {
+      statement: probeSelect(
+         dialect,
+         `SELECT ${select} FROM (SELECT 1) AS one LEFT JOIN (SELECT * ${fromSubselect(sql, "s")} WHERE false) AS b ON true`,
+      ),
+      typesOf: ([row]) =>
+         new Map(
+            columns.flatMap((c, i) => {
+               const type = row ? field(row, `c${i}`) : undefined;
+               return typeof type === "string"
+                  ? [[c, type] as [string, string]]
+                  : [];
+            }),
+         ),
+   };
 }
 
 /** Whether {@link collationCatalogBatches} reads a dialect's collations at all. */
