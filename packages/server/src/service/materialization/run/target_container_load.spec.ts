@@ -10,7 +10,7 @@
 // Then the schema is created after the load. A run's own plan builds the
 // table, and the run derives the package's plan again before it binds
 // (Package.replanWhereRunPlans), so the table serves with no reload. With no
-// run to compare (a host reading the plan), the
+// run to compare (a host reading the plan, a rebind from the store), the
 // package reads the refused containers again and re-derives only once one
 // exists (Package.replanIfContainersAppeared).
 
@@ -233,5 +233,14 @@ describe("F-03: a package load refuses a table whose container does not exist", 
          undefined;
       expect(await env!.replanIfContainersAppeared(pkg)).toBe(false);
       expect(derivations.count).toBe(1);
+   });
+
+   it("re-derives before a rebind from the store binds what another copy built", async () => {
+      const pkg = await loaded();
+      await createSchema();
+      const derivations = countDerivations(pkg);
+      await env!.rebindPackageFromStore(PKG, async () => ({ database: {} }));
+      expect(derivations.count).toBe(1);
+      expect(refusedNames(pkg)).toEqual([]);
    });
 });
