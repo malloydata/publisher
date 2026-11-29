@@ -158,7 +158,9 @@ def read_forecast(table: dict[str, Any], row: dict[str, Any],
         # one at a fine grain can be as large as its source.
         return {"ms": base, "low": lo, "high": hi * 3,
                 "method": "rollup, rows not counted: assumed small"}
-    live = row["median_ms"]
+    # "Today" includes the runs the warehouse's cache answers, so no gain is
+    # today's time, not the uncached one.
+    live = row.get("today_ms", row["median_ms"])
     return {"ms": live, "low": min(lo, live), "high": live * 30,
             "method": "unmeasured large table: no gain assumed until a build is measured"
                       + ("" if rows is not None else " (rows unknown)")}
@@ -197,3 +199,16 @@ def within_budget(usd: float | None, obj: dict[str, Any], baseline_usd: float | 
                 f"(max_cost_vs_baseline)")
     return None
 
+
+
+def unmeasured_large(table: dict[str, Any], rows: list[dict[str, Any]], obj: dict[str, Any]) -> bool:
+    """Would every query this table answers be forecast without a measurement
+    of a large table? Such a table is shown as an option but never chosen by
+    the search: its read time is a guess with a band up to 30 times live."""
+    small = obj.get("small_table_rows") or SMALL_TABLE_ROWS
+    if table.get("kind") == "rollup" and (table.get("rows") is None or table["rows"] <= small):
+        return False
+    if table.get("rows") is not None and table["rows"] <= small:
+        return False
+    measured = obj.get("measured") or {}
+    return not any(r.get("qid") in measured for r in rows)

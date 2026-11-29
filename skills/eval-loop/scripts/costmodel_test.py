@@ -77,6 +77,28 @@ class Forecast(unittest.TestCase):
         self.assertIn("no gain assumed", f["method"])
 
 
+class Unmeasured(unittest.TestCase):
+    ROW = {"qid": "a", "source": "s", "median_ms": 900.0, "count": 10, "tags": ["dashboard"],
+           "query_cost_bytes": 2e9, "served_by": {"kind": "live"},
+           "shape": {"sourceName": "s", "groupedBy": ["x"], "filteredBy": [], "measures": ["m"]}}
+    OBJ = {"objective": "weighted_ms", "max_staleness_hours": 168.0, "max_build_ms_per_day": None,
+           "max_usd_per_day": None, "usd_per_tb_scanned": 6.25, "table_read_ms": 50.0,
+           "table_storage": "credible", "cache_hit_rate": {"dashboard": 0.2}}
+    COPY = {"kind": "materialized", "source": "s", "name": "copy of s", "grain": [], "measures": []}
+
+    def test_an_unmeasured_copy_is_forecast_at_todays_time_cache_included(self):
+        base, _ = sim.score([self.ROW], [], self.OBJ, "b")
+        copy, _ = sim.score([self.ROW], [self.COPY], self.OBJ, "c")
+        self.assertEqual(copy["objective_after"], base["objective_after"])
+
+    def test_the_search_never_picks_an_unmeasured_large_table_but_does_once_measured(self):
+        got, _ = sim.choose([self.ROW], [self.COPY], self.OBJ)
+        self.assertEqual(got, [])
+        measured = {**self.OBJ, "measured": {"a": {"warm_ms": 300.0, "median_ms": 400.0}}}
+        got, _ = sim.choose([self.ROW], [self.COPY], measured)
+        self.assertEqual([t["name"] for t in got], ["copy of s"])
+
+
 class Budget(unittest.TestCase):
     def test_a_share_of_todays_cost_and_a_dollar_cap(self):
         self.assertIsNone(cm.within_budget(3.3, {"max_cost_vs_baseline": 1.1}, 3.0))

@@ -268,7 +268,19 @@ says how it was made (`method`) and how wide it is (`low_ms` to `high_ms`):
 Count a candidate's rows before trusting "small" (`simulate --count-rows`:
 one one-row query per candidate on the live source, which scans about what the
 build would). A shape change's tables, which `simulate` cannot propose, go in a
-JSON list (`--tables`), each `{kind, source, grain, measures, rows}`.
+JSON list (`--tables`), each `{name, kind, source, rows}` plus:
+
+- `answers`: the qids the change rewrote to read this table. The grain rule
+  cannot see them, because the rewritten queries name the new source.
+- `requires`: the tables it is built on. A rollup over a new stored source
+  needs that source in the same option, and is refused without it.
+- `build_ms`, `build_bytes`: one build's cost. No query on a new source exists
+  to estimate it from.
+
+To check a forecast before trusting it, backtest: simulate the option from the
+baseline replay, build it on a draft, replay that, and compare
+(`--check <sim> --against <replay> --option <name>`). The check says how many
+table reads landed warm inside their band, and lists the rest.
 
 **What a day costs.** `[performance] warehouse_billing` says how the source
 warehouse bills, and `simulate` prices each option to match:

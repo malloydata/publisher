@@ -370,7 +370,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # table has no such cache.
         was = (1 - cache) * ms + cache * min(cache_ms, ms)
         if hit and not already:
-            f = costmodel.read_forecast(hit, r, obj)
+            f = costmodel.read_forecast(hit, {**r, "today_ms": was}, obj)
             new, lo, hi, method = f["ms"], f["low"], f["high"], f["method"]
         else:
             new = lo = hi = was
@@ -516,8 +516,12 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     a cost limit, and the result says it is not proven best. Returns ([], why)
     when no combination meets the limits.
     """
-    useful = [t for t in tables if any(covers(t, r)[0] for r in rows
-                                       if (r.get("served_by") or {}).get("kind") in ("live", None))]
+    live = [r for r in rows if (r.get("served_by") or {}).get("kind") in ("live", None)]
+    # A large table no replay has measured is shown as its own option but
+    # never picked: its read time is a guess (costmodel.read_forecast).
+    useful = [t for t in tables
+              if not costmodel.unmeasured_large(t, [r for r in live if covers(t, r)[0]], obj)
+              and any(covers(t, r)[0] for r in live)]
     # A table another useful one is built on is useful too, answering nothing
     # itself.
     needed = {r for t in useful for r in t.get("requires") or []}
