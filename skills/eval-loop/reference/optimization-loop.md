@@ -103,10 +103,12 @@ one access record (a query) or one table a materialization run built:
   carry no time in the readable format); and each materialization run's
   builds (`--builds`). Pull before the server starts again: `--init` wipes
   `publisher.db`.
-- **A hosted deployment**: its own log skill writes the same rows. It needs
-  the access record's fields (bytes scanned, what answered, the shape key)
-  and the build records; a host whose logs lack them can give a quality
-  history but not a speed one.
+- **A hosted deployment** (`eval.py hosted-history --logs-environment <env>
+  --since <date>`): reads a logs package (`--logs-package`, default
+  `request_logs`) with a `query_access` source (one row per access record)
+  and a `table_builds` source (one row per table built), for the served
+  package. A host whose logs lack these fields can give a quality history but
+  not a speed one.
 
 `history.malloy` then answers: queries per version and what answered them
 (`queries -> by_version`, `by_answer`); a latency histogram per version and per

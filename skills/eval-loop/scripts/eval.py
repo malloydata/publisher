@@ -26,6 +26,7 @@
   python3 eval.py import-run --set <set-dir> --from <dir>         # a run rebuilt from those tables
   python3 eval.py ingest   --set <set-dir> --turns t.jsonl --queries q.jsonl   # production logs into the history tables
   python3 eval.py local-history --set <set-dir> --publisher-db <root>/publisher.db --builds --out d/  # a local Publisher's history, for ingest
+  python3 eval.py hosted-history --set <set-dir> --logs-environment <env> --since 2026-11-01 --out d/  # a hosted one's, from its logs package
   python3 eval.py judge-sample pick --set <set-dir> --label prod-01   # draw production turns to judge; `collect` keeps the verdicts
   python3 eval.py build-set --set <set-dir> --label prod-01   # production questions and queries into the set
   python3 eval.py predict  --set <set-dir> --quality-run fix-01 --commit <sha>   # what a change should do in production
@@ -55,7 +56,7 @@ import config  # noqa: E402
 
 VERBS = ("check", "serve", "publish", "experiment", "verify", "run", "replay",
          "query-replay", "accept", "diagnose", "improve", "package", "history", "push", "pull",
-         "routine", "runs", "versions", "export", "import-run", "simulate", "ingest", "local-history", "judge-sample", "build-set", "predict", "outcomes",
+         "routine", "runs", "versions", "export", "import-run", "simulate", "ingest", "local-history", "hosted-history", "judge-sample", "build-set", "predict", "outcomes",
          "history-export")
 
 
@@ -242,6 +243,9 @@ def dispatch(argv: list[str]) -> int:
     if verb == "local-history":
         import local_history
         return local_history.main(rest)
+    if verb == "hosted-history":
+        import hosted_history
+        return hosted_history.main(rest)
     if verb in ("predict", "outcomes"):
         import predictions
         return predictions.main([verb, *rest])
