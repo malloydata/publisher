@@ -50,7 +50,7 @@ every doc below points back to one of them, and each example's README points bac
 | [choosing-a-surface.md](choosing-a-surface.md) | Pick between a report (and its layout, linear or grid) and an HTML data app.                       |
 | [reports.md](reports.md)                       | Build a report, linear or grid, by dragging tiles in the Console or by writing its `.malloy` file. |
 | [ai-agents.md](ai-agents.md)                   | Connect an AI agent, over MCP or (unattended) over REST, and ground it in your models.             |
-| [html-data-apps.md](html-data-apps.md)         | Ship a no-build HTML dashboard **inside a package**, hosted by Publisher.                          |
+| [html-data-apps.md](html-data-apps.md)         | Ship a no-build HTML data app **inside a package**, hosted by Publisher.                           |
 | [embedded-data-apps.md](embedded-data-apps.md) | _Advanced/internal:_ the React SDK the Console is built from.                                      |
 
 ## Model & govern
@@ -77,11 +77,11 @@ there for the primitive, then follow the application you need.
 | [connections.md](connections.md)                           | Connect BigQuery, Snowflake, Postgres, DuckDB, and more.                                                                                                                                                 |
 | [materialization.md](materialization.md)                   | Persist Malloy sources into tables — the publish-gate rules, on-demand + scheduled builds, the `malloy-pub` CLI, and standalone-vs-hosted behavior.                                                      |
 | [materialization-v2-plan.md](materialization-v2-plan.md)   | The implementation plan for materialization v2 — `#(materialize)`, `#(rollup)`, routed views, the path report, telemetry and consistency — by phase.                                               |
-| [materialization-migration.md](materialization-migration.md) | Moving from `#@ persist` and `#@ preaggregate` to v2's `#(materialize)` and `#(rollup)`: each v1 form, its v2 form, and which work today (on by default; `PUBLISHER_MATERIALIZE=false` turns v2 off). |
+| [materialization-migration.md](materialization-migration.md) | Moving from `#@ persist` and `#@ preaggregate` to v2's `#(materialize)` and `#(rollup)`: each v1 form, its v2 form, and which work today (v2 is always on). |
 | [preaggregation.md](preaggregation.md)                     | Roll a measure up to a coarse grain with `#@ preaggregate` so covered queries read a small table — what can be pre-aggregated, what routes, and what it costs.                                           |
 | [query-metadata.md](query-metadata.md)                     | Tag the statements Publisher sends so the backend's own reporting can attribute them — layers, the contract, and correlating an API call with a backend query. Off unless `PUBLISHER_QUERY_METADATA=on`. |
 | [ducklake.md](ducklake.md)                                 | Attach a DuckLake catalog (read-only), understand catalog-format compatibility, and run offline / air-gapped.                                                                                            |
-| [persist-storage-tutorial.md](persist-storage-tutorial.md) | Materialize a `#@ persist` source into a DuckLake storage destination and serve queries from it (the `storage=` tier + the `PERSIST_STORAGE_MODE` switch).                                               |
+| [persist-storage-tutorial.md](persist-storage-tutorial.md) | Materialize a `#@ persist` source into a DuckLake storage destination and serve queries from it (the `storage=` tier).                                               |
 | [theming.md](theming.md)                                   | Customize colors, fonts, and light/dark mode.                                                                                                                                                            |
 | [configuration.md](configuration.md)                       | Look up an env var / CLI flag, or tune the OOM guards.                                                                                                                                                   |
 

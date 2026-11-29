@@ -264,9 +264,11 @@ describe("the path report over database #@ persist", () => {
          origin: "persist",
          tableId: entityIdOf(pkg, "daily"),
       });
-      // Persistence is inherited, and an extension that adds only a dimension
-      // builds the same SQL, so it is the same table, named once.
-      expect(entityIdOf(pkg, "daily_ext")).toBe(entityIdOf(pkg, "daily"));
+      // E1: an extension that only inherits #@ persist has no table of its
+      // own and leaves the plan; it is served through its base's table.
+      expect(
+         Object.values(pkg.getBuildPlan()?.sources ?? {}).map((s) => s.name),
+      ).not.toContain("daily_ext");
       expect(report.considered).toEqual([
          {
             tableId: entityIdOf(pkg, "daily"),
@@ -535,10 +537,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
    type Mode = "on";
    async function underMode(_mode: Mode): Promise<void> {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
-         },
+         env: {},
       }).restore;
       // A worker reads its settings at spawn, and the plan is made there.
       await __setPackageLoadPoolForTests(null);

@@ -27,10 +27,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { AccessDeniedError } from "../../../src/errors";
-import {
-   installSettings,
-   useMaterializationOn,
-} from "../../../src/test_helpers/settings_env";
+import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -91,7 +88,6 @@ async function failure(run: () => Promise<unknown>): Promise<unknown> {
 
 describe("F-07: a #(materialize) storage= table missing a declared list column", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": MODEL },
@@ -251,92 +247,83 @@ source: gated is duckdb.table('ex') extend {
 }
 `;
 
-describe.each([true, false])(
-   "F-07, gated (gated serving %p): the same gate and givens on both paths",
-   (gatedServing) => {
-      let fixture: R4Fixture;
-      let restore: () => void;
-      beforeAll(async () => {
-         restore = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
-               ...(gatedServing
-                  ? { PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" }
-                  : {}),
-            },
-         }).restore;
-         fixture = await buildScenario({
-            files: { "m.malloy": GATED_MODEL },
-            seedSql: SEED,
-            materialize: true,
+describe("F-07, gated: the same gate and givens on both paths", () => {
+   let fixture: R4Fixture;
+   let restore: () => void;
+   beforeAll(async () => {
+      restore = installSettings({
+         env: {},
+      }).restore;
+      fixture = await buildScenario({
+         files: { "m.malloy": GATED_MODEL },
+         seedSql: SEED,
+         materialize: true,
+      });
+      await dropList(fixture, "gated");
+   }, 120_000);
+   afterAll(async () => {
+      restore();
+      await disposeScenarios();
+   });
+
+   it("re-roots the gated source", async () => {
+      expect(await fixture.servedCopyProblems()).toEqual([]);
+   });
+
+   it("scopes each caller to its own rows from the table", async () => {
+      for (const [org, n] of [
+         ["acme", 2],
+         ["globex", 2],
+      ] as const) {
+         const run = await fixture.run({
+            name: org,
+            malloy: "run: gated -> { aggregate: n, total is amount.sum() }",
+            givens: { ORG: org },
          });
-         await dropList(fixture, "gated");
-      }, 120_000);
-      afterAll(async () => {
-         restore();
-         await disposeScenarios();
-      });
+         expect(rowDifference(run.live, run.served)).toBeUndefined();
+         expect(run.served).toEqual([{ n, total: org === "acme" ? 4 : 8 }]);
+         expect(run.servedFrom).toBe(null);
+      }
+   });
 
-      it("re-roots the gated source", async () => {
-         expect(await fixture.servedCopyProblems()).toEqual([]);
+   it("answers a caller's query reading the list live, under the caller's gate", async () => {
+      const malloy =
+         "run: gated -> { group_by: e is v.each; aggregate: c is count(); order_by: e }";
+      const acme = await fixture.run({
+         name: "acme",
+         malloy,
+         givens: { ORG: "acme" },
+         expectLive: true,
       });
-
-      it("scopes each caller to its own rows from the table", async () => {
-         for (const [org, n] of [
-            ["acme", 2],
-            ["globex", 2],
-         ] as const) {
-            const run = await fixture.run({
-               name: org,
-               malloy: "run: gated -> { aggregate: n, total is amount.sum() }",
-               givens: { ORG: org },
-            });
-            expect(rowDifference(run.live, run.served)).toBeUndefined();
-            expect(run.served).toEqual([{ n, total: org === "acme" ? 4 : 8 }]);
-            expect(run.servedFrom).toBe(gatedServing ? "storage" : null);
-         }
+      expect(rowDifference(acme.live, acme.served)).toBeUndefined();
+      expect(acme.served).toEqual([
+         { e: "x", c: 1 },
+         { e: "y", c: 2 },
+      ]);
+      expect(acme.servedFrom).not.toBe("storage");
+      const globex = await fixture.run({
+         name: "globex",
+         malloy,
+         givens: { ORG: "globex" },
+         expectLive: true,
       });
+      expect(rowDifference(globex.live, globex.served)).toBeUndefined();
+      // Row 4's empty list unnests to one null element.
+      expect(globex.served.map((r) => r.e)).toEqual(["w", "x", "z", null]);
+   });
 
-      it("answers a caller's query reading the list live, under the caller's gate", async () => {
-         const malloy =
-            "run: gated -> { group_by: e is v.each; aggregate: c is count(); order_by: e }";
-         const acme = await fixture.run({
-            name: "acme",
-            malloy,
-            givens: { ORG: "acme" },
-            expectLive: true,
-         });
-         expect(rowDifference(acme.live, acme.served)).toBeUndefined();
-         expect(acme.served).toEqual([
-            { e: "x", c: 1 },
-            { e: "y", c: 2 },
-         ]);
-         expect(acme.servedFrom).not.toBe("storage");
-         const globex = await fixture.run({
-            name: "globex",
-            malloy,
-            givens: { ORG: "globex" },
-            expectLive: true,
-         });
-         expect(rowDifference(globex.live, globex.served)).toBeUndefined();
-         // Row 4's empty list unnests to one null element.
-         expect(globex.served.map((r) => r.e)).toEqual(["w", "x", "z", null]);
-      });
-
-      it.each([
-         "run: gated -> { aggregate: n }",
-         "run: gated -> { select: id, v }",
-      ])(
-         "refuses a caller with no given, from the table as live: %s",
-         async (malloy) => {
-            fixture.setBindings([]);
-            const live = await failure(() => fixture.runAsIs(malloy));
-            expect(live).toBeInstanceOf(AccessDeniedError);
-            fixture.setBindings(fixture.bindings);
-            const served = await failure(() => fixture.runAsIs(malloy));
-            expect(served).toBeInstanceOf(AccessDeniedError);
-         },
-      );
-   },
-);
+   it.each([
+      "run: gated -> { aggregate: n }",
+      "run: gated -> { select: id, v }",
+   ])(
+      "refuses a caller with no given, from the table as live: %s",
+      async (malloy) => {
+         fixture.setBindings([]);
+         const live = await failure(() => fixture.runAsIs(malloy));
+         expect(live).toBeInstanceOf(AccessDeniedError);
+         fixture.setBindings(fixture.bindings);
+         const served = await failure(() => fixture.runAsIs(malloy));
+         expect(served).toBeInstanceOf(AccessDeniedError);
+      },
+   );
+});

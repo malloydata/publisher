@@ -157,3 +157,33 @@ export function createBodyWithVersionId(
    const versionId = bodyOrUrlVersionId(req);
    return versionId === undefined ? body : { ...body, versionId };
 }
+
+/**
+ * Read a list-valued `include` query param (`include=a,b`): each part must be
+ * one of `allowed`, and the param must appear at most once. Anything else is
+ * a {@link BadRequestError} quoting the value, so a misspelled part never
+ * reads as an empty include. Absent is the empty set.
+ */
+export function includeParam<T extends string>(
+   req: Pick<Request, "query" | "path" | "method">,
+   allowed: readonly T[],
+   name = "include",
+): ReadonlySet<T> {
+   const raw = req.query[name];
+   if (raw === undefined) return new Set();
+   if (typeof raw !== "string") {
+      throw new BadRequestError(
+         `${req.method} ${req.path}: '${name}' may be given once, as a comma-separated list of ${allowed.join(", ")}.`,
+      );
+   }
+   const parts = raw.split(",").map((part) => part.trim());
+   const unknown = parts.filter(
+      (part) => !(allowed as readonly string[]).includes(part),
+   );
+   if (unknown.length > 0) {
+      throw new BadRequestError(
+         `${req.method} ${req.path}: '${name}=${raw}' names ${unknown.map((u) => `'${u}'`).join(", ")}; it takes ${allowed.join(", ")}.`,
+      );
+   }
+   return new Set(parts as T[]);
+}

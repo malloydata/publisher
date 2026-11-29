@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -13,7 +12,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "daily_orders@<hammer>/dgc/dgc.malloy": "persist"
     },

@@ -43,9 +43,7 @@ import { contractFor } from "../../../test_helpers/contract_fixture";
 const packages = tempBuildPlanPackages();
 let restore: () => void;
 beforeEach(() => {
-   restore = installSettings({
-      env: { PUBLISHER_MATERIALIZE: "true", PERSIST_STORAGE_MODE: "off" },
-   }).restore;
+   restore = installSettings({}).restore;
 });
 afterEach(async () => {
    restore();

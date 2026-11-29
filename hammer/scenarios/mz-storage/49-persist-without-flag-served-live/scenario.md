@@ -26,8 +26,6 @@ pre-mutation value) proves the stored table answered.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.pwf_orders
 
 | order_id:int | order_date:date | amount:num |

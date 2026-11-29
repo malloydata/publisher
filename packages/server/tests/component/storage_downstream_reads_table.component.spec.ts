@@ -195,7 +195,7 @@ function lakeFixture(model: string) {
       warehouse: () => f.env.getMalloyConnection("warehouse"),
       async setUp() {
          f.restore = installSettings({
-            env: { PUBLISHER_MATERIALIZE: "true", PERSIST_STORAGE_MODE: "on" },
+            env: {},
          }).restore;
          let envPath: string;
          let db: DuckDBConnection;

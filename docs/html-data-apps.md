@@ -25,11 +25,11 @@ user's data authority, so it is worth knowing exactly what you are loading.
 > ship a custom UI. (For zero-code exploration, use the [Publisher Console](./console.md); to build
 > against the data programmatically, see the [REST/MCP APIs](./api-overview.md).)
 
-Reach for an HTML data app when you want a self-contained, custom dashboard that ships with the model
-and needs no toolchain. A page can also be *embedded* into another site as an auto-resizing iframe
+Reach for an HTML data app when you want a self-contained page of your own design that ships with the
+model and needs no toolchain. A dashboard with no code is a [report](./reports.md). A page can also be *embedded* into another site as an auto-resizing iframe
 with `Publisher.embed` (see [Embedding](#embedding)).
 
-The bundled `storefront` package ships one, a four-tab Chart.js dashboard in
+The bundled `storefront` package ships one, a four-tab Chart.js data app in
 [`examples/storefront/public/index.html`](../examples/storefront/public/index.html) with its modules
 in [`public/app/`](../examples/storefront/public/app/), backed by `Publisher.query` /
 `Publisher.queryFull` calls against the model's views and filtered by the model's own
@@ -150,11 +150,25 @@ and adds nothing to the page's markup.
 | `Publisher.givens` | property | a copy of the page's givens store |
 | `Publisher.setGivens` | `(givens)` | `undefined`; merges `givens` into the store, notifies `onGivensChange` listeners, emits `givens.changed`. Does nothing when the store would not change |
 | `Publisher.onGivensChange` | `(fn)` | an unsubscribe function; `fn(givens)` runs after a `setGivens` that changes the store |
+| `Publisher.model` | `(modelPath, opts?)` | `Promise<Model>`: the model's sources, fields and their annotations |
+| `Publisher.packageResource` | `("build-plan" \| "materializations", opts?)` | `Promise<JSON>`: what Publisher builds for the package, and its runs, newest first (`opts.limit` reads only the newest) |
+| `Publisher.colorScheme` | property | `"light"`, `"dark"`, or `null` until the framing page sends one |
+| `Publisher.onColorScheme` | `(fn)` | a function that stops `fn`; `fn` is called with each mode, at once if one is known |
+| `Publisher.colorSchemeApplied` | `(mode)` | `undefined`; tells the framing page the page has drawn `mode` |
 
 `on`, `emit` and the givens members are the page's side of the [host
 bus](#talking-to-the-host). `on` and `emit` do nothing on a page that nobody
 embeds; the givens store (`setGivens`, `givens`, `onGivensChange`) works with or
 without a host.
+
+`query` and `queryFull` take `opts.meta`, an object the runtime fills with `servedFrom`, `path` (the table that
+served the answer and the ones considered), `executionTimeMs` and `versionId` (the version the query was pinned to,
+or `null`). `model` and `packageResource` read the same pinned version as the page's queries.
+
+A page in a frame hears the reader's light or dark mode as `publisher:color-scheme` (`{ type, mode }`), asks for it
+with `publisher:color-scheme-request`, and answers `publisher:color-scheme-applied` once it has drawn it. The
+Publisher console's viewer sends the mode; the runtime takes it from whatever window framed the page, since it only
+changes how the page looks.
 
 ### Querying
 
@@ -481,17 +495,24 @@ Options:
 | `getToken` | `() => string \| Promise<string>` | The page's bearer token, sent over the bus after the page is ready and again when it asks. Preferred over `token` |
 | `token` | string | **Deprecated.** Appended to `src` as an `embed_token` query parameter for the embedded page to read |
 | `height` | number or string | Fixed height (`number` is treated as pixels). Omit it to auto-size. |
-| `allow` | string | Value for the iframe's `allow` attribute (permissions policy) |
+| `allow` | string | Value for the iframe's `allow` attribute (permissions policy). Defaults to `clipboard-write; fullscreen`; pass `""` for none |
+| `sandbox` | string | Value for the iframe's `sandbox` attribute. It replaces the whole default below, so keep `allow-scripts` (without it the frame is blank) and `allow-same-origin` (without it cookie auth fails). Pass `allow-scripts allow-same-origin allow-forms` to turn off downloads and new tabs. Do not add `allow-popups-to-escape-sandbox` or `allow-top-navigation`: either lets the page, or a tab it opens, redirect the host page |
 
-The iframe is sandboxed with `allow-scripts allow-same-origin allow-forms`.
+By default the iframe is sandboxed with `allow-scripts allow-same-origin allow-forms
+allow-downloads allow-popups`: the embedded page can save a file, open a link in
+a new tab, and through the default `allow` copy text and go full screen. A tab it
+opens keeps the sandbox, so the opened site's own dialogs do nothing; in Firefox
+a tab that escaped it could redirect your page. Served from another origin
+than your page, it cannot navigate your page or open a dialog over it; from the
+same origin the sandbox is no boundary, since the page can reach your document.
 Every embed also adds a random `#publisher-nonce=<n>` fragment to `src`, which
 the bus uses to tell the page you embedded from anything that navigates into the
 frame later. `src` must have an http(s) origin: every post the host makes names
-that exact origin. When
-you omit `height`, the embedded page measures its own content and posts its
+that exact origin. When you omit `height`, the embedded page measures its own content and posts its
 height to the host, which resizes the iframe to match; the host only accepts
 those messages from the iframe it created. You do not write any of that wiring,
-it ships in the runtime. If your embedded page sets `body { min-height: 100vh }`
+it ships in the runtime. `Publisher.embed` does not send the host's light or dark mode, so an embedded page keeps
+its own. If your embedded page sets `body { min-height: 100vh }`
 or similar, the runtime still measures the real content height rather than the
 viewport, so the frame does not grow without bound.
 

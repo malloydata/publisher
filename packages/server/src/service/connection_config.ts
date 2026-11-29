@@ -20,6 +20,8 @@ import { configBoolean } from "./dialects/bigquery";
 import type { CoreConnectionEntry, NamedConnection } from "./dialects/types";
 import { logger } from "../logger";
 import { resolveCloudStorageCredentials } from "./gcs_s3_utils";
+import { simulationActive } from "./simulation";
+import { PUBLISHER } from "./dialects/publisher";
 import {
    ALLOW_UNVERIFIED_SSH_HOST_KEY_ENV,
    allowUnverifiedHostKey,
@@ -421,6 +423,24 @@ export const DECLARABLE_STORAGE_DESTINATION_TYPES: ReadonlySet<string> =
    new Set(["ducklake"]);
 
 /**
+ * Whether a destination may be declared as `type`: one of
+ * {@link DECLARABLE_STORAGE_DESTINATION_TYPES}, or, under simulated
+ * materialization only, a proxy to another Publisher's connection (the
+ * host's lake). Every lookup of a destination by name skips such an entry
+ * (Environment.getStorageDestination), so it is never built into, dropped
+ * from or queried through.
+ */
+function isDeclarableDestinationType(type: string): boolean {
+   return declarableDestinationTypes().includes(type);
+}
+
+/** The destination types that may be declared now, as a rejection lists them. */
+function declarableDestinationTypes(): string[] {
+   const types = [...DECLARABLE_STORAGE_DESTINATION_TYPES];
+   return simulationActive() ? [...types, PUBLISHER.type] : types;
+}
+
+/**
  * Subdirectory of the environment root that storage destinations use as their
  * working directory, apart from the directory connections use.
  *
@@ -568,12 +588,12 @@ export function validateStorageDestinations(
          });
          continue;
       }
-      if (!type || !DECLARABLE_STORAGE_DESTINATION_TYPES.has(type)) {
+      if (!type || !isDeclarableDestinationType(type)) {
          rejected.push({
             name,
             reason:
                `the type "${type}" is not a supported destination type ` +
-               `(supported: ${[...DECLARABLE_STORAGE_DESTINATION_TYPES].join(", ")}).`,
+               `(supported: ${declarableDestinationTypes().join(", ")}).`,
          });
          continue;
       }

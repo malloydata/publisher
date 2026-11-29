@@ -24,7 +24,9 @@ export type ExternalVariable =
    | "PGGSSENCMODE"
    | "PGSSLCRL"
    | "PGSSLCRLDIR"
-   | "PGSSLMINPROTOCOLVERSION";
+   | "PGSSLMINPROTOCOLVERSION"
+   // Set by GitHub Actions; check mode then also prints workflow commands.
+   | "GITHUB_ACTIONS";
 
 export function externalEnv(name: ExternalVariable): string | undefined {
    return process.env[name];

@@ -3,14 +3,12 @@
 
 import { Annotations } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
-import type { PersistSource } from "@malloydata/malloy";
 import {
    notesDeclarePersist,
    persistAnnotationFields,
    placementOf,
    readNotes,
 } from "./declaration";
-import { declaresOwnPersist } from "./addressing";
 
 function notes(line: string) {
    return [
@@ -121,50 +119,5 @@ describe("notesDeclarePersist: a source's own `#@ persist`", () => {
       expect(notesDeclarePersist([])).toBe(false);
       expect(notesDeclarePersist(notes("# persist"))).toBe(false);
       expect(notesDeclarePersist(notes("#(materialize)"))).toBe(false);
-   });
-});
-
-describe("declaresOwnPersist: the fold's reading of one compiled source", () => {
-   const sourceWith = (annotation: () => unknown) =>
-      ({
-         get annotation() {
-            return annotation();
-         },
-      }) as unknown as PersistSource;
-
-   it("counts an unreadable or missing annotation as declaring", () => {
-      expect(
-         declaresOwnPersist(
-            sourceWith(() => {
-               throw new Error("unreadable");
-            }),
-         ),
-      ).toBe(true);
-      expect(declaresOwnPersist(sourceWith(() => undefined))).toBe(true);
-      // A note the reader cannot place throws inside it: declaring.
-      expect(
-         declaresOwnPersist(
-            sourceWith(() => ({ notes: [{ text: "#@ preaggregate" }] })),
-         ),
-      ).toBe(true);
-   });
-
-   it("reads its own notes and block notes with the declaration reader", () => {
-      expect(
-         declaresOwnPersist(
-            sourceWith(() => ({ notes: [{ text: "#@ persist", at }] })),
-         ),
-      ).toBe(true);
-      expect(
-         declaresOwnPersist(
-            sourceWith(() => ({ blockNotes: [{ text: "#@ persist", at }] })),
-         ),
-      ).toBe(true);
-      expect(
-         declaresOwnPersist(
-            sourceWith(() => ({ notes: [{ text: "#@ preaggregate", at }] })),
-         ),
-      ).toBe(false);
-      expect(declaresOwnPersist(sourceWith(() => ({ notes: [] })))).toBe(false);
    });
 });

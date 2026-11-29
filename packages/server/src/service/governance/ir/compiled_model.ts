@@ -16,6 +16,8 @@
  * Pure: reads only what it is handed.
  */
 
+import type { PersistSource } from "@malloydata/malloy";
+
 /** The `ModelDef` a compiled `Model` (or anything carrying one) holds. */
 export function modelDefOf<T extends { _modelDef: unknown }>(
    model: T,
@@ -35,6 +37,25 @@ export function sourceDefOf<T extends { _sourceDef: unknown }>(
    source: T,
 ): T["_sourceDef"] {
    return source._sourceDef;
+}
+
+/**
+ * The compiled model's `PersistSource` view of the query-shaped source
+ * `sourceID` declares, read in that model's compile (its notes, positions
+ * and node intact); undefined when the model cannot resolve it or it is not
+ * query-shaped.
+ */
+export function persistSourceOf(
+   model: unknown,
+   sourceID: string,
+): PersistSource | undefined {
+   try {
+      return (
+         model as { _persistSourceFor?: (id: string) => PersistSource }
+      )._persistSourceFor?.(sourceID);
+   } catch {
+      return undefined;
+   }
 }
 
 /** A persist source's compiled explore (its fields as Malloy presents them). */
@@ -74,8 +95,7 @@ export function plannedModelDefOf(source: {
 
 /**
  * A compiled field's access modifier when it is not public, or undefined. Fails
- * closed, as `isHidden` in preaggregation_synthesis.ts does: a modifier it does
- * not know reads as private. The one reader of `accessModifier` for P3: the
+ * closed: a modifier it does not know reads as private. The one reader of `accessModifier` for P3: the
  * plan, the build copy's selectable set and the bind guard's access proof.
  */
 export function hiddenAccess(field: {

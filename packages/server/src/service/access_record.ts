@@ -360,7 +360,7 @@ const ORIGINS = new Set(["persist", "materialize", "view", "query", "rollup"]);
  * common case in a package with nothing materialized: that copy would say no
  * more than `servedFrom` and would add bytes to every record.
  */
-/** The shape of a verdict code the record keeps (`storage_mode`, `unreachable`). */
+/** The shape of a verdict code the record keeps (`destination_missing`, `unreachable`). */
 const SAFE_CODE = /^[a-z_]+$/;
 
 export function accessPathOf(report: {

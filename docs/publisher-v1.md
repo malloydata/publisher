@@ -108,7 +108,7 @@ credential without holding it.
 | The same kind of setting lives in different places | MCP's port and host are variables, but what MCP exposes (`mcp.includeHiddenFilesAndSources`) is in the file |
 | A setting can be given in two places with no general rule for which wins | the `retrieval.embedding` keys override the `EMBEDDING_*` variables; nothing else overlaps |
 | Booleans are read five ways | most variables accept `1/true/yes/on` and `0/false/no/off` and refuse anything else; `INITIALIZE_STORAGE`, `PUBLISHER_USE_BUNDLED_DEFAULT` and `PUBLISHER_ALLOW_PROXY_CONNECTIONS` are on only for exactly `true`; `DISABLE_RESPONSE_LOGGING` for `true` or `1`; `PUBLISHER_ALLOW_UNVERIFIED_SSH_HOST_KEY` reads an unrecognised value as off where it is used, because one reader runs inside ssh2's synchronous host-key callback, where a throw would escape; and `frozenConfig` is read with `Boolean()`, so `"frozenConfig": "false"` freezes the server |
-| A typo is silent | an unknown key in the file is ignored (only `retrieval.llm`, `retrieval.embedding` and `retrieval.egress` refuse one), so a misspelled `adminApiEnable` runs the API it meant to turn off; an unknown flag, and a flag given without its value, are ignored too |
+| A typo is silent | an unknown key in the file is ignored (only `retrieval.llm`, `retrieval.embedding` and `retrieval.dimensionValues` refuse one), so a misspelled `adminApiEnable` runs the API it meant to turn off; an unknown flag, and a flag given without its value, are ignored too |
 | A `${VAR}` cannot supply a number or a boolean | substitution always yields a string |
 | Names do not follow a pattern | about 20 Publisher settings lack the `PUBLISHER_` prefix (`MCP_PORT`, `SERVER_ROOT`, `LOG_LEVEL`, `EMBEDDING_MODEL`, …); flags mix `--mcp_port` with `--watch-env`; a flag and its variable can differ (`--watch-env` is `PUBLISHER_WATCH`, `--init` is `INITIALIZE_STORAGE`); two switches are negative (`--no-mcp-config`, `DISABLE_RESPONSE_LOGGING`) |
 | The reference drifts from the code | `--config` and `PERSIST_COLLISION_ENFORCE` are not in the configuration table |
@@ -1048,7 +1048,7 @@ Two facts shape it:
 | Input | Today | Plan |
 |---|---|---|
 | Retired per-source `#@ persist sharing=`/`schedule=`, invalid cron, `schedule` without `scope: version`, `schedule` together with freshness | Logged only at load (`package_load_gates.ts:92`), not in `Package.warnings`; refused at publish; the scheduler stays disarmed | Put it in `Package.warnings` with a code now |
-| `#@ persist` on a source that cannot be materialized | `droppedPersistWarnings` (`package.ts:2148`); no metric | Unservable: code and metric, a publish warning, and the source serves live; never refused |
+| `#@ persist` on a source that cannot be materialized | Malformed since the persist flip: an own `#@ persist` on a table-shaped source is `persist-not-materializable`, which fails publish and load (an extension that only inherits it gets no finding of its own) | Done: an invalid annotation fails publish and load |
 | `partition=` on `#@ persist` or `#(materialize)` | Retired (#1759): `persist-retired-key` or `materialize-retired-key`, severity `error`, refused at publish; a loaded package keeps loading | Done: `partition=` is no longer supported |
 | Unknown `#@ persist` key (e.g. a misspelled `merge_key`) | Advisory (`incremental_policy.ts:389`); no metric; silently changes merge to range replace | Code and metric now, so the change of merge is no longer silent. On the legacy `#@ persist` it then follows the deprecation rule: a warning until the 1.0.0 release, refused from it. On materialization v2's new routes an unknown key is refused from the start |
 | A `#@ persist` tag that fails to parse; an invalid `freshness.fallback` | Silently treated as `{}` or dropped (`build_plan.ts:302,320`, `package_manifest.ts:228`) | Coded warning, then refuse |
@@ -1185,7 +1185,7 @@ Annotations live in users' model files, so each gets the same treatment: in step
 | A `"` note below the `## artifact` tag | Move it above the tag | Read as a fallback; the lint flags it. |
 | `#(description="…")` on a given (the app-route spelling) | `# description=…` | Works in the client but warns `malformed-route` on every compile. Drop the client fallback. |
 | `## materialization.queryMetadata.*` (model) | `## queryMetadata.*` | The model-level home does not warn yet; only the manifest home does. |
-| `#@ preaggregate` (on a measure) | `#(rollup) grain=[…]` (materialization v2; `#(preaggregate)` is its one-release alias) | Read and built (`docs/preaggregation.md`). No warning yet; it starts, with the rewrite, in the release that ships v2's annotations. |
+| `#@ preaggregate` (on a measure) | `#(rollup) grain=[…]` (materialization v2; `#(preaggregate)` is another deprecated synonym of it) | Read and built (`docs/preaggregation.md`). No warning yet; it starts, with the rewrite, in the release that ships v2's annotations. |
 | `#@ -persist` (on a reader of a persisted source) | Persist only the sources that should read the table; under `#(materialize)` a materialized source serves every use of its definition | Shipped in 0.5.1 (#1192), documented in `docs/materialization.md`, read in `materialization_serve_transform.ts`. No warning yet; it starts with `#@ preaggregate`'s. |
 | `.malloynb` notebook format | `.malloy` with `## artifact { layout=linear … }` | Warned (`deprecated-malloynb-notebook`), counted (`malloynb`). Not carried into v1 (decision A4), so v0 is its only API until the 1.0.0 release. |
 
@@ -1321,7 +1321,7 @@ Each on the recommended option except A22, which was called directly, A4, revise
 - **`explores` and `queryableSources` are deprecated, both values included,** and go at the 1.0.0 release with no exception. `queryableSources: "all"`, the one way today to hide an `#(authorize)`-gated source from listings while authorized callers query it by name, has no like-for-like replacement and does not get one: curation is `index.malloy`, access is `#(authorize)`, and the migration guide says so.
 - **One documented form per key and annotation; a deprecated form warns, then refuses, then goes; an invalid form fails at publish; nothing fails open.** The rules in [section 3.3](#33-the-package), applied to every row of [section 5](#5-what-10-removes) and [track C](#track-c-invalid-annotations-that-warn-today-should-fail-loudly).
 - **Malformed is refused; unservable warns and serves live** (2026-11-10). One rule for track C and materialization v2's outcomes: an annotation that can't be read as written is refused; one that is well-formed but can't be honored in this deployment is a coded publish warning, and the source serves live.
-- **`#@ preaggregate` and `#@ -persist` are deprecated under this plan's rule** (2026-11-10): a warning with the rewrite from the release that ships materialization v2's annotations, refused at the 1.0.0 release, readers deleted in 1.1.
+- **`#@ preaggregate` is a deprecated synonym of `#(rollup)`, and `#@ -persist` is not deprecated** (2026-11-10, revised 2026-11-28 by the persist-v2 design's decision D8). `#@ preaggregate` is not refused at 1.0.0 and keeps its reader: each line is read as the `#(rollup)` line it means, by `#(rollup)`'s own reader, and warns `deprecated-preaggregate-annotation` naming that exact rewrite. It keeps no rule of its own (decided 2026-11-28): a line plans, refuses and loads exactly as its `#(rollup)` line, so the four rules earlier releases applied to the spelling alone (a grain through a join, conflicting destinations or containers at one grain, a `storage=` with a quote or backslash, every rollup of a fan-out source refused) are gone. `#@ -persist` is Malloy core's opt-out, which Publisher keeps honouring.
 
 ### The configuration (from the configuration design; [Appendix C](#appendix-c-the-configuration-registry-and-mapping))
 
@@ -1882,8 +1882,8 @@ the alias keeps reading.
 | `PUBLISHER_DUCKDB_TEMP_DIRECTORY` | `duckdb.tempDirectory` | unchanged |
 | `PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES` | `ducklake.rowGroupSizeBytes` | unchanged |
 | `PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES` | `ducklake.targetFileSizeBytes` | unchanged |
-| `PERSIST_STORAGE_MODE` | `persist.storageMode` | `PUBLISHER_PERSIST_STORAGE_MODE` |
-| `PERSIST_COLLISION_ENFORCE` | `persist.collisionEnforcementEnabled` | `PUBLISHER_PERSIST_COLLISION_ENFORCEMENT_ENABLED` |
+| `PERSIST_STORAGE_MODE` | `persist.storageMode`, **removed**: `storage=` is always built and served | none; each old name is on the retired list and warns that it is ignored |
+| `PERSIST_COLLISION_ENFORCE` | `persist.collisionEnforcementEnabled`, **removed**: a collision always fails the publish and the load | none; each old name is on the retired list and warns that it is ignored |
 | `PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER` | `materialization.schedulerEnabled` | `PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED` |
 | `PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS` | `materialization.schedulerIntervalMs` | unchanged |
 | `PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK` | `materialization.schedulerMaxFiresPerTick` | unchanged |
@@ -1919,8 +1919,9 @@ The block keeps its shape. Its scalar leaves gain a variable and a flag, and the
 | `EMBEDDING_INDEX_CONNECTION_SCHEMA` | `retrieval.embedding.connectionSchemaIndexingEnabled` | `PUBLISHER_RETRIEVAL_EMBEDDING_CONNECTION_SCHEMA_INDEXING_ENABLED` |
 | `LLM_API_KEY` | `retrieval.llm.apiKey` (secret) | `PUBLISHER_RETRIEVAL_LLM_API_KEY` |
 
-The other `retrieval` keys (`llm.provider`, `llm.model`, …, `egress.preset`, `dimensionValues.enabled`)
-keep their file paths and gain derived variables and flags. `indexing.maxEntities` gets no derived name: it does nothing since [#1469](https://github.com/malloydata/publisher/pull/1469) (the search index has no entity cap; the server warns when it is set), so it goes with the other deprecated keys at 1.0.0.
+The other `retrieval` keys (`llm.provider`, `llm.model`, …, `dimensionValues.enabled`)
+keep their file paths and gain derived variables and flags. `egress.preset` keeps its names but is
+no longer read: setting it logs a startup warning. `indexing.maxEntities` gets no derived name: it does nothing since [#1469](https://github.com/malloydata/publisher/pull/1469) (the search index has no entity cap; the server warns when it is set), so it goes with the other deprecated keys at 1.0.0.
 
 #### Settings added since the design was written
 

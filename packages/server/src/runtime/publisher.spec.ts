@@ -148,7 +148,8 @@ function boot(
    const parent = {
       postMessage(msg: unknown, targetOrigin: string) {
          const entry = { msg: plain(msg), targetOrigin };
-         (entry.msg.protocol === "publisher" ? posted : resizes).push(entry);
+         if (entry.msg.protocol === "publisher") posted.push(entry);
+         else if (entry.msg.type === "publisher:resize") resizes.push(entry);
       },
    };
    if (opts.iframe !== false) {
@@ -1624,7 +1625,9 @@ describe("Publisher.embed (host side)", () => {
       for (const options of [{}, { isolate: true }]) {
          expect(
             mount(page, options).handle.iframe.getAttribute("sandbox"),
-         ).toBe("allow-scripts allow-same-origin allow-forms");
+         ).toBe(
+            "allow-scripts allow-same-origin allow-forms allow-downloads allow-popups",
+         );
       }
    });
 

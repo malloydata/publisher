@@ -18,6 +18,7 @@ import type {
    PersistSource,
 } from "@malloydata/malloy";
 import type { KeyCheckCompiler } from "./key_check";
+import type { DeclaredFreshness } from "./freshness";
 import type { Omission } from "./omitted_sources";
 import type {
    ModelGateLines,
@@ -89,13 +90,6 @@ export interface CompiledBuildPlan<Finding = unknown> {
     * it.
     */
    addresses?: Readonly<Record<string, string | { unaddressable: string }>>;
-   /**
-    * `#@ persist` sources Malloy's build walk did NOT recognize as persistable
-    * (`detectDroppedPersistSources` in `plan/`). Callers surface these as a
-    * load-time warning and a hard build failure so the annotation is never a
-    * silent no-op.
-    */
-   droppedPersistSources?: { name: string; modelPath: string }[];
    /** Findings on the authored `#@` annotations (see annotation_reader). */
    annotationFindings?: Finding[];
    /**
@@ -123,6 +117,48 @@ export interface CompiledBuildPlan<Finding = unknown> {
     * time is refused when it is one. `"*"` when a walk could not finish.
     */
    accessReads?: readonly string[];
+   /**
+    * What the plan judged each upstream's compared strings by while its
+    * table was not bound, by {@link stringCapabilityKey}: the
+    * `capabilityFingerprint` (`string_reads.ts`) of the source capability it
+    * read. When a later read differs, the plan is derived again. Absent:
+    * none judged.
+    */
+   stringCapabilityReads?: Readonly<Record<string, string>>;
+   /**
+    * Each source served through another's `#@ persist` table rather than
+    * planned (an extension or rename that only inherits `#@ persist`), by
+    * its sourceID: the source whose table it reads, and its own effective
+    * freshness short of the package layer. The table takes the narrowest of
+    * its sources' declarations, as when every one was planned at its
+    * address. Absent: none.
+    */
+   servedThroughFreshness?: Readonly<Record<string, ServedThroughFreshness>>;
+}
+
+/** One {@link CompiledBuildPlan.servedThroughFreshness} entry. */
+export interface ServedThroughFreshness {
+   /** The sourceID of the `#@ persist` source whose table it reads. */
+   owner: string;
+   /** Its own effective freshness, source and model-file layers only. */
+   freshness: DeclaredFreshness | null;
+}
+
+/** The key {@link CompiledBuildPlan.stringCapabilityReads} holds an upstream in a destination by. */
+export function stringCapabilityKey(
+   sourceID: string,
+   destination: string,
+): string {
+   return JSON.stringify([sourceID, destination]);
+}
+
+/** The upstream and destination a {@link stringCapabilityKey} names. */
+export function stringCapabilityKeyParts(key: string): {
+   sourceID: string;
+   destination: string;
+} {
+   const [sourceID, destination] = JSON.parse(key) as [string, string];
+   return { sourceID, destination };
 }
 
 /**

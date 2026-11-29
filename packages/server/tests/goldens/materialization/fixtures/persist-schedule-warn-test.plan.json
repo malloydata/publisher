@@ -12,7 +12,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "order_summary@<pkg>/persist_warn_test.malloy": "persist"
     },

@@ -19,7 +19,9 @@ Pass `--config <path>` to point the server at a specific `publisher.config.json`
 
 [`publisher.config.json.example`](../publisher.config.json.example) lists every setting the file can
 hold, at its key, with its default, or `null` where it has none, so a copy of it changes nothing; keep
-the keys you change. It leaves out the launch settings, which decide which file is read. The
+the keys you change. It leaves out the launch settings, which decide which file is read, and
+`materialize.simulate`, which a file must not carry: a config file travels between servers, so that
+setting is a variable or a flag only, and startup ignores it in the file and says so. The
 `retrieval` block's keys are all `null` there: the block is checked as one object and supplies its own
 defaults (see [Providers and the retrieval settings](#providers-and-the-retrieval-settings)). It is generated from
 the settings registry by `bun run generate-settings-reference`, and CI fails when it falls behind.
@@ -110,7 +112,9 @@ and this table is generated from it. The names are today's; the configuration de
 | `root` | `PUBLISHER_ROOT` | `--root <dir>` | `SERVER_ROOT`, `--server_root` | `.` (cwd) | Where Publisher keeps its own storage (`publisher_data/`, `publisher.db`), and where it looks for `publisher.config.json` when `--config` is not passed. |
 | `config` | `PUBLISHER_CONFIG` | `--config <path>` | `PUBLISHER_CONFIG_PATH` | _unset_ | Path to the `publisher.config.json` to read, instead of the one in the server root. A path that does not exist is reported at startup, and the server starts with no environments. |
 | `useBundledDefault` | `PUBLISHER_USE_BUNDLED_DEFAULT` | `--use-bundled-default`, `--no-use-bundled-default` |  | on unless `root` or `config` is given; never in tests | Set to `true` to fall back to the sample config bundled inside the installed package when neither `--config` is passed nor a `publisher.config.json` exists at the server root. The server sets this itself on a zero-flag start (so a bare `npx @malloy-publisher/server` boots the samples); passing `--config` or `--server_root` leaves it unset. Because the bundled config lives inside the install, relative package locations resolve against the server root in this mode rather than the config's directory. |
-| `initializeStorage` | `PUBLISHER_INITIALIZE_STORAGE` | `--initialize-storage`, `--no-initialize-storage`, `--init` | `INITIALIZE_STORAGE` | `false` | Set to `true` (or pass `--init`) to **wipe persisted storage** (`publisher_data/`) and re-sync it from the config on boot. A first boot with empty storage loads the config automatically, so you only need this to reset state or pick up config changes. Also exposed as the `start:init` / `start:dev:init` scripts. |
+| `initializeStorage` | `PUBLISHER_INITIALIZE_STORAGE` | `--initialize-storage`, `--no-initialize-storage`, `--init` | `INITIALIZE_STORAGE` | `false` | Set to `true` (or pass `--init`) to **wipe persisted storage** (`publisher_data/`) and re-sync it from the config on boot. A first boot with empty storage loads the config automatically, so you only need this to reset state or pick up config changes. The search index (stored value reads, embeddings and LLM output) is kept, since each entry is reused only while what it was built from is unchanged; the rows of a package the config no longer lists are deleted. Also exposed as the `start:init` / `start:dev:init` scripts. |
+| `check` | `PUBLISHER_CHECK` | `--check`, `--no-check` |  | `false` | For CI. Reads the config as written (the `--config` file, or `publisher.config.json` in the server root; never the bundled samples and never stored state), loads every package it names into a temporary server root it deletes afterwards, prints one line per problem to stdout (`<file>:<line>:<col>: error: <message> [<env>/<package>]`), then `PUBLISHER_CHECK_OK`, `PUBLISHER_CHECK_FAILED` or `PUBLISHER_CHECK_ERROR` to stderr. Exits `0` when everything loaded, `1` when anything did not, and `2` when it could not check (no config, a config or setting that does not parse, storage that would not open). Binds no port, writes nothing to the server root, and writes no `.mcp.json`. See [Check mode](#check-mode-for-ci). |
+| `checkFailOnWarnings` | `PUBLISHER_CHECK_FAIL_ON_WARNINGS` | `--check-fail-on-warnings`, `--no-check-fail-on-warnings` |  | `false` | With `check`, also fail (exit `1`) when a package that loaded carries a `warn`-severity entry in its `warnings` (a render tag the renderer cannot apply, a refused `#@ persist`, a report that does not resolve, and the like). Off, those are printed as `warning:` lines and counted, and do not fail the check. A finding with severity `error` fails the check either way. Has no effect without `check`. |
 | `watchEnvironments` | `PUBLISHER_WATCH_ENVIRONMENTS` | `--watch-environments <name>`, `--watch-env <name>` | `PUBLISHER_WATCH` | _none_ | Dev only. Mount the named environment's local-dir packages in place (a symlink, not a copy) and watch them, so edits to your source recompile that package and live-reload any open pages. Repeat the flag or use a comma-separated list to mount several in place; only the first one auto-reloads. Leave unset in production, where packages are copied and stay decoupled from their source. |
 | `mcp.port` | `PUBLISHER_MCP_PORT` | `--mcp-port <n>` | `MCP_PORT`, `--mcp_port` | `4040` | MCP HTTP port. Serves the MCP tools (`list_packages`, `get_context`, `execute_query`, `compile_model`, `reload_package`, `get_status`, `search_malloy_docs`, `search_database_schema`, `get_skill`, `get_agent`, `list_reports`, `show_report`, and the panel-only `report_api`) and the agent skills as MCP prompts. `list_packages` is listed first because it is where an agent starts: `get_context` requires an environment and package in its `scopes`, and those names come from there. |
 | `mcp.host` | `PUBLISHER_MCP_HOST` | `--mcp-host <addr>` | `MCP_HOST`, `--mcp_host` | `host` when given, else `127.0.0.1` | Host binding for the MCP server. Takes precedence over `PUBLISHER_HOST`. Set `0.0.0.0` to expose MCP on the network, behind an authenticating gateway. |
@@ -151,11 +155,8 @@ and this table is generated from it. The names are today's; the configuration de
 | `duckdb.tempDirectory` | `PUBLISHER_DUCKDB_TEMP_DIRECTORY` | `--duckdb-temp-directory <value>` |  | _unset_ | Where DuckDB spills. A materialization build overrides this with its own disposable working directory (unique per build, removed with the build); every other session and instance uses this. Unset leaves DuckDB's default of `.tmp` relative to the process working directory, whose default `max_temp_directory_size` is 90% of whatever filesystem that lands on — on a container with no ephemeral-storage limit, the node's shared disk. Created at startup if missing, since `SET temp_directory` accepts a path that does not exist and only fails at the first spill. Unlike the memory limit there is no `off` sentinel, because a directory named `off` is a legal path. A `storage=` build pushes its SQL to the source warehouse and streams the result into the destination with nothing to spill. Local compute, and so spill, is the chained-build and serve paths. |
 | `ducklake.rowGroupSizeBytes` | `PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES` | `--ducklake-row-group-size-bytes <value>` |  | _unset_ | Bytes DuckLake buffers per Parquet row group before flushing, applied as a **catalog** option on each writable lake at attach. Unset issues nothing and leaves DuckLake's default of 122,880 ROWS. A DuckLake write buffers a whole row group per COLUMN, so its memory is driven by the table's width rather than its row count, and `PUBLISHER_DUCKDB_MEMORY_LIMIT` does not bound it — those buffers sit outside the buffer manager, so a low limit and a large row group OOM together. Measured on a 72-column, 5M-row write, sampling cgroup `memory.stat` anon: 2772 MiB at the default, 1530 MiB at `64MB`, 1006 MiB at `16MB`. Bytes rather than a row count because one row count cannot suit a 9-column and a 110-column table at once; the byte form derives rows-per-group from the data actually buffered, so it tracks width with nobody estimating it. Smaller is not free: more row groups cost Parquet metadata and read-side pruning quality, and the read cost has not been measured here. Requires `preserve_insertion_order=false`, which Publisher sets on the attaching session — DuckLake plans its copy parallel unconditionally and does not honour insertion order regardless (measured: 15 adjacent inversions per 1.5M rows with it on, 10 with it off), so the guarantee being waived is not one that was being provided. Written to `ducklake_metadata`, so it outlives the connection and is seen by every writer of that lake; skipped on a read-only attach. A catalog that refuses the option is logged and attaches anyway. Validated at startup. |
 | `ducklake.targetFileSizeBytes` | `PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES` | `--ducklake-target-file-size-bytes <value>` |  | _unset_ | Bytes DuckLake writes into one Parquet file before rotating to the next, applied as a **catalog** option on each writable lake at attach. Unset issues nothing and leaves DuckLake's own default of roughly 512MB. A separate term from `PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES`, not a replacement: that bounds the per-column buffer _within_ a file, this bounds how much of the file stays resident. Writing to object storage, DuckDB copies each multipart part into a buffer it allocates itself and holds it until the file completes, so a file's bytes are resident however they are grouped inside it — and `PUBLISHER_DUCKDB_MEMORY_LIMIT` bounds neither, since both sit outside the buffer manager. The same write to a local path streams and shows none of this, so the cost is invisible to testing that does not target a cloud destination. Measured on a 72-column, 20M-row DuckLake write to GCS, all cells in one batch: 650 MiB at DuckLake's default, 550 MiB at `512MB`, 373 MiB at `256MB`, 262 MiB at `128MB`, 255 MiB at `64MB`. **Pick the largest value that clears your memory ceiling, not the smallest** — memory is the only axis where smaller wins and it stops improving below ~`128MB`, while write throughput, full-scan time and catalog size all get worse (a full scan measured 13.0s at `512MB` against 21.6s at `64MB`; the catalog holds one row per file per column, in a database every writer of that lake shares). Where sources carry a required equality filter, scan time is the least binding of the three: a selective lookup ran in 17–63 ms at every size tested. Unlike the row-group bound it does **not** require `preserve_insertion_order=false`, and the order the two are applied in does not matter. Written to `ducklake_metadata`, so it outlives the connection and is seen by every writer of that lake; skipped on a read-only attach. **Unsetting this variable does not revert it** — the last value written stays in the catalog; to change it back, run `CALL <lake>.set_option('target_file_size', '<value>')` against the catalog. A catalog that refuses the option is logged and attaches anyway. Validated at startup. |
-| `persist.storageMode` | `PUBLISHER_PERSIST_STORAGE_MODE` | `--persist-storage-mode <value>` | `PERSIST_STORAGE_MODE` | `off` | Controls the `#@ persist storage=<name>` materialization tier (materialize a source into a registered [storage destination](connections.md#storage-destinations) and serve it from there — a destination is declared alongside `connections`, not in it, and is not nameable from a model). `off`: a `storage=` source is skipped by the build and served live, with no error; it is never built in its own warehouse instead. `write-only`: materialize into the storage destination but still serve live (the measurement rung). `on`: build **and** serve from the storage table via the virtual-source transform. Read at startup. A kill switch: moving it **down** never fails a loaded package — a `storage=` source just reverts to serving live and surfaces as a package warning. See [persist-storage-tutorial.md](persist-storage-tutorial.md). |
-| `persist.addressIncludesDestination` | `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` | `--persist-address-includes-destination`, `--no-persist-address-includes-destination` |  | `false` | Materialization v2's P12: a `storage=` source's content address (its `sourceEntityId`) also covers the storage destination it builds into, so moving a source between database and `storage=`, or between destinations, gives it a new table instead of reusing or resolving the old one (#7087). The destination is folded in only when the source declares `storage=` and `PERSIST_STORAGE_MODE` is not `off`, so database addresses never move. With it off, only twins have the destination folded in: a `storage=` source whose SQL another source of the package also builds in another place (its own warehouse, or another destination) is addressed with its destination, so the two are two tables and a database chain over the database twin finds its own table; the database twin keeps its address, whatever `name=` the two declare, and only the stored twin rebuilds once, when it first meets the rule. **Turning it on re-addresses every `storage=` table once**: reuse misses, an incremental source re-seeds, each table rebuilds under its new address on its next run, and a `storage=` source serves live until it has. A table Publisher names itself (a `name=`, or its readable default name) is rebuilt in place; a table a host instructed under a generational name is the host's to reclaim. Read once at startup: set it the same on every worker serving an environment and restart them together, or workers compute different addresses for the same source. Off by default; turn it on per deployment as a scheduled rollout, after checking the rebuild cost, and make the first run after it a full one so chained sources find their parents under the new address. |
-| `materialize.enabled` | `PUBLISHER_MATERIALIZE_ENABLED` | `--materialize-enabled`, `--no-materialize-enabled` | `PUBLISHER_MATERIALIZE` | `true` | Materialization v2, on by default. On, a source annotated `#(materialize)` gets a generated build source, a query-shaped `#@ persist` over the source in a companion model the package never shows, and the build plan builds it under the author's source name: the plan, a name-scoped run (`sourceNames` takes the author's name), the manifest, warnings and the path report never name the generated source. A measure annotated `#(rollup)` is planned as a rollup at its grain, built, and served by the rollup leg, and `#@ persist` on a view is planned and served by the persisted-view leg. A built source is served from its **served copy**: the author's own files, held in memory, with the source re-rooted on its stored table and each computed dimension read as the stored column of its own name (its `#(doc)` and other annotations kept on the field), so extensions, views, joins and importing files are the author's text unchanged; a query the served copy cannot answer answers live. A database `#(materialize)` source is served this way with this switch alone; a `storage=` one also needs `PERSIST_STORAGE_MODE=on`. A served copy that does not compile is a `served-copy-not-served` package warning. A reader that opts out with `#@ -persist` (Malloy core's opt-out, still supported) recomputes live, and the served copy declines it. On, a measure that declares v1's `#@ preaggregate` gets a `deprecated-preaggregate-annotation` warning naming its v2 spelling, `#(rollup)` ([materialization-migration.md](materialization-migration.md)); it still works as before. Set `false` to opt out: `#(materialize)` and `#(rollup)` are then ignored, and the build plan is what it was without materialization v2. Treat the setting as one-way: once an environment runs with it on, leave it on rather than switching it off and back on, as development and staging deployments do. Read at startup. To be removed one release after this default ships, together with the off position. |
-| `materialize.gatedSources` | `PUBLISHER_MATERIALIZE_GATED_SOURCES` | `--materialize-gated-sources`, `--no-materialize-gated-sources` |  | `false` | Off by default until a security review of gated tables at rest. Off, a query whose entry point carries a row-level gate (`#(authorize)`, `#(access_filter)`) is answered from a stored table only when every table the answer reads is a database table, a `storage=` table that every source stored in it is proven to fill with ungated rows only, or a table kept under its source's own gate: a v1 `#@ persist` or `#(materialize)`, database or `storage=`, whose gate is proven to be its entry point's own row filter or lock (not a row filter it inherits, not one reached through a join, not one whose build substitutes a given) is built, and the served copy grafts and proves that gate on it, so each caller gets live's rows; database and `storage=` behave the same, ahead of that review. A `storage=` table built this way holds every row of the gated source, ungated, at rest in the destination, readable by anyone with direct access to it. Off, such a query is never answered from a `storage=` table proven neither way (one a gated source shares, say) or a persisted view, and from a rollup, in the database or `storage=`, only from one whose base's gates are all its own, each reading grain dimensions only, or are locks reading no row field (inherited at any depth), or, through a join, from an ungated joined source's rollup when the gate reads only the querying source's own plain columns (in a `storage=` destination, beside the querying source's own table there, admitted past its own gate or holding only ungated rows). On, the served copy may answer it from any stored table: the served copy is the author's own text, gates included, so the row filter is grafted and proven on the served compile exactly as on live. A persisted view and a `#(rollup)` rollup, in the database or `storage=`, are let through the same way, each redeclaring the queried source with its gates; a rollup only when every gate reads its grain dimensions. A v1 `#@ preaggregate` rollup is the rollup leg's and is let through as a `#(rollup)` one is. A gate that cannot be grafted on the served copy denies, as it does live. It also decides whether a `#(rollup)` rollup or a database persisted view over a gated source is built: on, it is; off, a view is not, and a rollup only when its base's gates are its own, or locks, as above (a `storage=` view over one is refused either way). A `storage=` table or rollup is read past a gate only when every column the gate reads is stored exactly and compared as its source compares it (no binary float, unless its column contract records it `gateExact`: a destination `DOUBLE` copying a warehouse 8-byte double unchanged; no 128-bit integer; no zone; a known collation). Never configure a destination's catalog, schema or data path as a connection models can name: its stored tables hold gated sources' rows with no gate. Read at startup. |
-| `persist.collisionEnforcementEnabled` | `PUBLISHER_PERSIST_COLLISION_ENFORCEMENT_ENABLED` | `--persist-collision-enforcement-enabled`, `--no-persist-collision-enforcement-enabled` | `PERSIST_COLLISION_ENFORCE` | `true` | On by default: a package in which two different persist sources resolve to the same table in the same destination (an author's `name=`; a source without one takes a readable name of its own) fails to publish and to load (`materialization-table-collision`), on every load path, as does a build of such a package, before anything is written. Give each source a distinct `name=` to fix it. Set to `false` to opt out, which relaxes both the publish and the load: the colliding sources are refused alone (`persist-not-built`, `materialize-not-built`), are never built over or served from the shared table, and answer live until each has its own `name=`, while the package loads. |
+| `persist.addressIncludesDestination` | `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` | `--persist-address-includes-destination`, `--no-persist-address-includes-destination` |  | `false` | Materialization v2's P12: a `storage=` source's content address (its `sourceEntityId`) also covers the storage destination it builds into, so moving a source between database and `storage=`, or between destinations, gives it a new table instead of reusing or resolving the old one (#7087). The destination is folded in only when the source declares `storage=`, so database addresses never move. With it off, only twins have the destination folded in: a `storage=` source whose SQL another source of the package also builds in another place (its own warehouse, or another destination) is addressed with its destination, so the two are two tables and a database chain over the database twin finds its own table; the database twin keeps its address, whatever `name=` the two declare, and only the stored twin rebuilds once, when it first meets the rule. **Turning it on re-addresses every `storage=` table once**: reuse misses, an incremental source re-seeds, each table rebuilds under its new address on its next run, and a `storage=` source serves live until it has. A table Publisher names itself (a `name=`, or its readable default name) is rebuilt in place; a table a host instructed under a generational name is the host's to reclaim. Read once at startup: set it the same on every worker serving an environment and restart them together, or workers compute different addresses for the same source. Off by default; turn it on per deployment as a scheduled rollout, after checking the rebuild cost, and make the first run after it a full one so chained sources find their parents under the new address. |
+| `materialize.simulate` | `PUBLISHER_MATERIALIZE_SIMULATE` | `--materialize-simulate`, `--no-materialize-simulate` |  | `false` | Simulated materialization, an authoring mode for a local watch-mode server: it is meant to plan, simulate the build of, and serve through the real router every materialized source of the watched packages, over tables that are never created, with rows coming back live. **What ships now is its guard, not the simulation**: while it is on, nothing materializes, so no package is served from a table. While it is on, the server makes no materialization write on any path. Every write route answers 409 `SIMULATION_ACTIVE`: creating a materialization (REST, the CLI and the scheduler), deleting one, dropping a materialized table, a storage destination's table drop and file cleanup, every admin catalog write, deleting or archiving a version, deleting a package that has versions, deleting an environment, changing watch mode at runtime, and binding a manifest (`PATCH …/packages/{pkg}` with a `manifestLocation`, `PUT …/versions/{v}/manifest`). The scheduler does not start and the reclaimer is skipped. No host manifest is bound and no table from this server's run store is rebound: a package or version with a `manifestLocation` serves live with a `simulation-manifest-bound` warning, and its manifest is never fetched. A storage destination entry of type `publisher` is accepted, but no lookup of a destination by name finds it and nothing queries through it. Startup fails (`PUBLISHER_INIT_FAILED`) with it on and `frozenConfig` on, or with no watched environment (`--watch-env`). A variable or flag only: a config file can travel between servers, so the file cannot turn it on. See [materialization.md](materialization.md#simulated-materialization-groundwork). |
 | `materialization.schedulerEnabled` | `PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED` | `--materialization-scheduler-enabled`, `--no-materialization-scheduler-enabled` | `PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER` | `false` | Opt-in: enable the standalone materialization scheduler, which fires each loaded package's `materialization.schedule` cron, and each published package version's (see [package-versions.md](package-versions.md#materializations)), so a self-hosted Publisher rebuilds on a cadence with no control plane. **Never set this on a control-plane-driven (orchestrated) worker** — it is the primary guard against double-driving refresh. See [materialization.md](materialization.md). |
 | `materialization.schedulerIntervalMs` | `PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS` | `--materialization-scheduler-interval-ms <n>` |  | `60000` (1 min) | How often the scheduler sweeps for due schedules, in ms. Minimum `1000`. Only read when the scheduler is enabled. |
 | `materialization.schedulerMaxFiresPerTick` | `PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK` | `--materialization-scheduler-max-fires-per-tick <n>` |  | `10` | Stampede guard: max packages fired per sweep. A capped package fires on a later tick. Must be a positive integer. |
@@ -185,7 +186,7 @@ and this table is generated from it. The names are today's; the configuration de
 | `retrieval.embedding.location` | `PUBLISHER_RETRIEVAL_EMBEDDING_LOCATION` | `--retrieval-embedding-location <value>` |  | _unset_ | Google Cloud region of a vertex embedding model. |
 | `retrieval.embedding.queryPrefix` | `PUBLISHER_RETRIEVAL_EMBEDDING_QUERY_PREFIX` | `--retrieval-embedding-query-prefix <value>` |  | empty | Text put before a search query, as written (spaces included). |
 | `retrieval.embedding.documentPrefix` | `PUBLISHER_RETRIEVAL_EMBEDDING_DOCUMENT_PREFIX` | `--retrieval-embedding-document-prefix <value>` |  | empty | Text put before indexed text, as written; a change re-embeds every package. |
-| `retrieval.egress.preset` | `PUBLISHER_RETRIEVAL_EGRESS_PRESET` | `--retrieval-egress-preset <value>` |  | `default` | `default` sends entity names, doc text (`#(doc)`, `#"`, and the database's descriptions on a connection with `dbmeta` on) and schema context. `full` also sends code and dimension values. Access predicates (`#(access_filter)`, `#(authorize)`) never leave, whatever this says. |
+| `retrieval.egress.preset` | `PUBLISHER_RETRIEVAL_EGRESS_PRESET` | `--retrieval-egress-preset <value>` |  | _ignored_ | Retired. An earlier release sent `#(index)` values to the embedding provider and the LLM only under `full`. Now the `#(index)` tag decides, as it does on a hosted index. To keep values on the machine, leave `EMBEDDING_API_KEY` unset, set `retrieval.fcj.valueEmbeddings` to `false` in the package's `publisher.json`, or set `retrieval.dimensionValues.enabled` to `false`. Access predicates (`#(access_filter)`, `#(authorize)`) never leave. |
 | `retrieval.dimensionValues.enabled` | `PUBLISHER_RETRIEVAL_DIMENSION_VALUES_ENABLED` | `--retrieval-dimension-values-enabled`, `--no-retrieval-dimension-values-enabled` |  | `true` | Value search: off reads no #(index) value and answers a dimensional_value target with "No index". |
 | `retrieval.embedding.apiKey` | `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY` |  | `EMBEDDING_API_KEY` | _unset_ | Turns on embedding closeness in `get_context`'s search, and embedding ranking in `search_database_schema` (see below). Sent as a bearer token to the embedding endpoint. Unset: `get_context` ranks by keyword and stored values only. Must be set explicitly; an ambient `OPENAI_API_KEY` is deliberately not read. See "How get_context searches" below. |
 | `retrieval.embedding.model` | `PUBLISHER_RETRIEVAL_EMBEDDING_MODEL` | `--retrieval-embedding-model <value>` | `EMBEDDING_MODEL` | `text-embedding-3-small` for OpenAI | Embedding model name sent to the endpoint. Precedence is the same as for every setting: a flag, then a variable, then `retrieval.embedding.model` in `publisher.config.json`. |
@@ -341,14 +342,15 @@ What to know before turning it on:
 
 - What leaves the machine: for each field, its name, its doc text (`#(doc)`, else `#"`, else the database's
   description on a connection with `dbmeta` on) and the sentences derived from
-  them; under `egress.preset: "full"` only, the values of `#(index)` dimensions on ungated sources
-  (`fcj.valueEmbeddings: false` stops that too); and the query strings agents pass to `get_context`. Model source code, other data and query
+  them; the values of `#(index)` dimensions on ungated sources (`fcj.valueEmbeddings: false` in a
+  package, or `retrieval.dimensionValues.enabled: false`, stops that); and the query strings agents pass to `get_context`. Model source code, other data and query
   results are never sent. Point `EMBEDDING_API_BASE` at a local OpenAI-compatible server (Ollama, vLLM)
   to keep everything on the machine; with a local server also set `EMBEDDING_MODEL` to a model that
   server actually serves, since the default names an OpenAI model.
 - Storage: vectors are stored in the server's own `publisher.db`, keyed by a content hash, so only new
-  or changed text is embedded, across restarts too. `--init` wipes them with the rest of persisted
-  storage; the only cost of a wipe is embedding again.
+  or changed text is embedded, across restarts too. `--init` keeps them, and deletes only those of a
+  package the config no longer lists. To embed everything again, stop the server and delete
+  `publisher.db`.
 - When indexing starts: when a package loads, at boot, on add or install, and on reload, without waiting
   for a question. Each batch of up to 256 rows is saved as it returns, so a failure part-way keeps what
   was saved. A 429, a 5xx or a timeout is retried up to five times with exponential backoff and jitter,
@@ -406,8 +408,7 @@ credentials, what may leave the machine and the spend ceilings are all in the op
       "dimensions": 512,
       "queryPrefix": "",
       "documentPrefix": ""
-    },
-    "egress": { "preset": "default" }
+    }
   }
 }
 ```
@@ -424,8 +425,8 @@ credentials, what may leave the machine and the spend ceilings are all in the op
 | `embedding.provider`                                                | One of `openai`, `openai-compatible`, `ollama`, `google`, `vertex` (Anthropic has no embeddings API). Omitted: the `EMBEDDING_*` variables decide, as before.                                                                          |
 | `embedding.model`, `dimensions`, `baseUrl`, `projectId`, `location` | As for `llm`. `model` defaults to `text-embedding-3-small` for `openai` and is required for the other providers. `dimensions` is omitted from requests when unset.                                                                     |
 | `embedding.queryPrefix` / `documentPrefix`                          | Text put before a search query / before indexed text (default empty). `nomic-embed-text` wants `search_query: ` and `search_document: `. Changing `documentPrefix` re-embeds; changing `queryPrefix` does not.                         |
-| `egress.preset`                                                     | `default`: entity names, doc text (an entity's `#(doc)` lines, else its `#"` doc strings, else the database's description of its table or column on a connection with `dbmeta` on) and schema context may be sent to the LLM. `full`: also the field's code and matched dimension values. Access predicates (`#(access_filter)`, `#(authorize)`) are never sent, and there is no setting for that. |
 | `dimensionValues.enabled`                                           | See "Dimension value search".                                                                                                                                                                                                          |
+| `dimensionValues.givens`                                            | See "Dimension value search".                                                                                                                                                                                                          |
 
 **Keys.** Secrets are environment variables only, never file entries: `LLM_API_KEY` for the chat
 model and `EMBEDDING_API_KEY` for the embedding model (they are separate because the two are often
@@ -446,8 +447,9 @@ answers without the judge, the index-time questions and the source summaries.
 **Validation.** A bad value stops the server at startup with a message that names the key, what
 was expected and a fix, for example `Invalid retrieval.llm.provider: expected one of openai,
 openai-compatible, ollama, anthropic, google, vertex, got "cohere". Fix: ...`. Inside `llm`,
-`embedding`, `egress` and `dimensionValues`, and at the top of the `retrieval` block, an unknown key is an
-error that lists the valid ones, so a typo stops the server instead of being ignored.
+`embedding` and `dimensionValues`, and at the top of the `retrieval` block, an unknown key is an
+error that lists the valid ones, so a typo stops the server instead of being ignored. The one exception is
+`egress`, which an earlier release read: it loads, does nothing, and logs a warning at startup.
 
 **Providers.** Each provider is called directly over HTTPS, with no vendor SDK. Failed calls retry
 the same way for every provider: a 429, 408, 5xx or timeout is retried up to five times with
@@ -516,8 +518,8 @@ between releases.
 | `fcj.perTarget`        | `30`          | Candidates kept per target after the find step.                                                                                                                                                                                                                                                                                                      |
 | `fcj.keyword`          | `true`        | Rank by keyword (BM25) beside embedding closeness.                                                                                                                                                                                                                                                                                                   |
 | `fcj.values`           | `true`        | Use the value index of `#(index)` dimensions and the value lists docs give.                                                                                                                                                                                                                                                                          |
-| `fcj.valueCap`         | `50000`       | Most values indexed per dimension, the most frequent kept.                                                                                                                                                                                                                                                                                           |
-| `fcj.valueEmbeddings`  | `true`        | Provisional. Also embed the stored values at index time, so a phrase finds a dimension by the meaning of its values (`sneakers` finds the dimension that stores `Athletic Shoes`). Only under `egress.preset: "full"`; a gated source's values are never embedded.                                                                                                                       |
+| `fcj.valueCap`         | `5000`        | Most values indexed per dimension, the most frequent kept.                                                                                                                                                                                                                                                                                           |
+| `fcj.valueEmbeddings`  | `true`        | Provisional. Also embed the stored values at index time, so a phrase finds a dimension by the meaning of its values (`sneakers` finds the dimension that stores `Athletic Shoes`). A gated source's values are never embedded.                                                                                                                       |
 | `fcj.connect`          | `list`        | Provisional. `list`: one judge call sees every target's best `fcj.listTopK` candidates, grouped by source. `clusters`: candidates are first grouped into at most `fcj.maxClusters` sources whose joins explain the targets together, and the judge picks inside each group.                                                                           |
 | `fcj.listTopK`         | `30`          | Provisional. With `connect: "list"`, candidates per target the judge sees.                                                                                                                                                                                                                                                                           |
 | `fcj.listUnion`        | `30`          | Provisional. With `connect: "list"`, a candidate ranked this high or better in the meaning list or the keyword list alone is also shown to the judge. `0` shows the fused top alone.                                                                                                                                                                 |
@@ -532,7 +534,7 @@ between releases.
 | `fcj.collapseCopies`   | `false`       | Provisional. A field an extension inherits unchanged is searched once, as the same field on the source it extends, but only when both sources hold the same rows.                                                                                                                                                                                      |
 | `fcj.splitBundles`     | `false`       | Provisional. A target whose `search_text` is a list ("state, city and zip of the venue") is also searched item by item. `fcj.splitItemPicks` (`0`, no cap) caps the picks kept per item.                                                                                                                                                              |
 | `fcj.dateRange`        | `false`       | Provisional. When the request names a date or time range, add up to two date or time fields of each source a returned measure sits on.                                                                                                                                                                                                               |
-| `fcj.questions`        | `auto`        | Index-time questions written by the LLM for each field, embedded as extra rows. As for `sourceSummary.enabled`. `fcj.questionsPrompt` (`questions`, `phrases` or `values`) picks the wording (`values` shows a field's stored values to the LLM only under `egress.preset: "full"`) and `fcj.questionsPerNode` (`3`) the count.                                                                                                              |
+| `fcj.questions`        | `auto`        | Index-time questions written by the LLM for each field, embedded as extra rows. As for `sourceSummary.enabled`. `fcj.questionsPrompt` (`questions`, `phrases` or `values`) picks the wording (`values` shows a field's stored values to the LLM) and `fcj.questionsPerNode` (`3`) the count.                                                                                                              |
 | `fcj.docParts`         | `auto`        | Index-time split of long docs by the LLM; by rules otherwise. As for `fcj.questions`.                                                                                                                                                                                                                                                                |
 | `fcj.judgeLlm`         | none          | Provisional. Send the judge's calls to this model (`{ "model": "..." }`) instead of `retrieval.llm.model`. Only the model name: the provider, host and key are always the server's `retrieval.llm`.                                                                                                                                                   |
 | `fcj.maxClusters`      | `3`           | With `connect: "clusters"`, most source groups (and so judge calls) per request.                                                                                                                                                                                                                                                                     |
@@ -543,17 +545,15 @@ between releases.
 
 The judge is one chat call per request (one per group with `connect: "clusters"`). It sees the targets
 verbatim, and for each target the candidates with their kind, type, source, route and full doc
-text, rules included. It never sees an access predicate or a field's code (unless `egress.preset` is
-`full`). A target the judge picks nothing for comes back in `unresolved_targets`, which is the agent's
+text, rules included. It never sees an access predicate or a field's code. A target the judge picks nothing for comes back in `unresolved_targets`, which is the agent's
 signal to ask or to search again.
 
 For a `dimensional_value` target, each candidate field says how its stored values matched (exact, words,
-typo or meaning) and their scores. Under the `full` preset it also lists the values themselves, each with
-a label, and the judge names the ones it means. A listed value it does not name is left out of the
+typo or meaning), their scores, and the values themselves, each with a label, and the judge names the
+ones it means. A listed value it does not name is left out of the
 answer; a value that holds a named one as whole words, and a value past the five it was shown, stay. It
 picks nothing when no listed value is the target's value or a form of it (a typo, a different case, an
-abbreviation, a synonym). Below `full` it never sees a value, so it names none and every matched value is
-returned.
+abbreviation, a synonym).
 
 **A search has 90 seconds.** One that runs out of time answers every target in `unresolved_targets`, with a
 warning that names a narrower scope to retry with (`scopes[].source`, and for a value
@@ -665,8 +665,9 @@ still be offered for it. Its card then carries no `values`, and a warning says i
 ungated sources, and the value lists a doc gives ("one of DTC, B2B, Amazon"), once, through the same
 call `execute_query` uses, and matches a phrase against them: the same string, the same after case,
 accents, punctuation and spacing, a partial phrase, and a typo (one edit in a word of 4 or 5 letters,
-two in a longer one). With an embedding provider, `fcj.valueEmbeddings` and `egress.preset: "full"` they
-are also matched by meaning; under the `default` preset no stored value leaves the server. A dimension no one tagged `#(index)` has no stored values to match.
+two in a longer one). With an embedding provider they are also matched by meaning: tagging a dimension
+`#(index)` is what allows its values to be sent to that provider, and `fcj.valueEmbeddings: false` keeps
+them on the server. A dimension no one tagged `#(index)` has no stored values to match.
 
 Reads run one at a time, at most 60 seconds each and 5 minutes for the whole build. A read the server
 refuses because it is at `PUBLISHER_MAX_CONCURRENT_QUERIES`, one that times out, and one the 5 minutes did
@@ -676,24 +677,76 @@ those dimensions, while the old one keeps answering. The cool-down is one minute
 build leaves values unread, up to an hour. Any other failed read (a query error, a missing table) is skipped until the package
 reloads, since reading again would fail the same way. A dimension that holds no values is not a failure.
 
-**Access.** A value is data, and a gate applies to it as it does to `execute_query`. A source with
-`#(authorize)` or `#(access_filter)` is never read at index time and its values are never embedded. A
-`dimensional_value` target that pins one of its dimensions reads the values when asked, through the query
-path, with the caller's givens:
+**Reads are stored and reused.** Each read is stored in the server's database, once per dimension and per
+combination of listed givens. A later build reuses it instead of reading again, whether after a model
+edit, a reload or a restart. A stored read is reused while it is less than 24 hours old and its source's
+compiled definition is unchanged, apart from docs and line positions. So editing a doc reads nothing.
+Changing anything else in a source (its table, a `where:`, a join, any field, a gate) reads that source's
+`#(index)` dimensions again, and other sources keep theirs. Listing one more report reads only that
+report. A source is read once for each combination of the listed givens it names, so a source that
+names none is read once. A read is also redone when a connection is pointed at another database,
+account or role; a rotated password or token does not count. `--init` keeps stored reads, apart from
+those of a package the config no longer lists.
 
-- `#(authorize)`: a caller whose givens do not pass gets no values from that source. The source still
-  returns, with its dimensions and no `values`, and a warning says the values were withheld.
-- `#(access_filter)`: values come only from rows the filter admits. With no givens the gate cannot apply
-  and the source is withheld.
-- `get_context` takes an optional `givens` argument, read only by this lookup, with the trust `execute_query`'s
-  `givens` has: the caller asserts them. See [authorize.md](authorize.md#security-model).
+**Access.** A value is data, and a gate applies to it as it does to `execute_query`.
+
+- **A source whose only gate splits rows by a given** is indexed for the values of that given you list
+  in `retrieval.dimensionValues.givens` (below), and skipped otherwise, with a server log line that names
+  the setting. That means every `#(access_filter)` term is `column = $GIVEN` over a scalar given, no
+  given in the source's model is secure, and no source it joins has an `#(authorize)` or a secure given.
+  An example is `#(access_filter) report_id = $REPORT_ID`. Each listed report is read through the gate,
+  like any query for that report, and each value is stored with its report id. A search returns a value
+  only to a caller whose `givens` name that report, as hosted Credible does. A number given's report id
+  is compared as a number (`7` and `"7.0"` match); any other given's is compared as text (`"001"` and
+  `"1"` do not). Nothing reads every report at once: on a production model that is a scan of the whole
+  table, and the cap would keep values for almost none of the reports.
+- **A source with an `#(authorize)` lock**, under the same rules, is read with the givens you list, and
+  its values are stored. A lock decides only whether a caller may query the source, never which rows,
+  so at search time the lock is checked against the caller's `givens` with the same check a query runs.
+  A caller it refuses gets none of the source's stored values. If the listed givens do not pass the
+  lock, the read is refused and the source is skipped.
+- **Any other gated source** is never read at index time and its values are never embedded. When a
+  `dimensional_value` target reaches one of its dimensions, because the target is scoped to it or because
+  the search picked it by its name or doc, the values are read when asked, through the query path, with
+  the caller's givens. The same read answers for a report-gated source's dimension when the caller's
+  report is not listed.
+  - `#(authorize)`: a caller whose givens do not pass gets no values from that source. The source still
+    returns, with its dimensions and no `values`, and a warning says the values were withheld.
+  - `#(access_filter)`: values come only from rows the filter admits. With no givens the gate cannot
+    apply and the source is withheld.
+
+  That read takes up to 2,000 values in no set order, so a rare value can be missed, and a dimension the
+  search did not pick is not read. For a report-gated source, listing the reports in
+  `retrieval.dimensionValues.givens` is the reliable path.
+- `get_context` takes an optional `givens` argument, with the trust `execute_query`'s `givens` has: the
+  caller asserts them. It is read by this lookup, and it picks which report's stored values a search
+  returns. See [authorize.md](authorize.md#security-model).
 
 A value search that pins no dimension says which gated sources it skipped.
 
-**Settings.** `retrieval.dimensionValues.enabled` in `publisher.config.json` (default `true`): `false`
-reads no `#(index)` value when a package's index is built, whatever the package's `fcj.values` says, and
-makes a `dimensional_value` target answer with the "No index for target_type" warning. It is the block's
-only key.
+**Settings.** Both live in `publisher.config.json`, the local server's own file, which publishing a
+package never carries.
+
+- `retrieval.dimensionValues.enabled` (default `true`): `false` reads no `#(index)` value when a
+  package's index is built, whatever the package's `fcj.values` says. A `dimensional_value` target then
+  answers with the "No index for target_type" warning.
+- `retrieval.dimensionValues.givens`: for local development against a large model. Per package, the
+  givens the index reads with, each one value or a list:
+
+  ```json
+  "retrieval": { "dimensionValues": { "givens": {
+    "campaigns": { "REPORT_ID": [1042, 1077] }
+  } } }
+  ```
+
+  Each indexed dimension is then read once for each combination of the listed values (at most 50),
+  with that combination as its givens and up to the cap for each read. A source gated by
+  `column = $GIVEN` gets only the listed reports' values. A source that filters on a given with a plain
+  `where:` and no default, which cannot be read at all without one, is read too. Each model is sent
+  only the givens it declares. A read that needs a given nobody listed is skipped, and the server log
+  names the given and this setting. Every read counts against the build's 5-minute budget above, so
+  list only the reports you are working on: on one production model, two reports took 160 seconds.
+  Changing the setting takes a restart. It is not a way to limit what hosted Credible indexes.
 
 ## Semantic ranking for `search_database_schema`
 
@@ -749,7 +802,7 @@ can be observed and tuned in production. The most useful series for this work:
 | `publisher_package_admission_rejections_total{environment,reason}`                            | Counter        | 503s from the memory governor at the package-load layer.                                                                                                         |
 | `publisher_query_timeout_total{timeout_ms}`, `publisher_query_timeout_ms`                     | Counter, gauge | 504 firings and the live `PUBLISHER_QUERY_TIMEOUT_MS` value.                                                                                                     |
 | `publisher_query_concurrency_rejections_total{http.route,limit}`                              | Counter        | 503s from the per-pod concurrency cap, labeled by route: an HTTP route, including `compile` and `sqlSource`, or an MCP tool (`mcp:executeQuery`, `mcp:compile`). |
-| `publisher_load_rejections_total{cause}`                                                      | Counter        | 503 `LOAD_BUSY` from the admin API's table loads, by cause: `slot` (this server is running a load), `lock` (the table is locked by another load) or `lost` (the lock's connection was lost). |
+| `publisher_load_rejections_total{cause}`                                                      | Counter        | 503 `LOAD_BUSY` from the admin API's table loads, by cause: `slot` (this server is running a load), `lock` (the table is locked by another load), `lost` (the lock's connection was lost) or `predecessor` (an earlier load's catalog connection would not end). |
 | `publisher_query_active_slots`, `publisher_query_max_slots`                                   | Gauges         | Live in-flight slot count and cap — render utilization as `active / max`.                                                                                        |
 | `publisher_process_rss_bytes`, `publisher_heap_size_limit_bytes`, `publisher_heap_used_bytes` | Gauges         | Process RSS, V8 heap ceiling (`--max-old-space-size`), V8 used heap.                                                                                             |
 | `publisher_memory_backpressure_active`, `_activations_total`                                  | Gauge, counter | Current governor state and historical activations.                                                                                                               |
@@ -853,8 +906,8 @@ source, model, table, destination, connection or query.
 | `publisher_materialization_build_total{kind,tier,outcome,failure_class}` | Counter | One per source per run. `kind`: `materialize`, `persist`, `rollup`, `view`, `query` (a persisted named query), `pair`; `tier`: `database` (the source's own connection's database; `colocated` before this release) or `storage`; `outcome`: `built`, `reused`, `refused`, `failed`, `cancelled`; `failure_class`: `none` unless failed, else `deterministic`, `transient`, `unclassified` or `billed_read_lost` (the read was charged and its rows were not captured). |
 | `publisher_materialization_build_duration_ms{kind,tier,method}` | Histogram | How long each source build ran (`method` `full` or `delta`), failed ones included; a skipped incremental refresh is not timed. |
 | `publisher_materialization_build_read_bytes{tier}` | Histogram | Warehouse bytes a build scanned, when the warehouse reported a count. `tier` as on `build_total`. |
-| `publisher_materialization_incremental_step_total{step,reason}` | Counter | Refreshes of a `refresh="incremental"` source: `delta`, `seed` (a full rebuild, with why) or `skip` (with why). A seed's `reason` is `forced`, `no_boundary`, `lineage_changed`, `table_renamed`, `merge_unsupported`, `table_unreadable`, `table_emptied`, `shape_mismatch`, `ledger_unreadable`, `ledger_entry_malformed` (the host's echoed `buildInstructions.ledger` entry for the table was malformed and dropped, as against `no_boundary`, where it sent none), `plan_error`, `chained_storage`, `pair_parent_row`, `merge_key_not_unique` (a merge's delta read one `merge_key=` value on two rows of the source), `upstream_generation_skipped` (an incremental extension that cannot prove which build of its parent's table it last read, or that the parent reached that build by deltas alone since) or `upstream_watermark_differs` (an incremental extension on another watermark than its incremental parent's, whose parent's table changed); a skip's is `frontier_unreadable` or `not_advanced`. |
-| `publisher_materialization_key_check_total{kind,outcome}` | Counter | Key checks a run made. `kind`: `inline_join` (an inlined join_one's key; `not_unique` fails the build), `rollup`, `parent` (a query source's primary key beside a rollup), `pair_leaf`, `stored`; `outcome`: `unique`, `not_unique`, `not_run`, `reused` (a pass the run held still described the table). Outside `inline_join`, `not_unique` and `not_run` leave the key repeated or unknown, so queries that need it unique are answered live. |
+| `publisher_materialization_incremental_step_total{step,reason}` | Counter | Refreshes of a `refresh="incremental"` source: `delta`, `seed` (a full rebuild, with why) or `skip` (with why). A seed's `reason` is `forced`, `no_boundary`, `lineage_changed`, `table_renamed`, `merge_unsupported`, `table_unreadable`, `table_emptied`, `shape_mismatch`, `ledger_unreadable`, `ledger_entry_malformed` (the host's echoed `buildInstructions.ledger` entry for the table was malformed and dropped, as against `no_boundary`, where it sent none), `ledger_unheld` (a standalone run found a recorded boundary on a table its pre-run read did not hold to its contract: a seed whose run never committed, or a destination the source left and came back to), `plan_error`, `chained_storage`, `pair_parent_row`, `merge_key_not_unique` (a merge's delta read one `merge_key=` value on two rows of the source), `upstream_generation_skipped` (an incremental extension that cannot prove which build of its parent's table it last read, or that the parent reached that build by deltas alone since) or `upstream_watermark_differs` (an incremental extension on another watermark than its incremental parent's, whose parent's table changed); a skip's is `frontier_unreadable` or `not_advanced`. |
+| `publisher_materialization_key_check_total{kind,outcome}` | Counter | Key checks a run made. `kind`: `inline_join` (an inlined join_one's key; `not_unique` fails the build), `rollup`, `parent` (a query source's primary key beside a rollup), `grain_join` (the key of a join_one a rollup's grain reads, over the joined source), `pair_leaf`, `stored`; `outcome`: `unique`, `not_unique`, `not_run`, `reused` (a pass the run held still described the table). Outside `inline_join`, `not_unique` and `not_run` leave the key repeated or unknown, so queries that need it unique are answered live. |
 | `publisher_materialization_eligibility_refused_total{reason}` | Counter | Valid declarations not built, every mechanism (`#@ persist`, `#(materialize)`, a persisted view or query, a rollup): once per declaration each time a plan is adopted (a load, a re-derivation after a connection edit, a run's check of its own plan), and the refusals only a run finds, by its `RefusedSource.reason`. |
 | `publisher_materialization_build_plan_compute_duration_ms{computed_in}` | Histogram | Deriving a package's build plan at load, in the package-load `worker` or on the `main_thread`. |
 | `publisher_materialization_build_plan_compute_failed_total` | Counter | Loads whose build plan failed to compute; every database source of that package answers live until a load succeeds. |
@@ -863,7 +916,7 @@ source, model, table, destination, connection or query.
 | `publisher_materialization_manifest_bind_degraded_total` | Counter | Manifest entries bound with an unquoted table path because their connection could not be resolved. |
 | `publisher_materialization_duplicate_target_skipped_total` | Counter | Sources skipped because the table they name was already built in the run. |
 | `publisher_materialization_shared_address_instructions_total` | Counter | Content addresses a host instructed into more than one table. Wasteful, not wrong. |
-| `publisher_materialization_table_collision_total` | Counter | Two definitions writing one table. Refused before any write unless `PERSIST_COLLISION_ENFORCE=false`. Alert on it. |
+| `publisher_materialization_table_collision_total` | Counter | Two definitions writing one table. Always refused before any write. Alert on it. |
 | `publisher_materialization_drop_tables_total{outcome,tier,occasion}` | Counter | Tables dropped: `success` or `failure`, `tier` `database` or `storage` (the label was `engine`, with `in_warehouse`, before 0.15), and `occasion` `delete` (a caller deleted a storage destination's table), `reclaim` (Publisher dropped it: a failed run's tables, a table a readable name replaced, an archived or deleted version's) or `caller` (from 0.16.0: a caller dropped a package's materialized database table through [`DELETE …/materializedTables/{tableName}`](materialization.md#the-drop-route), after its checks passed; a refused drop is not counted). |
 | `publisher_materialization_scheduled_fires_total{outcome}` | Counter | The standalone scheduler firing a package's `materialization.schedule`: `fired`, `conflict` (a run was active) or `error`. |
 | `publisher_materialization_upstream_recompute_total{reason,build,outcome}` | Counter | Builds that read a stored upstream's database table unchecked: a host's reference carried no `nativeSchema` (or a `storage=` upstream's entry no contract), so the table could not be checked against the column types its build recorded. Only `reason` `reference_types_unrecorded` and `outcome` `read_unchecked` are produced; `build` is `chained` (a build over the upstream) or `rollup` (a database rollup over its stored base). The reasons `moved`, `unreadable`, `types_unrecorded` and `persisted_result`, and the outcome `recomputed`, are retired: no build recomputes an upstream, so such a build is refused. |
@@ -988,3 +1041,108 @@ PUBLISHER_READY url=http://localhost:4000 mcp=http://localhost:4040 environments
   and exits non-zero before binding anything, so a script waiting on `PUBLISHER_READY` fails fast
   instead of hanging. Every `@malloydata/*` dependency shares that floor; older runtimes are untested
   and have failed in ways that never mention Node.
+- In [check mode](#check-mode-for-ci) neither `PUBLISHER_READY` nor a listener appears: the run ends
+  with `PUBLISHER_CHECK_OK` or `PUBLISHER_CHECK_FAILED` instead.
+
+### Readiness probes
+
+Every listener (REST, MCP, and admin when it is on) answers three Kubernetes-style probes:
+
+| Probe | Answers |
+| --- | --- |
+| `GET /health/liveness` | `200 {"status":"UP"}` while the process is up. |
+| `GET /health/readiness` | `200 {"status":"UP"}` once initialization finished and until SIGTERM, `503 {"status":"DOWN"}` otherwise. A package that failed to load does not fail it, so one broken package never takes a pod's healthy packages out of rotation. |
+| `GET /health/readiness?strict=true` | As above, and also `503` while any configured environment or package failed to load, or a package serves a stale model after a reload that did not compile. The body names each one and nothing more: `{"status":"DOWN","loadErrors":[{"environment":"prod","package":"sales","stale":false}],"details":"GET /api/v0/status names the cause of each under loadErrors."}`. |
+
+`strict` takes `true` or `false` only; any other value answers `400`, as every boolean query
+parameter does. Use the strict form where a failed package should hold a rollout or fail a smoke test
+(a deploy gate, a CI job that boots the server); keep the plain form for the probe that routes
+traffic. On the standalone admin server, which loads no packages, the two are the same.
+
+The body carries names, not causes: a load error can quote model source or a database driver's text,
+and `/health/*` is often reachable where the API is not, so read the cause from `/api/v0/status`.
+
+Strict readiness reads load errors only, which is narrower than [check mode](#check-mode-for-ci): a
+package that loaded but carries a `warnings` entry with severity `error` (a report that does not
+resolve, say) fails `--check` and still answers `200` here.
+
+## Check mode for CI
+
+`--check` (or `PUBLISHER_CHECK=true`) loads and compiles every package the config names, prints what
+is wrong, and exits. It reads the config as written: the `--config` file, or `publisher.config.json` in
+the server root (`--root`). It never falls back to the bundled samples and never reads stored state:
+it loads into a fresh temporary server root of its own and deletes it on the way out, so it writes
+nothing to the real root, binds no port, prints no `PUBLISHER_READY`, writes no `.mcp.json`, and can run
+beside a server serving the same root.
+
+```bash
+npx @malloy-publisher/server@latest --check --config ./publisher.config.json
+# from a clone, after `bun run build`
+bun run start --check
+```
+
+It prints the problems to stdout, one line each and nothing else (the log goes to stderr), then one
+summary line to stderr:
+
+```
+models/sales/orders.malloy:3:1: error: unexpected '}' (syntax-error) [prod/sales]
+models/sales/customers.malloy:12:20: error: 'region_nme' is not defined (field-not-found) [prod/sales]
+models/marketing/funnel.malloy: warning: events -> by_week: Unknown render tag 'subtitle' on field 'root' [prod/marketing]
+PUBLISHER_CHECK_FAILED environments=1 packages=1 load_errors=1 errors=2 warnings=1
+```
+
+- **A problem line** is `<file>:<line>:<col>: <severity>: <message> [<environment>/<package>]`. The
+  file is relative to the working directory when it is inside it, and absolute otherwise. Line and
+  column are one-based. A Malloy diagnostic code, when there is one, follows the message in
+  parentheses.
+- **On GitHub Actions** (`GITHUB_ACTIONS=true`, which the runner sets), each line is followed by its
+  workflow command, `::error file=…,line=…,col=…::<message>` (or `::warning`), so the annotation
+  lands on the file in the pull request; a setting that does not parse is a bare `::error::`. GitHub
+  hides those lines from the log. The file must be
+  relative to the checkout for the annotation to attach, so run the check from the repository root.
+- **Every model's errors, not only the first.** A package that fails to load stops at its first model
+  that does not compile. When the package's `location` is a local directory, check mode compiles every
+  model there and reports each error at its position. A package fetched from git, GCS or S3, or one
+  that failed for a reason other than a compile error (an unusable `publisher.json`, an invalid
+  `#@ persist`), is reported by its load error, on one line led by `<environment>/<package>:`.
+- **Warnings** are the `warnings` of each package that loaded (render tags the renderer cannot apply, a
+  refused `#@ persist`, a report that does not resolve, and the rest the `Package` schema lists). One
+  with severity `error` fails the check; one with severity `warn` is printed as `warning:` and fails it
+  only with `--check-fail-on-warnings` (`PUBLISHER_CHECK_FAIL_ON_WARNINGS=true`). They carry a model,
+  not a position.
+- **A note per materialized item.** Each `#(materialize)` or `#@ persist` source, `#@ persist` view or
+  named query, and `#(rollup)` of a package that loaded gets one `note:` line, the
+  [materialization summary](materialization.md#the-materialization-summary) row for it:
+  `<model>: note: <kind> <name> (<tier> on <destination>): <state>; <serving>[, reason <code>]
+  (materialization-summary) [<environment>/<package>]`, for example
+  `models/sales/orders.malloy: note: materialize daily (storage on lake): awaiting build; served from its table once built (materialization-summary) [prod/sales]`.
+  A note never fails the check and is not counted: an item that is valid but will not be built is also a
+  package warning (`materialize-not-built` and its siblings), which `--check-fail-on-warnings` fails
+  on. On GitHub Actions a note's workflow command is `::notice`, for the first nine notes of a run;
+  past that, one `::notice` says how many more are in the log, the tenth, since GitHub shows at most
+  ten notices per step. Nothing is built in check mode, so an
+  item reads `awaiting build`, `not buildable` or `refused`, never `built` or `failed`.
+- **The summary line** is `PUBLISHER_CHECK_OK` or `PUBLISHER_CHECK_FAILED`, then `environments` and
+  `packages` (what loaded), `load_errors` (what did not, as `PUBLISHER_READY` counts them), `errors`
+  and `warnings` (problem lines by severity). When it could not check, it is
+  `PUBLISHER_CHECK_ERROR error="<why>"` instead, and the reason is also the one stdout line.
+- **The exit code** is `0` when it checked and found nothing wrong; `1` when it checked and an
+  environment or package failed to load, or a problem line is an error; and `2` when it could not check:
+  no config (none at the server root, or a `--config` path that does not exist), a config with no
+  environments, a config or setting that does not parse (which also prints `PUBLISHER_INIT_FAILED`), or
+  storage or a temporary directory that could not be created. A stale model cannot occur, since nothing
+  has reloaded; the strict readiness probe above covers that on a running server.
+- **It starts from an empty server root**, as a fresh CI environment does. A model that reads tables
+  loaded or persisted earlier into a DuckDB or DuckLake file under the server root (an environment's
+  `publisher_data/`) fails `--check` even though the running server serves it; point such a connection
+  at a file outside the server root, or build the tables as part of the check's setup.
+- **Interrupted**, by SIGHUP, SIGINT or SIGTERM, it removes its temporary root, prints
+  `PUBLISHER_CHECK_ERROR error="Interrupted by <signal>."` and exits `128 +` the signal's number (`143`
+  for SIGTERM); a crash removes it and exits `2`. A root left behind by a check that was killed
+  outright (`publisher-check-<pid>-…` in the system temporary directory) is removed by the next check.
+  That sweep reads process ids, so checks in separate PID namespaces sharing one temporary directory
+  (containers with a host-mounted `/tmp`) can remove each other's live roots: give each container its
+  own `TMPDIR`.
+
+[deployment.md](deployment.md#checking-packages-in-ci) has a GitHub Actions workflow that runs it on
+every pull request.

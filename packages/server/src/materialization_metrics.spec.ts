@@ -240,7 +240,7 @@ describe("materialization_metrics", () => {
          "failed",
          "cancelled",
       ]);
-      expect(INCREMENTAL_STEP_REASONS).toHaveLength(18);
+      expect(INCREMENTAL_STEP_REASONS).toHaveLength(19);
 
       // build_total: failure_class is none for the four other outcomes, and
       // one of the four failure classes when failed: 6 x 2 x (4 + 4) = 96.
@@ -611,6 +611,8 @@ describe("the routing and bind label vocabularies", () => {
          "inline_join_kept",
          "reroot_not_compiled",
          "classification_not_kept",
+         "sql_embed_cross_connection",
+         "sql_embed_bare",
       ]);
    });
 });

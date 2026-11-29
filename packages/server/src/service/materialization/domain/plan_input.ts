@@ -18,6 +18,7 @@ import type {
    BoundTableContract,
    PlanChainBuildText,
    PlanChainStringReads,
+   UpstreamStringCapabilityOf,
 } from "./chain_build";
 import type {
    Connection as MalloyConnection,
@@ -25,6 +26,10 @@ import type {
 } from "@malloydata/malloy";
 import type { components } from "../../../api";
 import type { UpstreamSchemaReadings, UpstreamTable } from "./upstream_schemas";
+import type {
+   TargetContainer,
+   TargetContainerReadings,
+} from "./target_containers";
 
 type WirePackageMaterialization =
    components["schemas"]["PackageMaterializationConfig"];
@@ -69,6 +74,15 @@ export interface BuildPlanPackage {
       use: "load" | "run",
    ): Promise<UpstreamSchemaReadings>;
    /**
+    * Whether each of `containers` (the datasets and schemas its database
+    * tables' `name=` place them in) exists, each read once, so the plan
+    * refuses a table whose container does not (`container_not_found`).
+    * Absent (a spec's package), none is read and none is refused for it.
+    */
+   readTargetContainers?(
+      containers: TargetContainer[],
+   ): Promise<TargetContainerReadings>;
+   /**
     * The served copy's chain text, for a `storage=` view or query over
     * upstreams in its own destination (plan/storage_over_stored.ts). Absent
     * (a spec's package), such a view or query is refused at plan.
@@ -91,6 +105,13 @@ export interface BuildPlanPackage {
     * against. Absent (the load worker, a spec's package): judged at build.
     */
    boundStorageContract?: BoundStorageContract;
+   /**
+    * How an upstream's source compares its strings live, which a plan judges
+    * those strings against while the upstream's table is not bound. Absent
+    * (the load worker, a spec's package): not read yet, so such a build is
+    * refused until a read lands and the plan is derived again.
+    */
+   upstreamStringCapability?: UpstreamStringCapabilityOf;
    /**
     * The contract bound for a table at its tier, which a plan judges an
     * extension's build over a pair-table parent by. Absent (the load worker,

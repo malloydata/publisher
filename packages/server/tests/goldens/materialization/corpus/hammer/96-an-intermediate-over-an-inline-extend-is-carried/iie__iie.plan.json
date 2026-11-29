@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -20,7 +19,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "daily@<hammer>/iie/iie.malloy": "persist",
       "regions_kept@<hammer>/iie/iie.malloy": "persist",

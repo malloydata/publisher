@@ -68,7 +68,7 @@ export async function openPostgresLake(
    seedSql: readonly string[],
 ): Promise<PostgresLake> {
    const restore = installSettings({
-      env: { PERSIST_STORAGE_MODE: "on" },
+      env: {},
    }).restore;
    await freshLoadPool();
    const token = `${process.pid}_${Date.now().toString(36)}`;

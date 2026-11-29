@@ -61,7 +61,7 @@ FROM public.pa_orders as base
 
 -- generated files
 
--- ==== <hammer>/pa/pa.malloy
+-- ==== <hammer>/pa/pa.malloy (text 1 of 2)
 ##! experimental { persistence composite_sources }
 
 source: pa_orders is orders_pg.table('public.pa_orders')
@@ -77,6 +77,27 @@ source: orders is pa_orders -> {
     #@ preaggregate grain="category"
     total is amount.sum()
 }
+
+-- ==== <hammer>/pa/pa.malloy (text 2 of 2)
+##! experimental.persistence
+##! experimental { persistence composite_sources }
+
+source: pa_orders is orders_pg.table('public.pa_orders')
+
+                                         
+source: orders is pa_orders -> {
+  select: order_id, category, region, amount
+} extend {
+  measure:
+    #@ preaggregate grain="region" namespace="rollups"
+    regional is amount.sum()
+  measure:
+    #@ preaggregate grain="category"
+    total is amount.sum()
+}
+
+#@ persist name="analytics.pa_orders_tbl"
+source: orders__persist is orders
 
 -- ==== <hammer>/pa/pa.malloy.preaggregate.malloy
 ##! experimental.persistence

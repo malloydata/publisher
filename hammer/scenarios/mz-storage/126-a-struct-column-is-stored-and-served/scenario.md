@@ -28,11 +28,6 @@ destination's own catalog, read through `lake_probe`, as
 added after the build prove which tier answered: every query keeps answering the
 stored rows.
 
-## Publisher
-
-- PERSIST_STORAGE_MODE: on
-- PUBLISHER_MATERIALIZE: true
-
 ## Operator lake
 
 The table a GA4-style export would have put in the store.

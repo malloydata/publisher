@@ -35,6 +35,10 @@
 import { Annotations } from "@malloydata/malloy";
 import { routeOfNote } from "../../annotation_reader";
 import { parseRouteTag, routeHasKey } from "../../motly";
+import {
+   noteAttribution,
+   type NotedSourceDef,
+} from "../../governance/ir/declared_notes";
 
 /** A route's parsed tag. */
 export type RouteTag = ReturnType<typeof parseRouteTag>["tag"];
@@ -138,6 +142,107 @@ export function notesDeclarePersist(
       "@",
       "persist",
    );
+}
+
+/**
+ * Whether a compiled source is query-shaped, as Malloy's own persistence
+ * reads it (`isPersistableSourceDef`): a query source or a `.sql()` source,
+ * whose table is the result of its query or its SQL. Every other source is
+ * table-shaped: a table, or one with only refinements over a table.
+ */
+function isQueryShaped(def: { type?: unknown }): boolean {
+   return def.type === "query_source" || def.type === "sql_select";
+}
+
+/**
+ * The `#@` keys that change which table a source is stored as, written in a
+ * source's own notes with or without the word `persist`: its name, its
+ * placement, and its refresh. `queryMetadata` never counts.
+ */
+const TABLE_KEYS = [
+   "name",
+   "storage",
+   "refresh",
+   "watermark",
+   "merge_key",
+   "lookback",
+] as const;
+
+/**
+ * Which leg owns a source's table: the ordered rules of the one ownership
+ * rule, the first that matches deciding.
+ *
+ *  1. `ambiguous`: its chain declares `persist`, and its notes cannot be
+ *     attributed to its own statement or to the one it inherits from:
+ *     refused alone, answered live;
+ *  2. `materialize`: its own `#(materialize)`, and no own `#@` note writing
+ *     `persist` (whatever other own `#@` keys it carries);
+ *  3. `both`: its own `#(materialize)` and an own `#@` note writing
+ *     `persist`, an invalid declaration (declare one or the other);
+ *  4. `persist` or `not_materializable`: its chain declares `persist`
+ *     (Malloy's own parse of the whole route, so `#@ -persist` is honoured
+ *     and a line reading the environment counts), and an own `#@` note
+ *     writes `persist` or a key that changes the table (name, placement,
+ *     refresh): the persist leg's on a query-shaped source, an invalid
+ *     annotation on a table-shaped one;
+ *  5. `none`: anything else. An extension that only inherits a `#@ persist`
+ *     or a `#(materialize)` has no table of its own: it is a chain over its
+ *     base's table. A source whose own notes write only `queryMetadata`
+ *     claims no table.
+ *
+ * Every planner reads it, rather than a copy of the rule.
+ */
+type TableOwner =
+   | "persist"
+   | "materialize"
+   | "none"
+   | "not_materializable"
+   | "both"
+   | "ambiguous";
+
+/** {@link TableOwner} of `def`, read in the compile that holds `contents`. */
+export function tableOwnerOf(
+   def: NotedSourceDef & { type?: unknown },
+   contents: Readonly<Record<string, unknown>>,
+): TableOwner {
+   let chainPersists = false;
+   try {
+      chainPersists = declares(
+         new Annotations(
+            (def.annotations ?? {}) as ConstructorParameters<
+               typeof Annotations
+            >[0],
+         ),
+         "@",
+         "persist",
+      );
+   } catch {
+      chainPersists = true;
+   }
+   const attribution = noteAttribution(def, contents);
+   if (chainPersists && attribution.kind === "unattributable") {
+      return "ambiguous";
+   }
+   const own = attribution.kind === "unattributable" ? [] : attribution.own;
+   const ownPersist = notesDeclarePersist(own);
+   if (own.some((note) => routeOfNote(note.text) === "materialize")) {
+      return ownPersist ? "both" : "materialize";
+   }
+   if (!chainPersists) return "none";
+   const ownRoute = own.filter((note) => routeOfNote(note.text) === "@");
+   const ownTableKey =
+      ownRoute.length > 0 &&
+      TABLE_KEYS.some((key) =>
+         declares(
+            new Annotations({ notes: ownRoute } as ConstructorParameters<
+               typeof Annotations
+            >[0]),
+            "@",
+            key,
+         ),
+      );
+   if (!ownPersist && !ownTableKey) return "none";
+   return isQueryShaped(def) ? "persist" : "not_materializable";
 }
 
 /**

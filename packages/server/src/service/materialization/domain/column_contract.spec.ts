@@ -5,6 +5,7 @@ import { describe, expect, it } from "bun:test";
 import {
    compatible,
    contractColumn,
+   contractDefect,
    contractDigest,
    declaredMoves,
    deriveContract,
@@ -210,7 +211,7 @@ describe("deriveContract", () => {
          deriveContract({
             tier: "storage",
             stored: stored([name]),
-            stackedOn: "equality",
+            stackedOn: { compare: "equality", from: "read" },
          }).columns[0].compare,
       ).toBe("equality");
    });
@@ -308,6 +309,39 @@ describe("deriveContract", () => {
          producer: "0.0.0",
       });
       expect(parseContract(JSON.parse(JSON.stringify(c)))).toEqual(c);
+   });
+});
+
+describe("contractDefect", () => {
+   it("names the check a contract failed, and nothing for one the reader reads", () => {
+      expect(contractDefect(undefined)).toBe("it is absent");
+      expect(contractDefect(null)).toBe("it is absent");
+      expect(contractDefect("{not json")).toBe(
+         "it is text that does not parse as JSON",
+      );
+      expect(contractDefect([one])).toBe("it is an array, not an object");
+      expect(contractDefect(3)).toBe("it is a number, not an object");
+      expect(contractDefect({ columns: [] })).toBe("it has no version (`v`)");
+      expect(contractDefect({ ...one, v: "1" })).toBe(
+         "its version (`v`) is a string, not a number",
+      );
+      expect(contractDefect({ ...one, v: null })).toBe(
+         "its version (`v`) is null, not a number",
+      );
+      expect(contractDefect({ ...one, v: {} })).toBe(
+         "its version (`v`) is an object, not a number",
+      );
+      expect(contractDefect({ ...one, v: [1] })).toBe(
+         "its version (`v`) is an array, not a number",
+      );
+      expect(contractDefect(one)).toBeUndefined();
+      expect(contractDefect(JSON.stringify(one))).toBeUndefined();
+      // Exactly when the reader reads none.
+      for (const raw of [undefined, "{x", [one], { columns: [] }, one]) {
+         expect(contractDefect(raw) === undefined).toBe(
+            parseContract(raw) !== undefined,
+         );
+      }
    });
 });
 
@@ -581,5 +615,137 @@ describe("the key checks a contract records", () => {
          parentKeys: { [ITEMS.sourceID]: false },
          parentKeyColumns: { [ITEMS.sourceID]: "item_id" },
       });
+   });
+});
+
+/**
+ * A DuckDB GEOMETRY with a CRS: a build reads `GEOMETRY('OGC:CRS84')` inside
+ * the transaction that wrote it, and DuckLake's catalog, which keeps no CRS,
+ * reads `GEOMETRY` after the commit. The two are one committed type.
+ */
+describe("a GEOMETRY's CRS, on the storage dialect", () => {
+   const geometryContract = (nativeType: string, dialect = "duckdb") =>
+      parseContract({
+         v: 1,
+         dialect,
+         columns: [
+            { name: "id", nativeType: "BIGINT", collation: null },
+            { name: "g", nativeType, collation: null },
+         ],
+      })!;
+   const read = (g: string) => ({
+      columns: [
+         { name: "id", nativeType: "BIGINT" },
+         { name: "g", nativeType: g },
+      ],
+      collations: { byColumn: new Map(), otherwise: "binary" },
+   });
+
+   it("holds a GEOMETRY('OGC:CRS84') contract compatible with a GEOMETRY read", () => {
+      expect(
+         compatible(
+            geometryContract("GEOMETRY('OGC:CRS84')"),
+            read("GEOMETRY"),
+         ),
+      ).toEqual({ ok: true });
+      // A legacy contract with another CRS, spelled with spacing, alike.
+      expect(
+         compatible(
+            geometryContract("geometry ( 'EPSG:4326' )"),
+            read("GEOMETRY"),
+         ),
+      ).toEqual({ ok: true });
+   });
+
+   it("still finds a GEOMETRY retyped to another type", () => {
+      expect(
+         compatible(geometryContract("GEOMETRY('OGC:CRS84')"), read("VARCHAR")),
+      ).toEqual({ ok: false, code: "column_retyped", columns: ["g"] });
+   });
+
+   it("folds nothing on another dialect", () => {
+      expect(
+         compatible(
+            geometryContract("GEOMETRY('OGC:CRS84')", "postgres"),
+            read("GEOMETRY"),
+         ),
+      ).toEqual({ ok: false, code: "column_retyped", columns: ["g"] });
+   });
+
+   it("records the committed type at capture, and digests a legacy contract as a new one", () => {
+      const captured = deriveContract({
+         tier: "storage",
+         stored: {
+            dialect: "duckdb",
+            columns: [
+               { name: "id", nativeType: "BIGINT", isString: false },
+               {
+                  name: "g",
+                  nativeType: "GEOMETRY('OGC:CRS84')",
+                  isString: false,
+               },
+               {
+                  name: "gs",
+                  nativeType: "STRUCT(g GEOMETRY('OGC:CRS84'))",
+                  isString: false,
+               },
+            ],
+            collations: { byColumn: new Map(), otherwise: "binary" },
+         },
+      });
+      expect(captured.columns.map((c) => c.nativeType)).toEqual([
+         "BIGINT",
+         "GEOMETRY",
+         "STRUCT(g GEOMETRY)",
+      ]);
+      const legacy = geometryContract("GEOMETRY('OGC:CRS84')");
+      expect(contractDigest(legacy)).toBe(
+         contractDigest(geometryContract("GEOMETRY")),
+      );
+   });
+});
+
+/**
+ * BigQuery reports an uncollated column's `collation_name` as the string
+ * `'NULL'`; builds of 0.18.0 to 0.18.2 recorded it as `bigquery:NULL`. Read
+ * back, that is `binary`, what such a column compares as.
+ */
+describe("a recorded bigquery:NULL collation", () => {
+   const legacy = parseContract({
+      v: 1,
+      dialect: "standardsql",
+      columns: [
+         { name: "id", nativeType: "INT64", collation: null },
+         { name: "region", nativeType: "STRING", collation: "bigquery:NULL" },
+         { name: "ci", nativeType: "STRING", collation: "bigquery:und:ci" },
+      ],
+   })!;
+
+   it("reads as binary, and a real collation as itself", () => {
+      expect(legacy.columns.map((c) => c.collation)).toEqual([
+         null,
+         "binary",
+         "bigquery:und:ci",
+      ]);
+   });
+
+   it("stays compatible with the table as a bind reads it now", () => {
+      expect(
+         compatible(legacy, {
+            columns: [
+               { name: "id", nativeType: "INT64" },
+               { name: "region", nativeType: "STRING" },
+               { name: "ci", nativeType: "STRING" },
+            ],
+            collations: {
+               byColumn: new Map([
+                  ["id", "binary"],
+                  ["region", "binary"],
+                  ["ci", "bigquery:und:ci"],
+               ]),
+               otherwise: null,
+            },
+         }),
+      ).toEqual({ ok: true });
    });
 });

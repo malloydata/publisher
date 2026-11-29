@@ -19,6 +19,7 @@ import {
    type Setting,
 } from "./setting";
 import { BooleanType, ListType, Mismatch } from "./types";
+import { RETIRED_SETTINGS, retiredSettingWarning } from "./registry/retired";
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
@@ -243,8 +244,8 @@ export interface SettingName {
  * flag (with `--no-` for a boolean) and file key; the short flags the design
  * keeps; and today's names where the design renamed them, which are
  * deprecated. A secret has no flag, nor has a setting the design gives none
- * (`noFlag`); a structured setting is file-only and a
- * launch setting has no file key.
+ * (`noFlag`); a structured setting is file-only, and neither a launch
+ * setting nor one the file must not carry (`fileForbidden`) has a file key.
  */
 export function namesOf(entry: RegisteredSetting): {
    env: SettingName[];
@@ -277,7 +278,7 @@ export function namesOf(entry: RegisteredSetting): {
       for (const name of entry.aliases.flags ?? []) addFlag(name, true);
    }
    const file =
-      entry.kind === "launch"
+      entry.kind === "launch" || entry.fileForbidden
          ? []
          : [
               { path: entry.key, old: false },
@@ -359,6 +360,7 @@ class Loader {
       for (const entry of this.registry) this.resolve(entry);
       this.warnAboutFlags();
       this.warnAboutFileKeys();
+      this.warnAboutRetired();
       return {
          slots: this.slots,
          configPath: this.configPath,
@@ -414,7 +416,25 @@ class Loader {
          const name = this.argv[i];
          const flag = this.byFlag.get(name);
          if (!flag) {
-            if (name.startsWith("-") && name !== "--help" && name !== "-h") {
+            // A retired flag, alone or as `flag=value`.
+            const retired = RETIRED_SETTINGS.find((r) =>
+               r.flags.some(namesFlag(name)),
+            );
+            // A retired flag that took a value takes it still, so the value
+            // is not read as an argument of its own; `flag=value` carries it.
+            if (
+               retired?.takesValue &&
+               !name.includes("=") &&
+               this.argv[i + 1] !== undefined
+            ) {
+               i++;
+            }
+            if (
+               name.startsWith("-") &&
+               name !== "--help" &&
+               name !== "-h" &&
+               !retired
+            ) {
                this.unknownFlags.push(name);
             }
             continue;
@@ -474,6 +494,42 @@ class Loader {
    }
 
    /**
+    * Each name of a removed setting that is still set, as a variable, a flag
+    * (alone or as `--flag=value`) or a file key: ignored, and said so, rather
+    * than dropped in silence.
+    */
+   private warnAboutRetired(): void {
+      const fileHas = (key: string): boolean => {
+         let node: unknown = this.file;
+         for (const part of key.split(".")) {
+            if (!node || typeof node !== "object" || !(part in node)) {
+               return false;
+            }
+            node = (node as Record<string, unknown>)[part];
+         }
+         return true;
+      };
+      for (const retired of RETIRED_SETTINGS) {
+         const names = [
+            ...retired.env.filter((name) => this.env[name] !== undefined),
+            ...this.argv.filter((arg) =>
+               retired.flags.some((flag) => namesFlag(arg)(flag)),
+            ),
+            ...(fileHas(retired.file)
+               ? [
+                    `"${retired.file}" in ${this.configPath ?? PUBLISHER_CONFIG_NAME}`,
+                 ]
+               : []),
+         ];
+         for (const name of names) {
+            this.warnings.push({
+               message: retiredSettingWarning(name, retired),
+            });
+         }
+      }
+   }
+
+   /**
     * A key the file holds that no setting reads: a typo (`adminApiEnable`), or
     * a launch setting, which the file cannot give. Checked at the top level and
     * in each section that holds settings; a structured setting's own keys are
@@ -493,7 +549,12 @@ class Loader {
          for (const [name, value] of Object.entries(node)) {
             const key = prefix ? `${prefix}.${name}` : name;
             if (whole.has(key) || read.includes(key)) continue;
-            if (read.some((path) => path.startsWith(`${key}.`))) {
+            if (RETIRED_SETTINGS.some((r) => r.file === key)) continue;
+            // A section holding settings, or one a retired setting lived in.
+            if (
+               read.some((path) => path.startsWith(`${key}.`)) ||
+               RETIRED_SETTINGS.some((r) => r.file.startsWith(`${key}.`))
+            ) {
                if (
                   value &&
                   typeof value === "object" &&
@@ -507,6 +568,12 @@ class Loader {
             if (launch?.kind === "launch") {
                this.warnings.push({
                   message: `"${key}" in ${file} is ignored: it decides which file is read, or must not come from one, so it is a variable or a flag only (${derivedEnvName(key)}, ${derivedFlagName(key)}).`,
+               });
+               continue;
+            }
+            if (launch?.fileForbidden) {
+               this.warnings.push({
+                  message: `"${key}" in ${file} is ignored: a config file can travel between servers, so it is a variable or a flag only (${derivedEnvName(key)}, ${derivedFlagName(key)}).`,
                });
                continue;
             }
@@ -1109,3 +1176,8 @@ function valueAt(
 
 /** How a source reads in a message; re-exported for the config code's notices. */
 export { describeSource };
+
+/** Whether a command-line argument names `flag`: alone, or as `flag=value`. */
+function namesFlag(arg: string): (flag: string) => boolean {
+   return (flag) => arg === flag || arg.startsWith(`${flag}=`);
+}

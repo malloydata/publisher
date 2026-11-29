@@ -52,6 +52,13 @@ export interface GateReads {
     */
    readonly columnUpstreams?: readonly (string | undefined)[];
    /**
+    * For each of {@link columns}, by position, the names its stored table
+    * may hold it under: those it goes by where the walk reached its source,
+    * never a name given to it downstream (a dimension's, a stage output's),
+    * which another column of that table may share. Absent: not recorded.
+    */
+   readonly columnHeld?: readonly (readonly string[])[];
+   /**
     * The string columns read that are not paths from the entry point (an
     * inner query's base, computed when the stored table is read), each with
     * the names it goes by and its stored upstream as for
@@ -61,6 +68,8 @@ export interface GateReads {
     */
    readonly elsewhereColumns?: readonly {
       readonly names: readonly string[];
+      /** As {@link columnHeld}'s. */
+      readonly held?: readonly string[];
       readonly upstream: string | undefined;
    }[];
    /**
@@ -68,6 +77,19 @@ export interface GateReads {
     * that judges the columns must fail closed.
     */
    readonly unresolved: boolean;
+   /**
+    * The givens the gate texts name (`$NAME`), when they are every given the
+    * gates and row scope compare: absent when the rows are also scoped by a
+    * `where:`, which may read others. A reader judging the caller's given
+    * values reads every given when it is absent.
+    */
+   readonly givenNames?: ReadonlySet<string>;
+   /**
+    * A gate text or a `where:` term holds a number literal not every engine
+    * reads exactly (a fraction, an exponent, an integer past 64 bits): a
+    * stored read comparing an exact number column with it answers live.
+    */
+   readonly doubleLiteral?: boolean;
    /**
     * The rows the query reads are scoped by a `where:` (the source's own, one
     * it extends, a composite member's, or a query-shaped source's base's or

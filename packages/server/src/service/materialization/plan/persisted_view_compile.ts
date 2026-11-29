@@ -43,6 +43,7 @@ import {
    notesDeclarePersist,
    placementOf,
    readNotesIfAny,
+   tableOwnerOf,
 } from "./declaration";
 import { noteSpanKey } from "../text/persist_blanking";
 import { plannedSources } from "./addressing";
@@ -809,7 +810,7 @@ function overStoredUpstreamNotes(
       const upstreamIDs: string[] = [];
       let chainable = true;
       for (const sourceID of reachedSourceIDsOf(plan.root, modelDef, map)) {
-         const upstream = upstreamTableOf(map, sourceID);
+         const upstream = upstreamTableOf(map, sourceID, contents);
          if (upstream === undefined) continue;
          if (upstream === "unreadable") {
             chainable = false;
@@ -878,10 +879,17 @@ function materializedInOwnDestination(
 function upstreamTableOf(
    map: SourceMap,
    sourceID: string,
+   contents: Readonly<Record<string, unknown>>,
 ): string[] | "unreadable" | undefined {
    const def = map.node(sourceID)?.def as
-      | { annotations?: AnnotationsDef }
+      | { annotations?: AnnotationsDef; type?: unknown }
       | undefined;
+   // Only a source the persist leg owns has a table of its own: an extension
+   // that only inherits `#@ persist` is a chain over its base, which the
+   // walk reaches too.
+   if (!def || tableOwnerOf(def as never, contents) !== "persist") {
+      return undefined;
+   }
    // A `#(materialize)` upstream is read through its build source
    // (storedMaterializeUpstream), never its author's notes.
    const own = ownLevelNotes(def?.annotations).filter(

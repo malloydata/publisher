@@ -14,3 +14,20 @@ SELECT
 FROM public.ivx_orders as base
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/ivx/ivx.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.ivx_orders')
+
+                                                                     
+source: batch_totals is orders -> {
+  group_by: batch
+  aggregate: total_amount is amount.sum()
+}
+
+#@ persist name="ivx_batches" refresh="incremental" watermark="batch"
+source: batch_totals__persist is batch_totals

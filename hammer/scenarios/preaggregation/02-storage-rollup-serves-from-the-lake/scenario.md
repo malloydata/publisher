@@ -35,8 +35,6 @@ is fresh. Either one alone would pass while the other was broken.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.ps_orders
 
 | order_id:int | category:text | region:text | amount:num |

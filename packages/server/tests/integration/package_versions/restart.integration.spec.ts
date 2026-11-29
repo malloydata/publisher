@@ -17,6 +17,7 @@ import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import { getFreePort } from "../../harness/spawn_server";
+import { testFileURL } from "../../../src/test_helpers/test_file_url";
 
 /**
  * Published versions across a real restart: a server process publishes,
@@ -168,7 +169,12 @@ describe("published versions across a restart", () => {
    let server: Server;
    let serverRoot: string;
    let srcRoot: string;
-   const manifestUri = "gs://versions-restart-unreachable/manifest.json";
+   // A local file that does not exist, so a fetch of it answers "not found"
+   // on every machine (a bucket answers by network and credentials).
+   const manifestUri = testFileURL(
+      "versions-restart-unreachable",
+      "manifest.json",
+   );
    const runs: Record<string, string> = {};
 
    const pkgApi = (name: string) =>
@@ -321,15 +327,16 @@ describe("published versions across a restart", () => {
          body: JSON.stringify({ archiveStatus: "archive" }),
       });
       expect(archived.status).toBe(200);
-      // The PUT refuses a manifest that does not bind, and keeps the row.
+      // The PUT refuses a manifest location with nothing at it as the
+      // caller's input, and keeps the row.
       const bound = await fetch(`${pkgApi("kept")}/versions/1.0.0/manifest`, {
          method: "PUT",
          headers: json,
          body: JSON.stringify({ manifestLocation: manifestUri }),
       });
-      expect(bound.status).toBe(500);
+      expect(bound.status).toBe(400);
       expect(((await bound.json()) as { reason?: string }).reason).toBe(
-         "MANIFEST_BIND_FAILED",
+         "MANIFEST_NOT_FOUND",
       );
 
       expect(await publish("owned", "1.0.0", 1, "version")).toEqual({
