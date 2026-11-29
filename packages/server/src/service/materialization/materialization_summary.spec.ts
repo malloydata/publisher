@@ -49,6 +49,50 @@ const verdict = (over: Partial<ServeVerdict>): ServeVerdict =>
    }) as ServeVerdict;
 
 describe("materializationSummary", () => {
+   it("names a simulated table as predicted, with what simulation states of it", () => {
+      const orders = source({ name: "orders" });
+      const summary = materializationSummary(
+         input(
+            { sources: { [orders.sourceID]: orders } },
+            {
+               mode: "simulated",
+               verdicts: [verdict({ sourceID: orders.sourceID })],
+               bound: {
+                  database: {
+                     addr_orders: {
+                        tableName: "orders_t",
+                        builtAt: "2026-11-29T00:00:00Z",
+                     },
+                  },
+                  storage: new Map(),
+               },
+               simulatedFacts: new Map([
+                  [
+                     "addr_orders",
+                     [
+                        {
+                           fact: "freshness",
+                           value: "host build times",
+                           basis: "not_knowable_locally",
+                        },
+                     ],
+                  ],
+               ]),
+            },
+         ),
+      );
+      expect(summary?.items[0]?.mode).toBe("simulated");
+      expect(summary?.items[0]?.facts).toEqual([
+         { fact: "table", value: "orders_t", basis: "predicted" },
+         { fact: "builtAt", value: "2026-11-29T00:00:00Z", basis: "predicted" },
+         {
+            fact: "freshness",
+            value: "host build times",
+            basis: "not_knowable_locally",
+         },
+      ]);
+   });
+
    it("is undefined for a package that materializes nothing", () => {
       expect(materializationSummary(input({ sources: {} }))).toBeUndefined();
       expect(
