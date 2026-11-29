@@ -1118,7 +1118,7 @@ None is treated as breaking.
     inherited-only extension or parameter application the leg no longer plans (E1): its effective
     freshness is folded into its base's wire `freshness` (narrowest window, the stamping rule's
     fallback), so a run's stamp, a host's stamp from the plan, and the serve agree, and the stamped
-    windows are v1's (decided 2026-11-28, option (c)). The plan-diff classes the base's freshness
+    windows are v1's (decided 2026-11-28, option (c)). A source with no fallback votes as no fallback means, stale answers live, so another's `stale_ok` never loosens the table (option (b)); there v1 stamped `stale_ok`. The plan-diff classes the base's freshness
     moving to that fold as E1.
 14. An imported persisted source takes freshness, `queryMetadata` and its gate classification from
     its **declaring file's** `##` layers, not the last importing model's (decision B). The flip's

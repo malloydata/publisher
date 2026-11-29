@@ -290,6 +290,10 @@ function factsMoved(
    /**
     * The recorded freshness of each source v1 planned at this address that
     * left the plan (inherited-only): the table takes the narrowest of all.
+    * One deliberate difference from v1 (Kyle, option (b)): a source with no
+    * fallback votes as no fallback means, stale answers live, so beside a
+    * `stale_ok` the expected fallback is `live` where v1 stamped `stale_ok`.
+    * `narrowestFreshness` applies it; nothing else departs from v1's.
     */
    leftAtAddress: readonly unknown[] = [],
 ): string[] {

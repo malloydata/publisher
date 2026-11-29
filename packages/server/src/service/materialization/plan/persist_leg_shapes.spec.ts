@@ -304,6 +304,44 @@ describe("a table takes the narrowest freshness of every source served through i
       });
    }
 
+   // A source served through the table with no fallback of its own votes as
+   // no fallback means (stale answers live), so the fold only tightens. v1
+   // stamped stale_ok in the first and third case, loosening the base.
+   const fallbacks: [label: string, text: string, stamped: unknown][] = [
+      [
+         "a base with a window and no fallback, an extension's stale_ok, a silent sibling: no stale serving",
+         `${FLAGS}${T}#@ persist freshness.window="5s"\nsource: q is ${QUERY}\n#@ freshness.fallback="stale_ok"\nsource: e is q extend { dimension: z is 1 }\nsource: e2 is q extend { dimension: y is 1 }\n`,
+         { freshnessWindowSeconds: 5, freshnessFallback: "live" },
+      ],
+      [
+         "a base's live over an extension's stale_ok: live",
+         `${FLAGS}${T}#@ persist freshness.window="5s" freshness.fallback="live"\nsource: q is ${QUERY}\n#@ freshness.fallback="stale_ok"\nsource: e is q extend { dimension: z is 1 }\n`,
+         { freshnessWindowSeconds: 5, freshnessFallback: "live" },
+      ],
+      [
+         "a base with no freshness, an extension's window and stale_ok: no stale serving",
+         `${FLAGS}${T}#@ persist\nsource: q is ${QUERY}\n#@ freshness.window="5s" freshness.fallback="stale_ok"\nsource: e is q extend { dimension: z is 1 }\n`,
+         { freshnessWindowSeconds: 5, freshnessFallback: "live" },
+      ],
+      [
+         "a base's fail over an extension's stale_ok: fail",
+         `${FLAGS}${T}#@ persist freshness.window="5s" freshness.fallback="fail"\nsource: q is ${QUERY}\n#@ freshness.fallback="stale_ok"\nsource: e is q extend { dimension: z is 1 }\n`,
+         { freshnessWindowSeconds: 5, freshnessFallback: "fail" },
+      ],
+      [
+         "a base's stale_ok and an extension's narrower window: stale_ok kept, the extension inheriting it",
+         `${FLAGS}${T}#@ persist freshness.window="1d" freshness.fallback="stale_ok"\nsource: q is ${QUERY}\n#@ freshness.window="5s"\nsource: e is q extend { dimension: z is 1 }\n`,
+         { freshnessWindowSeconds: 5, freshnessFallback: "stale_ok" },
+      ],
+   ];
+   for (const [label, text, stamped] of fallbacks) {
+      it(label, async () => {
+         const out = await plan(text);
+         expect(out.planned.map((p) => p.split("=")[0])).toEqual(["q"]);
+         expect(out.tables).toEqual({ q: stamped });
+      });
+   }
+
    it("an extension that opts out of #@ persist is not served through the table, and leaves its freshness alone", async () => {
       const out = await plan(
          `${FLAGS}${T}#@ persist freshness.window="24h"\nsource: q is ${QUERY}\n#@ -persist freshness.window="1h"\nsource: e is q extend { dimension: z is 1 }\n`,

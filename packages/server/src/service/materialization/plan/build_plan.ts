@@ -2185,7 +2185,8 @@ function foldServedThroughFreshness(
       const fallback =
          freshness?.fallback ??
          (isFreshnessFallback(pkg?.fallback) ? pkg?.fallback : undefined);
-      if (window === undefined && fallback === undefined) continue;
+      // A source with no freshness still votes: as no fallback means, stale
+      // answers live, so it can tighten the table's fallback, never loosen it.
       byOwner.set(owner, [
          ...(byOwner.get(owner) ?? []),
          {

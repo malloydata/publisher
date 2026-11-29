@@ -170,8 +170,11 @@ export interface DeclaredFreshnessFacts {
  * undefined when none declares a window or a fallback. Several sources can
  * share one table (one content address): the narrowest window wins, so no
  * source's table is served past its own window, and `stale_ok` holds only
- * when every source that declares a fallback says so (`live` before `fail`
- * otherwise). A window that does not read as a duration stamps none.
+ * when every source on the table says so (`live` before `fail` otherwise). A
+ * source that declares no fallback (a declaration without one, or none at
+ * all) votes as no fallback means, stale answers live: beside a `stale_ok`
+ * it stamps `live`, so a table's sharers can only tighten one another,
+ * never loosen it. A window that does not read as a duration stamps none.
  */
 export function declaredFreshnessFacts(
    declarations: readonly (DeclaredFreshness | null | undefined)[],
@@ -179,7 +182,10 @@ export function declaredFreshnessFacts(
    let window: number | undefined;
    const fallbacks = new Set<FreshnessFallback>();
    let declared = false;
+   // A source with no fallback of its own: stale, it answers live.
+   let silent = false;
    for (const d of declarations) {
+      if (d?.fallback === undefined) silent = true;
       if (!d) continue;
       if (d.window !== undefined) {
          declared = true;
@@ -194,6 +200,7 @@ export function declaredFreshnessFacts(
       }
    }
    if (!declared) return undefined;
+   if (silent && fallbacks.has("stale_ok")) fallbacks.add("live");
    const fallback: FreshnessFallback | undefined = fallbacks.has("live")
       ? "live"
       : fallbacks.has("fail")
