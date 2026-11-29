@@ -180,6 +180,60 @@ describe("the client application a Snowflake session reports", () => {
       }
    });
 
+   it("leaves each statement's QUERY_TAG as it was", async () => {
+      // Query metadata reaches Snowflake as a per-statement QUERY_TAG
+      // parameter, and snowflake-sdk overwrites that parameter when the
+      // connection sets `queryTag` (statement.js). `application` is a login
+      // field the statement path never reads, so the tag a deployment's
+      // query metadata asks for must arrive unchanged beside it. The real
+      // executor runs; only its pool is replaced, recording each execute.
+      installEnv({
+         PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "Credible_Credible",
+      });
+      const connection = buildSnowflakeConnection("sf", {
+         ...BASE,
+         password: "pw",
+      });
+      const executed: { sqlText: string; parameters?: unknown }[] = [];
+      const fakeConn = {
+         execute: (statement: {
+            sqlText: string;
+            parameters?: unknown;
+            complete: (err: unknown, stmt: unknown, rows: unknown[]) => void;
+         }) => {
+            executed.push({
+               sqlText: statement.sqlText,
+               parameters: statement.parameters,
+            });
+            statement.complete(undefined, {}, [{ X: 1 }]);
+            return { cancel: () => {} };
+         },
+      };
+      const internals = connection as unknown as {
+         connOptions: Record<string, unknown>;
+         executor: { pool_: unknown };
+      };
+      expect(internals.connOptions.application).toBe("Credible_Credible");
+      expect(internals.connOptions.queryTag).toBeUndefined();
+      const realPool = internals.executor.pool_;
+      internals.executor.pool_ = {
+         use: async (fn: (conn: unknown) => Promise<unknown>) => fn(fakeConn),
+         drain: async () => {},
+         clear: () => {},
+      };
+      try {
+         const metadata = { credible_app: "credible", org: "o1" };
+         await connection.runSQL("SELECT 1", { queryMetadata: metadata });
+         const select = executed.find(({ sqlText }) => sqlText === "SELECT 1");
+         expect(select?.parameters).toEqual({
+            QUERY_TAG: JSON.stringify(metadata),
+         });
+      } finally {
+         internals.executor.pool_ = realPool;
+         await connection.close();
+      }
+   });
+
    it("accepts exactly the names snowflake-sdk accepts", () => {
       // snowflake-sdk validates the name when a connection is created, with
       // no network, so a value it refuses would fail every Snowflake
