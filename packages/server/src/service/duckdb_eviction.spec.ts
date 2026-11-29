@@ -11,7 +11,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { livenessFault, resetLivenessForTests } from "../liveness";
-import { internalErrorToHttpError } from "../errors";
+import { internalErrorToHttpError, isTransientUnavailability } from "../errors";
 import { rawSQL } from "../test_helpers/ducklake_fake";
 import { installSettings } from "../test_helpers/settings_env";
 import { buildEnvironmentMalloyConfig } from "./connection";
@@ -83,6 +83,16 @@ describe("the status a query answers for a DuckDB instance's death", () => {
          expect(answer.json.message).toBe(error.message);
          expect(answer.json.message).not.toContain("/f.duckdb");
       }
+      // Draining and replaced clear on their own; an invalidated instance needs a restart.
+      expect(
+         isTransientUnavailability(new DuckDBInstanceDrainingError("/f")),
+      ).toBe(true);
+      expect(
+         isTransientUnavailability(new DuckDBConnectionUnavailableError("c")),
+      ).toBe(true);
+      expect(
+         isTransientUnavailability(new DuckDBInstanceInvalidatedError("/f")),
+      ).toBe(false);
       expect(
          answerOf(new DuckDBInstanceDrainingError("/f")).json.message,
       ).toMatch(/Retry shortly/);

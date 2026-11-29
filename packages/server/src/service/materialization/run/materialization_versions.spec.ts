@@ -17,6 +17,11 @@ import {
    PackageVersionError,
    ServiceUnavailableError,
 } from "../../../errors";
+import {
+   DuckDBConnectionUnavailableError,
+   DuckDBInstanceDrainingError,
+   DuckDBInstanceInvalidatedError,
+} from "../../duckdb_instance_sharing";
 import { MaterializationController } from "../../../controller/materialization.controller";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
@@ -1448,6 +1453,39 @@ describe('scope "package": the versions share the package\'s tables', () => {
       expect(Date.now() - started).toBeLessThan(300);
       expect(await rebinding).toBe(false);
       expect(calls).toBe(2);
+   });
+
+   it("retries a draining or replaced DuckDB refusal like a busy one, and unloads on an invalidated one", async () => {
+      await publish("1.0.0", 1, "package");
+      await env.getPackage(parsePackageName(PKG), false, {
+         versionId: VersionRef.parse("1.0.0"),
+      });
+      const cache = env.getVersionService()!.cache;
+
+      for (const refusal of [
+         new DuckDBInstanceDrainingError("/f.duckdb"),
+         new DuckDBConnectionUnavailableError("plain"),
+      ]) {
+         let calls = 0;
+         expect(
+            await env.rebindVersionFromStore(PKG, "1.0.0", async () => {
+               calls += 1;
+               if (calls === 1) throw refusal;
+               return {};
+            }),
+         ).toBe(false);
+         expect([calls, cache.isLoaded(PKG, "1.0.0")]).toEqual([2, true]);
+      }
+
+      // Only a restart heals an invalidated instance: not retried.
+      let calls = 0;
+      expect(
+         await env.rebindVersionFromStore(PKG, "1.0.0", async () => {
+            calls += 1;
+            throw new DuckDBInstanceInvalidatedError("/f.duckdb");
+         }),
+      ).toBe(true);
+      expect([calls, cache.isLoaded(PKG, "1.0.0")]).toEqual([1, false]);
    });
 
    it("one auto-run per package, while a run with instructions builds a version beside it", async () => {

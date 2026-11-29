@@ -21,6 +21,7 @@ import type { RetrievalService } from "../../retrieval/service";
 import { parseEnvironmentName } from "../../service/identity";
 import {
    BadRequestError,
+   ConnectionError,
    ServiceUnavailableError,
    TableNotFoundError,
 } from "../../errors";
@@ -862,11 +863,12 @@ const MAX_FAILURE_CHARS = 160;
  * refusal or a not-found Publisher wrote, its first line, near-name
  * suggestions taken out and cut short; any other failure by its class only.
  */
-function metadataFailure(error: unknown): string {
+export function metadataFailure(error: unknown): string {
    const callerSafe =
       error instanceof BadRequestError ||
       error instanceof TableNotFoundError ||
-      error instanceof ServiceUnavailableError;
+      error instanceof ServiceUnavailableError ||
+      (error instanceof ConnectionError && error.callerSafe);
    if (!callerSafe) return "the catalog read failed";
    const firstLine = withoutCatalogSuggestions(error.message).split("\n")[0];
    return firstLine.length > MAX_FAILURE_CHARS

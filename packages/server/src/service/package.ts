@@ -93,7 +93,7 @@ import {
    ModelCompilationError,
    PackageManifestError,
    PackageNotFoundError,
-   ServiceUnavailableError,
+   isTransientUnavailability,
 } from "../errors";
 import { applyExtensionSessionSettings } from "./duckdb_session_setup";
 import { authorSqlRefusals, sandboxedDuckDBOptions } from "./duckdb_lockdown";
@@ -449,7 +449,7 @@ type PackageConnectionInput =
  * The failure `status` label shared by the load-duration histogram and the
  * per-phase load metrics, so both slice failures identically.
  */
-function packageLoadFailureStatus(error: unknown): PackageLoadStatus {
+export function packageLoadFailureStatus(error: unknown): PackageLoadStatus {
    if (error instanceof ModelCompilationError || error instanceof MalloyError) {
       return "compilation_error";
    }
@@ -462,7 +462,7 @@ function packageLoadFailureStatus(error: unknown): PackageLoadStatus {
    if (error instanceof DatabaseBusyError) {
       return "database_busy";
    }
-   if (error instanceof ServiceUnavailableError) {
+   if (isTransientUnavailability(error)) {
       return "pool_unavailable";
    }
    return "error";

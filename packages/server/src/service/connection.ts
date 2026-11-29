@@ -1726,7 +1726,8 @@ export function buildEnvironmentMalloyConfig(
     * evicted. `catalog_missing` ({@link verifyLockedDuckLake} found `name`
     * missing) throws while another holder keeps the instance, since a reopen
     * would only join it again. `invalidated` is a fatal error's death, which
-    * already closed every other holder. `draining` is a wrapper that never
+    * closed the instance's wrappers, so a reopen waits only for statements
+    * still in flight to drain. `draining` is a wrapper that never
     * bound an instance (its open was refused while the dead one drained), so
     * the death it follows was already reported.
     */
@@ -1778,7 +1779,8 @@ export function buildEnvironmentMalloyConfig(
                connection: name,
                origin,
                reason,
-               instance: duckDBInstanceId(connection, dead),
+               // A draining wrapper bound none: its lookup would name the replacement's.
+               ...(dead && { instance: duckDBInstanceId(connection, dead) }),
             },
          );
       }

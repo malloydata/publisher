@@ -55,12 +55,18 @@ const statsResult = {
 };
 import type { ConnectionController } from "../../controller/connection.controller";
 import type { EnvironmentStore } from "../../service/environment_store";
-import { EnvironmentNotFoundError } from "../../errors";
+import {
+   ConnectionError,
+   ConnectionPoolExhaustedError,
+   EnvironmentNotFoundError,
+} from "../../errors";
+import { DuckDBInstanceDrainingError } from "../../service/duckdb_instance_sharing";
 import {
    bareTableName,
    canPasteSource,
    isPastableTablePath,
    malloySourceSnippet,
+   metadataFailure,
    registerSearchDatabaseSchemaTool,
 } from "./search_database_schema_tool";
 import { testRetrieval } from "../../test_helpers/test_retrieval";
@@ -749,5 +755,20 @@ describe("the warning covers BOTH reasons malloySource is withheld", () => {
       );
       expect(payload.tables[0].malloySource).toBeUndefined();
       expect(payload.warnings?.join(" ")).toContain("malloySource is omitted");
+   });
+});
+
+describe("metadataFailure", () => {
+   it("quotes a caller-safe connection error, and generalizes one that is not", () => {
+      expect(
+         metadataFailure(
+            new ConnectionPoolExhaustedError("The pool has no free session."),
+         ),
+      ).toBe("The pool has no free session.");
+      const draining = new DuckDBInstanceDrainingError("/f.duckdb");
+      expect(metadataFailure(draining)).toBe(draining.message);
+      expect(
+         metadataFailure(new ConnectionError("host db.internal:5432")),
+      ).toBe("the catalog read failed");
    });
 });

@@ -35,6 +35,7 @@ import {
    PackageNotFoundError,
    PackageVersionError,
    ServiceUnavailableError,
+   isTransientUnavailability,
    WriteRollbackFailedError,
    WriteRolledBackError,
    WriteVerifyError,
@@ -3315,7 +3316,7 @@ export class Environment {
                         return "done";
                      } catch (error) {
                         if (
-                           error instanceof ServiceUnavailableError &&
+                           isTransientUnavailability(error) &&
                            attempt < REBIND_ATTEMPTS
                         ) {
                            return "retry";

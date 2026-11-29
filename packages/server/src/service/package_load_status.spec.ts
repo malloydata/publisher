@@ -9,7 +9,12 @@ import sinon from "sinon";
 
 import { PackageNotFoundError, ServiceUnavailableError } from "../errors";
 import { Environment } from "./environment";
-import { Package } from "./package";
+import { Package, packageLoadFailureStatus } from "./package";
+import {
+   DuckDBConnectionUnavailableError,
+   DuckDBInstanceDrainingError,
+   DuckDBInstanceInvalidatedError,
+} from "./duckdb_instance_sharing";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { parsePackageName } from "./identity";
@@ -801,5 +806,24 @@ describe("Package.status: serving and loading", () => {
          serving: true,
          loading: false,
       });
+   });
+});
+
+describe("packageLoadFailureStatus", () => {
+   it("labels a DuckDB instance being replaced as retryable unavailability, and an invalidated one as an error", () => {
+      expect(
+         packageLoadFailureStatus(new DuckDBInstanceDrainingError("/f.duckdb")),
+      ).toBe("pool_unavailable");
+      expect(
+         packageLoadFailureStatus(new DuckDBConnectionUnavailableError("c")),
+      ).toBe("pool_unavailable");
+      expect(
+         packageLoadFailureStatus(
+            new DuckDBInstanceInvalidatedError("/f.duckdb"),
+         ),
+      ).toBe("error");
+      expect(
+         packageLoadFailureStatus(new ServiceUnavailableError("busy")),
+      ).toBe("pool_unavailable");
    });
 });

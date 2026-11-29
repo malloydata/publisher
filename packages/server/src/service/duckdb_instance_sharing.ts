@@ -158,7 +158,7 @@ export class DuckDBInstanceDrainingError extends ConnectionError {
       super(
          "This connection's DuckDB instance is being replaced after an " +
             "internal error. Retry shortly.",
-         { callerSafe: true },
+         { callerSafe: true, retryable: true },
       );
       this.name = "DuckDBInstanceDrainingError";
    }
@@ -170,7 +170,7 @@ export class DuckDBConnectionUnavailableError extends ConnectionError {
       super(
          "This connection's DuckDB instance is being replaced after an " +
             "internal error. Retry shortly.",
-         { callerSafe: true },
+         { callerSafe: true, retryable: true },
       );
       this.name = "DuckDBConnectionUnavailableError";
    }

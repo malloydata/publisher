@@ -829,10 +829,30 @@ export class ConnectionError extends Error {
     */
    readonly callerSafe: boolean;
 
-   constructor(message: string, options?: { callerSafe?: boolean }) {
+   /**
+    * True when the refusal clears on its own (a DuckDB instance being replaced
+    * after an internal error), so a caller may retry or re-read later. Still a
+    * 502, never a 503, which makes a router rerun the query elsewhere.
+    * {@link isTransientUnavailability} reads it.
+    */
+   readonly retryable: boolean;
+
+   constructor(
+      message: string,
+      options?: { callerSafe?: boolean; retryable?: boolean },
+   ) {
       super(message);
       this.callerSafe = options?.callerSafe ?? false;
+      this.retryable = options?.retryable ?? false;
    }
+}
+
+/** Whether `error` is a refusal that clears on its own: a 503, or a retryable {@link ConnectionError}. */
+export function isTransientUnavailability(error: unknown): boolean {
+   return (
+      error instanceof ServiceUnavailableError ||
+      (error instanceof ConnectionError && error.retryable)
+   );
 }
 
 /**
