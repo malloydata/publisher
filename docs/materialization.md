@@ -2144,8 +2144,10 @@ destination) relies on the pair table's leaf key check; when the predicted check
 result, the table is left out (`pair_leaf`). A table whose build would not render is left out
 (`render`). And, in build order, every table whose stored upstream was left out is left out too
 (`upstream_not_built`), as a run refuses a build whose upstream it did not build, so a chain
-loses every table past the first refusal. A table left out is answered live, and the server logs it at
-`info` with its step, its source and the upstream.
+loses every table past the first refusal. An upstream counts only when the table's build reads its
+table: a join declared on a `#@ persist` source for its readers, which its build never reads, refuses
+nothing. A table left out is answered live, and the server logs it at `info` with its step and its
+source, and the upstream it was left out for when there is one (a `render` note has none).
 
 **Watch mode.** A save that compiles re-runs the plan, the simulated build and the bind. A save that
 does not compile keeps the previous simulation serving, and the package is `stale: true` until a

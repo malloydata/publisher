@@ -8,7 +8,10 @@
  * stacked on a pair parent in its destination (the run's
  * `buildDownstreamViaParents`) relies on its leaf key check; a drop cascades
  * down the plan's edges; a persisted view's edges only order the run; a
- * database build inlines a `storage=` upstream.
+ * database build inlines a `storage=` upstream; an edge whose table the
+ * build does not read (a join only a read applies) refuses nothing. Whether
+ * a build reads an edge's table is the plan's render (`buildReadsTable`),
+ * which a hand-made plan cannot make, so each fixture says it.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -20,6 +23,8 @@ type Fixture = {
    kind: "pair" | "persist" | "view";
    tier: "database" | "storage";
    reads?: string[];
+   /** Of `reads`, the edges its build does not read the table of (a join only a read applies). */
+   unread?: string[];
    /** A pair table's recorded leaf check: true passed, false failed. */
    leafPassed?: boolean;
    /** Not predicted (its build did not render). */
@@ -83,6 +88,10 @@ function judge(fixtures: Fixture[]): {
       simulated as never,
       entries as never,
       (n) => notes.push(n),
+      (sourceID, upstreamID) =>
+         !(
+            fixtures.find((f) => f.sourceID === sourceID)?.unread ?? []
+         ).includes(upstreamID),
    );
    return {
       kept: fixtures
@@ -172,5 +181,82 @@ describe("withoutRefusedBuilds", () => {
          { sourceID: "d", kind: "persist", tier: "database", reads: ["s"] },
       ]);
       expect(kept).toEqual(["d"]);
+   });
+
+   it("keeps a persist whose only edge to a table taken out is a join its build does not read", () => {
+      const { kept, notes } = judge([
+         {
+            sourceID: "a",
+            kind: "persist",
+            tier: "database",
+            unpredicted: true,
+         },
+         {
+            sourceID: "b",
+            kind: "persist",
+            tier: "database",
+            reads: ["a"],
+            unread: ["a"],
+         },
+      ]);
+      expect(kept).toEqual(["b"]);
+      expect(notes).toEqual([]);
+   });
+
+   it("keeps a storage= persist stacked beside a pair table whose leaf check failed, when its build does not read it", () => {
+      const { kept } = judge([
+         { sourceID: "pr", kind: "pair", tier: "storage", leafPassed: false },
+         {
+            sourceID: "q",
+            kind: "persist",
+            tier: "storage",
+            reads: ["pr"],
+            unread: ["pr"],
+         },
+      ]);
+      expect(kept).toEqual(["pr", "q"]);
+   });
+
+   it("takes out each side of a diamond over a table taken out, and the table over both, once", () => {
+      const { kept, notes } = judge([
+         { sourceID: "pr", kind: "pair", tier: "storage", leafPassed: false },
+         { sourceID: "l", kind: "persist", tier: "storage", reads: ["pr"] },
+         { sourceID: "r", kind: "persist", tier: "storage", reads: ["pr"] },
+         { sourceID: "j", kind: "persist", tier: "storage", reads: ["l", "r"] },
+         { sourceID: "x", kind: "persist", tier: "storage" },
+      ]);
+      expect(kept).toEqual(["pr", "x"]);
+      expect(notes.map((n) => [n.step, n.sourceName, n.upstreamName])).toEqual([
+         ["pair_leaf", "l", "pr"],
+         ["pair_leaf", "r", "pr"],
+         ["upstream_not_built", "j", "l"],
+      ]);
+   });
+
+   it("keeps the table over a diamond when only one side's edge is read and that side is kept", () => {
+      const { kept } = judge([
+         {
+            sourceID: "a",
+            kind: "persist",
+            tier: "database",
+            unpredicted: true,
+         },
+         { sourceID: "l", kind: "persist", tier: "database", reads: ["a"] },
+         {
+            sourceID: "r",
+            kind: "persist",
+            tier: "database",
+            reads: ["a"],
+            unread: ["a"],
+         },
+         {
+            sourceID: "j",
+            kind: "persist",
+            tier: "database",
+            reads: ["l", "r"],
+            unread: ["l"],
+         },
+      ]);
+      expect(kept).toEqual(["r", "j"]);
    });
 });

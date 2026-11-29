@@ -18,8 +18,10 @@
  * pair table, and a chain of `#(materialize)` extensions over it; on a
  * Postgres warehouse with a DuckLake destination (when
  * `PUBLISHER_TEST_POSTGRES_URL` names a server) for a `storage=` view and
- * `#@ persist` source over a pair table in their destination, and a
- * `#@ persist` source over that one.
+ * `#@ persist` source over a pair table in their destination, a
+ * `#@ persist` source over that one, and a `#@ persist` source that only
+ * declares a join to it for its readers, which its build never reads, so it
+ * is kept.
  */
 
 import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
@@ -76,6 +78,13 @@ source: p is orders -> {
 source: p2 is p -> {
   group_by: many is n > 1
   aggregate: orders_n is count()
+}
+
+#@ persist${storage}
+source: pj is ${table("sp_orders", ORDER_ROWS, "id, cust")} -> {
+  group_by: id, cust
+} extend {
+  join_one: pp is p on pp.id = id
 }
 `
       : `
@@ -304,6 +313,9 @@ for (const duplicate of POSTGRES_URL ? [true, false] : []) {
             expect(notedSteps(p, "p2")).toEqual(
                duplicate ? ["upstream_not_built"] : [],
             );
+            // Its join to p is only a read's: its build reads no stored table.
+            expect(names.includes("pj")).toBe(true);
+            expect(notedSteps(p, "pj")).toEqual([]);
             if (duplicate) {
                for (const query of [
                   VIEW_QUERY,
