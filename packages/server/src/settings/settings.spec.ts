@@ -15,7 +15,8 @@ import {
    Settings,
    type SettingKey,
 } from ".";
-import { namesOf } from "./settings";
+import { RETIRED_SETTINGS } from "./registry/retired";
+import { flagsTakingAValue, namesOf } from "./settings";
 import {
    BooleanType,
    EnumType,
@@ -512,6 +513,22 @@ describe("flags", () => {
          ).toEqual([]);
       } finally {
          fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("lets a retired flag that took a value consume the next argument, and lists it among the value flags", () => {
+      withSettings(
+         { argv: ["--retrieval-egress-preset", "--host", "127.0.0.1"] },
+         () => {
+            // --host was the retired flag's value, so no host was given.
+            expect(settings.source("host").kind).toBe("default");
+         },
+      );
+      const valueFlags = flagsTakingAValue();
+      for (const retired of RETIRED_SETTINGS) {
+         for (const flag of retired.flags) {
+            expect(valueFlags.includes(flag)).toBe(retired.takesValue === true);
+         }
       }
    });
 

@@ -1586,8 +1586,9 @@ function isSingleServerInvocation(script: string): boolean {
 /**
  * The server flags that consume the following argv entry, mirroring
  * `flagsTakingAValue()` in `packages/server/src/settings/settings.ts`: every
- * setting's flag but a boolean's. `--init` and `--help` take no value and so
- * are deliberately absent.
+ * setting's flag but a boolean's, plus each retired flag that took a value
+ * (the server still consumes the argument after one). `--init` and `--help`
+ * take no value and so are deliberately absent.
  *
  * This is the in-tree server's list, so it also holds the derived names
  * (`--mcp-port`) that a SERVER_VERSION from before them does not read. That
@@ -1673,6 +1674,9 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--workload-log-store",
    "--workload-log-retention-days",
    "--workload-log-max-rows",
+   // Retired, but the server still takes the argument after each as its value.
+   "--persist-storage-mode",
+   "--retrieval-egress-preset",
 ]);
 
 /** True when a quote is left open, which sh refuses to run at all. */

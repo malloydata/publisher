@@ -291,17 +291,24 @@ export function namesOf(entry: RegisteredSetting): {
 
 /**
  * The flags that take the argument after them as their value: every flag but
- * a boolean's, which is a switch. create-malloy-package keeps a copy of this
- * list to tell which --host a start script hands the server.
+ * a boolean's, which is a switch, and each retired flag that took a value,
+ * which still consumes the argument after it (see readFlags).
+ * create-malloy-package keeps a copy of this list to tell which --host a start
+ * script hands the server.
  */
 export function flagsTakingAValue(
    registry: readonly RegisteredSetting[] = REGISTRY,
 ): string[] {
-   return registry.flatMap((entry) =>
-      entry.type instanceof BooleanType
-         ? []
-         : namesOf(entry).flags.map((flag) => flag.name),
-   );
+   return [
+      ...registry.flatMap((entry) =>
+         entry.type instanceof BooleanType
+            ? []
+            : namesOf(entry).flags.map((flag) => flag.name),
+      ),
+      ...RETIRED_SETTINGS.filter((retired) => retired.takesValue).flatMap(
+         (retired) => retired.flags,
+      ),
+   ];
 }
 
 /** Reads one startup's sources into a {@link Settings}. */

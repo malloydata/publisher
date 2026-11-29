@@ -1663,6 +1663,26 @@ describe("scaffold: which existing start script counts as ours", () => {
    });
 
    /**
+    * A retired flag that took a value still consumes the argument after it on
+    * the server, so a --host right after one is that flag's value and the bind
+    * is 0.0.0.0. Read as loopback, the decline would be reported as a merely
+    * different invocation and the exposure warning suppressed.
+    */
+   for (const retired of ["--retrieval-egress-preset", "--persist-storage-mode"]) {
+      test(`a --host swallowed by the retired ${retired} is no host at all`, () => {
+         writePackageJson({
+            start:
+               `npx -y @malloy-publisher/server --server_root . ` +
+               `--config ./publisher.config.json ${retired} --host 127.0.0.1 ` +
+               `--watch-env default`,
+         });
+         const result = run();
+         expect(result.hasStartScript).toBe(false);
+         expect(result.declinedStartScript?.reason).toBe("no-host-flag");
+      });
+   }
+
+   /**
     * The workspace's own briefing must not assert a bind address for a script
     * this run did not write. The claim is only checkable where it is made, so
     * this pins the sentence pattern rather than any one wording: whatever
