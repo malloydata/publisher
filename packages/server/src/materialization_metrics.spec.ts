@@ -573,6 +573,7 @@ describe("the routing and bind label vocabularies", () => {
          "TIME_ZONE",
          "CROSS_CONNECTION",
          "COUNT_SEMANTICS",
+         "COMPARISON_SEMANTICS",
          "STALE",
          "READ_FAILED",
       ]);

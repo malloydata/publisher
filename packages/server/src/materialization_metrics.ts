@@ -180,6 +180,7 @@ export const ROUTE_REASONS = [
    "TIME_ZONE",
    "CROSS_CONNECTION",
    "COUNT_SEMANTICS",
+   "COMPARISON_SEMANTICS",
    "STALE",
    "READ_FAILED",
 ] as const satisfies readonly ("NONE" | SkipReason)[];

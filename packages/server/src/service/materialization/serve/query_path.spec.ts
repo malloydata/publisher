@@ -1374,3 +1374,40 @@ source: orders is duckdb.sql("""
       });
    });
 });
+
+describe("buildQueryPath, a read-admission decline under a serve verdict", () => {
+   const declined = (code: string) =>
+      input({
+         view: { tableId: "id_v", tier: "database", built: true, stale: false },
+         considered: [
+            {
+               kind: "view",
+               outcome: "skipped",
+               reason: "does_not_answer",
+               code,
+               callerDetail: "a detail",
+            },
+         ],
+         catalog: {
+            ...catalog([]),
+            liveVerdicts: new Map([
+               ["database:id_v", { reason: "refused", sourceName: "v" }],
+            ]),
+         },
+      });
+
+   it("a view's as-of-build access decline (ROW_LEVEL_GATE) reads the table's refused verdict", () => {
+      expect(
+         buildQueryPath(declined("view_as_of_build_access")).considered[0],
+      ).toMatchObject({ reason: "NOT_SERVED", code: "refused" });
+   });
+
+   it("a view's filter decline (COMPARISON_SEMANTICS) keeps its own reason, as MISSING_FIELD did", () => {
+      expect(
+         buildQueryPath(declined("view_filter_comparison")).considered[0],
+      ).toMatchObject({ reason: "COMPARISON_SEMANTICS", detail: "a detail" });
+      expect(
+         buildQueryPath(declined("view_missing_field")).considered[0],
+      ).toMatchObject({ reason: "MISSING_FIELD", detail: "a detail" });
+   });
+});
