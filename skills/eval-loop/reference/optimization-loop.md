@@ -313,6 +313,15 @@ of today's cost, `max_cost_vs_baseline = 1.1` (110%), or as dollars,
 100%, 110% and 150% of today's cost, and the cheapest, which can cost less
 than today: let the person pick from those.
 
+**Model changes.** By default `simulate` picks only annotations on the model as
+it is (rollups, stored copies): a new source the queries are rewritten to read
+can change what the agent finds, and so how well it answers. A table that
+changes the model (`--tables` entries, unless marked `"model_change": false`,
+and `--answers`, one stored answer per query) is shown as its own option, so
+the person sees what it would buy, but never picked unless
+`allow_model_changes = true`. On FeederWatch, answer tables showed the floor:
+median 29 ms, against 733 ms live.
+
 **Speed on hosted data.** Build a candidate's tables in Credible's storage,
 never in the organization's warehouse: on a hosted environment every
 environment has a database named `credible` that is also a storage
