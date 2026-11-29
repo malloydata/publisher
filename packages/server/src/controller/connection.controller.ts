@@ -69,7 +69,7 @@ import {
 import { ConnectionService } from "../service/connection_service";
 import {
    type ColumnCollations,
-   probeSelect,
+   driverStatement,
    readColumnCollations,
    readTableStats,
    statsCountRows,
@@ -99,7 +99,6 @@ import {
 } from "../service/query_metadata";
 import type { Environment } from "../service/environment";
 import type { ConnectionAdmin } from "../service/environment_ports";
-import { registeredDialect } from "../service/materialization/domain/dialect";
 import {
    isStreamingConnection,
    streamSqlWithBudget,
@@ -280,27 +279,6 @@ function sqlRunFailure(
 }
 
 /**
- * The statement the driver runs for a raw-SQL request. Malloy's Postgres
- * driver returns each row's `row` column, because its compiled queries project
- * one JSON column, so a caller's plain SELECT came back as rows of `undefined`
- * (and the streaming byte count failed on them, answering 502). Wrapping it in
- * `row_to_json` supplies that column ({@link probeSelect}). Trailing semicolons
- * are dropped, and the statement sits on its own lines so a trailing `--`
- * comment cannot swallow the closing parenthesis.
- *
- * Only a statement that can sit in a subquery is wrapped: one that starts
- * with SELECT, WITH, VALUES or TABLE. Any other statement (CREATE, INSERT,
- * SET, ...) runs as sent, as it did before the wrapper: it returns no rows,
- * so it answers 200 with none, where wrapped it would be a syntax error.
- * Other dialects run every statement as sent.
- */
-export function driverStatement(dialect: string, sql: string): string {
-   if (registeredDialect(dialect) !== "postgres") return sql;
-   if (!SUBQUERY_KEYWORDS.has(firstKeyword(sql) ?? "")) return sql;
-   return probeSelect(dialect, `\n${sql.replace(/[\s;]+$/, "")}\n`);
-}
-
-/**
  * Runs `wrapped`, the statement {@link driverStatement} made, and falls back to
  * the caller's statement as sent when Postgres rejects the wrapped form as a
  * syntax error (SQLSTATE 42601). That catches a statement the first-keyword
@@ -321,18 +299,6 @@ async function runWrappedOrAsSent<T>(
       if ((error as { code?: unknown } | null)?.code !== "42601") throw error;
       return run(asSent);
    }
-}
-
-/** The first words of a Postgres statement that can sit in a subquery. */
-const SUBQUERY_KEYWORDS = new Set(["SELECT", "WITH", "VALUES", "TABLE"]);
-
-/** The first keyword of `sql`, past leading whitespace, comments and `(`. */
-function firstKeyword(sql: string): string | undefined {
-   const rest = sql.replace(
-      /^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/|\()*/,
-      "",
-   );
-   return /^[A-Za-z]+/.exec(rest)?.[0].toUpperCase();
 }
 
 /**

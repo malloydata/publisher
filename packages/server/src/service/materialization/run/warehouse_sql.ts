@@ -632,6 +632,43 @@ export function probeSelect(dialect: string, innerSelect: string): string {
 }
 
 /**
+ * The statement the driver runs for a raw-SQL request. Malloy's Postgres
+ * driver returns each row's `row` column, because its compiled queries project
+ * one JSON column, so a caller's plain SELECT came back as rows of `undefined`
+ * (and the streaming byte count failed on them, answering 502). Wrapping it in
+ * `row_to_json` supplies that column ({@link probeSelect}). Trailing semicolons
+ * are dropped, and the statement sits on its own lines so a trailing `--`
+ * comment cannot swallow the closing parenthesis.
+ *
+ * Only a statement that can sit in a subquery is wrapped: one that starts
+ * with SELECT, WITH, VALUES or TABLE. Any other statement (CREATE, INSERT,
+ * SET, ...) runs as sent, as it did before the wrapper: it returns no rows,
+ * so it answers 200 with none, where wrapped it would be a syntax error.
+ * Other dialects run every statement as sent.
+ */
+export function driverStatement(dialect: string, sql: string): string {
+   switch (registeredDialect(dialect)) {
+      case "postgres":
+         if (!SUBQUERY_KEYWORDS.has(firstKeyword(sql) ?? "")) return sql;
+         return probeSelect(dialect, `\n${sql.replace(/[\s;]+$/, "")}\n`);
+      default:
+         return sql;
+   }
+}
+
+/** The first words of a Postgres statement that can sit in a subquery. */
+const SUBQUERY_KEYWORDS = new Set(["SELECT", "WITH", "VALUES", "TABLE"]);
+
+/** The first keyword of `sql`, past leading whitespace, comments and `(`. */
+function firstKeyword(sql: string): string | undefined {
+   const rest = sql.replace(
+      /^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/|\()*/,
+      "",
+   );
+   return /^[A-Za-z]+/.exec(rest)?.[0].toUpperCase();
+}
+
+/**
  * The read of the server's version number as `version_num`, wrapped as a
  * probe ({@link probeSelect}), for a dialect a version gates a statement on
  * (`mergeGatedByServerVersion`: Postgres's MERGE, a syntax error before
