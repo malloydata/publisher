@@ -170,7 +170,8 @@ source: queries is duckdb.sql("""
     'model_version': 'VARCHAR', 'model_path': 'VARCHAR', 'source': 'VARCHAR',
     'query_text': 'VARCHAR', 'origin': 'VARCHAR', 'turn_id': 'VARCHAR', 'served_by': 'VARCHAR',
     'table_id': 'VARCHAR', 'duration_ms': 'DOUBLE', 'bytes': 'BIGINT', 'status': 'VARCHAR',
-    'engine': 'VARCHAR', 'bytes_scanned': 'BIGINT'})),
+    'engine': 'VARCHAR', 'bytes_scanned': 'BIGINT', 'execution_ms': 'DOUBLE', 'row_count': 'BIGINT',
+    'shape_key': 'VARCHAR', 'given_names': 'VARCHAR'})),
   live_text as (
     select query_text, median(duration_ms) as live_ms from q
     where served_by is null or served_by in ('', 'live') group by all),
@@ -199,8 +200,23 @@ source: queries is duckdb.sql("""
 """) extend {
   primary_key: execution_id
   dimension: on_day is `at`.day
+  #(doc) The query's time in steps that each roughly triple, for a histogram: read them in order by latency_bucket_order.
+  dimension: latency_bucket is
+    pick '0: under 100 ms' when duration_ms < 100
+    pick '1: 100-300 ms' when duration_ms < 300
+    pick '2: 300 ms-1 s' when duration_ms < 1000
+    pick '3: 1-3 s' when duration_ms < 3000
+    pick '4: 3-10 s' when duration_ms < 10000
+    pick '5: 10-30 s' when duration_ms < 30000
+    else '6: 30 s or more'
+  #(doc) Whether a materialized table answered the query.
+  dimension: answered_by is pick 'live' when served_by is null or served_by = '' or served_by = 'live' else served_by
   measure:
     query_count is count()
+    #(doc) Distinct questions (workload shapes) asked.
+    shape_count is count(shape_key)
+    #(doc) Bytes the warehouse scanned.
+    scanned_gb is bytes_scanned.sum() / 1e9
     #(doc) Queries slower than max_query_ms: the latency limit.
     over_limit_count is count() { where: over_limit }
     #(doc) Share of queries a materialized table answered.
@@ -228,6 +244,32 @@ source: queries is duckdb.sql("""
     aggregate: query_count, table_share, live_usd_total, serve_usd_total, warehouse_usd, credible_usd
     order_by: on_day desc
   }
+  #(doc) Each version side by side: how many queries, how many a table answered, the time and the cost.
+  view: by_version is {
+    group_by: model_version
+    aggregate: query_count, shape_count, table_share, serve_seconds, scanned_gb, serve_usd_total,
+      warehouse_usd, credible_usd, over_limit_count
+    order_by: model_version desc
+  }
+  #(doc) How many queries took how long, per version: the latency histogram.
+  # bar_chart
+  view: latency_histogram is {
+    group_by: latency_bucket, model_version
+    aggregate: query_count
+    order_by: latency_bucket
+  }
+  #(doc) The histogram per day, to see a change land.
+  view: latency_histogram_by_day is {
+    group_by: on_day, latency_bucket
+    aggregate: query_count
+    order_by: on_day desc, latency_bucket
+  }
+  #(doc) Queries by what answered them (live or a kind of table), per version.
+  view: by_answer is {
+    group_by: model_version, answered_by, ran_on
+    aggregate: query_count, serve_seconds, scanned_gb, serve_usd_total
+    order_by: model_version desc, query_count desc
+  }
   #(doc) Where the time goes: sources by seconds served.
   view: by_source is {
     group_by: `source`, served_by, ran_on
@@ -246,7 +288,8 @@ source: latency is duckdb.sql("""
     'model_version': 'VARCHAR', 'model_path': 'VARCHAR', 'source': 'VARCHAR',
     'query_text': 'VARCHAR', 'origin': 'VARCHAR', 'turn_id': 'VARCHAR', 'served_by': 'VARCHAR',
     'table_id': 'VARCHAR', 'duration_ms': 'DOUBLE', 'bytes': 'BIGINT', 'status': 'VARCHAR',
-    'engine': 'VARCHAR', 'bytes_scanned': 'BIGINT'})
+    'engine': 'VARCHAR', 'bytes_scanned': 'BIGINT', 'execution_ms': 'DOUBLE', 'row_count': 'BIGINT',
+    'shape_key': 'VARCHAR', 'given_names': 'VARCHAR'})
   group by all
 """) extend {
   #(doc) The slowest tails first.
@@ -257,14 +300,84 @@ source: latency is duckdb.sql("""
   }
 }
 
+#(doc) Latency percentiles per version and what answered, over every day: compare versions here.
+source: latency_by_version is duckdb.sql("""
+  select model_version,
+         case when served_by is null or served_by in ('', 'live') then 'live' else served_by end as answered_by,
+         count(*) as query_count, min(cast("at" as date)) as first_day, max(cast("at" as date)) as last_day,
+         quantile_cont(duration_ms, 0.5) as p50_ms, quantile_cont(duration_ms, 0.95) as p95_ms,
+         quantile_cont(duration_ms, 0.99) as p99_ms, max(duration_ms) as max_ms
+  from read_csv('data/prod_queries.csv', header = true, columns = {
+    'execution_id': 'VARCHAR', 'at': 'TIMESTAMP', 'environment': 'VARCHAR', 'package': 'VARCHAR',
+    'model_version': 'VARCHAR', 'model_path': 'VARCHAR', 'source': 'VARCHAR',
+    'query_text': 'VARCHAR', 'origin': 'VARCHAR', 'turn_id': 'VARCHAR', 'served_by': 'VARCHAR',
+    'table_id': 'VARCHAR', 'duration_ms': 'DOUBLE', 'bytes': 'BIGINT', 'status': 'VARCHAR',
+    'engine': 'VARCHAR', 'bytes_scanned': 'BIGINT', 'execution_ms': 'DOUBLE', 'row_count': 'BIGINT',
+    'shape_key': 'VARCHAR', 'given_names': 'VARCHAR'})
+  group by all
+""") extend {
+  view: compare is {
+    group_by: model_version, answered_by, query_count, p50_ms, p95_ms, p99_ms, max_ms, first_day, last_day
+    order_by: model_version desc, query_count desc
+  }
+}
+
+#(doc) The workload: one row per question shape (the access record's shape key, which two runs of the same question share), how often it ran, on which days and versions, how long it took and what answered it. This is what the simulator replays and weights.
+source: workload is duckdb.sql("""
+  select shape_key, any_value(source) as source, any_value(model_path) as model_path,
+         any_value(given_names) as given_names, count(*) as runs,
+         count(distinct cast("at" as date)) as days_seen, count(distinct model_version) as versions_seen,
+         min("at") as first_seen, max("at") as last_seen,
+         count(*) / greatest(1, count(distinct cast("at" as date))) as runs_per_day,
+         quantile_cont(duration_ms, 0.5) as p50_ms, quantile_cont(duration_ms, 0.95) as p95_ms,
+         median(bytes_scanned) as median_bytes,
+         avg(case when served_by is null or served_by in ('', 'live') then 0 else 1 end) as table_share
+  from read_csv('data/prod_queries.csv', header = true, columns = {
+    'execution_id': 'VARCHAR', 'at': 'TIMESTAMP', 'environment': 'VARCHAR', 'package': 'VARCHAR',
+    'model_version': 'VARCHAR', 'model_path': 'VARCHAR', 'source': 'VARCHAR',
+    'query_text': 'VARCHAR', 'origin': 'VARCHAR', 'turn_id': 'VARCHAR', 'served_by': 'VARCHAR',
+    'table_id': 'VARCHAR', 'duration_ms': 'DOUBLE', 'bytes': 'BIGINT', 'status': 'VARCHAR',
+    'engine': 'VARCHAR', 'bytes_scanned': 'BIGINT', 'execution_ms': 'DOUBLE', 'row_count': 'BIGINT',
+    'shape_key': 'VARCHAR', 'given_names': 'VARCHAR'})
+  where shape_key is not null
+  group by shape_key
+""") extend {
+  primary_key: shape_key
+  measure:
+    shape_count is count()
+    total_runs is runs.sum()
+    #(doc) Seconds a day the workload spends, each shape's median time by how often it runs.
+    weighted_seconds_per_day is sum(p50_ms * runs_per_day) / 1000
+  #(doc) The shapes that cost the most time a day: where a table would help most.
+  view: heaviest is {
+    group_by: shape_key, `source`, runs_per_day, p50_ms, p95_ms, median_bytes, table_share, given_names,
+      weighted_ms_per_day is p50_ms * runs_per_day
+    order_by: weighted_ms_per_day desc
+    limit: 50
+  }
+  #(doc) The workload by source: how many shapes, runs and seconds a day each source carries.
+  view: by_source is {
+    group_by: `source`
+    aggregate: shape_count, total_runs, weighted_seconds_per_day
+    order_by: weighted_seconds_per_day desc
+  }
+}
+
 #(doc) One build of one materialized table, and what the build cost at the warehouse's price.
 source: builds is duckdb.sql("""
-  select b.*, b.build_ms / 3600000.0 * p.usd_per_compute_hour as build_usd
+  select b.*,
+         (case when p.usd_per_tb_scanned is not null and b.bytes_scanned is not null
+               then b.bytes_scanned / 1e12 * p.usd_per_tb_scanned
+               else b.build_ms / 3600000.0 * p.usd_per_compute_hour end)
+         + (case when b.storage_destination is not null and b.storage_destination != ''
+                 then b.build_ms / 3600000.0 * coalesce(p.credible_usd_per_compute_hour, 0) else 0 end)
+           as build_usd
   from (
     select * from read_csv('data/prod_table_builds.csv', header = true, columns = {
       'build_id': 'VARCHAR', 'package': 'VARCHAR', 'model_version': 'VARCHAR', 'table_id': 'VARCHAR',
       'source': 'VARCHAR', 'kind': 'VARCHAR', 'grain': 'VARCHAR', 'started_at': 'TIMESTAMP',
-      'build_ms': 'DOUBLE', 'rows': 'BIGINT', 'bytes': 'BIGINT', 'status': 'VARCHAR'})) b
+      'build_ms': 'DOUBLE', 'rows': 'BIGINT', 'bytes': 'BIGINT', 'status': 'VARCHAR',
+      'bytes_scanned': 'BIGINT', 'storage_destination': 'VARCHAR'})) b
   left join read_csv('data/price_card.csv', header = true, columns = {
       'usd_per_compute_hour': 'DOUBLE', 'usd_per_gb_month': 'DOUBLE', 'usd_per_tb_scanned': 'DOUBLE',
       'max_query_ms': 'DOUBLE', 'max_staleness_hours': 'DOUBLE',
@@ -277,6 +390,13 @@ source: builds is duckdb.sql("""
     failed_builds is count() { where: status is not null and status != 'ok' }
     build_seconds is build_ms.sum() / 1000
     build_usd_total is build_usd.sum()
+    scanned_gb is bytes_scanned.sum() / 1e9
+  #(doc) Builds per version: how many, how long, what they scanned and cost.
+  view: by_version is {
+    group_by: model_version
+    aggregate: build_count, failed_builds, build_seconds, scanned_gb, build_usd_total
+    order_by: model_version desc
+  }
   #(doc) Build cost per day and version.
   view: by_day is {
     group_by: on_day, model_version
@@ -291,7 +411,8 @@ source: tables is duckdb.sql("""
     select * from read_csv('data/prod_table_builds.csv', header = true, columns = {
       'build_id': 'VARCHAR', 'package': 'VARCHAR', 'model_version': 'VARCHAR', 'table_id': 'VARCHAR',
       'source': 'VARCHAR', 'kind': 'VARCHAR', 'grain': 'VARCHAR', 'started_at': 'TIMESTAMP',
-      'build_ms': 'DOUBLE', 'rows': 'BIGINT', 'bytes': 'BIGINT', 'status': 'VARCHAR'})
+      'build_ms': 'DOUBLE', 'rows': 'BIGINT', 'bytes': 'BIGINT', 'status': 'VARCHAR',
+      'bytes_scanned': 'BIGINT', 'storage_destination': 'VARCHAR'})
     where status is null or status = 'ok')
   select b.table_id, any_value(b.source) as source, any_value(b.kind) as kind,
          max(b.started_at) as last_built,

@@ -93,6 +93,28 @@ Model 1 knows nothing about eval sets. Every table is a CSV under `data/` in
 the columns `optimization_package.py` defines; a hosted run loads the same
 CSVs into a managed database, so local and hosted runs write one format.
 
+**Where the query and build history comes from.** Each row `ingest` takes is
+one access record (a query) or one table a materialization run built:
+
+- **A Publisher on this machine** (`eval.py local-history`): the workload log
+  Publisher keeps when started with `PUBLISHER_WORKLOAD_LOG_STORE=on`
+  (`--publisher-db <server root>/publisher.db`, copied first because the
+  server holds it), or the `Access record` lines of its log (`--log`, which
+  carry no time in the readable format); and each materialization run's
+  builds (`--builds`). Pull before the server starts again: `--init` wipes
+  `publisher.db`.
+- **A hosted deployment**: its own log skill writes the same rows. It needs
+  the access record's fields (bytes scanned, what answered, the shape key)
+  and the build records; a host whose logs lack them can give a quality
+  history but not a speed one.
+
+`history.malloy` then answers: queries per version and what answered them
+(`queries -> by_version`, `by_answer`); a latency histogram per version and per
+day (`latency_histogram`, `latency_histogram_by_day`); percentiles per version
+(`latency_by_version -> compare`); the workload by question shape, weighted by
+runs a day (`workload -> heaviest`, `by_source`); and builds per version with
+the bytes they scanned (`builds -> by_version`).
+
 The production quality number comes from judging a sample, because a
 production turn has no answer key:
 

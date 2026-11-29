@@ -41,10 +41,12 @@ APPENDED: dict[str, tuple[tuple[str, ...], str, tuple[str, ...]]] = {
     "prod_queries": (("execution_id",), "at", (
         "execution_id", "at", "environment", "package", "model_version", "model_path", "source",
         "query_text", "origin", "turn_id", "served_by", "table_id", "duration_ms", "bytes",
-        "status", "engine", "bytes_scanned")),
+        "status", "engine", "bytes_scanned", "execution_ms", "row_count", "shape_key",
+        "given_names")),
     "prod_table_builds": (("build_id",), "started_at", (
         "build_id", "package", "model_version", "table_id", "source", "kind", "grain",
-        "started_at", "build_ms", "rows", "bytes", "status")),
+        "started_at", "build_ms", "rows", "bytes", "status", "bytes_scanned",
+        "storage_destination")),
     "model_versions": (("package", "version"), "published_at", (
         "package", "version", "commit", "published_at")),
     # Model 1, written by judge_sample.py collect.
