@@ -678,6 +678,19 @@ function omittedName(sourceID: string): string {
 }
 
 /**
+ * The refusal names a finding's subject may stand for: a source's or a
+ * rollup measure's (`<source>.<measure>`, by its source), a persisted
+ * query's (`<query>__query`), and a persisted view's (`<source> -> <view>`,
+ * as `<source>__<view>__view`).
+ */
+function refusedNamesOfSubject(subject: string): string[] {
+   const view = /^(.+) -> (.+)$/.exec(subject);
+   return view
+      ? [`${view[1]}__${view[2]}__view`]
+      : [subject.split(".")[0], `${subject}__query`];
+}
+
+/**
  * E14's table names: the base's self-instructed run derived no table name at
  * all (an unkeyable source in its run plan made the derivation throw), and
  * E14 holds for a source. Then every name the candidate derives is new.
@@ -1111,7 +1124,9 @@ function diffFindings(
       }
       if (
          /bound invocation/.test(f.message) &&
-         unkeyableRefusedByName(base, candidate).has(subjectOf(f).split(".")[0])
+         refusedNamesOfSubject(subjectOf(f)).some((name) =>
+            unkeyableRefusedByName(base, candidate).has(name),
+         )
       ) {
          rows.push({
             sourceID: subjectOf(f),

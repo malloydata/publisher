@@ -223,6 +223,55 @@ describe("diffPlans", () => {
          ).toEqual(["unexpected"]);
       });
 
+      it("a persisted view's and a persisted query's warnings, named by their own subjects", () => {
+         const view = "v@<pkg>/m.malloy.persist-view.malloy";
+         const query = "q__query@<pkg>/m.malloy.persist-view.malloy";
+         const refusalOf = (name: string) => ({
+            name,
+            reason: "bound_invocation_unkeyable",
+            tier: "database",
+            message,
+         });
+         const rows = diffAny(
+            snapshot({
+               persistLeg: "v2",
+               omittedSources: [
+                  {
+                     sourceID: view.replace("v@", "s__by__view@"),
+                     reason: "unkeyable",
+                  },
+                  { sourceID: query, reason: "unkeyable" },
+               ],
+            }),
+            snapshot({
+               persistLeg: "v2",
+               refused: {
+                  [view.replace("v@", "s__by__view@")]:
+                     refusalOf("s__by__view"),
+                  [query]: refusalOf("q__query"),
+               },
+               findings: [
+                  {
+                     code: "persist-view-not-built",
+                     subject: "s -> by",
+                     message,
+                     tier: "warn",
+                  },
+                  {
+                     code: "persist-query-not-built",
+                     subject: "q",
+                     message,
+                     tier: "warn",
+                  },
+               ] as SnapshotFinding[],
+            }),
+         );
+         expect(onlyExpected(rows)).toBe(true);
+         expect(new Set(classes(rows))).toEqual(
+            new Set(["E14_unkeyable_refused_by_name"]),
+         );
+      });
+
       it("a source the base planned, or omitted for another reason, refused so is unexpected", () => {
          for (const base of [
             snapshot({
