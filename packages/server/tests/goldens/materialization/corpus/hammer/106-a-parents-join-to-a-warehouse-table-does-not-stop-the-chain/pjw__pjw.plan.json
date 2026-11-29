@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [
       {
@@ -32,7 +31,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "daily@<hammer>/pjw/pjw.malloy": "persist",
       "rollup@<hammer>/pjw/pjw.malloy": "persist"

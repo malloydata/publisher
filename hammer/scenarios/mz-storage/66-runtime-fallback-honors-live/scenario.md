@@ -28,8 +28,6 @@ rebinding with `fail` changes nothing.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.rtf_orders
 
 | order_id:int | order_date:date | amount:num |

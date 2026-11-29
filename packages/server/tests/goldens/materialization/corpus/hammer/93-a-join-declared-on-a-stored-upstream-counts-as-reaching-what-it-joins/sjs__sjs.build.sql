@@ -74,3 +74,74 @@ SELECT
 FROM built.daily as base
  LEFT JOIN built.daily_counts AS c_0
   ON base."order_date"=c_0."order_date"
+
+-- generated files
+
+-- ==== <hammer>/sjs/sjs.malloy (text 1 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.sjs_orders')
+
+                                               
+source: daily_counts is orders -> {
+  group_by: order_date
+  aggregate: order_count is count()
+}
+
+                           
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+} extend {
+  join_one: c is daily_counts on order_date = c.order_date
+}
+
+                                         
+source: rollup is daily -> {
+  aggregate:
+    grand_total is total_amount.sum()
+    orders is c.order_count.sum()
+}
+
+#@ persist name="sjs_daily"
+source: daily__persist is daily
+
+#@ persist name="sjs_daily_counts" storage=lake
+source: daily_counts__persist is daily_counts
+
+#@ persist name="sjs_rollup" storage=lake
+source: rollup__persist is rollup
+
+-- ==== <hammer>/sjs/sjs.malloy (text 2 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.sjs_orders')
+
+#@ persist name="sjs_daily_counts" storage=lake
+source: daily_counts is orders -> {
+  group_by: order_date
+  aggregate: order_count is count()
+}
+
+#@ persist name="sjs_daily"
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+} extend {
+  join_one: c is daily_counts on order_date = c.order_date
+}
+
+                                         
+source: rollup is daily -> {
+  aggregate:
+    grand_total is total_amount.sum()
+    orders is c.order_count.sum()
+}
+
+#@ persist name="sjs_daily"
+source: daily__persist is daily
+
+#@ persist name="sjs_rollup" storage=lake
+source: rollup__persist is rollup

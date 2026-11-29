@@ -13,6 +13,10 @@
  * Every check that judges stored values against live ones must read these too.
  */
 
+import {
+   exprHasDoubleLiteral,
+   gateTextHasDoubleLiteral,
+} from "../domain/number_given_literal";
 import type {
    ModelDef,
    QueryMaterializer,
@@ -171,6 +175,15 @@ export function equalityOnlyExpr(e: unknown, depth = 0): boolean {
    if (typeof n === "string" && !EQUALITY_NODES.has(n)) return false;
    return Object.values(e).every((v) => equalityOnlyExpr(v, depth + 1));
 }
+
+/** Scalar types whose equality no collation decides. */
+const BYTE_EXACT_TYPES = new Set([
+   "number",
+   "boolean",
+   "date",
+   "timestamp",
+   "timestamptz",
+]);
 
 interface FieldLike {
    name?: unknown;
@@ -350,8 +363,12 @@ class GateReadWalk {
    readonly columnOrigins: (ColumnOrigin | undefined)[] = [];
    /** Each of {@link columns}'s stored upstream, by position (GateReads.columnUpstreams). */
    readonly columnUpstreams: (string | undefined)[] = [];
+   /** Each of {@link columns}'s held names, by position (GateReads.columnHeld). */
+   readonly columnHeld: string[][] = [];
    unresolved = false;
    scoped = false;
+   /** A `where:` term holds a number literal not every engine reads exactly. */
+   doubleLiteral = false;
    equalityOnly = true;
    comparesNoString = true;
    /**
@@ -739,6 +756,12 @@ class GateReadWalk {
          this.unresolved = true;
          return;
       }
+      // A field computed with a number literal not every engine reads
+      // exactly (`r01 is rnum - 0.1`): a gate or scope that reads it,
+      // however far down, compares as that literal is read.
+      if (exprHasDoubleLiteral((f as { e?: unknown }).e)) {
+         this.doubleLiteral = true;
+      }
       if (path.length > 1) {
          if (f.join === undefined) {
             this.unresolved = true;
@@ -780,15 +803,46 @@ class GateReadWalk {
       if (this.keyedJoins.has(join)) return;
       this.keyedJoins.add(join);
       const on = (join as { onExpression?: unknown }).onExpression;
+      if (exprHasDoubleLiteral(on)) this.doubleLiteral = true;
       if (on === undefined || this.leavesNotString(on, source, 0, false)) {
          return;
       }
       if (!this.equalityOrNotString(on, source)) this.equalityOnly = false;
       for (const p of fieldPathsIn(on)) {
-         if (entry) this.entryPaths.push([...joins, ...p]);
-         else this.entryPathsComplete = false;
+         // A key no collation compares (a number column, or a stored
+         // source's number stage output) matches byte for byte, live and
+         // stored alike: it has no collation to judge.
+         if (!this.byteExactKey(source, p)) {
+            if (entry) this.entryPaths.push([...joins, ...p]);
+            else this.entryPathsComplete = false;
+         }
          this.resolve(source, p, chain, joins, entry);
       }
+   }
+
+   /**
+    * Whether the join key `path` of `source` is a column whose equality is
+    * byte-exact: a field of a non-string scalar type with no expression,
+    * whose owner is table-backed or has its own table stored. A stage
+    * output computed when the table is read may be computed from strings
+    * no path names, so it is not.
+    */
+   private byteExactKey(source: unknown, path: readonly string[]): boolean {
+      let owner = source;
+      let f: FieldLike | undefined;
+      for (const [i, name] of path.entries()) {
+         f = fieldsOf(owner).get(name);
+         if (f === undefined) return false;
+         if (i < path.length - 1) owner = f;
+      }
+      if (f === undefined || f.e !== undefined || f.join !== undefined) {
+         return false;
+      }
+      if (!BYTE_EXACT_TYPES.has(String(f.type))) return false;
+      return (
+         (owner as { query?: unknown } | undefined)?.query === undefined ||
+         this.isStored(owner)
+      );
    }
 
    /** Follow one field: a rename, an expression, a stage output or a column. */
@@ -843,6 +897,17 @@ class GateReadWalk {
       const flattened =
          joins.length === 0 ? [] : along.map((n) => [...joins, n].join("__"));
       this.columns.push([...new Set([...along, ...flattened])]);
+      // The names its table may hold it under: those it goes by here, at
+      // its source, never one the gate's chain gave it downstream.
+      const here = [...new Set([name, stored])];
+      this.columnHeld.push([
+         ...new Set([
+            ...here,
+            ...(joins.length === 0
+               ? []
+               : here.map((n) => [...joins, n].join("__"))),
+         ]),
+      ]);
       this.columnOrigins.push(tableColumnOf(source, stored));
       this.columnUpstreams.push(this.upstreamOf(source));
    }
@@ -1073,6 +1138,7 @@ class GateReadWalk {
       for (const f of Array.isArray(s.filterList) ? s.filterList : []) {
          this.scoped = true;
          const e = (f as { e?: unknown }).e;
+         if (exprHasDoubleLiteral(e)) this.doubleLiteral = true;
          if (!this.equalityOrNotString(e, source)) this.equalityOnly = false;
          if (!this.leavesNotString(e, source)) this.noColumnsOnly();
          for (const p of fieldPathsIn(e)) {
@@ -1729,11 +1795,26 @@ export function gateReads(
       walk.resolve(struct, p, [], [], true);
    }
    walk.scope(struct, 0, (p) => walk.resolve(struct, p, [], [], true), true);
+   // The givens the gate texts name; a `where:` scope may read others.
+   const givenNames = walk.scoped
+      ? undefined
+      : new Set(
+           exprs.flatMap((expr) =>
+              [...expr.matchAll(/\$([A-Za-z_][A-Za-z_0-9]*)/g)].map(
+                 (m) => m[1],
+              ),
+           ),
+        );
+   const doubleLiteral =
+      walk.doubleLiteral || exprs.some(gateTextHasDoubleLiteral);
    return {
       names: walk.names,
+      ...(givenNames ? { givenNames } : {}),
+      ...(doubleLiteral ? { doubleLiteral: true } : {}),
       columns: walk.columns,
       columnOrigins: walk.columnOrigins,
       columnUpstreams: walk.columnUpstreams,
+      columnHeld: walk.columnHeld,
       unresolved: walk.unresolved,
       scoped: walk.scoped,
       gated: exprs.length > 0,
@@ -1945,6 +2026,11 @@ export async function queryFilterReadsOfQuery(
        * a chained build's downstream query (`chain_string_reads.ts`).
        */
       pipeline?: readonly unknown[];
+      /**
+       * The source to read `pipeline` on in place of the entry point: an
+       * inline `extend` of it a chained build's downstream query runs on.
+       */
+      source?: unknown;
    },
 ): Promise<GateReads | undefined> {
    try {
@@ -1956,10 +2042,11 @@ export async function queryFilterReadsOfQuery(
       const struct =
          prepared.modelDef === undefined
             ? undefined
-            : resolveStructRefSource(
+            : (options.source ??
+              resolveStructRefSource(
                  prepared.structRef as never,
                  prepared.modelDef as never,
-              );
+              ));
       const walk = new GateReadWalk(prepared.modelDef, stored);
       walk.queryFilters(
          struct,
@@ -1972,6 +2059,7 @@ export async function queryFilterReadsOfQuery(
          columns: walk.columns,
          columnOrigins: walk.columnOrigins,
          columnUpstreams: walk.columnUpstreams,
+         columnHeld: walk.columnHeld,
          unresolved: walk.unresolved,
          scoped: walk.scoped,
          gated: false,

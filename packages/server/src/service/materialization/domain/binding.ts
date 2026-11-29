@@ -37,6 +37,7 @@ import type {
    ManifestEntry,
 } from "./types";
 import type { ColumnContract } from "./column_contract";
+import type { components } from "../../../api";
 
 /** What a stored table holds, from the plan: never read off a name. */
 export type BindingKind = Exclude<TableKind, "pair">;
@@ -225,7 +226,17 @@ export interface Snapshot {
     * a stored column's collation up in (`serve/admission_lookup.ts`).
     */
    readonly contracts?: ReadonlyMap<string, ColumnContract>;
+   /**
+    * How the package's tables came to be (`MaterializationMode`). Under
+    * `simulated` no table exists: a query routed to one is answered from
+    * live, and the routed SQL never runs (`model_serving.ts`). Absent:
+    * not known (a spec's snapshot), which is never `simulated`.
+    */
+   readonly mode?: MaterializationMode;
 }
+
+/** How a package's tables came to be, as the summary names it. */
+type MaterializationMode = components["schemas"]["MaterializationMode"];
 
 /**
  * A snapshot of `bindings` and `entries`. Pass the previous snapshot's
@@ -237,10 +248,12 @@ export function makeSnapshot(
    withdrawn?: ReadonlySet<string>,
    compilerKeys?: Readonly<Record<string, string>>,
    contracts?: ReadonlyMap<string, ColumnContract>,
+   mode?: MaterializationMode,
 ): Snapshot {
    return Object.freeze({
       bindings,
       entries,
+      ...(mode ? { mode } : {}),
       ...(withdrawn && withdrawn.size > 0 ? { withdrawn } : {}),
       ...(compilerKeys && Object.keys(compilerKeys).length > 0
          ? { compilerKeys }

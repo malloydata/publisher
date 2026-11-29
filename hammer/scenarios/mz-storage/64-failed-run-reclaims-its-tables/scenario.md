@@ -32,8 +32,6 @@ fails because its caller-assigned name points at a schema nobody provisioned.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.prt_orders
 
 | order_id:int | k:text | amount:num |

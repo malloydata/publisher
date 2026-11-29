@@ -67,6 +67,7 @@ import {
 import { fileURLToPath, pathToFileURL } from "url";
 import { findSourceByOwnAnnotationIdentity } from "./gate_classification";
 import { parseAuthorizeAnnotation } from "./authorize";
+import { ACCESS_FILTER_ROUTE } from "./authorize_routes";
 import { sameNotePosition } from "./annotations";
 import { hiddenAccess } from "./governance/ir/compiled_model";
 import type { InheritedFilterReason } from "./inherited_filter_reasons";
@@ -796,7 +797,22 @@ function ownLevelNotes(
 /**
  * The top-level struct that ACTUALLY WROTE one of `notes`, by LOCATION (as
  * `source_extraction.ts`'s `considerNoteOwner`). Identity cannot tell the
- * declarer from an inheritor sharing the note by reference.
+ * declarer from an inheritor sharing the note by reference: an unannotated
+ * derivation carries its base's note objects as its own.
+ *
+ * The writer is the EARLIEST source holding the note, which is sound only
+ * when every source the note's file declares is in view. That holds in the
+ * file this compile is of ({@link isThisCompilesFile}). An imported file may
+ * be in `contents` only in part (`import { x } from "f"` brings `x` without
+ * the base it derives from), so the earliest holder there may be a derivation
+ * that shares the note, whose writer was never imported. For a note in another
+ * file the writer is read from that file's own compile
+ * ({@link findSiblingAnnotationDeclaringSource}), by position, or by the
+ * local holder's namesake when this compile read a rewritten text of the file
+ * ({@link namesakeWriter}). With no compile of that file, the local holder is
+ * kept only when it provably did not take the note from its base
+ * ({@link mayShareBaseNote}). Anything else resolves to nothing, and the
+ * caller denies.
  *
  * Each note is resolved independently: positions are only comparable among
  * candidates for the SAME note, which share a file; two notes may resolve in
@@ -805,47 +821,196 @@ function ownLevelNotes(
 function findNoteOwner(
    notes: readonly NoteLike[],
    modelDef: ModelDef,
+   resolveSibling: SiblingModelDefResolver | undefined,
 ): SourceDef | undefined {
    for (const note of notes) {
-      if (!note.at) continue;
-      let best: SourceDef | undefined;
-      for (const value of Object.values(modelDef.contents)) {
-         if (!isSourceDef(value) || !value.location) continue;
-         if (!ownLevelNotes(value.annotations).includes(note)) continue;
-         if (value.location.url !== note.at.url) continue;
-         if (
-            !best?.location ||
-            isEarlierPosition(
-               value.location.range.start,
-               best.location.range.start,
-            )
-         ) {
-            best = value;
-         }
-      }
-      if (best) return best;
+      const owner = noteWriter(note, modelDef, resolveSibling);
+      if (owner) return owner;
    }
    return undefined;
 }
 
+/** {@link findNoteOwner} for one note. */
+function noteWriter(
+   note: NoteLike,
+   modelDef: ModelDef,
+   resolveSibling: SiblingModelDefResolver | undefined,
+): SourceDef | undefined {
+   const at = note.at;
+   if (!at) return undefined;
+   const local = earliestSource(modelDef, canonicalUrl(at.url), (value) =>
+      ownLevelNotes(value.annotations).includes(note),
+   );
+   if (isThisCompilesFile(at.url, modelDef)) return local;
+   const sibling = resolveSibling?.(canonicalUrl(at.url));
+   if (sibling) {
+      const writer = findSiblingAnnotationDeclaringSource(note, resolveSibling);
+      if (writer) {
+         // This compile's own copy of the writer, when it imported it.
+         return local && sameLocation(local.location, writer.location)
+            ? local
+            : writer;
+      }
+      // That file's compile holds no note here: this compile read another
+      // text of it (a served copy's or a rollup's rewrite). The writer is
+      // read from the local holder's namesake there.
+      return local ? namesakeWriter(local, note, sibling) : undefined;
+   }
+   // No compile of that file (a Model outside a Package): the earliest local
+   // holder, only when it provably did not take the note from its base.
+   return local && !mayShareBaseNote(local, note, modelDef) ? local : undefined;
+}
+
 /**
- * Whether `note` is an `#(access_filter)`/`#(authorize)` gate annotation, the
- * only kind the owner search may consider: a derived source's own render tag
- * or `#(doc)` would otherwise resolve as the "owner" and make a cross-file
- * misbind look self-contained. A malformed annotation is just not a gate note
- * here; load-time validation refuses it elsewhere.
+ * The writer of `note` for a holder in a rewritten text of its file, where
+ * positions no longer line up: `struct`'s namesake in `fileModelDef` (that
+ * file's own compile, where every source the file declares is present), and
+ * the earliest source there holding the namesake's note of the same text.
+ * `struct` itself when that is the namesake; undefined when there is no
+ * namesake or no such note.
  */
-function isGateNote(note: NoteLike): boolean {
+function namesakeWriter(
+   struct: SourceDef,
+   note: NoteLike,
+   fileModelDef: ModelDef,
+): SourceDef | undefined {
+   // By the name the source was DECLARED under in its own file, never the
+   // key this compile holds it under: an importer may alias a derivation to
+   // the name of the source that wrote its filter.
+   const name = declaredName(struct);
+   const twin = name === undefined ? undefined : fileModelDef.contents[name];
+   if (
+      !twin ||
+      !isSourceDef(twin) ||
+      !twin.location ||
+      twin.sourceID !== struct.sourceID
+   ) {
+      return undefined;
+   }
+   const url = canonicalUrl(twin.location.url);
+   const same = ownLevelNotes(twin.annotations).filter(
+      (own) => own.text === note.text,
+   );
+   if (same.length === 0) {
+      // The rewrite wrote on its source a note the namesake only inherits
+      // (a rollup variant writes every entry-point gate on the source it
+      // redeclares): its writer is the source the namesake inherits it from,
+      // in that file's compile, as live resolves it.
+      const inherited = allAnnotationNotes(twin.annotations).filter(
+         (n) => n.text === note.text,
+      );
+      const at = inherited.length === 1 ? inherited[0].at : undefined;
+      if (!at) return undefined;
+      return earliestSource(fileModelDef, canonicalUrl(at.url), (value) =>
+         ownLevelNotes(value.annotations).includes(inherited[0]),
+      );
+   }
+   // Two notes of the same text on one source cannot be told apart.
+   if (same.length !== 1) return undefined;
+   const writer = earliestSource(fileModelDef, url, (value) =>
+      ownLevelNotes(value.annotations).includes(same[0]),
+   );
+   return writer === twin ? struct : writer;
+}
+
+/**
+ * The name `struct` was declared under in its own file, read from its
+ * `sourceID` (`name@url`); undefined when it carries none.
+ */
+function declaredName(struct: SourceDef): string | undefined {
+   const id = struct.sourceID;
+   const url = struct.location?.url;
+   if (!id || !url || !id.endsWith(`@${url}`)) return undefined;
+   return id.slice(0, id.length - url.length - 1) || undefined;
+}
+
+/**
+ * Whether `struct` may carry `note` only because the source it extends does:
+ * it extends a source this compile does not hold (a selective import left it
+ * out), or one whose own notes hold the same note object.
+ */
+function mayShareBaseNote(
+   struct: SourceDef,
+   note: NoteLike,
+   modelDef: ModelDef,
+): boolean {
+   if ((struct as { extends?: unknown }).extends === undefined) return false;
+   const base = resolveExtendedSource(struct, modelDef);
+   return !base || ownLevelNotes(base.annotations).includes(note);
+}
+
+/**
+ * Whether `struct` is the source that wrote one of `notes` (its own-level
+ * notes), not one sharing them by reference: what a structural walk may stop
+ * at. Same rule as {@link findNoteOwner}.
+ */
+function wroteOneOf(
+   struct: SourceDef,
+   notes: readonly NoteLike[],
+   modelDef: ModelDef,
+   resolveSibling: SiblingModelDefResolver | undefined,
+): boolean {
+   return notes.some((note) => {
+      const writer = noteWriter(note, modelDef, resolveSibling);
+      return (
+         !!writer &&
+         (writer === struct || sameLocation(writer.location, struct.location))
+      );
+   });
+}
+
+/** Whether `url` is the file `modelDef` was compiled from (its `modelID`). */
+function isThisCompilesFile(url: string, modelDef: ModelDef): boolean {
+   const modelId = (modelDef as { modelID?: string }).modelID;
+   return !!modelId && canonicalUrl(modelId) === canonicalUrl(url);
+}
+
+/** The `contents` source declared earliest in `url` that `holds`. */
+function earliestSource(
+   modelDef: ModelDef,
+   url: string,
+   holds: (value: SourceDef) => boolean,
+): SourceDef | undefined {
+   let best: SourceDef | undefined;
+   for (const value of Object.values(modelDef.contents)) {
+      if (!isSourceDef(value) || !value.location) continue;
+      if (canonicalUrl(value.location.url) !== url) continue;
+      if (!holds(value)) continue;
+      if (
+         !best?.location ||
+         isEarlierPosition(
+            value.location.range.start,
+            best.location.range.start,
+         )
+      ) {
+         best = value;
+      }
+   }
+   return best;
+}
+
+/**
+ * Whether `note` is an `#(access_filter)` row-filter annotation, the only kind
+ * the owner search may consider, because the owner it finds is where a
+ * grafted ROW FILTER was written. A derived source's own render tag or
+ * `#(doc)` would otherwise resolve as the "owner" and make a cross-file
+ * misbind look self-contained, and so would an `#(authorize)` lock: a lock
+ * written on the entry point, or on any source nearer than the filter, is not
+ * where the filter was written, and taking it as the owner compares a rebound
+ * source with itself. A malformed annotation is just not a gate note here;
+ * load-time validation refuses it elsewhere.
+ */
+function isRowFilterNote(note: NoteLike): boolean {
    try {
-      return parseAuthorizeAnnotation(note.text) !== null;
+      return parseAuthorizeAnnotation(note.text)?.route === ACCESS_FILTER_ROUTE;
    } catch {
       return false;
    }
 }
 
 /**
- * The struct that declared `struct`'s gate: {@link findNoteOwner} over its
- * gate notes at every level, then the structural walk
+ * The struct that declared `struct`'s row filter: {@link findNoteOwner} over its
+ * row-filter notes at every level, then the structural walk
  * ({@link nextDerivationLink}; a `query_source` has no `annotations` at all),
  * then a sibling compile ({@link findSiblingAnnotationDeclaringSource}), then the
  * composite member Malloy resolved.
@@ -855,10 +1020,12 @@ function findAnnotationDeclaringSource(
    modelDef: ModelDef,
    resolveSibling?: SiblingModelDefResolver,
 ): SourceDef | undefined {
-   const notes = allAnnotationNotes(struct.annotations).filter(isGateNote);
-   const viaNotes = findNoteOwner(notes, modelDef);
+   const notes = allAnnotationNotes(struct.annotations).filter(isRowFilterNote);
+   const viaNotes = findNoteOwner(notes, modelDef, resolveSibling);
    if (viaNotes) return viaNotes;
-   const ancestor = firstDerivationAncestor(struct, modelDef, ownsGateNote);
+   const owns = (link: SourceDef) =>
+      ownsRowFilterNote(link, modelDef, resolveSibling);
+   const ancestor = firstDerivationAncestor(struct, modelDef, owns);
    if (ancestor) return ancestor;
    for (const note of notes) {
       const sibling = findSiblingAnnotationDeclaringSource(
@@ -870,26 +1037,55 @@ function findAnnotationDeclaringSource(
    // A composite entry point (`comp is compose(a, b) -> {...}`) never carries
    // the gate note: Malloy resolves one concrete member, whose own
    // annotations entry-point gate collection reads.
-   return findCompositeMemberDeclaringSource(struct, modelDef);
+   return findCompositeMemberDeclaringSource(struct, modelDef, resolveSibling);
 }
 
 /**
- * Whether the struct that declared `struct`'s gate can be resolved in
- * `modelDef`, without a sibling compile: the check
- * {@link assertGraftedGateBindsToDeclaringSource} makes before it grafts, so a
- * candidate compile (the served copy) can decline a query whose gate would
- * deny there, and the next candidate answers it.
+ * Whether the struct that declared `struct`'s row filter can be resolved IN
+ * `modelDef`: the check {@link assertGraftedGateBindsToDeclaringSource} makes
+ * before it grafts, so a candidate compile (the served copy) can decline a
+ * query whose gate would deny there, and the next candidate answers it. Takes
+ * the same `resolveSibling` the governor's check does, so the two agree on a
+ * filter written in an imported file; a declarer found only in that file's
+ * own compile (this one imported a derivation without it) does not count,
+ * since the copy's re-rooted fields would be compared with the author's.
  */
 export function gateDeclaringSourceResolves(
    struct: SourceDef,
    modelDef: ModelDef,
+   resolveSibling?: SiblingModelDefResolver,
 ): boolean {
-   return findAnnotationDeclaringSource(struct, modelDef) !== undefined;
+   const declaring = findAnnotationDeclaringSource(
+      struct,
+      modelDef,
+      resolveSibling,
+   );
+   if (!declaring) return false;
+   const url = declaring.location?.url;
+   const fileModelDef =
+      url !== undefined && !isThisCompilesFile(url, modelDef)
+         ? resolveSibling?.(canonicalUrl(url))
+         : undefined;
+   return (
+      !fileModelDef || !Object.values(fileModelDef.contents).includes(declaring)
+   );
 }
 
-/** Whether `struct` itself, not an ancestor, carries a gate note. */
-function ownsGateNote(struct: SourceDef): boolean {
-   return ownLevelNotes(struct.annotations).some(isGateNote);
+/**
+ * Whether `struct` itself, not an ancestor, WROTE a row-filter note: carrying
+ * one is not enough, since an unannotated derivation carries its base's.
+ */
+function ownsRowFilterNote(
+   struct: SourceDef,
+   modelDef: ModelDef,
+   resolveSibling: SiblingModelDefResolver | undefined,
+): boolean {
+   return wroteOneOf(
+      struct,
+      ownLevelNotes(struct.annotations).filter(isRowFilterNote),
+      modelDef,
+      resolveSibling,
+   );
 }
 
 /**
@@ -901,11 +1097,14 @@ function ownsGateNote(struct: SourceDef): boolean {
 function findCompositeMemberDeclaringSource(
    struct: SourceDef,
    modelDef: ModelDef,
+   resolveSibling: SiblingModelDefResolver | undefined,
 ): SourceDef | undefined {
    const member = resolveCompositeResolvedBase(struct);
    if (!member) return undefined;
-   if (ownsGateNote(member)) return member;
-   return firstDerivationAncestor(member, modelDef, ownsGateNote);
+   const owns = (link: SourceDef) =>
+      ownsRowFilterNote(link, modelDef, resolveSibling);
+   if (owns(member)) return member;
+   return firstDerivationAncestor(member, modelDef, owns);
 }
 
 /**
@@ -946,12 +1145,15 @@ export function findFilterAnnotationDeclaringSource(
          );
       });
    const matched = matches(allAnnotationNotes(struct.annotations));
-   const viaNotes = findNoteOwner(matched, modelDef);
+   const viaNotes = findNoteOwner(matched, modelDef, resolveSibling);
    if (viaNotes) return viaNotes;
-   const ancestor = firstDerivationAncestor(
-      struct,
-      modelDef,
-      (link) => matches(ownLevelNotes(link.annotations)).length > 0,
+   const ancestor = firstDerivationAncestor(struct, modelDef, (link) =>
+      wroteOneOf(
+         link,
+         matches(ownLevelNotes(link.annotations)),
+         modelDef,
+         resolveSibling,
+      ),
    );
    if (ancestor) return ancestor;
    for (const note of matched) {
@@ -1002,6 +1204,77 @@ export function assertGraftedGateBindsToDeclaringSource(
       executedStruct,
       condition,
    );
+}
+
+/**
+ * When a grafted gate's condition already reads another field than the one
+ * it was written against on `modelSite`, the graft target as the model
+ * itself compiled it (so the model's own `rename:`, `except:` or
+ * redefinition moved it, not the caller's text): that refusal, carrying the
+ * condition's text and its declaring source for the log. Undefined when the
+ * model's own compile binds it, or fails for any other reason: the gate's
+ * own denial stands.
+ */
+export function graftedGateRebindByModel(
+   entryPointStruct: SourceDef | undefined,
+   modelSite: SourceDef,
+   condition: FilterCondition,
+   modelDef: ModelDef,
+   resolveSibling?: SiblingModelDefResolver,
+): InheritedFilterUnverifiedError | undefined {
+   if (!entryPointStruct) return undefined;
+   const declaring = findAnnotationDeclaringSource(
+      entryPointStruct,
+      modelDef,
+      resolveSibling,
+   );
+   if (!declaring) return undefined;
+   try {
+      assertFilterConditionBindsToDeclaringSource(
+         declaring,
+         modelSite,
+         condition,
+      );
+   } catch (err) {
+      const refusal = InheritedFilterUnverifiedError.of(
+         err,
+         condition,
+         declaring,
+      );
+      return refusal.reason === "redefined_field" ? refusal : undefined;
+   }
+   return undefined;
+}
+
+/**
+ * The names among `names` that `struct` defines otherwise than the source
+ * that declared its row filter does: the fields an inherited `#(access_filter)`
+ * would read differently on `struct` (an `extend` that redefines, renames
+ * away, or excepts and re-adds one), which live refuses as
+ * `redefined_field`. A name neither defines is not reported. Undefined when
+ * the declaring source cannot be resolved in `modelDef`. A planner asks it
+ * by name before a gate's compiled condition exists, so it refuses what the
+ * governor's proof would deny live.
+ */
+export function rowFilterFieldsRedefined(
+   struct: SourceDef,
+   modelDef: ModelDef,
+   names: readonly string[],
+   resolveSibling?: SiblingModelDefResolver,
+): string[] | undefined {
+   const declaring = findAnnotationDeclaringSource(
+      struct,
+      modelDef,
+      resolveSibling,
+   );
+   if (!declaring) return undefined;
+   if (declaring === struct) return [];
+   return names.filter((name) => {
+      const inDeclaring = declaring.fields?.some((f) => activeName(f) === name);
+      const inStruct = struct.fields?.some((f) => activeName(f) === name);
+      if (!inDeclaring && !inStruct) return false;
+      return !fieldPathIdentical(declaring, struct, [name]);
+   });
 }
 
 /** Duck-typed `DocumentLocation`. */
@@ -1126,17 +1399,21 @@ function findSiblingAnnotationDeclaringSource(
    resolveSibling: SiblingModelDefResolver | undefined,
 ): SourceDef | undefined {
    if (!note?.at || !resolveSibling) return undefined;
-   const siblingModelDef = resolveSibling(canonicalUrl(note.at.url));
+   const at = note.at;
+   const url = canonicalUrl(at.url);
+   const siblingModelDef = resolveSibling(url);
    if (!siblingModelDef) return undefined;
-   for (const value of Object.values(siblingModelDef.contents)) {
-      if (!isSourceDef(value)) continue;
-      for (const candidate of ownLevelNotes(value.annotations)) {
-         if (candidate.at && samePosition(candidate.at, note.at)) {
-            return value;
-         }
-      }
-   }
-   return undefined;
+   // The earliest holder: a derivation in that file shares the note too. The
+   // same text as well as the same position, so a compile of another layout
+   // of the file cannot match an unrelated note that lands there.
+   return earliestSource(siblingModelDef, url, (value) =>
+      ownLevelNotes(value.annotations).some(
+         (candidate) =>
+            candidate.text === note.text &&
+            !!candidate.at &&
+            samePosition(candidate.at, at),
+      ),
+   );
 }
 
 /** Where `condition`'s first field reference was parsed. Any one entry is
@@ -1954,6 +2231,11 @@ function assertProvenInOwnCompile(
    proof: ConditionProof,
 ): void {
    const found = anchor && ownCompileOf(anchor, proof);
+   if (!found && anchor && ownCompileBoundHit(anchor, proof)) {
+      throw new Error(
+         "a row-security filter's own-compile proof reached a cycle or the resolution bound",
+      );
+   }
    const { compile, own, sourceID } = found ?? {};
    const held =
       own && anchor ? followHops(own, anchor.hops, compile) : undefined;
@@ -1989,6 +2271,16 @@ function assertProvenInOwnCompile(
       throw failure;
    }
    proof.memo.set(key, true);
+}
+
+/** Whether proving `anchor` in its own compile would close a cycle or pass the walk bound. */
+function ownCompileBoundHit(anchor: Anchor, proof: ConditionProof): boolean {
+   const sourceID = anchor.declaration.sourceID;
+   return (
+      typeof sourceID === "string" &&
+      (proof.proving.has(sourceID) ||
+         proof.proving.size >= MAX_OWN_COMPILE_PROOFS)
+   );
 }
 
 /** `anchor`'s declaration in its own file's compile, by sourceID; undefined on a cycle or past the walk bound. */
@@ -2077,7 +2369,7 @@ export function stageJoins(
 }
 
 /** Exported for tests. */
-export { fieldPathIdentical };
+export { fieldPathIdentical, assertProvenInOwnCompile };
 
 // ---------------------------------------------------------------------------
 // The bind guard: a re-rooted source still reads what it was written against.
@@ -2337,7 +2629,12 @@ export function inheritedFilterReasonOf(
    }
    if (message.includes("inputs are not recorded")) return "unrecorded_join";
    if (message.includes("resolution bound")) return "resolution_bound";
-   return "unresolved_declaration";
+   if (message.includes("could not be resolved")) {
+      return "unresolved_declaration";
+   }
+   // Not one of the guard's refusals (a TypeError, say): still a denial, but
+   // not one that tells the author a declaration is missing.
+   return "check_failed";
 }
 
 /**
@@ -2353,6 +2650,8 @@ export class InheritedFilterUnverifiedError extends Error {
          text?: string;
          declaringSource?: string;
          declaringFile?: string;
+         /** 0-based: the line of {@link declaringFile} the declaration starts on. */
+         declaringLine?: number;
       } = {},
    ) {
       super(message);
@@ -2368,6 +2667,8 @@ export class InheritedFilterUnverifiedError extends Error {
       const at = firstFieldUsageLocation(condition);
       const sourceID = (declaring as { sourceID?: unknown } | undefined)
          ?.sourceID;
+      const where = declaring?.location ?? at;
+      const line = where?.range?.start?.line;
       return new InheritedFilterUnverifiedError(
          message,
          inheritedFilterReasonOf(message),
@@ -2381,6 +2682,7 @@ export class InheritedFilterUnverifiedError extends Error {
             ...((declaring?.location?.url ?? at?.url)
                ? { declaringFile: declaring?.location?.url ?? at?.url }
                : {}),
+            ...(typeof line === "number" ? { declaringLine: line } : {}),
          },
       );
    }

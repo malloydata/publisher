@@ -18,7 +18,6 @@ import {
    servableContract,
 } from "../domain/column_contract";
 import { PACKAGE_SANDBOX_CONNECTION } from "../../connection_config";
-import { storageWritable } from "../domain/placement";
 import { freshnessOf } from "../domain/freshness";
 import type { PersistSource } from "@malloydata/malloy";
 import * as path from "path";
@@ -42,9 +41,9 @@ import {
 import {
    isPersistedQuerySourceID,
    pairLeafContractKeys,
+   splitSourceID,
    type MaterializePlan,
 } from "../domain/table_plans";
-import { getPersistStorageMode } from "../../../config";
 import {
    BuildInstructionsInvalidError,
    MaterializationEligibilityError,
@@ -58,16 +57,17 @@ import {
    type WriteTarget,
 } from "../../versions/materialization_scope";
 import {
+   assertNoUnboundParameter,
    assertPlacementNamed,
    assertTierEligible,
    computeSourceEntityId,
-   declaredStorage,
    foldDistinctTableNames,
    planAddresses,
    type RunPlan,
    sharedTables,
    storedColumnNames,
    tierGateInputs,
+   unkeyableRefusal,
 } from "./run_plan";
 import { sourcesInBuildOrder } from "../domain/compiled_build_plan";
 import {
@@ -185,21 +185,9 @@ function gateSources(
             if (include && !include.has(persistSource.name)) continue;
          }
 
-         // A source that DECLARES `storage=` must never silently downgrade
-         // to a database CTAS into its own warehouse when
-         // PERSIST_STORAGE_MODE=off: the author did not ask for that, and
-         // production grants read-only warehouse access. It serves LIVE and
-         // Package.storageWarnings reports it. A plain `#@ persist` is
-         // unaffected; database is its intent.
-         if (
-            !storageWritable(getPersistStorageMode()) &&
-            declaredStorage(persistSource)
-         ) {
-            continue;
-         }
-
          const destination = resolveStorageDestination(persistSource);
          const isRollup = !!compiled.tables[persistSource.sourceID]?.rollup;
+         let sourceEntityId: string;
          // Gate BEFORE computeSourceEntityId: an unbound parameter or a given
          // makes its getSQL() throw opaquely.
          //
@@ -212,15 +200,16 @@ function gateSources(
          // every caller.
          try {
             assertPlacementNamed(persistSource);
+            assertNoUnboundParameter(persistSource);
             assertTierEligible(
                persistSource,
                !!destination,
                tierGateInputs(compiled),
             );
             // Two sources an author's name= puts on one table: refused
-            // alone, never built, so neither overwrites the other (only
-            // reachable under PERSIST_COLLISION_ENFORCE=false; otherwise the
-            // package does not load).
+            // alone, never built, so neither overwrites the other (a
+            // package that declares one does not load, so this guards a
+            // plan derived some other way).
             const sharing = shared.get(persistSource.sourceID);
             if (sharing !== undefined) {
                throw new MaterializationEligibilityError({
@@ -228,6 +217,15 @@ function gateSources(
                   message: sharing,
                });
             }
+            sourceEntityId = keyedAddressOf(persistSource, () =>
+               computeSourceEntityId(
+                  persistSource,
+                  compiled.connectionDigests,
+                  undefined,
+                  tableFolds,
+                  compiled.upstreamSchemas,
+               ),
+            );
          } catch (err) {
             if (!(err instanceof MaterializationEligibilityError)) throw err;
             if (include && !pulled) throw err;
@@ -258,20 +256,26 @@ function gateSources(
             persistSource.sourceID,
             destination ? "storage" : "database",
          );
-         sources.push({
-            persistSource,
-            sourceEntityId: computeSourceEntityId(
-               persistSource,
-               compiled.connectionDigests,
-               undefined,
-               tableFolds,
-               compiled.upstreamSchemas,
-            ),
-            destination,
-         });
+         sources.push({ persistSource, sourceEntityId, destination });
       }
    }
    return { sources, refused, refusals, cleared };
+}
+
+/**
+ * `address()`, the content address of `source`, or, for a source Malloy could
+ * not key (`isUnkeyable`), a refusal of it alone: one source that cannot be
+ * keyed never fails the whole self-instructed run, whatever shape made it
+ * so. Named `bound_invocation_unkeyable` for an extension of a bound
+ * invocation (`unkeyableInChain`), else `address_unresolved`. Any other failure is
+ * rethrown.
+ */
+function keyedAddressOf(source: PersistSource, address: () => string): string {
+   try {
+      return address();
+   } catch (err) {
+      throw unkeyableRefusal(source, err) ?? err;
+   }
 }
 
 /**
@@ -286,8 +290,7 @@ function modelPathOf(
    persistSource: PersistSource,
    packagePath: string | undefined,
 ): string {
-   const at = persistSource.sourceID.indexOf("@");
-   const url = at >= 0 ? persistSource.sourceID.slice(at + 1) : "";
+   const url = splitSourceID(persistSource.sourceID)?.url ?? "";
    if (packagePath && url.startsWith("file:")) {
       try {
          const file = authorModelPath(fileURLToPath(url));

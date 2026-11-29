@@ -705,12 +705,17 @@ function buildWorkerMalloyConfig(
                         refresh,
                      ),
                      response.metadata.connectionType,
-                     response.metadata.managedSchemas
-                        ? {
-                             managed: true,
-                             schemas: new Set(response.metadata.managedSchemas),
-                          }
-                        : {},
+                     {
+                        ...(response.metadata.managedSchemas
+                           ? {
+                                managed: true,
+                                schemas: new Set(
+                                   response.metadata.managedSchemas,
+                                ),
+                             }
+                           : {}),
+                        remoteType: response.metadata.remoteConnectionType,
+                     },
                   );
                   proxies.set(effectiveName, proxy);
                   inflight.delete(effectiveName);

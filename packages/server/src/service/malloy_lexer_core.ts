@@ -16,6 +16,8 @@
  * Pure.
  */
 
+import { MALLOY_BARE_KEYWORDS, MALLOY_STATEMENT_KEYWORDS } from "./malloy_text";
+
 /** `ID_CHAR` beyond ASCII; a name continues with it, `_` or an ASCII digit. */
 const NAME_CHAR = /\p{Alphabetic}/u;
 const SPACE_CHAR = /\s/u;
@@ -625,6 +627,7 @@ function continuesToken(text: string, i: number): boolean {
 /** One lexical token, at the bracket depth it sits at. */
 export interface Token {
    kind: "word" | "open" | "close" | "other";
+   /** Its text, a keyword's in lower case ({@link lexAll}). */
    text: string;
    start: number;
    end: number;
@@ -638,7 +641,9 @@ export interface Token {
  * one included) are skipped; a string or quoted identifier is one "other"
  * token, and so is a `"""` block, Malloy inside its `%{ … }` and all; a word
  * starts with a letter or `_` and continues with letters, digits and `_`, a
- * letter being any Unicode letter. Undefined when brackets do not balance or
+ * letter being any Unicode letter. A keyword's text is in lower case, so a
+ * reader matching `import` or `extend` reads `IMPORT` and `Extend` as Malloy
+ * does. Undefined when brackets do not balance or
  * a string or quoted identifier does not close where Malloy closes it.
  */
 export function lexAll(s: string): Token[] | undefined {
@@ -700,7 +705,31 @@ export function lexAll(s: string): Token[] | undefined {
       push("other", i, i + units);
       i += units;
    }
-   return depth === 0 ? out : undefined;
+   if (depth !== 0) return undefined;
+   foldKeywords(out);
+   return out;
+}
+
+/**
+ * Lower-cases each keyword's `text`, as Malloy reads keywords in any case
+ * (`IMPORT`, `Source:`, `EXTEND`): a bare keyword wherever it stands (no
+ * name is spelled as one unquoted), and a statement keyword where a lone `:`
+ * follows it, which is where Malloy reads it as one. A name keeps its case.
+ * Only an all-ASCII word can be a keyword: a non-ASCII letter that lower-cases
+ * to an ASCII one (the Kelvin sign to `k`) leaves the word a name.
+ */
+function foldKeywords(tokens: Token[]): void {
+   for (let k = 0; k < tokens.length; k++) {
+      const t = tokens[k];
+      if (t.kind !== "word" || !/^[A-Za-z_]+$/.test(t.text)) continue;
+      const lower = t.text.toLowerCase();
+      if (lower === t.text) continue;
+      const statement =
+         tokens[k + 1]?.text === ":" &&
+         tokens[k + 2]?.text !== ":" &&
+         MALLOY_STATEMENT_KEYWORDS.has(lower);
+      if (statement || MALLOY_BARE_KEYWORDS.has(lower)) t.text = lower;
+   }
 }
 
 /** Whether a word starts at `at`: a letter or `_`, never a digit. */

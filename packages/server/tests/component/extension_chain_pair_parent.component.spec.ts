@@ -4,7 +4,7 @@
 /**
  * A `#(materialize)` extension of a pair-table parent (an inlined join_many,
  * a path of two, or two inlined paths as blocks) is built over the parent's
- * table read back one row per parent (its join put back, plan/pair_reroot.ts),
+ * table read back one row per parent (its join put back, text/pair_reroot.ts),
  * never by recomputing the parent from raw.
  *
  *  - The drop-raw proof: the parent is built alone, every raw table is then
@@ -272,8 +272,6 @@ class Fixture {
    async open(): Promise<void> {
       this.restore = installSettings({
          env: {
-            PUBLISHER_MATERIALIZE: "true",
-            PERSIST_STORAGE_MODE: "off",
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
          },
       }).restore;

@@ -24,8 +24,6 @@ the 50 is never counted.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.pvd_orders
 
 | order_id:int | order_date:date | region_id:int | amount:num |

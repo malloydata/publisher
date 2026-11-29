@@ -27,7 +27,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    freshLoadPool,
    loadFixture,
@@ -452,7 +451,6 @@ describe("given-reading where: by where it is written, through a real package", 
    const live: Record<string, Outcome> = {};
    const zoneLive: Record<string, Record<string, unknown>[]> = {};
 
-   useMaterializationOn();
    beforeAll(async () => {
       await freshLoadPool();
       const loaded = await loadFixture(files);
@@ -740,7 +738,6 @@ describe("given-reading where: and caller-dependent dimensions: shapes a securit
    const callersOf = (perCaller: boolean) =>
       perCaller ? CALLERS.map((ORG) => ({ ORG })) : [undefined];
 
-   useMaterializationOn();
    beforeAll(async () => {
       await freshLoadPool();
       const loaded = await loadFixture(reviewFiles);

@@ -501,6 +501,37 @@
       ]
     }
   },
+  "VersionRegistryUnboundError": {
+    "class": "VersionRegistryUnboundError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "Environment acme has no version registry bound yet, so it cannot publish a package version. Retry once the environment is added; if it persists, check the server log for why its database row was not written."
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Environment acme has no version registry bound yet, so it cannot publish a package version. Retry once the environment is added; if it persists, check the server log for why its database row was not written.",
+      "suggestions": [
+        "Retry once the environment is added; if it persists, the server log says why its database row was not written."
+      ],
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "Environment acme has no version registry bound yet, so it cannot publish a package version. Retry once the environment is added; if it persists, check the server log for why its database row was not written.",
+      "suggestions": [
+        "Retry once the environment is added; if it persists, the server log says why its database row was not written."
+      ],
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "NotImplementedError": {
     "class": "NotImplementedError",
     "http": {
@@ -2499,6 +2530,44 @@
       ]
     }
   },
+  "UpstreamContractUnreadError": {
+    "class": "UpstreamContractUnreadError",
+    "http": {
+      "status": 500,
+      "json": {
+        "code": 500,
+        "message": "Internal server error."
+      },
+      "logged": true,
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error"
+        ]
+      ]
+    },
+    "mcp": {
+      "message": "An unexpected internal error occurred during executeQuery.: 'web_sessions' compares 'permission', which the table of 'ga4_events' records as compared unlike live only because its build's catalog read did not complete",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: 'web_sessions' compares 'permission', which the table of 'ga4_events' records as compared unlike live only because its build's catalog read did not complete",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "PublisherConfigError": {
     "class": "PublisherConfigError",
     "http": {
@@ -2596,6 +2665,41 @@
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: Publisher config can't be updated when publisher.config.json has { \"frozenConfig\": true }",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "SimulationActiveError": {
+    "class": "SimulationActiveError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "Creating a materialization is refused while simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE): this server makes no materialization write. To make it, restart the server with --no-materialize-simulate.",
+        "reason": "SIMULATION_ACTIVE"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Creating a materialization is refused while simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE): this server makes no materialization write. To make it, restart the server with --no-materialize-simulate.",
+      "suggestions": [
+        "This is not transient: the server runs simulated materialization, which makes no materialization write, so retrying fails the same way.",
+        "Simulation is for authoring; a real build, drop or manifest binding needs a server started without it (--no-materialize-simulate)."
+      ],
+      "reason": "SIMULATION_ACTIVE",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Creating a materialization is refused while simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE): this server makes no materialization write. To make it, restart the server with --no-materialize-simulate.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -3688,6 +3792,39 @@
       "suggestions": [
         "Retry once the publisher is below its configured memory or concurrency limit.",
         "If this persists, raise the limit or scale up the pod."
+      ],
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "DatabaseBusyError": {
+    "class": "DatabaseBusyError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "Connection 'pg' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection."
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Connection 'pg' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
+      "suggestions": [
+        "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
+        "If this persists, reduce the load on that database, or raise PUBLISHER_POSTGRES_POOL_MAX when the message says this server opened all the sessions it may."
+      ],
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "Connection 'pg' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
+      "suggestions": [
+        "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
+        "If this persists, reduce the load on that database, or raise PUBLISHER_POSTGRES_POOL_MAX when the message says this server opened all the sessions it may."
       ],
       "logs": [
         [

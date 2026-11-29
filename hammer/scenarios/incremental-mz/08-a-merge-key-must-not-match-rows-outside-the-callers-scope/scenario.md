@@ -34,8 +34,6 @@ combination needs nothing from the storage tier to be reachable.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.xt_orders
 
 `order_id` 1 belongs to org 1 AND to org 2 — distinct rows, distinct owners,

@@ -19,7 +19,7 @@
  * every binding, so its cost grows with N; queries read the first.
  *
  * `--rollup` also declares a `#(rollup)` rollup on the first source,
- * with `materialize.enabled` on, so the router tries the rollup leg first:
+ * so the router tries the rollup leg first:
  * `cheap` is answered from the rollup, `grouped` and `miss` are declined by
  * its shape check, and `declined` compiles against it and is declined by its
  * coverage check. Compare each row with a run without the flag for the leg's
@@ -156,8 +156,7 @@ function served(
 async function main() {
    const restore = installSettings({
       env: {
-         PERSIST_STORAGE_MODE: "on",
-         ...(ROLLUP ? { PUBLISHER_MATERIALIZE: "true" } : {}),
+         ...(ROLLUP ? {} : {}),
       },
    }).restore;
    const level = logger.level;

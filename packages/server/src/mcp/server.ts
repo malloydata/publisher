@@ -101,6 +101,7 @@ export function initializeMcpServer(services: McpServices): McpServer {
       environmentStore,
       connectionController,
       retrieval,
+      querySlots,
    );
    registerGetStatusTool(mcpServer, environmentStore);
    registerGetSkillTool(mcpServer, environmentStore, BUNDLED_CATALOG);

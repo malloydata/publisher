@@ -36,6 +36,7 @@ import type {
    TargetContainer,
    TargetContainerReadings,
 } from "./materialization/domain/target_containers";
+import { createHash } from "crypto";
 import * as fs from "fs/promises";
 import * as path from "path";
 import { pathToFileURL } from "url";
@@ -89,6 +90,7 @@ import {
 } from "../constants";
 import {
    BadRequestError,
+   DatabaseBusyError,
    ModelCompilationError,
    PackageManifestError,
    PackageNotFoundError,
@@ -159,6 +161,7 @@ import {
    errMessage,
    listPackageTree,
    readPackageURL,
+   recordCompiledTexts,
 } from "../utils";
 import { packageResource } from "../api_resource";
 import { isPackageInlineFieldsEnabled } from "../config";
@@ -462,6 +465,9 @@ function packageLoadFailureStatus(error: unknown): PackageLoadStatus {
    ) {
       return "policy_rejected";
    }
+   if (error instanceof DatabaseBusyError) {
+      return "database_busy";
+   }
    if (error instanceof ServiceUnavailableError) {
       return "pool_unavailable";
    }
@@ -558,6 +564,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    private readonly mz = new PackageMaterialization({
       packageName: () => this.packageName,
+      environmentName: () => this.environmentName,
       versionId: () => this.getVersionId(),
       metadata: () => this.packageMetadata,
       models: () => this.models,
@@ -1561,6 +1568,49 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
+    * Every model's compile errors in the package at `packagePath`, compiled
+    * as a load compiles it but without stopping at the first model that
+    * fails, for check mode's report on a package that did not load. Serves
+    * nothing and keeps nothing: the package's own DuckDB is closed before
+    * this returns. Each model's `problems` are Malloy's (with `at.url` and a
+    * zero-based `at.range`), or one `{severity, message}` when the compiler
+    * gave none. Throws what the worker throws for a package it cannot read
+    * at all, such as an unusable `publisher.json`.
+    */
+   public static async compileErrorsOf(
+      environmentName: string,
+      packageName: string,
+      packagePath: string,
+      getEnvironmentMalloyConfig: () => MalloyConfig,
+   ): Promise<{ modelPath: string; problems: unknown[] }[]> {
+      const malloyConfig = Package.buildPackageMalloyConfig(
+         packagePath,
+         getEnvironmentMalloyConfig,
+      );
+      try {
+         const outcome = await getPackageLoadPool().loadPackage({
+            packagePath,
+            packageName,
+            environmentName,
+            malloyConfig,
+            defaultConnectionName: "duckdb",
+            collectProblems: true,
+         });
+         return outcome.models.flatMap((model) => {
+            const error = model.compilationError;
+            if (!error) return [];
+            const problems =
+               error.malloyProblems && error.malloyProblems.length > 0
+                  ? error.malloyProblems
+                  : [{ severity: "error", message: error.message }];
+            return [{ modelPath: model.modelPath, problems }];
+         });
+      } finally {
+         await closeMalloyConfig(malloyConfig).catch(() => undefined);
+      }
+   }
+
+   /**
     * The render-tag and report findings a reload of this outcome would put on
     * `warnings`, for the package-scope compile. Runs the reload's own steps on
     * a throwaway Package, so a what-if never touches the served one.
@@ -1938,6 +1988,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** The host port's `setUnprovenGenerations`. */
    public setUnprovenGenerations(list: readonly UnprovenGeneration[]): void {
       this.mz.setUnprovenGenerations(list);
+   }
+
+   /** The host port's `noteRunOutcome`. */
+   public noteRunOutcome(
+      built: Iterable<string>,
+      failures: Readonly<Record<string, { reason: string }>>,
+   ): void {
+      this.mz.noteRunOutcome(built, failures);
    }
 
    /**
@@ -2436,14 +2494,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ...this.manifestFindings,
          ...(this.workflows.skillsDirNotRead ? [SKILLS_DIR_NOT_READ] : []),
          ...this.workflows.warnings,
-         ...this.mz.storageWarnings(),
          ...this.mz.dataInliningWarnings(),
          ...this.mz.storedColumnTypeWarnings(),
          ...this.mz.nativeSchemaWarnings(),
          ...this.mz.databaseTableUnreadWarnings(),
          ...this.mz.servedCopyWarnings(),
+         ...this.mz.gateJoinFreshnessWarnings(),
          ...this.mz.repeatedJoinOneKeyWarnings(),
          ...this.mz.lateRowWarnings(),
+         ...this.mz.simulationManifestWarnings(),
          ...this.mz.incrementalCheckWarnings(),
          ...this.mz.unprovenGenerationWarnings(),
          ...this.mz.keptTableWarnings(),
@@ -2464,10 +2523,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ...(this.surfaceWidenedWarning !== undefined
             ? [{ message: this.surfaceWidenedWarning }]
             : []),
-         // A collision spans sources, so it has no subject; the message names
-         // them. Only under PERSIST_COLLISION_ENFORCE=false: otherwise it
-         // fails the load (formatInvalidAnnotations).
-         ...this.mz.persistenceCollisionRefusals(),
          // Legal but probably unintended, e.g. a typo'd merge_key=.
          ...this.mz.incrementalPolicyAdvisories(),
          ...materializationConfigWarnings({
@@ -3456,18 +3511,29 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          manifestEntryCount: Object.keys(buildManifest).length,
       });
 
-      const outcome = await loadOutcomeOrThrow(
-         getPackageLoadPool().loadPackage({
-            upstreamSchemas: readUpstreamSchemas,
-            packagePath: this.packagePath,
-            packageName: this.packageName,
-            environmentName: this.environmentName,
-            malloyConfig: this.malloyConfig,
-            defaultConnectionName: "duckdb",
-            buildManifest,
-            readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
-         }),
-      );
+      let outcome: Awaited<ReturnType<typeof loadOutcomeOrThrow>>;
+      try {
+         outcome = await loadOutcomeOrThrow(
+            getPackageLoadPool().loadPackage({
+               upstreamSchemas: readUpstreamSchemas,
+               packagePath: this.packagePath,
+               packageName: this.packageName,
+               environmentName: this.environmentName,
+               malloyConfig: this.malloyConfig,
+               defaultConnectionName: "duckdb",
+               buildManifest,
+               readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
+            }),
+         );
+      } catch (error) {
+         if (
+            error instanceof DatabaseBusyError &&
+            (await this.keepModelsThroughBusyReload(error, entries, observed))
+         ) {
+            return false;
+         }
+         throw error;
+      }
 
       assertOutcomeStagesAvailable(outcome);
       assertServingIdentityShipped(outcome);
@@ -3632,6 +3698,80 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
+    * A reload whose database was busy compiled nothing, but this package
+    * serves: keep serving its models, as a reload whose every file failed
+    * to compile keeps them ({@link keepLastGoodModels}). Each model that
+    * compiled is kept, with `error` as its compile error; its sources whose
+    * upstream changed stop serving their stored tables and answer live
+    * ({@link withdrawChangedUpstreams}); and `entries` are bound, so no
+    * stored table the new manifest leaves out (one being rebuilt, say) is
+    * read. The package reports itself stale until a reload compiles.
+    *
+    * Only when no file a kept model read changed on disk since it compiled:
+    * an author's edit is never served from the model before it. Returns
+    * false, keeping nothing, otherwise or when no model compiled; the
+    * caller then answers the busy database as a load would.
+    */
+   private async keepModelsThroughBusyReload(
+      error: DatabaseBusyError,
+      entries: FreshnessManifest,
+      observed: Awaited<
+         ReturnType<PackageMaterialization["readDatabaseColumns"]>
+      >,
+   ): Promise<boolean> {
+      const compiled = [...this.models].filter(
+         ([modelPath, model]) =>
+            !model.getCompilationError() && this.compiledFrom.has(modelPath),
+      );
+      if (compiled.length === 0) return false;
+      for (const [modelPath] of compiled) {
+         for (const [url, digest] of this.compiledFrom.get(modelPath)!) {
+            const text = await fs
+               .readFile(new URL(url), "utf8")
+               .catch(() => undefined);
+            if (
+               text === undefined ||
+               createHash("sha256").update(text).digest("hex") !== digest
+            ) {
+               return false;
+            }
+         }
+      }
+      const kept: KeptModel[] = compiled.map(([modelPath, model]) => ({
+         modelPath,
+         error: error.message,
+         sources: (model.getSources() ?? [])
+            .map((s) => s.name)
+            .filter((name): name is string => typeof name === "string")
+            .sort(),
+      }));
+      logger.warn(
+         "The database was busy during a reload; serving the models compiled before it",
+         { packageName: this.packageName, modelCount: kept.length },
+      );
+      const withdrawn = await this.withdrawChangedUpstreams({
+         modelPaths: kept.map((k) => k.modelPath),
+      });
+      this.kept = { models: kept, withdrawn };
+      this.recompileFailedWarnings = kept.map((k) =>
+         recompileFailedWarning(k, withdrawn),
+      );
+      this.mz.plan.holdWithdrawn(true);
+      this.keptModelStaleness = {
+         message: this.recompileFailedWarnings.map((w) => w.message).join(" "),
+         failedAt: new Date().toISOString(),
+      };
+      await this.mz.bindCompiled({
+         database: entries,
+         databaseAsGiven: true,
+         observed,
+         models: "installed",
+      });
+      // Not compiled for these entries: the next reload compiles again.
+      return true;
+   }
+
+   /**
     * Put back, in `nextModels`, the last good model of each file whose
     * recompile failed although neither its text nor the text of any file it
     * imports changed since that model compiled (`digests`, what this
@@ -3700,7 +3840,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             if (digest === undefined) break;
             read.set(url, digest);
          }
-         if (read.size === urls.length) compiledFrom.set(modelPath, read);
+         if (read.size === urls.length) {
+            compiledFrom.set(modelPath, read);
+            // What a variant compiled over this model reads, should a later
+            // save fail to compile while the model keeps serving.
+            recordCompiledTexts(this.packagePath, modelDef, read);
+         }
       }
       return compiledFrom;
    }

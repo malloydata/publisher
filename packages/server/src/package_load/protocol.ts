@@ -121,6 +121,12 @@ export interface ConnectionMetadata {
     * thread recorded none.
     */
    connectionType?: string;
+   /**
+    * A `publisher` proxy's remote connection type, as the main thread
+    * recorded it (connection_type.ts, `remoteConnectionTypeOf`); absent for
+    * any other connection.
+    */
+   remoteConnectionType?: string;
    /** The schemas SQL on the connection may name; present only when it is configured `managed`. */
    managedSchemas?: string[];
    digest: string;

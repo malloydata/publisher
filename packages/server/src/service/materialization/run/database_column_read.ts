@@ -131,6 +131,41 @@ export function withCollations(
 }
 
 /**
+ * One table's columns, or why they did not read, and its collations, as the
+ * bind reads them over `connection`, the engine that holds it: the read a
+ * build's column contract captures from (`column_contract_capture.ts`) and
+ * the connection resource's column metadata answers from
+ * (`table_metadata_read.ts`), so the two cannot disagree. `collations` is
+ * absent when they did not read, or the engine's are not read. Never throws.
+ */
+export async function readOneTable(
+   connection: ReadConnection,
+   tableName: string,
+   /** See {@link readTableColumns}'s `asDescribed`. */
+   asDescribed = false,
+): Promise<{
+   columns: ObservedColumns;
+   collations: TableCollations | undefined;
+}> {
+   const one = [{ key: "t", connectionName: "c", tableName }];
+   const open = async () => connection;
+   // One after the other: one connection runs one statement at a time.
+   const columns = await readTableColumns({
+      tables: one,
+      connection: open,
+      ...(asDescribed ? { asDescribed } : {}),
+   });
+   const collations = await readTableCollations({
+      tables: one,
+      connection: open,
+   });
+   return {
+      columns: columns.get("t") ?? { unread: "not_read" },
+      collations: collations.get("t"),
+   };
+}
+
+/**
  * Each table's columns as its warehouse's catalog holds them now, by the
  * caller's key, or why they could not be read: the read
  * {@link observedDatabaseColumns} makes, for any tables (the bind's bound

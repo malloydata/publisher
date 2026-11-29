@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -8,25 +7,21 @@
         "dependsOn": {
           "daily@<hammer>/ctp/ctp.malloy": [],
           "daily_counts@<hammer>/ctp/ctp.malloy": [],
-          "joined@<hammer>/ctp/ctp.malloy": [],
           "rollup@<hammer>/ctp/ctp.malloy": [
             "daily@<hammer>/ctp/ctp.malloy",
-            "joined@<hammer>/ctp/ctp.malloy"
+            "daily_counts@<hammer>/ctp/ctp.malloy"
           ]
         },
         "order": [
           "daily@<hammer>/ctp/ctp.malloy",
-          "joined@<hammer>/ctp/ctp.malloy",
           "daily_counts@<hammer>/ctp/ctp.malloy",
           "rollup@<hammer>/ctp/ctp.malloy"
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "daily@<hammer>/ctp/ctp.malloy": "persist",
       "daily_counts@<hammer>/ctp/ctp.malloy": "persist",
-      "joined@<hammer>/ctp/ctp.malloy": "persist",
       "rollup@<hammer>/ctp/ctp.malloy": "persist"
     },
     "materializePlans": {},
@@ -40,10 +35,6 @@
         "attributed": true,
         "classification": "row_level"
       },
-      "joined@<hammer>/ctp/ctp.malloy": {
-        "attributed": true,
-        "classification": "row_level"
-      },
       "rollup@<hammer>/ctp/ctp.malloy": {
         "attributed": true,
         "classification": "row_level"
@@ -52,7 +43,6 @@
     "sourceModelPaths": {
       "daily@<hammer>/ctp/ctp.malloy": "ctp.malloy",
       "daily_counts@<hammer>/ctp/ctp.malloy": "ctp.malloy",
-      "joined@<hammer>/ctp/ctp.malloy": "ctp.malloy",
       "rollup@<hammer>/ctp/ctp.malloy": "ctp.malloy"
     }
   },
@@ -69,16 +59,12 @@
             },
             {
               "dependsOn": [],
-              "sourceID": "joined@<hammer>/ctp/ctp.malloy"
-            },
-            {
-              "dependsOn": [],
               "sourceID": "daily_counts@<hammer>/ctp/ctp.malloy"
             },
             {
               "dependsOn": [
                 "daily@<hammer>/ctp/ctp.malloy",
-                "joined@<hammer>/ctp/ctp.malloy"
+                "daily_counts@<hammer>/ctp/ctp.malloy"
               ],
               "sourceID": "rollup@<hammer>/ctp/ctp.malloy"
             }
@@ -157,40 +143,6 @@
         "sourceEntityId": "8ecb0ba1fb30213898e124664fed5956b906fc4692213f71ae06f4bac64442fe",
         "sourceID": "daily_counts@<hammer>/ctp/ctp.malloy",
         "sql": "sha256:d33a41f35eb001cf"
-      },
-      "joined@<hammer>/ctp/ctp.malloy": {
-        "annotationFields": {
-          "name": "ctp_daily",
-          "storage": "lake"
-        },
-        "columns": [
-          {
-            "name": "order_date",
-            "type": "date"
-          },
-          {
-            "name": "total_amount",
-            "type": "number"
-          }
-        ],
-        "connectionName": "orders_pg",
-        "dialect": "duckdb",
-        "freshness": null,
-        "modelPath": "ctp.malloy",
-        "name": "joined",
-        "origin": "persist",
-        "preaggregate": null,
-        "queryMetadata": null,
-        "reads": [
-          {
-            "connectionName": "orders_pg",
-            "table": "public.ctp_orders"
-          }
-        ],
-        "refresh": null,
-        "sourceEntityId": "19419b266dd98e1b3a815a0f79507e1dd5b022eccc5358e978519ed2b333168c",
-        "sourceID": "joined@<hammer>/ctp/ctp.malloy",
-        "sql": "sha256:2b284e4433e25273"
       },
       "rollup@<hammer>/ctp/ctp.malloy": {
         "annotationFields": {

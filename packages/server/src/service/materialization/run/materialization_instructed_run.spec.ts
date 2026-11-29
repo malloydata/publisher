@@ -1118,35 +1118,6 @@ describe("executeInstructedBuild", () => {
       );
    }
 
-   it("warns, and still builds, when two definitions collide on one table and PERSIST_COLLISION_ENFORCE=false", async () => {
-      // The opt-out, matching the load/publish collision gate: a deployment
-      // that keeps a package with a latent collision keeps its rebuilds.
-      const warn = sinon.stub(logger, "warn");
-      const { restore } = installSettings({
-         env: { PERSIST_COLLISION_ENFORCE: "false" },
-      });
-      try {
-         const runSQL = sinon.stub().resolves();
-         await collidingBuild(runSQL);
-
-         expect(
-            createsFrom(runSQL).filter((s) => s.includes("rollup")),
-         ).toHaveLength(2);
-         expect(
-            warn
-               .getCalls()
-               .some((c) =>
-                  String(c.args[0]).includes(
-                     "Two definitions are materializing into one table",
-                  ),
-               ),
-         ).toBe(true);
-      } finally {
-         restore();
-         warn.restore();
-      }
-   });
-
    it.each([[["main.rollup", "rollup"]], [["rollup", "main.rollup"]]] as [
       [string, string],
    ][])(
@@ -1245,11 +1216,11 @@ describe("executeInstructedBuild", () => {
       const harness = await startMetricsHarness();
       resetMaterializationTelemetryForTesting();
       const warn = sinon.stub(logger, "warn");
-      const { restore } = installSettings({
-         env: { PERSIST_COLLISION_ENFORCE: "false" },
-      });
       try {
-         await collidingBuild(sinon.stub().resolves());
+         // Refused, and metered before the refusal.
+         await expect(collidingBuild(sinon.stub().resolves())).rejects.toThrow(
+            /both materialize into table 'rollup'/,
+         );
          expect(
             await harness.collectCounter(
                "publisher_materialization_table_collision_total",
@@ -1263,20 +1234,19 @@ describe("executeInstructedBuild", () => {
             ),
          ).toBe(0);
       } finally {
-         restore();
          warn.restore();
          resetMaterializationTelemetryForTesting();
          await harness.shutdown();
       }
    });
 
-   it("refuses that collision by default (PERSIST_COLLISION_ENFORCE), before any write", async () => {
-      // The refusal is the whole point of the flag, so it has to land before the
-      // first CTAS: a mid-loop throw would leave the pair's first table already
-      // replaced, and nothing puts the overwritten rows back — the failure path
-      // reclaims storage tables only, and a reclaim cannot restore data.
+   it("refuses that collision, before any write", async () => {
+      // The refusal has to land before the first CTAS: a mid-loop throw would
+      // leave the pair's first table already replaced, and nothing puts the
+      // overwritten rows back — the failure path reclaims storage tables only,
+      // and a reclaim cannot restore data.
       const { restore } = installSettings({
-         env: { PERSIST_COLLISION_ENFORCE: "true" },
+         env: {},
       });
       const runSQL = sinon.stub().resolves();
       try {
@@ -1431,7 +1401,6 @@ describe("executeInstructedBuild", () => {
       async function downstreamSees(opts: {
          upStorage?: string;
          seed: Record<string, unknown>;
-         mode?: string;
          hostInstructed?: boolean;
          /** The downstream does not read `up` (default: it does). */
          downIgnoresUp?: boolean;
@@ -1501,9 +1470,7 @@ describe("executeInstructedBuild", () => {
             [["up"], ["down"]],
             new Map([["duckdb", connection]]),
          );
-         const { restore } = installSettings({
-            env: { PERSIST_STORAGE_MODE: opts.mode ?? "on" },
-         });
+         const { restore } = installSettings({});
          try {
             const result = await callExecute(
                compiled,
@@ -1584,28 +1551,6 @@ describe("executeInstructedBuild", () => {
             connectionName: "duckdb",
          },
       };
-
-      it("reads every upstream as a warehouse table while storage mode is off", async () => {
-         const { seen } = await downstreamSees({
-            upStorage: "lake",
-            mode: "off",
-            seed: oldWarehouseTable,
-         });
-         expect(seen?.buildManifest?.entries?.up?.tableName).toBe(
-            '"analytics"."up_v1"',
-         );
-      });
-
-      it("reads a storage= upstream as stored under write-only, so its warehouse table is not rendered", async () => {
-         const { seen, reason } = await refusedHaving({
-            upStorage: "lake",
-            mode: "write-only",
-            seed: oldWarehouseTable,
-         });
-         expect(seen).toBeDefined();
-         expect(seen?.buildManifest?.entries?.up).toBeUndefined();
-         expect(reason).toContain("supplied at the wrong tier");
-      });
 
       it("refuses a database build whose upstream was supplied at the wrong tier, naming both tiers", async () => {
          // The only instructed source fails, so the run itself fails, with it.
@@ -1784,7 +1729,7 @@ describe("executeInstructedBuild", () => {
             new Map([["duckdb", connection]]),
          );
          const { restore } = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on" },
+            env: {},
          });
          try {
             const reason = await reasonOf(

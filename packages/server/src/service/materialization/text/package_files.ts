@@ -16,6 +16,7 @@ import {
    createModelRuntime,
    type ModelConnectionInput,
 } from "../../model_runtime";
+import { keyedOverlay } from "../../overlay_key";
 import { GeneratedFiles } from "./generated_files";
 
 /**
@@ -33,6 +34,33 @@ export function packageFiles(
          modelPath,
          config,
          overlay.size > 0 ? { overlay } : undefined,
+      );
+      return { runtime, importBaseURL, modelURL };
+   });
+}
+
+/**
+ * {@link packageFiles} as a model compiled them: each file in `recorded` (the
+ * texts that model's compile read, `recordCompiledTexts`) is read as that
+ * text, not the file on disk now, so a variant compiled over a model the
+ * package keeps serving after a failed reload compiles as that model did. A
+ * file not recorded, or no record at all, is read from disk; an overlay a
+ * caller passes wins over both.
+ */
+export function servedPackageFiles(
+   packagePath: string,
+   modelPath: string,
+   config: ModelConnectionInput,
+   recorded: ReadonlyMap<string, string> | undefined,
+): GeneratedFiles {
+   if (!recorded) return packageFiles(packagePath, modelPath, config);
+   const base = keyedOverlay(recorded);
+   return GeneratedFiles.over(async (overlay) => {
+      const { runtime, importBaseURL, modelURL } = await createModelRuntime(
+         packagePath,
+         modelPath,
+         config,
+         { overlay: new Map([...base, ...overlay]) },
       );
       return { runtime, importBaseURL, modelURL };
    });

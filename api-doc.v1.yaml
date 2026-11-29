@@ -3525,8 +3525,55 @@ paths:
         "504":
           $ref: "#/components/responses/GatewayTimeout"
       parameters:
+        - $ref: "#/components/parameters/tableReadInclude"
         - $ref: "#/components/parameters/requestId"
         - $ref: "#/components/parameters/ifNoneMatch"
+
+
+  /environments/{environmentName}/connections/{connectionName}/schemas/{schemaName}/tables/{tableName}/stats:
+    parameters:
+      - $ref: "#/components/parameters/environmentName"
+      - $ref: "#/components/parameters/connectionName"
+      - $ref: "#/components/parameters/schemaName"
+      - $ref: "#/components/parameters/tableName"
+    get:
+      operationId: get-table-stats
+      tags:
+        - connections
+      summary: Read a table's row count, bytes and last modification
+      description: "Row count, bytes and last modified, from the connection's catalog; each null where it is not recorded. `method` says how they were read and `rowCountBand` appears only on an estimate (Postgres `reltuples`). Metadata only. Answered for Postgres, BigQuery, DuckDB, MotherDuck, DuckLake and Snowflake; any other connection answers `status` `unsupported`. A `publisher` proxy connection forwards it with `method` `host`. Also served on v0."
+      responses:
+        "200":
+          description: The answer, or `status` `unsupported` with a `reason` when this connection cannot give it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TableStats"
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+          description: "The request is malformed. `reason`: `INVALID_REQUEST`."
+        "404":
+          $ref: "#/components/responses/NotFound"
+          description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `TABLE_NOT_FOUND`."
+        "424":
+          $ref: "#/components/responses/DependencyFailed"
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`."
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "502":
+          $ref: "#/components/responses/DatabaseUnreachable"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+      parameters:
+        - $ref: "#/components/parameters/requestId"
 
 
   /environments/{environmentName}/connections/{connectionName}:run-sql:
@@ -3972,6 +4019,20 @@ components:
         items:
           type: string
       description: Only tables with one of these names.
+    tableReadInclude:
+      name: include
+      in: query
+      required: false
+      style: form
+      explode: false
+      schema:
+        type: array
+        items:
+          type: string
+          enum:
+            - collations
+      description: Extra parts of one table's read. `collations` adds each column's `nativeType` and `collation`, and the
+        table's `defaultCollation` (or `collationUnsupported`), `method` and `asOf`. Absent, no extra catalog read runs.
     tableInclude:
       name: include
       in: query
@@ -4685,6 +4746,72 @@ components:
       description: "One exposed entry point in a version's classification summary: the classes its `#(carries)` declares, and
         how many of its reachable fields carry each."
 
+    MetadataMethod:
+      type: string
+      enum: [catalog, counted, sampled, history, host]
+      description: |
+        How a connection metadata answer was read: `catalog`, from the
+        warehouse's catalog or metadata tables; `counted`, by an aggregate
+        `count(*)` over the table; `sampled`, from a sample; `history`, from
+        query history; `host`, relayed from the remote connection a
+        `publisher` proxy names, which read it with its own credentials.
+
+    TableStats:
+      type: object
+      description: |
+        A table's size, or `status` `unsupported` with a `reason`. Every
+        answer carries `method` and `asOf`. No field holds a row value.
+      required:
+        - status
+        - resource
+        - method
+        - asOf
+      properties:
+        status:
+          type: string
+          enum: [answered, unsupported]
+        reason:
+          type: string
+          description: Why this connection cannot answer. Present only when `status` is `unsupported`.
+        resource:
+          type: string
+          description: The table read, as its path was resolved.
+        method:
+          $ref: "#/components/schemas/MetadataMethod"
+        asOf:
+          type: string
+          format: date-time
+          description: When the answer was read.
+        rowCount:
+          type: ["integer", "null"]
+          format: int64
+          description: The table's rows; null when the catalog does not record them.
+        rowCountBand:
+          type: object
+          description: |
+            Present only when `rowCount` is an estimate (Postgres): the spread
+            of the catalog's own estimates (`reltuples`, that value scaled to
+            the table's current pages, and the statistics collector's live-row
+            count). It is not a confidence interval.
+          required:
+            - low
+            - high
+          properties:
+            low:
+              type: integer
+              format: int64
+            high:
+              type: integer
+              format: int64
+        bytes:
+          type: ["integer", "null"]
+          format: int64
+          description: The table's stored bytes (Postgres, its total relation size with indexes and TOAST); null when not recorded.
+        lastModified:
+          type: ["string", "null"]
+          format: date-time
+          description: When the table's data last changed; null when the catalog does not record it.
+
     Column:
       type: object
       description: A column as the warehouse describes it.
@@ -4695,6 +4822,13 @@ components:
         type:
           type: string
           description: The warehouse's own type name (for example Postgres's `timestamp with time zone`), not a Malloy type.
+        nativeType:
+          type: string
+          description: With `include=collations`, the type as the warehouse's catalog names it.
+        collation:
+          type: ["string", "null"]
+          description: With `include=collations`, the column's collation identity (`binary`, `postgres:…`, `bigquery:und:ci`,
+            `duckdb:nocase`); null for a column that is not a string.
       required:
         - name
         - type
@@ -5278,8 +5412,7 @@ components:
                     - PROVIDER_ERROR
                   description: "`INDEX_COOLDOWN`: the embedding provider is rate-limiting; the server builds again at
                     `retryAt`, or `:reload` starts it sooner. `PROVIDER_ERROR`: the provider failed. (The index has no
-                    entity cap: `retrieval.indexing.maxEntities` no longer does anything, so there is no reason for
-                    exceeding one.)"
+                    entity cap, so there is no reason for exceeding one.)"
                 retryAt:
                   type: string
                   format: date-time
@@ -7137,8 +7270,7 @@ components:
       properties:
         code:
           type: string
-          description: "The serve verdict's reason: `storage_mode` (built into storage, but the server routes no query to
-            it), `unreachable` (no published source reaches it), `row_level_gate` (every published entry point over it
+          description: "The serve verdict's reason: `unreachable` (no published source reaches it), `row_level_gate` (every published entry point over it
             carries a gate it cannot keep yet), `refused` (the package refuses to serve it) or `shadowed` (its storage
             table is bound to another source of the same name). An open set: treat a code you do not know as a warning
             like any other."
@@ -8856,6 +8988,19 @@ components:
               type: integer
               format: int64
               description: Absent when the warehouse does not report it.
+            method:
+              $ref: "#/components/schemas/MetadataMethod"
+            asOf:
+              type: string
+              format: date-time
+              description: With `include=collations`, when the collations were read.
+            defaultCollation:
+              type: ["string", "null"]
+              description: With `include=collations`, the collation a string compares under when its column declares none;
+                null when it could not be read.
+            collationUnsupported:
+              type: string
+              description: With `include=collations`, why collations are not reported; the rest of the table answers.
       readOnly: true
 
     TableAddress:
@@ -9100,6 +9245,101 @@ components:
         `live`, the one pseudo-version of a live (watched) package, which `latest` resolves to there. A request that
         names `latest` on a package with none answers 404 `VERSION_NOT_FOUND`."
 
+    MaterializationDigest:
+      type: object
+      readOnly: true
+      description: "A loaded version's materialized items (each `#(materialize)` or `#@ persist` source, `#@ persist` view
+        or named query, and `#(rollup)`) as counts by `state`, and the items queries are not answered from a table for
+        right now (any not `built`, or built and answered live), each with its reason code. The same shape and values as
+        v0's `PackageStatusEntry.materializationDigest`. Absent when the version materializes nothing."
+      required:
+        - mode
+        - counts
+        - hiddenNotServed
+        - notServed
+      properties:
+        mode:
+          type: string
+          enum:
+            - simulated
+            - local
+            - draft
+            - published
+          description: "How its tables came to be: `local`, built in place by this server; `published`, a published version
+            or one whose tables a host bound. `simulated` and `draft` are reserved."
+        counts:
+          type: object
+          required:
+            - built
+            - awaiting_build
+            - not_buildable
+            - refused
+            - failed
+          properties:
+            built:
+              type: integer
+            awaiting_build:
+              type: integer
+            not_buildable:
+              type: integer
+            refused:
+              type: integer
+            failed:
+              type: integer
+        hiddenNotServed:
+          type: integer
+          description: Items not answered from a table that are off the package's published surface, counted and never
+            named.
+        notServed:
+          type: array
+          items:
+            type: object
+            required:
+              - name
+              - kind
+              - sourceID
+              - state
+              - serves
+            properties:
+              name:
+                type: string
+              kind:
+                type: string
+                enum:
+                  - persist
+                  - materialize
+                  - view
+                  - query
+                  - rollup
+              sourceID:
+                type: string
+              modelPath:
+                type: string
+              tier:
+                type: string
+                enum:
+                  - database
+                  - storage
+              state:
+                type: string
+                enum:
+                  - built
+                  - awaiting_build
+                  - not_buildable
+                  - refused
+                  - failed
+              serves:
+                type: string
+                enum:
+                  - serves
+                  - after_build
+                  - live
+                  - not_judged
+              reason:
+                type: string
+                description: A refusal's reason, `build_failed`, or the serve verdict's reason; absent for an item simply
+                  awaiting its build.
+
     VersionStatus:
       type: object
       description: "This server's serving state for one version right now. The same schema in two reads: per version under
@@ -9169,6 +9409,9 @@ components:
           description: Serialized size of the compiled-model entry, the cheapest honest memory proxy.
         manifestBinding:
           $ref: "#/components/schemas/ManifestBinding"
+          readOnly: true
+        materializationDigest:
+          $ref: "#/components/schemas/MaterializationDigest"
           readOnly: true
         stale:
           type: boolean

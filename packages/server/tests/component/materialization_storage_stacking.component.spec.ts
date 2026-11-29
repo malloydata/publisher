@@ -462,8 +462,6 @@ describe.skipIf(process.platform === "win32")(
       beforeEach(async () => {
          restore = installSettings({
             env: {
-               PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
                PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
             },
          }).restore;
@@ -792,6 +790,7 @@ describe.skipIf(process.platform === "win32")(
             nativeType: "VARCHAR",
             collation: "binary",
             compare: "exact",
+            compareFrom: "read",
             gateExact: true,
             declaredType: "string",
          });
@@ -1181,7 +1180,7 @@ source: mid is parent extend {
          );
       });
 
-      it("never stacks a storage= rollup on a gated #(materialize) base's table: it is refused at run, access_filter", async () => {
+      it("stacks a storage= rollup on a gated #(materialize) base's table, its base's gate applied at read", async () => {
          await setUp({
             "m.malloy": materializeRollupModel()
                .replace(
@@ -1193,28 +1192,57 @@ source: mid is parent extend {
                   '#(access_filter) cat = $CAT\n#(materialize) storage="lake"',
                ),
          });
+         const answerAs = async (
+            givens: Record<string, unknown> | undefined,
+         ) => {
+            const pkg = await env.getPackage(parsePackageName(PKG), false);
+            try {
+               const result = await pkg.getModel("m.malloy")!.runQuery(
+                  unrecordedAudit(),
+                  {
+                     query: MATERIALIZE_ROLLUP_QUERY,
+                     ...(givens ? { givens } : {}),
+                  } as never,
+                  QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+               );
+               return {
+                  rows: plain(
+                     result.compactResult as Record<string, unknown>[],
+                  ),
+                  servedBy: result.path?.servedBy?.kind ?? "live",
+               };
+            } catch (e) {
+               return { error: (e as Error).message };
+            }
+         };
+         const callers: Record<string, Record<string, unknown> | undefined> = {
+            a: { CAT: "a" },
+            b: { CAT: "b" },
+            none: { CAT: "zzz" },
+            "missing given": undefined,
+         };
+         const live = new Map<string, unknown>();
+         for (const [name, givens] of Object.entries(callers)) {
+            live.set(name, await answerAs(givens));
+         }
          const m = await build();
          expect([m.status, m.error]).toEqual(["MANIFEST_FILE_READY", null]);
-         // Its rollups are refused (`access_filter`) and answer live: none
-         // is built, from the base's table or from the warehouse.
-         expect(
-            entriesOf(m).filter((e) => /^orders__rollup__/.test(e.sourceName)),
-         ).toEqual([]);
-         const refused = Object.values(
-            (
-               m.metadata as {
-                  refusedSources?: Record<
-                     string,
-                     { name: string; reason: string }
-                  >;
-               } | null
-            )?.refusedSources ?? {},
-         );
-         expect(
-            refused
-               .filter((r) => /^orders__rollup__/.test(r.name))
-               .map((r) => r.reason),
-         ).toEqual(["access_filter"]);
+         // Built over the base's stored table (gated sources off: the base's
+         // gate is its own, on a grain dimension), never from the warehouse.
+         const rollup = entryOf(m, /^orders__rollup__/);
+         expect(rollup.upstreamReuse).toBe("reused");
+         for (const [name, givens] of Object.entries(callers)) {
+            const served = (await answerAs(givens)) as {
+               rows?: unknown;
+               error?: string;
+               servedBy?: string;
+            };
+            const before = live.get(name) as typeof served;
+            expect(served.rows ?? served.error, name).toEqual(
+               before.rows ?? before.error,
+            );
+            if (givens) expect(served.servedBy, name).toBe("rollup");
+         }
       });
 
       it("refuses an extend-only #@ persist source named apart from its base whose base joins a stored table to the warehouse: never recomputed, answered live", async () => {
@@ -1336,6 +1364,8 @@ source: monthly_live is raw -> {
          );
          expect(unjudged.status).toBe("FAILED");
          expect(unjudged.error).toContain("carries none this build can read");
+         // It names the check that failed: here, no contract at all.
+         expect(unjudged.error).toContain("'daily': it is absent");
          const failure = Object.values(
             ((unjudged as { manifest?: { failures?: Record<string, unknown> } })
                .manifest?.failures ?? {}) as Record<
@@ -1347,6 +1377,14 @@ source: monthly_live is raw -> {
          expect(failure?.staleUpstreams).toEqual([daily.sourceEntityId]);
          expect(failure?.retryable).toBe(true);
          expect(failure?.refused).toBeUndefined();
+         // A contract the host sent that the reader rejects names which
+         // field made it insufficient, under the same code.
+         const invalid = await host(
+            "host_monthly_invalid_contract_t",
+            daily.schema,
+            { columns: [] },
+         );
+         expect(invalid.error).toContain("'daily': it has no version (`v`)");
          // With the schema and the contract the host stored, it stacks.
          const stacked = await host(
             "host_monthly_schema_t",
@@ -1366,6 +1404,161 @@ source: monthly_live is raw -> {
          expect(asStrings(await storedRows(rebuilt.physicalTableName))).toEqual(
             asStrings(live.rows),
          );
+      });
+
+      it("fails a downstream over an upstream whose bound contract records an unread string verdict as upstream_contract_unread, refuses one a read recorded, and builds it once the upstream is rebuilt", async () => {
+         await setUp({
+            "m.malloy": `##! experimental.persistence
+source: raw is ${RAW}
+
+#@ persist storage="${LAKE}" name="unread_daily_t"
+source: daily is raw -> { group_by: cat, sub; aggregate: total is amt.sum() }
+
+#@ persist storage="${LAKE}" name="unread_monthly_t"
+source: monthly is daily -> { group_by: cat; aggregate: grand is total.sum() }
+
+source: monthly_live is raw -> {
+  group_by: cat, sub; aggregate: total is amt.sum()
+} -> { group_by: cat; aggregate: grand is total.sum() }
+`,
+         });
+         const first = await build();
+         expect([first.status, first.error]).toEqual([
+            "MANIFEST_FILE_READY",
+            null,
+         ]);
+         const daily = entryOf(first, "daily");
+         type Contract = {
+            producer?: string;
+            columns: Record<string, unknown>[];
+         };
+         const contractOf = (e: unknown): Contract => {
+            const raw = (e as { contract?: unknown }).contract;
+            return (
+               typeof raw === "string" ? JSON.parse(raw) : raw
+            ) as Contract;
+         };
+         // The build records how it obtained each string verdict: its
+         // catalog read answered it.
+         expect(
+            contractOf(daily).columns.find((c) => c.name === "cat"),
+         ).toMatchObject({ compare: "exact", compareFrom: "read" });
+         const pkg = async () => env.getPackage(parsePackageName(PKG), false);
+         const monthlyRefusal = async () =>
+            Object.values(
+               (await pkg()).getBuildPlan()?.refusedSources ?? {},
+            ).find((r) => r.name === "monthly");
+         /**
+          * Bind `first` with daily's string verdicts recorded `none` as
+          * `column` says (and by `producer`), and monthly unbuilt, as a
+          * package whose upstream an older or failed catalog read built.
+          */
+         const bindDailyRecorded = async (
+            column: Record<string, unknown>,
+            producer?: string,
+         ) => {
+            const manifest = structuredClone(first.manifest) as {
+               entries: Record<string, Entry & { contract?: unknown }>;
+            };
+            for (const [key, e] of Object.entries(manifest.entries)) {
+               if (e.sourceName === "monthly") delete manifest.entries[key];
+               if (e.sourceName !== "daily") continue;
+               const contract = contractOf(e);
+               if (producer !== undefined) contract.producer = producer;
+               contract.columns = contract.columns.map((c) => {
+                  if (c.collation === null) return c;
+                  const { compareFrom: _f, unreadUpstreams: _u, ...rest } = c;
+                  return { ...rest, compare: "none", ...column };
+               });
+               e.contract = contract;
+            }
+            await repo.updateMaterialization(first.id, { manifest } as never);
+            // Bound from the store, as a worker's load binds it.
+            await (
+               service as unknown as {
+                  committer: {
+                     rebindLoadedVersions(
+                        e: string,
+                        p: string,
+                     ): Promise<boolean>;
+                  };
+               }
+            ).committer.rebindLoadedVersions(ENV, PKG);
+            // And its plan derived again, by what it now binds.
+            const mz = (await pkg()).materialization();
+            mz.markBuildPlanStale();
+            await mz.refreshBuildPlan(async () => undefined);
+         };
+         const failureOf = (m: Materialization) =>
+            Object.values(
+               ((m.manifest as { failures?: Record<string, unknown> } | null)
+                  ?.failures ?? {}) as Record<string, Record<string, unknown>>,
+            ).find((f) => f.sourceName === "monthly");
+
+         // A none a read recorded, and one recorded without compareFrom
+         // from 0.18.5 on, stay the terminal refusal at plan.
+         for (const [column, producer] of [
+            [{ compareFrom: "read" }, undefined],
+            [{}, "0.18.5"],
+         ] as const) {
+            await bindDailyRecorded(column, producer);
+            const refusal = await monthlyRefusal();
+            expect(refusal?.reason).toBe("upstream_table_unusable");
+            expect(refusal?.message).toContain(
+               "it groups or compares 'cat', which its upstream's table records as compared unlike live",
+            );
+         }
+
+         // A none recorded as the fallback of a read that did not complete,
+         // or without compareFrom by a release before 0.18.5: planned, and
+         // its build fails retryable, naming daily to rebuild.
+         for (const [column, producer] of [
+            [{ compareFrom: "unread" }, undefined],
+            [{}, "0.18.4"],
+         ] as const) {
+            await bindDailyRecorded(column, producer);
+            expect(await monthlyRefusal()).toBeUndefined();
+            const unread = await build();
+            const failure = failureOf(unread);
+            expect(failure?.code).toBe("upstream_contract_unread");
+            expect(failure?.staleUpstreams).toEqual([daily.sourceEntityId]);
+            expect(failure?.retryable).toBe(true);
+            expect(failure?.refused).toBeUndefined();
+            expect(String(failure?.reason)).toContain(
+               "records as compared unlike live only because the catalog read of its build did not complete",
+            );
+            // Only `first` stays on record, so the next bind reads its entries.
+            await repo.deleteMaterialization(unread.id);
+         }
+
+         // Rebuilding daily records a read verdict, and monthly builds over it.
+         const rebuilt = await build({
+            forceRefresh: true,
+            sourceNames: ["daily"],
+         });
+         expect(rebuilt.status).toBe("MANIFEST_FILE_READY");
+         expect(
+            contractOf(entryOf(rebuilt, "daily")).columns.find(
+               (c) => c.name === "cat",
+            ),
+         ).toMatchObject({ compare: "exact", compareFrom: "read" });
+         const after = await build();
+         expect([after.status, after.error, failureOf(after)]).toEqual([
+            "MANIFEST_FILE_READY",
+            null,
+            undefined,
+         ]);
+         const monthly = [rebuilt, after]
+            .flatMap((m) => entriesOf(m))
+            .find((e) => e.sourceName === "monthly");
+         expect(monthly?.upstreamReuse).toBe("reused");
+         const live = await answer(
+            "m.malloy",
+            "run: monthly_live -> { group_by: cat, grand }",
+         );
+         expect(
+            asStrings(await storedRows(monthly!.physicalTableName)),
+         ).toEqual(asStrings(live.rows));
       });
 
       it("refuses a host's reference to a storage destination the environment does not configure", async () => {

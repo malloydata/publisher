@@ -48,6 +48,7 @@ import { QueryPrivileges } from "../../src/service/model_query_request";
 /** The guard logs its reason under one of these: the inherited-filter walk, or a grafted gate's proof. */
 const DENY_MESSAGES = [
    "Inherited where: could not be verified; denying",
+   "Inherited access filter could not be verified; denying",
    "Row-level authorize attach failed; denying",
 ];
 /** The guard could not find where a filter was declared, so it refuses rather than guess. */

@@ -127,7 +127,6 @@ describe("Package serving identity", () => {
                   hasEmptyDiscoverySurface: () => false,
                   getDeclaredQueryMetadata: () => [],
                   getDeclaredSourceQueryMetadata: () => [],
-                  preaggregateViolations: () => [],
                   declaredFilterSourceNames: () => [],
                   declaredDeprecatedPersistAnnotations: () => [],
                   persistedViewBuilds: () => [],

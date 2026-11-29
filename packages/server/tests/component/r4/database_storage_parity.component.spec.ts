@@ -32,7 +32,6 @@
 
 import { PostgresConnection } from "@malloydata/db-postgres";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    DESTINATION,
@@ -103,7 +102,6 @@ async function rollupReasons(
 for (const tier of TIERS) {
    describe(`R4 parity (${tier.label}): a #(materialize) table with a zoned timestamp and a UUID`, () => {
       let fixture: R4Fixture;
-      useMaterializationOn();
       beforeAll(async () => {
          fixture = await buildScenario({
             files: {
@@ -161,7 +159,6 @@ source: ${name} is duckdb.table('flights') extend {
     seg_w is segs.w.sum()
     seg_max is segs.w.max()
 }`;
-      useMaterializationOn();
       beforeAll(async () => {
          fixture = await buildScenario({
             files: {
@@ -241,7 +238,6 @@ ${tier.label === "storage=" ? `#(materialize)${place}\n` : ""}source: flights is
       let checked: R4Fixture;
       let broken: R4Fixture;
       let unchecked: R4Fixture;
-      useMaterializationOn();
       beforeAll(async () => {
          const scenario = (crew: string, rollupKeyChecks = true) =>
             buildScenario({
@@ -316,7 +312,6 @@ source: flights_unread is duckdb.table('flights_raw') extend {
 }
 `;
       let fixture: R4Fixture;
-      useMaterializationOn();
       beforeAll(async () => {
          fixture = await buildScenario({
             files: { "m.malloy": model },
@@ -450,7 +445,6 @@ for (const tier of PAIR_TIERS) {
    describe(`R4 parity (${tier.label}): an incremental pair table`, () => {
       let fixture: R4Fixture;
       let cleanup: (() => Promise<void>) | undefined;
-      useMaterializationOn();
       beforeAll(async () => {
          const scenario = await tier.scenario();
          cleanup = (scenario as { cleanup?: () => Promise<void> }).cleanup;

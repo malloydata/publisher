@@ -26,10 +26,7 @@ import {
    loadFixture,
    type Outcome,
 } from "../../../src/test_helpers/conformance/package_runner";
-import {
-   installSettings,
-   useMaterializationOn,
-} from "../../../src/test_helpers/settings_env";
+import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -57,7 +54,6 @@ function asStrings(rows: Record<string, unknown>[]): Record<string, string>[] {
 
 describe("R4: a database v1 #@ persist source the served copy leaves as written names why in its path report", () => {
    let r4: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       r4 = await buildScenario({
          files: {
@@ -176,7 +172,6 @@ source: gated is raw -> { select: * } extend {
 
 describe("R4: a database v1 #@ persist table holding MAP, BLOB, INTERVAL, UUID and JSON columns serves every query that reads none of them", () => {
    let r4: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       r4 = await buildScenario({
          files: { "m.malloy": EXOTIC_MODEL },
@@ -301,7 +296,7 @@ describe("the same table as a package serves it: no served-copy-not-served warni
 
    beforeAll(async () => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+         env: {},
       }).restore;
       await freshLoadPool();
       const loader = await loadFixture({ "m.malloy": EXOTIC_MODEL });

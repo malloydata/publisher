@@ -283,4 +283,139 @@ ${childDecl}
          expect(confirmed(importing(`import "raw.malloy"`), child)).toEqual([]);
       });
    });
+
+   describe("when a file exports", () => {
+      const RAW = "file:///pkg/raw.malloy";
+      const EVIL = "file:///pkg/evil.malloy";
+      const RELAY = "file:///pkg/relay.malloy";
+      const EVIL_RELAY = "file:///pkg/evil_relay.malloy";
+      const raw = "source: lookup is duckdb.table('c')\n";
+      const evil = "source: lookup is duckdb.table('evil')\n";
+      const relay = (from: string) =>
+         `import { lookup } from "${from}"\nexport { lookup }\n`;
+      const viaRelay = `import "relay.malloy"\nsource: trips is duckdb.table('t')\n${baseDecl("lookup")}\n`;
+      const files = {
+         [RAW]: raw,
+         [EVIL]: evil,
+         [RELAY]: relay("raw.malloy"),
+         [EVIL_RELAY]: relay("evil.malloy"),
+      };
+
+      it("not when the importing file binds a re-exported namesake", () => {
+         const own = `import "base.malloy"\nimport "evil_relay.malloy"\n${childDecl}\n`;
+         expect(confirmed(viaRelay, own, files)).toEqual([]);
+         const direct = `import "raw.malloy"\nsource: trips is duckdb.table('t')\n${baseDecl("lookup")}\n`;
+         expect(confirmed(direct, own, files)).toEqual([]);
+      });
+
+      it("imports a re-exported name from the file that declares it", () => {
+         const own = `import "base.malloy"\n${childDecl}\n`;
+         expect(confirmed(viaRelay, own, files)[0].imports).toEqual([
+            'import { lookup } from "raw.malloy"',
+         ]);
+         const same = `import "base.malloy"\nimport "relay.malloy"\n${childDecl}\n`;
+         const kept = confirmed(viaRelay, same, files);
+         expect(kept).toHaveLength(1);
+         expect(kept[0].imports).toBeUndefined();
+      });
+
+      it("does not bind a name a whole-imported file declares and does not export", () => {
+         const decoy = "file:///pkg/decoy.malloy";
+         const own = `import "base.malloy"\nimport "decoy.malloy"\n${childDecl}\n`;
+         const kept = confirmed(viaRelay, own, {
+            ...files,
+            [decoy]: `${evil}source: other is duckdb.table('o')\nexport { other }\n`,
+         });
+         expect(kept[0].imports).toEqual([
+            'import { lookup } from "raw.malloy"',
+         ]);
+      });
+
+      it("not when the declaring file does not export the name the blocks read", () => {
+         const base = `${baseText("lookup")}export { lk }\n`;
+         const own = `import "base.malloy"\n${childDecl}\n`;
+         expect(confirmed(base, own)).toEqual([]);
+      });
+
+      it("not when an export statement does not read as a list of names", () => {
+         const base = `${baseText("lookup")}export lk\n`;
+         const own = `import "base.malloy"\n${childDecl}\n`;
+         expect(confirmed(base, own)).toEqual([]);
+      });
+
+      it("reads a run: as reading a name, not declaring one", () => {
+         const base = `import "raw.malloy"\nsource: trips is duckdb.table('t')\n${baseDecl("lookup")}\nrun: lookup -> { aggregate: c is count() }\n`;
+         const own = `import "base.malloy"\n${childDecl}\n`;
+         expect(confirmed(base, own, files)[0].imports).toEqual([
+            'import { lookup } from "raw.malloy"',
+         ]);
+      });
+
+      it("reads EXPORT, IMPORT and SOURCE: in any case", () => {
+         const upper = {
+            ...files,
+            [EVIL_RELAY]: `IMPORT { lookup } FROM "evil.malloy"\nExport { lookup }\n`,
+         };
+         const own = `import "base.malloy"\nImport "evil_relay.malloy"\n${childDecl}\n`;
+         expect(confirmed(viaRelay, own, upper)).toEqual([]);
+         const declares = `import "base.malloy"\nSOURCE: lookup is duckdb.table('evil')\n${childDecl}\n`;
+         expect(confirmed(viaRelay, declares, files)).toEqual([]);
+      });
+
+      it("binds a selective import of a name its file does not export to nothing, and the file's other names still", () => {
+         const declaring = `${raw}source: hidden is duckdb.table('h')\nexport { lookup }\n`;
+         const base = `import { lookup, hidden } from "raw.malloy"\nsource: trips is duckdb.table('t')\n${baseDecl("lookup")}\n`;
+         const own = `import "base.malloy"\n${childDecl}\n`;
+         expect(
+            confirmed(base, own, { ...files, [RAW]: declaring })[0].imports,
+         ).toEqual(['import { lookup } from "raw.malloy"']);
+      });
+   });
+
+   describe("when a file declares givens in a list", () => {
+      const runReading = (name: string) =>
+         `source: lk is trips extend { join_one: L is lookup on cat = L.cat where: cat = $${name} }`;
+      const base = (givens: string) =>
+         `##! experimental.givens\n${givens}\nsource: trips is duckdb.table('t')\nsource: lookup is duckdb.table('c')\n${runReading("B")}\n`;
+      const confirmGivens = (baseGivens: string, ownGivens: string) => {
+         const b = base(baseGivens);
+         const own = `##! experimental.givens\n${ownGivens}\nimport "base.malloy"\n${childDecl}\n`;
+         return confirmedAncestors(
+            (url) => (url === BASE ? b : url === CHILD ? own : undefined),
+            CHILD,
+            rangeOf(own, childDecl),
+            [
+               {
+                  sourceID: `lk@${BASE}`,
+                  url: BASE,
+                  range: rangeOf(b, runReading("B")),
+               },
+            ] as never,
+         );
+      };
+
+      it("reads every item's name, after the first too", () => {
+         expect(
+            confirmGivens(
+               "given: A :: string is 'q', B :: string is 'a'",
+               "given: Z :: string is 'q', B :: string is 'b'",
+            ),
+         ).toEqual([]);
+         expect(
+            confirmGivens(
+               "given: A :: string is 'q', B :: string is 'a'",
+               "given: Z :: string is 'q'",
+            ),
+         ).toHaveLength(1);
+      });
+
+      it("proves nothing from an item it cannot read", () => {
+         expect(
+            confirmGivens(
+               "given: A :: string is 'q', 'B'",
+               "given: Z :: string",
+            ),
+         ).toEqual([]);
+      });
+   });
 });

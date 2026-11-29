@@ -295,7 +295,7 @@ The spec's nouns are the vocabulary, and the Console and the docs follow them:
 | ---------------- | ------------------------------------------------------------------------------------------------------- |
 | environment      | a namespace for packages and connections                                                                |
 | connection       | a warehouse handle the models read                                                                      |
-| destination      | where `#@ persist storage=` builds write; set on the environment, never named by a model                 |
+| destination      | where `#(materialize) storage=` builds write; set on the environment, never named by a model                 |
 | package          | a record with pointers; its content is a version                                                        |
 | version          | an immutable snapshot of a package's content; `latest` is the package's pointer to one of them          |
 | stored version   | any version but `live`, the pseudo-version a live (watched) package serves                              |
@@ -331,6 +331,6 @@ repository until v1 ships and it is renamed `api-doc.v0.yaml`, which the server 
 
 ## Generated clients
 
-Once v1 ships, its spec drives the TypeScript client the SDK and CLI use and the generated Python client
-([`packages/python-client`](../packages/python-client)). Regenerate them from `api-doc.v1.yaml` after any spec change —
+Once v1 ships, its spec drives the TypeScript client the SDK and CLI use and a generated Python client
+(not in this repository yet). Regenerate them from `api-doc.v1.yaml` after any spec change —
 see [CONTRIBUTING.md](../CONTRIBUTING.md).

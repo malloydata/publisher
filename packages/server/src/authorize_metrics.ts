@@ -69,7 +69,7 @@ const inheritedFilterUnverifiedCounter = lazyCounter(
    "Queries denied (403, reason INHERITED_FILTER_UNVERIFIED) because a `where:` the queried source inherits could not be verified to read the fields it was written against. Not a gate's denial: the model's own text. Label: reason (" +
       // Derived from the union, not retyped beside it, so the two cannot drift.
       INHERITED_FILTER_REASONS.map((r) => `'${r}'`).join("|") +
-      "). 'redefined_field' is a field the filter reads defined again on the way to the queried source; the others are a filter the check could not follow. The paired info log line names the model, source, filter and declaring source.",
+      "). 'redefined_field' is a field the filter reads defined again on the way to the queried source; 'check_failed' is the check itself failing unexpectedly (worth a bug report); the others are a filter the check could not follow. The paired info log line names the model, source, filter and declaring source.",
 );
 const lockDecisionCounter = lazyCounter(
    "publisher_authorize_lock_total",
