@@ -17,6 +17,7 @@ import {
    PG_DEFAULT_COLLATION_FROM,
    postgresJudged,
 } from "../../domain/collation";
+import { causeChain } from "../../../../driver_errors";
 import type { CollationReader, CatalogIO } from "./catalog_io";
 
 /** Postgres rows, which Malloy's Postgres connection reads from a `row` column. */
@@ -25,6 +26,37 @@ function pgRows(
    sql: string,
 ): Promise<Record<string, unknown>[]> {
    return io.rows(`SELECT row_to_json(t) AS row FROM (${sql}) t`);
+}
+
+/**
+ * Whether `err` is Postgres refusing `pg_collation_for` of a type that takes
+ * no collation (a `bytea`, an `interval`): SQLSTATE 42804, "collations are
+ * not supported by type ...". The one failure that is about a column, not
+ * the database, so the only one worth reading again column by column.
+ */
+export function isUncollatableType(err: unknown): boolean {
+   return (err as { code?: unknown } | undefined)?.code === "42804";
+}
+
+/**
+ * Whether `err` (or an error it wraps, by `cause`) is one only a column can
+ * cause, which the same columns read one at a time confine to that column:
+ * a type that takes no collation (42804, a `bytea` or an `interval` Malloy
+ * reads as a string) or a value the column cannot read (class 22, data
+ * exception, such as 22012 or 22P02). Every other failure is the source's or
+ * the database's (a read-only transaction refusing a write, 25006; a lock
+ * timeout, 55P03; a missing table, 42P01; a refused or lost connection), and
+ * would fail every column the same way.
+ */
+export function isColumnError(err: unknown): boolean {
+   for (const e of causeChain(err)) {
+      const code = (e as { code?: unknown }).code;
+      if (code === "42804") return true;
+      if (typeof code === "string" && /^22[0-9A-Z]{3}$/.test(code)) {
+         return true;
+      }
+   }
+   return false;
 }
 
 /** The Postgres database's default collation, as {@link postgresJudged} reads it. */

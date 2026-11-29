@@ -47,13 +47,14 @@ import { createHash } from "crypto";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import type { PoolConfig } from "pg";
+import type { PoolClient, PoolConfig } from "pg";
 import { components } from "../api";
 import { ConnectionOrigin, getPostgresPoolMax } from "../config";
 import {
    BadRequestError,
    ConnectionNotFoundError,
    ConnectionPoolExhaustedError,
+   noFreeDatabaseSessionMessage,
    TableNotFoundError,
    UnconfiguredConnectionError,
 } from "../errors";
@@ -1046,6 +1047,15 @@ const CATALOG_NOT_CREATED_YET =
    /creating a new DuckLake is explicitly disabled|DuckLake .*does not exist/i;
 
 /**
+ * Whether `error`, from a destination's lookup, says its catalog does not
+ * exist yet: no build has created it, and serving never creates one.
+ */
+export function isCatalogNotCreatedYet(error: unknown): boolean {
+   const message = error instanceof Error ? error.message : String(error);
+   return CATALOG_NOT_CREATED_YET.test(message);
+}
+
+/**
  * `base` for a compile that never runs SQL, such as the dry-run preview of a
  * stored source's views. Malloy learns a connection's dialect by looking the
  * connection up, and looking up a DuckLake destination attaches its catalog,
@@ -1250,6 +1260,24 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
       };
    }
 
+   /**
+    * One session from this connection's pool, held across several statements:
+    * the one exception to `maxUses: 1` (a session per query), for the
+    * collation reads of a package load (`serve/collation/catalog_io.ts`). It
+    * counts against the pool limit and waits like a query does. `waiting()`
+    * is how many queries are queued for a session now, so the holder can give
+    * its session back to them between statements. Give it back with
+    * `client.release(true)`, which destroys it.
+    */
+   public async heldSession(): Promise<{
+      client: PoolClient;
+      waiting: () => number;
+   }> {
+      const pool = await this.getPool();
+      const client = await this.withTlsHint(() => pool.connect());
+      return { client, waiting: () => pool.waitingCount };
+   }
+
    // The base class runs every pool checkout through withTlsHint, so this is
    // where a query that gave up waiting for a free session is reclassified.
    protected async withTlsHint<T>(op: () => Promise<T>): Promise<T> {
@@ -1270,7 +1298,7 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
                   "fewer concurrent queries on this connection, or raise PUBLISHER_POSTGRES_POOL_MAX",
             });
             throw new ConnectionPoolExhaustedError(
-               `Connection '${this.name}' has no free database session: this server opens at most ${max} at a time for it, and none came free within ${waitSeconds} s. Retry once fewer queries are running on this connection.`,
+               noFreeDatabaseSessionMessage(this.name, max, waitSeconds),
             );
          }
          throw err;

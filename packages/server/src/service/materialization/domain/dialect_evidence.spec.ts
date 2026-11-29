@@ -20,7 +20,11 @@ import {
    type Capabilities,
    type DialectName,
 } from "./dialect";
-import { EVIDENCE, SAFE_VALUES, type Evidence } from "./dialect_evidence";
+import {
+   EVIDENCE,
+   SAFE_VALUES,
+   type Evidence,
+} from "../../../test_helpers/dialect_evidence";
 
 const SERVER_DIR = path.resolve(__dirname, "../../../..");
 const DOCS = path.resolve(SERVER_DIR, "../../docs/materialization.md");
@@ -33,11 +37,14 @@ const END = "<!-- dialect-evidence:end -->";
  * one; a count that grows needs a reviewed reason.
  */
 const UNVERIFIED_COUNTS: Record<DialectName, number> = {
-   duckdb: 0,
-   postgres: 0,
+   // describesWithoutRunning: read from the connector's source, which no
+   // conformance probe can see (a describe that ran or created nothing
+   // leaves no trace to assert on).
+   duckdb: 1,
+   postgres: 1,
    // containerCatalog (F-03): a dataset's metadata, a schemata read; no
-   // BigQuery or Snowflake runs in CI.
-   standardsql: 13,
+   // BigQuery or Snowflake runs in CI. describesWithoutRunning: the dry run.
+   standardsql: 14,
    snowflake: 11,
    databricks: 5,
    trino: 0,

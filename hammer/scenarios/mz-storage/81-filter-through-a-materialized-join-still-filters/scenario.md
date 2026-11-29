@@ -32,8 +32,6 @@ current tier and turn a fix into a red scenario.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.fmj_regions
 
 | region_id:text | region_name:text |

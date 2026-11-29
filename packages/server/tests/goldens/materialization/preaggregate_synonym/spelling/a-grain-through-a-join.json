@@ -16,8 +16,6 @@
     }
   ],
   "refused": [],
-  "gate": [
-    "m.malloy: Measure `total` declares a grain of `customers.segment`, which reaches through the join `customers`. Pre-aggregating across a join is not supported in this version; copy the value into a dimension on `orders` and group by that instead. [rollup-unknown-grain]"
-  ],
+  "gate": [],
   "findings": []
 }

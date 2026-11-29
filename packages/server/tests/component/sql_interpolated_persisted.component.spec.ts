@@ -103,7 +103,7 @@ function scenario(
    let loader: Awaited<ReturnType<typeof loadFixture>> | undefined;
    beforeAll(async () => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+         env: {},
       }).restore;
       await freshLoadPool();
       loader = await loadFixture({ ...files, ...DATA });
@@ -466,7 +466,7 @@ source: outreach_joined is outreach_daily extend {
 describe("a .sql() source's %{} of a gated stored source", () => {
    it("refuses the load, as live does", async () => {
       const restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+         env: {},
       }).restore;
       try {
          await freshLoadPool();

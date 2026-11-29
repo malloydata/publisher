@@ -2,7 +2,14 @@
   "rollups": [],
   "refused": [],
   "gate": [
-    "m.malloy: Measure `total` declares `#@ preaggregate` at a grain naming `nowhere`, but `nowhere` is not a field of `orders`. Use a dimension that exists on the source; a rollup can only group by the source's own dimensions. [rollup-unknown-grain]"
+    "m.malloy: #(rollup) on measure \"total\" of source \"orders\": the grain names `nowhere`, which is not a dimension of the source. [rollup-unknown-grain]"
   ],
-  "findings": []
+  "findings": [
+    {
+      "code": "rollup-unknown-grain",
+      "subject": "orders.total",
+      "tier": "malformed",
+      "message": "#(rollup) on measure \"total\" of source \"orders\": the grain names `nowhere`, which is not a dimension of the source"
+    }
+  ]
 }

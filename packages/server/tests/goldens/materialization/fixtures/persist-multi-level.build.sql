@@ -37,3 +37,56 @@ FROM __stage0 as base
 SELECT 
    COUNT(1) as "category_count"
 FROM built.orders_base as base
+
+-- generated files
+
+-- ==== <pkg>/multi_level.malloy (text 1 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: raw_orders is duckdb.table('data/orders.csv')
+
+// Upstream persist source: an aggregate over the base CSV.
+                             
+source: orders_base is raw_orders -> {
+  group_by: category
+  aggregate: total_amount is amount.sum()
+}
+
+// Downstream persist source: references the persist upstream `orders_base`.
+// A per-unit build of `orders_rollup` alone must REFERENCE orders_base's
+// materialized table (via referenceManifest) rather than recompute it live.
+                               
+source: orders_rollup is orders_base -> {
+  aggregate: category_count is count()
+}
+
+#@ persist name="orders_base"
+source: orders_base__persist is orders_base
+
+#@ persist name="orders_rollup"
+source: orders_rollup__persist is orders_rollup
+
+-- ==== <pkg>/multi_level.malloy (text 2 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: raw_orders is duckdb.table('data/orders.csv')
+
+// Upstream persist source: an aggregate over the base CSV.
+#@ persist name="orders_base"
+source: orders_base is raw_orders -> {
+  group_by: category
+  aggregate: total_amount is amount.sum()
+}
+
+// Downstream persist source: references the persist upstream `orders_base`.
+// A per-unit build of `orders_rollup` alone must REFERENCE orders_base's
+// materialized table (via referenceManifest) rather than recompute it live.
+                               
+source: orders_rollup is orders_base -> {
+  aggregate: category_count is count()
+}
+
+#@ persist name="orders_rollup"
+source: orders_rollup__persist is orders_rollup

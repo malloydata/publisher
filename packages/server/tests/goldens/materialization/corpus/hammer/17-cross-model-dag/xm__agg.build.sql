@@ -14,3 +14,20 @@ SELECT
 FROM public.xm_orders as base
 GROUP BY 1
 ORDER BY 1 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/xm/agg.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+import "base.malloy"
+
+                                       
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+}
+
+#@ persist name="xm_daily" storage=lake
+source: daily__persist is daily

@@ -23,8 +23,6 @@ and the freshness behavior is identical — placement is orthogonal to freshness
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.fr_orders
 
 | order_id:int | order_date:date | amount:num |

@@ -24,7 +24,6 @@ import { recordConnectionsAsForConformanceHarness } from "../../service/connecti
 import { Environment } from "../../service/environment";
 import { parsePackageName } from "../../service/identity";
 import { compilerBuildId } from "../../service/materialization/plan/addressing";
-import { PERSIST_LEG } from "../../service/materialization/plan/build_plan";
 import {
    collectIncrementalDeclarations,
    compileRunPlan,
@@ -34,20 +33,17 @@ import { installSettings } from "../settings_env";
 import { freshLoadPool } from "./package_runner";
 
 /**
- * The settings a snapshot plans under: the `storage=` tier's mode
- * (`persist.storageMode`, default `on`) and whether a `storage=` address
- * folds in its destination (`persist.addressIncludesDestination`, default the
- * deployment's). Both change which tables are planned and their addresses.
+ * The settings a snapshot plans under: whether a `storage=` address folds in
+ * its destination (`persist.addressIncludesDestination`, default the
+ * deployment's), which changes the addresses of the tables planned.
  */
 export interface SnapshotProfile {
-   storageMode?: "off" | "write-only" | "on";
    addressIncludesDestination?: boolean;
 }
 
 /**
- * A profile from its command-line spelling, `storage=<off|write-only|on>`
- * and `address-dest=<true|false>`, comma-separated, each optional; throws on
- * anything else.
+ * A profile from its command-line spelling, `address-dest=<true|false>`,
+ * optional; throws on anything else.
  */
 export function parseProfile(text: string): SnapshotProfile {
    const profile: SnapshotProfile = {};
@@ -56,19 +52,11 @@ export function parseProfile(text: string): SnapshotProfile {
       .map((p) => p.trim())
       .filter(Boolean)) {
       const [key, value] = part.split("=");
-      if (
-         key === "storage" &&
-         (value === "off" || value === "write-only" || value === "on")
-      ) {
-         profile.storageMode = value;
-      } else if (
-         key === "address-dest" &&
-         (value === "true" || value === "false")
-      ) {
+      if (key === "address-dest" && (value === "true" || value === "false")) {
          profile.addressIncludesDestination = value === "true";
       } else {
          throw new Error(
-            `unknown profile part "${part}": use storage=<off|write-only|on> and address-dest=<true|false>`,
+            `unknown profile part "${part}": use address-dest=<true|false>`,
          );
       }
    }
@@ -110,6 +98,8 @@ export interface SnapshotSource {
    tableName?: string;
    /** The planned sources its build reads (the wire graph's `dependsOn`). */
    dependsOn: string[];
+   /** A rollup's base source and grain (the wire `preaggregate`). */
+   rollupOf?: { base: string; grain: string[] };
 }
 
 /** A refused source, as the diff compares it. */
@@ -172,17 +162,55 @@ export interface PlanSnapshot {
     * that moved to another file's layers from one that moved otherwise.
     */
    layers?: Record<string, { freshness: string; queryMetadata: string }>;
+   /**
+    * Each measure a `#@` line naming `preaggregate` annotates, as
+    * `<source>.<measure>`, read from the files' text: the plan-diff reads it
+    * to tell a finding a `#@ preaggregate` line raised from one a
+    * `#(rollup)` line did, since both are worded as `#(rollup)`'s.
+    */
+   preaggregateMeasures?: string[];
+   /**
+    * Each grain a `#@ preaggregate` line declares, by its source: the
+    * dimensions sorted, read from the files' text. E11 accepts a newly
+    * planned rollup only at one of these.
+    */
+   preaggregateGrains?: Record<string, string[][]>;
+   /**
+    * Each source the package's models declare, by sourceID, to the leg that
+    * owns its table under the ownership rule (`tableOwnerOf`): recorded by a
+    * planner that has the rule, absent otherwise. E1 is claimed only for a
+    * source this records as `none`, owning no table of its own.
+    */
+   tableOwners?: Record<string, string>;
+   /**
+    * Each source the package's models declare with a parameter left
+    * unbound, by its sourceID (`<name>@<declaring file>`, normalized), to
+    * those parameters' names: read from the compiled models. E13 is claimed
+    * only for a source this records on either side.
+    */
+   unboundParameters?: Record<string, string[]>;
 }
 
 /** The label a staged path is written as in a snapshot. */
 const PKG = "<pkg>";
 
-/** `text` with the staged package's path, in every spelling, as `<pkg>`. */
-function normalizer(pkgDir: string): (text: string) => string {
+/**
+ * `text` with the staged package's path, in every spelling (a path or a file
+ * URL, through any symlink, plain or escaped in JSON), as `<pkg>`.
+ */
+export function normalizer(pkgDir: string): (text: string) => string {
    const forms = new Set<string>();
-   for (const dir of [pkgDir, fs.realpathSync(pkgDir)]) {
-      forms.add(pathToFileURL(dir).href);
-      forms.add(dir);
+   let real = pkgDir;
+   try {
+      real = fs.realpathSync(pkgDir);
+   } catch {
+      // Gone: its own spelling is the only one to match.
+   }
+   for (const dir of [pkgDir, real]) {
+      for (const form of [pathToFileURL(dir).href, dir]) {
+         forms.add(form);
+         forms.add(JSON.stringify(form).slice(1, -1));
+      }
    }
    const ordered = [...forms].sort((a, b) => b.length - a.length);
    return (text) => ordered.reduce((t, f) => t.split(f).join(PKG), text);
@@ -226,6 +254,19 @@ export async function planSnapshot(args: {
    /** The settings profile to plan under (see {@link SnapshotProfile}). */
    profile?: SnapshotProfile;
 }): Promise<PlanSnapshot> {
+   const snapshot = await planStaged(args);
+   // Every fact names the package as `<pkg>`, including one recorded with
+   // the path in it (a string read's upstream is `name@<file URL>`), so a
+   // snapshot reads the same from any stage, run or machine.
+   const norm = normalizer(path.join(args.stage, "env", "pkg"));
+   return JSON.parse(norm(JSON.stringify(snapshot))) as PlanSnapshot;
+}
+
+async function planStaged(args: {
+   packageDir: string;
+   stage: string;
+   profile?: SnapshotProfile;
+}): Promise<PlanSnapshot> {
    const envPath = path.join(args.stage, "env");
    const pkgDir = path.join(envPath, "pkg");
    fs.rmSync(envPath, { recursive: true, force: true });
@@ -234,7 +275,6 @@ export async function planSnapshot(args: {
    const norm = normalizer(pkgDir);
    const restoreSettings = installSettings({
       env: {
-         PUBLISHER_PERSIST_STORAGE_MODE: args.profile?.storageMode ?? "on",
          ...(args.profile?.addressIncludesDestination !== undefined
             ? {
                  PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION: String(
@@ -242,7 +282,6 @@ export async function planSnapshot(args: {
                  ),
               }
             : {}),
-         PUBLISHER_MATERIALIZE: "true",
       },
    }).restore;
    const restoreTypes = recordConnectionsAsForConformanceHarness({
@@ -251,7 +290,10 @@ export async function planSnapshot(args: {
    let env: Environment | undefined;
    const snapshot: PlanSnapshot = {
       publisherVersion: publisherVersion(),
-      persistLeg: PERSIST_LEG,
+      // The persist leg and its companion are the one `#@ persist` planner
+      // left; kept on the snapshot so a plan-diff against an older one
+      // knows which pair of planners it compares.
+      persistLeg: "v2",
       loadFailed: false,
       planUnavailable: false,
       sources: {},
@@ -263,6 +305,8 @@ export async function planSnapshot(args: {
       importedFiles: importedFilesIn(pkgDir),
       imports: importsIn(pkgDir),
       layers: layersIn(pkgDir),
+      preaggregateMeasures: preaggregateMeasuresIn(pkgDir),
+      preaggregateGrains: preaggregateGrainsIn(pkgDir),
    };
    try {
       await freshLoadPool();
@@ -284,6 +328,9 @@ export async function planSnapshot(args: {
             tier: w.severity ?? "warn",
          }),
       );
+      const owners = await tableOwnersOf(pkg, norm);
+      if (owners) snapshot.tableOwners = owners;
+      snapshot.unboundParameters = unboundParametersOf(pkg, norm);
       const wire = pkg.getBuildPlan();
       if (!wire) {
          snapshot.planUnavailable = true;
@@ -358,6 +405,14 @@ export async function planSnapshot(args: {
                ? { tableName: tableNames.get(s.sourceEntityId) }
                : {}),
             dependsOn: (dependsOn.get(sourceID) ?? []).map(norm).sort(),
+            ...(s.preaggregate
+               ? {
+                    rollupOf: {
+                       base: s.preaggregate.baseSourceName,
+                       grain: [...s.preaggregate.grainDimensions].sort(),
+                    },
+                 }
+               : {}),
          };
       }
       for (const [sourceID, r] of Object.entries(wire.refusedSources ?? {})) {
@@ -414,6 +469,152 @@ function autoRunTableNames(
    } catch {
       return new Map();
    }
+}
+
+/**
+ * Each source the package's models declare, by sourceID, to its table's owner
+ * (see `tableOwners`), or undefined when this checkout has no ownership rule.
+ * Imported, not named statically, so a base checkout from before the rule
+ * still runs this file.
+ */
+async function tableOwnersOf(
+   pkg: {
+      getModelPaths(): string[];
+      getModel(
+         modelPath: string,
+      ):
+         | { getModelDef(): { contents?: Record<string, unknown> } | undefined }
+         | undefined;
+   },
+   norm: (text: string) => string,
+): Promise<Record<string, string> | undefined> {
+   let ownerOf: ((def: never, contents: never) => string) | undefined;
+   try {
+      const rule = "../../service/materialization/plan/declaration";
+      ownerOf = ((await import(rule)) as { tableOwnerOf?: typeof ownerOf })
+         .tableOwnerOf;
+   } catch {
+      return undefined;
+   }
+   if (ownerOf === undefined) return undefined;
+   const out: Record<string, string> = {};
+   for (const modelPath of pkg.getModelPaths()) {
+      const contents = pkg.getModel(modelPath)?.getModelDef()?.contents ?? {};
+      for (const def of Object.values(contents)) {
+         const id = (def as { sourceID?: unknown; type?: unknown }).sourceID;
+         if (
+            typeof id !== "string" ||
+            (def as { type?: unknown }).type === "query"
+         ) {
+            continue;
+         }
+         try {
+            out[norm(id)] = ownerOf(def as never, contents as never);
+         } catch {
+            out[norm(id)] = "unreadable";
+         }
+      }
+   }
+   return out;
+}
+
+/**
+ * Each source the package's models declare with an unbound parameter (see
+ * `unboundParameters`): a declared parameter whose value is unset.
+ */
+function unboundParametersOf(
+   pkg: {
+      getModelPaths(): string[];
+      getModel(
+         modelPath: string,
+      ):
+         | { getModelDef(): { contents?: Record<string, unknown> } | undefined }
+         | undefined;
+   },
+   norm: (text: string) => string,
+): Record<string, string[]> {
+   const out: Record<string, string[]> = {};
+   for (const modelPath of pkg.getModelPaths()) {
+      const contents = pkg.getModel(modelPath)?.getModelDef()?.contents ?? {};
+      for (const def of Object.values(contents)) {
+         const id = (def as { sourceID?: unknown }).sourceID;
+         if (typeof id !== "string") continue;
+         const parameters = (def as { parameters?: unknown }).parameters;
+         if (!parameters || typeof parameters !== "object") continue;
+         const unbound = Object.entries(
+            parameters as Record<string, { value?: unknown } | null>,
+         )
+            .filter(([, p]) => p?.value === null || p?.value === undefined)
+            .map(([p]) => p);
+         if (unbound.length > 0) out[norm(id)] = unbound.sort();
+      }
+   }
+   return out;
+}
+
+/**
+ * Each measure a `#@` line naming `preaggregate` annotates, as
+ * `<source>.<measure>` (see `preaggregateMeasures`): the next field a
+ * `name is` declares after the line, in the source last opened above it.
+ */
+function preaggregateMeasuresIn(pkgDir: string): string[] {
+   const out = new Set<string>();
+   for (const { text } of modelFiles(pkgDir)) {
+      let source: string | undefined;
+      let pending = false;
+      for (const line of text.split("\n")) {
+         const opened =
+            /^\s*source:\s*`?([A-Za-z_]\w*)`?\s*(?:\([^)]*\))?\s+is\b/.exec(
+               line,
+            );
+         if (opened) source = opened[1];
+         if (/^\s*#@[^\n]*(?:^|[\s{])preaggregate\b/.test(line)) {
+            pending = true;
+            continue;
+         }
+         if (!pending || /^\s*#/.test(line)) continue;
+         const field = /^\s*(?:measure:\s*)?`?([A-Za-z_]\w*)`?\s+is\b/.exec(
+            line,
+         );
+         if (field && source !== undefined && !opened) {
+            out.add(`${source}.${field[1]}`);
+            pending = false;
+         }
+      }
+   }
+   return [...out].sort();
+}
+
+/**
+ * Each grain a `#@ preaggregate` line declares, by the source last opened
+ * above it (see `preaggregateGrains`): `grain="a, b"` or `grain=["a", "b"]`.
+ */
+function preaggregateGrainsIn(pkgDir: string): Record<string, string[][]> {
+   const out: Record<string, string[][]> = {};
+   for (const { text } of modelFiles(pkgDir)) {
+      let source: string | undefined;
+      for (const line of text.split("\n")) {
+         const opened =
+            /^\s*source:\s*`?([A-Za-z_]\w*)`?\s*(?:\([^)]*\))?\s+is\b/.exec(
+               line,
+            );
+         if (opened) source = opened[1];
+         if (source === undefined) continue;
+         if (!/^\s*#@[^\n]*(?:^|[\s{])preaggregate\b/.test(line)) continue;
+         const listed = /grain\s*=\s*\[([^\]]*)\]/.exec(line)?.[1];
+         const text = /grain\s*=\s*"([^"]*)"/.exec(line)?.[1];
+         const dims = (
+            listed !== undefined
+               ? listed.split(",").map((d) => d.trim().replace(/^"|"$/g, ""))
+               : (text ?? "").split(",").map((d) => d.trim())
+         )
+            .filter((d) => d.length > 0)
+            .sort();
+         if (dims.length === 0) continue;
+         (out[source] ??= []).push(dims);
+      }
+   }
+   return out;
 }
 
 /** Each `.malloy` file under `pkgDir`: its model path and text. */

@@ -81,6 +81,14 @@ describe("catalogKey", () => {
       }
    });
 
+   it("ignores a session's application_name in the string fallback", () => {
+      for (const raw of ["dbname=lake", "service=prod dbname=lake"]) {
+         expect(
+            catalogKey(asString(`${raw} application_name=publisher-admin`)),
+         ).toBe(raw);
+      }
+   });
+
    it("is undefined for no connection, or fields without a database", () => {
       expect(catalogKey(undefined)).toBeUndefined();
       expect(catalogKey({ host: "pg" })).toBeUndefined();

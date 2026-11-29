@@ -26,7 +26,11 @@ import {
    checkRequested,
    githubErrorCommand,
 } from "./check_signals";
-import { pinnedLoadSettings, sweepStaleRoots } from "./load_and_exit";
+import {
+   guardTempRoot,
+   pinnedLoadSettings,
+   sweepStaleRoots,
+} from "./load_and_exit";
 import { Settings } from "./settings";
 
 const report = (over: Partial<CheckReport> = {}): CheckReport => ({
@@ -230,6 +234,54 @@ describe("stale temporary roots", () => {
    });
 });
 
+describe("the temporary root's signal guard", () => {
+   const mode = {
+      name: "Check mode",
+      errorLine: (message: string) => `publisher: error: ${message}\n`,
+      crashCode: 70,
+   };
+
+   /** Emit `signal` to the guard's handler with exit and stderr stubbed; the exit code it asked for. */
+   const signalled = (signal: NodeJS.Signals): unknown => {
+      const exit = spyOn(process, "exit").mockImplementation(
+         (() => undefined) as never,
+      );
+      const stderr = spyOn(process.stderr, "write").mockImplementation(
+         () => true,
+      );
+      try {
+         process.emit(signal);
+         return exit.mock.calls[0]?.[0];
+      } finally {
+         exit.mockRestore();
+         stderr.mockRestore();
+      }
+   };
+
+   it("exits 128 + n on a signal that arrives before the root exists", () => {
+      const unguard = guardTempRoot(() => undefined, mode);
+      try {
+         expect(signalled("SIGTERM")).toBe(143);
+      } finally {
+         unguard();
+      }
+   });
+
+   it("removes a root created after it was installed", () => {
+      let root: string | undefined;
+      const unguard = guardTempRoot(() => root, mode);
+      try {
+         root = fs.mkdtempSync(path.join(os.tmpdir(), "check-guard-"));
+         expect(signalled("SIGINT")).toBe(130);
+         expect(fs.existsSync(root)).toBe(false);
+      } finally {
+         unguard();
+         if (root !== undefined)
+            fs.rmSync(root, { recursive: true, force: true });
+      }
+   });
+});
+
 describe("GitHub Actions annotations", () => {
    it("never prints a secret a message quotes", () => {
       const quoted =
@@ -270,6 +322,23 @@ describe("GitHub Actions annotations", () => {
             message: "100% wrong",
          }),
       ).toBe("::warning file=a%2Cb%3Ac.malloy::100%25 wrong");
+   });
+
+   it("name the file with / separators on Windows; the line keeps \\", () => {
+      const finding: CheckFinding = {
+         severity: "error",
+         file: "pkgs\\p\\orders.malloy",
+         line: 2,
+         message: "bad",
+      };
+      expect(githubAnnotation(finding, "\\")).toBe(
+         "::error file=pkgs/p/orders.malloy,line=2::bad",
+      );
+      expect(formatFinding(finding)).toStartWith("pkgs\\p\\orders.malloy:2:");
+      // On POSIX a backslash is part of a file name, so it stays.
+      expect(githubAnnotation(finding, "/")).toBe(
+         "::error file=pkgs\\p\\orders.malloy,line=2::bad",
+      );
    });
 });
 
@@ -400,12 +469,15 @@ describe("materialization notes", () => {
          path.join(cwd, "pkgs", "p"),
          cwd,
       );
+      // Relative to the cwd in the platform's own separators, as every
+      // finding's file is (displayPath).
+      const file = path.join("pkgs", "p", "orders.malloy");
       expect(notes.map(formatFinding)).toEqual([
-         "pkgs/p/orders.malloy: note: materialize orders (storage on lake): awaiting build; served from its table once built (materialization-summary) [e/p]",
-         "pkgs/p/orders.malloy: note: view orders -> by_region (database): refused; serving not judged, reason given (materialization-summary) [e/p]",
+         `${file}: note: materialize orders (storage on lake): awaiting build; served from its table once built (materialization-summary) [e/p]`,
+         `${file}: note: view orders -> by_region (database): refused; serving not judged, reason given (materialization-summary) [e/p]`,
       ]);
       expect(githubAnnotation(notes[0])).toStartWith(
-         "::notice file=pkgs/p/orders.malloy,title=",
+         `::notice file=${file},title=`,
       );
       expect(
          checkExitCode(report({ findings: notes }), { failOnWarnings: true }),

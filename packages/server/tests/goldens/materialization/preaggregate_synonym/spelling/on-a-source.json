@@ -2,7 +2,14 @@
   "rollups": [],
   "refused": [],
   "gate": [
-    "m.malloy: Source `orders` carries `#@ preaggregate`, which applies to measures, not to sources. Move it onto each measure that should be pre-aggregated. [rollup-not-a-measure]"
+    "m.malloy: #@ preaggregate is on source \"orders\"; it goes on a measure, with the dimensions to store it at in its grain=[…]. [rollup-not-a-measure]"
   ],
-  "findings": []
+  "findings": [
+    {
+      "code": "rollup-not-a-measure",
+      "subject": "orders",
+      "tier": "malformed",
+      "message": "#@ preaggregate is on source \"orders\"; it goes on a measure, with the dimensions to store it at in its grain=[…]"
+    }
+  ]
 }

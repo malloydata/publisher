@@ -26,50 +26,24 @@ FROM (
 GROUP BY 1,2,3
 ORDER BY 3 desc NULLS LAST
 
--- ==== source d_plus
--- sourceID: d_plus@<pkg>/dash.malloy
--- connection: duckdb
--- sourceEntityId: 59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632
--- compiler key: 59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632 (the sourceEntityId)
--- build SQL:
-SELECT 
-   base."region" as "region",
-   base."status" as "status",
-   base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total",
-   COUNT(1) as "n"
-FROM (
-  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
-         region, status,
-         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
-         CAST(order_date AS DATE) AS order_date,
-         CAST(created_at AS TIMESTAMP) AS created_at,
-         CAST("order" AS BIGINT) AS "order"
-  FROM read_csv('data/orders.csv', header=true, all_varchar=true)
-) as base
-GROUP BY 1,2,3
-ORDER BY 3 desc NULLS LAST
+-- generated files
 
--- ==== source daily_ext
--- sourceID: daily_ext@<pkg>/facts.malloy
--- connection: duckdb
--- sourceEntityId: 59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632
--- compiler key: 59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632 (the sourceEntityId)
--- build SQL:
-SELECT 
-   base."region" as "region",
-   base."status" as "status",
-   base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total",
-   COUNT(1) as "n"
-FROM (
-  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
-         region, status,
-         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
-         CAST(order_date AS DATE) AS order_date,
-         CAST(created_at AS TIMESTAMP) AS created_at,
-         CAST("order" AS BIGINT) AS "order"
-  FROM read_csv('data/orders.csv', header=true, all_varchar=true)
-) as base
-GROUP BY 1,2,3
-ORDER BY 3 desc NULLS LAST
+-- ==== <pkg>/facts.malloy
+##! experimental.persistence
+##! experimental { persistence }
+import "raw.malloy"
+
+                                      
+source: daily is orders_raw -> {
+  group_by: region, status, order_date
+  aggregate: total is amount.sum(), n is count()
+} extend {
+  measure: grand is total.sum()
+}
+
+source: daily_ext is daily extend {
+  measure: orders is n.sum()
+}
+
+#@ persist name="daily" storage="lake"
+source: daily__persist is daily

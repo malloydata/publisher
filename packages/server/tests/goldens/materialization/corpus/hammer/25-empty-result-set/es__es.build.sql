@@ -15,3 +15,21 @@ FROM public.es_orders as base
 WHERE base."amount">1000000
 GROUP BY 1
 ORDER BY 1 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/es/es.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.es_orders')
+
+                                     
+source: big_orders is orders -> {
+  where: amount > 1000000
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+}
+
+#@ persist name="es_big" storage=lake
+source: big_orders__persist is big_orders

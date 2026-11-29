@@ -23,7 +23,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -255,7 +254,6 @@ const CASES: [string, string, boolean][] = [
 for (const tier of ["database", "storage"]) {
    describe(`R4: a re-rooted source computes in the author's zone [${tier}]`, () => {
       let fixture: R4Fixture;
-      useMaterializationOn();
       beforeAll(async () => {
          fixture = await buildScenario({
             files: { "m.malloy": modelFor(tier), "base.malloy": baseModel },

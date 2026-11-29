@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -15,7 +14,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "a@<hammer>/xc/xc.malloy": "persist",
       "b@<hammer>/xc/xc.malloy": "persist"

@@ -793,6 +793,28 @@ export class QueryGovernor {
                "gate_set_differs",
             );
          }
+         // Each grafted row filter must also bind on the LIVE entry point as
+         // live proves it. The routed compile re-roots the source on a
+         // stored table, where a field the author's `extend` chain redefines
+         // (renames away, or excepts and re-adds) is a plain stored column of
+         // the same name, so the proof on the routed compile alone would
+         // admit a filter live refuses (`redefined_field`).
+         const rebound = live
+            ? await this.graftsBindOnLive(
+                 live,
+                 runnable,
+                 request.givens ?? {},
+                 request.callerRegion,
+              )
+            : true;
+         // Live's own denial, in live's words, when live would refuse it.
+         if (rebound instanceof AccessDeniedError) throw rebound;
+         if (rebound === false) {
+            await this.denyRoutedPastGate(
+               compiled.runnable,
+               "gate_rebinds_live",
+            );
+         }
       }
       // Model semantics, not authorization: checked under the bypass too.
       if (request.reprovesGivenTerms) {
@@ -843,7 +865,8 @@ export class QueryGovernor {
          | "no_graft_scope"
          | "no_gate_found"
          | "gate_set_differs"
-         | "derivation_base_row_gate",
+         | "derivation_base_row_gate"
+         | "gate_rebinds_live",
    ): Promise<never> {
       const source = await this.resolveAuthorizeSourceFromRunnable(routed);
       recordRowLevelGateDecision("denied_by_gate", "entry_point");
@@ -852,6 +875,80 @@ export class QueryGovernor {
          { modelPath: this.modelPath, source, why },
       );
       throw AccessDeniedError.forSource(source ?? "unknown");
+   }
+
+   /**
+    * Whether every row filter grafted on a routed answer binds on the LIVE
+    * entry point to the field it was written against, by the proof live
+    * runs on its own graft ({@link assertGraftedGatesBind}): the live run
+    * target as the model compiled it is both the entry point and the site.
+    * A caller-join graft, and one landed on a derivation's base (refused
+    * routed above), are not entry-point grafts. `true` when every one binds;
+    * live's own denial when the model's text rebinds one
+    * ({@link modelRebindDenial}, `redefined_field`); `false` for anything
+    * else that fails or cannot be read.
+    */
+   private async graftsBindOnLive(
+      live: QueryMaterializer,
+      routed: QueryMaterializer,
+      givens: Record<string, GivenValue>,
+      region: CallerRegion | undefined,
+   ): Promise<boolean | AccessDeniedError> {
+      const grafts = (this.rowLevelFilteredRunnables.get(routed) ?? []).filter(
+         (g) => !g.callerJoinPath,
+      );
+      if (grafts.length === 0) return true;
+      if (grafts.some((g) => g.landing !== undefined)) return false;
+      let struct: SourceDef | undefined;
+      let site: SourceDef | undefined;
+      let modelDef: ModelDef | undefined;
+      try {
+         const resolved = await this.resolveRunTargetStruct(live);
+         struct = resolved.struct;
+         site = resolved.compositeResolvedSourceDef ?? resolved.struct;
+         modelDef = resolved.modelDef;
+      } catch {
+         return false;
+      }
+      if (!site || !modelDef) return false;
+      for (const { graftTarget, condition, label } of grafts) {
+         // The live graft target, when the name is the live run target's
+         // (or its resolved composite member's) own; else the run target.
+         const named = modelDef.contents[graftTarget];
+         const entryPoint =
+            named &&
+            isSourceDef(named) &&
+            [struct, site].some((s) => s?.sourceID === named.sourceID)
+               ? named
+               : site;
+         try {
+            assertGraftedGateBindsToDeclaringSource(
+               entryPoint,
+               site,
+               condition,
+               modelDef,
+               this.siblingModelDefResolver,
+            );
+         } catch {
+            const refusal = graftedGateRebindByModel(
+               entryPoint,
+               site,
+               condition,
+               modelDef,
+               this.siblingModelDefResolver,
+            );
+            if (!refusal) return false;
+            return (
+               this.modelRebindDenial(
+                  new ReboundGraft(refusal, label),
+                  grafts,
+                  givens,
+                  region,
+               ) ?? false
+            );
+         }
+      }
+      return true;
    }
 
    /**

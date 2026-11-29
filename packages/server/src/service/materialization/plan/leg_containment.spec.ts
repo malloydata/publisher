@@ -70,7 +70,7 @@ async function planPackage(
       fs.writeFileSync(path.join(dir, p), text);
    }
    const { restore } = installSettings({
-      env: { PUBLISHER_MATERIALIZE: "true" },
+      env: {},
    });
    try {
       const base = pathToFileURL(dir + "/");
@@ -80,11 +80,6 @@ async function planPackage(
             urlReader: reader(new Map()),
             connections,
          });
-         if (modelPath === walkThrowsIn) {
-            runtime.getBuildTargets = async () => {
-               throw new Error("build targets failed: SELECT 'secret-value'");
-            };
-         }
          const materializer = runtime.loadModel(new URL(modelPath, base), {
             importBaseURL: base,
          });
@@ -95,13 +90,25 @@ async function planPackage(
             materializer,
             malloyModel: await materializer.getModel(),
             runtime,
-            getRuntime: async (overlay) => ({
-               runtime: new Runtime({
+            getRuntime: async (overlay) => {
+               const companion = new Runtime({
                   urlReader: reader(overlay),
                   connections,
-               }),
-               importBaseURL: base,
-            }),
+               });
+               // The #@ persist leg's companion appends `<s>__persist`
+               // build sources; only its compile fails here.
+               if (
+                  modelPath === walkThrowsIn &&
+                  [...overlay.values()].some((t) => t.includes("__persist"))
+               ) {
+                  companion.getBuildTargets = async () => {
+                     throw new Error(
+                        "build targets failed: SELECT 'secret-value'",
+                     );
+                  };
+               }
+               return { runtime: companion, importBaseURL: base };
+            },
          });
          mergeBuildPlanParts(parts, own);
       }

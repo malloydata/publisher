@@ -1,6 +1,9 @@
 # Materialization developer experience (design)
 
-Status: decided 2026-11-28, not implemented; choices in [Decisions](#decisions-decided-2026-11-28).
+Status: decided 2026-11-28; choices in [Decisions](#decisions-decided-2026-11-28). Step 2's guard
+(part 7) and its core over direct connections (parts 1 to 6) are implemented; predicting a host
+through a `publisher` proxy and its DuckLake lake, and Steps 1, 3 and 4, are not. What works is in
+[materialization.md](materialization.md#simulated-materialization).
 One question is open: the database tier on a DuckLake branch. Phases and dependencies only, no
 estimates. Examples
 follow the authoring rule (#2065): `#(materialize)` for sources, `#@ persist` only for named queries
@@ -80,12 +83,12 @@ Only the build reads warehouse metadata today: the collation readers (`COLLATION
 (`mat/run/column_contract_capture.ts`) and `nativeTypeCatalogRead` (`mat/run/warehouse_sql.ts`). That
 code moves behind the connection resource, for the build, simulation and estimating alike.
 
-**Two read-only GETs** in the `/api/v1` connection resource (`api-doc.v1.yaml`, #1563):
+**Two read-only GETs** on the connection resource: an option on the existing table route, and one new route:
 
-| Operation       | Route                                                          | Returns                                                                  |
-| --------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Column metadata | `GET …/connections/{c}/schemas/{s}/tables/{t}/column-metadata` | each column's native type and collation; the database default collation  |
-| Table stats     | `GET …/connections/{c}/schemas/{s}/tables/{t}/stats`           | row count, bytes, last modified (partitioning and clustering come later) |
+| Operation       | Route                                                             | Returns                                                                                                                                       |
+| --------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Column metadata | `GET …/connections/{c}/schemas/{s}/tables/{t}?include=collations` | each column's `nativeType`, `collation` and `storedAsDouble`; the table's `defaultCollation` (or `collationUnsupported`), `method` and `asOf` |
+| Table stats     | `GET …/connections/{c}/schemas/{s}/tables/{t}/stats`              | row count, bytes, last modified (partitioning and clustering come later)                                                                      |
 
 **Envelope:** `method` (`catalog`, `counted`, `sampled`, `history`, `host`), `asOf`, and a band where
 the number is approximate (Postgres `reltuples`, not BigQuery's exact count). An operation a connection
@@ -94,13 +97,17 @@ only for DuckDB, Postgres and BigQuery (`COLLATION_READERS`), so Snowflake, MySQ
 answer `unsupported` for it. Neither response can hold a row, unlike `run-sql`, which is recorded as
 `ungated`.
 
+`storedAsDouble` is set, and true, only on a DuckLake 128-bit integer column, whose data files hold it as a DOUBLE; the stored-type rules and the column contract read it from here.
+
+**Stats on DuckLake** are read from catalog metadata, never `count(*)`: the live data files' record counts minus their delete counts, plus inlined rows minus inlined deletes (`method: "catalog"`, #2107). Where deletes cannot be fully accounted for, the count is an estimate carrying a `rowCountBand`; a catalog failure answers `unsupported`. The route holds a query slot. Plain DuckDB and MotherDuck still count the table.
+
 **Who answers:** a direct connection, from Publisher's per-warehouse code. A proxy forwards both to
 Credible, which implements only these, with the host's credentials (whose account can see a different
 default collation), possibly from cached or fleet statistics (`method: "host"`), so simulation's
 inputs equal the host's.
 
 **Reaching it.** The local Publisher calls the operations in-process; the agent gets column metadata
-and table stats from `search_database_schema` with `tableName`. Through a proxy the routes must exist
+and table stats (column metadata via `include=collations`) from `search_database_schema` with `tableName`. Through a proxy the routes must exist
 on **v0**: db-publisher requires a v0 `connectionUri` (`/api/v0/projects/{p}/connections/{c}`) and
 appends suffixes verbatim, so today's proxy lands on v0 paths. The v0 route is required unless the
 proxy is changed to re-root onto `/api/v1`.
@@ -137,7 +144,7 @@ host's existing tables, their columns and row counts.
   read for type and existing tables, never written, and never queried ([step 2.7](#7-the-guard)).
 - **Requirement on Credible (Signed off):** the lake connection is **metadata-only**. Its per-connection
   allowlist is what `PublisherConnection.create` and table listing need: `getConnection`, `/schemas`,
-  `/schemas/{s}/tables`, `getTable`, `column-metadata` and `stats`. It refuses `postQuerydata`
+  `/schemas/{s}/tables`, `getTable` (including `include=collations`) and `stats`. It refuses `postQuerydata`
   (`sqlQuery`), `postSqlsource`, `postTemporarytable` and v1 `:run-sql`. Stored tables carry no gates
   of their own (the governor applies `#(authorize)` and `#(access_filter)` at serve time), so a raw
   SELECT against the lake would bypass the gates and pull service data down.
@@ -275,13 +282,13 @@ names, else (direct connections) the local `storageDestinations` config.
 | Gap                        | Filled from                                                                                                                                                                                                                             | Basis                         |
 | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
 | Stored types               | The destination's type mapping, run statically with the build's rules ([step 2.2](#2-simulate-the-build))                                                                                                                               | `predicted`                   |
-| Collation                  | Source side from column metadata; destination side from the destination (DuckLake binary, database tier the warehouse's own); judged by `mat/domain/collation.ts`                                                                       | `exact` given the destination |
+| Collation                  | Source side from column metadata (`include=collations`); destination side from the destination (DuckLake binary, database tier the warehouse's own); judged by `mat/domain/collation.ts`                                                | `exact` given the destination |
 | Row counts                 | Table stats for base tables; the skill's counts at a grain                                                                                                                                                                              | per method, banded            |
 | Key uniqueness             | One aggregate query per key, below                                                                                                                                                                                                      | `predicted`                   |
 | Freshness                  | A simulated entry's `builtAt` is its simulated build, so locally it is fresh; whether the host serves it `stale_ok` or live past its window depends on host build times                                                                 | `not_knowable_locally`        |
 | Limits                     | Not a connection property (the worker's DuckDB bound and the like) ([Later](#later-out-of-scope))                                                                                                                                       | `not_knowable_locally`        |
 | Build time and cost        | Bytes the build reads, from table stats, as an upper bound; calibrating throughput needs the host's build records ([Later](#later-out-of-scope))                                                                                        | `predicted`, wide band        |
-| Tables already on the host | Which tables exist, their columns and row counts, from the lake proxy's `column-metadata` and `stats`                                                                                                                                   | `exact` as of `asOf`          |
+| Tables already on the host | Which tables exist, their columns and row counts, from the lake proxy's `getTable` with `include=collations`, and `stats`                                                                                                               | `exact` as of `asOf`          |
 | Reuse versus rebuild       | Addresses are content-derived, so a host table at the computed address predicts reuse, its absence a rebuild; a stale contract may still force one, since freshness, contracts and `producer` are unseen ([Later](#later-out-of-scope)) | `predicted`                   |
 | Same-catalog, managed      | [Step 2.1](#1-load-and-plan-predicting-the-host)                                                                                                                                                                                        | `not_knowable_locally`        |
 
@@ -464,28 +471,36 @@ annotations approved as a set, and any shape change individually with its diff; 
     restart with `--no-materialize-simulate` for a real local build;
   - one line on the `#@ preaggregate` synonym (#2069): it is read as `#(rollup)` and warns, so write
     `#(rollup)`.
-- `reference/chaining.md`: the named-base rule (below), the remedy for a string read the planner
-  cannot trace. A queued fix has `chainedStringReads` (`mat/plan/build_plan.ts`) follow a field an
-  inline extend declares through its expression to the named upstream's columns (the build side of
-  #2073's `stringPaths` fix); after it, the rule and its shape-change approval cover only reads still
-  untraced.
+- `reference/chaining.md`: the named-base rule (below). The fix has landed: `chainedStringReads`
+  (`mat/plan/build_plan.ts`, through `chainBuildBaseOf` in `mat/serve/result_reads.ts`) follows a
+  field an inline extend declares through its expression to the named upstream's columns (the build
+  side of #2073's `stringPaths` fix), so the rule and its shape-change approval now cover only reads
+  still untraced, and the named-base remedy only an unnamed or ambiguous base.
 - `reference/storage.md`: collation as the destination's byte-exact compare, and what it means for an
   upstream's string columns.
 - One-line pointers in `malloy-model`, `malloy-modeling` and `malloy-source-unreachable` (a slow source
   is not unreachable; tell "Access denied" from `INHERITED_FILTER_UNVERIFIED`, #2070).
 
 **The named-base rule.** The destination compares strings byte for byte. Publisher checks that each
-string the downstream groups, orders or filters compares there as it does live, and today can follow it
-only to a named stored upstream:
+string the downstream groups, orders or filters compares there as it does live, following it to a
+stored upstream's column through a named base, or through the fields an inline extend of a stored
+base declares, and judges it only by the names the upstream's table holds its column under. A read
+it cannot follow there is refused. A named base is the remedy only for a query over an unnamed query
+or over a base more than one source declares. A string read through a join to a source not
+stored in the downstream's destination needs the join pointed at a source stored there. Raw SQL (a `sql_` function, a `name!(…)` call) is
+never built over a stored table, named base or not. The shapes below are the ones
+`stacked_storage_inline_extend_collation.component.spec.ts` builds against Postgres: a `#@ persist`
+downstream over a `#@ persist` base. A `#(materialize)` downstream over an extend of a
+`#(materialize)` base is built from the warehouse instead, unstacked, so the rule does not reach it.
 
 ```malloy
 // Builds: the downstream reads a NAMED stored base.
-#(materialize) storage="lake"
-source: orders_base is warehouse.table('sales.orders') extend {
+#@ persist storage="lake"
+source: orders_base is warehouse.table('sales.orders') -> { select: * } extend {
   dimension: region_name is upper(region)
 }
 
-#(materialize) storage="lake"
+#@ persist storage="lake"
 source: orders_by_region is orders_base -> {
   group_by: region_name
   aggregate: order_count is count()
@@ -493,9 +508,18 @@ source: orders_by_region is orders_base -> {
 ```
 
 ```malloy
-// Refused today: the same downstream over an inline extend of the stored base.
-#(materialize) storage="lake"
+// Builds too: `r` is followed to orders_base.region_name, so to `region`.
+#@ persist storage="lake"
 source: orders_by_region is (orders_base extend { dimension: r is lower(region_name) }) -> {
+  group_by: r
+  aggregate: order_count is count()
+}
+```
+
+```malloy
+// Refused, and answered live: `r` is raw SQL, which no chained build carries, named base or not.
+#@ persist storage="lake"
+source: orders_by_region is (orders_base extend { dimension: r is sql_string("lower(${region_name})") }) -> {
   group_by: r
   aggregate: order_count is count()
 }
@@ -518,9 +542,13 @@ Simulation depends only on the first.
   summary; `--source <name>` is sent as `sourceNames` (today only `forceRefresh` and `reseed` are);
   the `--wait` default rises from 120 s to 900 s; `BUILT_NOT_SERVED_EXIT_CODE` (2) also covers a built
   item that answers `live`.
-- **Dry run on the serving worker:** a frozen config refuses `?dryRun=true` today. A setting a hosted
-  worker opts into, whatever its `frozenConfig`, lets it answer one, so the hosted publish previews on
-  the worker that will serve.
+- **Dry run on the serving worker (done, already met for hosted cells):** hosted cells run
+  `frozenConfig: false` ([the guard](#7-the-guard)), and Credible's control plane already previews on
+  the serving worker: `PackageDryRunService` calls `POST …/packages?dryRun=true`, preferring the
+  workers serving the package's current version (any healthy worker at Publisher 0.12.3 or later is a
+  fallback, in rendezvous order, up to `kMaxDryRunAttempts`), for PR package checks. The dry-run
+  response now carries `materializationSummary` (#2113). A frozen-worker preview setting is out of
+  scope unless a self-hosted user asks; it would need a location allow-list.
 
 ---
 
@@ -596,7 +624,7 @@ stats API: column metadata ─────────────────�
 
 - **Critical path:** the settings cleanup, column metadata (the build moves onto it) and `servedFrom`,
   then simulation over direct connections (nothing from Credible), then the skills.
-- **Predicting the host** needs Credible's `column-metadata` and the metadata-only lake connection
+- **Predicting the host** needs Credible to forward `include=collations` on `getTable`, and the metadata-only lake connection
   first, then `stats`; until each lands, its facts are `not_knowable_locally`.
 - **Settings cleanup, a prerequisite:** removing `persist.storageMode` (always on) and
   `persist.collisionEnforcementEnabled` (always enforced), and hardcoding `materialize.gatedSources`
@@ -638,8 +666,8 @@ estimation tools, the draft-rung constraints. Then:
 10. **Workflow:** a section of `malloy-materialization`, entered from `malloy-modeling` and
     `malloy-publish`; the scaffolder writes no workflow entry.
 11. **CLI built but not served:** exit 2.
-12. **Dry run on the serving worker:** a setting a hosted worker opts into, whatever its
-    `frozenConfig`, lets it answer `?dryRun=true`.
+12. **Dry run on the serving worker:** done; already met for hosted cells, which run
+    `frozenConfig: false` and preview on a worker serving the package when one is available (see above).
 13. **Model shape:** optimize with annotations; a shape change is a last resort, approved individually
     with its diff.
 14. **Key-uniqueness verdicts:** predicted from one aggregate query per key (`count()` against

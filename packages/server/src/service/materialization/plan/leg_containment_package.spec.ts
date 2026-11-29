@@ -62,7 +62,7 @@ const MODES: Mode[] = ["per-model parts", "shared parts"];
 async function planPackage(
    files: Record<string, string>,
    mode: Mode,
-   walkThrowsIn?: string,
+   legThrowsIn?: string,
 ): Promise<BuildPlanParts> {
    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "leg-containment-pkg-"));
    dirs.push(dir);
@@ -77,7 +77,7 @@ async function planPackage(
       "duckdb",
    );
    const { restore } = installSettings({
-      env: { PUBLISHER_MATERIALIZE: "true" },
+      env: {},
    });
    try {
       const base = pathToFileURL(dir + "/");
@@ -88,11 +88,6 @@ async function planPackage(
             urlReader: reader(new Map()),
             connections: conns,
          });
-         if (modelPath === walkThrowsIn) {
-            runtime.getBuildTargets = async () => {
-               throw new Error("injected: the walk fails");
-            };
-         }
          const materializer = runtime.loadModel(new URL(modelPath, base), {
             importBaseURL: base,
          });
@@ -104,13 +99,19 @@ async function planPackage(
             malloyModel: await materializer.getModel(),
             runtime,
             crossFileCompanions,
-            getRuntime: async (overlay) => ({
-               runtime: new Runtime({
+            getRuntime: async (overlay) => {
+               const generated = new Runtime({
                   urlReader: reader(overlay),
                   connections: conns,
-               }),
-               importBaseURL: base,
-            }),
+               });
+               // The persist leg asks its companion's compile for targets.
+               if (modelPath === legThrowsIn) {
+                  generated.getBuildTargets = async () => {
+                     throw new Error("injected: the persist leg fails");
+                  };
+               }
+               return { runtime: generated, importBaseURL: base };
+            },
          });
          if (mode === "per-model parts") mergeBuildPlanParts(parts, own);
       }
@@ -135,7 +136,6 @@ function outcome(parts: BuildPlanParts) {
    const name = (id: string) => id.split("@")[0];
    return {
       gate: runLoadGateText(packagePlan, {
-         enforceCollisions: true,
          versionScoped: false,
       }),
       planned: Object.values(plan?.sources ?? {})
@@ -188,7 +188,13 @@ source: o is duckdb.table('t.csv') -> { group_by: a }
             persistSourceFields,
             "declaredStorage",
          ).mockImplementation((source) => {
-            if ((source as { name: string }).name === "q") {
+            // Thrown while its table is recorded, after the companion: a
+            // throw the companion's own per-source check would catch is not
+            // a leg failure.
+            if (
+               (source as { name: string }).name === "q" &&
+               new Error().stack?.includes("recordPersistTable")
+            ) {
                throw new Error("injected: a later source's planning throws");
             }
             return original(source);
@@ -203,10 +209,9 @@ source: o is duckdb.table('t.csv') -> { group_by: a }
          }
          // The gate is exactly what it was without the throw.
          expect(failed.gate).toBe(clean.gate);
-         expect(failed.omitted).toEqual([
-            "bad: persist_companion_failed",
-            "q: persist_companion_failed",
-         ]);
+         // `bad` is no source the persist leg owns (it is table-shaped, an
+         // invalid annotation), so the leg's failure omits only `q`.
+         expect(failed.omitted).toEqual(["q: persist_companion_failed"]);
          expect(failed.planned).toEqual(["o"]);
       });
    }
@@ -257,7 +262,7 @@ source: b_e is a_m extend { where: a > 0 }
    }
 });
 
-describe("a #@ persist walk that throws, with a file that imports its sources", () => {
+describe("a #@ persist leg that throws, with a file that imports its sources", () => {
    const A = `${FLAGS}#@ persist name="p_t"
 source: p is duckdb.table('t.csv') -> { group_by: a }
 `;
@@ -292,7 +297,7 @@ source: q is duckdb.table('t.csv') -> { group_by: b }
    }
 });
 
-describe("a declarer whose #@ persist walk throws, with an importer that chains on its source", () => {
+describe("a declarer whose #@ persist leg throws, with an importer that chains on its source", () => {
    const A = `${FLAGS}#@ persist name="p_t"
 source: p is duckdb.table('t.csv') -> { group_by: a, b }
 `;
@@ -339,7 +344,13 @@ source: q is t -> { group_by: b }
             persistSourceFields,
             "declaredStorage",
          ).mockImplementation((source) => {
-            if ((source as { name: string }).name === "q") {
+            // Thrown while its table is recorded, after the companion: a
+            // throw the companion's own per-source check would catch is not
+            // a leg failure.
+            if (
+               (source as { name: string }).name === "q" &&
+               new Error().stack?.includes("recordPersistTable")
+            ) {
                throw new Error("injected: a later source's planning throws");
             }
             return original(source);

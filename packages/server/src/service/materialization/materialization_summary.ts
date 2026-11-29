@@ -57,20 +57,20 @@ export interface MaterializationSummaryInput {
          { destinationName: string; tablePath?: string; builtAt?: string }
       >;
    };
-   /**
-    * PERSIST_STORAGE_MODE: under `off` a storage item is never built, so a
-    * `storage_mode` verdict is `not_buildable`; under `write-only` it is
-    * built and answered live, so it is `awaiting_build`, then `built`.
-    */
-   storageMode?: string;
    /** The last build's failures this server knows, by sourceEntityId. */
    failures?: Readonly<Record<string, { reason: string }>>;
+   /**
+    * Under simulated materialization, what it states of each table it
+    * predicted, by sourceEntityId: each item's `facts` carry them, and its
+    * `table` and `builtAt` facts are `predicted`, since no table exists.
+    */
+   simulatedFacts?: ReadonlyMap<string, MaterializationItem["facts"]>;
 }
 
 /**
  * The `live` verdicts no build changes, judged on an item with no table: a
  * destination or connection that cannot hold it, the served copy switched
- * off, an upstream that cannot be read (and `storage_mode` under `off`). A run skips such an item,
+ * off, an upstream that cannot be read. A run skips such an item,
  * so it is `not_buildable`, never `awaiting_build`.
  */
 const UNBUILDABLE_REASONS: ReadonlySet<string> = new Set([
@@ -150,10 +150,8 @@ function unjudgedTier(storageBound: boolean, declaredStorage: boolean) {
    return readTier({
       storageBound,
       storageFresh: true,
-      storageServed: true,
       databaseBound: false,
       databaseFresh: false,
-      servedCopy: false,
       declaredStorage,
    });
 }
@@ -252,26 +250,25 @@ function plannedItem(
       failed: !!failure,
       bound,
       verdict,
-      storageOff: input.storageMode === "off",
    });
    const destination =
       tier === "storage"
          ? (storageTable?.destinationName ?? declaredStorage)
          : source.connectionName;
    const facts: MaterializationItem["facts"] = [];
+   // A simulated table was never created: what names it is a prediction.
+   const basis = input.mode === "simulated" ? "predicted" : "exact";
    if (boundTable?.table) {
-      facts.push({ fact: "table", value: boundTable.table, basis: "exact" });
+      facts.push({ fact: "table", value: boundTable.table, basis });
    }
    if (boundTable?.builtAt) {
-      facts.push({
-         fact: "builtAt",
-         value: boundTable.builtAt,
-         basis: "exact",
-      });
+      facts.push({ fact: "builtAt", value: boundTable.builtAt, basis });
    }
+   facts.push(...(input.simulatedFacts?.get(source.sourceEntityId) ?? []));
    return {
       ...identity,
       sourceID,
+      ...(source.sourceEntityId && { sourceEntityId: source.sourceEntityId }),
       ...(source.modelPath && { modelPath: source.modelPath }),
       tier,
       ...(destination && { destination }),
@@ -289,7 +286,6 @@ function stateOf(facts: {
    failed: boolean;
    bound: boolean;
    verdict: ServeVerdict | undefined;
-   storageOff: boolean;
 }): MaterializationItem["state"] {
    if (facts.refusedAtBind) return "refused";
    if (facts.failed) return "failed";
@@ -298,8 +294,7 @@ function stateOf(facts: {
    if (
       verdict?.verdict === "live" &&
       verdict.reason !== undefined &&
-      (UNBUILDABLE_REASONS.has(verdict.reason) ||
-         (verdict.reason === "storage_mode" && facts.storageOff))
+      UNBUILDABLE_REASONS.has(verdict.reason)
    ) {
       return "not_buildable";
    }

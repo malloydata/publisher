@@ -52,7 +52,7 @@ ${RELOAD_FAILURE_IS_SAFE} compile_model at scope "package" first is the faster w
 - environmentName, packageName (required): the package to recompile. Use the names get_context returns.
 
 ## Behavior
-With versioning off (PUBLISHER_PACKAGE_VERSIONING=off), a configured package recompiles from its copy under publisher_data/, and one installed from a location is re-fetched, overwriting on-disk edits.
+A package an earlier release installed from a location with versioning off is re-fetched, overwriting on-disk edits.
 
 ## Response
 A JSON object with status "reloaded", a mode, the package name, sourceContentSha and servedRevision, any render-tag warnings, any exploresWarnings (unresolved curated-discovery entries), and materializationSummary. Mode "in-place" recompiled your on-disk edits; "reinstalled" re-fetched over them; "unchanged" is a published version, with a message saying your edit was not applied. A hard compile error returns an error payload instead.`;

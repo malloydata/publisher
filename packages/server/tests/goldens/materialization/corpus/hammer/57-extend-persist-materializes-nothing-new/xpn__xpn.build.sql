@@ -29,3 +29,31 @@ SELECT
 FROM public.xpn_orders as base
 GROUP BY 1
 ORDER BY 1 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/xpn/xpn.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.xpn_orders')
+
+                                        
+source: daily is orders -> {
+  group_by: order_date
+  aggregate:
+    total_amount is amount.sum()
+    num_orders is count()
+}
+
+                                                 
+source: daily_with_avg is daily extend {
+  dimension: avg_order_value is total_amount / num_orders
+}
+
+#@ persist name="daily_tbl" storage=lake
+source: daily__persist is daily
+
+#@ persist name="daily_tbl" storage=lake
+#@ persist name="daily_with_avg_tbl" storage=lake
+source: daily_with_avg__persist is daily_with_avg

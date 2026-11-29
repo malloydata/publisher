@@ -165,9 +165,55 @@ describe("compile and sqlSource are admission-controlled", () => {
 });
 
 /**
+ * A table's stats read its catalog and, on DuckDB, count its rows: database
+ * work, admitted like a query. The slot is taken in the controller, once it
+ * knows the connection (a DuckLake catalog read takes none), from the pool
+ * the route hands it, so a stats read at the cap is refused like a query.
+ */
+describe("the stats routes take a slot from the shared pool", () => {
+   const paths = [
+      "/api/v0/environments/analytics/connections/warehouse/schemas/s/tables/t/stats",
+      "/api/v0/projects/analytics/connections/warehouse/schemas/s/tables/t/stats",
+   ];
+   for (const path of paths) {
+      it(`refuses a second concurrent stats read with 503 when the cap is 1: ${path}`, async () => {
+         installCap("1");
+         const gate = deferred<void>();
+         const app = buildRouteApp({
+            connectionController: {
+               getTableStats: async (...args: unknown[]): Promise<never> => {
+                  const options = args[6] as {
+                     admit?: () => { release: () => void };
+                  };
+                  const slot = options.admit?.();
+                  try {
+                     await gate.promise;
+                     return { status: "answered" } as never;
+                  } finally {
+                     slot?.release();
+                  }
+               },
+            },
+         });
+         const first = new Promise<number>((resolve, reject) => {
+            request(app)
+               .get(path)
+               .end((err, res) => (err ? reject(err) : resolve(res.status)));
+         });
+         await new Promise((r) => setTimeout(r, 100));
+         const second = await request(app).get(path);
+         gate.resolve();
+         expect(await first).toBe(200);
+         expect(second.status).toBe(503);
+      });
+   }
+});
+
+/**
  * Which routes carry the gate, read from the route table itself: every route
  * that compiles, runs SQL, or runs a query, on both the current and the legacy
- * prefix, and nothing else.
+ * prefix, and nothing else. The stats routes take theirs in the controller
+ * (above).
  */
 describe("the concurrency gate guards exactly the routes that do database work", () => {
    it("gates every query, compile, and SQL route and no other", () => {
@@ -188,12 +234,6 @@ describe("the concurrency gate guards exactly the routes that do database work",
                `POST ${project}/connections/:connectionName/${op}`,
                `POST ${projectPkg}/connections/:connectionName/${op}`,
             ]),
-            // A table's stats read its catalog and, on DuckDB, count its
-            // rows: database work, admitted like a query.
-            ...[env, pkg, project, projectPkg].map(
-               (prefix) =>
-                  `GET ${prefix}/connections/:connectionName/schemas/:schemaName/tables/:tablePath/stats`,
-            ),
             // The report save compiles, then writes under the package lock
             // across a full reload. Its GET twin reads and is ungated.
             `PUT ${pkg}/models/*?`,

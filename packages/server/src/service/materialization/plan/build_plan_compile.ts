@@ -385,7 +385,7 @@ export function recordEligibilityRefusals(counts: EligibilityRefusals): void {
  */
 export function runLoadGateText(
    packagePlan: PackagePlan<PackageAnnotationFinding>,
-   judgement: { versionScoped: boolean; enforceCollisions: boolean },
+   judgement: { versionScoped: boolean },
 ): string {
    recordEligibilityRefusals(packagePlan.eligibilityRefused);
    return loadGateText(packagePlan, judgement);
