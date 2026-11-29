@@ -39,8 +39,11 @@ import { identifier } from "../../malloy_text";
  */
 export interface ForwardedParameter {
    name: string;
-   /** Its declared type: an atomic type Malloy spells by one word. */
-   type: "string" | "number" | "boolean" | "date" | "timestamp";
+   /**
+    * Its declared type as Malloy writes it: an atomic type by its word, or
+    * `filter<T>` over one ({@link PARAMETER_TYPE}).
+    */
+   type: string;
 }
 
 /** One source the companion appends a build source for. */
@@ -116,6 +119,10 @@ function noteProblem(note: string): string | undefined {
    return undefined;
 }
 
+/** The parameter types the companion writes: a closed set of words. */
+const PARAMETER_TYPE =
+   /^(?:(?:string|number|boolean|date|timestamp|timestamptz)|filter<(?:string|number|boolean|date|timestamp|timestamptz)>)$/;
+
 /** One build source's lines, or why it is refused. */
 function buildSourceLines(
    s: PersistCompanionSource,
@@ -126,6 +133,14 @@ function buildSourceLines(
    for (const note of s.notes) {
       const problem = noteProblem(note);
       if (problem) return { refuse: problem };
+   }
+   const unwritable = (s.parameters ?? []).find(
+      (p) => !PARAMETER_TYPE.test(p.type),
+   );
+   if (unwritable) {
+      return {
+         refuse: `its parameter '${unwritable.name}' is of a type Malloy text cannot declare`,
+      };
    }
    const params = (s.parameters ?? []).map(
       (p) => `${identifier(p.name)}::${p.type}`,

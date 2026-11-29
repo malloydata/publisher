@@ -206,6 +206,31 @@ describe("the persist leg plans what v1 planned", () => {
       }
    });
 
+   it("an unbound parameter of a filter or zoned-timestamp type, at the address v1 gave it", async () => {
+      const address = await controlAddress();
+      for (const declared of [
+         "p::filter<number>",
+         "p::filter<string>",
+         "p::filter<date>",
+         "p::filter<timestamp>",
+         "p::filter<boolean>",
+         "p::timestamptz",
+      ]) {
+         const reads = declared.startsWith("p::filter<number>")
+            ? " extend { where: a ~ p }"
+            : "";
+         const out = await plan(
+            `${FLAGS}${T}#@ persist\nsource: q(${declared}) is ${QUERY}${reads}\n`,
+         );
+         expect(out, declared).toMatchObject({
+            planned: [`q=${address}`],
+            omitted: [],
+            refused: [],
+            gate: "",
+         });
+      }
+   });
+
    it("a file that already declares the build source's name: the build source takes the next free one", async () => {
       const address = await controlAddress();
       const out = await plan(

@@ -105,17 +105,42 @@ function persistChain(def: Record<string, unknown>): NoteLike[] {
    );
 }
 
+/** The parameter types Malloy spells by one word, as a parameter declares them. */
 const ATOMIC_TYPES = new Set([
    "string",
    "number",
    "boolean",
    "date",
    "timestamp",
+   "timestamptz",
 ]);
 
 /**
+ * A parameter's type as Malloy text declares it: an atomic type by its word,
+ * a filter expression as `filter<T>` over its atomic type. Undefined for a
+ * type with no such spelling (an error type), which is refused with its
+ * reason.
+ */
+function declaredParameterType(p: {
+   type?: unknown;
+   filterType?: unknown;
+}): string | undefined {
+   if (typeof p.type !== "string") return undefined;
+   if (ATOMIC_TYPES.has(p.type)) return p.type;
+   if (
+      p.type === "filter expression" &&
+      typeof p.filterType === "string" &&
+      ATOMIC_TYPES.has(p.filterType)
+   ) {
+      return `filter<${p.filterType}>`;
+   }
+   return undefined;
+}
+
+/**
  * The parameters a source's build source declares and forwards, or why one
- * cannot be: each parameter with no default, by name and type. A parameter
+ * cannot be: each parameter with no default, by name and declared type (a
+ * filter expression's included). A parameter
  * with a default is not redeclared; the build source leaves it out of its
  * invocation, so Malloy applies the source's own default, whatever its type
  * or expression (a zoned timestamp, a month, a computed value), exactly as
@@ -130,14 +155,19 @@ function forwardedParameters(
    for (const [name, raw] of Object.entries(
       params as Record<string, unknown>,
    )) {
-      const p = raw as { type?: unknown; value?: unknown };
+      const p = raw as {
+         type?: unknown;
+         filterType?: unknown;
+         value?: unknown;
+      };
       if (p.value !== undefined && p.value !== null) continue;
-      if (typeof p.type !== "string" || !ATOMIC_TYPES.has(p.type)) {
+      const type = declaredParameterType(p);
+      if (type === undefined) {
          return {
-            refuse: `its parameter '${name}', which has no default, is of a type the companion cannot forward`,
+            refuse: `its parameter '${name}', which has no default, is of a type Malloy text cannot declare (${String(p.type)})`,
          };
       }
-      out.push({ name, type: p.type as ForwardedParameter["type"] });
+      out.push({ name, type });
    }
    return out;
 }
