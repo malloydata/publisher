@@ -42,11 +42,6 @@ export interface QueryRequest {
    identity: AccessIdentity;
 }
 
-/**
- * The REST adapter over {@link QueryUseCase}: runs it with
- * {@link REST_QUERY_OPTIONS} (the bypass header honored, the slot held by the
- * route's middleware, REST's 404 wording) and shapes the `QueryResult`.
- */
 /** `path` with its `servedBy.tableSql` left out: a compact response carries no SQL. */
 function pathWithoutTableSql<P extends { servedBy: { tableSql?: string } }>(
    path: P,
@@ -56,6 +51,11 @@ function pathWithoutTableSql<P extends { servedBy: { tableSql?: string } }>(
    return { ...path, servedBy };
 }
 
+/**
+ * The REST adapter over {@link QueryUseCase}: runs it with
+ * {@link REST_QUERY_OPTIONS} (the bypass header honored, the slot held by the
+ * route's middleware, REST's 404 wording) and shapes the `QueryResult`.
+ */
 export class QueryController {
    constructor(private readonly queryUseCase: QueryUseCase) {}
 
