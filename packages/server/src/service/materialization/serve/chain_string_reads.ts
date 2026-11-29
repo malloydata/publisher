@@ -37,6 +37,7 @@ export async function chainBuildStringReads(
    const stored = new Set(request.stored);
    let runnable: QueryMaterializer;
    let downstream: string | undefined;
+   let inline = false;
    if ("run" in request) {
       runnable = load(request.run);
    } else {
@@ -44,13 +45,16 @@ export async function chainBuildStringReads(
       let base = rollup?.baseName;
       if (rollup === undefined) {
          downstream = request.downstream;
-         base = await chainBuildBaseOf(
+         const found = await chainBuildBaseOf(
             load(`run: ${quotedIdentifier(downstream)} -> { select: * }`),
             downstream,
          );
+         base = found?.name;
+         inline = found?.inline ?? false;
       }
-      // A query over an inline `extend` (or an unnamed query) has no base
-      // name to read it on; naming that base is the author's fix.
+      // An unnamed query, or an inline `extend` whose declarations cannot
+      // be traced to its base's columns, has no base to read it on; naming
+      // that base is the author's fix.
       if (base === undefined) return { refused: UNNAMED_BASE };
       const clauses: string[] = [];
       if (rollup && rollup.grain.length > 0) {
@@ -65,18 +69,30 @@ export async function chainBuildStringReads(
          `run: ${quotedIdentifier(base)} -> { ${clauses.join("; ")} }`,
       );
    }
-   const reads = await chainBuildReadsOfQuery(runnable, stored, downstream);
+   const reads = await chainBuildReadsOfQuery(
+      runnable,
+      stored,
+      downstream,
+      inline,
+   );
+   // Over an inline `extend`, a read not followed to a stored upstream's
+   // column fails closed, refused as an unnamed base is: naming the base
+   // is still the author's fix.
+   const refuse = (why: string): StringReads => ({
+      refused: inline ? UNNAMED_BASE : why,
+   });
    if (reads === undefined)
-      return { refused: "the strings it compares could not be read" };
+      return refuse("the strings it compares could not be read");
    // What its stages' filters compare: a `where:`, a `having:`, a filtered
    // measure's own or one it names.
    const filters = await queryFilterReadsOfQuery(runnable, stored, {
       fromStage: 0,
       namedMeasures: true,
       pipeline: reads.stages,
+      ...(inline ? { source: reads.entry } : {}),
    });
    if (filters === undefined)
-      return { refused: "the strings its filters compare could not be read" };
+      return refuse("the strings its filters compare could not be read");
    const out: StringRead[] = [];
    for (const [gate, need] of [
       [reads.ordered, "exact"],
@@ -85,10 +101,13 @@ export async function chainBuildStringReads(
    ] as const) {
       const judged = readsOf(gate, need);
       if (judged === undefined)
-         return {
-            refused: "a string it compares could not be followed to a column",
-         };
+         return refuse(
+            "a string it compares could not be followed to a column",
+         );
       out.push(...judged);
+   }
+   if (inline && out.some((r) => r.upstream === undefined)) {
+      return { refused: UNNAMED_BASE };
    }
    return { reads: out };
 }

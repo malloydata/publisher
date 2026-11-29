@@ -1170,24 +1170,34 @@ export async function resultReadsOfQuery(
  *
  * `runnable` is a query on the base (by name). With `downstream`, the build
  * computes that query-shaped source's own query, which must run on the same
- * base; without, the runnable's own pipeline (a rollup's grouping). Either is
- * read as an inner query: its last stage's order is not a table's. The
- * filters inside its stages (a `where:`, a `having:`, a filtered measure's)
- * are the query-filter check's, over the returned `stages`; the base's own
+ * base (or on an inline `extend` of it, `inline`); without, the runnable's
+ * own pipeline (a rollup's grouping). Either is read as an inner query: its
+ * last stage's order is not a table's. The filters inside its stages (a
+ * `where:`, a `having:`, a filtered measure's) are the query-filter check's,
+ * over the returned `stages` on the returned `entry`; the entry's own
  * `where:`s, and every joined source's and `on`, are read here.
  */
 export async function chainBuildReadsOfQuery(
    runnable: QueryMaterializer,
    stored: ReadonlySet<string>,
    downstream?: string,
-): Promise<(ResultReads & { stages: readonly unknown[] }) | undefined> {
+   /**
+    * The downstream's query runs on an inline `extend` of the runnable's
+    * entry point ({@link ChainBuildBase}): that extend is the entry point
+    * read, so each field it declares is followed through its expression to
+    * the entry point's columns.
+    */
+   inline?: boolean,
+): Promise<
+   (ResultReads & { stages: readonly unknown[]; entry: unknown }) | undefined
+> {
    try {
       const prepared = await readPreparedQuery(runnable);
       if (prepared.modelDef === undefined) return undefined;
-      const entry = resolveStructRefSource(
+      let entry = resolveStructRefSource(
          prepared.structRef as never,
          prepared.modelDef as never,
-      ) as { dialect?: unknown } | undefined;
+      ) as { dialect?: unknown; sourceID?: unknown } | undefined;
       if (entry === undefined) return undefined;
       let stages: unknown = prepared.pipeline;
       if (downstream !== undefined) {
@@ -1199,15 +1209,32 @@ export async function chainBuildReadsOfQuery(
                | { query?: { structRef?: unknown; pipeline?: unknown } }
                | undefined
          )?.query;
-         // The downstream's query must run on the runnable's entry point,
-         // named, or handed as its struct (a source imported from another
-         // file is).
-         const entryName = baseNameOf(prepared.structRef, contents);
-         if (
-            entryName === undefined ||
-            baseNameOf(query?.structRef, contents) !== entryName
-         ) {
-            return undefined;
+         if (inline) {
+            // An inline `extend` of the runnable's entry point, which it
+            // names by sourceID.
+            const extended = query?.structRef as
+               | { extends?: unknown; dialect?: unknown }
+               | undefined;
+            if (
+               extended === null ||
+               typeof extended !== "object" ||
+               typeof entry.sourceID !== "string" ||
+               extended.extends !== entry.sourceID
+            ) {
+               return undefined;
+            }
+            entry = extended;
+         } else {
+            // The downstream's query must run on the runnable's entry
+            // point, named, or handed as its struct (a source imported from
+            // another file is).
+            const entryName = baseNameOf(prepared.structRef, contents);
+            if (
+               entryName === undefined ||
+               baseNameOf(query?.structRef, contents) !== entryName
+            ) {
+               return undefined;
+            }
          }
          stages = query?.pipeline;
       }
@@ -1227,6 +1254,7 @@ export async function chainBuildReadsOfQuery(
       walk.pipeline(stages as Stage[], scope, { fromStage: 0, inner: true });
       return {
          stages,
+         entry,
          ordered: readsOf(walk.ordered, walk.unresolved, false),
          grouped: readsOf(walk.grouped, walk.unresolved, true),
          stringCollation: capabilitiesOf(
@@ -1238,27 +1266,95 @@ export async function chainBuildReadsOfQuery(
    }
 }
 
-/** The base a query-shaped source's own query runs on, by name, or undefined. */
+/**
+ * The base a query-shaped source's own query runs on, by name: the source it
+ * names, or, for a query over an inline `extend`, the named source that
+ * extend extends (`inline`), when every field and filter the extend declares
+ * can be traced to that source's columns ({@link tracedDeclarations}).
+ */
+type ChainBuildBase = { name: string; inline: boolean };
+
+/**
+ * The base a query-shaped source's own query runs on
+ * ({@link ChainBuildBase}), or undefined: an unnamed query, a base more than
+ * one name declares, or an inline `extend` that declares what cannot be
+ * traced.
+ */
 export async function chainBuildBaseOf(
    runnable: QueryMaterializer,
    downstream: string,
-): Promise<string | undefined> {
+): Promise<ChainBuildBase | undefined> {
    try {
       const prepared = await readPreparedQuery(runnable);
       const contents = (
          prepared.modelDef as { contents?: Record<string, unknown> } | undefined
       )?.contents;
-      return baseNameOf(
-         (
-            contents?.[downstream] as
-               | { query?: { structRef?: unknown } }
-               | undefined
-         )?.query?.structRef,
-         contents,
-      );
+      const ref = (
+         contents?.[downstream] as
+            | { query?: { structRef?: unknown } }
+            | undefined
+      )?.query?.structRef;
+      const named = baseNameOf(ref, contents);
+      if (named !== undefined) return { name: named, inline: false };
+      const extended = (ref as { extends?: unknown } | undefined)?.extends;
+      if (typeof extended !== "string") return undefined;
+      const name = baseNameOf({ sourceID: extended }, contents);
+      if (name === undefined) return undefined;
+      return tracedDeclarations(ref, contents?.[name])
+         ? { name, inline: true }
+         : undefined;
    } catch {
       return undefined;
    }
+}
+
+/**
+ * Whether every field and source filter an inline `extend` (`extended`)
+ * declares over its base (`base`) can be traced to the base's columns: an
+ * expression of Malloy's own functions and operators over fields. Raw SQL
+ * (a `sql_` function, a `name!(...)` call) is not traced, nor is a node the
+ * walk cannot follow, in an expression or a join's `on`. A join it declares
+ * is followed by the walk, which records a read through one it cannot
+ * resolve to a stored upstream with no upstream, and the caller refuses that.
+ */
+function tracedDeclarations(extended: unknown, base: unknown): boolean {
+   const listed = (s: unknown, key: "fields" | "filterList") =>
+      asArray((s as Record<string, unknown> | undefined)?.[key]);
+   for (const key of ["fields", "filterList"] as const) {
+      const inherited = new Set(
+         listed(base, key).map((x) => JSON.stringify(x)),
+      );
+      for (const declared of listed(extended, key)) {
+         if (inherited.has(JSON.stringify(declared))) continue;
+         const d = declared as FieldLike | undefined;
+         if (!tracedExpression(d?.e) || !tracedExpression(d?.onExpression)) {
+            return false;
+         }
+      }
+   }
+   return true;
+}
+
+/** The nodes a traced declaration may not hold: raw SQL, and what the walk cannot follow. */
+const UNTRACED_NODES = new Set([
+   "genericSQLExpr",
+   "compositeField",
+   "error",
+   "spread",
+   "source-reference",
+]);
+
+/** Whether an expression holds no {@link UNTRACED_NODES} node. */
+function tracedExpression(e: unknown, depth = 0): boolean {
+   if (depth > 64) return false;
+   if (Array.isArray(e)) return e.every((x) => tracedExpression(x, depth + 1));
+   if (e === null || typeof e !== "object") return true;
+   const n = e as Record<string, unknown>;
+   if (typeof n.node === "string" && UNTRACED_NODES.has(n.node)) return false;
+   // A function's overload holds Malloy's own SQL for it, not the author's.
+   return Object.entries(n).every(
+      ([k, v]) => k === "overload" || tracedExpression(v, depth + 1),
+   );
 }
 
 /**

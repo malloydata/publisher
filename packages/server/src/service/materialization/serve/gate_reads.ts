@@ -1984,6 +1984,11 @@ export async function queryFilterReadsOfQuery(
        * a chained build's downstream query (`chain_string_reads.ts`).
        */
       pipeline?: readonly unknown[];
+      /**
+       * The source to read `pipeline` on in place of the entry point: an
+       * inline `extend` of it a chained build's downstream query runs on.
+       */
+      source?: unknown;
    },
 ): Promise<GateReads | undefined> {
    try {
@@ -1995,10 +2000,11 @@ export async function queryFilterReadsOfQuery(
       const struct =
          prepared.modelDef === undefined
             ? undefined
-            : resolveStructRefSource(
+            : (options.source ??
+              resolveStructRefSource(
                  prepared.structRef as never,
                  prepared.modelDef as never,
-              );
+              ));
       const walk = new GateReadWalk(prepared.modelDef, stored);
       walk.queryFilters(
          struct,
