@@ -50,9 +50,11 @@ history-comment rules H1 and H2, `layer_rules.spec.ts` (H3: each README
 lists its directory's modules; H4: every export has an importer; and five
 ratchets), and the rule specs beside it (`*_rule.spec.ts`): among them, no
 log call carries an error's text (`never_log_rule.spec.ts`), and the facade's
-public surface is listed (`facade_surface.spec.ts`). Each starts from the
-violations the tree had when it was added, listed with the step that removes
-it in `packages/server/materialization_allowlists.mjs`, and only shrinks. The
+public surface is listed (`facade_surface.spec.ts`), so a member added or
+removed is a reviewed change; that list has grown, and nothing makes it
+shrink. Each of the others starts from the violations the tree had when it
+was added, listed with the step that removes it in
+`packages/server/materialization_allowlists.mjs`, and only shrinks. The
 import rules are enforced, not yet fully true: `run/run_plan.ts` is the one
 door from `run/` into `plan/`, and the edges from outside the module that
 still bypass `index.ts` are listed there too.

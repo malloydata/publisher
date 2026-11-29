@@ -36,7 +36,19 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 
 **[fix] A rollup keeps answering from its table while a broken save is not reloaded.** When a reload or a watch-mode save fails to compile, the package keeps serving its last good model, and its `#@ persist` and `#(materialize)` tables keep answering. A rollup's query, and a persisted view's, was compiled from the files on disk, which no longer compiled, so once its compile cache was cold (its first query after the save, or any query after a rebind or a destination change) it answered live. It is now compiled from the texts the served model compiled from, recorded when the model is installed, so it keeps answering from its table, equal to live. A source whose upstream changed or could not be read is still withdrawn, as before. No table is built or moved.
 
-## [Unreleased] — (BREAKING) upgrading from 0.18.6: the checklist
+**When you upgrade:**
+
+- **A database `#@ persist` table over a source with an unbound parameter is no longer built or read.** A source that declares a parameter with no value (`source: s(x::number) is t -> { … }`) is refused `free_parameter` (a `persist-not-built` warning), so its queries answer live; the package still loads. A source whose parameters are all bound, including one that shares that table's address, still builds and serves. To keep storing it, bind the parameter (`s(x is …)`) or persist a query source over a bound invocation.
+
+## [Unreleased] — a metric counts manifest entries the bind reads under another source's name
+
+**[new] `publisher_materialization_bind_renamed_entries_total` counts manifest entries the bind reads under another source's name.** An extension that only inherited `#@ persist` used to be planned at its base's address, so a manifest written then can name a source that has since left the plan. The bind reads such an entry as the base's table. The counter counts each such entry on every bind. While it stays at zero across a deployment, no manifest still needs that rename and the rule can be retired. **What to do:** nothing.
+
+## [Unreleased] — a package load stops with a `database_busy` 503 when its database has no room
+
+**[fix] A schema read that finds the database busy stops the load with a 503, not compile errors.** Before, a load whose table or `.sql()` schema read was refused for lack of room failed every model that read it with a compile error, which looked like a broken package. Now the load stops at the first such read and answers 503 with the error kind `database_busy`, naming the connection and the database's own words. Matched: this server's own "no free database session"; Postgres's too many clients or connections (for the server, a role or a database), out of shared memory, a statement timeout, and starting up, shutting down, in recovery or not yet accepting connections; PgBouncer's "no more connections allowed"; and MySQL's too many connections and `max_user_connections`. One busy read fails the whole package, models on other connections included. A package that is already serving keeps serving the models it compiled before, reported stale (`stale: true` in `loadErrors`), when a reload or rebind finds its database busy, unless one of its files changed since they compiled. The dry-run compile answers the same `database_busy` 503. A served copy's compile on a load worker is never stopped this way, since a stopped one would be compiled again on the main thread against the same database: after its first busy read, its later reads on that connection fail at once as compile errors, with no session wait. The `malloy_package_load_duration` metric's `status` label gains `database_busy`. A missing table, a refused credential and bad SQL still fail as compile errors. **Who is affected:** packages whose database runs near its connection, memory or timeout limits. **What to do:** retry a `database_busy` load later; Publisher does not retry it. If a statement timeout is shorter than a schema read, raise it, or the load never passes.
+
+## [0.18.7] — (BREAKING) upgrading from 0.18.6: the checklist
 
 This release is breaking. It removes four materialization settings, turns materialization v2 on for every deployment, removes or renames three response values, and fails the load of a few package shapes that loaded on 0.18.6. This list says only what to do; each item's section below has the detail.
 
@@ -53,11 +65,10 @@ This release is breaking. It removes four materialization settings, turns materi
 **After you upgrade**
 
 - **Expect first builds, not rebuilds.** No table is re-addressed and no incremental table re-seeds. What this release newly builds gets its first table on its next run: the items above, gated `storage=` rollups, `#@ preaggregate` rollups on a source with a fan-out join, `storage=` downstreams over an inline `extend`, a `storage=` query over a persisted `.sql()` source, a `#(materialize)` on an extension of a persisted query source, and a `storage=` `#@ persist` over a `#(materialize)` table in its destination. Inherited-only extensions of a `#@ persist` source retire from the build plan; a host retires their entries, and nothing they served is dropped. A downstream that fails `upstream_contract_unread` or `upstream_contract_insufficient` builds once the upstreams its `staleUpstreams` names are rebuilt.
-- **A database `#@ persist` table over a source with an unbound parameter is no longer built or read.** A source that declares a parameter with no value (`source: s(x::number) is t -> { … }`) is refused `free_parameter` (a `persist-not-built` warning), so its queries answer live; the package still loads. A source whose parameters are all bound, including one that shares that table's address, still builds and serves. To keep storing it, bind the parameter (`s(x is …)`) or persist a query source over a bound invocation.
 - **A source that redefines a field its inherited row filter reads now answers `403` where it served.** Stop redefining that field, or declare the filter you mean on that source with its own `#(access_filter)`.
 - **Update clients that match these values:** a path report's skip code `storage_mode` is now `destination_missing`; the `materialization-storage-mode` warning and the serve verdict's `storage_mode` reason are gone; a query denied because an inherited row filter could not be verified answers `403` `INHERITED_FILTER_UNVERIFIED`, not `ACCESS_DENIED`; an index query on a stored source with no table ready answers `409` `INDEX_SOURCE_UNBUILT`; a readiness probe that sends `strict` with a value other than `true` or `false` now gets `400`; and a dashboard that matches `deprecated-preaggregate-annotation`'s text should match its code.
 
-## [Unreleased] — (BREAKING) four materialization settings are removed: v2 and `storage=` are always on, collisions always fail, and gated-source serving stays off
+## [0.18.7] — (BREAKING) four materialization settings are removed: v2 and `storage=` are always on, collisions always fail, and gated-source serving stays off
 
 **[change] `materialize.enabled`, `persist.storageMode`, `persist.collisionEnforcementEnabled` and `materialize.gatedSources` are removed.** Each now has one behavior. A server that still sets one, by any of its variables, its flag or its `publisher.config.json` key, starts, ignores it, and warns that it is ignored.
 
@@ -68,11 +79,11 @@ This release is breaking. It removes four materialization settings, turns materi
 
 **Who is affected:** a deployment that set any of these, or left `persist.storageMode` unset. One that set `materialize.enabled=false` now builds and serves v2 declarations. One that left `persist.storageMode` unset or at `off` or `write-only` now builds and serves `storage=` sources. One that set `PERSIST_COLLISION_ENFORCE=false` no longer loads a package with a collision. One that set `PUBLISHER_MATERIALIZE_GATED_SOURCES=true` answers more gated queries live. A path-report reader that matches `code: "storage_mode"` should match `destination_missing`. **What to do:** remove the settings. Before upgrading, give each colliding source a distinct `name=`, configure the destination every `storage=` source names (or drop the `storage=`), and remove any v2 declaration you do not want built.
 
-## [Unreleased] — a gate field read through a join the table stores warns without a live freshness fallback
+## [0.18.7] — a gate field read through a join the table stores warns without a live freshness fallback
 
 **[new] Package warning `gate-field-through-join-no-freshness`.** A database table over a gated source, read past the gate, holds a joined value as of its build when it stores one: through an `inline=` join (`#(access_filter) carriers.region in $REGIONS` with `#(materialize) inline=["carriers"]`, or a dimension such as `region is carriers.region` gated on `region`), or through a query-shaped source whose query computed the gate field from a join (a `#@ persist` or a `#(materialize)` one). A carrier moved to another region then reaches the gate only when the table is rebuilt. The package now loads with this warning, naming the source and the gate fields, unless the table's freshness has a `freshness.window` past which it answers live. `freshness.fallback="live"`, `"fail"` and no fallback all answer live past the window; only `"stale_ok"` reads the stale table. A table several sources share is judged by their combined freshness (see the next section). A join the table does not inline (a `#(materialize)` with no `inline=`) is read live at every query and does not warn. It is a warning only: publish, load and build are unchanged. **What to do:** declare `freshness.window="<how stale it may be>" freshness.fallback="live"` on the source's materialization. See [materialization.md](docs/materialization.md#a-gate-field-read-through-a-join-the-table-stores).
 
-## [Unreleased] — (BREAKING) `#@ persist` is planned natively, and an incoherent incremental declaration on a refused source fails the load
+## [0.18.7] — (BREAKING) `#@ persist` is planned natively, and an incoherent incremental declaration on a refused source fails the load
 
 **[change] Publisher plans `#@ persist` sources itself, no longer through Malloy core's persistence walk.** Every other kind of stored table was already planned by Publisher; `#@ persist` on a query-shaped source now is too. Each model file gets a generated companion that asks Malloy only for each source's build target, so every content address, compiler key, build SQL and table name stays as it was (pinned against the previous release's plans over the whole test corpus). Planning failures are isolated per source and per leg (see the planning-failure section), and the author's file never needs `##! experimental.persistence`. The changes a host or author can see:
 
@@ -92,7 +103,7 @@ This release is breaking. It removes four materialization settings, turns materi
 
 **Who is affected:** every package with `#@ persist` or `#(materialize)` sources; a host that tracks plan entries sees inherited-only extensions retire, and `refusedSources` entries for parameterized `#(materialize)` sources change reason. **What to do:** add `watermark=` to, or drop `refresh="incremental"` from, an incremental declaration on a source with an unbound parameter; the source is refused `free_parameter` either way until it is invoked with a bound argument.
 
-## [Unreleased] — (BREAKING) `#@ preaggregate` is exactly `#(rollup)`
+## [0.18.7] — (BREAKING) `#@ preaggregate` is exactly `#(rollup)`
 
 **[change] `#@ preaggregate` is a deprecated synonym of `#(rollup)`, read by `#(rollup)`'s own reader.** Each `#@ preaggregate` line is read as the `#(rollup)` line it means (`grain="a, b"` as `grain=["a", "b"]`; `#@ -preaggregate` still clears the lines above it), so it plans, refuses and loads exactly as that `#(rollup)` line. For most packages that is what it planned before: the same rollups, at the same addresses and table names, and a line that failed the load still does, under the same code. It is not refused at 1.0.0. What changes:
 
@@ -105,7 +116,7 @@ This release is breaking. It removes four materialization settings, turns materi
 
 **Who is affected:** packages with `#@ preaggregate` lines. **What to do:** rewrite a `freshness=<value>` as `freshness.window=<value>`, and drop a key written before `preaggregate` on the same line; better, write `#(rollup)` as the warning says. Check that rollups now built over a fan-out source, or placed per destination, are the ones you want. A dashboard that matches the warning's text should match its code.
 
-## [Unreleased] — gated `storage=` rollups build and serve; stored gate comparisons match the warehouse's; a parameter default Malloy cannot describe is a compile error, not a 500
+## [0.18.7] — gated `storage=` rollups build and serve; stored gate comparisons match the warehouse's; a parameter default Malloy cannot describe is a compile error, not a 500
 
 **[fix] A `storage=` rollup over a base with a row-level gate is now built and served, with the base's gate applied at read.** Since #1876 such a rollup was planned (listed in `buildPlan.sources`, no refusal) but every build refused it, so its queries were always answered live. The build now admits it on the same question the plan asks: the base's gates are its own and proven on the rollup's grain, and the router grafts and re-proves them on every read, including a lock an extension stacks over the base's row filter, which a stored answer used to deny where live answered. Every caller's answer equals live's. A rollup the plan refuses (a gate column off the grain; an inherited gate) is still refused, and nothing changes for `#(materialize)` or `#@ persist`.
 
@@ -117,7 +128,7 @@ This release is breaking. It removes four materialization settings, turns materi
 
 **Who is affected:** packages with a gated base's `storage=` rollup, whose queries can now be served from the rollup; gated `storage=` tables over exact-decimal or `char(n)` gate columns, some of whose queries now answer live; authors with such a parameter default, who now see the reason instead of a 500. **What to do:** nothing for the rollups; write the default as a literal.
 
-## [Unreleased] — chained string reads: an inline `extend` of a stored base builds when its reads can be traced, and an aliased column is judged by the column it reads
+## [0.18.7] — chained string reads: an inline `extend` of a stored base builds when its reads can be traced, and an aliased column is judged by the column it reads
 
 **[fix] A `storage=` `#@ persist` downstream whose query runs on an inline `extend` of a stored base is built over that base's table.** Its build runs in the destination, which compares strings byte for byte, so Publisher checks that each string the downstream groups, orders or filters compares there as it does live. That check followed a string only to a named stored upstream, so a downstream over an inline extend was refused, `upstream_table_unusable`, even when every string it compared was safe. It now follows each field and `where:` the inline extend declares through its expression to the base's columns: in `(orders_base extend { dimension: r is lower(region_name) }) -> { group_by: r … }`, `r` reads `orders_base.region_name`, so its `region` column. Each string is then judged exactly as through the same extend declared as a named source: a column under a binary collation (`C`) may be grouped and ordered, one under a deterministic one (a Postgres `en_US` default) only grouped, and one under a nondeterministic one (a case-insensitive ICU collation) neither, so such a downstream is refused, as before, and answers live.
 
@@ -132,7 +143,7 @@ This release is breaking. It removes four materialization settings, turns materi
 
 **Who is affected:** packages with a `storage=` `#@ persist` downstream over a `#@ persist` stored source. A downstream over an inline extend that compares only strings its destination compares as live now builds and is served from its table on the next build. A downstream that names a value after another stored column, and reads a column its destination compares otherwise than live, is now refused and answers live. **What to do:** nothing. A named base you declared only to satisfy the inline-extend check can be inlined again.
 
-## [Unreleased] — chained `storage=` builds: a query over a persisted SQL source builds, and an upstream contract that is missing or unread names what to rebuild
+## [0.18.7] — chained `storage=` builds: a query over a persisted SQL source builds, and an upstream contract that is missing or unread names what to rebuild
 
 **[fix] A `storage=` `#@ persist` query over a persisted SQL source builds over that source's table.** Take `events is conn.sql("…")` under `#@ persist storage="lake"`, and `sessions is events -> { … }` under `#@ persist storage="lake"`. The plan did not count `events` as a stored upstream, because only a query-shaped source counted, so it recorded none of the strings `sessions` compares, and its build, which stacks on `events`'s table, failed every run: "its string reads were not recorded". The plan now counts a persisted SQL source. Such a query builds when the destination compares its strings as the source does, and is otherwise refused, saying which string it orders.
 
@@ -145,7 +156,7 @@ Both codes carry `staleUpstreams`, the upstreams' `sourceEntityId`s, and are `re
 
 **Who is affected:** packages that chain a `storage=` source onto a persisted `.sql()` source or onto a `storage=` source built without a contract or whose catalog read failed; orchestrators reading `failures`. **What to do:** rebuild the sources `staleUpstreams` names (for example with `forceRefresh` and their `sourceNames`), or supply their entries with their contracts; retrying without doing either fails the same way. If an upstream's rebuild fails its catalog read again for a reason a rebuild may not repeat, the downstream fails the same way again, bounded only by the orchestrator's retry cap; the upstream's build log says why its read failed. A failure no rebuild fixes, such as a refused project-wide read, leaves the downstream refused at plan, and the fix there is a grant.
 
-## [Unreleased] — one model file's planning failure no longer blanks the package's build plan
+## [0.18.7] — one model file's planning failure no longer blanks the package's build plan
 
 **[fix] A failure while planning one model file now costs only what that file plans in the leg that failed.** A package's build plan is collected model file by model file, and each file is planned by several legs: the `#(materialize)` companion, persisted views and queries, rollups, and the `#@ persist` sources. Until now an unexpected error in one file's legs failed the whole package's plan: nothing in the package was built or bound, and the build-plan endpoint answered 409 `BUILD_PLAN_UNAVAILABLE`. Every leg is now contained:
 
@@ -159,7 +170,7 @@ Both codes carry `staleUpstreams`, the upstreams' `sourceEntityId`s, and are `re
 
 **Who is affected:** nobody whose plans succeed today. A package that hit such an error now serves everything but the failed leg's sources, instead of nothing. **What to do:** report a `persist_companion_failed` omission with the logged error code: it is a Publisher bug.
 
-## [Unreleased] — inherited row filters are verified against the source that wrote them, and a denial says why
+## [0.18.7] — inherited row filters are verified against the source that wrote them, and a denial says why
 
 **[security] Inherited-filter verification.** Before Publisher applies a row filter (a `where:` or an `#(access_filter)`) that a source inherits through `extend`, it checks that the fields the filter names still mean the same columns on the source being queried, and denies the query when it cannot. In several shapes that check compared against the wrong declaration and passed: when the entry point, or a source between it and the filter, declared an `#(authorize)` lock; when the filtered source was reached through a selective import; when the chain crossed files, since Malloy imports are not transitive; and on a stored table, where it compared the served declaration against the source's own twin from another compile. The check now follows only a source's real bases to the declaration that wrote the filter, proves an intermediate source in the compile of its own file, and denies when it cannot establish the declaration, including past 256 such steps. Where a source redefines (`except:` and declare again, or `rename:`) a field its inherited filter reads, the query is now denied, live and stored alike; a served copy whose row filter it cannot verify leaves the query to the live answer, which applies the filter. Some honest shapes that used to be denied now answer: an alias of a source declared in another file, a stored source's extension queried through a selective import, and a source extending a stored base through an entry file that imports both files (denied since at least 0.18.3); the workaround of extending the stored source directly is no longer needed.
 
@@ -167,7 +178,7 @@ Both codes carry `staleUpstreams`, the upstreams' `sourceEntityId`s, and are `re
 
 **Who is affected:** packages where a source redefines a field a row filter it inherits reads; a query that served before and now answers 403 was not verified against the filter's own declaration. Clients that branch on `reason: ACCESS_DENIED`. **What to do:** upgrade. Treat `INHERITED_FILTER_UNVERIFIED` (`check_failed` included) as a model or server problem, not a permission one; supplying givens does not help. Fix a source that now denies by not redefining the field the inherited filter reads, or by declaring the filter you mean on that source with its own `#(access_filter)`, which replaces the inherited one. Search the server log for the info line to find these denials.
 
-## [Unreleased] — joins on stored tables: a composite or null-tested string key is served from storage, and a nondeterministic key is no longer served wrong
+## [0.18.7] — joins on stored tables: a composite or null-tested string key is served from storage, and a nondeterministic key is no longer served wrong
 
 **[fix] A source whose row filter tests a string for null through a join is served from its stored table.** For example, `pipeline_now is deals extend { where: is_open }`, where `is_open is first_close.close_type is null` is read through a join on a string key, over a stored query-shaped source. It answered live with `served_copy_not_served`, because the collation check treated every non-string field of a query-shaped source as one it could not follow, including a dimension declared in the source's own `extend { … }`. It now follows such a field.
 
@@ -177,7 +188,7 @@ Both codes carry `staleUpstreams`, the upstreams' `sourceEntityId`s, and are `re
 
 **Who is affected:** stored query-shaped sources filtered through a join; row filters read through a join on a key under a nondeterministic collation, which is rare and now answers live. **What to do:** nothing.
 
-## [Unreleased] — BigQuery: stored tables serve string comparisons for dataset-scoped accounts and domain-scoped projects
+## [0.18.7] — BigQuery: stored tables serve string comparisons for dataset-scoped accounts and domain-scoped projects
 
 **[fix] On BigQuery, a stored table serves a query that groups, orders or filters by a string when the connection's account can read only its datasets.** 0.18.6 (#2049) taught a `storage=` build to read each dataset's own `INFORMATION_SCHEMA`, so a chain of `storage=` sources over a `.table()` source builds on an account granted only its dataset (dataset READER and jobUser, no project-level `bigquery.tables.list`). The serve side still read the project-wide region views, which such an account is denied, so it could not prove the source compares strings byte-exact and every such query answered live. Each bind now reads the project-wide views first and, when they are refused, each dataset's own catalog, provided every table the model's `.table()` sources read is known and they span at most 20 datasets. A `storage=` build uses the same order, and also falls back to each dataset's catalog when the region views are readable but prove nothing: the project holds very many collated datasets, more than one read lists, or the read does not list the table. A region read that fails or times out during a build still records the strings unproved, with no per-dataset fallback. An `.sql()` source and a view are still proved only by the project-wide reads. A read that is denied or incomplete still answers live, and now logs one warning naming the connection, project, location (when set), dataset and a bounded reason (`dataset_unread`, `project_unread`, …), never a driver's text.
 
@@ -185,7 +196,7 @@ Both codes carry `staleUpstreams`, the upstreams' `sourceEntityId`s, and are `re
 
 **Who is affected:** BigQuery connections whose account is scoped to datasets, or whose project is domain-scoped: their stored tables now answer these queries, at one extra catalog query per dataset at each bind and build where the project-wide read is refused, or is readable but proves nothing. **What to do:** nothing.
 
-## [Unreleased] — a stored source's served copy reads `export` as Malloy does, so a re-exported namesake no longer serves wrong rows
+## [0.18.7] — a stored source's served copy reads `export` as Malloy does, so a re-exported namesake no longer serves wrong rows
 
 **[fix] A stored extension whose base is declared in another file no longer reads a namesake through `export`.** Malloy's top-level `export { name }` lists exactly the names a file gives its importers, and it can re-export a name the file imported. The served copy assumed that a file gives its importers only the names it declares. Two shapes were served wrong rows, with no warning:
 - **A base's join on a re-exported source.** Take `base.malloy`, which imports `lib_a.malloy` (which re-exports `users` from `users_a.malloy`) and declares `activity_base` joining `users`. Then take `activity.malloy`, which imports `base.malloy` and `lib_b.malloy` (which re-exports another `users`) and stores `activity is activity_base extend { … }`. The served copy compiled `activity_base`'s join in `activity.malloy`, where `users` is the other source, so a query through the join read the other table. This shape came with this release's change that serves a stored extension's cross-file base joins, so no release served it wrong.
@@ -199,7 +210,7 @@ The served copy now binds each file's names as Malloy does. An `export` list giv
 
 **Who is affected:** packages with a stored source whose base is declared in another file and that use `export`, spell Malloy keywords in upper or mixed case, or declare several givens in one `given:` statement. **How to tell:** a query through such a source answered differently from the same query run live. **What to do:** nothing; such queries now answer correctly.
 
-## [Unreleased] — a stored extension of a base in another file serves the base's joins, and cross-connection warnings are aimed better
+## [0.18.7] — a stored extension of a base in another file serves the base's joins, and cross-connection warnings are aimed better
 
 **[fix] A `#(materialize)` extension of a base declared in another file is served from its table when that base joins a source its own file imports.** Take `#(materialize) activity is activity_base extend { … }`, where `activity_base` is declared in `base.malloy` and joins `users`, which `base.malloy` imports from `users.malloy`. The served copy compiles `activity_base`'s `extend` block again in `activity`'s file, where `users` is no name, because Malloy imports are not transitive. So the block was not carried: the source warned `served-copy-not-served` (`fields_not_carried`), and every query on it answered live. The served copy now imports `users` into its copy of that file, selectively, from the file that declares it, and serves the source from its table. It does this only when the name is not already bound in that file; a name already bound there must bind to the same source as in the base's file, or the block is still not carried. That also covers a base imported selectively (`import { activity_base } from "base.malloy"`), which was never carried before. Queries that answered live now read the table, with the same rows.
 
@@ -209,7 +220,7 @@ The served copy now binds each file's names as Malloy does. An `export` list giv
 
 **Who is affected:** packages that store an extension of a base from another file whose `extend` block joins an imported source, or whose file imports that base selectively; authors reading these warnings. **What to do:** nothing.
 
-## [Unreleased] — an entry file that reaches a stored base through an import serves it
+## [0.18.7] — an entry file that reaches a stored base through an import serves it
 
 **[fix] A stored source is served from its table through an entry file that reaches it only through a file it imports.** Take `#(materialize) activity_events` in `activity.malloy`, `org_activity is activity_events extend { … }` in `eng.malloy`, and an `index.malloy` that imports only `eng.malloy`. That is the usual shape of a published surface. Malloy imports are not transitive, and an extension of a table-backed source records no link to its base, so `index.malloy`'s compile held nothing that pointed back to `activity_events`. As a result every query on `org_activity` through `index.malloy` was answered live, with no warning; the package warned `materialization-unreachable` about `activity_events`, although a published source reads it; and where the entry file reached one stored source and not another, its copy could fail to compile with `cross_connection_unbuilt`.
 
@@ -219,7 +230,7 @@ The served copy now finds such a base from the declaring file's text, re-roots i
 
 **Who is affected:** packages whose `index.malloy` imports the files that extend a stored source, but not the file that stores it. **What to do:** nothing; importing every file into `index.malloy` is no longer needed.
 
-## [Unreleased] — an index query on a source with a stored table reads the table or is refused
+## [0.18.7] — an index query on a source with a stored table reads the table or is refused
 
 **[new] An index query on a source that declares a stored table is answered from that table or refused, and is never run live against the warehouse.** A query sent with `queryClass: index` (the class a dimensional-index build sets) reads every distinct value of the source's dimensions. On a source that declares `#(materialize)`, or its own `#@ persist`, that is a full scan of the large warehouse table the stored one exists to spare, and until now it ran live whenever the stored table was not ready, which could hit a warehouse's per-query byte limit or simply pay for the scan. Now:
 
@@ -233,7 +244,7 @@ This is a cost guard on the queried source's own declaration, not a guarantee fo
 
 **Who is affected:** clients that send `queryClass: index`. **What to do:** treat `INDEX_SOURCE_UNBUILT` as deferred and retry once the source's table is built.
 
-## [Unreleased] — check mode for CI, a strict readiness probe, and one materialization summary
+## [0.18.7] — check mode for CI, a strict readiness probe, and one materialization summary
 
 **New: `--check` loads and compiles every package the config names, reports what is wrong, and exits.**
 Run the server with `--check` (or `PUBLISHER_CHECK=true`) and it reads the config as written (the
@@ -280,7 +291,7 @@ every five seconds, and present whether `PUBLISHER_PACKAGE_INLINE_FIELDS` is on 
 **Who is affected:** nobody who does not ask for these. A `/status` reader that rejects unknown fields
 should accept `materializationDigest`.
 
-## [Unreleased] — simulated materialization's guard: a setting that makes no materialization write
+## [0.18.7] — simulated materialization's guard: a setting that makes no materialization write
 
 **[feature] `PUBLISHER_MATERIALIZE_SIMULATE` (`--materialize-simulate`, default off).** The groundwork for simulated materialization, an authoring mode in which a local watch-mode server will plan, simulate the build of, and serve every materialized source over tables that are never created. This release ships its guard, not the simulation: with it on, nothing is built and every query is answered live. While it is on, every materialization write on the server answers 409 with a new `Error.reason`, `SIMULATION_ACTIVE`: creating a materialization (REST, the CLI and the scheduler), stopping or deleting one, dropping a materialized table, a storage destination's table drop and file cleanup, every admin catalog write, deleting or archiving a version, deleting a package that has versions, run records or incremental-ledger rows, publishing a version whose id a deleted version left run records under, deleting an environment, a watch-mode change on the admin API or the deprecated main routes, and binding a manifest (`PATCH …/packages/{pkg}`, or a publish or install through `POST …/packages`, with a `manifestLocation`; `PUT …/versions/{v}/manifest`). The scheduler does not start and the reclaimer is skipped. No host manifest and no run-store table is bound: a package or version with a `manifestLocation` serves live with a `simulation-manifest-bound` warning, its manifest never fetched. A `storageDestinations` entry of type `publisher` is accepted under simulation and skipped by every lookup of a destination by name. Startup fails (`PUBLISHER_INIT_FAILED`) with it on and `frozenConfig` on, or with no `--watch-env`; and, in place of `PUBLISHER_READY`, when any watched environment did not load (from the config or the database) or watch mode fails to start. The boot sweep that marks an earlier server's unsettled runs `FAILED` is skipped. See `docs/materialization.md`, "Simulated materialization (groundwork)".
 
@@ -288,7 +299,7 @@ should accept `materializationDigest`.
 
 **Who is affected:** nobody who leaves it off. Clients that branch on `Error.reason` should treat `SIMULATION_ACTIVE` as not transient. **What to do:** nothing.
 
-## [Unreleased] — a table read can include its columns' collations, and a connection reports a table's size, without reading a row
+## [0.18.7] — a table read can include its columns' collations, and a connection reports a table's size, without reading a row
 
 **[feature] `include=collations` on the table read.** `GET …/connections/{conn}/schemas/{schema}/tables/{table}?include=collations` adds each column's `nativeType` (the warehouse's own type name; `type` keeps its meaning) and `collation` (null for a column that is not a string), and the table's `defaultCollation`, `method` and `asOf`. A connection that cannot read collations sets `collationUnsupported` with a reason, and the rest of the table read still answers. Without the parameter the table read is unchanged and runs no extra catalog read. `include` takes a comma-separated list; any other value, or a repeated parameter, is a 400. The collations are the read a materialization's column contract is captured from, so they report what a build would record. Postgres, BigQuery, DuckDB, MotherDuck and DuckLake report them; Snowflake reports native types with `collationUnsupported`.
 
@@ -300,11 +311,11 @@ should accept `materializationDigest`.
 
 **Who is affected:** agents and tools that size or describe a warehouse table; hosts that serve a `publisher` proxy's `connectionUri`, which can now honor `include=collations` on the table read and serve the stats route; deployments that gate packages, whose gateway should keep the stats route from a gated package's callers as it keeps raw SQL (`docs/security-posture.md`). **What to do:** add the stats route to the gateway's list of operator-only routes where packages are gated.
 
-## [Unreleased] — a fatal DuckDB error in a load or build no longer takes the server down
+## [0.18.7] — a fatal DuckDB error in a load or build no longer takes the server down
 
 **[fix] An internal DuckDB error in a merge load, a partitioned copy or a `storage=` build fails that one operation and the server keeps running.** On 0.18.x, DuckDB 1.5 marked its whole instance invalid after an internal or fatal error, refused the session's `ROLLBACK`, and aborted the process (exit 134) when the session closed with its DuckLake transaction still open. That ended every request in flight, and serving too when admin and serving share a process, which is the default. These sessions now open their instance with DuckDB's invalidation off, so the error fails only its statement. The session then refuses every statement but a rollback, rolls back before it closes, and the operation answers a 500 from the admin API. A cancelled build also rolls back in place now, without logging "Failed to roll back a storage build". The fatal error is logged once as "A fatal DuckDB error ended a build session". A database-tier build on a `ducklake` connection runs on the serving connection and is not covered. After a fatal error the session also skips the checkpoint on close, so a DuckLake catalog kept in a local DuckDB file keeps its write-ahead log instead of taking in state the error may have broken. A configured `ducklake` connection always keeps its catalog in Postgres, so this reaches only an operator's own setup SQL.
 
-## [Unreleased] — (BREAKING) an admin catalog's database needs PostgreSQL 14; a retry after a lost commit reply no longer commits a load twice, and a broken table says so
+## [0.18.7] — (BREAKING) an admin catalog's database needs PostgreSQL 14; a retry after a lost commit reply no longer commits a load twice, and a broken table says so
 
 **[fix] A retry after a load whose commit reply was lost no longer commits its rows twice.** A load of the admin API (`POST /catalogs/{catalog}/schemas/{schema}/tables/{table}/loads`) whose commit reached the catalog database but whose reply was lost could leave a commit in doubt while the caller retried, and both could land. Each load now first ends any connection an earlier load of the table left open on the catalog database, so an earlier commit is final before the load reads the table. One that will not end is `503 LOAD_BUSY`: retry.
 
@@ -316,7 +327,7 @@ should accept `materializationDigest`.
 
 **Who is affected:** callers of the admin loads endpoint; operators whose catalog database is older than PostgreSQL 14, or sits behind a pooler that rewrites `application_name`. **What to do:** retry a `500` freely; on a `424 LOAD_FILES_LOST`, `DELETE` the table and reload it; upgrade a catalog database older than PostgreSQL 14.
 
-## [Unreleased] — the `malloy-pub` CLI publishes to npm as `@malloy-publisher/cli`
+## [0.18.7] — the `malloy-pub` CLI publishes to npm as `@malloy-publisher/cli`
 
 **[new] The Publisher CLI, `malloy-pub`, is now on npm as `@malloy-publisher/cli`, released in lockstep with the server.** Until now it was buildable only from a clone, under a package name (`@malloydata/publisher-cli`) that was never published, so the commands the materialization docs and skills show (`malloy-pub materialize`, `malloy-pub schedule set`, `malloy-pub list materialization` and the rest) had no install path outside the repo. Run it with `npx @malloy-publisher/cli@latest <command>`, or install the binary with `npm i -g @malloy-publisher/cli`. It needs Node.js 20 or newer and no Bun. Each release publishes it at the same version as `@malloy-publisher/server`, with its API client generated from that release's `api-doc.yaml`, so match the two when you pin; `malloy-pub --version` now reports that version rather than a fixed `0.0.50`. The commands themselves are unchanged. Nothing on npm ever carried the old name, so there is nothing to migrate from.
 

@@ -117,7 +117,7 @@ source: k is raw extend {
       );
    });
 
-   it("an inherited gate, the gated-sources switch off", async () => {
+   it("an inherited gate", async () => {
       const { c } = await packages.plan(
          `${HEAD}#(access_filter) region = $REGION
 source: gated is raw

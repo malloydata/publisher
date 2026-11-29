@@ -20,7 +20,7 @@
  *       aggregate: flight_count__partial is count()
  *     }
  *
- * and Malloy's own persistence planner builds on v1's pipeline. The serve side
+ * and Malloy's own persistence planner builds it. The serve side
  * (serve/rollup_variants.ts) offers it to the router as a variant.
  *
  * - **On the measure.** A declaration belongs to the source that wrote it:
@@ -83,8 +83,7 @@ import {
    timezoneOf,
 } from "../../governance/ir/compiled_model";
 import type { ModelDef, SourceDef } from "@malloydata/malloy";
-import { gateSwitches } from "../../../config";
-import { tableKeepsGates } from "../domain/gate_policy";
+import { DEPLOYED_GATE_SWITCHES, tableKeepsGates } from "../domain/gate_policy";
 import {
    gateRefusalReason,
    type GateRefusalReason,
@@ -240,11 +239,11 @@ function rollupsServeGatedBases(
       {
          kind: "rollup",
          tier: placement.storage === undefined ? "database" : "storage",
-         v1: false,
+         declaredByPersist: false,
          baseGateProven: true,
          gate: baseGateOf(own, lockOnly),
       },
-      gateSwitches(),
+      DEPLOYED_GATE_SWITCHES,
    );
 }
 
@@ -305,14 +304,14 @@ export function rollupGateEnforcedAtRead(plan: unknown): boolean {
             (plan as { storage?: unknown }).storage === undefined
                ? "database"
                : "storage",
-         v1: !variant,
+         declaredByPersist: !variant,
          baseGateProven: variant && plan.baseGated === true,
          gate: baseGateOf(
             variant && plan.baseGateOwn === true,
             variant && plan.baseGateLocksOnly === true,
          ),
       },
-      gateSwitches(),
+      DEPLOYED_GATE_SWITCHES,
    );
 }
 
@@ -720,10 +719,9 @@ export function planSourceRollups(
    }
 
    // One table has one freshness: measures at one grain and placement that
-   // declare different ones are malformed, and the rollup is not planned. A
-   // conflict among v1 lines alone is v1 validation's to report
-   // (`conflicting_freshness`); one that a `#(rollup)` takes part in,
-   // which v1 validation does not see, is reported here.
+   // declare different ones are malformed, and the rollup is not planned.
+   // Every such conflict is reported here, whether `#(rollup)` measures,
+   // `#@ preaggregate` lines or both declare it.
    const plans: RollupVariantPlan[] = [];
    const baseFreshness = declaredBaseFreshness(def);
    for (const group of groups.values()) {

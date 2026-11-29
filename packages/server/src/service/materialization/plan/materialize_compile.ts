@@ -2689,8 +2689,6 @@ const COMPANION_FAILURE_TEXT: Record<CompanionFailure["kind"], string> = {
    rollup: "Failed to plan or compile the generated #(rollup) companion",
    rollup_blanking:
       "A #(rollup) companion was not built: a `#@` line of the author's files could not be left out of it",
-   v1_build:
-      "The v1 build copy of a model could not be read or did not compile; its #@ persist sources are left out of the build plan",
    persist:
       "Failed to plan a model's #@ persist sources; the ones it declares are left out of the build plan",
 };

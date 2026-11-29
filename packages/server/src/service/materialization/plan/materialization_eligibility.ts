@@ -28,8 +28,7 @@
 import { isUnkeyable } from "./addressing";
 import { sourceDefOf } from "../../governance/ir/compiled_model";
 import type { PersistSource } from "@malloydata/malloy";
-import { gateSwitches } from "../../../config";
-import { tableKeepsGates } from "../domain/gate_policy";
+import { DEPLOYED_GATE_SWITCHES, tableKeepsGates } from "../domain/gate_policy";
 import {
    gateRefusalReason,
    type GateRefusalReason,
@@ -463,7 +462,7 @@ export function assertDatabasePersistNotAuthorizeGated(
          {
             kind: "persist",
             tier: "database",
-            v1: true,
+            declaredByPersist: true,
             gate: {
                rowLevel: gateOutcome?.classification === "row_level",
                attributed: gateOutcome?.attributed === true,
@@ -471,7 +470,7 @@ export function assertDatabasePersistNotAuthorizeGated(
                inheritedRowFilter: false,
             },
          },
-         gateSwitches(),
+         DEPLOYED_GATE_SWITCHES,
       )
    ) {
       return;
@@ -867,8 +866,8 @@ export function gateEnforcedAtRead(
       // view's or query's build (its companion file) is not one.
       if (!storage || isPersistedResultSourceID(sourceID)) return false;
       return tableKeepsGates(
-         { kind: "persist", tier: "storage", v1: true, gate },
-         gateSwitches(),
+         { kind: "persist", tier: "storage", declaredByPersist: true, gate },
+         DEPLOYED_GATE_SWITCHES,
       );
    }
    return tableKeepsGates(
@@ -881,10 +880,10 @@ export function gateEnforcedAtRead(
             !storage && materialized.persist?.storage === undefined
                ? "database"
                : "storage",
-         v1: false,
+         declaredByPersist: false,
          gate,
       },
-      gateSwitches(),
+      DEPLOYED_GATE_SWITCHES,
    );
 }
 
@@ -1198,7 +1197,7 @@ export function assertTierEligible(
    // the gate, so it is refused, on this tier as on `storage=`.
    if (
       isPersistedResultSourceID(source.sourceID) &&
-      !gateSwitches().gatedSources &&
+      !DEPLOYED_GATE_SWITCHES.gatedSources &&
       referencesAuthorize(source)
    ) {
       throw new MaterializationEligibilityError({

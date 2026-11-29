@@ -24,7 +24,6 @@ import { recordConnectionsAsForConformanceHarness } from "../../service/connecti
 import { Environment } from "../../service/environment";
 import { parsePackageName } from "../../service/identity";
 import { compilerBuildId } from "../../service/materialization/plan/addressing";
-import { PERSIST_LEG } from "../../service/materialization/plan/build_plan";
 import {
    collectIncrementalDeclarations,
    compileRunPlan,
@@ -291,7 +290,10 @@ async function planStaged(args: {
    let env: Environment | undefined;
    const snapshot: PlanSnapshot = {
       publisherVersion: publisherVersion(),
-      persistLeg: PERSIST_LEG,
+      // The persist leg and its companion are the one `#@ persist` planner
+      // left; kept on the snapshot so a plan-diff against an older one
+      // knows which pair of planners it compares.
+      persistLeg: "v2",
       loadFailed: false,
       planUnavailable: false,
       sources: {},
