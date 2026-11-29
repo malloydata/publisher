@@ -853,12 +853,18 @@ export function hardCloseOwnedDuckDBConnections(owner: object): void {
 }
 
 /**
- * `config.shutdown("close")`, then hard-close the DuckDB connections it owns.
- * The release path for a package's connections.
+ * Close what `config` managed and the DuckDB connections it owns (a wrapped
+ * lookup's own cache, which `shutdown` never reaches), then hard-close the
+ * owned ones. The release path for a package's connections.
  */
 export async function closeMalloyConfig(config: MalloyConfig): Promise<void> {
    try {
-      await config.shutdown("close");
+      const results = await Promise.allSettled([
+         config.shutdown("close"),
+         ...[...(ownedBy.get(config) ?? [])].map((owned) => owned.close()),
+      ]);
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed) throw failed.reason;
    } finally {
       hardCloseOwnedDuckDBConnections(config);
    }

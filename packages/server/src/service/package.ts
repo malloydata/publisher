@@ -47,7 +47,6 @@ import { findingSeverity } from "./annotation_reader";
 import {
    Connection,
    ConnectionRuntime,
-   contextOverlay,
    EmptyURLReader,
    FixedConnectionMap,
    MalloyConfig,
@@ -488,6 +487,20 @@ const JOIN_BYPASS_NOTE =
    "Each gate governs only the source a query enters through, so exposing these rows to every " +
    "caller this entry admits is the author's choice, and a compliance review flags it; " +
    "otherwise apply the fix above.";
+
+/**
+ * A package's in-memory DuckDB sandbox. Caller SQL and model text reach it, so
+ * it runs under Malloy's sandboxed policy: no network, its filesystem confined
+ * to the package directory (duckdb_lockdown.ts). Takes the options Malloy's
+ * `duckdb` factory is given (duckdb_connection_parity.spec.ts).
+ */
+export function buildPackageSandbox(packagePath: string): DuckDBConnection {
+   return new DuckDBConnection({
+      name: "duckdb",
+      databasePath: ":memory:",
+      ...sandboxedDuckDBOptions(packagePath),
+   });
+}
 
 export class Package implements LoadGatedPackage, ReportViewPackage {
    private readonly environmentName: string;
@@ -4846,35 +4859,23 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       packagePath: string,
       getEnvironmentMalloyConfig: () => MalloyConfig,
    ): MalloyConfig {
-      const malloyConfig = new MalloyConfig(
-         {
-            connections: {
-               // Caller SQL and model text reach the sandbox, so it runs
-               // under Malloy's sandboxed policy: no network, its filesystem
-               // confined to the package directory (duckdb_lockdown.ts).
-               duckdb: {
-                  is: "duckdb",
-                  databasePath: ":memory:",
-                  ...sandboxedDuckDBOptions(packagePath),
-               },
-            },
-         },
-         {
-            config: contextOverlay({ rootDirectory: packagePath }),
-         },
-      );
+      const malloyConfig = new MalloyConfig({ connections: {} });
+      // One sandbox per package config, built on its first lookup.
+      let sandbox: Promise<DuckDBConnection> | undefined;
 
-      malloyConfig.wrapConnections((base) => ({
+      malloyConfig.wrapConnections(() => ({
          lookupConnection: async (name?: string) => {
             if (!name || name === "duckdb") {
-               const connection = await base.lookupConnection(name);
-               // The package's own sandbox: releasing the package frees it.
-               ownDuckDBConnection(malloyConfig, connection);
+               if (!sandbox) {
+                  const built = buildPackageSandbox(packagePath);
+                  // The package's own sandbox: releasing the package frees it.
+                  ownDuckDBConnection(malloyConfig, built);
+                  sandbox = Promise.resolve(built);
+               }
+               const connection = await sandbox;
                // Pin the sandbox against implicit auto-install too, or
                // EXTENSION_FETCH_POLICY local-only would have a network hole.
-               if (connection instanceof DuckDBConnection) {
-                  await applyExtensionSessionSettings(connection);
-               }
+               await applyExtensionSessionSettings(connection);
                // The sandbox is a DuckDB connection the package owns, which a
                // `storage=` build cannot read (materialization eligibility).
                return recordConnectionType(connection, "duckdb");

@@ -1321,31 +1321,25 @@ function statementTimeoutSetupSQL(
    return ms === undefined ? undefined : `SET statement_timeout = ${ms}`;
 }
 
-export function buildDuckLakeConnection(
+/**
+ * The wrapper a DuckDB-backed connection is served through: DuckLake,
+ * Azure-attached or plain (`duckdb`, `motherduck`). A plain one takes the
+ * options Malloy's own `duckdb` factory is given (duckdb_connection_parity.spec.ts).
+ */
+export function buildDuckDBConnection(
    metadata: EnvironmentConnectionMetadata,
    entry: CoreConnectionEntry,
-): DuckLakeConnection {
-   return new DuckLakeConnection(
-      entryToDuckDBOptions(
-         metadata.apiConnection.name!,
-         entry,
-         metadata.workingDirectory,
-      ),
+): DuckDBConnection {
+   const options = entryToDuckDBOptions(
+      metadata.apiConnection.name!,
+      entry,
+      metadata.workingDirectory,
    );
-}
-
-function buildAzureDuckDBConnection(
-   metadata: EnvironmentConnectionMetadata,
-   entry: CoreConnectionEntry,
-): AzureDuckDBConnection {
-   return new AzureDuckDBConnection(
-      entryToDuckDBOptions(
-         metadata.apiConnection.name!,
-         entry,
-         metadata.workingDirectory,
-      ),
-      metadata.attachedDatabases,
-   );
+   if (metadata.isDuckLake) return new DuckLakeConnection(options);
+   if (metadata.hasAzureAttachment) {
+      return new AzureDuckDBConnection(options, metadata.attachedDatabases);
+   }
+   return new DuckDBConnection(options);
 }
 
 function getMetadataForLookup(
@@ -1509,12 +1503,11 @@ export function buildEnvironmentMalloyConfig(
    const generation = ++environmentConfigGenerations;
    // Promises are cached so concurrent lookups share one build and never leak a
    // losing instance's pool. One cache per branch keeps the concrete subtype.
-   const duckLakeCache = new Map<string, Promise<DuckLakeConnection>>();
+   const duckDBCache = new Map<string, Promise<DuckDBConnection>>();
    const snowflakeConnectionCache = new Map<
       string,
       Promise<SnowflakeConnection>
    >();
-   const azureDuckDBCache = new Map<string, Promise<AzureDuckDBConnection>>();
    const proxyConnectionCache = new Map<
       string,
       Promise<EnvironmentPooledPostgresConnection>
@@ -1534,9 +1527,9 @@ export function buildEnvironmentMalloyConfig(
    // instance waits for: opened sooner, the fresh connection would join the
    // old instance while the closing connection still holds it.
    const duckLakeClosing = new WeakMap<Connection, Promise<void>>();
-   // The connection each cached DuckLake promise resolves to, read
+   // The connection each cached DuckDB promise resolves to, read
    // synchronously so a reopen drops it before any other lookup runs.
-   const duckLakeCurrent = new Map<string, DuckLakeConnection>();
+   const duckDBCurrent = new Map<string, DuckDBConnection>();
    const closePromises = new WeakMap<Connection, Promise<void>>();
    // An evicted tunnel has left the caches, so release finds its cleanup here.
    const evictions = new Set<Promise<void>>();
@@ -1755,9 +1748,9 @@ export function buildEnvironmentMalloyConfig(
             context,
          );
       }
-      if (duckLakeCurrent.get(name) === connection) {
-         duckLakeCache.delete(name);
-         duckLakeCurrent.delete(name);
+      if (duckDBCurrent.get(name) === connection) {
+         duckDBCache.delete(name);
+         duckDBCurrent.delete(name);
       }
       duckLakeAttaches.delete(connection);
       reopenedDuckLakes.add(connection);
@@ -1782,6 +1775,25 @@ export function buildEnvironmentMalloyConfig(
       }
    }
 
+   /** The one wrapper for `name`, built on its first lookup and owned by this generation. */
+   function cachedDuckDB(
+      name: string,
+      metadata: EnvironmentConnectionMetadata,
+   ): Promise<DuckDBConnection> {
+      let connectionPromise = duckDBCache.get(name);
+      if (!connectionPromise) {
+         const built = buildDuckDBConnection(
+            metadata,
+            assembled.pojo.connections[name],
+         );
+         ownDuckDBConnection(malloyConfig, built);
+         connectionPromise = Promise.resolve(built);
+         duckDBCache.set(name, connectionPromise);
+         duckDBCurrent.set(name, built);
+      }
+      return connectionPromise;
+   }
+
    /**
     * The DuckLake connection for `name`, attached, and checked when its
     * instance is locked. A lookup whose connection was reopened, by its own
@@ -1795,16 +1807,10 @@ export function buildEnvironmentMalloyConfig(
       metadata: EnvironmentConnectionMetadata,
    ): Promise<DuckLakeConnection> {
       for (let attempt = 0; ; attempt++) {
-         let connectionPromise = duckLakeCache.get(name);
-         if (!connectionPromise) {
-            const entry = assembled.pojo.connections[name];
-            const built = buildDuckLakeConnection(metadata, entry);
-            ownDuckDBConnection(malloyConfig, built);
-            connectionPromise = Promise.resolve(built);
-            duckLakeCache.set(name, connectionPromise);
-            duckLakeCurrent.set(name, built);
-         }
-         const connection = await connectionPromise;
+         const connection = (await cachedDuckDB(
+            name,
+            metadata,
+         )) as DuckLakeConnection;
          try {
             await attachDuckLakeOnce(connection, name, metadata);
             if (isConfigurationFrozen(connection)) {
@@ -1826,6 +1832,15 @@ export function buildEnvironmentMalloyConfig(
          await duckLakeClosing.get(connection);
       }
    }
+
+   // Malloy answers a nameless lookup with the first connection; a DuckDB one
+   // is looked up by name, so it gets the wrapper a named lookup gets.
+   const [firstConnectionName] = Object.keys(assembled.pojo.connections);
+   const defaultDuckDBName =
+      firstConnectionName !== undefined &&
+      assembled.pojo.connections[firstConnectionName].is === "duckdb"
+         ? firstConnectionName
+         : undefined;
 
    malloyConfig.wrapConnections(
       (base: LookupConnection<Connection>): LookupConnection<Connection> => {
@@ -1933,16 +1948,13 @@ export function buildEnvironmentMalloyConfig(
                return connectionPromise;
             }
 
-            if (metadata?.hasAzureAttachment) {
-               let connectionPromise = azureDuckDBCache.get(name!);
-               if (!connectionPromise) {
-                  const entry = assembled.pojo.connections[name!];
-                  const built = buildAzureDuckDBConnection(metadata, entry);
-                  ownDuckDBConnection(malloyConfig, built);
-                  connectionPromise = Promise.resolve(built);
-                  azureDuckDBCache.set(name!, connectionPromise);
-               }
-               const connection = await connectionPromise;
+            // Plain, motherduck and Azure-attached DuckDB: every entry Malloy
+            // would build with its `duckdb` factory.
+            if (
+               metadata &&
+               assembled.pojo.connections[name!]?.is === "duckdb"
+            ) {
+               const connection = await cachedDuckDB(name!, metadata);
                await attachOnce(connection, metadata);
                return connection;
             }
@@ -1971,9 +1983,6 @@ export function buildEnvironmentMalloyConfig(
             }
 
             const connection = await base.lookupConnection(name);
-            // This generation's lookup created it, so releasing the generation
-            // hard-closes it.
-            ownDuckDBConnection(malloyConfig, connection);
             if (metadata?.apiConnection.type === "bigquery") {
                guardBigQueryTruncation(connection);
                extendBigQueryRequestTimeout(connection);
@@ -1985,7 +1994,10 @@ export function buildEnvironmentMalloyConfig(
          };
 
          return {
-            lookupConnection: async (name?: string): Promise<Connection> => {
+            lookupConnection: async (
+               requested?: string,
+            ): Promise<Connection> => {
+               const name = requested ?? defaultDuckDBName;
                const metadata = getMetadataForLookup(assembled.metadata, name);
                let connection: Connection;
                try {
@@ -2070,9 +2082,8 @@ export function buildEnvironmentMalloyConfig(
       apiConnections: assembled.apiConnections,
       releaseConnections: async () => {
          const wrapperPromises: Promise<Connection>[] = [
-            ...duckLakeCache.values(),
+            ...duckDBCache.values(),
             ...snowflakeConnectionCache.values(),
-            ...azureDuckDBCache.values(),
             ...proxyConnectionCache.values(),
             ...postgresConnectionCache.values(),
          ];
@@ -2093,10 +2104,9 @@ export function buildEnvironmentMalloyConfig(
          const endpointResults = await Promise.allSettled(
             [...proxyEndpoints.values()].map((ep) => ep.close()),
          );
-         duckLakeCache.clear();
-         duckLakeCurrent.clear();
+         duckDBCache.clear();
+         duckDBCurrent.clear();
          snowflakeConnectionCache.clear();
-         azureDuckDBCache.clear();
          proxyConnectionCache.clear();
          postgresConnectionCache.clear();
          proxyEndpoints.clear();

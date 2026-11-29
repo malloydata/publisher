@@ -3995,6 +3995,40 @@ describe("environment connection lookup for a connection the environment does no
    });
 });
 
+describe("environment lookup of a plain DuckDB connection", () => {
+   it("answers every lookup, named or not, with one wrapper that the release closes", async () => {
+      const { restore } = installSettings({
+         env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
+      });
+      const envPath = await fs.mkdtemp(path.join(os.tmpdir(), "plain-duck-"));
+      const config = buildEnvironmentMalloyConfig(
+         [
+            {
+               name: "plain",
+               type: "duckdb",
+               duckdbConnection: { setupSQL: "SELECT 1" },
+            },
+         ],
+         envPath,
+      );
+      try {
+         const named =
+            await config.malloyConfig.connections.lookupConnection("plain");
+         expect(
+            await config.malloyConfig.connections.lookupConnection("plain"),
+         ).toBe(named);
+         expect(await config.malloyConfig.connections.lookupConnection()).toBe(
+            named,
+         );
+         expect(named).toBeInstanceOf(DuckDBConnection);
+      } finally {
+         await config.releaseConnections();
+         restore();
+         await fs.rm(envPath, { recursive: true, force: true });
+      }
+   });
+});
+
 describe("environment connection lookup for a proxied Postgres connection", () => {
    const proxied = (): ApiConnection => ({
       name: "pg_tunneled",
