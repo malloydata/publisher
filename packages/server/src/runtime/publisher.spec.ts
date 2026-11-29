@@ -237,6 +237,7 @@ function boot(
       ancestorOrigins?: string[];
       referrer?: string;
       loading?: boolean;
+      noStructuredClone?: boolean;
    } = {},
 ): Boot {
    const win: Json = new Window({
@@ -247,6 +248,8 @@ function boot(
    win.setTimeout = clock.setTimeout;
    win.clearTimeout = clock.clearTimeout;
    win.MessageChannel = FakeMessageChannel;
+   // happy-dom's window has none; a browser does, bar older ones.
+   win.structuredClone = opts.noStructuredClone ? undefined : structuredClone;
    if (opts.ancestorOrigins) {
       Object.defineProperty(win.location, "ancestorOrigins", {
          value: opts.ancestorOrigins,
@@ -760,7 +763,6 @@ describe("handshake", () => {
             nonce: NONCE,
             doc: expect.stringMatching(/^[0-9a-f]{32}$/),
             handles: [],
-            givens: {},
          },
       });
       expect(page.proofOf(h).payload.nonce).toBe(NONCE);
@@ -778,11 +780,15 @@ describe("handshake", () => {
       expect(page.posted[2].msg.payload.doc).toBe(a.payload.doc);
    });
 
-   it("carries the page's givens in the proof", () => {
+   it("keeps the page's givens out of the proof", () => {
       const page = boot();
       page.Publisher.setGivens({ region: "EMEA" });
       page.hello();
-      expect(page.posted[0].msg.payload.givens).toEqual({ region: "EMEA" });
+      expect(Object.keys(page.posted[0].msg.payload).sort()).toEqual([
+         "doc",
+         "handles",
+         "nonce",
+      ]);
    });
 
    describe("the proof waits for the page to register its handlers", () => {
@@ -803,15 +809,16 @@ describe("handshake", () => {
          ]);
       });
 
-      it("sends no handles.changed for handlers added before the proof, and one after it", async () => {
+      it("sends no handles.changed for handlers added before the proof, and one after it once the host has answered", async () => {
          const page = boot({ loading: true });
-         page.hello();
+         const h = page.hello();
          page.Publisher.on("app.a", () => {});
          await flush();
          expect(page.posted).toEqual([]);
          page.win.document.dispatchEvent(
             new page.win.Event("DOMContentLoaded"),
          );
+         await page.bind(h, {});
          page.posted.length = 0;
          page.Publisher.on("app.b", () => {});
          await flush();
@@ -862,16 +869,21 @@ describe("handshake", () => {
       });
    });
 
-   it("switches to the latest hello's port for everything it sends, and keeps handling the older ones", async () => {
+   it("moves what it sends onto a newer hello's port only once the host has answered the proof on it, and keeps handling the older ones", async () => {
       const page = await boundPage();
       page.Publisher.on("app.ping", () => "pong");
       await flush();
       const second = page.hello();
-      page.posted.length = 0;
       page.Publisher.emit("app.event", { n: 1 });
-      expect(page.posted.map((p) => [p.port, p.msg.type])).toEqual([
-         [2, "app.event"],
+      await page.bind(second, {});
+      page.Publisher.emit("app.event", { n: 2 });
+      expect(
+         page.postedOfType("app.event").map((p) => [p.port, p.msg.payload]),
+      ).toEqual([
+         [1, { n: 1 }],
+         [2, { n: 2 }],
       ]);
+      page.posted.length = 0;
       // a request the host sent on the first port is still answered, there
       await page.toPage(envelope("app.ping", { id: "r1" }), page.h);
       const reply = page.posted.find((p) => p.msg.reply)!;
@@ -881,15 +893,129 @@ describe("handshake", () => {
       expect(page.posted.filter((p) => p.msg.reply).at(-1)!.port).toBe(2);
    });
 
-   it("holds events back until a proof has gone out, and does not move onto a port it has not proved on", () => {
-      const page = boot({ loading: true });
-      expect(page.Publisher.emit("app.x", 1)).toBe(false);
-      page.hello();
-      expect(page.Publisher.emit("app.x", 1)).toBe(false);
-      page.win.document.dispatchEvent(new page.win.Event("DOMContentLoaded"));
+   it("stays on the newest proof's port when an older proof's reply comes after it", async () => {
+      const page = boot();
+      const first = page.hello();
+      const second = page.hello();
+      await page.bind(second, {});
+      await page.bind(first, {});
       page.posted.length = 0;
-      expect(page.Publisher.emit("app.x", 1)).toBe(true);
-      expect(page.posted).toHaveLength(1);
+      page.Publisher.emit("app.x", 1);
+      expect(page.posted.map((p) => p.port)).toEqual([2]);
+   });
+
+   describe("an event sent before the host has answered", () => {
+      const types = (page: Boot) => page.posted.map((p) => p.msg.type);
+      const appEvents = (page: Boot) =>
+         page.posted
+            .filter((p) => p.msg.type.startsWith("app."))
+            .map((p) => [p.port, p.msg.type]);
+
+      it("is held, in order, and posted on the answered port at the first reply, ahead of what the bind applies", async () => {
+         const page = boot();
+         const seen: Json[] = [];
+         page.Publisher.onGivensChange((g: Json) => seen.push(plain(g)));
+         expect(page.Publisher.emit("app.loaded", { n: 1 })).toBe(true);
+         page.Publisher.setGivens({ a: 1 });
+         expect(page.Publisher.emit("app.ready", { n: 2 })).toBe(true);
+         expect(page.posted).toEqual([]);
+         const h = page.hello();
+         expect(types(page)).toEqual(["hello"]); // the proof alone: the events wait for an answer
+         expect(page.Publisher.emit("app.after-proof", 3)).toBe(true);
+         expect(types(page)).toEqual(["hello"]);
+         await page.bind(h, { givens: { a: 2 } });
+         expect(page.posted.map((p) => [p.port, p.msg.type])).toEqual([
+            [1, "hello"],
+            [1, "app.loaded"],
+            [1, "givens.changed"],
+            [1, "app.ready"],
+            [1, "app.after-proof"],
+            [1, "givens.changed"], // the bind's givens, applied after the flush
+         ]);
+         expect(page.posted[1].msg.payload).toEqual({ n: 1 });
+         expect(page.posted[2].msg.payload).toEqual({ givens: { a: 1 } });
+         expect(page.posted[5].msg.payload).toEqual({ givens: { a: 2 } });
+         expect(seen).toEqual([{ a: 1 }, { a: 2 }]);
+      });
+
+      it("includes a handles.changed scheduled after the proof went out", async () => {
+         const page = boot();
+         const h = page.hello();
+         page.Publisher.on("app.a", () => {});
+         await flush();
+         expect(types(page)).toEqual(["hello"]);
+         await page.bind(h, {});
+         expect(
+            page.postedOfType("handles.changed").map((p) => [p.port, p.msg]),
+         ).toEqual([
+            [1, expect.objectContaining({ payload: { handles: ["app.a"] } })],
+         ]);
+      });
+
+      it("is not lost with the first candidate port when the host says hello again, and lands on the port that was answered", async () => {
+         const page = boot();
+         const first = page.hello();
+         expect(page.Publisher.emit("app.early", 1)).toBe(true);
+         const second = page.hello();
+         first.host.close(); // the host closes the first candidate when it says hello again
+         expect(page.Publisher.emit("app.late", 2)).toBe(true);
+         await page.bind(second, {});
+         expect(appEvents(page)).toEqual([
+            [2, "app.early"],
+            [2, "app.late"],
+         ]);
+      });
+
+      it("returns false for a payload that cannot be cloned, and holds nothing", async () => {
+         const page = boot();
+         expect(page.Publisher.emit("app.bad", () => {})).toBe(false);
+         expect(page.Publisher.emit("app.ok", 1)).toBe(true);
+         await page.bind(page.hello(), {});
+         expect(appEvents(page)).toEqual([[1, "app.ok"]]);
+      });
+
+      it("is held as given where the browser has no structuredClone, and a payload that cannot be cloned fails at the post", async () => {
+         const page = boot({ noStructuredClone: true });
+         expect(page.Publisher.emit("app.bad", () => {})).toBe(true);
+         expect(page.Publisher.emit("app.ok", 1)).toBe(true);
+         await page.bind(page.hello(), {});
+         expect(appEvents(page)).toEqual([[1, "app.ok"]]);
+      });
+
+      it("takes its payload as it was when emit was called", async () => {
+         const page = boot();
+         const payload = { n: 1 };
+         page.Publisher.emit("app.snap", payload);
+         payload.n = 2;
+         await page.bind(page.hello(), {});
+         expect(page.postedOfType("app.snap")[0].msg.payload).toEqual({ n: 1 });
+      });
+
+      it("is dropped when no bind comes in 5 s, and emit returns false until a host answers", async () => {
+         const page = boot();
+         expect(page.Publisher.emit("app.lost", 1)).toBe(true);
+         await page.clock.advance(4999);
+         expect(page.Publisher.emit("app.held", 2)).toBe(true);
+         await page.clock.advance(1);
+         expect(page.Publisher.emit("app.too-late", 3)).toBe(false);
+         await page.bind(page.hello(), {});
+         expect(appEvents(page)).toEqual([]);
+         expect(page.Publisher.emit("app.now", 4)).toBe(true);
+         expect(appEvents(page)).toEqual([[1, "app.now"]]);
+      });
+
+      it("is refused, not held, where no bind is expected", async () => {
+         const noHost = boot({ ancestorOrigins: ["https://evil.example.com"] });
+         const noBus = boot({ iframe: false });
+         const noNonce = boot({
+            url: `${PAGE}/environments/env1/packages/pkg1/index.html`,
+         });
+         for (const page of [noHost, noBus, noNonce]) {
+            expect(page.Publisher.emit("app.x", 1)).toBe(false);
+         }
+         await noHost.bind(noHost.hello(), {});
+         expect(appEvents(noHost)).toEqual([]);
+      });
    });
 
    it("gives handlers the hello's origin as meta.origin, and aims the legacy resize at it", async () => {
@@ -929,7 +1055,9 @@ describe("handshake", () => {
          const page = boot();
          page.hello(opts);
          expect(page.posted).toEqual([]);
-         expect(page.Publisher.emit("app.x")).toBe(false);
+         // held for a host that may still answer, and posted nowhere
+         expect(page.Publisher.emit("app.x")).toBe(true);
+         expect(page.posted).toEqual([]);
          // nothing was bound: the legacy resize still goes to *
          const div = page.win.document.createElement("div");
          div.getBoundingClientRect = () => ({ bottom: 120 });
@@ -1474,6 +1602,49 @@ describe("bind", () => {
       });
    });
 
+   describe("the page's own givens, at the first bind", () => {
+      const reported = (page: Boot) =>
+         page
+            .postedOfType("givens.changed")
+            .map((p) => [p.port, p.msg.payload]);
+
+      it("are posted as givens.changed when the reply brought none, so the host learns the startup state", async () => {
+         const page = boot();
+         page.Publisher.setGivens({ region: "EMEA" });
+         await page.clock.advance(5000); // the held givens.changed went with the queue
+         expect(reported(page)).toEqual([]);
+         await page.bind(page.hello(), {});
+         expect(reported(page)).toEqual([[1, { givens: { region: "EMEA" } }]]);
+      });
+
+      it("end the startup report with the page's store when the host answers in time", async () => {
+         const page = boot();
+         page.Publisher.setGivens({ a: 1 });
+         page.Publisher.setGivens({ b: 2 });
+         await page.bind(page.hello(), {});
+         expect(reported(page).at(-1)).toEqual([1, { givens: { a: 1, b: 2 } }]);
+      });
+
+      it("are not posted when the store is empty, when the reply carried givens, or at a later bind", async () => {
+         const empty = boot();
+         await empty.bind(empty.hello(), {});
+         expect(reported(empty)).toEqual([]);
+
+         const carried = boot();
+         carried.Publisher.setGivens({ region: "EMEA" });
+         await carried.clock.advance(5000);
+         await carried.bind(carried.hello(), { givens: { region: "APAC" } });
+         expect(reported(carried)).toEqual([]);
+
+         const later = boot();
+         later.Publisher.setGivens({ region: "EMEA" });
+         await later.clock.advance(5000);
+         await later.bind(later.hello(), {});
+         await later.bind(later.hello(), {});
+         expect(reported(later)).toHaveLength(1);
+      });
+   });
+
    it("hands the bind's givens to the page's own givens.set handler instead of the built-in", async () => {
       const page = boot();
       const got: Json[] = [];
@@ -2009,6 +2180,47 @@ describe("auth over the bus", () => {
       expect(page.clock.pending()).toBe(0);
    });
 
+   it("asks the host for a token, rather than retry with the one that got the 401, when the reply to the outstanding proof brings none", async () => {
+      const page = boot();
+      const h = page.hello();
+      page.replies.push(unauthorized, rowsResult(1));
+      const pending = page.Publisher.query("m.malloy", "run: x");
+      await flush();
+      await page.clock.advance(5000); // the bind wait is over, the proof still unanswered
+      expect(page.fetched).toHaveLength(1);
+      await page.bind(h, {}); // a cookie host, or one with no token yet
+      expect(page.fetched).toHaveLength(1);
+      const asks = page.postedOfType("auth.token.request");
+      expect(asks).toHaveLength(1);
+      await tokenReply(page, asks[0].msg.id, { payload: { token: "tok-r" } });
+      expect(await pending).toEqual([{ i: 0 }]);
+      expect(page.fetched).toHaveLength(2);
+      expect(page.fetched[1].init.headers.Authorization).toBe("Bearer tok-r");
+      expect(page.clock.pending()).toBe(0);
+   });
+
+   it("fails with the 401, and never retries with the token that got it, when the host has none after the proof's reply", async () => {
+      const page = boot();
+      const h = page.hello();
+      page.replies.push(unauthorized);
+      const settled = page.Publisher.query("m.malloy", "run: x").catch(
+         (e: Json) => e,
+      );
+      await flush();
+      await page.clock.advance(5000);
+      await page.bind(h, {});
+      await tokenReply(
+         page,
+         page.postedOfType("auth.token.request")[0].msg.id,
+         {
+            error: { code: "unhandled", message: "No handler" },
+         },
+      );
+      expect((await settled).status).toBe(401);
+      expect(page.fetched).toHaveLength(1);
+      expect(page.clock.pending()).toBe(0);
+   });
+
    it("gives up with the 401 when the outstanding proof is never answered", async () => {
       const page = boot();
       page.hello();
@@ -2311,7 +2523,6 @@ describe("Publisher.embed (host side)", () => {
                nonce: o.nonce === undefined ? nonce : o.nonce,
                doc: o.doc ?? "d1",
                handles: o.handles ?? [],
-               givens: o.givens ?? {},
             };
             if (o.nonce === null) delete payload.nonce;
             pageEnd(label).postMessage(
@@ -2502,7 +2713,7 @@ describe("Publisher.embed (host side)", () => {
       const proofOn = (doc: string) =>
          envelope("hello", {
             id: "x",
-            payload: { nonce: m.nonce, doc, handles: [], givens: {} },
+            payload: { nonce: m.nonce, doc, handles: [] },
          });
       m.load();
       m.offer(); // a second hello closes the first, unproved, port
