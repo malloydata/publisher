@@ -88,8 +88,11 @@ when no annotation can help, and then as a separate proposal.
    measure can be added up across the rollup's rows. That means `count()`,
    `x.sum()`, `x.min()`, `x.max()`, a filtered one of those, and arithmetic
    over them. A measure written inline in the query (`aggregate: n is count()`)
-   does not route: name it in the model. Rows shrink to the number of grain
-   groups, so reads are fast.
+   does not route: name it in the model. A joined field returned under its
+   own path (`group_by: species.common_name`) does not route either: its
+   annotations cannot be stored with the rollup. Under a name of the query's
+   own (`group_by: name is species.common_name`) it does. Rows shrink to the
+   number of grain groups, so reads are fast.
 2. **A stored copy** (`#(materialize)`) answers any query on its source. It
    keeps every row, so it saves the warehouse's bytes but not always time:
    on a large table, a query's speed turns on its work (step 4). Measure one

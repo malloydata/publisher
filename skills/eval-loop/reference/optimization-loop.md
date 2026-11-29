@@ -240,7 +240,12 @@ python3 eval.py simulate --set <set> --from <replay> --candidate <next pick> \
 ```
 
 The check compares each query's time and each table's build time with what
-was measured, and ranks the three guesses (how long a table read takes, which
+was measured, prints the router's own reason for every query it routed
+differently than predicted, and keeps any field the router refused on a built
+table (a stored type that cannot hold the live one) as `refused_fields`, which
+`--calibrate` applies to the next simulation. On FeederWatch, one check took
+the coverage forecast from 5 of 15 right to all 68 queries right. It ranks the
+three guesses (how long a table read takes, which
 queries a table answers, how long a build takes) by how far each moved the
 predicted warehouse time a day. `--calibrate` uses what it measured in place of
 the first and last. On a 10-million-row bench, a calibration from one build cut
