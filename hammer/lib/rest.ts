@@ -233,11 +233,16 @@ export class Rest {
    /**
     * This package's entries in /status: every version the server holds, each
     * with whether it is loaded (`loaded: false` for one held but not in
-    * memory; absent on an unversioned package's entry).
+    * memory; absent on an unversioned package's entry) and, for a copy in
+    * memory, its `manifestBindingStatus`.
     */
-   async statusEntries(
-      pkg: string,
-   ): Promise<{ versionId?: string | null; loaded?: boolean }[]> {
+   async statusEntries(pkg: string): Promise<
+      {
+         versionId?: string | null;
+         loaded?: boolean;
+         manifestBindingStatus?: string;
+      }[]
+   > {
       const res = await fetch(`${this.baseUrl}/api/v0/status`);
       const status = (await res.json()) as {
          environments?: {
@@ -246,6 +251,7 @@ export class Rest {
                name?: string;
                versionId?: string | null;
                loaded?: boolean;
+               manifestBindingStatus?: string;
             }[];
          }[];
       };
@@ -350,6 +356,29 @@ export class Rest {
          throw new Error(
             `deletePackage ${pkg} ${res.status}: ${await res.text()}`,
          );
+   }
+
+   /**
+    * PATCH a package and return the outcome rather than throwing, so a step
+    * can assert a refusal (status and the error's `reason`).
+    */
+   async tryPatchPackage(
+      pkg: string,
+      body: Record<string, unknown>,
+   ): Promise<{ status: number; body: Record<string, unknown> }> {
+      const res = await fetch(this.pkgUrl(pkg), {
+         method: "PATCH",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify({ name: pkg, ...body }),
+      });
+      const text = await res.text();
+      let json: Record<string, unknown>;
+      try {
+         json = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+         json = { text };
+      }
+      return { status: res.status, body: json };
    }
 
    async patchPackage(

@@ -32,6 +32,7 @@ import {
    recordContractCapture,
    recordIncompatibleDetected,
    recordKeyCheck,
+   recordBindRenamedEntries,
    recordManifestBindDegraded,
    recordQueryRoute,
    recordQueryRouteDuration,
@@ -40,6 +41,7 @@ import {
    recordUpstreamReadUnchecked,
    recordStoredColumnTypeMismatch,
    recordTableCollision,
+   recordNotRerooted,
    recordStorageTableRetained,
    recordChainedStorageBuild,
    recordConnectionDigestSkipped,
@@ -443,12 +445,16 @@ const EMISSIONS: Record<string, () => void> = {
    publisher_served_copy_bind_total: () => recordSourceBound(),
    publisher_materialization_manifest_bind_degraded_total: () =>
       recordManifestBindDegraded(),
+   publisher_materialization_bind_renamed_entries_total: () =>
+      recordBindRenamedEntries(1),
    publisher_materialization_duplicate_target_skipped_total: () =>
       recordDuplicateTargetSkipped(),
    publisher_materialization_shared_address_instructions_total: () =>
       recordSharedAddressInstructions(),
    publisher_materialization_table_collision_total: () =>
       recordTableCollision(),
+   publisher_materialization_not_rerooted_total: () =>
+      recordNotRerooted("storage"),
    publisher_materialization_drop_tables_total: () =>
       recordDropTables("success", "database", "reclaim"),
    publisher_materialization_scheduled_fires_total: () =>

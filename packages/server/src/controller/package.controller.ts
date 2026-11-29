@@ -522,8 +522,9 @@ export class PackageController {
    /**
     * `POST …/packages?dryRun=true`: what a publish of the tree at `location`
     * would answer, with nothing installed. A 200 is the package as it would
-    * load, with the `location` it came from and the `versionId` it would
-    * publish as. It carries no `latestVersion` or
+    * load, with the `location` it came from, the `versionId` it would
+    * publish as, and its build plan, serve verdicts and materialization
+    * summary. It carries no `latestVersion` or
     * `status`: those describe the package being served, which a dry run does
     * not change. Refused on a frozen server like a publish, since it still
     * downloads and loads the caller's content.
@@ -571,14 +572,23 @@ export class PackageController {
                describe: async (pkg, versionId) => {
                   // What a publish would build and serve (#7090): the
                   // verdicts, views checked, and the plan they come from.
-                  const serveVerdicts = await pkg.previewServeVerdicts();
+                  const mz = pkg.materialization();
+                  const serveVerdicts = await mz.previewServeVerdicts();
                   const buildPlan = pkg.getBuildPlan();
+                  // Each item as a publish would leave it, over the same
+                  // verdicts: the staged copy binds nothing, so none reads
+                  // as built or served from a table.
+                  const materializationSummary = mz.materializationSummary(
+                     undefined,
+                     serveVerdicts,
+                  );
                   return {
                      ...pkg.getPackageMetadata(),
                      location: bodyLocation,
                      ...(versionId !== undefined && { versionId }),
                      ...(buildPlan && { buildPlan }),
                      ...(serveVerdicts.length > 0 && { serveVerdicts }),
+                     ...(materializationSummary && { materializationSummary }),
                   };
                },
             },

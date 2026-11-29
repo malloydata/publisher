@@ -54,6 +54,7 @@ import {
    BadRequestError,
    ConnectionNotFoundError,
    ConnectionPoolExhaustedError,
+   noFreeDatabaseSessionMessage,
    TableNotFoundError,
    UnconfiguredConnectionError,
 } from "../errors";
@@ -1046,6 +1047,15 @@ const CATALOG_NOT_CREATED_YET =
    /creating a new DuckLake is explicitly disabled|DuckLake .*does not exist/i;
 
 /**
+ * Whether `error`, from a destination's lookup, says its catalog does not
+ * exist yet: no build has created it, and serving never creates one.
+ */
+export function isCatalogNotCreatedYet(error: unknown): boolean {
+   const message = error instanceof Error ? error.message : String(error);
+   return CATALOG_NOT_CREATED_YET.test(message);
+}
+
+/**
  * `base` for a compile that never runs SQL, such as the dry-run preview of a
  * stored source's views. Malloy learns a connection's dialect by looking the
  * connection up, and looking up a DuckLake destination attaches its catalog,
@@ -1270,7 +1280,7 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
                   "fewer concurrent queries on this connection, or raise PUBLISHER_POSTGRES_POOL_MAX",
             });
             throw new ConnectionPoolExhaustedError(
-               `Connection '${this.name}' has no free database session: this server opens at most ${max} at a time for it, and none came free within ${waitSeconds} s. Retry once fewer queries are running on this connection.`,
+               noFreeDatabaseSessionMessage(this.name, max, waitSeconds),
             );
          }
          throw err;

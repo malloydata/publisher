@@ -23,18 +23,20 @@
  * whose gate set it cannot prove is denied, so a wrong row is a denial, never
  * a leak.
  *
- * Pure: the switches are read once by the caller's shell (`gateSwitches()`
- * in `config.ts`) and passed in.
+ * Pure: the switches are an input. Every deployment passes the one
+ * constant {@link DEPLOYED_GATE_SWITCHES}; the frozen rows enumerate the
+ * other positions, so they stay pinned until the security review rewrites
+ * the table.
  *
  * Frozen until the security review: gated sources stay off
- * (`gateSwitches()` in `config.ts`), and no new leg, tier or kind
+ * ({@link DEPLOYED_GATE_SWITCHES}), and no new leg, tier or kind
  * may keep its gates, nor a row be loosened, without that review's sign-off.
  * Rows were loosened outside it by maintainer decision, for consistency,
  * ahead of the review: own-gate keeping keeps a source's own row-level gate (an
  * attributed row filter or lock, no inherited row filter) on the served leg for
- * a database `#(materialize)` table, as v1 database does, and for a `storage=`
- * table under exactly the same conditions, v1 `#@ persist` and `#(materialize)`
- * alike; and on the rollup leg for a database rollup whose base's gates are all
+ * a database `#(materialize)` table, as a database `#@ persist` table does,
+ * and for a `storage=` table under exactly the same conditions, `#@ persist`
+ * and `#(materialize)` alike; and on the rollup leg for a database rollup whose base's gates are all
  * its own and each proven exact on the rollup (every field a grain dimension),
  * which the gated-sources switch already admits. The review then covers that
  * consistent behaviour. The ungated-rows rule, a gated entry point over an
@@ -68,6 +70,22 @@ export const GATE_SWITCH_KEYS = {
    gatedSources: true,
 } as const satisfies Record<keyof GateSwitches, true>;
 
+/**
+ * The switches every deployment reads gate keeping under: neither is a
+ * setting. `materialize` has no off position. `gatedSources` is off, and its
+ * on path is not safe to re-enable as it stands: a security review found
+ * rollups and persisted views over a source with an inherited row filter skip
+ * that filter's bind proof. Re-enabling needs that fixed first, and the
+ * review's other preconditions met: the view leg refuses a gate field
+ * computed through a join, such a table requires a freshness window with live
+ * fallback, a destination overlapping a connection fails the load, and CI
+ * runs with this forced on.
+ */
+export const DEPLOYED_GATE_SWITCHES: GateSwitches = Object.freeze({
+   materialize: true,
+   gatedSources: false,
+});
+
 /** What a stored table holds, every kind the policy has a row for. */
 export const GATE_KINDS = [
    "persist",
@@ -87,11 +105,11 @@ export interface GatedTable {
    readonly kind: GateKind;
    readonly tier: GateTier;
    /**
-    * A v1 declaration (`#@ persist`), not a v2 one; for a rollup, one the
-    * rollup leg did not plan (a v1 `#@ preaggregate` line is planned as a
-    * variant too, so it is not `v1` here).
+    * Declared with `#@ persist`, not `#(materialize)` or `#(rollup)`; for a
+    * rollup, one the rollup leg planned no variant for (a `#@ preaggregate`
+    * line is planned as a variant too, so it is not one here).
     */
-   readonly v1: boolean;
+   readonly declaredByPersist: boolean;
    /**
     * For a `materialize` or `pair` table: its entry point's gate, as plan
     * classified it against the author's model. For a `rollup`: its base's
@@ -127,7 +145,7 @@ type Row = (t: GatedTable, s: GateSwitches) => boolean;
  * gate, keeps the gate.
  */
 const ROWS: Record<GateKind, Row> = {
-   // A v1 table is substituted by Malloy (database) or re-rooted by the
+   // A `#@ persist` table is substituted by Malloy (database) or re-rooted by the
    // served copy, which the router lets past a gate per leg. Either tier
    // keeps its source's own row-level gate under own-gate keeping.
    persist: (t) => persistKeepsGates(t),
@@ -138,7 +156,7 @@ const ROWS: Record<GateKind, Row> = {
    pair: (t, s) => materializedKeepsGates(t, s),
    // A `#(rollup)` rollup's variant redeclares its base with its gates in
    // an overlay of its declaring file, on either tier, proven on the
-   // rollup; under the gated-sources switch, any gate so proven. A v1
+   // rollup; under the gated-sources switch, any gate so proven. A
    // `#@ preaggregate` line read as one alike. A rollup no variant was
    // planned for keeps none.
    //
@@ -154,7 +172,7 @@ const ROWS: Record<GateKind, Row> = {
    // the whole query on the live entry point, and the rollup holds no row a
    // caller the lock admits would not see live.
    rollup: (t, s) =>
-      !t.v1 &&
+      !t.declaredByPersist &&
       t.baseGateProven === true &&
       (t.gate?.lockOnly === true || s.gatedSources || ownRowLevelGate(t)),
    // A persisted view's gate is decided at the router, per leg.
@@ -185,7 +203,7 @@ function materializedKeepsGates(t: GatedTable, s: GateSwitches): boolean {
 }
 
 function persistKeepsGates(t: GatedTable): boolean {
-   // Own-gate keeping for a v1 table, database (as since the v1 cutover) or
+   // Own-gate keeping for a `#@ persist` table, database or
    // `storage=` on the same conditions, the maintainer-approved exception made
    // ahead of the question-14 review. No switch is read.
    return ownRowLevelGate(t);
@@ -213,7 +231,7 @@ type GateLeg = (typeof GATE_LEGS)[number];
 /** What the router's caller adds to the switches. */
 interface LegGateContext {
    /**
-    * The v1 cutover's contracts at read: a served answer reading only
+    * Own-gate keeping's contracts at read: a served answer reading only
     * gate-keeping tables keeps the gates even with the gated-sources switch off
     * ({@link SERVING_GATE_CONTEXT}).
     */
@@ -335,8 +353,8 @@ export function gateColumnsExact(t: TableRead): boolean {
 }
 
 /**
- * Whether a table an answer read is a gate-keeping table: a database one (as
- * since the v1 cutover), a `storage=` one plan admitted past its own gate, or a
+ * Whether a table an answer read is a gate-keeping table: a database one, a
+ * `storage=` one plan admitted past its own gate, or a
  * `storage=` one that holds only ungated rows (the ungated-rows rule: a gated
  * entry point over an ungated stored source is served from its table on every
  * tier, the gate grafted and proven on the answer as on a database table).

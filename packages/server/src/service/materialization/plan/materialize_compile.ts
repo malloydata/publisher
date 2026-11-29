@@ -66,9 +66,8 @@ import {
    crossFileEntries,
    type ModelContext,
    planModelMaterialize,
-   materializedWithFreeParameter,
+   materializedUnbuiltReason,
    persistParentOf,
-   UNBUILT_PARENT,
    type MaterializeRefusal,
 } from "./materialize_plan";
 import { splitSourceID, type MaterializePlan } from "../domain/table_plans";
@@ -2285,22 +2284,22 @@ function chainOver(
          };
       }
       if (!parent || !generated) {
-         // A parent refused for an unbound parameter builds no table: its
-         // extension is refused, never built over the raw chain.
-         if (
-            materializedWithFreeParameter(
-               companion.modelDef as {
-                  contents?: unknown;
-                  sourceRegistry?: unknown;
-               },
-               candidate.sourceID,
-            )
-         ) {
+         // A parent refused for an unbound parameter, or an unkeyable
+         // build, builds no table: its extension is refused, never built
+         // over the raw chain.
+         const unbuiltWhy = materializedUnbuiltReason(
+            companion.modelDef as {
+               contents?: unknown;
+               sourceRegistry?: unknown;
+            },
+            candidate.sourceID,
+         );
+         if (unbuiltWhy !== undefined) {
             return {
                refuse: extensionRefusal(
                   plan,
                   splitSourceID(candidate.sourceID)?.name,
-                  UNBUILT_PARENT,
+                  unbuiltWhy,
                ),
             };
          }
@@ -2690,8 +2689,6 @@ const COMPANION_FAILURE_TEXT: Record<CompanionFailure["kind"], string> = {
    rollup: "Failed to plan or compile the generated #(rollup) companion",
    rollup_blanking:
       "A #(rollup) companion was not built: a `#@` line of the author's files could not be left out of it",
-   v1_build:
-      "The v1 build copy of a model could not be read or did not compile; its #@ persist sources are left out of the build plan",
    persist:
       "Failed to plan a model's #@ persist sources; the ones it declares are left out of the build plan",
 };

@@ -198,7 +198,7 @@ describe("computeServeVerdicts", () => {
       ]);
    });
 
-   it("reads a served-copy source from its fresh database table when its storage table is stale, and a rollup from its storage binding", () => {
+   it("reads a served-copy source, and a rollup, from its fresh database table when its storage table is stale", () => {
       const persisted = plan("orders");
       const rollup = plan("orders_rollup_1", { origin: "rollup" });
       const both = {
@@ -213,8 +213,8 @@ describe("computeServeVerdicts", () => {
       const verdicts = computeServeVerdicts(facts([persisted, rollup], both));
       expect(verdicts.map((v) => [v.sourceName, v.tier, v.verdict])).toEqual([
          ["orders", "database", "serves"],
-         // A rollup's leg reads its storage binding, stale or not.
-         ["orders_rollup_1", "storage", "live"],
+         // A rollup's leg reads the fresh twin, as the served copy does.
+         ["orders_rollup_1", "database", "serves"],
       ]);
       // A fresh storage table is still the one read.
       const [fresh] = computeServeVerdicts(

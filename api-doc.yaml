@@ -839,11 +839,16 @@ paths:
         bytes and last modification time, each null where the catalog does not
         record it. `method` says how the numbers were read; `rowCountBand`
         appears only where the row count is an estimate (Postgres
-        `reltuples`). Only a table has stats (on Postgres a partitioned table,
-        its partitions summed, or a materialized view too); a view, an index
-        or an external table answers `unsupported`. On DuckDB the row count
-        is counted, and that answer writes an access record with
-        `decision: "ungated"`. Metadata only: no field holds a row value. Answered for
+        `reltuples`; DuckLake where its catalog leaves deletes unaccounted).
+        Only a table has stats (on Postgres a partitioned table, its
+        partitions summed, or a materialized view too); a view, an index or
+        an external table answers `unsupported`. On DuckDB and MotherDuck the
+        row count is counted, and that answer writes an access record with
+        `decision: "ungated"`. A DuckLake connection reads its catalog's
+        metadata tables and never counts: `method` `catalog`, no access
+        record. Every stats read holds a query slot while it runs, a DuckLake
+        one included, since it loads the catalog's shared metadata database.
+        Metadata only: no field holds a row value. Answered for
         Postgres, BigQuery, DuckDB, MotherDuck, DuckLake and Snowflake
         connections; any other answers `status` `unsupported`. A `publisher`
         proxy connection forwards the request and relays the answer with
@@ -1338,11 +1343,16 @@ paths:
         bytes and last modification time, each null where the catalog does not
         record it. `method` says how the numbers were read; `rowCountBand`
         appears only where the row count is an estimate (Postgres
-        `reltuples`). Only a table has stats (on Postgres a partitioned table,
-        its partitions summed, or a materialized view too); a view, an index
-        or an external table answers `unsupported`. On DuckDB the row count
-        is counted, and that answer writes an access record with
-        `decision: "ungated"`. Metadata only: no field holds a row value. Answered for
+        `reltuples`; DuckLake where its catalog leaves deletes unaccounted).
+        Only a table has stats (on Postgres a partitioned table, its
+        partitions summed, or a materialized view too); a view, an index or
+        an external table answers `unsupported`. On DuckDB and MotherDuck the
+        row count is counted, and that answer writes an access record with
+        `decision: "ungated"`. A DuckLake connection reads its catalog's
+        metadata tables and never counts: `method` `catalog`, no access
+        record. Every stats read holds a query slot while it runs, a DuckLake
+        one included, since it loads the catalog's shared metadata database.
+        Metadata only: no field holds a row value. Answered for
         Postgres, BigQuery, DuckDB, MotherDuck, DuckLake and Snowflake
         connections; any other answers `status` `unsupported`. A `publisher`
         proxy connection forwards the request and relays the answer with
@@ -1689,7 +1699,12 @@ paths:
         424 refusal, or 200 with the package as it would load, its `warnings` included, plus the
         `location` it was loaded from. The 200 also carries what a publish would build and serve:
         the `buildPlan`, and `serveVerdicts`, each materialized source's serve verdict with each
-        stored source's named views compiled against a compile-only served copy (no table is built). The tree's `publisher.json`
+        stored source's named views compiled against a compile-only served copy (no table is built),
+        and `materializationSummary`, one line per materialized item as the publish would leave
+        it, in the shape a package's serving state carries. Since the dry run builds and binds
+        nothing, no item is `built` and none `serves`: each is `awaiting_build` (with `serves`
+        `after_build`, or `live` and the reason it would answer live), `not_buildable`, or
+        `refused` with its reason. The tree's `publisher.json`
         must declare a valid version, as a versioned publish requires (400
         `MANIFEST_VERSION_MISSING` or `MANIFEST_VERSION_INVALID`), and the 200 names it as
         `versionId`. Version lifecycle checks (a version that already exists, `latest`) are not
@@ -5226,7 +5241,8 @@ components:
         installed in place) whose tables this server builds itself.
         `published`: a published version, or a package whose tables a host's
         manifest bound. `simulated`: a package simulated materialization
-        serves, its tables predicted and never built; not produced yet.
+        serves, its tables predicted and never built, every query routed to
+        one answered from live.
         `draft` is reserved for a later release. A client must accept a value
         it does not know.
 
@@ -5250,22 +5266,52 @@ components:
       type: object
       description: >-
         One fact about an item's table, and how it is known. `basis` is
-        `exact` for a fact read off a table that exists; `predicted` and
-        `not_knowable_locally` are reserved for facts a later release
-        predicts without building.
+        `exact` for a fact read off a table that exists, or off column
+        metadata; `predicted` for one simulated materialization predicts
+        without building; `not_knowable_locally` for one that depends on what
+        only the host knows (its build times, limits, catalogs), for which
+        `value` says why.
       required: [fact, value, basis]
       properties:
         fact:
           type: string
           description: >-
             Which fact: `table` (the physical table a query reads, present
-            once built) or `builtAt` (when that table was built). An open
+            once built) or `builtAt` (when that table was built). Under
+            simulated materialization also `storedTypes`, `collation`,
+            `rowCount`, `bytes`, `keyUniqueness`, `freshness`, `limits`,
+            `sameCatalog`, `managed`, `buildCost` and `reuse`. An open
             string: a client must skip a fact it does not know.
         value:
           type: string
         basis:
           type: string
           enum: [exact, predicted, not_knowable_locally]
+        method:
+          type: string
+          description: >-
+            How the fact was obtained, where that is more than reading a
+            built table: `described` (the build SQL's output as the warehouse
+            describes it, never run), `declared` (the build source's declared
+            output), `catalog`, `estimated` or `counted` (the table stats
+            route's methods), `build_sql` (read off the build SQL without
+            running it), `aggregate` (one aggregate per key check: the
+            `COUNT(*)` of the rows the build's own check SQL finds, or, for a
+            `storage=` table's own key, `count()` against `count(distinct
+            key)` over the rows its build SQL selects; only counts come back),
+            `address` (the content address).
+            Metadata is read with the author's own credentials. An open
+            string.
+        band:
+          type: object
+          description: >-
+            Where a fact is approximate, its spread; an upper bound sets
+            only `high`.
+          properties:
+            low:
+              type: string
+            high:
+              type: string
 
     MaterializationItem:
       type: object
@@ -5301,6 +5347,13 @@ components:
             `sourceName@modelPath`, package-relative: the `BuildPlan.sources`
             key with its file URL read relative to the package, so it names no
             place the server keeps files.
+        sourceEntityId:
+          type: string
+          description: >-
+            The content address its table is built under: the key of a build
+            manifest's `entries` and `failures`, so a run's manifest can be
+            matched to its items. Absent for an item the plan never addressed
+            (a refused one).
         modelPath:
           type: string
           description: The package-relative model that declares it.
@@ -5388,6 +5441,13 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/MaterializationItem"
+        hiddenItems:
+          type: integer
+          description: >-
+            Set only on `GET …/packages/{packageName}/status`: the items
+            `items` leaves out because they are not on the package's
+            published surface, by the rule `MaterializationDigest.hiddenNotServed`
+            follows. Counted, never named; `counts` still counts them.
 
     MaterializationDigest:
       type: object
@@ -5937,6 +5997,18 @@ components:
             views checked as well.
           items:
             $ref: "#/components/schemas/ServeVerdict"
+        materializationSummary:
+          readOnly: true
+          $ref: "#/components/schemas/MaterializationSummary"
+          description: >-
+            Server-computed, read-only: each materialized item of the loaded
+            copy on the package's published surface, with its tier,
+            destination, state, whether queries are answered from it, and why
+            not, as a reload's response carries it. An item off that surface
+            is counted in `hiddenItems`, never named, as the `/status` digest
+            counts it. Recomputed on every read, like `serveVerdicts`. Absent
+            when the package materializes nothing or no copy is loaded.
+            `malloy-pub materialize --wait` prints it when a run settles.
 
     PackageStatusEntry:
       description: |
@@ -6028,8 +6100,9 @@ components:
             Set on a loaded copy that materializes anything: counts of its
             materialized items by state, and the ones not answered from a
             table, with reason codes. Recomputed at most every few seconds.
-            The full rows are on the reload response and `compile` at scope
-            `package` (`materializationSummary`).
+            The full rows are on the reload response, `compile` at scope
+            `package`, and `GET …/packages/{packageName}/status`
+            (`materializationSummary`).
 
     ServerStatusEnvironment:
       type: object
@@ -6202,10 +6275,12 @@ components:
           readOnly: true
           $ref: "#/components/schemas/MaterializationSummary"
           description: >-
-            Set only on the response of a reload (`?reload=true`), when the
-            package materializes anything: each materialized item, with its
-            tier, destination, state, whether queries are answered from it,
-            and why not. Ignored on create and update requests.
+            Set only on the response of a reload (`?reload=true`) or a dry-run
+            publish (`?dryRun=true`), when the package materializes anything:
+            each materialized item, with its tier, destination, state, whether
+            queries are answered from it, and why not. A dry run builds and
+            binds nothing, so none of its items is `built` or `serves`.
+            Ignored on create and update requests.
         warnings:
           type: array
           readOnly: true
@@ -9449,6 +9524,27 @@ components:
             author's own files with each stored source re-rooted on its
             table). An open string; absent
             otherwise.
+        mode:
+          $ref: "#/components/schemas/MaterializationMode"
+        tableSql:
+          type: string
+          description: >-
+            The SQL that reads the table that answered, in every mode. Under
+            simulated materialization it is what would have run, since the
+            table does not exist and the rows came from live. Given only in
+            the full response, beside the result's own `sql`: a
+            `compactJson` response carries no SQL, so it leaves this out.
+            Absent too when `kind` is `live`, or when the SQL could not be
+            prepared.
+        measuredOn:
+          type: string
+          enum: [table, live]
+          description: >-
+            What the query's rows, latency and cost were measured on: `table`,
+            the table that answered; `live`, the warehouse (a simulated
+            table, or a stored run that fell back to live). A latency or cost
+            measured on `live` is never the table's. Absent when `kind` is
+            `live`.
 
     QueryPathCandidate:
       type: object
@@ -10984,10 +11080,12 @@ components:
         rowCountBand:
           type: object
           description: |
-            Present only when `rowCount` is an estimate (Postgres): the spread
+            Present only when `rowCount` is an estimate. Postgres: the spread
             of the catalog's own estimates (`reltuples`, that value scaled to
             the table's current pages, and the statistics collector's live-row
-            count). It is not a confidence interval.
+            count). DuckLake, where its catalog leaves deletes unaccounted:
+            `high` is `rowCount`, which counts them as nothing, and `low` takes
+            off the most they could remove. It is not a confidence interval.
           required:
             - low
             - high
@@ -11001,11 +11099,11 @@ components:
         bytes:
           type: ["integer", "null"]
           format: int64
-          description: The table's stored bytes (Postgres, its total relation size with indexes and TOAST); null when not recorded.
+          description: The table's stored bytes (Postgres, its total relation size with indexes and TOAST; DuckLake, its live data and delete files); null when not recorded.
         lastModified:
           type: ["string", "null"]
           format: date-time
-          description: When the table's data last changed; null when the catalog does not record it.
+          description: When the table's data last changed; null when the catalog does not record it. On DuckLake, the latest snapshot that wrote or retired the table's storage (a compaction or a flush included); it may be null, or earlier than the true last write, after snapshot expiry.
 
     Column:
       type: object
@@ -11878,12 +11976,24 @@ components:
               upstream_unread,
               upstream_table_unusable,
               container_not_found,
+              bound_invocation_unkeyable,
+              address_unresolved,
             ]
           description: >-
             The bounded refusal reason; `message` says the specifics.
 
 
-            On every mechanism: `free_parameter`; a row-level gate the
+            On every mechanism: `free_parameter` (the source declares a
+            parameter left unbound: a source with one is never stored,
+            whether or not its rows read it); `bound_invocation_unkeyable`
+            (the source extends a bound invocation of a source that reads
+            the parameter it binds, `s(x is 50) extend { … }`, whose build
+            cannot be keyed: write it as a query source over the invocation,
+            `s(x is 50) -> { select: * } extend { … }`, which is stored);
+            `address_unresolved` (a run's own refusal of a source whose
+            build Malloy could not key, so its content address could not be
+            resolved, of any other shape: it alone is not built,
+            and the rest of the package is); a row-level gate the
             table could not keep, named by the gate's kind, `access_filter`
             for a row filter (`#(access_filter)`, any of the gates that
             refused it) and `authorize` for a lock (`#(authorize)`);
@@ -13514,6 +13624,15 @@ components:
             manifest travels without its build plan, and a consumer holding only
             the manifest otherwise cannot tell why it holds a table for a source
             that does not appear in the package.
+        mode:
+          type: string
+          enum: [simulated]
+          description: >-
+            `simulated`: an entry simulated materialization predicted, for a
+            table it never creates. Its address, physical name, schema and
+            contract are those a build would record, and `builtAt` is the
+            simulated build's time. Absent on an entry a build wrote. Never
+            stored, and never on a manifest a run commits.
         materializedTableId:
           type: string
           description: Echoes the caller-assigned id from the BuildInstruction.

@@ -11,7 +11,7 @@ import {
    deriveDatabaseServeBindings,
    holdStorageToContracts,
    kindFromPlan,
-   v1StoredColumnsOf,
+   persistStoredColumnsOf,
 } from "./bind";
 import type { BuildPlan, ManifestEntry } from "../domain/types";
 import { boundTablePath, buildVirtualMap } from "./bindings";
@@ -299,12 +299,12 @@ describe("deriveDatabaseServeBindings: v1 database #@ persist (the v1 cutover, G
          ...(args.v1 === false
             ? {}
             : {
-                 v1Schema: () => derived,
-                 notV1: (id: string) => id === VIEW,
+                 persistSchema: () => derived,
+                 notPersist: (id: string) => id === VIEW,
               }),
       });
 
-   it("binds nothing for a v1 source without the switch (no v1Schema)", () => {
+   it("binds nothing for a #@ persist source when the bind is given no persistSchema", () => {
       expect(derive({ v1: false })).toEqual([]);
    });
 
@@ -339,7 +339,7 @@ describe("deriveDatabaseServeBindings: v1 database #@ persist (the v1 cutover, G
    });
 });
 
-describe("v1StoredColumnsOf", () => {
+describe("persistStoredColumnsOf", () => {
    it("reads a query-shaped source's output columns, with the two corrections a v1 table needs", () => {
       const def = {
          dialect: "duckdb",
@@ -361,16 +361,18 @@ describe("v1StoredColumnsOf", () => {
             { name: "c", type: "table", join: "one", fields: [] },
          ],
       };
-      expect(v1StoredColumnsOf(def)).toEqual([
+      expect(persistStoredColumnsOf(def)).toEqual([
          { name: "region", type: "VARCHAR" },
          { name: "total", type: "DOUBLE" },
          { name: "by_status", type: 'STRUCT("status" VARCHAR)[]' },
       ]);
       // Off DuckDB a nest is stored as JSON, which no type: declares.
       expect(
-         v1StoredColumnsOf({ ...def, dialect: "postgres" })?.map((c) => c.name),
+         persistStoredColumnsOf({ ...def, dialect: "postgres" })?.map(
+            (c) => c.name,
+         ),
       ).toEqual(["region", "total"]);
-      expect(v1StoredColumnsOf(undefined)).toBeUndefined();
+      expect(persistStoredColumnsOf(undefined)).toBeUndefined();
    });
 });
 
@@ -430,6 +432,8 @@ describe("bindStorageEntries", () => {
             detail: "it reads a given",
          },
       ]);
+      // Every entry names a source the plan carries: none is renamed.
+      expect(bound.renamed).toBe(0);
    });
 
    it("declines everything when the plan's eligibility is unknown", () => {
@@ -655,6 +659,8 @@ describe("bindStorageEntries: an entry named after a source that left the plan",
       ).toEqual([["deals_base", ["deals_base@m"], expect.any(String)]]);
       expect(bound.bindings[0].tablePath).toContain("deals_t");
       expect(bound.otherDefinition).toEqual([]);
+      // Counted, so the rule's retirement can be read off the metric.
+      expect(bound.renamed).toBe(1);
    });
 
    it("still needs that source to be eligible", () => {
@@ -665,6 +671,8 @@ describe("bindStorageEntries: an entry named after a source that left the plan",
       expect(bound.declined.map((d) => [d.sourceName, d.reason])).toEqual([
          ["deals_base", "refused"],
       ]);
+      // Renamed, then refused: the rule still fired.
+      expect(bound.renamed).toBe(1);
    });
 
    it("binds it under every #@ persist source at its address the plan admits, declining only when none is", () => {
@@ -713,6 +721,8 @@ describe("bindStorageEntries: an entry named after a source that left the plan",
          ["deals_alpha", ["deals_alpha@m"], expect.stringContaining("deals_t")],
          ["deals_base", ["deals_base@m"], expect.stringContaining("deals_t")],
       ]);
+      // One entry, renamed once, however many holders it binds under.
+      expect(both.renamed).toBe(1);
       // Neither: declined, under the smallest.
       const neither = bindShared([], {
          "deals_alpha@m": "it reads a given",
@@ -739,6 +749,7 @@ describe("bindStorageEntries: an entry named after a source that left the plan",
          "gone",
          "gone",
       ]);
+      expect(bound.renamed).toBe(0);
    });
 });
 

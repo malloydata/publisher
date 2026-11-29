@@ -380,6 +380,17 @@ const manifestBindDegradedCounter = lazyCounter(
       "(build-side seed). A misconfiguration that breaks the source on a " +
       "case-folding engine (Snowflake); alertable.",
 );
+const bindRenamedEntriesCounter = lazyCounter(
+   "publisher_materialization_bind_renamed_entries_total",
+   "Manifest entries the bind read under another source's name: an entry " +
+      "named after a source that has left the plan, bound under each " +
+      "`#@ persist` source the plan holds at the entry's address (an " +
+      "extension that once only inherited `#@ persist` was planned at its " +
+      "base's address). Counted per entry per bind, so a rebind of an " +
+      "unchanged manifest counts again. While it stays at zero across a " +
+      "deployment, no manifest still needs the rename and the rule can be " +
+      "retired.",
+);
 const duplicateTargetSkipCounter = lazyCounter(
    "publisher_materialization_duplicate_target_skipped_total",
    "Sources skipped because the physical table they name was already built in " +
@@ -403,6 +414,15 @@ const tableCollisionCounter = lazyCounter(
       "addresses resolve to the table at serve time, so a query is answered " +
       "from another source's data. A wrong answer, not wasted work — page on " +
       "this one. Counted, then refused before any write.",
+);
+const notRerootedCounter = lazyCounter(
+   "publisher_materialization_not_rerooted_total",
+   "Bound materialized sources a model's served copy holds and does not " +
+      "re-root on their table, with no served-copy-not-served reason to say " +
+      "why (serve verdict reason `not_rerooted`). A Publisher defect, not an " +
+      "author mistake: queries on the source are answered live. Once per " +
+      "source per compile of a served copy that leaves it. Label: tier " +
+      "('database'|'storage').",
 );
 const dropTablesCounter = lazyCounter(
    "publisher_materialization_drop_tables_total",
@@ -803,6 +823,14 @@ export function recordManifestBindDegraded(): void {
    manifestBindDegradedCounter().add(1);
 }
 
+/**
+ * Record manifest entries the bind read under another source's name, because
+ * the source each names has left the plan. Nothing recorded for zero.
+ */
+export function recordBindRenamedEntries(count: number): void {
+   if (count > 0) bindRenamedEntriesCounter().add(count);
+}
+
 /** Record a best-effort physical-table drop, and why it was dropped. */
 export function recordDropTables(
    outcome: "success" | "failure",
@@ -951,6 +979,15 @@ export function recordUpstreamReadUnchecked(build: "chained" | "rollup"): void {
       build,
       outcome: "read_unchecked",
    });
+}
+
+/**
+ * Record a bound source the served copy left unserved for no named reason
+ * (see {@link notRerootedCounter}). Once per source per compile of a copy
+ * that leaves it.
+ */
+export function recordNotRerooted(tier: BuildTier): void {
+   notRerootedCounter().add(1, { tier });
 }
 
 /** Visible for tests. Drops cached instruments so a fresh MeterProvider can capture emissions. */

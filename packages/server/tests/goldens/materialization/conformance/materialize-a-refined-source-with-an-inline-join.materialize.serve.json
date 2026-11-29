@@ -80,8 +80,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "58628af49b4e48235c69d52e03ffa558cec96f5ed8cc67b5c1622215e2bf6909",
+          "tableSql": "SELECT \n   DATE_TRUNC('month', base.\"order_month\") as \"order_month\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"pkg__m__enriched__p0c36e3de\" as base\nGROUP BY 1\nORDER BY 1 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -236,8 +239,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "58628af49b4e48235c69d52e03ffa558cec96f5ed8cc67b5c1622215e2bf6909",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COUNT(1) as \"n\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"pkg__m__enriched__p0c36e3de\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },

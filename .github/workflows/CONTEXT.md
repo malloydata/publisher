@@ -344,7 +344,9 @@ main-thread check adds about ten minutes; the macOS and Windows legs run alongsi
 result because `main` usually moves between the nightly and a dispatch, so a green nightly on the
 release commit is rarely there to find. They restore no Actions cache (`restore_cache: false`), the
 rule for anything in front of a publish, and have no skip input: a release that cannot pass them
-waits for the fix. A release that must
+waits for the fix. Because they run only after a dispatch, and the hammer not at all, the
+release skill has you read the latest `cross-platform-nightly.yml` and `hammer-nightly.yml` runs first
+(`.claude/skills/publisher-release/SKILL.md`, step 3). A release that must
 ship while the check itself is known to be wrong is dispatched with
 `skip_main_thread_check=true`: the job still runs and passes with a warning, rather than being
 skipped, because a skipped job would also skip every job downstream of `prepare`.

@@ -29,6 +29,7 @@ import {
    assertBuildReadsNoCurrentTime,
    assertDatabasePersistNotAuthorizeGated,
    assertMaterializationEligible,
+   assertNoUnboundParameter,
    assertPlacementNamed,
    assertTierEligible,
    gateEnforcedAtRead,
@@ -683,6 +684,7 @@ function eligibilityOf(
    if (!rollup) {
       const err = refusalOf(() => {
          assertPlacementNamed(source);
+         assertNoUnboundParameter(source);
          if (declaresStorage) {
             assertTierEligible(source, true, ctx.gateInputs, annotationFields);
          } else if (ctx.database !== undefined) {

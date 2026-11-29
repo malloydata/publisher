@@ -80,12 +80,14 @@ function recordedAddresses(stem: string): Map<string, string> {
    return out;
 }
 
+/**
+ * The golden stem of a corpus model: `/`-separated on every platform, as
+ * {@link EDGES_THROUGH_AN_INHERITED_ONLY_JOIN} spells it.
+ */
 function stemOf(model: CorpusModel): string {
    const [, scenario, ...rest] = model.label.split("/");
-   return path.join(
-      "hammer",
-      scenario,
-      rest.join("__").replace(/\.malloy$/, ""),
+   return ["hammer", scenario, rest.join("__").replace(/\.malloy$/, "")].join(
+      "/",
    );
 }
 
@@ -133,11 +135,11 @@ function recordedPersistChains(): Map<string, RecordedChain> {
    for (const scenario of fs.readdirSync(hammer)) {
       for (const file of fs.readdirSync(path.join(hammer, scenario))) {
          if (!file.endsWith(".build.sql")) continue;
-         const stem = path.join(
+         const stem = [
             "hammer",
             scenario,
             file.replace(/\.build\.sql$/, ""),
-         );
+         ].join("/");
          const planFile = path.join(GOLDENS, `${stem}.plan.json`);
          const kinds =
             (
@@ -241,7 +243,7 @@ describe("#@ persist chained-build parity over the hammer corpus", () => {
                   }
                   compared++;
                   matched.add(`${stem} ${id}`);
-                  scenarios.add(Number(stem.split(path.sep)[1].split("-")[0]));
+                  scenarios.add(Number(stem.split("/")[1].split("-")[0]));
                   // Edges as a set: their order means nothing.
                   const reads = [...new Set(a.reads.map(norm))].sort();
                   const extra =

@@ -89,8 +89,11 @@
         },
         "servedBy": {
           "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "rollup",
           "tableId": "d670287e216cd08c509b60bdc2522c5aca3f578822c264f6556c51d147200323",
+          "tableSql": "SELECT \n   base.\"地域\" as \"地域\",\n   COALESCE(SUM(base.\"summe__partial\"),0) as \"summe\",\n   COALESCE(SUM(base.\"件数__partial\"),0) as \"件数\"\nFROM \"bestellungen__rollup______83ff97ff\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "database"
         },
         "warnings": []

@@ -408,7 +408,6 @@ function planTier(
       databaseFresh:
          databaseBound &&
          (facts.freshEntityIds?.has(source.sourceEntityId) ?? true),
-      servedCopy,
       servedCopyOnDatabase:
          servedCopy && facts.servedCopyOnDatabaseOnly?.(sourceID) === true,
       declaredStorage: !!source.annotationFields?.storage?.trim(),

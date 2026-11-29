@@ -91,6 +91,22 @@ describe("a package's materialization summary", () => {
          serves: "after_build",
       });
       expect(digest?.hiddenNotServed).toBe(2);
+
+      // The serving state's summary names what the digest names, with the
+      // rest counted, never named, and each planned item's content address.
+      const serving = mz.servingSummary(mz.serveVerdicts());
+      expect(serving?.items.map((item) => item.name)).toEqual([
+         "orders_public",
+      ]);
+      expect(serving?.hiddenItems).toBe(2);
+      expect(serving?.counts).toEqual(summary?.counts);
+      expect(serving?.items[0].sourceEntityId).toBe(
+         loaded.pkg.getBuildPlan()?.sources?.[
+            Object.keys(loaded.pkg.getBuildPlan()?.sources ?? {}).find((id) =>
+               id.startsWith("orders_public@"),
+            )!
+         ]?.sourceEntityId,
+      );
    });
 
    it("keeps the digest for a poll, and recomputes it when a run's outcome lands", async () => {
