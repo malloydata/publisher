@@ -69,6 +69,7 @@ import {
 import { ConnectionService } from "../service/connection_service";
 import {
    type ColumnCollations,
+   probeSelect,
    readColumnCollations,
    readTableStats,
    statsCountRows,
@@ -98,6 +99,7 @@ import {
 } from "../service/query_metadata";
 import type { Environment } from "../service/environment";
 import type { ConnectionAdmin } from "../service/environment_ports";
+import { registeredDialect } from "../service/materialization/domain/dialect";
 import { isStreamingConnection, streamSqlWithBudget } from "../stream_helpers";
 import {
    parseEnvironmentName,
@@ -271,6 +273,21 @@ function sqlRunFailure(
       statementRejection(error) ??
       new ConnectionError((error as Error).message)
    );
+}
+
+/**
+ * The statement the driver runs for a raw-SQL request. Malloy's Postgres
+ * driver returns each row's `row` column, because its compiled queries project
+ * one JSON column, so a caller's plain SELECT came back as rows of `undefined`
+ * (and the streaming byte count failed on them, answering 502). Wrapping it in
+ * `row_to_json` supplies that column ({@link probeSelect}). Trailing semicolons
+ * are dropped, and the statement sits on its own lines so a trailing `--`
+ * comment cannot swallow the closing parenthesis. Other dialects run it as
+ * sent.
+ */
+export function driverStatement(dialect: string, sql: string): string {
+   if (registeredDialect(dialect) !== "postgres") return sql;
+   return probeSelect(dialect, `\n${sql.replace(/[\s;]+$/, "")}\n`);
 }
 
 /**
@@ -1505,6 +1522,10 @@ export class ConnectionController {
       //
       // runWithQueryTimeout turns a hung query into a 504, and its signal is
       // passed as abortSignal so the driver call is actually cancelled.
+      const statement = driverStatement(
+         malloyConnection.dialectName,
+         sqlStatement,
+      );
       try {
          if (isStreamingConnection(malloyConnection)) {
             const streamed = await runWithQueryTimeout(async (signal) => {
@@ -1516,7 +1537,7 @@ export class ConnectionController {
                   return await metered(() =>
                      streamSqlWithBudget(
                         malloyConnection,
-                        sqlStatement,
+                        statement,
                         optionsWithSignal,
                         { maxRows, maxBytes },
                      ),
@@ -1550,7 +1571,7 @@ export class ConnectionController {
             };
             try {
                return await metered(() =>
-                  malloyConnection.runSQL(sqlStatement, optionsWithSignal),
+                  malloyConnection.runSQL(statement, optionsWithSignal),
                );
             } catch (error) {
                throw sqlRunFailure(

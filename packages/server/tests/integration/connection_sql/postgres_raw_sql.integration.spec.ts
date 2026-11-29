@@ -1,0 +1,123 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/// <reference types="bun-types" />
+import {
+   afterAll,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   setDefaultTimeout,
+} from "bun:test";
+import fs from "fs";
+import path from "path";
+import {
+   spawnServer,
+   tempDir,
+   type SpawnedServer,
+} from "../../harness/spawn_server";
+
+/**
+ * Raw SQL against a Postgres connection (`POST .../connections/{name}/sqlQuery`)
+ * returns the rows the database returned. Malloy's Postgres driver reads each
+ * row's `row` column, so the route wraps the caller's statement in
+ * `row_to_json`; without that every row came back `undefined` and the route
+ * answered 502.
+ *
+ * Opt-in: set PUBLISHER_TEST_POSTGRES_URL, e.g.
+ * `postgresql://postgres:pw@127.0.0.1:5432/postgres`.
+ */
+
+const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
+setDefaultTimeout(120_000);
+
+describe.skipIf(!url)("raw SQL on a Postgres connection", () => {
+   let server: SpawnedServer;
+   const dirs: { cleanup(): void }[] = [];
+
+   const run = async (sqlStatement: string) => {
+      const res = await fetch(
+         `${server.baseUrl}/api/v0/environments/e1/connections/pg/sqlQuery`,
+         {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ sqlStatement }),
+         },
+      );
+      const body = (await res.json()) as { data?: string };
+      return {
+         status: res.status,
+         rows: body.data
+            ? (JSON.parse(body.data) as { rows: unknown[] }).rows
+            : undefined,
+         body,
+      };
+   };
+
+   beforeAll(async () => {
+      const parsed = new URL(url!);
+      // An environment exists only while it has a package.
+      const pkg = tempDir("raw-sql-pkg-");
+      dirs.push(pkg);
+      fs.writeFileSync(
+         path.join(pkg.dir, "publisher.json"),
+         JSON.stringify({ name: "p", version: "1.0.0", description: "x" }),
+      );
+      server = await spawnServer({
+         config: {
+            frozenConfig: false,
+            environments: [
+               {
+                  name: "e1",
+                  packages: [{ name: "p", location: pkg.dir }],
+                  connections: [
+                     {
+                        name: "pg",
+                        type: "postgres",
+                        postgresConnection: {
+                           host: parsed.hostname,
+                           port: Number(parsed.port || 5432),
+                           userName: decodeURIComponent(parsed.username),
+                           password: decodeURIComponent(parsed.password),
+                           databaseName: parsed.pathname.slice(1) || "postgres",
+                        },
+                     },
+                  ],
+               },
+            ],
+         },
+      });
+      await server.waitUntilServing(120_000);
+   });
+
+   afterAll(async () => {
+      await server?.stop();
+      for (const d of dirs) d.cleanup();
+   });
+
+   it("returns the rows of a plain SELECT", async () => {
+      const out = await run(
+         `SELECT 1 AS x, 'é' AS s UNION ALL SELECT 2, 'b' ORDER BY x`,
+      );
+      expect(out.status).toBe(200);
+      expect(out.rows).toEqual([
+         { x: 1, s: "é" },
+         { x: 2, s: "b" },
+      ]);
+   });
+
+   it("returns the rows of a CTE that ends in a line comment", async () => {
+      const out = await run(
+         `WITH a AS (SELECT 3 AS y) SELECT y FROM a -- trailing note`,
+      );
+      expect(out.status).toBe(200);
+      expect(out.rows).toEqual([{ y: 3 }]);
+   });
+
+   it("drops a trailing semicolon", async () => {
+      const out = await run(`SELECT 4 AS z;  `);
+      expect(out.status).toBe(200);
+      expect(out.rows).toEqual([{ z: 4 }]);
+   });
+});
