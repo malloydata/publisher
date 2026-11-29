@@ -1436,7 +1436,7 @@ A `materializationSummary` is `{ mode, counts, items }`. `counts` has `built`, `
 | `modelPath`   | The model that declares it.                                                                                                                                                                                                                   |
 | `tier`        | `database` or `storage`, as the verdict judges it.                                                                                                                                                                                            |
 | `destination` | The storage destination's name, or the connection a database table is built on.                                                                                                                                                               |
-| `mode`        | `local` (an unversioned package this server builds in place) or `published` (a published version, or one whose tables a host bound). `simulated` is for a package [simulated materialization](#simulated-materialization-groundwork) serves, and is not produced yet; `draft` is reserved. |
+| `mode`        | `local` (an unversioned package this server builds in place) or `published` (a published version, or one whose tables a host bound). `simulated` for a package [simulated materialization](#simulated-materialization) serves, its tables predicted and never built; `draft` is reserved. |
 | `state`       | `built` (a table is bound), `awaiting_build` (valid, planned, nothing bound, and a build would make one), `not_buildable` (planned, but a build skips it here: `destination_missing`, `connection_cannot_hold_table`, `materialization_off`, `upstream_unread`, or `storage_mode` under `PERSIST_STORAGE_MODE=off`; under `write-only` a storage item is built and answered live, so it reads `awaiting_build`, then `built`, with `serves: live`), `refused` (valid, and the plan or the bind does not build or serve it here, for `reason`), or `failed` (this server's last build of it failed since the package loaded, until a build or a host's manifest binds a table at its address; an older table may still serve). |
 | `serves`      | How queries are answered right now: `serves` (from its bound table), `after_build` (nothing bound yet; live now, from its table once a build binds one), `live` (answered live, for `reason`, and a build alone does not change it; a failed item with nothing bound), or `not_judged` (a refused item, or a compile's draft).                                                                                                 |
 | `queries`     | What a query names to be answered from it: the source (a rollup's base), `source -> view`, or the named query.                                                                                                                               |
@@ -1983,18 +1983,105 @@ source: top_carriers_result is top_carriers
 
 A misspelled key on the query's `#@` line fails the load as on a source (`persist-unknown-key`). A persisted query that loads never refuses a build run.
 
-## Simulated materialization (groundwork)
+## Simulated materialization
 
-Simulated materialization is an authoring mode for a local watch-mode server: it will plan, simulate
-the build of, and serve through the real router every materialized source of the watched packages,
-over tables that are never created, with rows coming back live, so an author learns locally whether
-each materialization will build and will serve before publishing it. The design is
+Simulated materialization is an authoring mode for a local watch-mode server. For every package
+watch mode mounts in place, it plans every materialized source, simulates its build, binds what the
+build would produce and serves through the real router, over tables that are never created, with
+rows coming back live. An author learns locally, before publishing, what each table would be, whether
+each query would be answered from one, and what only the host can say. The design is
 [materialization-dev-experience-design.md](materialization-dev-experience-design.md#step-2-simulated-materialization).
+Start the server with `PUBLISHER_MATERIALIZE_SIMULATE=true` (or `--materialize-simulate`) and
+`--watch-env <environment>`. This release simulates **direct connections** (DuckDB, Postgres,
+BigQuery and the rest, read with your own credentials). Predicting a host's plan through a
+`publisher` proxy, and its DuckLake lake, comes later: those facts are `not_knowable_locally`.
 
-**What exists now is its guard, not the simulation.** `PUBLISHER_MATERIALIZE_SIMULATE=true` (or
-`--materialize-simulate`) turns the mode on, and today that only means the server makes no
-materialization write: nothing is built, so no package is served from a table and every query is
-answered live. The simulated plan, build, bind and path report come in a later release.
+**What a simulated build makes.** On each load, reload and save that compiles, the package's plan is
+compiled as a run compiles it and the run's instructions derived as an auto-run derives them, so each
+table has its real content address and physical name (never a `preview_` name). Then, for each table,
+everything a build makes but the data:
+
+- **the build SQL**, rendered over the database tables the run would build before it;
+- **the column schema**, from the build's own stored-type rules over the build SQL's output as the
+  warehouse describes it without running it (a `DESCRIBE`, or Postgres's `LIMIT 0`): a database
+  table as its `CREATE TABLE AS` would hold it, a `storage=` table as DuckDB would store it, each
+  declared `string`, `boolean` and `date` cast as the build casts it. When the warehouse cannot
+  describe the SQL, the build source's declared output is used, and the `storedTypes` fact says
+  `method: declared`;
+- **the column contract**, from the real contract writer, with each string column's collation read
+  off the build SQL (`WHERE false`) as a build's contract capture reads it;
+- **the key checks** a build records on its contract, predicted (below);
+- **a manifest entry** with `mode: "simulated"`, the real address and name, and `builtAt` set to the
+  simulated build's time.
+
+Nothing is written: no table, no ledger row, no run record, no manifest commit. The reads are the
+metadata reads a bind and a contract capture make, plus one aggregate per key check, on your own
+connections.
+
+**Binding and serving.** The simulated entries bind as a run's manifest does. Every read of a
+simulated table's columns (the bind's, a rebind from the catalog, a retry's) answers its prediction,
+so the bind holds each table to its contract as it would a built one, and the served copy re-roots
+onto the placeholder tables. A query routed to a simulated table is answered from live: the routed
+SQL is prepared, never run, and the query is governed again on the author's own source, with the
+same gates as live, and run there. It is not a failure: no warning, no failure metric, and no drift
+report. `servedFrom` stays the routed answer's, so it names the tier that would have answered.
+
+| Where | What says it is simulated |
+| --- | --- |
+| The path report | `path.servedBy.mode: "simulated"`, `measuredOn: "live"`, and `tableSql`, the SQL that would have read the table |
+| The materialization summary, `/status` digest and status entry | `mode: "simulated"`; each item's `table` and `builtAt` facts are `predicted` |
+| The access record | `mode: "simulated"` and `path.servedBy.mode`/`measuredOn` (never the SQL) |
+| The workload log | the record as above; its `served_from` column is null, so a simulated answer is never counted as a stored hit |
+| Query metrics | `malloy.materialization.mode: simulated`, `malloy.model.query.measured_on: live` beside `served_from` |
+
+`path.servedBy.tableSql` and `measuredOn` are given in every mode: on a server that builds, a stored
+answer is `measuredOn: "table"` and one that fell back to live `measuredOn: "live"`. A latency or cost
+measured on `live` is never the table's.
+
+**Facts.** Each summary item's `facts` say what a built table would supply, each with `basis`
+(`exact`, `predicted` or `not_knowable_locally`), `method`, and a `band` where approximate:
+
+| Fact | Basis | How |
+| --- | --- | --- |
+| `storedTypes` | `predicted` | the stored-type rules over the described build SQL (`method: described`), or the declared output (`declared`) |
+| `collation` | `exact` | read off the build SQL (`build_sql`); `not_knowable_locally` on a dialect whose collations are not read (Snowflake, MySQL, Trino, ...) |
+| `rowCount`, `bytes` | `predicted`, an upper bound | the table stats of the tables the build reads, summed; `not_knowable_locally` when it reads none Publisher can name (inline SQL) |
+| `keyUniqueness` | `predicted` | one aggregate per key check (`aggregate`) |
+| `buildCost` | `predicted`, an upper bound | the bytes the build reads |
+| `reuse` | `predicted` | the content address: no host table is visible locally, so a rebuild |
+| `freshness`, `limits`, `sameCatalog`, `managed` | `not_knowable_locally` | they depend on the host's build times, limits and connection configs |
+
+**Key checks are predicted, and only counts come back.** A served copy's pair leaves, and rollups
+whose join reads need a key unique, read verdicts only a build records. Simulation predicts each
+check a build of the table would run (a rollup's own key, its grain joins' keys, the query sources'
+keys, a pair table's leaf keys) by one aggregate over that check's own input: `SELECT COUNT(*)` of
+the rows the check finds, never a row it finds, so each check keeps its own rule for a NULL key. A
+`storage=` table's own key, which a build checks over the rows it stored, is predicted over the rows
+its build SQL selects, `count()` against `count(distinct key)`, so a NULL or repeated key fails. The
+verdicts are recorded on the predicted contract, so the bind reads them (the primary key and its
+column) as it reads a build's.
+
+**Watch mode.** A save that compiles re-runs the plan, the simulated build and the bind. A save that
+does not compile keeps the previous simulation serving, and the package is `stale: true` until a
+save compiles. Only packages watch mode mounts in place are simulated, and only the first watched
+environment recompiles on a save; a second is simulated at load and on `reload_package`. A
+published version plans as it does without simulation, and binds nothing. What simulation reads of
+the warehouse (column metadata, collations, stats, key counts) is cached in memory by table address,
+so a save reads only new tables; `reload_package` clears it, which is when a warehouse schema or
+permission change is seen, as it is for models.
+
+**Known gaps.**
+
+- **Denials.** The live answer is held to live's ceiling, since the served copy no longer answers. So
+  simulation can deny a query a served copy would answer. The live answer never bypasses a gate,
+  since gates apply at the entry point, but such a denial is a prediction the host may not repeat.
+- **Build SQL is `unvalidated`.** It is compiled and planned, never run, so a warehouse-side failure
+  (a permission, a dialect gap, a statement limit) first shows in a real build.
+- **Stored types are predicted.** A warehouse that answers a type the description does not name (a
+  DuckDB `sum` of integers is a 128-bit integer, which a build stores as `DECIMAL(38,0)`) can differ
+  from the prediction; every such type serves the same Malloy type.
+- **`persist.addressIncludesDestination` is read locally.** Hosted cells pin it `false`; a local
+  server with it on predicts addresses, physical names and reuse that differ from the host's.
 
 **The setting is a variable or a flag only.** A config file can travel between servers, so the file
 cannot turn it on: `materialize.simulate` in `publisher.config.json` is ignored, with a warning.
@@ -2049,12 +2136,6 @@ of the connection it proxies (`duckdb`, `ducklake`, `postgres`, ...), read from 
 and a dialect does not tell DuckDB from DuckLake. A `publisher` destination entry's type is not
 recorded yet: no destination connection is built for it, so the coming simulation reads the lake's
 type itself.
-
-**Coming next**, after the planner work in progress lands: planning a proxy's `storage=` source as
-the host would, the simulated build (build SQL, address, column schema, contract, a manifest entry
-with `mode: "simulated"`), binding it and serving through the real router with rows coming back
-live, `mode: "simulated"` on the summary, the `/status` digest and the path report, predicted
-key-uniqueness verdicts, and re-simulating on each save in watch mode.
 
 ## Standalone vs. hosted (control-plane) deployments
 

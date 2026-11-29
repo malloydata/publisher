@@ -1,6 +1,9 @@
 # Materialization developer experience (design)
 
-Status: decided 2026-11-28, not implemented; choices in [Decisions](#decisions-decided-2026-11-28).
+Status: decided 2026-11-28; choices in [Decisions](#decisions-decided-2026-11-28). Step 2's guard
+(part 7) and its core over direct connections (parts 1 to 6) are implemented; predicting a host
+through a `publisher` proxy and its DuckLake lake, and Steps 1, 3 and 4, are not. What works is in
+[materialization.md](materialization.md#simulated-materialization).
 One question is open: the database tier on a DuckLake branch. Phases and dependencies only, no
 estimates. Examples
 follow the authoring rule (#2065): `#(materialize)` for sources, `#@ persist` only for named queries
