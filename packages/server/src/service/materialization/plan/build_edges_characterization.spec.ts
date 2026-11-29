@@ -71,7 +71,7 @@ source: pr is pq extend { join_one: pz on pz.id = id join_one: pa on pa.id = id 
   measure: n is count()
 }
 `,
-      graphs: [["r__rollup__e__f6a01e57 <- pa, pb"], ["pa <-", "pb <-"]],
+      graphs: [["r__rollup__e <- pa, pb"], ["pa <-", "pb <-"]],
    },
    {
       name: "a persisted view over a join of two persisted sources",
@@ -84,6 +84,7 @@ source: pr is pq extend { join_one: pz on pz.id = id join_one: pa on pa.id = id 
       graphs: [["v__by_c__view <- pa, pb"], ["pa <-", "pb <-"]],
    },
    {
+      // current behaviour, not a requirement — see header
       name: "a #(materialize) chain over a #@ persist source",
       model: `${RAW}${PA}#(materialize) name="ma"
 source: ma is pa extend { where: id > 0 }
@@ -93,6 +94,7 @@ source: mb is ma extend { where: id > 1 }
       graphs: [["pa <-", "ma <- pa", "mb <- ma"], ["pa <-"]],
    },
    {
+      // current behaviour, not a requirement — see header
       name: "a #(materialize) over a #@ persist source joining another",
       model: `${RAW}${PA}${PB}#(materialize) name="ma"
 source: ma is pa extend { join_one: pb on pb.id = id
@@ -116,7 +118,7 @@ source: ma is pa extend { join_one: pb on pb.id = id
 `,
       graphs: [
          ["ext__by_c2__view <- pa"],
-         ["ext__rollup__c2__d1673570 <- pa"],
+         ["ext__rollup__c2 <- pa"],
          ["pa <-"],
       ],
    },
@@ -124,6 +126,17 @@ source: ma is pa extend { join_one: pb on pb.id = id
 
 /** `id` without its `@<file>` part. */
 const nameOf = (id: string) => id.split("@")[0];
+
+/**
+ * A rollup's generated name ends in `__<8 hex>`, a digest of its inputs. The
+ * graphs compare the name without it, so a change to what the digest hashes
+ * does not move this gate; that the suffix is there is asserted on its own.
+ */
+const ROLLUP_SUFFIX = /^(.+__rollup__.+)__[0-9a-f]{8}$/;
+const stableNameOf = (id: string) => {
+   const name = nameOf(id);
+   return ROLLUP_SUFFIX.exec(name)?.[1] ?? name;
+};
 
 describe("the wire build graph's edges, in the order the plan writes them", () => {
    const packages = tempBuildPlanPackages();
@@ -135,10 +148,19 @@ describe("the wire build graph's edges, in the order the plan writes them", () =
          const outcome = await computePackageBuildPlan(pkg);
          expect(Object.keys(outcome.plan?.refusedSources ?? {})).toEqual([]);
          expect(outcome.plan?.omittedSources ?? []).toEqual([]);
+         // Every rollup keeps its digest suffix, which the graphs leave out.
+         for (const graph of outcome.plan?.graphs ?? []) {
+            for (const node of graph.nodes.flat()) {
+               const name = nameOf(node.sourceID);
+               if (name.includes("__rollup__")) {
+                  expect(name).toMatch(ROLLUP_SUFFIX);
+               }
+            }
+         }
          const graphs = (outcome.plan?.graphs ?? []).map((graph) =>
             graph.nodes.flatMap((level) =>
                level.map((node) =>
-                  `${nameOf(node.sourceID)} <- ${node.dependsOn.map(nameOf).join(", ")}`.trimEnd(),
+                  `${stableNameOf(node.sourceID)} <- ${node.dependsOn.map(stableNameOf).join(", ")}`.trimEnd(),
                ),
             ),
          );
