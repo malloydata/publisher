@@ -1615,117 +1615,17 @@ describe("PackageController.addPackage with package versioning off or on", () =>
       );
    }
 
-   // logger.warn may already be a spy another spec left in place (health.spec
-   // never restores its own), and spying on it again returns that spy with the
-   // calls it holds; clear them so a test counts only its own.
-   const spyOnWarn = () => {
-      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
-      warn.mockClear();
-      return warn;
-   };
-
-   const offWarnings = (warn: { mock: { calls: unknown } }) =>
-      (warn.mock.calls as unknown as unknown[][]).filter(([message]) =>
-         String(message).includes("Package versioning is off"),
-      );
-
-   it("off: installs in place as before, whatever the tree declares, and warns", async () => {
-      // What every publish from a location did before versions, with the
-      // install's own arguments. The version service is never asked: off, a
-      // publisher.json's version is not read.
+   it("publishes a version even where PUBLISHER_PACKAGE_VERSIONING=off is still set", async () => {
+      // The retired setting is not read: nothing turns versioning off.
       versioning("off");
       const versions = versionsPublishing(installedPackage);
       const installPackage = sinon.stub().resolves(installedPackage);
-      const warn = spyOnWarn();
-      try {
-         await controllerWith(versions, installPackage).addPackage("env", {
-            name: "pkg",
-            location: "gs://bucket/pkg.zip",
-            manifestLocation: null,
-         });
-
-         expect(installPackage.calledOnce).toBe(true);
-         expect(installPackage.firstCall.args[0]).toBe("pkg");
-         expect(installPackage.firstCall.args[3]).toEqual({
-            update: { location: "gs://bucket/pkg.zip" },
-         });
-         expect(versions.publish.called).toBe(false);
-         const warned = offWarnings(warn);
-         expect(warned).toHaveLength(1);
-         expect(String(warned[0][0])).toContain("package pkg");
-         expect(String(warned[0][0])).toContain(
-            "PUBLISHER_PACKAGE_VERSIONING=on",
-         );
-         expect(warned[0][1]).toEqual({ packageName: "pkg" });
-      } finally {
-         warn.mockRestore();
-      }
-   });
-
-   it("off: warns once per package, not on every republish", async () => {
-      versioning("off");
-      const controller = controllerWith(
-         versionsPublishing(installedPackage),
-         sinon.stub().resolves(installedPackage),
-      );
-      const warn = spyOnWarn();
-      try {
-         for (const name of ["pkg", "pkg", "other", "pkg"]) {
-            await controller.addPackage("env", {
-               name,
-               location: `gs://bucket/${name}.zip`,
-            });
-         }
-         expect(
-            offWarnings(warn).map(
-               ([, meta]) => (meta as { packageName: string }).packageName,
-            ),
-         ).toEqual(["pkg", "other"]);
-      } finally {
-         warn.mockRestore();
-      }
-   });
-
-   it("off: refuses to replace a package that has published versions, naming the flag", async () => {
-      versioning("off");
-      const versions = {
-         ...versionsPublishing(installedPackage),
-         isVersioned: async () => true,
-      };
-      const installPackage = sinon.stub().resolves(installedPackage);
-      const refused = await controllerWith(versions, installPackage)
-         .addPackage("env", { name: "pkg", location: "/srv/pkg" })
-         .then(
-            () => undefined,
-            (err: unknown) => err,
-         );
-      expect(refused).toBeInstanceOf(PackageVersionError);
-      expect((refused as PackageVersionError).reason).toBe(
-         "PACKAGE_IS_VERSIONED",
-      );
-      expect((refused as Error).message).toContain(
-         "PUBLISHER_PACKAGE_VERSIONING=on",
-      );
+      await controllerWith(versions, installPackage).addPackage("env", {
+         name: "pkg",
+         location: "gs://bucket/pkg.zip",
+      });
+      expect(versions.publish.calledOnce).toBe(true);
       expect(installPackage.called).toBe(false);
-      expect(versions.publish.called).toBe(false);
-   });
-
-   it("on: publishes the tree as a version, never installing in place or warning", async () => {
-      versioningOn();
-      const versions = versionsPublishing(installedPackage);
-      const installPackage = sinon.stub().resolves(installedPackage);
-      const warn = spyOnWarn();
-      try {
-         await controllerWith(versions, installPackage).addPackage("env", {
-            name: "pkg",
-            location: "gs://bucket/pkg.zip",
-         });
-         expect(versions.publish.calledOnce).toBe(true);
-         expect(installPackage.called).toBe(false);
-         expect(offWarnings(warn)).toHaveLength(0);
-      } finally {
-         warn.mockRestore();
-      }
    });
 
    it("on: a tree that declares no version is refused with the version service's 400", async () => {
@@ -2033,14 +1933,14 @@ describe("PackageController.dryRunPackage", () => {
       expect(seen).toHaveLength(1);
    });
 
-   it("does not read a version when versioning is off", async () => {
+   it("reads a version even where PUBLISHER_PACKAGE_VERSIONING=off is still set", async () => {
       versioning("off");
       const { controller, seen } = controllerWith(
          async (options) => options.describe(loadedPackage, undefined),
          { versioned: true },
       );
       await controller.dryRunPackage("env", body);
-      expect(seen[0].readVersion).toBe(false);
+      expect(seen[0].readVersion).toBe(true);
    });
 
    it("classifies a failure without logging it, since the route logs it once", async () => {

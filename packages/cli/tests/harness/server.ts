@@ -24,8 +24,7 @@ export const TEST_ENV = "it-env";
 export const TEST_PKG = "persist-test";
 /**
  * A watched environment (`--watch-env`) serving its own copy of the fixture.
- * Package versioning is on by default, so `it-env`'s package is a published,
- * immutable version; a watched environment mounts its packages in place with
+ * `it-env`'s package is a published, immutable version; a watched environment mounts its packages in place with
  * no versions, the one place a schedule PATCH applies (it writes the copy's
  * publisher.json, which is why this is a copy and not the committed fixture).
  */
@@ -115,9 +114,6 @@ export async function startTestServer(): Promise<TestServer> {
       PUBLISHER_PORT: String(port),
       MCP_PORT: String(mcpPort),
       PUBLISHER_WATCH: TEST_WATCH_ENV,
-      // The default today; pinned so it-env's package stays a published
-      // version whatever the default becomes or the caller's env says.
-      PUBLISHER_PACKAGE_VERSIONING: "on",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

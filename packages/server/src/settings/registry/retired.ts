@@ -63,6 +63,14 @@ export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
       now: "it stays off until a security review: a stored table answers past a row-level gate only under its source's own gate",
    },
    {
+      // Never had a flag.
+      key: "packageVersioning",
+      env: ["PUBLISHER_PACKAGE_VERSIONING"],
+      flags: [],
+      file: "packageVersioning",
+      now: "a publish from a location always publishes the immutable version its publisher.json declares, and a missing or non-semver version is refused (400)",
+   },
+   {
       key: "materialization.schedulerMaxFiresPerTick",
       env: ["PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK"],
       flags: ["--materialization-scheduler-max-fires-per-tick"],

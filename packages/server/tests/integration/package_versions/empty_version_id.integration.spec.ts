@@ -5,8 +5,7 @@
 
 /**
  * An empty `versionId` (`?versionId=`, or `"versionId": ""` in a body) names
- * no version: a versioned package answers from its `latest`, and a package
- * with no versions answers as itself. Credible's router sends "" on API
+ * no version: a versioned package answers from its `latest`. Credible's router sends "" on API
  * calls, so on every route that reads a version, "" must answer exactly as
  * leaving it out does.
  *
@@ -16,9 +15,8 @@
  * (and one table), the report write, a materialization's create (body),
  * get, stop and delete, and the model query with the version in its URL.
  *
- * Two packages are probed: one with two published versions (`latest` is the
- * higher, 2.0.0), and one published with versioning off, so it has none. Each
- * package tree answers its own number from its model, report titles, notebook,
+ * The package probed has two published versions (`latest` is the higher,
+ * 2.0.0). Each package tree answers its own number from its model, report titles, notebook,
  * skills and agent, so an answer proves which tree served it. A route's
  * answer with "" is compared to its answer with nothing, status and body.
  */
@@ -28,33 +26,15 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { RestE2EEnv, startRestE2E } from "../../harness/rest_e2e";
-import { installVariables } from "../../../src/test_helpers/settings_env";
 
 const ENV_NAME = "empty-version-id-env";
-const FLAG = "PUBLISHER_PACKAGE_VERSIONING";
 const VERSIONED = "versioned";
-const PLAIN = "plain";
 const TERMINAL = ["MANIFEST_FILE_READY", "FAILED", "CANCELLED"];
 const JSON_HEADERS = { "content-type": "application/json" };
 
 let env: (RestE2EEnv & { stop(): Promise<void> }) | undefined;
 let baseUrl = "";
 let root = "";
-/** The variables this suite sets, installed over the process's own settings. */
-const variables: Record<string, string | undefined> = {};
-let restoreSettings: (() => void) | undefined;
-
-/** Give the in-process server `name` at `value`, or unset, as a restart with it would. */
-function setVariable(name: string, value: string | undefined): void {
-   variables[name] = value;
-   restoreSettings?.();
-   restoreSettings = installVariables(variables);
-}
-
-function setFlag(value: string | undefined): void {
-   setVariable(FLAG, value);
-}
-
 /**
  * One package tree whose every surface names `answer`, with a persisted
  * source so the package can be materialized.
@@ -323,7 +303,6 @@ function builtSources(run: Run): unknown[] {
 interface Kind {
    title: string;
    pkg: string;
-   flag: string | undefined;
    /** The number the tree that "" (and nothing) should reach answers. */
    n: number;
    /** The version a run of that tree records in its metadata, if any. */
@@ -334,16 +313,8 @@ const KINDS: Kind[] = [
    {
       title: "a versioned package (latest is 2.0.0 of 1.0.0 and 2.0.0)",
       pkg: VERSIONED,
-      flag: "on",
       n: 2,
       runVersion: { versionId: "2.0.0", scope: "package" },
-   },
-   {
-      title: "a package with no versions, versioning off",
-      pkg: PLAIN,
-      flag: undefined,
-      n: 0,
-      runVersion: {},
    },
 ];
 
@@ -365,19 +336,7 @@ describe("an empty versionId answers as no versionId", () => {
       });
       expect(created.status).toBeLessThan(300);
 
-      // Off: installed in place, with no versions.
-      setFlag("off");
-      const plain = await publish(
-         PLAIN,
-         writePackage(path.join(root, "plain"), { name: PLAIN }, 0),
-      );
-      expect(plain.status).toBe(200);
-      expect(((await plain.json()) as { versionId?: unknown }).versionId).toBe(
-         undefined,
-      );
-
-      // On: two published versions, the later one latest.
-      setFlag("on");
+      // Two published versions, the later one latest.
       for (const [version, answer] of [
          ["1.0.0", 1],
          ["2.0.0", 2],
@@ -395,7 +354,6 @@ describe("an empty versionId answers as no versionId", () => {
             version,
          );
       }
-      setFlag("off");
    }, 180_000);
 
    afterAll(async () => {
@@ -404,7 +362,6 @@ describe("an empty versionId answers as no versionId", () => {
       }).catch(() => undefined);
       await env?.stop();
       fs.rmSync(root, { recursive: true, force: true });
-      restoreSettings?.();
    });
 
    for (const kind of KINDS) {
@@ -413,14 +370,11 @@ describe("an empty versionId answers as no versionId", () => {
          let built: Run;
 
          beforeAll(async () => {
-            setFlag(kind.flag);
             const created = await createRun(kind.pkg, {});
             expect(created.status).toBe(201);
             built = await settle(kind.pkg, created.run.id);
             expect(built.status).toBe("MANIFEST_FILE_READY");
          }, 180_000);
-
-         afterAll(() => setFlag("off"));
 
          it("answers each report, notebook cell, skill, agent and connection-table read the same with versionId= as with none", async () => {
             await expectEmptyReadsAsNone(kind.pkg, kind.n);
@@ -568,8 +522,7 @@ describe("an empty versionId answers as no versionId", () => {
          );
 
       it("refuses a write to a versioned package the same with ?versionId= as with none, and writes nothing", async () => {
-         setFlag("on");
-         try {
+         {
             const source = report("Written");
             const none = await put(VERSIONED, "none.malloy", "", { source });
             expect(none.status).toBe(409);
@@ -589,45 +542,7 @@ describe("an empty versionId answers as no versionId", () => {
                "dashboards/overview.malloy",
                "notes.malloynb",
             ]);
-         } finally {
-            setFlag("off");
          }
-      });
-
-      it("answers a report write to a package with no versions the same with ?versionId= as with none", async () => {
-         // PLAIN is published from a location, so both writes are refused (409):
-         // a reload fetches it again and would discard the report. What this
-         // pins is that an empty versionId reads exactly as none.
-         const results: Record<string, unknown> = {};
-         for (const [label, stem, q] of [
-            ["none", "written_with_none", ""],
-            ["empty", "written_with_empty", "?versionId="],
-         ] as const) {
-            const file = `${stem}.malloy`;
-            const created = await put(PLAIN, file, q, {
-               source: report("First"),
-            });
-            const hash = (created.body as { contentHash?: string }).contentHash;
-            const replaced = await put(PLAIN, file, q, {
-               source: report("Second"),
-               expectedHash: hash,
-            });
-            const served = await answerOf(
-               await fetch(`${pkgApi(PLAIN)}/reports/written/${file}${q}`),
-            );
-            // The file's name is the one thing the two writes differ in.
-            results[label] = JSON.parse(
-               JSON.stringify({ created, replaced, served }).replaceAll(
-                  stem,
-                  "<stem>",
-               ),
-            );
-         }
-         expect(results.empty).toEqual(results.none);
-         expect(results.none).toMatchObject({
-            created: { status: 409 },
-            replaced: { status: 409 },
-         });
       });
    });
 });

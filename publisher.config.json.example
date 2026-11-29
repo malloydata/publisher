@@ -7,7 +7,6 @@
   "rateLimit": 0,
   "frameAncestors": "'self'",
   "callerHeader": "x-publisher-caller",
-  "packageVersioning": "on",
   "versionPromotion": "on-publish",
   "packageInlineFields": "on",
   "modelPage": "explorer",

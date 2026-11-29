@@ -10,7 +10,6 @@ import { normalizeModelPath } from "../constants";
 import {
    getVersionPromotionMode,
    isPackageInlineFieldsEnabled,
-   isVersioningEnabled,
 } from "../config";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import type { HeaderSetter } from "../filter_deprecation";
@@ -81,19 +80,6 @@ function reloadedSummary(pkg: Package): {
 export type PackageReloadMode = "in-place" | "reinstalled" | "unchanged";
 
 /**
- * Say, on a publish from a location with package versioning off, that the
- * package is installed in place as before versions, and that versions will be
- * required. PackageController says it once per package (see
- * warnedVersioningOff), so a package republished routinely does not repeat it.
- */
-export function warnVersioningOff(packageName: string): void {
-   logger.warn(
-      `Package versioning is off, so package ${packageName} is installed in place, replacing the previous publish, as before versions. Versions will be required in a future release: set PUBLISHER_PACKAGE_VERSIONING=on and give publisher.json a semantic "version" (such as "1.0.0") to publish immutable versions.`,
-      { packageName },
-   );
-}
-
-/**
  * Say, on a `PATCH …/packages/{pkg}` to a package with published versions,
  * that the route is deprecated and what replaces it. It keeps working so that
  * callers which predate versions do not break. PackageController says it once
@@ -127,8 +113,6 @@ export function setPackagePatchDeprecationHeaders(res: HeaderSetter): void {
 export class PackageController {
    private environmentStore: PackageAdmin;
    private retrieval: RetrievalService;
-   /** Packages (`env/pkg`) already warned that versioning is off, this run. */
-   private warnedVersioningOff = new Set<string>();
    /** Packages with versions (`env/pkg`) already warned that their PATCH is deprecated, this run. */
    private warnedPackagePatch = new Set<string>();
 
@@ -523,8 +507,8 @@ export class PackageController {
    /**
     * `POST …/packages?dryRun=true`: what a publish of the tree at `location`
     * would answer, with nothing installed. A 200 is the package as it would
-    * load, with the `location` it came from and, with versioning on, the
-    * `versionId` it would publish as. It carries no `latestVersion` or
+    * load, with the `location` it came from and the `versionId` it would
+    * publish as. It carries no `latestVersion` or
     * `status`: those describe the package being served, which a dry run does
     * not change. Refused on a frozen server like a publish, since it still
     * downloads and loads the caller's content.
@@ -550,9 +534,7 @@ export class PackageController {
          parseEnvironmentName(environmentName),
          false,
       );
-      const versioned = Boolean(
-         environment.getVersionService() && isVersioningEnabled(),
-      );
+      const versioned = Boolean(environment.getVersionService());
       // The request's own fields, refused as a versioned publish refuses them.
       if (versioned) versionedPublishFields(body);
       const started = performance.now();
@@ -638,13 +620,13 @@ export class PackageController {
       // surface. (At startup/reload we fail safe and only warn — see
       // Package.loadViaWorker.) The rollback differs by path so a rejected
       // publish never destroys user content:
-      //   - location, versioning on: a published version. Its tree was
-      //     downloaded into a fresh folder and the checks run before it is
-      //     recorded, so a failure removes only that download.
-      //   - location, versioning off: the tree was just downloaded into a
-      //     fresh canonical, so validation runs inside installPackage's swap
-      //     window and a failure wipes that download (the existing rollback)
-      //     — nothing pre-existing to lose.
+      //   - location: a published version. Its tree was downloaded into a
+      //     fresh folder and the checks run before it is recorded, so a
+      //     failure removes only that download.
+      //   - location, on an environment with no version rules bound: the
+      //     tree was just downloaded into a fresh canonical, so validation
+      //     runs inside installPackage's swap window and a failure wipes that
+      //     download — nothing pre-existing to lose.
       //   - no-location: addPackage registered a *pre-existing* user directory,
       //     so we validate after the fact and `unloadPackage` (evict from
       //     memory, keep the files) rather than delete it.
@@ -662,10 +644,10 @@ export class PackageController {
                   bodyLocation,
                   stagingPath,
                );
-            // Versioning on: the tree is published as the immutable version
-            // its publisher.json declares, and one that declares none is
-            // refused (400).
-            if (versions && isVersioningEnabled()) {
+            // The tree is published as the immutable version its
+            // publisher.json declares, and one that declares none is refused
+            // (400).
+            if (versions) {
                return await this.publishVersion(
                   versions,
                   packageName,
@@ -674,21 +656,8 @@ export class PackageController {
                   body,
                );
             }
-            // Versioning off (PUBLISHER_PACKAGE_VERSIONING=off): installed in
-            // place, as every publish from a location was before versions,
-            // whatever its publisher.json declares. Versions already published
-            // are not replaced.
-            if (versions && (await versions.isVersioned(packageName))) {
-               throw new PackageVersionError(
-                  "PACKAGE_IS_VERSIONED",
-                  `Package ${packageName} has published versions, which are immutable, and package versioning is off, so this publish would replace them. Set PUBLISHER_PACKAGE_VERSIONING=on to publish a new version.`,
-               );
-            }
-            const warnKey = `${environmentName}/${packageName}`;
-            if (!this.warnedVersioningOff.has(warnKey)) {
-               this.warnedVersioningOff.add(warnKey);
-               warnVersioningOff(packageName);
-            }
+            // No version rules bound (an environment that never reached the
+            // store): installed in place.
             result = await environment.installPackage(
                packageName,
                download,

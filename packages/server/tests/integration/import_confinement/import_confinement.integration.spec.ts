@@ -16,7 +16,7 @@
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import fs from "fs";
 import http from "http";
 import os from "os";
@@ -26,7 +26,6 @@ import {
    parseEnvironmentName,
    parsePackageName,
 } from "../../../src/service/identity";
-import { installVariables } from "../../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../../src/test_helpers/temp_package";
 import {
    linkTextKeptVerbatim,
@@ -36,19 +35,12 @@ import { IMPORT_OUTSIDE_PACKAGE_MESSAGE } from "../../../src/utils";
 import { pollFor, TERMINAL_STATUSES } from "../materialization/polling";
 
 const ENV_NAME = "import-confinement-env";
-const FLAG = "PUBLISHER_PACKAGE_VERSIONING";
 
 let env: (RestE2EEnv & { stop(): Promise<void> }) | undefined;
 let baseUrl = "";
 let root = "";
 let mcpServer: http.Server | undefined;
 let mcpClient: Client | undefined;
-let restoreSettings: (() => void) | undefined;
-
-function versioning(value: "on" | "off"): void {
-   restoreSettings?.();
-   restoreSettings = installVariables({ [FLAG]: value });
-}
 
 const SECRET = `source: secret is duckdb.sql("SELECT 7 AS answer")\n`;
 const BASE = `source: numbers is duckdb.sql("SELECT 1 AS answer")\n`;
@@ -57,7 +49,7 @@ const BASE = `source: numbers is duckdb.sql("SELECT 1 AS answer")\n`;
 function writePackage(
    folder: string,
    files: Record<string, string>,
-   manifest: Record<string, unknown> = { name: folder },
+   manifest: Record<string, unknown> = { name: folder, version: "1.0.0" },
 ): string {
    const dir = path.join(root, folder);
    fs.rmSync(dir, { recursive: true, force: true });
@@ -139,7 +131,6 @@ function withoutPaths(text: string, ...paths: string[]): string {
 }
 
 beforeAll(async () => {
-   versioning("off");
    root = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), "import-confinement-")),
    );
@@ -168,8 +159,6 @@ beforeAll(async () => {
    );
 }, 180_000);
 
-afterEach(() => versioning("off"));
-
 afterAll(async () => {
    await mcpClient?.close().catch(() => undefined);
    mcpServer?.closeAllConnections?.();
@@ -181,10 +170,9 @@ afterAll(async () => {
    }).catch(() => undefined);
    await env?.stop();
    fs.rmSync(root, { recursive: true, force: true });
-   restoreSettings?.();
 });
 
-describe("versioning off: a sibling package", () => {
+describe("a sibling package", () => {
    beforeAll(async () => {
       expect(
          await publish(
@@ -306,33 +294,10 @@ describe("versioning off: a sibling package", () => {
          fs.rmSync(link);
       }
    });
-
-   it("refuses the escape on a reload, and keeps serving the model compiled before it", async () => {
-      // A reload of a package published from a location reads it again.
-      const added = path.join(root, "escaper", "late.malloy");
-      fs.writeFileSync(
-         added,
-         `import "../sibling/x.malloy"\nsource: s is secret\n`,
-      );
-      try {
-         const res = await fetch(api(`/escaper?reload=true`));
-         expectRefusedImport({ status: res.status, text: await res.text() });
-         expect(
-            await answerOf(
-               "escaper",
-               "ok.malloy",
-               "run: numbers -> { select: answer }",
-            ),
-         ).toBe(1);
-      } finally {
-         fs.rmSync(added);
-      }
-   });
 });
 
-describe("versioning on: beside the version root", () => {
+describe("beside the version root", () => {
    it("refuses a ../ out of the version root into the package's own directory", async () => {
-      versioning("on");
       const v1 = writePackage(
          "versioned",
          { "ok.malloy": BASE },
@@ -889,32 +854,6 @@ describe("a path that goes out of the package and comes back", () => {
          else expect(probe[0]).toContain("d.csv");
       });
    }
-});
-
-describe("a publish whose manifest update fails after the install committed", () => {
-   it("answers 200, serves, and records the location", async () => {
-      // A manifest naming another package, so the install rewrites it, and
-      // read-only, so that rewrite fails after the swap.
-      const dir = writePackage(
-         "ropub",
-         { "ok.malloy": BASE },
-         { name: "other" },
-      );
-      fs.chmodSync(path.join(dir, "publisher.json"), 0o444);
-      const published = await publishing("ropub", dir);
-      expect(published.status).toBe(200);
-      expect(
-         await answerOf(
-            "ropub",
-            "ok.malloy",
-            "run: numbers -> { select: answer }",
-         ),
-      ).toBe(1);
-      const pkg = (await (await fetch(api("/ropub"))).json()) as {
-         location?: string;
-      };
-      expect(pkg.location).toBe(dir);
-   });
 });
 
 describe("the remaining lookups through an author's link answer the same whatever it leads to", () => {

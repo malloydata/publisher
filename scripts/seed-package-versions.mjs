@@ -7,8 +7,7 @@
  *
  *   node scripts/seed-package-versions.mjs [--base http://localhost:4000] [--env demo] [--reset]
  *
- * The server must publish versions, as it does unless started with
- * `PUBLISHER_PACKAGE_VERSIONING=off` (promotion `on-publish`, the default).
+ * The server must promote on publish (`on-publish`, the default).
  * It must be on this machine (`--base` a loopback address): the script
  * deletes and recreates an environment.
  *
@@ -227,13 +226,7 @@ async function main() {
       );
       process.exit(1);
    }
-   const status = await waitForServing();
-   if (status.packageVersioning !== "on") {
-      console.error(
-         `${BASE} has packageVersioning=${status.packageVersioning}; restart it without PUBLISHER_PACKAGE_VERSIONING=off.`,
-      );
-      process.exit(1);
-   }
+   await waitForServing();
 
    // Start clean, but never over an environment it was not told it may
    // delete: one that exists, or one it cannot tell is absent, is deleted

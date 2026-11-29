@@ -21,6 +21,15 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — (BREAKING) package versioning is always on: `packageVersioning` and the `/status` field are removed
+
+A publish from a location always publishes the immutable version its `publisher.json` declares, as it has by default since versions shipped. `packageVersioning` (`PUBLISHER_PACKAGE_VERSIONING`), the transition setting that could turn that off and install a package in place instead, is gone ([#1381](https://github.com/malloydata/publisher/issues/1381)).
+
+- **Give every package a semantic `version`** in its `publisher.json` (such as `"1.0.0"`), and bump it for every release. A publish whose `publisher.json` has no `version` is refused with 400 `MANIFEST_VERSION_MISSING`, one that is not a semantic version with 400 `MANIFEST_VERSION_INVALID`, and a configured package without one fails to load (its error is in `/status`).
+- **Remove `PUBLISHER_PACKAGE_VERSIONING`** from the environment and `packageVersioning` from `publisher.config.json`. A server that still sets either starts, and logs a warning that it is ignored; `off` no longer does anything.
+- **`GET /status` no longer has `packageVersioning`.** A client that read it to tell whether a server publishes versions can assume every server of this release does. A client generated from the old `api-doc.yaml` reads the field as absent.
+- A watched environment (`--watch-env`) is unchanged: it mounts its packages in place, with no versions. A package an earlier release installed in place with versioning off keeps serving as it was; its next publish from a location publishes a version.
+
 ## [Unreleased] — three dead settings removed
 
 `retrieval.egress.preset` and `retrieval.indexing.maxEntities` are gone from the settings. Neither did anything: nothing has read `egress.preset` since `#(index)` alone came to decide whether a dimension's values reach the embedding provider and the LLM, and the search index has had no entity cap for `maxEntities` to set since an earlier release. A deployment that still sets one keeps starting, with a startup warning for each name it sets. Remove `PUBLISHER_RETRIEVAL_EGRESS_PRESET`, the `--retrieval-egress-preset` flag, and the `retrieval.egress` and `retrieval.indexing` blocks of `publisher.config.json`. To keep `#(index)` values on the machine, set `retrieval.dimensionValues.enabled` to `false`.

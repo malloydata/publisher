@@ -46,7 +46,6 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    callerHeader: "PUBLISHER_CALLER_HEADER",
    packageInlineFields: "PUBLISHER_PACKAGE_INLINE_FIELDS",
    modelPage: "PUBLISHER_MODEL_PAGE",
-   packageVersioning: "PUBLISHER_PACKAGE_VERSIONING",
    versionPromotion: "PUBLISHER_VERSION_PROMOTION",
    root: "PUBLISHER_ROOT",
    config: "PUBLISHER_CONFIG",
@@ -262,8 +261,7 @@ describe("the registry", () => {
          );
       // The baseline is this process's own variables without today's names,
       // so the comparison isolates them: a derived name the runner sets for
-      // every suite (bunfig.toml preloads PUBLISHER_PACKAGE_VERSIONING=on) is
-      // in both loads.
+      // every suite is in both loads.
       const previous = install(
          Object.fromEntries(
             Object.entries(process.env).filter(
@@ -523,6 +521,28 @@ describe("flags", () => {
          expect(load({}, { PUBLISHER_RETRIEVAL_EGRESS_PRESET: "" })).toEqual(
             [],
          );
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("warns that packageVersioning is ignored, by each name, without failing", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      const file = path.join(dir, "publisher.config.json");
+      try {
+         fs.writeFileSync(file, JSON.stringify({ packageVersioning: "off" }));
+         const loaded = Settings.load({
+            argv: [],
+            // Not a value it ever took: a retired name is not validated.
+            env: { PUBLISHER_PACKAGE_VERSIONING: "true" },
+            cwd: dir,
+         });
+         const why =
+            "is ignored: packageVersioning was removed, and a publish from a location always publishes the immutable version its publisher.json declares, and a missing or non-semver version is refused (400) (see the release notes).";
+         expect(loaded.warnings.map((warning) => warning.message)).toEqual([
+            `PUBLISHER_PACKAGE_VERSIONING ${why}`,
+            `"packageVersioning" in ${file} ${why}`,
+         ]);
       } finally {
          fs.rmSync(dir, { recursive: true, force: true });
       }
@@ -933,7 +953,6 @@ describe("step 2: the derived names", () => {
       // No secrets, but the design gives them no flag: the flag their key
       // would derive is unknown, and the setting keeps its default.
       const noFlag: Array<[SettingKey, string, string, string]> = [
-         ["packageVersioning", "--package-versioning", "off", "on"],
          ["packageInlineFields", "--package-inline-fields", "off", "on"],
          ["modelPage", "--model-page", "viewer", "explorer"],
       ];

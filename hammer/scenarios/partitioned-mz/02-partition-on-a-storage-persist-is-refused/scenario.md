@@ -23,7 +23,6 @@ layout must not publish today with silently none.
 
 ## Publisher
 
-- PUBLISHER_PACKAGE_VERSIONING: off
 
 ## Data orders_pg.pla_orders
 
