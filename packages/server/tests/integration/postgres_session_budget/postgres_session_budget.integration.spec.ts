@@ -269,13 +269,25 @@ describe.skipIf(!enabled && !required)(
          for (const s of servers) await s.stop().catch(() => undefined);
          for (const d of dirs) d.cleanup();
          if (admin) {
+            // The server is shared (later CI steps use it), so its logging
+            // goes back to its configured values.
+            for (const setting of [
+               "log_connections",
+               "log_disconnections",
+               "log_line_prefix",
+            ]) {
+               await admin
+                  .runSQL(`ALTER SYSTEM RESET ${setting}`)
+                  .catch(() => undefined);
+            }
             await admin
-               .runSQL(
-                  `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '${role}'`,
-               )
+               .runSQL(`SELECT pg_reload_conf()`)
                .catch(() => undefined);
+            // FORCE ends the sessions still on the database and waits for
+            // them, which pg_terminate_backend does not; DROP ROLE needs them
+            // gone.
             await admin
-               .runSQL(`DROP DATABASE IF EXISTS ${database}`)
+               .runSQL(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`)
                .catch(() => undefined);
             await admin
                .runSQL(`DROP ROLE IF EXISTS ${role}`)
