@@ -35,15 +35,7 @@ export function createDuckDBRepository(
          environments.createEnvironment(environment),
       updateEnvironment: (id, updates) =>
          environments.updateEnvironment(id, updates),
-      async deleteEnvironment(id) {
-         await ledger.deleteByEnvironmentId(id);
-         await materializations.deleteByEnvironmentId(id);
-         await connections.deleteConnectionsByEnvironmentId(id);
-         await destinations.deleteByEnvironmentId(id);
-         await versions.deleteByEnvironmentId(id);
-         await packages.deletePackagesByEnvironmentId(id);
-         await environments.deleteEnvironment(id);
-      },
+      deleteEnvironment: (id) => environments.deleteEnvironmentCascade(id),
 
       listPackages: (environmentId) => packages.listPackages(environmentId),
       getPackageById: (id) => packages.getPackageById(id),
