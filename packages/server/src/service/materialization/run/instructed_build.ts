@@ -2726,7 +2726,11 @@ async function storedRollupBase(
    if (table?.kind !== "rollup" || !table.storedBase) return undefined;
    const destination = gated.instruction.destination;
    if (!destination) return undefined;
-   const base = compiled.tables[table.storedBase.baseSourceID];
+   // An extension that only inherits `#@ persist` reads its owner's table.
+   const base =
+      compiled.tables[
+         table.storedBase.tableSourceID ?? table.storedBase.baseSourceID
+      ];
    // A `#@ persist` base, or a `#(materialize)` base's plain table (a pair
    // table holds a row per pair, never the base's rows).
    if (!base || (base.kind !== "persist" && base.kind !== "materialize")) {
@@ -2809,7 +2813,12 @@ async function storedRollupBase(
    }
    return {
       baseSourceID: table.storedBase.baseSourceID,
-      baseName: base.source.name,
+      // Bound under the base's own name: an inheriting extension's, when it
+      // reads its owner's table.
+      baseName:
+         table.storedBase.tableSourceID !== undefined
+            ? table.rollup.baseSourceName
+            : base.source.name,
       address,
       entry: entry!,
       companion: table.storedBase.companion,

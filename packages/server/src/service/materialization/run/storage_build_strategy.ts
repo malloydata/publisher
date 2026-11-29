@@ -1475,7 +1475,21 @@ export class StorageBuildStrategy
          upstreams,
          planFacts,
       );
-      const readFrom = { readFrom: upstreams.map((b) => b.virtualHandle) };
+      // The tables this build reads: the stored upstreams its walk reached,
+      // not every table the destination holds (a run building several
+      // sources there would otherwise name each earlier one).
+      const reachedAddresses = new Set(
+         stops.map((p) => planFacts.addressBySourceId[p.sourceID]),
+      );
+      const reachedUpstreams = upstreams.filter((b) =>
+         reachedAddresses.has(b.virtualHandle),
+      );
+      const readFrom = {
+         readFrom: (reachedUpstreams.length > 0
+            ? reachedUpstreams
+            : upstreams
+         ).map((b) => b.virtualHandle),
+      };
       if (sameBuild) {
          return withReadFrom(
             readFrom,
