@@ -1768,8 +1768,19 @@ export function gateReads(
       walk.resolve(struct, p, [], [], true);
    }
    walk.scope(struct, 0, (p) => walk.resolve(struct, p, [], [], true), true);
+   // The givens the gate texts name; a `where:` scope may read others.
+   const givenNames = walk.scoped
+      ? undefined
+      : new Set(
+           exprs.flatMap((expr) =>
+              [...expr.matchAll(/\$([A-Za-z_][A-Za-z_0-9]*)/g)].map(
+                 (m) => m[1],
+              ),
+           ),
+        );
    return {
       names: walk.names,
+      ...(givenNames ? { givenNames } : {}),
       columns: walk.columns,
       columnOrigins: walk.columnOrigins,
       columnUpstreams: walk.columnUpstreams,
