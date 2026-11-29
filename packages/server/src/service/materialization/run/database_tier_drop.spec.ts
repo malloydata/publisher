@@ -8,6 +8,9 @@
  * the failure is thrown after them.
  */
 
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { backupSuffix, stagingSuffix } from "./build_table_names";
@@ -16,9 +19,23 @@ import type { DatabaseSite } from "./tier";
 
 const SOURCE = "0123456789abcdef0123456789abcdef";
 const connections: DuckDBConnection[] = [];
+const dirs: string[] = [];
+
+/**
+ * A DuckDB database of the spec's own, in a file: an in-memory DuckDB
+ * connection can share its database with another spec in the same process.
+ */
+function freshDuckDB(name: string): DuckDBConnection {
+   const dir = mkdtempSync(join(tmpdir(), "database-tier-drop-"));
+   dirs.push(dir);
+   const c = new DuckDBConnection(name, join(dir, "db.duckdb"));
+   connections.push(c);
+   return c;
+}
 
 afterEach(async () => {
    for (const c of connections.splice(0)) await c.close();
+   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
 async function tables(c: DuckDBConnection): Promise<string[]> {
@@ -30,8 +47,7 @@ async function tables(c: DuckDBConnection): Promise<string[]> {
 
 describe("the database tier's drop", () => {
    it("drops the table and both leftover names", async () => {
-      const c = new DuckDBConnection("drop_ok", ":memory:");
-      connections.push(c);
+      const c = freshDuckDB("drop_ok");
       for (const name of [
          "t",
          `t${stagingSuffix(SOURCE)}`,
@@ -47,8 +63,7 @@ describe("the database tier's drop", () => {
    });
 
    it("still drops the leftovers when a view holds the table's name, then throws", async () => {
-      const c = new DuckDBConnection("drop_view", ":memory:");
-      connections.push(c);
+      const c = freshDuckDB("drop_view");
       await c.runSQL(`CREATE VIEW "t" AS SELECT 1 AS x`);
       for (const name of [
          `t${stagingSuffix(SOURCE)}`,
