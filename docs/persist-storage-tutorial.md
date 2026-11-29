@@ -645,11 +645,10 @@ message. The message names the move that fixes it: writing the source as
 term where the build leaves it out, and the source materializes. Remove
 `givens.malloy` and reload to continue.
 
-The other refusal is an **unbound (free) parameter** the source reads — a
-source whose rows read a free parameter is a template with no single relation
-to freeze. (A parameter it declares but does not read leaves one relation, and
-is built.) Naming it in `sourceNames` asks for exactly that table, so the run
-fails:
+The other refusal is an **unbound (free) parameter** — a source with a free
+parameter is never stored, on any tier or mechanism, whether or not its rows
+read it. Naming it in
+`sourceNames` asks for exactly that table, so the run fails:
 
 ```bash
 cat > "$ENVDIR/persist-tutorial/paramtest.malloy" <<'MALLOY'
@@ -657,9 +656,7 @@ cat > "$ENVDIR/persist-tutorial/paramtest.malloy" <<'MALLOY'
 ##! experimental.parameters
 source: orders_p is orders_pg.table('public.orders')
 #@ persist name="param_rollup" storage=lake
-source: param_rollup(threshold::number) is orders_p -> { aggregate: total is amount.sum() } extend {
-  dimension: over_threshold is total > threshold
-}
+source: param_rollup(threshold::number) is orders_p -> { aggregate: total is amount.sum() }
 MALLOY
 curl -s "http://localhost:4000/api/v0/environments/examples/packages/persist-tutorial?reload=true" >/dev/null
 
@@ -672,7 +669,7 @@ curl -s http://localhost:4000/api/v0/environments/examples/packages/persist-tuto
 ```json
 {
   "status": "FAILED",
-  "error": "Source 'param_rollup' cannot be materialized into a storage destination: it reads unbound parameter(s) 'threshold'. A source that reads a free parameter is a template instantiated per query, so there is no single relation to materialize. Bind the parameter to a constant, or drop 'storage=' to serve it live from the source warehouse."
+  "error": "'param_rollup' cannot be materialized: it declares unbound parameter(s) 'threshold'; a source with an unbound parameter is not stored. Bind it (`param_rollup(threshold is …)`) to store it. It serves live."
 }
 ```
 

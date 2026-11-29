@@ -109,8 +109,96 @@ describe("diffPlans", () => {
          "E10_declaring_file_layers",
          "E11_preaggregate_judged_as_rollup",
          "E12_incremental_judged_on_refused",
+         "E13_unbound_parameter_refused",
          "unexpected",
       ]);
+   });
+
+   describe("E13: a source with an unbound parameter, now refused free_parameter", () => {
+      const ID = "p@<pkg>/m.malloy";
+      const refusal = {
+         name: "p",
+         reason: "free_parameter",
+         tier: "database",
+         message:
+            "'p' cannot be materialized: it declares unbound parameter(s) 'x'; a source with an unbound parameter is not stored. Bind it (`p(x is …)`) to store it. It serves live.",
+      };
+      const finding = {
+         code: "persist-not-built",
+         subject: "p",
+         message: refusal.message,
+         tier: "warn",
+      } as SnapshotFinding;
+      const base = snapshot({
+         sources: {
+            "base@<pkg>/m.malloy": source({ name: "base" }),
+            [ID]: source({ name: "p" }),
+         },
+      });
+      const candidate = snapshot({
+         refused: { [ID]: refusal },
+         findings: [finding],
+      });
+
+      it("a database #@ persist source the base planned: its refusal and its warning, from a v1 or a v2 base", () => {
+         for (const rows of [
+            diffPlans(base, candidate),
+            diffAny(
+               { ...base, persistLeg: "v2" },
+               { ...candidate, persistLeg: "v2" },
+            ),
+         ]) {
+            expect(classes(rows)).toEqual([
+               "E13_unbound_parameter_refused",
+               "E13_unbound_parameter_refused",
+            ]);
+            expect(onlyExpected(rows)).toBe(true);
+         }
+      });
+
+      it("a rollup the base left out when its companion failed, now refused", () => {
+         const rows = diffAny(
+            snapshot({
+               persistLeg: "v2",
+               omittedSources: [
+                  {
+                     sourceID:
+                        "p__rollup__status__039c82df@<pkg>/m.malloy.preaggregate.malloy",
+                     reason: "rollup_companion_failed",
+                  },
+               ],
+            }),
+            snapshot({
+               persistLeg: "v2",
+               refused: {
+                  "p.total@<pkg>/m.malloy": {
+                     ...refusal,
+                     name: "p.total",
+                  },
+               },
+            }),
+         );
+         expect(classes(rows)).toEqual([
+            "E13_unbound_parameter_refused",
+            "E13_unbound_parameter_refused",
+         ]);
+      });
+
+      it("a refusal of another reason, and a free_parameter finding with no refusal, stay unexpected", () => {
+         expect(
+            classes(
+               diffPlans(
+                  base,
+                  snapshot({
+                     refused: { [ID]: { ...refusal, reason: "authorize" } },
+                  }),
+               ),
+            ),
+         ).toEqual(["unexpected"]);
+         expect(
+            classes(diffPlans(snapshot(), snapshot({ findings: [finding] }))),
+         ).toEqual(["unexpected"]);
+      });
    });
 
    it("E1: an extension that left the plan, at a retained source's address", () => {

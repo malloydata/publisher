@@ -68,7 +68,17 @@
     ],
     "omittedFiles": [],
     "omittedSources": [],
-    "refusedSources": {},
+    "refusedSources": {
+      "by_region_unbound@<hammer>/ppd/ppd.malloy": {
+        "message": "'by_region_unbound' cannot be materialized: it declares unbound parameter(s) 'tenant'; a source with an unbound parameter is not stored. Bind it (`by_region_unbound(tenant is …)`) to store it. It serves live.",
+        "modelPath": "ppd.malloy",
+        "name": "by_region_unbound",
+        "origin": "persist",
+        "reason": "free_parameter",
+        "sourceID": "by_region_unbound@<hammer>/ppd/ppd.malloy",
+        "tier": "storage"
+      }
+    },
     "sources": {
       "by_region@<hammer>/ppd/ppd.malloy": {
         "annotationFields": {
@@ -135,40 +145,6 @@
         "refresh": null,
         "sourceEntityId": "f6384e21435f4c83f3fb3b47e8ba6c92366627d2b6d796f63c7e670923dff47d",
         "sourceID": "by_region_lake@<hammer>/ppd/ppd.malloy",
-        "sql": "sha256:c30312edb117871b"
-      },
-      "by_region_unbound@<hammer>/ppd/ppd.malloy": {
-        "annotationFields": {
-          "name": "ppd_unbound",
-          "storage": "lake"
-        },
-        "columns": [
-          {
-            "name": "region",
-            "type": "string"
-          },
-          {
-            "name": "total",
-            "type": "number"
-          }
-        ],
-        "connectionName": "orders_pg",
-        "dialect": "duckdb",
-        "freshness": null,
-        "modelPath": "ppd.malloy",
-        "name": "by_region_unbound",
-        "origin": "persist",
-        "preaggregate": null,
-        "queryMetadata": null,
-        "reads": [
-          {
-            "connectionName": "orders_pg",
-            "table": "public.ppd_orders"
-          }
-        ],
-        "refresh": null,
-        "sourceEntityId": "0732fba106b93e360af4e2fe5bed75360c5fd9cfe5cf63bf5f22af7fee48e3d1",
-        "sourceID": "by_region_unbound@<hammer>/ppd/ppd.malloy",
         "sql": "sha256:c30312edb117871b"
       }
     }

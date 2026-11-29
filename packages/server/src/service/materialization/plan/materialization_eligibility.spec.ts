@@ -95,16 +95,12 @@ source: mz_bound(threshold::number is 5) is base -> { aggregate: c is count() }`
       ).not.toThrow();
    });
 
-   it("refuses a source that reads an unbound (free) parameter, and admits one that reads none", async () => {
+   it("refuses a source with an unbound (free) parameter", async () => {
       const sources = await persistSources(`##! experimental.persistence
 ##! experimental.parameters
 source: base is duckdb.sql("SELECT 1 AS amount, 'US' AS region")
 #@ persist name="mz_free"
-source: mz_free(threshold::number) is base -> { aggregate: c is count() } extend {
-  dimension: over is c > threshold
-}
-#@ persist name="mz_unread"
-source: mz_unread(threshold::number) is base -> { aggregate: c is count() }`);
+source: mz_free(threshold::number) is base -> { aggregate: c is count() }`);
       expect(sources.mz_free).toBeDefined();
       expect(() =>
          assertMaterializationEligible(
@@ -117,14 +113,7 @@ source: mz_unread(threshold::number) is base -> { aggregate: c is count() }`);
             sources.mz_free,
             deriveAnnotationFields(sources.mz_free),
          ),
-      ).toThrow(/reads unbound parameter\(s\) 'threshold'/i);
-      // A parameter it does not read leaves it one relation.
-      expect(() =>
-         assertMaterializationEligible(
-            sources.mz_unread,
-            deriveAnnotationFields(sources.mz_unread),
-         ),
-      ).not.toThrow();
+      ).toThrow(/unbound parameter/i);
    });
 
    it("refuses a given the BUILD would substitute, which is the one the artifact freezes", async () => {

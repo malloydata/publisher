@@ -41,7 +41,8 @@ import {
    declaresEmptyStorage,
    deriveAnnotationFields,
    deriveColumns,
-   unboundParametersReadOf,
+   unboundParameterNamesOf,
+   unboundParameterReason,
 } from "./persist_source_fields";
 import {
    isPersistedResultSourceID,
@@ -127,36 +128,7 @@ export function assertMaterializationEligible(
 
    assertStorageBuildReadsConnection(persistSource, options.connectionTypes);
 
-   // Fail closed: an unreadable parameter surface is a refusal. A
-   // parameter the source does not read leaves it one relation, which is
-   // stored as the database tier stores it.
-   let unbound: string[];
-   try {
-      unbound = unboundParametersReadOf(sourceDefOf(persistSource));
-   } catch (err) {
-      throw new MaterializationEligibilityError({
-         reason: "free_parameter",
-         message:
-            `Source '${sourceName}' cannot be materialized into a storage ` +
-            `destination: its parameter surface could not be determined ` +
-            `(${err instanceof Error ? err.message : String(err)}), so the ` +
-            `publisher cannot prove the source has no free parameters. This is ` +
-            `refused for safety. Drop 'storage=' to serve it live from the ` +
-            `source warehouse.`,
-      });
-   }
-   if (unbound.length > 0) {
-      throw new MaterializationEligibilityError({
-         reason: "free_parameter",
-         message:
-            `Source '${sourceName}' cannot be materialized into a storage ` +
-            `destination: it reads unbound parameter(s) ` +
-            `${unbound.map((p) => `'${p}'`).join(", ")}. A source that reads a ` +
-            `free parameter is a template instantiated per query, so there is no ` +
-            `single relation to materialize. Bind the parameter to a constant, ` +
-            `or drop 'storage=' to serve it live from the source warehouse.`,
-      });
-   }
+   assertNoUnboundParameter(persistSource);
 
    const classified = admitGivenPositions(persistSource);
    if (!classified.ok) {
@@ -1041,6 +1013,35 @@ export interface TierGateInputs {
 }
 
 /**
+ * Refuse a source with an unbound parameter (`free_parameter`), on every
+ * tier, whether or not its rows read it: such a source is never stored. A
+ * source whose parameters are all bound is unaffected. Fail closed: a
+ * parameter surface that cannot be read is a refusal.
+ *
+ * @throws {MaterializationEligibilityError} when the source is refused.
+ */
+function assertNoUnboundParameter(source: PersistSource): void {
+   let unbound: string[];
+   try {
+      unbound = unboundParameterNamesOf(sourceDefOf(source));
+   } catch (err) {
+      throw new MaterializationEligibilityError({
+         reason: "free_parameter",
+         message:
+            `'${source.name}' cannot be materialized: its parameter surface ` +
+            `could not be determined (${err instanceof Error ? err.message : String(err)}), ` +
+            `so it cannot be proven to have no unbound parameter. It serves live.`,
+      });
+   }
+   if (unbound.length > 0) {
+      throw new MaterializationEligibilityError({
+         reason: "free_parameter",
+         message: `'${source.name}' cannot be materialized: ${unboundParameterReason(source.name, unbound)}. It serves live.`,
+      });
+   }
+}
+
+/**
  * Refuse a `#@ persist` source whose `storage=` names no destination
  * (declaration.ts): a destination left blank names no place to build, so it is
  * refused, never built in the source's own warehouse instead.
@@ -1083,6 +1084,8 @@ export function assertTierEligible(
    // `storage=` or `name=` for it while Malloy still plans it. Building would
    // write a table into the source warehouse its author never named, so it is
    // refused and serves live.
+   // A source with an unbound parameter is never stored, on either tier.
+   assertNoUnboundParameter(source);
    if (routeReadsEnv(source.annotations, "@")) {
       throw new MaterializationEligibilityError({
          reason: "env_reference",

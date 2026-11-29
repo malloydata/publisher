@@ -48,7 +48,7 @@ import {
 } from "./persist_annotation_validation";
 import {
    unboundParameterNamesOf,
-   unboundParametersReadOf,
+   unboundParameterReason,
 } from "./persist_source_fields";
 import { declaredNotes } from "../../governance/ir/declared_notes";
 import {
@@ -1328,7 +1328,7 @@ function planSource(
    // An unbound parameter refuses the source, but only once every stage that
    // can find the declaration invalid has run: an invalid declaration fails
    // the load whatever else refuses it.
-   const free = freeParameterRefusal(def);
+   const free = freeParameterRefusal(name, def);
    // A refused source has no build source to judge its incremental
    // declaration by later, so its keys as written are judged here.
    const incoherent = free ? incoherentIncrementalOf(declaration) : undefined;
@@ -1387,7 +1387,6 @@ function planSource(
       buildSourceName: build,
       columns,
       persist,
-      ...unreadParametersOf(def),
       ...(window.terms.length + readTime.terms.length > 0
          ? { readTimeTerms: [...window.terms, ...readTime.terms] }
          : {}),
@@ -1544,17 +1543,19 @@ function incoherentIncrementalOf(
 }
 
 /**
- * The refusal of a source that reads a parameter left unbound
- * (`free_parameter`): such a source is a template instantiated per query, so
- * there is no single relation to store. A parameter it does not read leaves
- * it one relation, which is planned (`unboundParametersReadOf`). Fail-closed:
- * a parameter surface that cannot be read refuses it too. A valid
- * declaration that cannot be built, so it is refused, never malformed.
+ * The refusal of a source with a parameter left unbound (`free_parameter`):
+ * a parameterized source is a template instantiated per query, so there is
+ * no single relation to store. Fail-closed: a parameter surface that cannot
+ * be read refuses it too. A valid declaration that cannot be built, so it is
+ * refused, never malformed.
  */
-function freeParameterRefusal(def: PlannedDef): Declined | undefined {
+function freeParameterRefusal(
+   name: string,
+   def: PlannedDef,
+): Declined | undefined {
    let unbound: string[];
    try {
-      unbound = unboundParametersReadOf(def);
+      unbound = unboundParameterNamesOf(def);
    } catch (error) {
       return new Declined(
          `its parameter surface could not be determined (${error instanceof Error ? error.message : String(error)}), ` +
@@ -1563,25 +1564,9 @@ function freeParameterRefusal(def: PlannedDef): Declined | undefined {
       );
    }
    if (unbound.length === 0) return undefined;
-   return new Declined(
-      `it reads unbound parameter(s) ${unbound.map((p) => `'${p}'`).join(", ")}: ` +
-         "a source that reads a free parameter is a template instantiated per query, " +
-         "so there is no single relation to store; store a query source over " +
-         "a bound invocation instead, such as " +
-         "`source: s1 is s(x is 1) -> { select: * }`, under #(materialize)",
-      { refused: "free_parameter" },
-   );
-}
-
-/**
- * The unbound parameters of a source {@link freeParameterRefusal} admitted:
- * each one it does not read, which its build passes as `null`.
- */
-function unreadParametersOf(
-   def: PlannedDef,
-): Pick<MaterializePlan, "unreadParameters"> {
-   const unbound = unboundParameterNamesOf(def);
-   return unbound.length > 0 ? { unreadParameters: unbound } : {};
+   return new Declined(unboundParameterReason(name, unbound), {
+      refused: "free_parameter",
+   });
 }
 
 /** The joins a declaration's `inline=` names, resolved against the source. */
@@ -2206,7 +2191,7 @@ export function materializedWithFreeParameter(
    } catch {
       return false;
    }
-   return freeParameterRefusal(def) !== undefined;
+   return freeParameterRefusal("", def) !== undefined;
 }
 
 /**

@@ -12,7 +12,11 @@
  * (its "The plan-diff" section; scripts/README.md lists them), and two
  * the flip's decisions add: E11, a `#@ preaggregate` line judged by
  * `#(rollup)`'s rules alone, and E12, an incremental declaration judged on a
- * source the plan refuses. Every other
+ * source the plan refuses. E13 is a later decision: a source with an
+ * unbound parameter is never stored, so one the base planned (a database
+ * `#@ persist` query whose query does not read it) or left out (a rollup
+ * whose companion failed) is refused `free_parameter`, with its finding,
+ * and the refusal's message is reworded. Every other
  * difference is a bug until shown otherwise: a moved address, compiler key,
  * SQL, table name or edge; a changed refusal reason; a new or missing
  * finding; a plan or load that fails on one side only.
@@ -46,6 +50,7 @@ export const DIFF_CLASSES = [
    "E10_declaring_file_layers",
    "E11_preaggregate_judged_as_rollup",
    "E12_incremental_judged_on_refused",
+   "E13_unbound_parameter_refused",
    "unexpected",
 ] as const;
 
@@ -171,7 +176,14 @@ export function diffPlans(
    const acrossTheFlip = baseLeg === "v1" && candidateLeg === "v2";
    if (!acrossTheFlip) {
       for (const row of rows) {
-         if (row.class === "unexpected") continue;
+         // E13 is a decision of the native planner itself: it holds from a
+         // v2 base too.
+         if (
+            row.class === "unexpected" ||
+            row.class === "E13_unbound_parameter_refused"
+         ) {
+            continue;
+         }
          row.detail = `${row.detail} (looks like ${row.class}, which holds only from a v1 base to a v2 candidate; this diff is ${baseLeg} to ${candidateLeg})`;
          row.class = "unexpected";
       }
@@ -592,6 +604,35 @@ function namedSqlUpstream(
    )?.name;
 }
 
+/** The finding text of a refusal for an unbound parameter (`free_parameter`). */
+const UNBOUND_PARAMETER_TEXT = /unbound parameter/;
+
+/**
+ * The source names the candidate refuses `free_parameter`: a rollup's
+ * refusal, named `<source>.<measure>`, by its source.
+ */
+function unboundParameterRefused(candidate: PlanSnapshot): Set<string> {
+   return new Set(
+      Object.values(candidate.refused)
+         .filter((r) => r.reason === "free_parameter")
+         .map((r) => r.name.split(".")[0]),
+   );
+}
+
+/**
+ * E13: a finding about a source the candidate refuses `free_parameter`
+ * (its new `*-not-built` warning, or the base's refusal reworded).
+ */
+function unboundParameterFinding(
+   f: SnapshotFinding,
+   candidate: PlanSnapshot,
+): boolean {
+   return (
+      UNBOUND_PARAMETER_TEXT.test(f.message) &&
+      unboundParameterRefused(candidate).has(subjectOf(f).split(".")[0])
+   );
+}
+
 function diffRefusals(
    base: PlanSnapshot,
    candidate: PlanSnapshot,
@@ -627,6 +668,14 @@ function diffRefusals(
             c.reason === "generated_build_failed")
             ? namedSqlUpstream(candidate, c.message)
             : undefined;
+      if (c.reason === "free_parameter") {
+         rows.push({
+            sourceID: id,
+            class: "E13_unbound_parameter_refused",
+            detail: `${wasPlanned ? "planned" : "absent"} on the base, refused free_parameter on the candidate: a source with an unbound parameter is not stored`,
+         });
+         continue;
+      }
       rows.push(
          sqlUpstream
             ? {
@@ -669,6 +718,20 @@ function diffOmissions(
             class: "E4_omission_code_renamed",
             detail:
                "v1_build_companion_failed is reported as persist_companion_failed",
+         });
+         continue;
+      }
+      const rollupOf = /^([^@]+?)__rollup__/.exec(label(k))?.[1];
+      if (
+         !now &&
+         reason === "rollup_companion_failed" &&
+         rollupOf !== undefined &&
+         unboundParameterRefused(candidate).has(rollupOf)
+      ) {
+         rows.push({
+            sourceID: label(k),
+            class: "E13_unbound_parameter_refused",
+            detail: `omitted (${reason}) on the base; its base has an unbound parameter, so the candidate refuses it free_parameter`,
          });
          continue;
       }
@@ -872,6 +935,14 @@ function diffFindings(
          });
          continue;
       }
+      if (unboundParameterFinding(f, candidate)) {
+         rows.push({
+            sourceID: subjectOf(f),
+            class: "E13_unbound_parameter_refused",
+            detail: `its [${f.code}] refusal for an unbound parameter is reworded`,
+         });
+         continue;
+      }
       const keptOnBase = e1Advisory(f, candidate, e1);
       if (keptOnBase) {
          rows.push({
@@ -911,6 +982,14 @@ function diffFindings(
             sourceID: subjectOf(f),
             class: "E7_persist_over_materialize_planned",
             detail: `its [${f.code}] advisory comes with its table, now planned over a #(materialize) table in its destination`,
+         });
+         continue;
+      }
+      if (unboundParameterFinding(f, candidate)) {
+         rows.push({
+            sourceID: subjectOf(f),
+            class: "E13_unbound_parameter_refused",
+            detail: `its [${f.code}] warning comes with its free_parameter refusal`,
          });
          continue;
       }

@@ -209,8 +209,7 @@ describe("the persist leg plans what v1 planned", () => {
       }
    });
 
-   it("an unbound parameter of a filter or zoned-timestamp type, at the address v1 gave it", async () => {
-      const address = await controlAddress();
+   it("an unbound parameter of a filter or zoned-timestamp type: refused free_parameter, read or not (v1 planned it)", async () => {
       for (const declared of [
          "p::filter<number>",
          "p::filter<string>",
@@ -226,9 +225,9 @@ describe("the persist leg plans what v1 planned", () => {
             `${FLAGS}${T}#@ persist\nsource: q(${declared}) is ${QUERY}${reads}\n`,
          );
          expect(out, declared).toMatchObject({
-            planned: [`q=${address}`],
+            planned: [],
             omitted: [],
-            refused: [],
+            refused: ["q: free_parameter"],
             gate: "",
          });
       }

@@ -2475,7 +2475,6 @@ ${gateText}${sourceOverRollup(read.plan, { ...use, localName: variant.sourceName
                { ...use, localName: sourceName },
                servedName,
                added.text,
-               parameterDeclarations(modelDef, use.sourceID),
             );
             if (table.binding && ctx.reads) {
                const stored = storedRollupDeclaration(
@@ -3268,13 +3267,11 @@ function sourceOverRollup(
    servedName: string,
    /** For `base`: the ` extend { … }` of {@link variantAdditions}. */
    additions: string,
-   /** For `base`: the run target's parameters ({@link parameterDeclarations}). */
-   parameters = "",
 ): string {
    if (use.kind === "base") {
       // malloy-text: variantAdditions emits names through identifier, and the author's own notes, expressions and view definitions (marked there)
       const extension = additions;
-      return `source: ${identifier(use.localName)}${parameters} is ${identifier(servedName)}${internalPartials(plan)}${pathRecords(plan)}${reappliedTerms(plan)}${extension}`;
+      return `source: ${identifier(use.localName)} is ${identifier(servedName)}${internalPartials(plan)}${pathRecords(plan)}${reappliedTerms(plan)}${extension}`;
    }
    const { join } = use.branch;
    const keyword = use.branch.relationship === "one" ? "join_one" : "join_many";
@@ -3290,41 +3287,6 @@ function sourceOverRollup(
 source: ${identifier(use.localName)} is ${identifier(parentAlias(plan))}${kept} extend {
   ${keyword}: ${j} is ${identifier(joined)} on ${j}.${identifier(join.keyColumn)} = ${identifier(join.baseKey)}
 }`;
-}
-
-/** The parameter types a declaration spells as `name::type`. */
-const DECLARED_PARAMETER_TYPES = new Set([
-   "string",
-   "number",
-   "boolean",
-   "date",
-   "timestamp",
-]);
-
-/**
- * The run target's unbound parameters as its declaration spells them,
- * `(x::number, …)`, so a query that passes them (`s(x is 1) -> { … }`)
- * compiles against the variant, as against the author's source; its rollup
- * was planned only when its rows read none of them. Empty when it has none,
- * or one of a type no declaration spells (the variant then does not compile,
- * and the query is answered live).
- */
-function parameterDeclarations(modelDef: unknown, sourceID: string): string {
-   const def = SourceMap.of(modelDef).node(sourceID)?.def as
-      | { parameters?: Record<string, { type?: unknown; value?: unknown }> }
-      | undefined;
-   const unbound = Object.entries(def?.parameters ?? {}).filter(
-      ([, p]) => p?.value === null || p?.value === undefined,
-   );
-   if (
-      unbound.length === 0 ||
-      unbound.some(([, p]) => !DECLARED_PARAMETER_TYPES.has(String(p?.type)))
-   ) {
-      return "";
-   }
-   return `(${unbound
-      .map(([name, p]) => `${identifier(name)}::${String(p.type)}`)
-      .join(", ")})`;
 }
 
 /** The first level of `levels` (or a nest in it) that is not a `reduce`, by its stage word. */

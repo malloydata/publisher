@@ -169,7 +169,7 @@ follow the same rule ([the served copy](#the-served-copy-materialization-v2), un
   does a database table. The table holds every caller's rows, ungated, at rest in the destination,
   where anyone with direct access to the destination reads them all; this is allowed ahead of the
   managed tier's security review, so the two tiers behave the same. A
-  gate reachable only through a join, a row filter the source inherits, an unbound parameter it reads and a
+  gate reachable only through a join, a row filter the source inherits, an unbound parameter and a
   given the build would substitute are refused at build time, as before (see
   [§ Tenant-scoped sources](#tenant-scoped-sources-where-a-given-may-sit) below and
   [persist-storage-tutorial.md § Eligibility refusals](persist-storage-tutorial.md#eligibility-refusals-refused-at-build-time)).
@@ -1089,6 +1089,8 @@ The code says which outcome it is:
 | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Fails the load, never a warning                                               | `*-invalid`, `*-unknown-key`, `*-retired-key`, `*-unparseable`, `persist-not-materializable`, `rollup-not-a-measure`, `rollup-unknown-grain`, `rollup-not-mergeable`, `materialization-table-collision`, `materialization-near-miss` |
 | Refused alone, severity `warn`, and a `refusedSources` record with its reason | `persist-not-built`, `materialize-not-built`, `rollup-not-built`, `persist-view-not-built`, `persist-query-not-built`                                                                                                                |
+
+**A source with an unbound parameter is never stored.** A source that declares a parameter with no value (`source: s(x::number) is …`) is refused `free_parameter` on every mechanism and tier (database and `storage=` `#@ persist`, `#(materialize)`, a `#(rollup)` of it), whether or not its rows read the parameter, and its queries are answered live. A source whose parameters are all bound (`source: east is s(x is 1) -> { select: * }`) is an ordinary source.
 
 Warnings about the deployment rather than one item carry codes of their own, such as `materialization-destination-missing`.
 
