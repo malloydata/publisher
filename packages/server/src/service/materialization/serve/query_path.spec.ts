@@ -253,6 +253,48 @@ describe("buildQueryPath", () => {
       ]);
    });
 
+   it("codes a persisted view's storage table no configured destination reads destination_missing", () => {
+      const storage = { tableId: "id_v", tier: "storage" as const };
+      const notRead = buildQueryPath(
+         input({
+            view: {
+               ...storage,
+               built: true,
+               stale: false,
+               storageNotServed: true,
+            },
+         }),
+      );
+      expect(notRead.considered).toEqual([
+         {
+            tableId: "id_v",
+            kind: "view",
+            outcome: "skipped",
+            reason: "NOT_SERVED",
+            code: "destination_missing",
+         },
+      ]);
+      // A database table answered in its place: the storage twin is named.
+      const twin = buildQueryPath(
+         input({
+            view: {
+               ...storage,
+               tier: "database",
+               built: true,
+               stale: false,
+               storageTwinNotServed: true,
+            },
+            considered: [
+               { kind: "view", outcome: "skipped", reason: "does_not_answer" },
+            ],
+         }),
+      );
+      expect(twin.considered[0]).toMatchObject({
+         reason: "NOT_SERVED",
+         code: "destination_missing",
+      });
+   });
+
    it("lists storage before database, and a database table only when no stored one answered", () => {
       const daily = storageOf("daily");
       const tables = [planned("daily"), planned("orders")];

@@ -262,7 +262,7 @@ export interface QueryPathInput {
       tier: "storage" | "database";
       built: boolean;
       stale: boolean;
-      /** A storage table no configured destination lets a query read (`storage_mode`). */
+      /** A storage table no configured destination lets a query read (`destination_missing`). */
       storageNotServed?: true;
       /** A database table read in place of a storage one the mode does not read. */
       storageTwinNotServed?: true;
@@ -521,7 +521,7 @@ function viewTableDecision(
             { ...t, key: `${t.key}/storage`, tier: "storage", stale: false },
             "NOT_SERVED",
             undefined,
-            "storage_mode",
+            "destination_missing",
          );
       }
       if (viewDecision?.outcome === "used") {
@@ -545,7 +545,7 @@ function viewTableDecision(
          skip(t, "NOT_BUILT");
       } else if (input.view.storageNotServed) {
          // No configured destination reads the storage table.
-         skip(t, "NOT_SERVED", undefined, "storage_mode");
+         skip(t, "NOT_SERVED", undefined, "destination_missing");
       } else if (input.view.stale) {
          skip(t, "STALE");
       } else if (viewDecision?.reason === "row_level_gate") {

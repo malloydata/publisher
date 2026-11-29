@@ -177,7 +177,7 @@ export interface ViewTable {
    /**
     * A database table read because no storage destination is configured,
     * while a storage table is bound beside it: the path report names that
-    * one `NOT_SERVED` (`storage_mode`).
+    * one `NOT_SERVED` (`destination_missing`).
     */
    storageTwinNotServed?: true;
    dataAsOf?: string;
@@ -377,7 +377,7 @@ export class PersistedViewServe {
          throw new LegDecline("view_not_built");
       }
       if (table.storageNotServed) {
-         throw new LegDecline("view_storage_mode");
+         throw new LegDecline("view_destination_missing");
       }
       if (table.stale || (!table.virtualMap && !table.databaseTable)) {
          throw new LegDecline("view_stale");
