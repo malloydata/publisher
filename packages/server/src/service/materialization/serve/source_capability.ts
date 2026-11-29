@@ -70,7 +70,7 @@ import {
    heldCatalogIO,
 } from "./collation/catalog_io";
 import {
-   isStatementError,
+   isColumnError,
    isUncollatableType,
    POSTGRES_COLLATION,
    unfinalizedPostgresSQL,
@@ -290,7 +290,10 @@ export type CapabilityUnread = BigQueryBuildUnread & {
 /** What failed in one {@link CapabilityReadRound}, by connection. */
 interface CapabilityReadFailures {
    readonly connection: string;
-   /** Statements the round's reads asked for, repeats included. */
+   /**
+    * Distinct statements the round sent: a repeat answers from the first
+    * send, failure included, and is counted once.
+    */
    readonly statements: number;
    readonly failed: number;
    /** Failures by {@link errorCodeOf}; never a message. */
@@ -309,6 +312,8 @@ export class CapabilityReadRound implements CapabilityRound {
    readonly kind = "capability-read-round" as const;
    private readonly ios = new Map<string, Promise<HeldCatalogIO>>();
    private readonly sent = new Map<string, number>();
+   /** The statements each connection's reads sent, by SQL text. */
+   private readonly seen = new Map<string, Set<string>>();
    private readonly failed = new Map<string, Map<string, number>>();
    private stopped = false;
 
@@ -339,13 +344,20 @@ export class CapabilityReadRound implements CapabilityRound {
       return {
          ...io,
          rows: async (sql) => {
-            this.sent.set(name, (this.sent.get(name) ?? 0) + 1);
+            const seen = this.seen.get(name) ?? new Set<string>();
+            this.seen.set(name, seen);
+            // `io` answers a repeat from its first send: count each once.
+            const first = !seen.has(sql);
+            seen.add(sql);
+            if (first) this.sent.set(name, (this.sent.get(name) ?? 0) + 1);
             try {
                return await io.rows(sql);
             } catch (err) {
                // A stopped round, and a column whose type takes no
                // collation (read again alone), are not failures to report.
-               if (!isUncollatableType(err)) this.noteFailure(name, err);
+               if (first && !isUncollatableType(err)) {
+                  this.noteFailure(name, err);
+               }
                throw err;
             }
          },
@@ -756,13 +768,13 @@ async function postgresFields(
          if (c?.[0]) reads.push({ leaf: leaves[j], ...c[0] });
       });
    }
-   // One statement per batch. A batch that fails on a statement's own error
-   // (a column whose type takes no collation, a `bytea` or an `interval`
-   // Malloy reads as a string; a value one column cannot read) is read
-   // column by column, so only that column is unknown. A database or
-   // connection failing (refused, lost, out of resources, a timeout) leaves
-   // the batch unknown: reading it again column by column would only send
-   // more statements to a database that is already failing.
+   // One statement per batch. A batch that fails on an error only a column
+   // can cause (a type that takes no collation, a `bytea` or an `interval`
+   // Malloy reads as a string; a value the column cannot read) is read
+   // column by column, so only that column is unknown. Any other failure
+   // (the source's SQL refused, a lock timeout, a refused or lost
+   // connection) leaves the batch unknown: every single-column statement
+   // carries the same source SQL and would fail the same way.
    const read = async (
       batch: typeof reads,
    ): Promise<(Record<string, unknown> | undefined)[]> => {
@@ -779,7 +791,7 @@ async function postgresFields(
                : undefined,
          );
       }
-      if (batch.length === 1 || !isStatementError(failure)) {
+      if (batch.length === 1 || !isColumnError(failure)) {
          return batch.map(() => undefined);
       }
       const each: (Record<string, unknown> | undefined)[] = [];

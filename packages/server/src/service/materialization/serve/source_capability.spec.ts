@@ -13,7 +13,8 @@ import { EnvironmentPooledPostgresConnection } from "../../connection";
 import { testFileURL } from "../../../test_helpers/test_file_url";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { sqlProjects } from "./collation/bigquery";
-import { heldCatalogIO } from "./collation/catalog_io";
+import { heldCatalogIO, type HeldSessionSource } from "./collation/catalog_io";
+import { installSettings } from "../../../test_helpers/settings_env";
 import {
    CapabilityReadRound,
    fieldKey,
@@ -368,7 +369,7 @@ describe.skipIf(!url)("a Postgres source's capability", () => {
       return { connection, sent };
    }
 
-   it("reads a batch again column by column on a statement's own error, never on the database failing", async () => {
+   it("reads a batch again column by column only on an error one column causes", async () => {
       const [m] = await packageOver(pg as unknown as Connection, 1);
       // Too many clients: one statement per source, and the two defaults.
       const busy = failingWith("53300");
@@ -405,9 +406,19 @@ describe.skipIf(!url)("a Postgres source's capability", () => {
          connection: async () => dataError.connection,
       });
       expect(dataError.sent).toHaveLength(uncollatable.sent.length);
-      // A statement timeout, and a pool with no free session (no SQLSTATE):
-      // the database failing, so nothing is read again.
-      for (const code of ["57014", undefined]) {
+      // Not a column's: the source's SQL refused by the read-only
+      // transaction (25006), a lock timeout (55P03), a missing table
+      // (42P01), a refused login (28P01), a statement timeout (57014), and a
+      // pool with no free session (no SQLSTATE). Every single-column
+      // statement would fail the same way, so nothing is read again.
+      for (const code of [
+         "25006",
+         "55P03",
+         "42P01",
+         "28P01",
+         "57014",
+         undefined,
+      ]) {
          const failing = failingWith(code as string);
          await readStringCapabilities({
             ...m,
@@ -464,6 +475,31 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
       }
    });
 
+   it("counts each statement a round sends once, however many models ask for it", async () => {
+      const models = await packageOver(pg as unknown as Connection, 4);
+      const busy = failingWith("53300");
+      const alone = new CapabilityReadRound();
+      await readStringCapabilities({
+         ...models[0],
+         connection: async () => busy.connection,
+         round: alone,
+      });
+      const [one] = alone.end();
+      const round = new CapabilityReadRound();
+      await Promise.all(
+         models.map((m) =>
+            readStringCapabilities({
+               ...m,
+               connection: async () => busy.connection,
+               round,
+            }),
+         ),
+      );
+      // Four models ask what one does; a repeat answers from the first send.
+      expect(round.end()).toEqual([one]);
+      await pg.runSQL("DROP TABLE IF EXISTS cap_pkg").catch(() => {});
+   });
+
    it("sends nothing once its round is stopped", async () => {
       const [m] = await packageOver(pg as unknown as Connection, 1);
       const refused = failingWith("53300");
@@ -489,6 +525,7 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
       const listen = (err: unknown) => uncaught.push(err);
       process.on("uncaughtException", listen);
       try {
+         const { pool } = await countedPool(pooled);
          const io = heldCatalogIO(pooled as unknown as Connection, true);
          const [held] = await io.rows(
             "SELECT row_to_json(t) AS row FROM (SELECT pg_backend_pid() AS pid) t",
@@ -504,6 +541,8 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
             .rows("SELECT row_to_json(t) AS row FROM (SELECT 2 AS x) t")
             .catch((err: { code?: string }) => err);
          expect((next as { code?: string }).code).toBe("57P01");
+         // Its slot is back in the pool before the round ends.
+         expect(pool.totalCount).toBe(0);
          io.release();
       } finally {
          process.off("uncaughtException", listen);
@@ -532,6 +571,42 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
          io.release();
       } finally {
          await pooled.close();
+      }
+   });
+
+   // A held session takes one of the pool's few slots. Between two of its
+   // statements, a query waiting for a slot gets it, as it did when every
+   // statement took a session of its own.
+   it("gives its session back between statements while a query waits for one", async () => {
+      const { restore } = installSettings({
+         env: { PUBLISHER_POSTGRES_POOL_MAX: "1" },
+      });
+      const pooled = new EnvironmentPooledPostgresConnection({
+         name: "pg",
+         connectionString: url!,
+      });
+      try {
+         // Publisher's pooled connection lends a session as the reads ask.
+         const lends: HeldSessionSource = pooled;
+         expect(typeof lends.heldSession).toBe("function");
+         const io = heldCatalogIO(pooled as unknown as Connection, true);
+         await io.rows("SELECT row_to_json(t) AS row FROM (SELECT 1 AS x) t");
+         // The pool's one slot is held: this query waits for it.
+         let answeredAt = 0;
+         const query = pooled.runSQL("SELECT 1 AS y").then(() => {
+            answeredAt = Date.now();
+         });
+         await new Promise((r) => setTimeout(r, 100));
+         expect(answeredAt).toBe(0);
+         const boundary = Date.now();
+         await io.rows("SELECT row_to_json(t) AS row FROM (SELECT 2 AS x) t");
+         await query;
+         // At the statement boundary, not a second later when idle.
+         expect(answeredAt - boundary).toBeLessThan(500);
+         io.release();
+      } finally {
+         await pooled.close();
+         restore();
       }
    });
 });

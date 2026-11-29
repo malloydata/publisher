@@ -17,6 +17,7 @@ import {
    PG_DEFAULT_COLLATION_FROM,
    postgresJudged,
 } from "../../domain/collation";
+import { causeChain } from "../../../../driver_errors";
 import type { CollationReader, CatalogIO } from "./catalog_io";
 
 /** Postgres rows, which Malloy's Postgres connection reads from a `row` column. */
@@ -38,27 +39,24 @@ export function isUncollatableType(err: unknown): boolean {
 }
 
 /**
- * SQLSTATE classes of a database or connection failing, not of one
- * statement: connection exception (08), insufficient resources (53),
- * operator intervention (57, a cancel or a shutdown), system error (58) and
- * internal error (XX).
+ * Whether `err` (or an error it wraps, by `cause`) is one only a column can
+ * cause, which the same columns read one at a time confine to that column:
+ * a type that takes no collation (42804, a `bytea` or an `interval` Malloy
+ * reads as a string) or a value the column cannot read (class 22, data
+ * exception, such as 22012 or 22P02). Every other failure is the source's or
+ * the database's (a read-only transaction refusing a write, 25006; a lock
+ * timeout, 55P03; a missing table, 42P01; a refused or lost connection), and
+ * would fail every column the same way.
  */
-const DATABASE_FAILURE_CLASSES = new Set(["08", "53", "57", "58", "XX"]);
-
-/**
- * Whether `err` is one statement's own failure (a column's type, a value it
- * cannot read), which the same columns read one at a time may avoid. A
- * database or connection failing (the classes above), or an error with no
- * SQLSTATE (a pool with no free session, a timeout, a refused socket), is
- * not: reading again would only send more to a database already failing.
- */
-export function isStatementError(err: unknown): boolean {
-   const code = (err as { code?: unknown } | undefined)?.code;
-   return (
-      typeof code === "string" &&
-      /^[0-9FHPX][0-9A-Z]{4}$/.test(code) &&
-      !DATABASE_FAILURE_CLASSES.has(code.slice(0, 2))
-   );
+export function isColumnError(err: unknown): boolean {
+   for (const e of causeChain(err)) {
+      const code = (e as { code?: unknown }).code;
+      if (code === "42804") return true;
+      if (typeof code === "string" && /^22[0-9A-Z]{3}$/.test(code)) {
+         return true;
+      }
+   }
+   return false;
 }
 
 /** The Postgres database's default collation, as {@link postgresJudged} reads it. */

@@ -119,12 +119,19 @@ export class CatalogReadReleasedError extends Error {
 /** A `pg` client, as the held session uses it. */
 interface PgClient {
    query(sql: string): Promise<PgResult | PgResult[]>;
-   release?(destroy?: boolean): void;
-   end(): Promise<void>;
-   connect(): Promise<void>;
+   release(destroy?: boolean): void;
    on(event: "error", listener: (err: Error) => void): void;
 }
 type PgResult = { rows: Record<string, unknown>[] };
+
+/**
+ * A connection that lends one session of its pool to be held across several
+ * statements: Publisher's `EnvironmentPooledPostgresConnection.heldSession`
+ * (`service/connection.ts`), which a spec checks satisfies this.
+ */
+export interface HeldSessionSource {
+   heldSession(): Promise<{ client: PgClient; waiting: () => number }>;
+}
 
 /** One Postgres session, opened on the first statement. */
 interface PostgresSession {
@@ -140,69 +147,42 @@ interface PostgresSession {
 const SESSION_IDLE_MS = 1_000;
 
 /**
- * One session of a Malloy Postgres connection, read duck-typed here and
- * nowhere else: a pooled connection's `getPool().connect()`, whose
- * checkout runs the connection's setup and counts against its pool limit;
- * else a plain connection's `getClient()` and `connectionSetup()`.
- * Undefined when the connection offers neither: each statement then runs
+ * One session of a connection's pool ({@link HeldSessionSource}), or
+ * undefined for a connection that lends none: each statement then runs
  * through `runSQL`.
  *
  * Each statement runs alone in a read-only transaction that is rolled
  * back, so no statement changes the session another one runs in: every
  * statement reads what it would read on a session of its own.
  *
- * Given back after {@link SESSION_IDLE_MS} idle and opened again on the next
- * statement. A session that fails to open, or that the database ends (a
- * terminated backend, a failover), fails every later statement: nothing
- * reconnects to a database that is failing.
+ * Given back, and opened again on the next statement, after
+ * {@link SESSION_IDLE_MS} idle, and at once after a statement while queries
+ * wait for a session of the pool, so a load's reads never keep user queries
+ * waiting longer than one statement. A session that fails to open, that the
+ * database ends (a terminated backend, a failover), or that cannot roll back
+ * is given back at once and fails every later statement: nothing reconnects
+ * to a database that is failing.
  */
 function postgresSession(connection: Connection): PostgresSession | undefined {
-   const c = connection as unknown as {
-      getPool?: () => Promise<{ connect(): Promise<PgClient> }>;
-      getClient?: () => Promise<PgClient>;
-      connectionSetup?: (client: PgClient) => Promise<void>;
-      withTlsHint?: <T>(op: () => Promise<T>) => Promise<T>;
-   };
-   const pooled = typeof c.getPool === "function";
-   const plain =
-      typeof c.getClient === "function" &&
-      typeof c.connectionSetup === "function";
-   if (!pooled && !plain) return undefined;
-   const withHint = <T>(op: () => Promise<T>): Promise<T> =>
-      typeof c.withTlsHint === "function"
-         ? (c.withTlsHint.call(connection, op) as Promise<T>)
-         : op();
+   const source = connection as unknown as Partial<HeldSessionSource>;
+   if (typeof source.heldSession !== "function") return undefined;
+   const lend = source.heldSession.bind(connection);
    /** Why every later statement fails, once the session failed. */
    let failed: unknown;
+   /** How many queries wait for a session of the pool, once one was lent. */
+   let waiting = () => 0;
    const open = async (): Promise<{ client: PgClient; close(): void }> => {
-      let client: PgClient;
-      let close: () => void;
-      if (pooled) {
-         const pool = await c.getPool!.call(connection);
-         client = await withHint(() => pool.connect());
-         // Destroyed, not returned: the pool keeps no session of ours.
-         close = () => client.release?.(true);
-      } else {
-         client = await c.getClient!.call(connection);
-         // Never awaited: pg's end() can hang on a socket already closed.
-         close = () => void client.end().catch(() => undefined);
-      }
+      const lent = await lend();
+      const client = lent.client;
+      waiting = lent.waiting;
       // pg-pool drops its own listener while a client is checked out, and a
       // session the database ends while idle emits `error` with no query to
       // fail: unheard, that is an uncaught exception, which ends the process.
       client.on("error", (err) => {
          failed ??= err;
       });
-      if (!pooled) {
-         try {
-            await withHint(() => client.connect());
-            await c.connectionSetup!.call(connection, client);
-         } catch (err) {
-            close();
-            throw err;
-         }
-      }
-      return { client, close };
+      // Destroyed, not returned: the pool keeps no session of ours.
+      return { client, close: () => client.release(true) };
    };
    let session: ReturnType<typeof open> | undefined;
    /** The session once open, so giving it back is not a tick late. */
@@ -228,15 +208,23 @@ function postgresSession(connection: Connection): PostgresSession | undefined {
       async rows(sql) {
          if (idle) clearTimeout(idle);
          idle = undefined;
-         if (failed !== undefined) throw failed;
+         if (failed !== undefined) {
+            // Ended while idle: its slot goes back to the pool now.
+            giveBack();
+            throw failed;
+         }
          const current = (session ??= open().then((s) => {
             if (session === current) opened = s;
             return s;
          }));
-         let isOpen = false;
          try {
-            const { client } = await current;
-            isOpen = true;
+            let client: PgClient;
+            try {
+               client = (await current).client;
+            } catch (err) {
+               failed ??= err;
+               throw err;
+            }
             // Each statement in a read-only transaction rolled back after it:
             // a source's SQL is the author's, and a `set_config(...,
             // false)` in it would otherwise change the session (its
@@ -257,19 +245,17 @@ function postgresSession(connection: Connection): PostgresSession | undefined {
             return (result?.rows ?? []).map(
                (r) => r.row as Record<string, unknown>,
             );
-         } catch (err) {
-            // A statement's own error (bad SQL, a type with no collation)
-            // leaves the session usable; one that ended it, or that kept it
-            // from opening, fails the rest.
-            if (!isOpen || failed !== undefined) {
-               failed ??= err;
-               giveBack();
-            }
-            throw err;
          } finally {
-            if (session === current && failed === undefined) {
-               idle = setTimeout(giveBack, SESSION_IDLE_MS);
-               (idle as { unref?: () => void }).unref?.();
+            // A statement's own error (bad SQL, a type with no collation)
+            // leaves the session usable; one that ended it, or kept it from
+            // opening or rolling back, fails the rest.
+            if (session === current) {
+               if (failed !== undefined || waiting() > 0) {
+                  giveBack();
+               } else {
+                  idle = setTimeout(giveBack, SESSION_IDLE_MS);
+                  (idle as { unref?: () => void }).unref?.();
+               }
             }
          }
       },
@@ -280,7 +266,8 @@ function postgresSession(connection: Connection): PostgresSession | undefined {
 /**
  * The I/O of {@link catalogIO}, with every `rows` statement sent one at a
  * time, and, with `holdSession` (a Postgres connection), over one held
- * session (Publisher's pool otherwise opens a session per statement). A
+ * session ({@link HeldSessionSource}; Publisher's pool otherwise opens a
+ * session per statement). A
  * statement sent again answers from its first send, failure included, so the
  * same read asked by many models reaches the database once. `completeRows`
  * and `datasetLocations` (BigQuery's reads) pass straight through. Release it
