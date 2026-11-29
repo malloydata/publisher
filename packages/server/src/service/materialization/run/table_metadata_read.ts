@@ -55,6 +55,7 @@ import {
 import { capabilitiesOf } from "../domain/dialect";
 import { isStringNativeType } from "../stored_column_types";
 import { readOneTable } from "./database_column_read";
+import { DUCKLAKE } from "../../dialects/ducklake";
 import { readDuckLakeTableStats } from "./ducklake_table_stats";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import {
@@ -175,8 +176,8 @@ function readsPerDataset(dialect: string): boolean {
  * (a `ducklake` connection), never the table: no access record, and never a
  * count.
  */
-export function statsReadDuckLakeCatalog(connectionType?: string): boolean {
-   return connectionType === "ducklake";
+function statsReadDuckLakeCatalog(connectionType?: string): boolean {
+   return connectionType === DUCKLAKE.type;
 }
 
 /** Whether a connection's stats read counts rows rather than reading a catalog. */
@@ -493,6 +494,7 @@ async function duckLakeStats(
       (sql) => catalogRows(request.connection, sql, request.signal),
       parts,
       request.ducklakeMetadataSchema ?? recordedMetadataSchema(request),
+      request.connection.dialectName,
    );
    if (found === undefined) {
       return unsupported(

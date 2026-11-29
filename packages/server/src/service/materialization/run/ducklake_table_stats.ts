@@ -78,6 +78,8 @@ import {
    metadataCatalogRef,
 } from "../../dialects/ducklake_catalog";
 import { escapeSQL } from "../../duckdb_session_setup";
+import { DUCKLAKE } from "../../dialects/ducklake";
+import { POSTGRES } from "../../dialects/postgres";
 import { quoteIdentifier } from "../../quoting";
 import {
    catalogInstant,
@@ -87,26 +89,26 @@ import {
 } from "./warehouse_sql";
 
 /** Runs one of Publisher's own catalog statements on the table's connection. */
-export type CatalogRows = (sql: string) => Promise<Record<string, unknown>[]>;
+type CatalogRows = (sql: string) => Promise<Record<string, unknown>[]>;
 
 /** A DuckLake answer: the numbers, or why the catalog cannot give them. */
-export type DuckLakeStats = StatsNumbers | { unsupported: string };
+type DuckLakeStats = StatsNumbers | { unsupported: string };
 
 /**
  * Where the table `parts` names lives, when it is in a DuckLake catalog the
- * session attached (as DuckDB resolves the name), from DuckDB's own catalog,
- * with the kind of database that catalog keeps its metadata in.
+ * session attached (as DuckDB resolves the name), from DuckDB's own catalog.
+ * DuckDB types an attached DuckLake catalog by the connection type's name.
  */
-export function lakeTableSql(parts: readonly string[]): string {
+function lakeTableSql(parts: readonly string[]): string {
    return (
       "SELECT database_name, schema_name, table_name FROM duckdb_tables() " +
       `WHERE NOT internal AND ${duckdbNameMatch([...parts], "table_name")} ` +
-      "AND database_name IN (SELECT database_name FROM duckdb_databases() WHERE type = 'ducklake')"
+      `AND database_name IN (SELECT database_name FROM duckdb_databases() WHERE type = '${DUCKLAKE.type}')`
    );
 }
 
 /** The kind of database DuckLake catalog `catalog` keeps its metadata in. */
-export function catalogTypeSql(catalog: string): string {
+function catalogTypeSql(catalog: string): string {
    return `SELECT catalog_type FROM ducklake_settings('${escapeSQL(catalog)}')`;
 }
 
@@ -116,7 +118,7 @@ export function catalogTypeSql(catalog: string): string {
  * Postgres catalog it runs in Postgres whole; on any other, in DuckDB over
  * the attached metadata catalog.
  */
-export interface MetadataReader {
+interface MetadataReader {
    ref(table: string): string;
    /** A string literal the engine the statement runs in reads. */
    lit(value: string): string;
@@ -142,19 +144,24 @@ function duckdbLiteral(value: string): string {
  * connection's own lake's: another lake attached on the connection with a
  * different metadata schema fails to read, and answers unsupported.
  */
-export function metadataReader(
+function metadataReader(
    rows: CatalogRows,
    catalog: string,
    catalogType: string,
    metadataSchema: string | undefined,
+   dialect: string,
 ): MetadataReader {
-   if (catalogType === "postgres") {
+   // DuckDB and Postgres quote an identifier alike (in double quotes, each
+   // one doubled), so the connection's own dialect quotes for both.
+   const ident = (name: string) => quoteIdentifier(name, dialect);
+   // `ducklake_settings` names a Postgres catalog by the connection type's name.
+   if (catalogType === POSTGRES.type) {
       const database = `${METADATA_CATALOG_PREFIX}${catalog}`;
       return {
          ref: (table) =>
             metadataSchema
-               ? `${quoteIdentifier(metadataSchema, "postgres")}.${quoteIdentifier(table, "postgres")}`
-               : quoteIdentifier(table, "postgres"),
+               ? `${ident(metadataSchema)}.${ident(table)}`
+               : ident(table),
          lit: postgresLiteral,
          run: (sql) =>
             rows(
@@ -164,7 +171,7 @@ export function metadataReader(
    }
    const meta = metadataCatalogRef(catalog, metadataSchema);
    return {
-      ref: (table) => `${meta}.${quoteIdentifier(table, "duckdb")}`,
+      ref: (table) => `${meta}.${ident(table)}`,
       lit: duckdbLiteral,
       run: rows,
    };
@@ -174,11 +181,7 @@ export function metadataReader(
  * The live table `schema`.`table`'s id, its creation snapshot, and the
  * catalog's format.
  */
-export function tableIdSql(
-   m: MetadataReader,
-   schema: string,
-   table: string,
-): string {
+function tableIdSql(m: MetadataReader, schema: string, table: string): string {
    return (
       "SELECT t.table_id, " +
       `(SELECT min(c.begin_snapshot) FROM ${m.ref("ducklake_table")} c WHERE c.table_id = t.table_id) AS created, ` +
@@ -196,7 +199,7 @@ export function tableIdSql(
  * latest snapshot any of its files began or ended in, and its newest file id
  * with the snapshot that file began in.
  */
-export function filesSql(m: MetadataReader, id: number): string {
+function filesSql(m: MetadataReader, id: number): string {
    const df = m.ref("ducklake_data_file");
    const del = m.ref("ducklake_delete_file");
    const live = `table_id = ${id} AND end_snapshot IS NULL`;
@@ -223,7 +226,7 @@ export function filesSql(m: MetadataReader, id: number): string {
 }
 
 /** The inlined-data tables of table `id`. */
-export function inlinedTablesSql(m: MetadataReader, id: number): string {
+function inlinedTablesSql(m: MetadataReader, id: number): string {
    return `SELECT table_name FROM ${m.ref("ducklake_inlined_data_tables")} WHERE table_id = ${id}`;
 }
 
@@ -245,7 +248,7 @@ export function inlinedSnapshotColumns(format: unknown): {
 }
 
 /** The live rows of the inlined-data tables `tables`, and their latest snapshot. */
-export function inlinedRowsSql(
+function inlinedRowsSql(
    m: MetadataReader,
    tables: readonly string[],
    format: unknown,
@@ -272,7 +275,7 @@ function inlinedDeleteTable(id: number): string {
 }
 
 /** The inlined deletes of rows of table `id`'s live data files, and their latest snapshot. */
-export function inlinedDeletesSql(m: MetadataReader, id: number): string {
+function inlinedDeletesSql(m: MetadataReader, id: number): string {
    return (
       `SELECT count(*) AS n, max(begin_snapshot) AS s FROM ${m.ref(inlinedDeleteTable(id))} ` +
       `WHERE file_id IN (SELECT data_file_id FROM ${m.ref("ducklake_data_file")} WHERE table_id = ${id} AND end_snapshot IS NULL)`
@@ -285,7 +288,7 @@ export function inlinedDeletesSql(m: MetadataReader, id: number): string {
  * snapshot, from the one the file began in, whose `next_file_id` is past it,
  * taken only when the snapshot just before it survives and is not.
  */
-export function lastModifiedSql(
+function lastModifiedSql(
    m: MetadataReader,
    terms: readonly number[],
    newestFile: { id: number; begin: number } | undefined,
@@ -334,6 +337,7 @@ export async function readDuckLakeTableStats(
    rows: CatalogRows,
    parts: readonly string[],
    metadataSchema: string | undefined,
+   dialect: string,
 ): Promise<DuckLakeStats | undefined> {
    const [located, ...more] = await rows(lakeTableSql(parts));
    if (!located) return undefined;
@@ -357,6 +361,7 @@ export async function readDuckLakeTableStats(
          catalog,
          String(settings?.catalog_type ?? ""),
          metadataSchema,
+         dialect,
       );
       [table] = await m.run(
          tableIdSql(m, String(located.schema_name), String(located.table_name)),
