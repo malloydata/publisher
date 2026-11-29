@@ -71,6 +71,8 @@ const SKIP_MESSAGES: Record<SkipReason, string> = {
       "The query needs a join the table's connection cannot reach.",
    COUNT_SEMANTICS:
       "The query has an aggregate the table cannot reproduce as the live query computes it.",
+   COMPARISON_SEMANTICS:
+      "The query filters, orders or groups by a string the table does not compare as its source does.",
    STALE: "It is past its freshness window.",
    READ_FAILED:
       "Reading it failed at run time, so the query was answered live.",
