@@ -988,7 +988,6 @@ async function main(): Promise<void> {
          startedAt,
          finishedAt: new Date(),
          harnessError: hardError?.message,
-         materialize: process.env.PUBLISHER_MATERIALIZE,
       });
       mkdirSync(reportDir, { recursive: true });
       writeFileSync(
