@@ -9,8 +9,6 @@
  * none (a gateway may rename paths, so the URL's names win).
  */
 
-import { hostOriginPattern } from "../frame_ancestors";
-
 /** The request header a gateway sets to override the context, when trusted. */
 export const PAGE_CONTEXT_HEADER = "x-publisher-page-context";
 
@@ -26,9 +24,9 @@ export interface PageContext {
    hostOrigins: string[];
 }
 
-/** The fields a gateway may override; each is optional. */
+/** The fields a gateway may override; each is optional. `hostOrigins` is not one: it comes from `frameAncestors` alone. */
 export type PageContextOverride = Partial<
-   Pick<PageContext, "environment" | "package" | "apiBase" | "hostOrigins">
+   Pick<PageContext, "environment" | "package" | "apiBase">
 >;
 
 export type PageContextHeader =
@@ -37,7 +35,6 @@ export type PageContextHeader =
 
 const MAX_NAME_CHARS = 256;
 const MAX_API_BASE_CHARS = 1024;
-const MAX_HOST_ORIGINS = 32;
 // eslint-disable-next-line no-control-regex -- the point is to refuse control characters
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 
@@ -86,25 +83,6 @@ export function parsePageContextHeader(
          return { invalid: "apiBase is not a path" };
       }
       override.apiBase = apiBase;
-   }
-   if (fields.hostOrigins !== undefined) {
-      const { hostOrigins } = fields;
-      if (
-         !Array.isArray(hostOrigins) ||
-         hostOrigins.length > MAX_HOST_ORIGINS
-      ) {
-         return { invalid: "hostOrigins is not a short list" };
-      }
-      const patterns: string[] = [];
-      for (const source of hostOrigins) {
-         const pattern =
-            typeof source === "string" ? hostOriginPattern(source) : undefined;
-         if (pattern === undefined) {
-            return { invalid: "hostOrigins has an unusable origin" };
-         }
-         patterns.push(pattern);
-      }
-      override.hostOrigins = [...new Set(patterns)];
    }
    return { override };
 }

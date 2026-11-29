@@ -669,7 +669,6 @@ describe("data-app page context and versioned static URLs", () => {
       environment: "acme_prod",
       package: "orders",
       apiBase: "/publisher/api/v0",
-      hostOrigins: ["https://app.example.com", "https://*.apps.example.com"],
    };
 
    it("ignores the header when it is not trusted", async () => {
@@ -698,9 +697,17 @@ describe("data-app page context and versioned static URLs", () => {
    });
 
    it("applies the header when trusted, and says the response varies on it", async () => {
+      // hostOrigins in the header is not read: frameAncestors alone decides who may embed.
       const res = await fetch(
          `${trustedUrl}/environments/${ENV_NAME}/packages/${VER}/versions/1.0.0/public/index.html`,
-         { headers: { [HEADER]: JSON.stringify(override) } },
+         {
+            headers: {
+               [HEADER]: JSON.stringify({
+                  ...override,
+                  hostOrigins: ["https://evil.example"],
+               }),
+            },
+         },
       );
       expect(res.status).toBe(200);
       expect(res.headers.get("vary")).toContain(HEADER);
@@ -711,7 +718,7 @@ describe("data-app page context and versioned static URLs", () => {
          // The version is what was served, not something a header names.
          versionId: "1.0.0",
          apiBase: "/publisher/api/v0",
-         hostOrigins: ["https://app.example.com", "https://*.apps.example.com"],
+         hostOrigins: ["'self'", "https://*.app.example.com"],
       });
    });
 
@@ -734,7 +741,7 @@ describe("data-app page context and versioned static URLs", () => {
       try {
          for (const bad of [
             JSON.stringify({ environment: "ok", apiBase: "//evil.example" }),
-            JSON.stringify({ hostOrigins: ["*"] }),
+            JSON.stringify({ environment: 5 }),
             JSON.stringify({ package: "x".repeat(257) }),
             "not json",
          ]) {

@@ -85,13 +85,11 @@ describe("parsePageContextHeader", () => {
             environment: "acme_prod",
             package: "orders",
             apiBase: "/publisher/api/v0",
-            hostOrigins: ["https://app.example.com"],
          }),
       ).toEqual({
          environment: "acme_prod",
          package: "orders",
          apiBase: "/publisher/api/v0",
-         hostOrigins: ["https://app.example.com"],
       });
    });
 
@@ -100,41 +98,13 @@ describe("parsePageContextHeader", () => {
       expect(override({ pathPrefix: "/x", other: 1 })).toEqual({});
    });
 
-   it("accepts an empty hostOrigins list, which turns the bus off", () => {
-      expect(override({ hostOrigins: [] })).toEqual({ hostOrigins: [] });
-   });
-
-   it("applies the frame-ancestors pattern rules to hostOrigins", () => {
-      expect(
-         override({
-            hostOrigins: [
-               "'self'",
-               "HTTPS://App.Example.com:443",
-               "https://*.app.example.com",
-               "https://app.example.com",
-            ],
-         }).hostOrigins,
-      ).toEqual([
-         "'self'",
-         "https://app.example.com",
-         "https://*.app.example.com",
-      ]);
-      for (const bad of [
-         "*",
-         "https:",
-         "https://a.example/x",
-         "javascript:1",
-      ]) {
-         invalid({ hostOrigins: [bad] });
+   it("never reads hostOrigins, so frameAncestors alone decides who may embed", () => {
+      for (const hostOrigins of [[], ["https://a.example"], ["*"], "x", 1]) {
+         expect(override({ hostOrigins })).toEqual({});
       }
-      invalid({ hostOrigins: "https://a.example" });
-      invalid({ hostOrigins: [1] });
-      invalid({
-         hostOrigins: Array.from(
-            { length: 33 },
-            (_, i) => `https://h${i}.example`,
-         ),
-      });
+      expect(
+         override({ package: "orders", hostOrigins: ["https://a.example"] }),
+      ).toEqual({ package: "orders" });
    });
 
    it("refuses the whole header when one field is bad", () => {

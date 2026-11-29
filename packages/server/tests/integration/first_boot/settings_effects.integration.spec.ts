@@ -104,6 +104,77 @@ describe("settings in a running server", () => {
       });
    });
 
+   describe("trustPageContextHeader", () => {
+      const HEADER = "x-publisher-page-context";
+
+      /** Boot serving one package with a page, and read the page context a request for it carries. */
+      async function contextServed(
+         env: Record<string, string | undefined>,
+         headers: Record<string, string>,
+      ): Promise<{ apiBase: string; hostOrigins: string[] }> {
+         const pkg = writeSourcePackage("pages");
+         cleanups.push(pkg.cleanup);
+         fs.mkdirSync(`${pkg.dir}/public`);
+         fs.writeFileSync(
+            `${pkg.dir}/public/index.html`,
+            "<!doctype html><title>t</title>",
+         );
+         const server = await boot({
+            config: singlePackageConfig("e", {
+               name: "pages",
+               location: pkg.dir,
+            }),
+            env,
+         });
+         await server.waitUntilServing();
+         const res = await fetch(
+            `${server.baseUrl}/environments/e/packages/pages/index.html`,
+            { headers },
+         );
+         expect(res.status).toBe(200);
+         const html = await res.text();
+         const match =
+            /<script type="application\/json" id="publisher-context">([^<]*)<\/script>/.exec(
+               html,
+            );
+         if (!match) throw new Error(`no page context in: ${html}`);
+         return JSON.parse(match[1]);
+      }
+
+      const override = JSON.stringify({
+         apiBase: "/gw/api/v0",
+         hostOrigins: ["https://evil.example"],
+      });
+
+      it("lets the header override the API base when on, and never the hosts", async () => {
+         const context = await contextServed(
+            {
+               PUBLISHER_TRUST_PAGE_CONTEXT_HEADER: "true",
+               PUBLISHER_FRAME_ANCESTORS: "https://a.example",
+            },
+            { [HEADER]: override },
+         );
+         expect(context).toMatchObject({
+            apiBase: "/gw/api/v0",
+            hostOrigins: ["https://a.example"],
+         });
+      });
+
+      it("ignores the header when off", async () => {
+         const context = await contextServed(
+            {
+               PUBLISHER_TRUST_PAGE_CONTEXT_HEADER: undefined,
+               PUBLISHER_FRAME_ANCESTORS: "https://a.example",
+            },
+            { [HEADER]: override },
+         );
+         expect(context).toMatchObject({
+            apiBase: "/api/v0",
+            hostOrigins: ["https://a.example"],
+         });
+      });
+   });
+
    describe("mcp.corsOrigins", () => {
       const preflight = (server: SpawnedServer, origin: string) =>
          fetch(`http://127.0.0.1:${server.mcpPort}/mcp`, {
