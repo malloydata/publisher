@@ -754,6 +754,12 @@ class GateReadWalk {
          this.unresolved = true;
          return;
       }
+      // A field computed with a number literal not every engine reads
+      // exactly (`r01 is rnum - 0.1`): a gate or scope that reads it,
+      // however far down, compares as that literal is read.
+      if (exprHasDoubleLiteral((f as { e?: unknown }).e)) {
+         this.doubleLiteral = true;
+      }
       if (path.length > 1) {
          if (f.join === undefined) {
             this.unresolved = true;
@@ -795,6 +801,7 @@ class GateReadWalk {
       if (this.keyedJoins.has(join)) return;
       this.keyedJoins.add(join);
       const on = (join as { onExpression?: unknown }).onExpression;
+      if (exprHasDoubleLiteral(on)) this.doubleLiteral = true;
       if (on === undefined || this.leavesNotString(on, source, 0, false)) {
          return;
       }

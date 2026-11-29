@@ -14,7 +14,8 @@
  * - a `char(n)` gate column, which Postgres pads and compares ignoring
  *   trailing blanks: it answers live;
  * - an author's fractional literal over an exact column in a `where:`
- *   (`rsmall = 0.1`): it answers live.
+ *   (`rsmall = 0.1`), or inside a dimension a gate or a `where:` reads
+ *   (`r01 is rsmall - 0.1`): it answers live.
  *
  * Each is a `#(rollup) storage=` rollup and a `#(materialize) storage=`
  * source. Every caller of every query must answer exactly as live. Run with
@@ -367,6 +368,13 @@ source: lit_stored is warehouse.table('${SCHEMA}.o4') extend { primary_key: id }
 source: lit_where is lit_stored extend { where: rsmall = 0.1 }
 #(access_filter) region = $REGION
 source: lit_where_g is lit_stored extend { where: rsmall = 0.1 }
+// The literal inside a dimension the gate, or the where:, reads.
+#(access_filter) r01 = $SMALL
+source: lit_dim_gate is lit_stored extend { dimension: r01 is rsmall - 0.1 }
+source: lit_dim_where is lit_stored extend {
+  dimension: r4 is rsmall * 4.0
+  where: r4 = 1
+}
 `;
 
       /**
@@ -382,7 +390,8 @@ source: lit_where_g is lit_stored extend { where: rsmall = 0.1 }
           (1, 'A', 10, 12345678901234567890123456789012345670, 0.1, 'east'),
           (2, 'A', 20, 12345678901234567890123456789012345671, 0.1000000000000000000000001, 'east '),
           (3, 'B', 30, 7, 0.25, 'west'),
-          (4, 'B', 40, 99999999999999999999999999999999999999, 0.0000001, 'north');`;
+          (4, 'B', 40, 99999999999999999999999999999999999999, 0.0000001, 'north'),
+          (5, 'B', 50, 6, 0.2500000000000000000000001, 'west');`;
 
       const QUERIES = [
          "run: big_rollup -> { group_by: cat; aggregate: total }",
@@ -397,10 +406,13 @@ source: lit_where_g is lit_stored extend { where: rsmall = 0.1 }
          "run: char_stored -> { aggregate: total is amount.sum() }",
          "run: lit_where -> { aggregate: n is count() }",
          "run: lit_where_g -> { aggregate: n is count() }",
+         "run: lit_dim_gate -> { aggregate: n is count() }",
+         "run: lit_dim_where -> { aggregate: n is count() }",
       ];
       const CALLERS: Record<string, Record<string, unknown>> = {
          "integers, as numbers": { BIG: 7, SMALL: 0.25, REGION: "west" },
          "integers only": { BIG: 7, SMALL: 1, REGION: "east" },
+         "integers, a zero": { BIG: 7, SMALL: 0, REGION: "west" },
          "a 64-bit integer, as a string": {
             BIG: "7",
             SMALL: "0.25",
