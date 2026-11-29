@@ -608,6 +608,29 @@ const ADMISSION_DECLINE_CODES = {
 >;
 
 /**
+ * What the caller is told for each reason admission declines an answer:
+ * fixed text in the caller's terms, never a column, connection, table or
+ * field name. The verdict's own detail, which can quote the probes' reads
+ * (a stored column and its collation, a connection, a field path), is
+ * internal and goes to the logs only.
+ */
+const ADMISSION_CALLER_DETAIL = {
+   as_of_build_access:
+      "the query carries a gate or reads a given, and reads a table stored as of its build",
+   row_scope_inexact:
+      "the query's source scopes its rows by a column a stored table does not hold exactly",
+   row_scope_comparison:
+      "the query's source scopes its rows by a column a stored table does not compare as its source does",
+   query_filter_comparison:
+      "the query filters on a column a stored table does not compare as its source does",
+   result_order_comparison:
+      "the result orders or groups by a string a stored table does not compare as its source does",
+} as const satisfies Record<
+   Exclude<AdmissionDecline, "row_level_gate">,
+   string
+>;
+
+/**
  * The leg's own decline for an answer admission declined, by why: the
  * served copy and a rollup name the tables it declined for.
  */
@@ -618,14 +641,19 @@ function legDecline(
    tableIds: string[],
 ): LegDecline {
    const code = ADMISSION_DECLINE_CODES[leg][reason];
+   const detail = ADMISSION_CALLER_DETAIL[reason];
    switch (leg) {
       case "served":
-         return new LegDecline(code, message, { tableIds });
+         return new LegDecline(code, detail, { message, tableIds });
       case "rollup":
-         return new LegDecline(code, message, { shapeCheck: true, tableIds });
+         return new LegDecline(code, detail, {
+            message,
+            shapeCheck: true,
+            tableIds,
+         });
       case "view":
       case "query":
-         return new LegDecline(code, message);
+         return new LegDecline(code, detail, { message });
    }
 }
 

@@ -191,6 +191,22 @@ const CODE: Record<LegKind, Record<Decline, string>> = {
       result_order_comparison: "query_result_order_comparison",
    },
 };
+/**
+ * The caller detail per decline: fixed text, never admission's own detail
+ * (`detail: <reason>` here), which stays internal.
+ */
+const CALLER_DETAIL: Record<Decline, string> = {
+   as_of_build_access:
+      "the query carries a gate or reads a given, and reads a table stored as of its build",
+   row_scope_inexact:
+      "the query's source scopes its rows by a column a stored table does not hold exactly",
+   row_scope_comparison:
+      "the query's source scopes its rows by a column a stored table does not compare as its source does",
+   query_filter_comparison:
+      "the query filters on a column a stored table does not compare as its source does",
+   result_order_comparison:
+      "the result orders or groups by a string a stored table does not compare as its source does",
+};
 /** Each leg's gate decline, for a gate verdict on the answer's own read. */
 const GATE_CODE: Record<LegKind, string> = {
    served: "served_copy_row_level_gate",
@@ -225,13 +241,15 @@ describe("an admission decline before the gate", () => {
          reason: considered.reason,
          code: considered.code,
          callerDetail: considered.callerDetail,
+         detail: considered.detail,
          tableIds: considered.tableIds,
          public: pathReason(considered),
       }).toEqual({
          outcome: "skipped",
          reason: "does_not_answer",
          code: CODE[leg][reason],
-         callerDetail: `detail: ${reason}`,
+         callerDetail: CALLER_DETAIL[reason],
+         detail: `detail: ${reason}`,
          tableIds: declinedTables(leg, reason),
          public: reasonOf(leg, reason),
       });
@@ -288,13 +306,15 @@ describe("an admission decline past an entry-point gate", () => {
             reason: considered.reason,
             code: considered.code,
             callerDetail: considered.callerDetail,
+            detail: considered.detail,
             tableIds: considered.tableIds,
             public: pathReason(considered),
          }).toEqual({
             outcome: "skipped",
             reason: "does_not_answer",
             code: CODE[leg][reason],
-            callerDetail: `detail: ${reason}`,
+            callerDetail: CALLER_DETAIL[reason],
+            detail: `detail: ${reason}`,
             tableIds: declinedTables(leg, reason),
             public: reasonOf(leg, reason),
          });
