@@ -7,7 +7,9 @@
  * newline or `@`, parameter defaults of every kind Malloy accepts, and a
  * file that already declares the name the leg's build source would take.
  * Each is planned as a package load plans it, and pinned to the source v1
- * planned at the address a parameterless control gets.
+ * planned at the address a parameterless control gets. Last, the freshness
+ * an inherited-only extension's shared table carries, which moved, is
+ * characterized for a decision rather than pinned as intended.
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -30,6 +32,7 @@ import {
    finishBuildPlan,
 } from "./build_plan";
 import { runLoadGateText } from "./build_plan_compile";
+import { declaredFreshnessIndex } from "../run/freshness_stamp";
 
 const dirs: string[] = [];
 const connections: DuckDBConnection[] = [];
@@ -53,6 +56,12 @@ interface Planned {
    /** `name: reason` of each refusal. */
    refused: string[];
    gate: string;
+   /**
+    * Each planned source's table's declared freshness, as a run stamps it
+    * and the serve reads it (the narrowest window of the sources sharing
+    * the table), by name.
+    */
+   tables: Record<string, unknown>;
 }
 
 /**
@@ -110,7 +119,14 @@ async function plan(text: string, prefix = "p"): Promise<Planned> {
       );
       const wire = packagePlan.plan;
       const nameOf = (id: string) => splitSourceID(id)?.name ?? id;
+      const index = declaredFreshnessIndex(wire);
       return {
+         tables: Object.fromEntries(
+            Object.values(wire?.sources ?? {}).map((s) => [
+               s.name,
+               index.factsAt(s.sourceEntityId) ?? null,
+            ]),
+         ),
          planned: Object.values(wire?.sources ?? {})
             .map((s) => `${s.name}=${s.sourceEntityId}`)
             .sort(),
@@ -150,7 +166,7 @@ describe("the persist leg plans what v1 planned", () => {
          `${FLAGS}${T}#@ persist\nsource: q is ${QUERY}\n`,
          "@scope/pkg",
       );
-      expect(out).toEqual({
+      expect(out).toMatchObject({
          planned: [`q=${address}`],
          omitted: [],
          refused: [],
@@ -182,7 +198,7 @@ describe("the persist leg plans what v1 planned", () => {
          const out = await plan(
             `${FLAGS}${T}#@ persist\nsource: q(${declared}) is ${QUERY}\n`,
          );
-         expect(out, declared).toEqual({
+         expect(out, declared).toMatchObject({
             planned: [`q=${address}`],
             omitted: [],
             refused: [],
@@ -196,11 +212,47 @@ describe("the persist leg plans what v1 planned", () => {
       const out = await plan(
          `${FLAGS}${T}#@ persist\nsource: q is ${QUERY}\nsource: q__persist is t\nsource: q__persist_2 is t\n`,
       );
-      expect(out).toEqual({
+      expect(out).toMatchObject({
          planned: [`q=${address}`],
          omitted: [],
          refused: [],
          gate: "",
       });
+   });
+
+   it("an extension that turns #@ persist off and on again with a name= is answered live, as v1 answered it", async () => {
+      for (const own of ['#@ persist name="e_tbl"', "#@ persist"]) {
+         const out = await plan(
+            `${FLAGS}${T}#@ persist\nsource: q is ${QUERY}\n#@ -persist\n${own}\nsource: e is q extend { dimension: z is 1 }\n`,
+         );
+         expect(
+            out.planned.map((p) => p.split("=")[0]),
+            own,
+         ).toEqual(["q"]);
+         expect(out.gate, own).toBe("");
+      }
+   });
+});
+
+describe("an inherited-only extension's own freshness (characterized, not decided)", () => {
+   // v1 planned `e` at `q`'s address, so its window joined the table's
+   // and the narrowest won: the shared table (q's too) was stamped 3600 s,
+   // and `e`'s fallback applied to it. The persist leg leaves `e` out of
+   // the plan, so the table carries `q`'s declaration alone, and `e`,
+   // served through `q`'s table, is held to `q`'s window.
+   it("the table keeps its base's window, not the extension's narrower one", async () => {
+      const out = await plan(
+         `${FLAGS}${T}#@ persist freshness.window="24h"\nsource: q is ${QUERY}\n#@ freshness.window="1h" freshness.fallback="live"\nsource: e is q extend { dimension: z is 1 }\n`,
+      );
+      expect(out.planned.map((p) => p.split("=")[0])).toEqual(["q"]);
+      expect(out.tables).toEqual({ q: { freshnessWindowSeconds: 86400 } });
+   });
+
+   it("an unannotated parameter application keeps no window of its own either", async () => {
+      const out = await plan(
+         `${FLAGS}${T}#@ persist freshness.window="24h"\nsource: q(p::number is 0) is ${QUERY}\n#@ freshness.window="1h"\nsource: x is q(p is 1)\n`,
+      );
+      expect(out.planned.map((p) => p.split("=")[0])).toEqual(["q"]);
+      expect(out.tables).toEqual({ q: { freshnessWindowSeconds: 86400 } });
    });
 });
