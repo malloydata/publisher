@@ -37,3 +37,48 @@ FROM __stage0 as base
 SELECT 
    COALESCE(SUM(base."total_amount"),0) as "grand_total"
 FROM built.daily as base
+
+-- generated files
+
+-- ==== <hammer>/xwr/xwr.malloy (text 1 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.xwr_orders')
+
+                                        
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+}
+
+                                          
+source: monthly is daily -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+#@ persist name="xwr_daily" storage=lake
+source: daily__persist is daily
+
+#@ persist name="xwr_monthly" storage=lake
+source: monthly__persist is monthly
+
+-- ==== <hammer>/xwr/xwr.malloy (text 2 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.xwr_orders')
+
+#@ persist name="xwr_daily" storage=lake
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+}
+
+                                          
+source: monthly is daily -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+#@ persist name="xwr_monthly" storage=lake
+source: monthly__persist is monthly

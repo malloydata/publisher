@@ -15,7 +15,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -48,7 +47,6 @@ function sumN(rows: Record<string, unknown>[], key: string): number {
 
 describe("#(materialize): a join to a query-shaped source that reads now", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
@@ -111,7 +109,6 @@ source: mi is ev extend {
 
 describe("#(rollup): a measure read through a join to a query-shaped source that reads now", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {

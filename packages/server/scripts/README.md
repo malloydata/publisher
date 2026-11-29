@@ -12,7 +12,7 @@ packages. It has three modes; `--help` lists them.
 bun scripts/v1-cutover-conformance.ts --plan-diff \
   --base-publisher <base checkout root> \
   --package <staged fixture package dir> \
-  [--profile storage=<off|write-only|on>,address-dest=<true|false>] \
+  [--profile address-dest=<true|false>] \
   [--allow <accepted rows.json>] \
   --json
 ```
@@ -58,37 +58,58 @@ two unrelated sources that compile to one address never pass as E1.
 ```
 
 `sourceID` names a source (`name@<pkg>/<file>`, the staged path written
-`<pkg>`), an omitted file, a finding's subject, or `""` for the package. Without
-`--json` the same rows print as a Markdown table under a line naming both
-releases. Log lines go to stderr.
+`<pkg>`), an omitted file, a finding's subject, or `""` for the package. Every
+fact names the staged package as `<pkg>`, a base's snapshot included (one from
+before string reads were normalized is rewritten as it is read). A string read
+with no `held` names (one from before #2092) compares as holding its `names`,
+so only a `held` that differs from them moves.
+
+One limitation remains: a source's `sourceEntityId` and `compilerKey` hash
+the stage path, which is a new temp directory on every run. A row whose digest
+includes an address (a `sourceEntityId moved` or `compilerKey moved` row, or a
+detail or finding that quotes an address) therefore gets a different digest
+every run, and cannot be allowlisted if it is ever `unexpected`. The planned
+follow-up is for `diffPlans` to replace each address and compiler key in the
+digest input with a stable token, such as `addr(<sourceID>)`.
+
+Without `--json` the same rows print as a Markdown table under a line naming
+both releases. Log lines go to stderr.
 
 **Classes.** Each difference is one of the changes the native `#@ persist`
 planner is expected to make, or `unexpected`:
 
-| `class`                                  | The expected difference                                                                                                                                                                                                        |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `E1_inherited_only_left_plan`            | a base-only `persist` source that extends a source both plans hold at its address; or a downstream's edge to it that moved to that source                                                                                      |
-| `E2_materialize_on_inherited_planned`    | an `inherited_persist` refusal now planned as a `#(materialize)` chain over its base's table                                                                                                                                   |
-| `E3_shared_address_advisory_gone`        | `persist-incremental-shared-address` gone for an address an E1 source shared                                                                                                                                                   |
-| `E4_omission_code_renamed`               | `v1_build_companion_failed` now reported as `persist_companion_failed`                                                                                                                                                         |
-| `E5_not_materializable_on_declarer_only` | a `persist-not-materializable` finding gone from a source that extends a declarer whose finding is unchanged, the load failing either way                                                                                      |
-| `E6_base_unrefused`                      | a source refused only for another source at its address with the same reason (the refusal's `sharedWith`), which left the plan; now planned                                                                                    |
-| `E7_persist_over_materialize_planned`    | a `storage=` `#@ persist` over a `#(materialize)` table, once refused `upstream_table_unusable`, now planned                                                                                                                   |
-| `E8_sql_upstream_stored`                 | a new edge to a persisted `.sql()` source, or a refusal at plan whose message names one the candidate plans                                                                                                                    |
-| `E9_preaggregate_warning_text`           | only the text of a `deprecated-preaggregate-annotation` warning changed: same code, subject and tier                                                                                                                           |
-| `E10_declaring_file_layers`              | a persisted source another file imports whose freshness or `queryMetadata` moved, where that importer's `##` layer text for the fact differs from the declaring file's; never a gate move, and never a freshness that loosened |
-| `unexpected`                             | anything else: a moved address, key, SQL, name or edge, a changed reason, a new or missing finding, a one-sided load failure                                                                                                   |
+| `class`                                  | The expected difference                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `E1_inherited_only_left_plan`            | a base-only `persist` source that owns no table of its own by the ownership rule (the candidate's `tableOwners` records `none`) and extends a source both plans hold at its address; a downstream's edge to it that moved to that source; or that source's freshness moving to the fold of its own and the left sources' (narrowest window, the stamping rule's fallback)                                                                                                     |
+| `E2_materialize_on_inherited_planned`    | an `inherited_persist` refusal now planned as a `#(materialize)` chain over its base's table                                                                                                                                                                                                                                                                                                                                                                                  |
+| `E3_shared_address_advisory_gone`        | `persist-incremental-shared-address` gone for an address an E1 source shared                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `E4_omission_code_renamed`               | `v1_build_companion_failed` now reported as `persist_companion_failed`                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `E5_not_materializable_on_declarer_only` | a `persist-not-materializable` finding gone from a source that extends a declarer whose finding is unchanged, the load failing either way                                                                                                                                                                                                                                                                                                                                     |
+| `E6_base_unrefused`                      | a source refused only for another source at its address with the same reason (the refusal's `sharedWith`), which left the plan; now planned                                                                                                                                                                                                                                                                                                                                   |
+| `E7_persist_over_materialize_planned`    | a `storage=` `#@ persist` over a `#(materialize)` table, once refused `upstream_table_unusable`, now planned                                                                                                                                                                                                                                                                                                                                                                  |
+| `E8_sql_upstream_stored`                 | a new edge to a persisted `.sql()` source, or a refusal at plan whose message names one the candidate plans                                                                                                                                                                                                                                                                                                                                                                   |
+| `E9_preaggregate_warning_text`           | only the text or count of a finding a `#@ preaggregate` line raised changed (its deprecation warning, or a `rollup-*` code about a measure such a line annotates): same code, subject and tier, same load outcome                                                                                                                                                                                                                                                             |
+| `E10_declaring_file_layers`              | a persisted source another file imports whose freshness or `queryMetadata` moved, where that importer's `##` layer text for the fact differs from the declaring file's; never a gate move, and never a freshness that loosened                                                                                                                                                                                                                                                |
+| `E11_preaggregate_judged_as_rollup`      | a `#@ preaggregate` line now judged by `#(rollup)`'s rules alone: a base-only finding of one of v1's four spelling-only rules (a grain through a join, conflicting destinations or containers at one grain, a `storage=` with a quote or backslash, a fan-out join), the base's `join_not_in_grain` refusal it made, the rollups of the source it names now planned, and, when the base's load failed for those findings alone, the load row and what the candidate now plans |
+| `E12_incremental_judged_on_refused`      | the candidate's load newly failing only on an incremental-declaration rejection (`refresh="incremental"` with no `watermark=`, and the other keys judged without the build's columns) of a source the base refused `free_parameter`, with the rows that failure takes away                                                                                                                                                                                                    |
+| `unexpected`                             | anything else: a moved address, key, SQL, name or edge, a changed reason, a new or missing finding, a one-sided load failure                                                                                                                                                                                                                                                                                                                                                  |
+
+**E11 and E12 are proven, not assumed.** A diff with an E11 row also plans, with the candidate, the
+package with each `#@ preaggregate` line written as its `#(rollup)` line: every difference between
+the two plans but the deprecation warning is an `unexpected` row, and a new rollup is E11 only at a
+grain a `#@ preaggregate` line on its base declares. When the base's load failed only on the rules v1 applied to that spelling, the base also plans the package with its `#@ preaggregate` lines removed, and every source but a rollup is compared with the candidate's. A diff with an E12 row plans, with the
+candidate, the package with the rejected sources' incremental keys removed, and compares every
+other source with the base's plan there.
 
 **Only across the planner change.** Each snapshot records `persistLeg`, the
 planner that planned its `#@ persist` sources (`v1`, Malloy core's walk; `v2`,
-the native persist leg). E1 to E10 are accepted only when the base is `v1` and
+the native persist leg). E1 to E12 are accepted only when the base is `v1` and
 the candidate `v2`. On any other pair every difference is `unexpected`, and the
 row's detail names the class it resembles.
 
 **Profiles.** `--profile` is the settings profile both sides plan under:
-`storage=` sets `persist.storageMode` (default `on`), and `address-dest=` sets
-`persist.addressIncludesDestination` (default the deployment's). Both change
-which tables are planned and how they are addressed, so a flip gate runs the
+`address-dest=` sets `persist.addressIncludesDestination` (default the
+deployment's), which changes how tables are addressed, so a flip gate runs the
 diff once per profile.
 
 **Hand-accepted rows.** `--allow` names a JSON list of

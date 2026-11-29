@@ -14,3 +14,20 @@ SELECT
 FROM lake_probe.main.scb_events as base
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/scb/scb.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+source: events is lake_probe.table('lake_probe.main.scb_events')
+
+                                          
+source: by_kind is events -> {
+  group_by: kind
+  aggregate: n is count()
+}
+
+#@ persist name="scb_by_kind" storage=lake
+source: by_kind__persist is by_kind

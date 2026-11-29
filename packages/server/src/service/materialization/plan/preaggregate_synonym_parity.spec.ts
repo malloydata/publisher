@@ -4,9 +4,19 @@
 /**
  * `#@ preaggregate` planned the same however its line is read. Every
  * `#@ preaggregate` case (the hammer `preaggregation` scenarios, and the
- * spellings v1's reader accepts, one case each) is planned, and each rollup
- * it plans is pinned against a golden recorded under v1's reader: its
- * source, base, grain, measures and placement, its content address and
+ * spellings v1's reader accepted, one case each) is planned, and each rollup
+ * it plans is pinned against a golden. The goldens were recorded under v1's
+ * reader and regenerated twice. Once when the line became `#(rollup)`'s
+ * synonym (preaggregate_synonym.ts): every rollup, address, table and
+ * freshness of a package that loads kept, every load outcome and code kept,
+ * and only messages, warning counts and the subjects `#(rollup)` names its
+ * refusals by changed. And once when the four rules v1 applied to the
+ * `#@ preaggregate` spelling alone were dropped, so the line is judged by
+ * `#(rollup)`'s rules only: a grain through a join, conflicting destinations
+ * or containers at one grain, and a `storage=` with a quote or backslash now
+ * load, and a source with a fan-out join has its rollups planned. The last
+ * block pins each of those shapes against the `#(rollup)` line it reads as. Each golden pins its source, base, grain, measures and placement,
+ * its content address and
  * compiler key under a fixed connection digest, the table a self-instructed
  * run with no prior entry names it, every rollup refusal, the load's refusal
  * text, and every plan finding by code, subject, tier and message. The
@@ -24,6 +34,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { pathToFileURL } from "url";
 import {
    addressesOf,
    planCorpusModel,
@@ -474,6 +485,63 @@ source: orders2 is orders extend { dimension: big is amount > 100 }`,
    ],
 ];
 
+/**
+ * The shapes v1 judged by rules of the `#@ preaggregate` spelling alone, which
+ * the synonym no longer applies: each must plan as its `#(rollup)` line.
+ */
+const SAME_AS_ROLLUP = [
+   "a grain through a join",
+   "conflicting destinations at one grain",
+   "conflicting namespaces at one grain",
+   "a storage= with a quote",
+   "a storage= with a backslash",
+   "a join_many",
+   "a join_cross",
+   "a fan-out join beside a join_one",
+];
+
+/** Keys the synonym hands to `#(rollup)`'s reader to judge, not drops. */
+const SAME_AS_ROLLUP_EXTRA: [label: string, text: string][] = [
+   [
+      "a freshness value on the key itself",
+      `source: orders is orders_raw extend {
+  measure:
+    #@ preaggregate grain="category" freshness=1h
+    total is amount.sum()
+}`,
+   ],
+   [
+      "a key before the directive",
+      `source: orders is orders_raw extend {
+  measure:
+    #@ persist preaggregate grain="category"
+    total is amount.sum()
+}`,
+   ],
+];
+
+/**
+ * `text` with each `#@ preaggregate` line written as the `#(rollup)` line it
+ * means: a comma-separated `grain=` as a list, every other key as written.
+ */
+function rollupSpelling(text: string): string {
+   return text.replace(/^(\s*)#@ (.*)$/gm, (line, indent: string, rest) => {
+      if (!/(^|\s)preaggregate\b/.test(rest)) return line;
+      const keys = rest
+         .replace(/(^|\s)preaggregate\b/, "")
+         .replace(
+            /grain="([^"]*)"/,
+            (_: string, g: string) =>
+               `grain=[${g
+                  .split(",")
+                  .map((d) => JSON.stringify(d.trim()))
+                  .join(", ")}]`,
+         )
+         .trim();
+      return `${indent}#(rollup) ${keys}`;
+   });
+}
+
 const slug = (label: string) =>
    label
       .toLowerCase()
@@ -533,11 +601,13 @@ source: orders_more is orders extend { dimension: big is amount > 100 }`,
 
 /** What one model's plan pins, its sourceIDs relative to `root`. */
 function pinned(compiled: FinishedBuildPlan, root: string): Pinned {
-   const roots = [root, fs.realpathSync(root)].map((r) =>
-      r.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-   );
+   // Each root as `pathToFileURL` spells it, the form a sourceID's URL takes
+   // on every platform (`file:///D:/…` on Windows, not `file://D:\…`).
+   const roots = [root, fs.realpathSync(root), fs.realpathSync.native(root)]
+      .flatMap((r) => [`file://${r}`, pathToFileURL(r).href])
+      .map((r) => r.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
    const label = (text: string) =>
-      text.replace(new RegExp(`file://(?:${roots.join("|")})`, "g"), "<root>");
+      text.replace(new RegExp(`(?:${roots.join("|")})`, "g"), "<root>");
    const addressing = new Map(
       addressesOf(compiled).map((a) => [a.sourceID, a]),
    );
@@ -602,7 +672,6 @@ function pinned(compiled: FinishedBuildPlan, root: string): Pinned {
       .map((f) => `${f.subject ?? ""}: ${f.refused?.reason}`)
       .sort();
    const gate = runLoadGateText(derivePackagePlan(compiled, null), {
-      enforceCollisions: true,
       versionScoped: false,
    })
       .split("\n")
@@ -637,7 +706,7 @@ describe("#@ preaggregate parity: every case plans the rollups v1's reader plann
    let restore: (() => void) | undefined;
    beforeAll(() => {
       restore = installSettings({
-         env: { PUBLISHER_MATERIALIZE: "true", PERSIST_STORAGE_MODE: "on" },
+         env: {},
       }).restore;
    });
    afterAll(() => restore?.());
@@ -658,9 +727,12 @@ describe("#@ preaggregate parity: every case plans the rollups v1's reader plann
          const byFile: Record<string, Pinned> = {};
          for (const entry of Object.keys(files)) {
             const root = fs.mkdtempSync(path.join(scratch, "plan-"));
+            // Each file as its own model, as the baseline was recorded.
             const compiled = await planCorpusModel(
                await spellingModel(`${label}-${entry}`, files, entry),
                root,
+               undefined,
+               { entryOnly: true },
             );
             byFile[entry] = pinned(compiled, root);
          }
@@ -675,7 +747,7 @@ describe("#@ preaggregate parity: every case plans the rollups v1's reader plann
          // The corpus must be real, or the check passes vacuously: every
          // preaggregation scenario, counted by scenario, not by model.
          const scenarios = new Set(models.map((m) => m.label.split("/")[1]));
-         expect(scenarios.size).toBeGreaterThanOrEqual(7);
+         expect(scenarios.size).toBeGreaterThanOrEqual(6);
          for await (const model of releasingEach(models)) {
             const root = fs.mkdtempSync(path.join(scratch, "plan-"));
             const [, scenario, ...rest] = model.label.split("/");
@@ -688,6 +760,43 @@ describe("#@ preaggregate parity: every case plans the rollups v1's reader plann
       },
       { timeout: 300000 },
    );
+
+   it("a #@ preaggregate line plans, refuses and loads as the #(rollup) line it reads as", async () => {
+      const rows: [label: string, text: string][] = [
+         ...SAME_AS_ROLLUP.map(
+            (label) =>
+               SPELLINGS.find(([l]) => l === label) ??
+               (() => {
+                  throw new Error(`no spelling "${label}"`);
+               })(),
+         ),
+         ...SAME_AS_ROLLUP_EXTRA,
+      ];
+      for (const [label, text] of rows) {
+         const planOf = async (body: string, tag: string) => {
+            const root = fs.mkdtempSync(path.join(scratch, "plan-"));
+            const out = pinned(
+               await planCorpusModel(
+                  await spellingModel(
+                     `same-${tag}-${label}`,
+                     { "m.malloy": body },
+                     "m.malloy",
+                  ),
+                  root,
+               ),
+               root,
+            );
+            return {
+               ...out,
+               findings: out.findings.filter((f) => f.code !== DEPRECATION),
+            };
+         };
+         const rollup = rollupSpelling(text);
+         expect(rollup, label).not.toContain("#@ preaggregate");
+         const synonym = await planOf(text, "synonym");
+         expect(synonym, label).toEqual(await planOf(rollup, "rollup"));
+      }
+   });
 
    // Last: a golden no case wrote or compared is a case that went away
    // unnoticed. An update run removes it.

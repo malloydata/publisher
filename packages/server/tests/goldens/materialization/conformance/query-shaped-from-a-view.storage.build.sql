@@ -24,3 +24,35 @@ FROM (
 ) as base
 GROUP BY 1,2
 ORDER BY 3 desc NULLS LAST
+
+-- generated files
+
+-- ==== <pkg>/m.malloy
+##! experimental.persistence
+##! experimental { persistence }
+import "raw.malloy"
+
+source: orders_v is orders_raw extend {
+  view: by_region_status is {
+    group_by: region, status
+    aggregate: total is amount.sum(), n is count()
+  }
+}
+
+                                          
+source: from_view is orders_v -> by_region_status
+
+source: from_view_rollup is from_view -> {
+  group_by: status
+  aggregate: total2 is total.sum()
+}
+
+query: top_regions is from_view -> {
+  group_by: region
+  aggregate: t is total.sum()
+  order_by: t desc
+  limit: 2
+}
+
+#@ persist name="from_view" storage="lake"
+source: from_view__persist is from_view

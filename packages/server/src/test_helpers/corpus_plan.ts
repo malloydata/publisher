@@ -170,17 +170,49 @@ function readerOf(
    };
 }
 
+/** Whole-package plans already made, by the corpus files and root. */
+const packagePlans = new WeakMap<
+   ReadonlyMap<string, string>,
+   Map<string, Promise<FinishedBuildPlan>>
+>();
+
 /**
- * Plan one corpus model as a package load plans a model, under `root`: its
- * files are rehomed from the corpus's `HAMMER_URL` URLs to real paths, so
- * the companion URLs the planner derives from a package path agree on every
- * platform. `onOverlay` sees every generated file set handed to a compile.
- * Throws when the model does not compile.
+ * Plan one corpus model's package as a package load plans it, under `root`:
+ * every `.malloy` file of the model's package directory is planned as a
+ * model, into one plan, so a source is planned from the file that declares
+ * it whichever model imports it. Its files are rehomed from the corpus's
+ * `HAMMER_URL` URLs to real paths, so the companion URLs the planner derives
+ * from a package path agree on every platform. `onOverlay` sees every
+ * generated file set handed to a compile. The models of one scenario share
+ * one plan. Throws when a model does not compile.
  */
 export async function planCorpusModel(
    model: CorpusModel,
    root: string,
    onOverlay: (overlay: ReadonlyMap<string, string>) => void = () => {},
+   /** Plan the entry model alone, not its whole package. */
+   options: { entryOnly?: boolean } = {},
+): Promise<FinishedBuildPlan> {
+   if (options.entryOnly) {
+      return planCorpusPackage(model, root, onOverlay, true);
+   }
+   let byRoot = packagePlans.get(model.files);
+   if (!byRoot) packagePlans.set(model.files, (byRoot = new Map()));
+   const relative = model.entry.slice(HAMMER_URL.length).split("/");
+   const key = `${root}\u0000${relative[0]}`;
+   let plan = byRoot.get(key);
+   if (!plan) {
+      plan = planCorpusPackage(model, root, onOverlay);
+      byRoot.set(key, plan);
+   }
+   return plan;
+}
+
+async function planCorpusPackage(
+   model: CorpusModel,
+   root: string,
+   onOverlay: (overlay: ReadonlyMap<string, string>) => void,
+   entryOnly = false,
 ): Promise<FinishedBuildPlan> {
    const rehome = (url: string) =>
       pathToFileURL(path.join(root, ...url.slice(HAMMER_URL.length).split("/")))
@@ -190,34 +222,44 @@ export async function planCorpusModel(
    );
    const relative = model.entry.slice(HAMMER_URL.length).split("/");
    const packagePath = path.join(root, relative[0]);
-   const modelPath = relative.slice(1).join("/");
-   const entry = new URL(rehome(model.entry));
+   const prefix = `${HAMMER_URL}${relative[0]}/`;
+   const modelPaths = [...model.files.keys()]
+      .filter((url) => url.startsWith(prefix) && url.endsWith(".malloy"))
+      .map((url) => url.slice(prefix.length))
+      // As a package lists its models (listPackageTree): a file under a
+      // dot-directory is no model, and is planned only through its importer.
+      .filter((p) => !p.split("/").some((segment) => segment.startsWith(".")))
+      .filter((p) => !entryOnly || `${prefix}${p}` === model.entry)
+      .sort();
    const connections = new FixedConnectionMap(
       new Map([...model.connections]),
       [...model.connections.keys()][0],
    );
    const runtimeOver = (overlay?: ReadonlyMap<string, string>) =>
       new Runtime({ urlReader: readerOf(files, overlay), connections });
-   const runtime = runtimeOver();
-   const materializer = runtime.loadModel(entry);
-   const malloyModel = await materializer.getModel();
    const parts = emptyBuildPlanParts();
-   await collectModelBuildPlan(parts, {
-      modelPath,
-      packagePath,
-      materializer,
-      malloyModel,
-      runtime,
-      getRuntime: async (overlay) => {
-         onOverlay(overlay);
-         return {
-            runtime: runtimeOver(overlay),
-            importBaseURL: new URL(".", entry),
-         };
-      },
-      // As a package load reads them: the strings a stacked build compares.
-      stringReads: { read: chainBuildStringReads },
-   });
+   for (const modelPath of modelPaths) {
+      const entry = new URL(rehome(`${prefix}${modelPath}`));
+      const runtime = runtimeOver();
+      const materializer = runtime.loadModel(entry);
+      const malloyModel = await materializer.getModel();
+      await collectModelBuildPlan(parts, {
+         modelPath,
+         packagePath,
+         materializer,
+         malloyModel,
+         runtime,
+         getRuntime: async (overlay) => {
+            onOverlay(overlay);
+            return {
+               runtime: runtimeOver(overlay),
+               importBaseURL: new URL(".", entry),
+            };
+         },
+         // As a package load reads them: the strings a stacked build compares.
+         stringReads: { read: chainBuildStringReads },
+      });
+   }
    const connectionDigests: Record<string, string> = {};
    for (const [name, c] of model.connections) {
       connectionDigests[name] = await c.getDigest();

@@ -1,32 +1,15 @@
 {
-  "rollups": [
-    {
-      "sourceID": "orders__rollup__category__5010a47e@<root>/pa/m.malloy.preaggregate.malloy",
-      "name": "orders__rollup__category__5010a47e",
-      "base": "orders",
-      "grain": [
-        "category"
-      ],
-      "measures": [
-        "total"
-      ],
-      "namespace": "ns_a",
-      "storage": "lake",
-      "address": "a1a4e991365d08ea13d02c8d599833b8c060bdde831f77227a823f930941d81e",
-      "key": "a1a4e991365d08ea13d02c8d599833b8c060bdde831f77227a823f930941d81e",
-      "table": "pa__m__orders_by_category__p7da359b3"
-    }
-  ],
+  "rollups": [],
   "refused": [],
   "gate": [
-    "m.malloy: The grain `category` on `orders` declares both the container `ns_a` (`name=` or `namespace=`, on `total`) and `storage=lake` (on `total`). A rollup built into a storage destination is placed by the destination, not by a container, so the two cannot both apply. Remove the `name=`, or remove the `storage=` to build this rollup alongside its base. [rollup-invalid]"
+    "m.malloy: #(rollup) on measure \"total\" of source \"orders\" names both storage= and namespace=; a destination places its own tables. [rollup-invalid]"
   ],
   "findings": [
     {
-      "code": "deprecated-rollup-namespace",
+      "code": "rollup-invalid",
       "subject": "orders.total",
-      "tier": "deprecated",
-      "message": "Measure \"total\" of source \"orders\" places its rollup with namespace=\"ns_a\": namespace= is deprecated: write name=\"ns_a.<table>\" instead (its schema or dataset places the table, and <table> starts the table's name)."
+      "tier": "malformed",
+      "message": "#(rollup) on measure \"total\" of source \"orders\" names both storage= and namespace=; a destination places its own tables"
     }
   ]
 }

@@ -2,7 +2,14 @@
   "rollups": [],
   "refused": [],
   "gate": [
-    "m.malloy: The view `by_cat` on `orders` carries `#@ preaggregate`, which applies to measures, not to views. Annotate the measures the view aggregates instead; a rollup serves a view through its measures. [rollup-not-a-measure]"
+    "m.malloy: #@ preaggregate is on \"by_cat\" of source \"orders\", which is not a measure; it goes on the measure to store, and the dimensions to store it at go in its grain=[…]. [rollup-not-a-measure]"
   ],
-  "findings": []
+  "findings": [
+    {
+      "code": "rollup-not-a-measure",
+      "subject": "orders.by_cat",
+      "tier": "malformed",
+      "message": "#@ preaggregate is on \"by_cat\" of source \"orders\", which is not a measure; it goes on the measure to store, and the dimensions to store it at go in its grain=[…]"
+    }
+  ]
 }

@@ -56,19 +56,9 @@ export interface UnbuiltIndexSource {
    unbuiltReason: IndexSourceUnbuiltReason;
 }
 
-/**
- * Whether `notes` (one statement's own) declare `#@ persist`, or
- * `#(materialize)` while materialization v2 is on (off, it is read as not
- * written, and the plan is what it was without it).
- */
-function declaresStoredTable(
-   notes: readonly AnnotationNote[],
-   materializeEnabled: boolean,
-): boolean {
-   if (
-      materializeEnabled &&
-      notes.some((note) => routeOfNote(note.text) === "materialize")
-   ) {
+/** Whether `notes` (one statement's own) declare `#@ persist` or `#(materialize)`. */
+function declaresStoredTable(notes: readonly AnnotationNote[]): boolean {
+   if (notes.some((note) => routeOfNote(note.text) === "materialize")) {
       return true;
    }
    const persistRoute = notes.filter((note) => routeOfNote(note.text) === "@");
@@ -186,8 +176,6 @@ export async function unbuiltIndexSource(args: {
    modelDef: ModelDef | undefined;
    pinned: Pinned;
    plan: IndexGuardPlan | undefined;
-   /** `PUBLISHER_MATERIALIZE`: whether `#(materialize)` is read at all. */
-   materializeEnabled: boolean;
 }): Promise<UnbuiltIndexSource | undefined> {
    const { modelDef } = args;
    if (!modelDef) return undefined;
@@ -199,12 +187,7 @@ export async function unbuiltIndexSource(args: {
    const declaration = declarationOf(prepared.structRef, struct, modelDef);
    if (!declaration) return undefined;
    const { name, def, sourceID } = declaration;
-   if (
-      !declaresStoredTable(
-         declaredNotes(def, modelDef.contents ?? {}),
-         args.materializeEnabled,
-      )
-   ) {
+   if (!declaresStoredTable(declaredNotes(def, modelDef.contents ?? {}))) {
       return undefined;
    }
    if (boundAtPin(sourceID, args.pinned, args.plan)) return undefined;

@@ -25,7 +25,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    PackageMaterialization,
    type PackageMaterializationOwner,
@@ -173,7 +172,6 @@ async function expectParity(
 
 describe("R4: a rolling window over a hidden dimension, served at a pinned clock", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": model },
@@ -362,7 +360,6 @@ describe("R4: a rolling window over a hidden dimension, served at a pinned clock
  */
 describe("R4: containment's kept inlined join is reported beside a model-wide one", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
@@ -454,7 +451,6 @@ source: yext is ysrc extend { measure: q is carriers.cc }
  */
 describe("R4: a term kept as written that the served compile does not apply", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": model },

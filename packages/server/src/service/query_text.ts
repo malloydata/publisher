@@ -436,6 +436,31 @@ export function malloyIdentifiers(text: string): string[] {
 }
 
 /**
+ * Every field reference in `text` outside comments and string literals, as
+ * its path: `carriers.region` is `["carriers", "region"]`, a bare name is a
+ * path of one. A name after `$` (a given), a number, and a name after a `.`
+ * it does not continue are left out, and a backticked name is read whole.
+ */
+export function malloyPaths(text: string): string[][] {
+   const tokens = tokenize(stripMalloyCommentsAndLiterals(text));
+   const paths: string[][] = [];
+   for (let i = 0; i < tokens.count; i++) {
+      if (!isName(tokens, i)) continue;
+      if (isPunct(tokens, i - 1, "$") || isPunct(tokens, i - 1, ".")) continue;
+      const head = textOf(tokens, i);
+      // A number literal (`1.5` reads as `1`, `.`, `5`) is no reference.
+      if (tokens.kind[i] === NAME && /^[0-9]/.test(head)) continue;
+      const path = [head];
+      while (isPunct(tokens, i + 1, ".") && isName(tokens, i + 2)) {
+         path.push(textOf(tokens, i + 2));
+         i += 2;
+      }
+      paths.push(path);
+   }
+   return paths;
+}
+
+/**
  * Map each ad-hoc source alias to the base it derives from
  * (`source: NAME is BASE …` → NAME → BASE). Used to walk derivation chains in
  * caller-authored text for filter inheritance -- a filter-protected source

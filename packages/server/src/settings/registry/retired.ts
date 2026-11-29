@@ -1,0 +1,70 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Settings that were removed. None is read any more; each name a deployment
+ * may still set (its variables, flags and file key, the ones it shipped
+ * under) is warned about at startup as ignored, rather than dropped in
+ * silence. An entry stays for as long as a deployment may still carry the
+ * name.
+ */
+export interface RetiredSetting {
+   /** The removed setting's key. */
+   key: string;
+   /** The variables it was read from. */
+   env: readonly string[];
+   /** Its flags, both spellings of a switch. */
+   flags: readonly string[];
+   /** Whether its flag took a value (`--name <value>`), not a switch. */
+   takesValue?: boolean;
+   /** Its path in `publisher.config.json`. */
+   file: string;
+   /** What happens now instead, for the warning. */
+   now: string;
+}
+
+export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
+   {
+      key: "materialize.enabled",
+      env: ["PUBLISHER_MATERIALIZE_ENABLED", "PUBLISHER_MATERIALIZE"],
+      flags: ["--materialize-enabled", "--no-materialize-enabled"],
+      file: "materialize.enabled",
+      now: "materialization v2 is always on",
+   },
+   {
+      key: "persist.storageMode",
+      env: ["PUBLISHER_PERSIST_STORAGE_MODE", "PERSIST_STORAGE_MODE"],
+      flags: ["--persist-storage-mode"],
+      takesValue: true,
+      file: "persist.storageMode",
+      now: "a storage= source is always built into its destination and served from it",
+   },
+   {
+      key: "persist.collisionEnforcementEnabled",
+      env: [
+         "PUBLISHER_PERSIST_COLLISION_ENFORCEMENT_ENABLED",
+         "PERSIST_COLLISION_ENFORCE",
+      ],
+      flags: [
+         "--persist-collision-enforcement-enabled",
+         "--no-persist-collision-enforcement-enabled",
+      ],
+      file: "persist.collisionEnforcementEnabled",
+      now: "two persist sources resolving to the same table always fail the publish and the load",
+   },
+   {
+      key: "materialize.gatedSources",
+      env: ["PUBLISHER_MATERIALIZE_GATED_SOURCES"],
+      flags: ["--materialize-gated-sources", "--no-materialize-gated-sources"],
+      file: "materialize.gatedSources",
+      now: "it stays off until a security review: a stored table answers past a row-level gate only under its source's own gate",
+   },
+];
+
+/** The warning for one name of a retired setting that is still set. */
+export function retiredSettingWarning(
+   name: string,
+   retired: RetiredSetting,
+): string {
+   return `${name} is ignored: ${retired.key} was removed, and ${retired.now} (see the release notes).`;
+}

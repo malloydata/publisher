@@ -7,13 +7,10 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { relaxedCollision } from "./plan/load_gate_text";
 import {
-   annotationFindingWarnings,
    asOfBuildWarnings,
    dataInliningWarnings,
    PERSIST_READS_CURRENT_TIME_CODE,
-   storageWarnings,
    verdictWarnings,
 } from "./package_warnings";
 import type { BuildPlan } from "./domain/types";
@@ -35,78 +32,6 @@ describe("a materialization warning's reason", () => {
          code: "materialization-destination-missing",
          reason: "destination_missing",
       });
-   });
-
-   it("is storage_mode on materialization-storage-mode", () => {
-      const plan = {
-         graphs: [],
-         sources: {
-            "orders@file:///m.malloy": {
-               name: "orders",
-               modelPath: "m.malloy",
-               annotationFields: { storage: "lake" },
-            },
-         },
-      } as unknown as BuildPlan;
-      expect(storageWarnings(plan, "off")).toEqual([
-         expect.objectContaining({
-            code: "materialization-storage-mode",
-            reason: "storage_mode",
-         }),
-      ]);
-   });
-
-   it("names the database table, not live, as what answers a storage= source bound fresh there too", () => {
-      const plan = {
-         graphs: [],
-         sources: {
-            "orders@file:///m.malloy": {
-               name: "orders",
-               modelPath: "m.malloy",
-               sourceEntityId: "abc",
-               annotationFields: { storage: "lake" },
-            },
-            "daily@file:///m.malloy": {
-               name: "daily",
-               modelPath: "m.malloy",
-               sourceEntityId: "def",
-               annotationFields: { storage: "lake" },
-            },
-         },
-      } as unknown as BuildPlan;
-      for (const mode of ["write-only", "off"]) {
-         const [orders, daily] = storageWarnings(
-            plan,
-            mode,
-            (id) => id === "abc",
-         ).map((w) => w.message);
-         expect(orders).toContain(
-            "answered from its table in the source's own database",
-         );
-         expect(orders).not.toContain("live");
-         expect(daily).toContain("live");
-      }
-   });
-
-   it("is table_name_collision on a collision refused alone under the opt-out", () => {
-      const relaxed = relaxedCollision(
-         {
-            route: "@",
-            tier: "malformed",
-            code: "materialization-table-collision",
-            message: "#@ persist on source a is invalid: it shares a table",
-            model: "m.malloy",
-            subject: "a",
-         },
-         false,
-      );
-      expect(annotationFindingWarnings([relaxed])).toEqual([
-         expect.objectContaining({
-            code: "persist-not-built",
-            reason: "table_name_collision",
-            severity: "warn",
-         }),
-      ]);
    });
 });
 

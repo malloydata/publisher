@@ -64,7 +64,7 @@ describe("a persisted source over an upstream that failed to build", () => {
 
    beforeEach(async () => {
       restore = installSettings({
-         env: { PUBLISHER_MATERIALIZE: "true" },
+         env: {},
       }).restore;
       const storage = await openTempStorage("failed-upstream-", {
          id: ENV_ID,

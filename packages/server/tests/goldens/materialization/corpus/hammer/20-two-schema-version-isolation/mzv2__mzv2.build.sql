@@ -14,3 +14,20 @@ SELECT
 FROM public.mz_orders as base
 GROUP BY 1
 ORDER BY 1 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/mzv2/mzv2.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.mz_orders')
+
+                                       
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+}
+
+#@ persist name="v2.daily" storage=lake
+source: daily__persist is daily

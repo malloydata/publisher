@@ -12,7 +12,7 @@
 
 import { isRollupOrigin, originOf } from "./domain/table_plans";
 import { isSourceDef, type SourceDef } from "@malloydata/malloy";
-import { gateSwitches, getPersistStorageMode } from "../../config";
+import { gateSwitches } from "../../config";
 import { logger } from "../../logger";
 import { errorCodeOf } from "../../error_code";
 import type { Model } from "../model";
@@ -394,7 +394,6 @@ export class ServeVerdicts {
             : [...ids].some((id) => id.startsWith(`${sourceName}@`));
       return computeServeVerdicts({
          plan: buildPlan,
-         storageMode: getPersistStorageMode(),
          reachable: (sourceID, sourceName) =>
             index?.reached === undefined ||
             reads(index.reached, sourceID, sourceName),
@@ -501,7 +500,6 @@ export class ServeVerdicts {
          host.storageBindings(),
          plan.sourceEligibility,
          plan.databaseSourceEligibility,
-         getPersistStorageMode(),
          models,
          // Read live, not replaced wholesale, so they key the memo by what
          // they answer for this plan.

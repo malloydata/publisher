@@ -18,8 +18,6 @@ tier follows the source DAG across an `import` boundary, not just within one fil
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Model xm/agg.malloy
 
 The entry model. It imports the base model and persists an aggregate over it.

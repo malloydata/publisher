@@ -32,6 +32,7 @@ import {
    spyOn,
 } from "bun:test";
 import * as fs from "fs";
+import { overlayKey } from "../../overlay_key";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
@@ -96,7 +97,7 @@ interface Chain {
 let restore: () => void = () => {};
 let dirs: string[] = [];
 beforeEach(() => {
-   restore = installSettings({ env: { PERSIST_STORAGE_MODE: "on" } }).restore;
+   restore = installSettings({ env: {} }).restore;
 });
 afterEach(() => {
    restore();
@@ -123,19 +124,37 @@ async function planChain(
       fs.writeFileSync(path.join(dir, name), other);
    }
    const base = pathToFileURL(dir + "/");
-   const runtime = new Runtime({ urlReader: reader(), connections });
-   const materializer = runtime.loadModel(new URL("m.malloy", base), {
-      importBaseURL: base,
-   });
    const parts = emptyBuildPlanParts();
-   await collectModelBuildPlan(parts, {
-      modelPath: "m.malloy",
-      packagePath: dir,
-      materializer,
-      malloyModel: await materializer.getModel(),
-      runtime,
-      getRuntime: async () => ({ runtime, importBaseURL: base }),
-   });
+   // Every file a model, as a package load plans them: a source is planned
+   // in the file that declares it, whichever file imports it.
+   for (const modelPath of [
+      "m.malloy",
+      ...Object.keys(others).filter((n) => n.endsWith(".malloy")),
+   ]) {
+      const runtime = new Runtime({ urlReader: reader(), connections });
+      const materializer = runtime.loadModel(new URL(modelPath, base), {
+         importBaseURL: base,
+      });
+      await collectModelBuildPlan(parts, {
+         modelPath,
+         packagePath: dir,
+         materializer,
+         malloyModel: await materializer.getModel(),
+         runtime,
+         // A generated companion is served from its overlay, as a load serves it.
+         getRuntime: async (overlay) => ({
+            runtime: new Runtime({
+               urlReader: {
+                  readURL: async (url: URL) =>
+                     overlay.get(overlayKey(url)) ??
+                     fs.readFileSync(url, "utf8"),
+               },
+               connections,
+            }),
+            importBaseURL: base,
+         }),
+      });
+   }
    const facts = chainedPlanFacts(
       parts.tables,
       { duckdb: "digest" },

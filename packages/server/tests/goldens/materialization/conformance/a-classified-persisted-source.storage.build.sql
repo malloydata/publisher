@@ -23,3 +23,26 @@ FROM (
 ) as base
 GROUP BY 1,2
 ORDER BY 3 desc NULLS LAST
+
+-- generated files
+
+-- ==== <pkg>/m.malloy
+##! experimental.persistence
+##! experimental { persistence }
+import "raw.malloy"
+
+#(carries) ["pii", "none"]
+                                           
+source: classified is orders_raw -> {
+  group_by:
+    #(classification) "pii"
+    customer_id
+    #(classification) "none"
+    region
+  aggregate:
+    #(classification) "none"
+    total is amount.sum()
+}
+
+#@ persist name="classified" storage="lake"
+source: classified__persist is classified

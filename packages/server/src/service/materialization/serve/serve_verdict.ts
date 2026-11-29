@@ -8,7 +8,7 @@
  * published (a preview), and as a reason in place of a silent live fallback.
  *
  * A pure function of facts the package already holds (the build plan, the
- * published surface, the entry-point gates, the storage mode, what is bound),
+ * published surface, the entry-point gates, what is bound),
  * so a dry run, a load and every bind compute it the same way. Per query, the
  * path report says which table answered one query; this says, per table,
  * whether any query can be answered from it at all.
@@ -18,9 +18,8 @@
  */
 
 import type { components } from "../../../api";
-import { readTier, storageServes } from "../domain/placement";
+import { readTier } from "../domain/placement";
 import { SQL_EMBED_FIX } from "../domain/source_decline";
-import type { StorageMode } from "../domain/switches";
 import type { Tier } from "../domain/vocabulary";
 import {
    isPersistedQuerySourceID,
@@ -85,8 +84,6 @@ export const VERDICT_WARNING_CODES: Readonly<
 type ServeVerdictReason =
    /** The plan refused to build it (the eligibility gate). */
    | "refused"
-   /** `storage=` while PERSIST_STORAGE_MODE is not `on`. */
-   | "storage_mode"
    /** Nothing on the package's published surface reaches it. */
    | "unreachable"
    /** Every entry point over it carries a row-level gate the tier cannot keep. */
@@ -100,9 +97,9 @@ type ServeVerdictReason =
    /** Database, on a connection whose type creates no tables. */
    | "connection_cannot_hold_table"
    /**
-    * A `#(materialize)` source, which only the served copy reads, and the
-    * served copy is off (PUBLISHER_MATERIALIZE, or PERSIST_STORAGE_MODE for a
-    * `storage=` table): the same name `RefusedSource.reason` gives the setting.
+    * A `#(materialize)` source, which only the served copy reads, and no
+    * model file of the package has a served copy (every one is a notebook or
+    * a report): the same name `RefusedSource.reason` gives the case.
     */
    | "materialization_off"
    /**
@@ -248,8 +245,6 @@ export interface ContractVerdict {
 /** What {@link computeServeVerdicts} reads. Every predicate is per source. */
 export interface ServeVerdictFacts {
    plan: BuildPlan | null;
-   /** PERSIST_STORAGE_MODE. */
-   storageMode: "on" | "off" | "write-only" | string;
    /**
     * Whether some query on the published surface can read this source. A
     * rollup asks about its base, by name: no sourceID of the base is planned.
@@ -269,8 +264,7 @@ export interface ServeVerdictFacts {
     * Whether a query let past a gated entry point may be answered from this
     * source's table, as the gate policy (`domain/gate_policy.ts`) decides it
     * for the router: the served copy over a table it keeps the gate on (a
-    * database one, a `storage=` one admitted past its own gate, any under
-    * `materialize.gatedSources`), or a rollup whose variant keeps its base's
+    * database one, a `storage=` one admitted past its own gate), or a rollup whose variant keeps its base's
     * gates.
     */
    keepsGate(sourceID: string, tier: "database" | "storage"): boolean;
@@ -399,7 +393,6 @@ function planTier(
    servedCopy: boolean,
    facts: Pick<
       ServeVerdictFacts,
-      | "storageMode"
       | "servedCopyOnDatabaseOnly"
       | "boundStorageIds"
       | "freshStorageIds"
@@ -411,7 +404,6 @@ function planTier(
    return readTier({
       storageBound: facts.boundStorageIds.has(sourceID),
       storageFresh: facts.freshStorageIds?.has(sourceID) ?? true,
-      storageServed: storageServes(facts.storageMode as StorageMode),
       databaseBound,
       databaseFresh:
          databaseBound &&
@@ -470,30 +462,12 @@ function verdictFor(
    const s = verdictSubjectOf(sourceID, source, facts);
    const { origin, tier, storageBound, rollupBase, view, subject, live } = s;
 
-   // Deployment facts, ahead of the storage mode: under `write-only` the
-   // build runs and fails on them, so they are the reason worth naming. Under
-   // `off` the annotation is ignored, so a destination is never read. A table
-   // already bound is never called unbuildable: what serves is reported as it
-   // is, and the fact is read only to explain a table nothing has bound.
+   // Deployment facts. A table already bound is never called unbuildable:
+   // what serves is reported as it is, and the fact is read only to explain
+   // a table nothing has bound.
    const destination = source.annotationFields?.storage?.trim();
    const deployment = deploymentVerdict(s, destination, storageBound);
    if (deployment) return deployment;
-
-   if (tier === "storage" && facts.storageMode !== "on") {
-      return live(
-         "storage_mode",
-         // A host's storage binding with no `storage=` has none to drop.
-         facts.storageMode === "off" && destination
-            ? `${subject} declares storage=, which PERSIST_STORAGE_MODE=off ignores.`
-            : `${subject} is built into storage, but PERSIST_STORAGE_MODE is ` +
-                 `${facts.storageMode}, so no query is routed to it.`,
-         [
-            destination
-               ? "Set PERSIST_STORAGE_MODE=on on the server, or drop storage=."
-               : "Set PERSIST_STORAGE_MODE=on on the server.",
-         ],
-      );
-   }
 
    const readName = rollupBase ?? view?.sourceName ?? source.name;
    const readID = rollupBase ? undefined : view ? view.sourceID : sourceID;
@@ -555,13 +529,9 @@ function verdictFor(
       return live(
          "materialization_off",
          `${subject} is materialized with #(materialize), which only the ` +
-            `served copy reads, and the served copy is off, so its queries are ` +
-            `answered live.`,
-         [
-            tier === "storage"
-               ? "Set PUBLISHER_MATERIALIZE=true and PERSIST_STORAGE_MODE=on."
-               : "Set PUBLISHER_MATERIALIZE=true.",
-         ],
+            `served copy reads, and no model file of the package has a ` +
+            `served copy, so its queries are answered live.`,
+         ["Query it from a model file, not a notebook or a report."],
       );
    }
    return boundVerdict(s, storageBound, materialized);
@@ -669,7 +639,6 @@ function deploymentVerdict(
    if (
       tier === "storage" &&
       destination &&
-      facts.storageMode !== "off" &&
       !storageBound &&
       facts.destinationConfigured(destination) === false
    ) {
@@ -766,7 +735,7 @@ function contractLiveVerdict(s: VerdictSubject): ServeVerdict | undefined {
 }
 
 /**
- * The verdict of a source no deployment fact, storage mode, reach, gate or
+ * The verdict of a source no deployment fact, reach, gate or
  * refusal sends live: served from its bound table, not built yet, or live
  * for what its binding says (stale, shadowed, not read by the served copy).
  */

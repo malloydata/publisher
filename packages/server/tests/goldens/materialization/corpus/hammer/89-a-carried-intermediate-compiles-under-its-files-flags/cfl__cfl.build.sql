@@ -53,3 +53,62 @@ WITH __stage0 AS (
 SELECT 
    COALESCE(SUM(base."total_amount"),0) as "grand_total"
 FROM __stage0 as base
+
+-- generated files
+
+-- ==== <hammer>/cfl/cfl.malloy (text 1 of 2)
+##! experimental.persistence
+##! experimental { persistence, access_modifiers }
+
+source: orders is orders_pg.table('public.cfl_orders')
+
+                                        
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+  aggregate: order_count is count()
+}
+
+source: daily_public is daily -> { select: * } include {
+  public:
+    order_date
+    total_amount
+}
+
+                                         
+source: rollup is daily_public -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+#@ persist name="cfl_daily" storage=lake
+source: daily__persist is daily
+
+#@ persist name="cfl_rollup" storage=lake
+source: rollup__persist is rollup
+
+-- ==== <hammer>/cfl/cfl.malloy (text 2 of 2)
+##! experimental.persistence
+##! experimental { persistence, access_modifiers }
+
+source: orders is orders_pg.table('public.cfl_orders')
+
+#@ persist name="cfl_daily" storage=lake
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+  aggregate: order_count is count()
+}
+
+source: daily_public is daily -> { select: * } include {
+  public:
+    order_date
+    total_amount
+}
+
+                                         
+source: rollup is daily_public -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+#@ persist name="cfl_rollup" storage=lake
+source: rollup__persist is rollup

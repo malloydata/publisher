@@ -71,7 +71,7 @@
  * redeclares the run target over the rollup IN AN OVERLAY OF ITS OWN
  * DECLARING FILE (`declaring_file_variant.ts`), so it keeps the author's
  * `sourceID` and carries the run target's entry-point gates as note lines.
- * With `materialize.gatedSources` on, or under own-gate keeping with it off for
+ * Under own-gate keeping (gated sources stay off) for
  * a database rollup or for an entry point whose gates are locks reading no
  * column on either tier (the gate policy, `domain/gate_policy.ts`), the router
  * lets the leg past a gated entry point; a rollup then answers only when it was
@@ -88,9 +88,8 @@
  * it) and proven by `joinGraft`.
  *
  * Rollups are offered in the plan's order, cheapest read first (coarsest,
- * then database before `storage=`); the first that answers is used. A
- * `#(rollup)` rollup is read only with `materialize.enabled` on; a v1
- * `#@ preaggregate` one is read either way.
+ * then database before `storage=`); the first that answers is used,
+ * `#(rollup)` and its synonym `#@ preaggregate` alike.
  */
 
 import { VariantCompileCache } from "./variant_compile_cache";
@@ -193,7 +192,7 @@ import {
    storedColumnReadPlan,
    storedTypeServesAs,
 } from "../stored_column_types";
-import { gateSwitches, getMaterializeEnabled } from "../../../config";
+import { gateSwitches } from "../../../config";
 import { boundTablePath, buildVirtualMap, sqlReadsTable } from "./bindings";
 import {
    type Binding,
@@ -246,7 +245,6 @@ interface RollupVariantHost {
       node: SourceNode,
       ctx: {
          packageRelativeSourceID(sourceID: string): string;
-         readsRollupDeclarations?: boolean;
       },
    ): { plans: RollupVariantPlan[] };
    /**
@@ -478,9 +476,6 @@ export class RollupVariantServe {
             const { plans } = this.host.planSourceRollups(map, node, {
                packageRelativeSourceID: (id) =>
                   packageRelativeSourceID(packagePath, id),
-               // v1 `#@ preaggregate` rollups are always routed;
-               // `#(rollup)` ones only with the materialize switch on.
-               readsRollupDeclarations: getMaterializeEnabled(),
             });
             if (plans.length > 0) byBase.set(node.sourceID, plans);
          }
@@ -1850,9 +1845,8 @@ export class RollupVariantServe {
     * The rollup's storage table at the pin, or undefined when it is read in
     * the source's own database. Keyed by the rollup's own `sourceID`, never
     * by its name; the binding decides the tier (storageLookupOf). While no
-    * storage destination is read (`PERSIST_STORAGE_MODE` write-only or off),
-    * a database table bound beside a storage one answers, as `on`'s rules
-    * would with the storage tier removed.
+    * storage destination is configured, a database table bound beside a
+    * storage one answers, as with the storage tier removed.
     */
    private storageLookup(
       plan: RollupVariantPlan,
@@ -3827,13 +3821,11 @@ function checkCoverage(
 }
 
 /**
- * The switches {@link planSourceRollups} reads, as a memo key: `#(rollup)`
- * with `PUBLISHER_MATERIALIZE` (`readsRollupDeclarations`), and whether a gated base's rollup
- * is read.
+ * The switches {@link planSourceRollups} reads, as a memo key: whether a
+ * gated base's rollup is read.
  */
 function planSwitches(): string {
-   const s = gateSwitches();
-   return [s.materialize, s.gatedSources].join("/");
+   return String(gateSwitches().gatedSources);
 }
 
 /**

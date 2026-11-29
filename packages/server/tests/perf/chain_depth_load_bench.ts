@@ -18,7 +18,7 @@ import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
 
-installSettings({ env: { PUBLISHER_MATERIALIZE: process.env.MZ ?? "true" } });
+installSettings({ env: {} });
 async function load(depth: number): Promise<number> {
    const root = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), "depth-")),

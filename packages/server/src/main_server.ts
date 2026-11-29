@@ -42,8 +42,6 @@ import {
    getMaterializationSchedulerConfig,
    getMemoryGovernorConfig,
    isDuckDBMemoryLimitDisabled,
-   getPersistCollisionEnforce,
-   getPersistStorageMode,
    getQueryMetadataMode,
    isPackageInlineFieldsEnabled,
    embeddingStartupNotices,
@@ -190,8 +188,6 @@ function prometheusMetricsHandler() {
  * SQL Server model.
  */
 export function prepareBoot(): void {
-   getPersistStorageMode();
-   getPersistCollisionEnforce();
    getQueryMetadataMode();
    isPackageInlineFieldsEnabled();
    acceptBundledExperimentalDialects();

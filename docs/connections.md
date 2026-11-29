@@ -206,7 +206,7 @@ A `ducklake` connection pairs a **catalog** — a metadata database, typically P
 }
 ```
 
-Materialized data always lands as **Parquet** in the storage bucket (Publisher disables DuckLake small-table inlining on the write path, so it never accumulates in the catalog database). The materialization tier is gated by `PERSIST_STORAGE_MODE` — see [configuration.md](configuration.md).
+Materialized data always lands as **Parquet** in the storage bucket (Publisher disables DuckLake small-table inlining on the write path, so it never accumulates in the catalog database). A `storage=` source is always built into its destination and served from it; there is no setting that turns the tier off.
 
 The storage credential reaches only the catalog's data path. Publisher scopes the DuckDB secret it creates to `bucketUrl` (or, when the config leaves it out, to the path the catalog recorded), and on S3 turns off DuckDB's fallback to the host's `AWS_*` keys, so a read of any other object through this connection is unsigned. See [What the storage credential reaches](ducklake.md#what-the-storage-credential-reaches).
 
@@ -578,7 +578,7 @@ applies `statementTimeoutMilliseconds`, the same way; its `sslmode` is described
 
 When a package load reads a schema while its database has no room (this server's sessions for
 the connection are all taken, or the database answers too many connections, out of shared
-memory, starting up, or a statement timeout), the whole package fails to load with a
+memory, starting up, shutting down or in recovery, or a statement timeout), the whole package fails to load with a
 `database_busy` 503, its models on other connections included. A package that is already
 serving keeps serving the models it compiled before, reported stale, until a reload compiles.
 Publisher does not retry the load itself, so whatever loads it (an operator, a script) retries

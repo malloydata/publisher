@@ -32,8 +32,6 @@ A DuckDB source connection, declared via the `## Connection` handler.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Model dk.malloy
 
 ```malloy

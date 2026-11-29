@@ -44,3 +44,32 @@ FROM (
          CAST("order" AS BIGINT) AS "order"
   FROM read_csv('data/orders.csv', header=true, all_varchar=true)
 ) as base
+
+-- generated files
+
+-- ==== <pkg>/m.malloy
+##! experimental.persistence
+##! experimental { persistence }
+import "raw.malloy"
+
+                             
+source: recent_body is orders_raw -> {
+  where: created_at >= now - 3650 days
+  select: id, region, amount, created_at
+} extend {
+  measure: total is amount.sum()
+}
+
+                             
+source: recent_read is orders_raw -> {
+  select: id, region, amount, created_at
+} extend {
+  where: created_at >= now - 3650 days
+  measure: total is amount.sum()
+}
+
+#@ persist name="recent_body"
+source: recent_body__persist is recent_body
+
+#@ persist name="recent_read"
+source: recent_read__persist is recent_read

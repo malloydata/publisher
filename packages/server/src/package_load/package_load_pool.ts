@@ -166,6 +166,15 @@ interface JobContext {
     * directory) never runs while the worker is still reading through them.
     */
    databaseBusy?: DatabaseBusyError;
+   /**
+    * A served copy's pass only: each connection a schema read found busy,
+    * with the database's words. A later read on it is answered with those
+    * words as its error, as the database would answer it, without opening a
+    * session; the pass fails as a compile error and is never rejected, since
+    * a rejected pass is compiled again on this thread against the same
+    * database.
+    */
+   busyConnections?: Map<string, string>;
    timeout: ReturnType<typeof setTimeout>;
    /**
     * When a refreshing load was requested, on `performance.now()`: a refetch
@@ -995,8 +1004,9 @@ export class PackageLoadPool {
     * Without this the compile waits on each of the package's tables in turn
     * (each up to a session wait, then a compile error), holding the worker for
     * many minutes, and the load ends as a compile error that reads as a broken
-    * package. A served copy's pass is left as it was: a rejected pass is
-    * compiled again on this thread, against the same database. Returns whether
+    * package. A served copy's pass is never marked, since a rejected pass is
+    * compiled again on this thread against the same database: it records the
+    * connection instead ({@link JobContext.busyConnections}). Returns whether
     * the job is (now) marked.
     */
    private noteDatabaseBusy(
@@ -1004,10 +1014,15 @@ export class PackageLoadPool {
       connectionName: string,
       messages: readonly (string | undefined)[],
    ): boolean {
-      if (ctx.kind !== "load") return false;
       if (ctx.databaseBusy) return true;
       const detail = messages.find((m) => databaseBusyMarker(m) !== undefined);
       if (detail === undefined) return false;
+      if (ctx.kind !== "load") {
+         if (!ctx.busyConnections?.has(connectionName)) {
+            (ctx.busyConnections ??= new Map()).set(connectionName, detail);
+         }
+         return false;
+      }
       const error = new DatabaseBusyError(connectionName, detail);
       ctx.databaseBusy = error;
       logger.warn(
@@ -1278,8 +1293,22 @@ export class PackageLoadPool {
          });
          return;
       }
+      const busyTables = (detail: string): SchemaForTablesResponse => ({
+         type: "schema-for-tables-response",
+         requestId: msg.requestId,
+         ok: true,
+         schemas: {},
+         errors: Object.fromEntries(
+            Object.keys(msg.tables).map((key) => [key, detail]),
+         ),
+      });
       if (ctx.databaseBusy) {
          reply(this.busyReply(ctx, msg.requestId));
+         return;
+      }
+      const knownBusy = ctx.busyConnections?.get(msg.connectionName);
+      if (knownBusy !== undefined) {
+         reply(busyTables(knownBusy));
          return;
       }
       try {
@@ -1289,6 +1318,11 @@ export class PackageLoadPool {
          // Marked busy while the lookup was pending: do not open a session.
          if (ctx.databaseBusy) {
             reply(this.busyReply(ctx, msg.requestId));
+            return;
+         }
+         const busyNow = ctx.busyConnections?.get(msg.connectionName);
+         if (busyNow !== undefined) {
+            reply(busyTables(busyNow));
             return;
          }
          const options = buildFetchOptions(msg.options);
@@ -1399,8 +1433,19 @@ export class PackageLoadPool {
          });
          return;
       }
+      const busySql = (detail: string): SchemaForSqlResponse => ({
+         type: "schema-for-sql-response",
+         requestId: msg.requestId,
+         ok: true,
+         error: detail,
+      });
       if (ctx.databaseBusy) {
          reply(this.busyReply(ctx, msg.requestId));
+         return;
+      }
+      const knownBusy = ctx.busyConnections?.get(msg.connectionName);
+      if (knownBusy !== undefined) {
+         reply(busySql(knownBusy));
          return;
       }
       try {
@@ -1410,6 +1455,11 @@ export class PackageLoadPool {
          // Marked busy while the lookup was pending: do not open a session.
          if (ctx.databaseBusy) {
             reply(this.busyReply(ctx, msg.requestId));
+            return;
+         }
+         const busyNow = ctx.busyConnections?.get(msg.connectionName);
+         if (busyNow !== undefined) {
+            reply(busySql(busyNow));
             return;
          }
          const sentence = msg.sentence as Parameters<
