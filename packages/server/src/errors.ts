@@ -1882,10 +1882,13 @@ const DATABASE_BUSY_MARKERS = [
    "remaining connection slots are reserved",
    "too many connections for role",
    "too many connections for database",
-   // Postgres 57P03: the server is starting up or recovering, and accepts
-   // no session yet.
+   // Postgres 57P03: the server is starting up, shutting down or recovering
+   // (a hot standby not yet consistent included), and accepts no session now.
    "the database system is starting up",
+   "the database system is shutting down",
    "the database system is in recovery mode",
+   "the database system is not yet accepting connections",
+   "the database system is not accepting connections",
    // PgBouncer: its max_client_conn reached.
    "no more connections allowed",
    // MySQL: max_connections reached.
@@ -1894,10 +1897,11 @@ const DATABASE_BUSY_MARKERS = [
 
 /**
  * A busy message that starts with a name, so a fixed start cannot match it:
- * MySQL's 1203, a user at its `max_user_connections`.
+ * MySQL's 1203 (the server-wide `max_user_connections`) and 1226 (the same
+ * limit granted to one account, `WITH MAX_USER_CONNECTIONS`).
  */
 const MYSQL_USER_CONNECTIONS =
-   /^User \S+ already has more than 'max_user_connections' active connections/;
+   /^User \S+ (already has more than|has exceeded the) 'max_user_connections' (active connections|resource)/;
 
 /**
  * This server's own per-connection session cap, as a

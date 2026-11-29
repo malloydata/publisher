@@ -1042,6 +1042,89 @@ source: orders is duckdb.table('shared_t') extend {
       }
    }, 30_000);
 
+   it("stops a load at a .sql() source's busy schema read with a 503, not a compile error", async () => {
+      fs.writeFileSync(
+         path.join(tempDir, "q.malloy"),
+         `source: q is duckdb.sql("select 1 as a")\n`,
+      );
+      const { duckdb, load, tearDown } = await setUp(() => Promise.resolve(), {
+         jobTimeoutMs: 60_000,
+      });
+      const realSql = duckdb.fetchSchemaForSQLStruct;
+      duckdb.fetchSchemaForSQLStruct = async () => ({
+         error: 'too many connections for role "reader"',
+      });
+      try {
+         const error = await loadOutcomeOrThrow(load(false)).then(
+            () => undefined,
+            (err: unknown) => err,
+         );
+         expect(error).toBeInstanceOf(DatabaseBusyError);
+         expect((error as Error).message).toContain(
+            'too many connections for role "reader"',
+         );
+      } finally {
+         duckdb.fetchSchemaForSQLStruct = realSql;
+         await tearDown();
+      }
+   }, 30_000);
+
+   it("answers a busy load's later .sql() schema reads without asking the database", async () => {
+      // As for a table read: `importer`'s .sql() source is asked for only
+      // once `base` has compiled, and `base`'s read is held until the busy
+      // answer is out, so the .sql() read must not reach the database.
+      fs.writeFileSync(
+         path.join(tempDir, "busy.malloy"),
+         `source: b is duckdb.table('busy_sql_first_t')\n`,
+      );
+      fs.writeFileSync(
+         path.join(tempDir, "base.malloy"),
+         `source: base is duckdb.table('sql_base_t')\n`,
+      );
+      fs.writeFileSync(
+         path.join(tempDir, "importer.malloy"),
+         `import "base.malloy"\nsource: mine is duckdb.sql("select 2 as late_sql")\n`,
+      );
+      let busyIsOut!: () => void;
+      const busyAnswered = new Promise<void>((r) => (busyIsOut = r));
+      const lateSqlReads: string[] = [];
+      const { duckdb, load, tearDown } = await setUp(() => Promise.resolve(), {
+         jobTimeoutMs: 60_000,
+      });
+      const realFetch = duckdb.fetchSchemaForTables;
+      const realSql = duckdb.fetchSchemaForSQLStruct.bind(duckdb);
+      duckdb.fetchSchemaForTables = async (tables, fetchOptions) => {
+         const paths = Object.values(tables);
+         if (paths.includes("busy_sql_first_t")) {
+            setTimeout(busyIsOut, 200);
+            return busyAnswer(tables);
+         }
+         if (paths.includes("sql_base_t")) await busyAnswered;
+         return realFetch(tables, fetchOptions);
+      };
+      duckdb.fetchSchemaForSQLStruct = async (sentence, fetchOptions) => {
+         if (sentence.selectStr.includes("late_sql")) {
+            lateSqlReads.push(sentence.selectStr);
+         }
+         return realSql(sentence, fetchOptions);
+      };
+      try {
+         await duckdb.runSQL(
+            "create or replace table sql_base_t as select 1 as a",
+         );
+         const error = await loadOutcomeOrThrow(load(false)).then(
+            () => undefined,
+            (err: unknown) => err,
+         );
+         expect(error).toBeInstanceOf(DatabaseBusyError);
+         expect(lateSqlReads).toEqual([]);
+      } finally {
+         duckdb.fetchSchemaForTables = realFetch;
+         duckdb.fetchSchemaForSQLStruct = realSql;
+         await tearDown();
+      }
+   }, 30_000);
+
    it("answers a schema fetch that outlives its job's timeout without ending the process", async () => {
       // The answer reaches a worker the timeout has terminated. Under Bun 1.3
       // posting to it throws, and an unhandled throw there ends the process,

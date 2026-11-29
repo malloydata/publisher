@@ -578,7 +578,7 @@ applies `statementTimeoutMilliseconds`, the same way; its `sslmode` is described
 
 When a package load reads a schema while its database has no room (this server's sessions for
 the connection are all taken, or the database answers too many connections, out of shared
-memory, starting up, or a statement timeout), the whole package fails to load with a
+memory, starting up, shutting down or in recovery, or a statement timeout), the whole package fails to load with a
 `database_busy` 503, its models on other connections included. A package that is already
 serving keeps serving the models it compiled before, reported stale, until a reload compiles.
 Publisher does not retry the load itself, so whatever loads it (an operator, a script) retries

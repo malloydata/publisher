@@ -957,6 +957,14 @@ describe("databaseBusyMarker", () => {
          "the database system is in recovery mode",
          "Error fetching schema for etl.persons: no more connections allowed (max_client_conn)",
          "User 'reader'@'%' already has more than 'max_user_connections' active connections",
+         // Postgres's other 57P03 texts: shutting down, and a hot standby
+         // that has not reached consistency yet.
+         "the database system is shutting down",
+         "the database system is not yet accepting connections",
+         "the database system is not accepting connections",
+         // MySQL 1226: a user at its max_user_connections resource limit
+         // (the GRANT … WITH MAX_USER_CONNECTIONS form).
+         "User 'reader' has exceeded the 'max_user_connections' resource (current value: 10)",
          // This server's session cap, built by the code the connection uses.
          `Error fetching schema for etl.persons: ${noFreeDatabaseSessionMessage("pg", 10, 30)}`,
       ]) {
