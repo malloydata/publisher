@@ -1107,6 +1107,9 @@ export class EnvironmentStore
       environment.setKeptTablesResolver(
          keptTablesResolverFor(repository, environmentId),
       );
+      environment.setRunStateResolver((packageName) =>
+         repository.hasPackageRunState(environmentId, packageName),
+      );
       this.attachHooks(environment, VERSION_HOOKS);
       environment.bindVersions(repository, environmentId, {
          downloaderFor: (packageName, location) => (stagingPath) =>
@@ -1695,17 +1698,6 @@ export class EnvironmentStore
          },
       );
       if (synced) logger.info(`Synced package "${packageName}" to database`);
-   }
-
-   public async packageHoldsRunState(
-      environmentName: string,
-      packageName: string,
-   ): Promise<boolean> {
-      const repository = this.storageManager.getRepository();
-      const dbEnvironment =
-         await repository.getEnvironmentByName(environmentName);
-      if (!dbEnvironment) return false;
-      return repository.hasPackageRunState(dbEnvironment.id, packageName);
    }
 
    public async deletePackageFromDatabase(

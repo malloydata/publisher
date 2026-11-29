@@ -562,6 +562,11 @@ export class Environment {
       packageName: string,
       reader: ServingReader,
    ) => Promise<readonly KeptTable[]>;
+   // Whether a package holds run state a delete of it removes: a run record
+   // or an incremental-ledger row (ResourceRepository.hasPackageRunState).
+   // Read only under simulated materialization, which refuses such a delete.
+   // Undefined ⇒ none.
+   private runStateResolver?: (packageName: string) => Promise<boolean>;
    // Whether an UNVERSIONED package restores its serve bindings from the local
    // store when it loads. Only an environment reloaded from the database at
    // startup does, exactly as before versions existed; one created at runtime
@@ -2170,6 +2175,13 @@ export class Environment {
             error: error instanceof Error ? error.message : String(error),
          });
       }
+   }
+
+   /** See {@link runStateResolver}. */
+   public setRunStateResolver(
+      resolver: (packageName: string) => Promise<boolean>,
+   ): void {
+      this.runStateResolver = resolver;
    }
 
    /** See {@link keptTablesResolver}. */
@@ -4019,11 +4031,6 @@ export class Environment {
       } = {},
    ): Promise<Package> {
       assertSafePackageName(packageName);
-      // Before the download: the update would bind the manifest under the
-      // install's lock, past the guard updatePackage applies.
-      if (options.update?.manifestLocation) {
-         refuseUnderSimulation("installing a package with a manifestLocation");
-      }
       // The largest allocation a package can ask for (a reinstall holds two
       // copies until the swap), so gate it before the download.
       this.assertCanAdmitNewPackage(
@@ -5694,13 +5701,20 @@ export class Environment {
       } = {},
    ): Promise<void> {
       assertSafePackageName(packageName);
-      // Each version's tables would go to the reclaimer, which a simulating
-      // server skips. A package with no versions owns no such debt.
-      if (
-         simulationActive() &&
-         (await this.hasVersions(packageName, options))
-      ) {
-         refuseUnderSimulation("deleting a package that has versions");
+      // Under simulation, refused while it holds what only a reclaim or a
+      // build would settle: each version's tables go to the reclaimer, which
+      // is skipped, and its run records and incremental-ledger rows go with
+      // its rows, versioned or not. No run starts under simulation, so
+      // nothing adds such state between this read and the delete.
+      if (simulationActive()) {
+         if (await this.hasVersions(packageName, options)) {
+            refuseUnderSimulation("deleting a package that has versions");
+         }
+         if (await this.runStateResolver?.(packageName)) {
+            refuseUnderSimulation(
+               "deleting a package that has run records or incremental-ledger rows",
+            );
+         }
       }
       // A refused configured package's retry: forgotten first, so none starts
       // from here on, then awaited, so one already publishing lands before

@@ -29,7 +29,7 @@ import type { PackageAdmin } from "../service/environment_ports";
 import type { Environment } from "../service/environment";
 import type { Package } from "../service/package";
 import { formatPublishRejections } from "../service/publish_checks";
-import { refuseUnderSimulation, simulationActive } from "../service/simulation";
+import { refuseUnderSimulation } from "../service/simulation";
 import {
    type PackageDryRunOutcome,
    recordPackageDryRun,
@@ -608,6 +608,14 @@ export class PackageController {
          throw new BadRequestError("Package name is required");
       }
       const packageName = body.name;
+      // A manifest the request names would be bound (an install applies it
+      // under its lock, past the guard updatePackage applies), so it is
+      // refused before anything is downloaded. A reload re-applies the
+      // manifest the package already names, which binds nothing under
+      // simulation and so is not refused.
+      if (body.manifestLocation) {
+         refuseUnderSimulation("publishing a package with a manifestLocation");
+      }
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
          false,
@@ -782,21 +790,6 @@ export class PackageController {
          parseEnvironmentName(environmentName),
          false,
       );
-      // Its run records and incremental ledger go with its rows, versioned
-      // or not, and they name tables only a reclaim or a build would settle.
-      // No run starts under simulation, so nothing adds such state between
-      // this read and the delete.
-      if (
-         simulationActive() &&
-         (await this.environmentStore.packageHoldsRunState(
-            environmentName,
-            packageName,
-         ))
-      ) {
-         refuseUnderSimulation(
-            "deleting a package that has run records or incremental-ledger rows",
-         );
-      }
       // The rows are removed by the environment, under the package's lock
       // (see Environment.deletePackage): a versioned package's first, an
       // unversioned one's after it is unloaded, as before.

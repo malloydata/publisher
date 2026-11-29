@@ -24,6 +24,7 @@ import { internalErrorToHttpError, SimulationActiveError } from "../errors";
 import type { ResourceRepository } from "../storage/DatabaseInterface";
 import { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
 import { installSettings } from "../test_helpers/settings_env";
+import { testFileURL } from "../test_helpers/test_file_url";
 import { fakeOf } from "../test_helpers/store_fakes";
 import {
    disposeTempStorage,
@@ -32,7 +33,6 @@ import {
 import { testRetrieval } from "../test_helpers/test_retrieval";
 import { Environment } from "./environment";
 import type { PackageAdmin } from "./environment_ports";
-import { EnvironmentStore } from "./environment_store";
 import { parsePackageName } from "./identity";
 
 const ENV_NAME = "testEnv";
@@ -53,12 +53,16 @@ function useSettings(vars: Record<string, string>): void {
    restoreSettings = installSettings({ env: vars }).restore;
 }
 
-function source(name: string, version?: string): string {
+function source(
+   name: string,
+   version?: string,
+   extra: Record<string, unknown> = {},
+): string {
    const dir = path.join(root, "sources", name, version ?? "unversioned");
    fs.mkdirSync(dir, { recursive: true });
    fs.writeFileSync(
       path.join(dir, "publisher.json"),
-      JSON.stringify(version ? { name, version } : { name }),
+      JSON.stringify({ name, ...(version ? { version } : {}), ...extra }),
    );
    fs.writeFileSync(
       path.join(dir, "model.malloy"),
@@ -134,17 +138,14 @@ beforeEach(async () => {
          if (row) await repo.deletePackage(row.id);
       },
    });
-   // The store's own run-state read, over this registry.
-   const storeView = { storageManager: { getRepository: () => repo } };
+   // The store installs this resolver (bindVersionRegistry), over the same
+   // registry query.
+   env.setRunStateResolver((packageName) =>
+      repo.hasPackageRunState(ENV_ID, packageName),
+   );
    const admin = fakeOf<PackageAdmin>({
       publisherConfigIsFrozen: false,
       getEnvironment: async () => env,
-      packageHoldsRunState: (environmentName: string, packageName: string) =>
-         EnvironmentStore.prototype.packageHoldsRunState.call(
-            storeView as unknown as EnvironmentStore,
-            environmentName,
-            packageName,
-         ),
       deletePackageFromDatabase: async (_env: string, packageName: string) => {
          const row = await repo.getPackageByName(ENV_ID, packageName);
          if (row) await repo.deletePackage(row.id);
@@ -266,6 +267,16 @@ describe("deleting an unversioned package", () => {
       ).toBeDefined();
    });
 
+   it("is refused by the environment itself, whoever calls it", async () => {
+      await installUnversioned();
+      await repo.createMaterialization(ENV_ID, "unv", "FAILED", {
+         mode: "auto",
+      });
+      useSettings(SIMULATE);
+      await expectRefused(() => env.deletePackage("unv"));
+      expect(env.getPackageStatus("unv")).toBeDefined();
+   });
+
    it("is refused under simulation while it has an incremental-ledger row", async () => {
       await installUnversioned();
       await repo.upsertIncrementalLedgerEntry({
@@ -305,5 +316,25 @@ describe("deleting an unversioned package", () => {
       );
       await controller.deletePackage(ENV_NAME, "unv");
       expect(await repo.getMaterializationById(run.id)).toBeNull();
+   });
+});
+
+describe("reloading a package installed with a manifestLocation in its publisher.json", () => {
+   const MANIFEST = testFileURL("nonexistent", "simulation", "manifest.json");
+
+   it("reinstalls under simulation, serving live with the simulation-manifest-bound warning", async () => {
+      useSettings({ PUBLISHER_PACKAGE_VERSIONING: "off" });
+      await controller.addPackage(ENV_NAME, {
+         name: "m1",
+         location: source("m1", undefined, { manifestLocation: MANIFEST }),
+      });
+      useSettings({ ...SIMULATE, PUBLISHER_PACKAGE_VERSIONING: "off" });
+      const reloaded = await controller.reloadPackage(ENV_NAME, "m1");
+      expect(reloaded.mode).toBe("reinstalled");
+      const pkg = await env.getPackage(parsePackageName("m1"));
+      expect(pkg.getOperationalFields().manifestBindingStatus).toBe("unbound");
+      expect(
+         (pkg.getPackageMetadata().warnings ?? []).map((w) => w.code),
+      ).toContain("simulation-manifest-bound");
    });
 });

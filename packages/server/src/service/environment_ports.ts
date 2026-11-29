@@ -111,14 +111,6 @@ export interface PackageAdmin extends PackageLookup, ConfigFreezeReader {
       environmentName: string,
       packageName: string,
    ): Promise<void>;
-   /**
-    * Whether deletePackageFromDatabase would remove run state: a run record
-    * or an incremental-ledger boundary of the package.
-    */
-   packageHoldsRunState(
-      environmentName: string,
-      packageName: string,
-   ): Promise<boolean>;
    downloadPackageInto(
       environmentName: string,
       packageName: string,
