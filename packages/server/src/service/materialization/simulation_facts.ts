@@ -461,8 +461,10 @@ async function baseTableStats(
          },
          // Kept: an answer, or a read that started and ran out of time (the
          // same count would run out again). Read again next time: one that
-         // never started or failed.
-         (kept) => kept !== undefined,
+         // never started, failed, or answered other than `answered`.
+         (kept) =>
+            kept === TIMED_OUT ||
+            (kept !== undefined && kept.status === "answered"),
       );
       if (stats === TIMED_OUT) {
          return `reading the stats of ${read.table} ran out of time`;

@@ -663,6 +663,59 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
          }
       });
 
+      // DuckDB's strings are judged by the live read (Postgres's by the
+      // identity read): one that fails answers no column, never throwing.
+      if (warehouse === DUCKDB) {
+         it("records a database string whose collation read failed as unread, and reads it again next save", async () => {
+            (
+               env as unknown as {
+                  simulationCaches: Map<string, SimulationCache>;
+               }
+            ).simulationCaches
+               .get("pkg")!
+               .clear();
+            const target = MalloyDuckDBConnection.prototype as unknown as {
+               runSQL: (sql: string, options?: unknown) => Promise<unknown>;
+            };
+            const runSQL = target.runSQL;
+            const failing = spyOn(target, "runSQL").mockImplementation(
+               async function (this: unknown, sql: string, options?: unknown) {
+                  if (/current_setting\('default_collation'\)/.test(sql)) {
+                     throw new Error("the collation read failed");
+                  }
+                  return runSQL.call(this, sql, options);
+               },
+            );
+            let failed: Package;
+            try {
+               failed = await env.getPackage(parsePackageName("pkg"), true);
+            } finally {
+               failing.mockRestore();
+            }
+            const regionOf = (q: Package) =>
+               mz(q)
+                  .find((t) => t.sourceName === "by_region")!
+                  .contract.columns.find((c) => c.name === "region");
+            expect(regionOf(failed)).toMatchObject({
+               compare: "none",
+               compareFrom: "unread",
+            });
+            expect(
+               failed
+                  .materialization()
+                  .simulatedBuild()!
+                  .notes.some(
+                     (n) =>
+                        n.step === "collations" && n.sourceName === "by_region",
+                  ),
+            ).toBe(true);
+            // Not kept: the next save reads it again.
+            const again = await env.getPackage(parsePackageName("pkg"), true);
+            expect(regionOf(again)?.compareFrom).not.toBe("unread");
+            expect(again.materialization().simulatedBuild()!.notes).toEqual([]);
+         });
+      }
+
       it("writes nothing: no table, no run record, no ledger row", async () => {
          const p = await pkg();
          const look = await warehouse.look(p);

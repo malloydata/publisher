@@ -351,6 +351,17 @@ function renderedSQL(
       : buildSQL;
 }
 
+/** The note of a collation read that answered not every string column. */
+const COLLATIONS_UNREAD = "collations_unread";
+
+/** Whether a collation read judged every one of `strings`. */
+function answersEvery(
+   live: ReadonlyMap<string, Collation>,
+   strings: readonly string[],
+): boolean {
+   return strings.every((name) => live.has(name));
+}
+
 /** A read's names: the string columns, and every column, of `fields`. */
 function columnNames(fields: readonly unknown[]): {
    all: string[];
@@ -462,6 +473,13 @@ async function tableReads(
          () => liveCollationsOf(connection, readSQL)(names.strings),
          retry,
       );
+      // A collation read that fails answers no column rather than throwing
+      // (`liveCollationsOf`): a string it left out was not read, so the
+      // read failed and is asked again next save.
+      if (live && !answersEvery(live, names.strings)) {
+         retry.any = true;
+         noteOf("collations")()(COLLATIONS_UNREAD);
+      }
    }
    const read: CachedRead = {
       sql: readSQL,
@@ -530,7 +548,11 @@ async function simulateTable(
       readsCollations(dialect) &&
       (capabilitiesOf(dialect).stringCollation === "column"
          ? reads.identities === undefined
-         : reads.live === undefined);
+         : reads.live === undefined ||
+           !answersEvery(
+              reads.live,
+              columns.filter((c) => c.isString).map((c) => c.name),
+           ));
    const collations = predictedCollations({
       tier: planned.tier,
       columns,

@@ -8,9 +8,11 @@
  * rows, `count()` against `count(distinct key)`, so a NULL key fails.
  */
 
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { testFilePath, testSourceID } from "../../test_helpers/test_file_url";
+import * as addressing from "./plan/addressing";
 import type { RunPlan } from "./run/run_plan";
+import * as metadata from "./run/table_metadata_read";
 import { SimulationCache } from "./simulated_build";
 import { predictKeys, ReadBudget, simulationFacts } from "./simulation_facts";
 
@@ -393,5 +395,110 @@ describe("a key count that ran out of time", () => {
       );
       expect(next[0]?.check).toEqual({ unique: true, level: "rollup" });
       expect(calls).toBe(1);
+   });
+});
+
+describe("a base table's stats read", () => {
+   /** Facts of TABLE over one base table, its stats answered by `read`. */
+   async function withStats(
+      read: () => Promise<metadata.TableStats>,
+      run: (facts: (budget?: ReadBudget) => Promise<unknown>) => Promise<void>,
+   ) {
+      const reads = spyOn(addressing, "upstreamTablesOf").mockReturnValue([
+         { connectionName: "warehouse", table: "public.orders" },
+      ] as never);
+      const stats = spyOn(metadata, "readTableStats").mockImplementation(read);
+      const cache = new SimulationCache();
+      try {
+         await run(async (budget = new ReadBudget(60_000, 15_000)) => {
+            const facts = await simulationFacts(TABLE, {} as never, [], {
+               runPlan: runPlan(connection(() => []).connection),
+               cache,
+               note: () => {},
+               budget,
+            });
+            return facts.find((f) => f.fact === "rowCount");
+         });
+      } finally {
+         reads.mockRestore();
+         stats.mockRestore();
+      }
+      return stats;
+   }
+
+   const ANSWERED = {
+      status: "answered",
+      resource: "public.orders",
+      asOf: "2026-11-29T00:00:00.000Z",
+      method: "catalog",
+      rowCount: 3,
+      bytes: 100,
+   } as unknown as metadata.TableStats;
+
+   it("is kept unread once it started and ran out of time, until a reload", async () => {
+      let calls = 0;
+      await withStats(
+         () => {
+            calls++;
+            return new Promise(() => {});
+         },
+         async (facts) => {
+            const timed = () => new ReadBudget(60_000, 20);
+            expect(await facts(timed())).toEqual({
+               fact: "rowCount",
+               value: "reading the stats of public.orders ran out of time",
+               basis: "not_knowable_locally",
+            });
+            await facts(timed());
+            expect(calls).toBe(1);
+         },
+      );
+   });
+
+   it("is read again when it never started, the budget already spent", async () => {
+      let calls = 0;
+      await withStats(
+         async () => {
+            calls++;
+            return ANSWERED;
+         },
+         async (facts) => {
+            await facts(new ReadBudget(0, 15_000));
+            expect(calls).toBe(0);
+            expect(await facts()).toMatchObject({
+               value: "3",
+               basis: "predicted",
+            });
+            await facts();
+            expect(calls).toBe(1);
+         },
+      );
+   });
+
+   it("is not kept as answered when it answers otherwise: read again next time", async () => {
+      let calls = 0;
+      await withStats(
+         async () => {
+            calls++;
+            return calls === 1
+               ? ({
+                    status: "unsupported",
+                    reason: "the catalog did not answer",
+                    resource: "public.orders",
+                    method: "catalog",
+                    asOf: "2026-11-29T00:00:00.000Z",
+                 } as unknown as metadata.TableStats)
+               : ANSWERED;
+         },
+         async (facts) => {
+            expect(await facts()).toMatchObject({
+               value: "the catalog did not answer",
+               basis: "not_knowable_locally",
+            });
+            expect(await facts()).toMatchObject({ value: "3" });
+            await facts();
+            expect(calls).toBe(2);
+         },
+      );
    });
 });
