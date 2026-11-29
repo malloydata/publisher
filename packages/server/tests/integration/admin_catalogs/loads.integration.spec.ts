@@ -770,6 +770,33 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          ]);
       });
 
+      it("replays a merge load's key after a replace load ended the data files its delete files were written against", async () => {
+         const first = await outcome("rp_after_replace", [
+            await rowsObject("a"),
+         ]);
+         expect(first.created).toBe(true);
+         // The merge rewrites one of the three rows, so it writes a delete file against the first load's data file.
+         const b = await rowsObject("b", 1);
+         const merged = await outcome("rp_after_replace", [b], "k");
+         expect(merged).toMatchObject({
+            created: true,
+            load: { rowsReplaced: 1 },
+         });
+         // A replace deletes everything first, which ends those data files and leaves the merge's delete files unread.
+         await outcome("rp_after_replace", [await rowsObject("c")], undefined, {
+            mode: "replace",
+            maxDeletedRows: 100,
+         });
+         const replay = await outcome("rp_after_replace", [b], "k");
+         expect(replay.created).toBe(true);
+         expect(replay.load.id).toBe(merged.load.id);
+         expect(await rowsOf("rp_after_replace")).toEqual([
+            { id: 1, v: "c1" },
+            { id: 2, v: "c2" },
+            { id: 3, v: "c3" },
+         ]);
+      });
+
       it("keeps a record only as long as its snapshot", async () => {
          await admin.createCatalog({
             name: "idem_exp",
@@ -2842,6 +2869,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                });
                // The retry's own fence ending the first load's backend is what keeps its held COMMIT from landing.
                const endedAt: number[] = [];
+               const logWarn = logger.warn.bind(logger);
                const warn = spyOn(logger, "warn");
                warn.mockImplementation(((message: string, meta?: unknown) => {
                   if (
@@ -2850,7 +2878,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                   ) {
                      endedAt.push(Date.now());
                   }
-                  return logger;
+                  return logWarn(message, meta);
                }) as never);
                let retry;
                try {

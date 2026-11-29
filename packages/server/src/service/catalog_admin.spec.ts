@@ -1324,10 +1324,12 @@ describe("readFilesSince", () => {
          const afterA = await snapshot(session);
          await inTransaction(session, b);
          expect(await snapshot(session)).toBeGreaterThan(afterA);
-         // The premise: A's delete file is still marked live though its data file ended.
+         // The premise: a delete file A wrote is still marked live though its data file ended.
          const stranded = await rows(
             session,
-            `SELECT count(*) AS n FROM ${meta}.ducklake_delete_file d WHERE d.end_snapshot IS NULL AND d.data_file_id NOT IN (SELECT data_file_id FROM ${meta}.ducklake_data_file WHERE end_snapshot IS NULL)`,
+            `SELECT count(*) AS n FROM ${meta}.ducklake_delete_file d WHERE d.end_snapshot IS NULL AND d.delete_file_id >= (SELECT next_file_id FROM ${meta}.ducklake_snapshot WHERE snapshot_id = ${before}) ` +
+               `AND d.delete_file_id < (SELECT next_file_id FROM ${meta}.ducklake_snapshot WHERE snapshot_id = ${afterA}) ` +
+               `AND d.data_file_id NOT IN (SELECT data_file_id FROM ${meta}.ducklake_data_file WHERE end_snapshot IS NULL)`,
          );
          expect(Number(stranded[0].n)).toBeGreaterThan(0);
          const files = await since(session, before, "t", afterA);
@@ -1372,40 +1374,66 @@ describe("readFilesSince", () => {
       });
    });
 
-   it("lists only files the table's live file list resolves, through inserts, deletes, updates, a compaction and a flush", async () => {
-      const { session } = await attached(100);
+   it("lists exactly the files the table's live file list holds, at every step of a mixed history with no inlining", async () => {
+      const { session } = await attached();
+      const live = async () =>
+         (
+            await rows(
+               session,
+               `SELECT p FROM (SELECT unnest([data_file, delete_file]) AS p FROM ducklake_list_files('lake', 't', schema => 's')) WHERE p IS NOT NULL`,
+            )
+         )
+            .map((r) => String(r.p))
+            .sort();
+      const stranded = async () =>
+         Number(
+            (
+               await rows(
+                  session,
+                  `SELECT count(*) AS n FROM ${meta}.ducklake_delete_file d WHERE d.end_snapshot IS NULL AND d.data_file_id NOT IN (SELECT data_file_id FROM ${meta}.ducklake_data_file WHERE end_snapshot IS NULL)`,
+               )
+            )[0].n,
+         );
+      const MERGE =
+         "CALL ducklake_merge_adjacent_files('lake', 't', schema => 's')";
       const statements = [
          "INSERT INTO lake.s.t VALUES (1, 1), (2, 1), (3, 1)",
-         "CALL ducklake_flush_inlined_data('lake', schema_name => 's', table_name => 't')",
          "INSERT INTO lake.s.t VALUES (4, 1)",
-         "CALL ducklake_flush_inlined_data('lake', schema_name => 's', table_name => 't')",
          "DELETE FROM lake.s.t WHERE id = 1",
          "UPDATE lake.s.t SET p = 2 WHERE id = 2",
          "DELETE FROM lake.s.t WHERE id IN (2, 3)",
          "INSERT INTO lake.s.t VALUES (5, 1)",
-         "CALL ducklake_flush_inlined_data('lake', schema_name => 's', table_name => 't')",
-         "CALL ducklake_merge_adjacent_files('lake', 't', schema => 's')",
+         MERGE,
          "DELETE FROM lake.s.t WHERE id = 4",
+         "CALL ducklake_rewrite_data_files('lake', 't', schema => 's', delete_threshold => 0)",
+         "CALL ducklake_expire_snapshots('lake', older_than => now() + INTERVAL 1 DAY)",
+         "CALL ducklake_cleanup_old_files('lake', cleanup_all => true)",
       ];
+      let strandedAt: string | undefined;
+      let mergeChangedFiles = false;
       for (const statement of statements) {
+         const before = await live();
          await session.runSQL(statement);
-         const found = await since(session, 0);
-         const listed = (
-            await rows(
-               session,
-               `SELECT unnest([data_file, delete_file]) AS p FROM ducklake_list_files('lake', 't', schema => 's')`,
-            )
-         ).map((r) => String(r.p));
-         for (const file of found) {
-            expect([
-               statement,
-               file.path,
-               listed.some(
-                  (p) => p === file.path || p.endsWith(`/${file.path}`),
-               ),
-            ]).toEqual([statement, file.path, true]);
+         const listed = await live();
+         if (statement === MERGE) {
+            mergeChangedFiles = before.join() !== listed.join();
          }
+         if ((await stranded()) > 0) strandedAt ??= statement;
+         const found = (await since(session, 0)).map((f) => f.path);
+         const resolve = (p: string) =>
+            found.filter((f) => p === f || p.endsWith(`/${f}`));
+         // Both ways: every file listed is a live one, and every live one is listed once.
+         expect([
+            statement,
+            found.filter(
+               (f) => !listed.some((p) => p === f || p.endsWith(`/${f}`)),
+            ),
+            listed.filter((p) => resolve(p).length !== 1),
+         ]).toEqual([statement, [], []]);
       }
+      // The premises: a delete file outlived its data file, and the merge changed the file set.
+      expect(strandedAt).toBeDefined();
+      expect(mergeChangedFiles).toBe(true);
    });
 
    it("lists a flushed file though it carries the earlier inlined rows' snapshot", async () => {
