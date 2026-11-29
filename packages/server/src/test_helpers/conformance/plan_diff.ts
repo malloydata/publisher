@@ -273,10 +273,12 @@ function withE1Mapped(value: unknown, e1: InheritedOnly): unknown {
 }
 
 /**
- * The freshness the retained source `id` carries once the inherited-only
- * sources that left the plan at its address fold theirs into its table's
- * (the narrowest window, the stamping rule's fallback), or undefined when
- * none left at its address.
+ * The freshness the retained source `id` carries once its table's sources
+ * fold theirs into one (the narrowest window, the stamping rule's fallback):
+ * the inherited-only sources that left the plan at its address, and the
+ * base's other planned sources at that address, which every wire entry of
+ * the table now carries alike. Undefined when it shares its address with
+ * none.
  */
 function foldedWithE1(
    id: string,
@@ -286,13 +288,21 @@ function foldedWithE1(
 ): unknown {
    const left = [...e1]
       .filter(([, l]) => l.retained === id)
-      .map(([leftID]) => base.sources[leftID]?.freshness);
-   if (left.length === 0) return undefined;
-   return narrowestFreshness([b.freshness, ...left] as (
-      | DeclaredFreshness
-      | null
-      | undefined
-   )[]);
+      .map(([leftID]) => leftID);
+   const sharers = Object.entries(base.sources)
+      .filter(
+         ([other, s]) =>
+            other !== id &&
+            s.sourceEntityId === b.sourceEntityId &&
+            !left.includes(other),
+      )
+      .map(([other]) => other);
+   const all = [...left, ...sharers];
+   if (all.length === 0) return undefined;
+   return narrowestFreshness([
+      b.freshness,
+      ...all.map((other) => base.sources[other]?.freshness),
+   ] as (DeclaredFreshness | null | undefined)[]);
 }
 
 /** Whether `c`'s freshness is `b`'s folded with the E1 sources at its address. */

@@ -1455,12 +1455,13 @@ its base go stale together unless the rollup says otherwise (see
 two that build the same SQL into it, or an extension (or a parameter application) that only inherits
 its base's `#@ persist`, which has no table of its own and is served through its base's. The table
 takes the narrowest window among them, and its fallback is `stale_ok` only when every one of them
-says so: a source that declares no fallback counts as one whose stale table answers live, which is
-what no fallback means, and `live` comes before `fail` otherwise. So no source is served past its
+says so: a source with no fallback anywhere in its effective `#@` chain counts as one whose stale
+table answers live, which is what no fallback means (an extension that writes no freshness of its
+own inherits its base's, so it is not one), and `live` comes before `fail` otherwise. So no source is served past its
 own window, and one source's `stale_ok` never loosens a table another source serves without one. An extension's own `#@ freshness.window="1h"` over a base declaring `24h` makes the base's
 table a 1h table, and its `freshness.fallback` applies to that table too where it is the stricter one, as when the extension was
 planned at its base's address before `#@ persist` was planned natively. The base's entry in the
-build plan carries that folded declaration, so a control plane stamping its manifest from the plan,
+build plan carries that folded declaration, as does every planned source's entry at one address, so a control plane stamping its manifest from the plan,
 a standalone run stamping its own, and the serve path reading what was stamped all agree. An
 extension that opts out (`#@ -persist`) is not served through the table and folds nothing.
 
