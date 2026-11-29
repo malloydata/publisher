@@ -907,7 +907,7 @@ def count_rows(cfg: Any, rows: list[dict[str, Any]], tables: list[dict[str, Any]
             continue
         grain = t.get("grain") or []
         if t["kind"] == "rollup" and grain:
-            by = "; ".join(f"g{i}__ is {g}" for i, g in enumerate(grain))
+            by = ", ".join(f"g{i}__ is {g}" for i, g in enumerate(grain))
             q = (f"run: {t['source']} -> {{ group_by: {by}; aggregate: n__ is count() }} "
                  f"-> {{ aggregate: rows__ is count() }}")
         else:
@@ -919,7 +919,8 @@ def count_rows(cfg: Any, rows: list[dict[str, Any]], tables: list[dict[str, Any]
             t["rows"] = got[0]["rows__"] if got else None
             t["rows_method"] = "counted"
         except Exception as e:  # noqa: BLE001 - one failed count leaves that table unknown
-            failed.append(f"{t['source']} [{', '.join(grain)}]: {str(e)[:200]}")
+            body = e.read().decode(errors="replace")[:300] if hasattr(e, "read") else ""
+            failed.append(f"{t['source']} [{', '.join(grain)}]: {str(e)[:200]} {body}".strip())
     return failed
 
 

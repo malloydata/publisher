@@ -113,6 +113,24 @@ class Options(unittest.TestCase):
         self.assertEqual(sim.p95([(10, 90), (1000, 10)]), 1000)
 
 
+class CountRows(unittest.TestCase):
+    def test_a_rollup_is_counted_by_its_grain_groups_in_one_row(self):
+        sent = []
+
+        def fake(base, env, pkg, model, malloy, **kw):
+            sent.append((model, malloy))
+            return [{"rows__": 42}]
+        cfg = unittest.mock.MagicMock()
+        cfg.get.side_effect = lambda s, k: {"environment": "e", "package": "p"}[k]
+        t = {"kind": "rollup", "source": "order_items", "grain": ["category", "brand.name"]}
+        with unittest.mock.patch("publisher_rest.query", fake):
+            failed = sim.count_rows(cfg, [{**ROWS[0], "modelPath": "m.malloy"}], [t])
+        self.assertEqual((failed, t["rows"]), ([], 42))
+        self.assertEqual(sent, [("m.malloy", "run: order_items -> { group_by: g0__ is category, "
+                                             "g1__ is brand.name; aggregate: n__ is count() } "
+                                             "-> { aggregate: rows__ is count() }")])
+
+
 class HandTables(unittest.TestCase):
     def test_a_table_a_model_change_adds_answers_the_queries_it_names(self):
         t = {"kind": "materialized", "source": "summary", "grain": [], "measures": [],
