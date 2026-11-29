@@ -322,6 +322,18 @@ describe("a sibling package", () => {
       // file added there since is read, and confined, on that fetch.
       const location = writePackage("legacy", { "ok.malloy": BASE });
       await installUnversioned("legacy", location);
+      // An unversioned sibling installed beside it, so the escaping import
+      // names a file that exists: a refusal is confinement, not ENOENT.
+      await installUnversioned(
+         "legacy-secret",
+         writePackage("legacy-secret", { "x.malloy": SECRET }),
+      );
+      const target = path.join(
+         path.dirname(await packagePath("legacy")),
+         "legacy-secret",
+         "x.malloy",
+      );
+      expect(fs.readFileSync(target, "utf8")).toContain("SELECT 7");
       expect(
          await answerOf(
             "legacy",
@@ -331,7 +343,7 @@ describe("a sibling package", () => {
       ).toBe(1);
       fs.writeFileSync(
          path.join(location, "late.malloy"),
-         `import "../sibling/x.malloy"\nsource: s is secret\n`,
+         `import "../legacy-secret/x.malloy"\nsource: s is secret\n`,
       );
       const res = await fetch(api(`/legacy?reload=true`));
       expectRefusedImport({ status: res.status, text: await res.text() });

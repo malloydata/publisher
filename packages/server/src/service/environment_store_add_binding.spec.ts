@@ -1,11 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import type { Environment } from "./environment";
+import { Environment } from "./environment";
 import { EnvironmentStore } from "./environment_store";
 import { installSettings } from "../test_helpers/settings_env";
 import { startedStore } from "../test_helpers/started_store";
@@ -72,13 +72,21 @@ describe("adding an environment", () => {
       expect(added.getVersionService()).not.toBeNull();
    });
 
-   it("leaves nothing mapped when its database row cannot be written", async () => {
+   it("leaves nothing mapped, and closes what it built, when its database row cannot be written", async () => {
       const internals = store as unknown as StoreInternals;
       const repository = internals.storageManager.getRepository();
       const original = repository.getEnvironmentByName.bind(repository);
       repository.getEnvironmentByName = async () => {
          throw new Error("catalog database unreachable");
       };
+      // The environment the add built, closed before the error is rethrown.
+      const closed: string[] = [];
+      const close = spyOn(
+         Environment.prototype,
+         "closeAllConnections",
+      ).mockImplementation(async function (this: Environment) {
+         closed.push(this.getEnvironmentName());
+      });
       try {
          await expect(
             store!.addEnvironment({
@@ -89,7 +97,9 @@ describe("adding an environment", () => {
          ).rejects.toThrow("catalog database unreachable");
       } finally {
          repository.getEnvironmentByName = original;
+         close.mockRestore();
       }
+      expect(closed).toEqual(["unwritten"]);
       expect(internals.environments.has("unwritten")).toBe(false);
       expect(
          store!

@@ -2281,7 +2281,19 @@ export class EnvironmentStore
       // map with no version rules would take a publish from a location it
       // could only refuse. A metadata write that fails leaves it unmapped,
       // so a failed add registers nothing half-way.
-      const row = await this.bindEnvironmentRow(newEnvironment);
+      let row: { id: string };
+      try {
+         row = await this.bindEnvironmentRow(newEnvironment);
+      } catch (error) {
+         // Never served: release its connections and DuckDB handle.
+         await newEnvironment.closeAllConnections().catch((closeError) =>
+            logger.warn("Could not close an environment whose add failed", {
+               environmentName,
+               error: closeError,
+            }),
+         );
+         throw error;
+      }
       this.environments.set(environmentName, newEnvironment);
       // It loaded, so any earlier failure for this name is stale.
       this.failedEnvironments.delete(environmentName);
