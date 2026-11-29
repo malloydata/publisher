@@ -146,7 +146,6 @@ function unjudgedTier(storageBound: boolean, declaredStorage: boolean) {
       storageFresh: true,
       databaseBound: false,
       databaseFresh: false,
-      servedCopy: false,
       declaredStorage,
    });
 }

@@ -1276,7 +1276,9 @@ storage table, or beside a storage table the served copy cannot read whole, such
 column the source exposes). A storage table that holds a column it cannot read back as live answers
 it (a list stored as its text) is still read, for the queries that do not read that column; a query
 that does is answered live. Its verdict is judged on that tier. A rollup, persisted view or persisted
-query reads its storage binding first.
+query bound in both tiers is read the same way: its storage table while it is fresh (or past its
+window with `freshness.fallback="stale_ok"`), else a fresh database table beside it; with neither,
+it is answered live.
 
 | `verdict`        | Meaning                                                                                                                                                                                                               |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -21,6 +21,9 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — materialization coverage: five legs brought into line
+
+**[change] A rollup, persisted view or persisted query bound in both tiers reads the fresh twin.** A source a host placed in a storage destination while its database table was still bound was read by the served copy from whichever table was fresh, but a rollup, a persisted view and a persisted query read their storage table first: a stale storage table sent them live beside a fresh database table. They now read the database table in that case, as the served copy does, and the serve verdict says `database`/`serves`. A storage table within its window, or past it with `freshness.fallback="stale_ok"`, is still the one read. No table is built or moved.
 ## [Unreleased] — (BREAKING) upgrading from 0.18.6: the checklist
 
 This release is breaking. It removes four materialization settings, turns materialization v2 on for every deployment, removes or renames three response values, and fails the load of a few package shapes that loaded on 0.18.6. This list says only what to do; each item's section below has the detail.
