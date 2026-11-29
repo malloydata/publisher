@@ -168,6 +168,13 @@ const CODE: Record<LegKind, string> = {
    view: "view_missing_field",
    query: "query_missing_field",
 };
+/** Each leg's gate decline, for a gate verdict on the answer's own read. */
+const GATE_CODE: Record<LegKind, string> = {
+   served: "served_copy_row_level_gate",
+   rollup: "rollup_row_level_gate",
+   view: "view_row_level_gate",
+   query: "query_row_level_gate",
+};
 const REASON: Record<LegKind, string> = {
    served: "NOT_SERVED",
    rollup: "ROW_LEVEL_GATE",
@@ -209,13 +216,26 @@ describe("an admission decline before the gate, as reported today", () => {
       });
    });
 
+   // Fail closed: `admitRead` returns no gate verdict before the gate today,
+   // but if it did, the answer is declined as the leg's gate, not used.
    it.each(LEGS)(
-      "%s leg: a gate verdict before the gate is not a decline, so the answer is used",
+      "%s leg: a gate verdict before the gate declines the leg, which answers live",
       async (leg) => {
          stubDecision("row_level_gate");
          const { considered, served } = await route(leg, false);
-         expect(served).toBe("variant");
-         expect(considered.outcome).toBe("used");
+         expect(served).toBe("live");
+         expect({
+            outcome: considered.outcome,
+            reason: considered.reason,
+            code: considered.code,
+            public: pathReason(considered),
+         }).toEqual({
+            outcome: "skipped",
+            reason: "does_not_answer",
+            code: GATE_CODE[leg],
+            public: "ROW_LEVEL_GATE",
+         });
+         expect(await metricReason(leg)).toBe("ROW_LEVEL_GATE");
       },
    );
 });

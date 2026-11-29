@@ -45,7 +45,10 @@ type SkipReason = components["schemas"]["SkipReason"];
  *   the stored result answers (not a call of it, a refined call, or text that
  *   names beside the call a name the variant takes over).
  * - `rollup_row_level_gate`: a joined source's gate, which the rollup read through
- *   the join does not carry; `rollup_cross_connection`: a rollup in a storage
+ *   the join does not carry, or one admission says the answer does not keep;
+ *   `served_copy_row_level_gate`, `view_row_level_gate`,
+ *   `query_row_level_gate`: a gate admission says the leg's answer does not
+ *   keep, which query_serving.ts fails closed; `rollup_cross_connection`: a rollup in a storage
  *   destination, across from the query source.
  * - `rollup_stale`, `served_copy_stale`: the table the leg would read is past
  *   its freshness window, so the query's pin leaves it out.
@@ -82,6 +85,7 @@ const DECLINES = {
    rollup_stale: { reason: "STALE" },
    rollup_row_level_gate: { reason: "ROW_LEVEL_GATE" },
    rollup_cross_connection: { reason: "CROSS_CONNECTION" },
+   view_row_level_gate: { reason: "ROW_LEVEL_GATE" },
    view_missing_field: { reason: "MISSING_FIELD" },
    view_shape_mismatch: { reason: "SHAPE_MISMATCH" },
    view_not_built: { reason: "NOT_BUILT" },
@@ -90,6 +94,7 @@ const DECLINES = {
       reason: "NOT_SERVED",
       code: "destination_missing",
    },
+   query_row_level_gate: { reason: "ROW_LEVEL_GATE" },
    query_missing_field: { reason: "MISSING_FIELD" },
    query_shape_mismatch: { reason: "SHAPE_MISMATCH" },
    query_not_built: { reason: "NOT_BUILT" },
@@ -105,6 +110,7 @@ const DECLINES = {
    // not re-root; the `served-copy-not-served` warning says why.
    served_copy_not_served: { reason: "NOT_SERVED", code: "served_copy" },
    served_copy_opt_out: { reason: "OPTED_OUT" },
+   served_copy_row_level_gate: { reason: "ROW_LEVEL_GATE" },
    served_copy_count_semantics: { reason: "COUNT_SEMANTICS" },
    served_copy_joined_annotations: { reason: "MISSING_FIELD" },
    served_copy_column_left_out: { reason: "MISSING_FIELD" },

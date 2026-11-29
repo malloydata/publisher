@@ -106,6 +106,18 @@ const STALE_DECLINE = {
 } as const satisfies Record<LegKind, LegDecline["code"]>;
 
 /**
+ * Each leg's `ROW_LEVEL_GATE` decline, for an answer admission did not use
+ * whose verdict carries no decline of its own (a gate verdict on the
+ * answer's own read): it fails closed, so the query answers live.
+ */
+const GATE_DECLINE = {
+   served: "served_copy_row_level_gate",
+   rollup: "rollup_row_level_gate",
+   view: "view_row_level_gate",
+   query: "query_row_level_gate",
+} as const satisfies Record<LegKind, LegDecline["code"]>;
+
+/**
  * A leg's skip, at debug: it repeats on every query of a dashboard, and the
  * path report and `publisher_query_route_total` already say why.
  */
@@ -162,7 +174,17 @@ export function variantsOf(
             );
          }
          const outcome = await admission.admit(leg.kind, answer, false);
-         if (!outcome.used && "decline" in outcome) throw outcome.decline;
+         // Fail closed: an answer admission did not use is never served,
+         // whether or not its verdict carries a decline of its own.
+         if (!outcome.used) {
+            throw "decline" in outcome
+               ? outcome.decline
+               : new LegDecline(
+                    GATE_DECLINE[leg.kind],
+                    "the answer does not keep the gates",
+                    { shapeCheck: leg.kind === "rollup" },
+                 );
+         }
          if (leg.kind === "served") {
             logger.debug("Serving query from the served copy (virtual)", {
                modelPath: args.modelPath,
