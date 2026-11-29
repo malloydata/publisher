@@ -124,6 +124,7 @@ const FACADE_SURFACE = [
    "recordStringCapabilitiesAtLoad",
    "refreshBuildPlan",
    "refusalsPlannedBy",
+   "missingContainers",
    "repeatedJoinOneKeyWarnings",
    "reportIncompatible",
    "serveVerdicts",

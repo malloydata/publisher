@@ -32,9 +32,10 @@ import {
    upstreamSchemaFold,
    upstreamTableKey,
 } from "./materialization/domain/upstream_schemas";
-import type {
-   TargetContainer,
-   TargetContainerReadings,
+import {
+   type TargetContainer,
+   targetContainerKey,
+   type TargetContainerReadings,
 } from "./materialization/domain/target_containers";
 import { createHash } from "crypto";
 import * as fs from "fs/promises";
@@ -489,6 +490,12 @@ const JOIN_BYPASS_NOTE =
    "caller this entry admits is the author's choice, and a compliance review flags it; " +
    "otherwise apply the fix above.";
 
+/**
+ * How long a {@link Package.replanIfContainersAppeared} check is reused: a
+ * host's manifest poll or plan read costs one catalog read per window.
+ */
+const CONTAINER_RECHECK_MS = 10_000;
+
 export class Package implements LoadGatedPackage, ReportViewPackage {
    private readonly environmentName: string;
    private packageName: string;
@@ -638,6 +645,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       | undefined;
    /** Bumped by each connection edit {@link markBuildPlanStale} records. */
    private connectionEdits = 0;
+   /** The last {@link replanIfContainersAppeared} check, reused while recent. */
+   private containerRecheck:
+      | { at: number; pending: boolean; promise: Promise<boolean> }
+      | undefined;
    /** The annotations the entities extraction left out, as warnings. */
    private entitiesWarnings: ApiPackageWarning[] = [];
    private reportWarnings: ApiPackageWarning[] = [];
@@ -2593,6 +2604,66 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       );
       this.mz.markBuildPlanStale();
       return this.refreshBuildPlan({ keepOnFailure: true, ...options });
+   }
+
+   /**
+    * Re-derive the build plan when a container it refused sources for as
+    * `container_not_found` exists now (an operator created the schema after
+    * the load): read just those containers, and re-derive only when one is
+    * found. For a caller about to hand out or bind against the plan without
+    * a run's own plan to compare: a host reading the plan to instruct a
+    * build, a bind of a manifest another copy built. Nothing when the plan
+    * refused nothing so; a check is reused for {@link CONTAINER_RECHECK_MS},
+    * so a poll costs one read. `isStale` and a failure behave as for
+    * {@link replanWhereRunPlans}. Resolves true when it re-derived the plan.
+    */
+   public replanIfContainersAppeared(
+      options: { isStale?: () => boolean } = {},
+   ): Promise<boolean> {
+      const containers = this.mz.missingContainers();
+      if (containers.length === 0) return Promise.resolve(false);
+      const last = this.containerRecheck;
+      if (
+         last &&
+         (last.pending || Date.now() - last.at < CONTAINER_RECHECK_MS)
+      ) {
+         return last.promise;
+      }
+      const check = {
+         at: Date.now(),
+         pending: true,
+         promise: Promise.resolve(false),
+      };
+      check.promise = (async () => {
+         try {
+            const readings = await this.readTargetContainers(containers);
+            const appeared = containers.filter(
+               (c) => "found" in (readings[targetContainerKey(c)] ?? {}),
+            );
+            if (appeared.length === 0) return false;
+            logger.info(
+               "Re-deriving the build plan: a container it refused sources for exists now",
+               {
+                  environmentName: this.environmentName,
+                  packageName: this.packageName,
+                  ...(this.getVersionId() !== undefined
+                     ? { versionId: this.getVersionId() }
+                     : {}),
+                  containerCount: appeared.length,
+               },
+            );
+            this.mz.markBuildPlanStale();
+            return await this.refreshBuildPlan({
+               keepOnFailure: true,
+               ...options,
+            });
+         } finally {
+            check.pending = false;
+            check.at = Date.now();
+         }
+      })();
+      this.containerRecheck = check;
+      return check.promise;
    }
 
    /** See {@link PackageMaterialization.whenBuildPlanCurrent}. */

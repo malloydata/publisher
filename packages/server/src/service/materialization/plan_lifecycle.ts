@@ -46,6 +46,7 @@ import type { IncrementalPolicySource } from "./plan/incremental_policy";
 import type { MaterializePlan } from "./domain/table_plans";
 import type { IncrementalDeclaration } from "./domain/incremental";
 import type { BuildPlan } from "./domain/types";
+import type { TargetContainer } from "./domain/target_containers";
 import type { UpstreamSchemaReadings } from "./domain/upstream_schemas";
 
 type ApiPackage = components["schemas"]["Package"];
@@ -105,6 +106,8 @@ interface PlanRecord {
    withdrawnUnread: ReadonlySet<string>;
    /** See PackagePlan.stringCapabilityReads. */
    stringCapabilityReads: Readonly<Record<string, string>>;
+   /** See PackagePlan.missingContainers. */
+   missingContainers: Readonly<Record<string, TargetContainer>>;
 }
 
 /** A record holding nothing: no plan, both eligibilities unknown. */
@@ -127,6 +130,7 @@ const EMPTY_RECORD: PlanRecord = {
    withdrawn: new Set(),
    withdrawnUnread: new Set(),
    stringCapabilityReads: {},
+   missingContainers: {},
 };
 
 /**
@@ -272,6 +276,13 @@ export class PlanLifecycle {
     */
    get stringCapabilityReads(): Readonly<Record<string, string>> {
       return this.serving().stringCapabilityReads;
+   }
+   /**
+    * The containers the plan in force refused sources for, by sourceID
+    * (PackagePlan.missingContainers).
+    */
+   get missingContainers(): Readonly<Record<string, TargetContainer>> {
+      return this.serving().missingContainers;
    }
    /** See PackagePlan.asOfBuild. */
    get asOfBuild(): Readonly<Record<string, AsOfBuildSource>> {
@@ -495,6 +506,7 @@ export class PlanLifecycle {
          withdrawn: new Set(this.heldWithdrawn),
          withdrawnUnread: new Set(this.heldWithdrawnUnread),
          stringCapabilityReads: outcome.stringCapabilityReads ?? {},
+         missingContainers: outcome.missingContainers ?? {},
       };
    }
 

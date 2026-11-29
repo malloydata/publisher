@@ -52,6 +52,10 @@ import type { Collation } from "./domain/collation";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import { stopsReadAt } from "./domain/freshness";
+import {
+   type TargetContainer,
+   targetContainerKey,
+} from "./domain/target_containers";
 import { recordScopeFacts } from "./serve/scope_facts";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { components } from "../../api";
@@ -549,6 +553,24 @@ export class PackageMaterialization {
          )
          .map(([sourceID]) => sourceID)
          .sort();
+   }
+
+   /**
+    * The containers the plan bindings are matched against refused sources
+    * as `container_not_found` for (`PackagePlan.missingContainers`), each
+    * once: what `Package.replanIfContainersAppeared` reads again. Empty when
+    * it refused none so.
+    */
+   missingContainers(): TargetContainer[] {
+      const refused = this.plan.servingPlan()?.refusedSources ?? {};
+      const out = new Map<string, TargetContainer>();
+      for (const [sourceID, target] of Object.entries(
+         this.plan.missingContainers,
+      )) {
+         if (refused[sourceID]?.reason !== "container_not_found") continue;
+         out.set(targetContainerKey(target), target);
+      }
+      return [...out.values()];
    }
 
    /** See {@link PlanLifecycle.whenCurrent}. */

@@ -3594,6 +3594,10 @@ export function derivePackagePlan(
       Object.keys(compiled.stringCapabilityReads).length > 0
          ? { stringCapabilityReads: { ...compiled.stringCapabilityReads } }
          : {}),
+      ...(compiled.missingContainers &&
+      Object.keys(compiled.missingContainers).length > 0
+         ? { missingContainers: { ...compiled.missingContainers } }
+         : {}),
       eligibilityRefused: { ...counts },
    };
 }
@@ -3814,6 +3818,7 @@ function refuseMissingContainers<
    const shared = sharedTables(compiled);
    const findings: PackageAnnotationFinding[] = [];
    const dropped = new Set<string>();
+   const missing: Record<string, TargetContainer> = {};
    for (const [sourceID, { source }] of Object.entries(compiled.tables)) {
       if (shared.has(sourceID)) continue;
       const target = targetContainerOf(source);
@@ -3821,6 +3826,7 @@ function refuseMissingContainers<
       const reading = readings[targetContainerKey(target)];
       if (!reading || "found" in reading || "unread" in reading) continue;
       dropped.add(sourceID);
+      missing[sourceID] = target;
       findings.push(
          notBuiltFinding(
             compiled,
@@ -3830,7 +3836,13 @@ function refuseMissingContainers<
          ),
       );
    }
-   return withoutSources(compiled, findings, dropped);
+   const kept = withoutSources(compiled, findings, dropped);
+   return dropped.size === 0
+      ? kept
+      : {
+           ...kept,
+           missingContainers: { ...kept.missingContainers, ...missing },
+        };
 }
 
 /**

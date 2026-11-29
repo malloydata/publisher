@@ -211,6 +211,12 @@ export interface MaterializationEnvironment {
     * last reload did not compile (a `stale: true` load error).
     */
    getRefusedReloads(): ReadonlyMap<string, unknown>;
+   /**
+    * Re-derive the package's plan when a container it refused sources for
+    * as `container_not_found` exists now (Environment.replanIfContainersAppeared).
+    * Never throws.
+    */
+   replanIfContainersAppeared?(pkg: MaterializationPackage): Promise<boolean>;
    withPackageLock<T>(packageName: string, fn: () => Promise<T>): Promise<T>;
    /**
     * Whether a compiled copy of the package is in memory; never loads it
