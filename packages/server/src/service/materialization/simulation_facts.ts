@@ -90,7 +90,13 @@ interface Memo {
  * environment) logs it; the fact or key it would have given stays unknown.
  */
 export interface SimulationNote {
-   step: "describe" | "collations" | "render" | "key_check" | "stats";
+   step:
+      | "describe"
+      | "collations"
+      | "render"
+      | "key_check"
+      | "stats"
+      | "pair_leaf";
    sourceName: string;
    code: string;
 }

@@ -54,6 +54,8 @@ import {
    type RunPlan,
 } from "./run/run_plan";
 import { deriveSelfInstructions } from "./run/run_instructions";
+import { pairLeafRefusal } from "./run/pair_leaf_gate";
+import type { TablePlan } from "./domain/table_plans";
 import {
    predictedCollations,
    predictedObservedColumns,
@@ -660,6 +662,81 @@ async function simulateTable(
 }
 
 /**
+ * The pair tables a table's build reads with the join put back
+ * (text/pair_reroot.ts), each with the leaf key checks the build relies on:
+ * a database view or query over one (`overStoredBase`), a `storage=` one
+ * over one in its destination (`storedInDestination`), and an extension
+ * table over a pair parent (`buildsOver.mode.pair`).
+ */
+function pairLeafReliance(
+   table: TablePlan | undefined,
+): { sourceID: string; leafKeys: readonly string[] }[] {
+   const out: { sourceID: string; leafKeys: readonly string[] }[] = [];
+   const over = table?.kind === "view" ? table.overStoredBase : undefined;
+   if (over?.pairLeafKeys && over.rerootedSourceID) {
+      out.push({
+         sourceID: over.rerootedSourceID,
+         leafKeys: over.pairLeafKeys,
+      });
+   }
+   const stored =
+      table?.kind === "view" || table?.kind === "persist"
+         ? table.storedInDestination
+         : undefined;
+   for (const u of stored?.upstreams ?? []) {
+      if (u.pairLeafKeys) {
+         out.push({ sourceID: u.sourceID, leafKeys: u.pairLeafKeys });
+      }
+   }
+   const parent = table?.materialize?.buildsOver;
+   if (parent?.mode.pair) {
+      out.push({
+         sourceID: parent.sourceID,
+         leafKeys: parent.mode.pair.leafKeys,
+      });
+   }
+   return out;
+}
+
+/**
+ * Each simulated table a run would refuse because a pair table it builds
+ * over does not record its leaf key check passed (pair_leaf_gate.ts), as its
+ * predicted contract says, taken out of `tables` and `entries`, so its source
+ * is predicted answered live, as one a run refuses is, never served. In run
+ * order, so a table over one taken out is judged without it.
+ */
+function withoutUncheckedPairBuilds(
+   planned: readonly PlannedInstruction[],
+   runPlan: RunPlan,
+   tables: Map<string, SimulatedTable>,
+   entries: Record<string, ManifestEntry>,
+   note: (note: SimulationNote) => void,
+): void {
+   for (const p of planned) {
+      if (!entries[p.address]) continue;
+      const refused = pairLeafReliance(runPlan.tables[p.sourceID]).some(
+         ({ sourceID, leafKeys }) => {
+            const address = runPlan.addresses?.[sourceID];
+            const upstream =
+               typeof address === "string" ? entries[address] : undefined;
+            return (
+               pairLeafRefusal(p.source.name, sourceID, leafKeys, upstream) !==
+               undefined
+            );
+         },
+      );
+      if (!refused) continue;
+      delete entries[p.address];
+      tables.delete(p.address);
+      note({
+         step: "pair_leaf",
+         sourceName: p.source.name,
+         code: "schema_incompatible",
+      });
+   }
+}
+
+/**
  * Simulate `request.pkg`'s build: every table an auto-run would build, with
  * its build SQL, address, physical name, predicted columns, predicted key
  * checks, facts, contract and manifest entry.
@@ -729,6 +806,7 @@ export async function simulateBuild(
       tables.set(p.address, table);
       entries[p.address] = table.entry;
    }
+   withoutUncheckedPairBuilds(planned, runPlan, tables, entries, note);
    request.cache.retain(new Set(planned.map((p) => p.address)));
    return { builtAt, tables, entries, notes };
 }
