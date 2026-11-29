@@ -8,8 +8,7 @@
  * file that already declares the name the leg's build source would take.
  * Each is planned as a package load plans it, and pinned to the source v1
  * planned at the address a parameterless control gets. Last, the freshness
- * an inherited-only extension's shared table carries, which moved, is
- * characterized for a decision rather than pinned as intended.
+ * a table takes from the sources served through it, as v1 stamped it.
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -234,25 +233,56 @@ describe("the persist leg plans what v1 planned", () => {
    });
 });
 
-describe("an inherited-only extension's own freshness (characterized, not decided)", () => {
-   // v1 planned `e` at `q`'s address, so its window joined the table's
-   // and the narrowest won: the shared table (q's too) was stamped 3600 s,
-   // and `e`'s fallback applied to it. The persist leg leaves `e` out of
-   // the plan, so the table carries `q`'s declaration alone, and `e`,
-   // served through `q`'s table, is held to `q`'s window.
-   it("the table keeps its base's window, not the extension's narrower one", async () => {
-      const out = await plan(
-         `${FLAGS}${T}#@ persist freshness.window="24h"\nsource: q is ${QUERY}\n#@ freshness.window="1h" freshness.fallback="live"\nsource: e is q extend { dimension: z is 1 }\n`,
-      );
-      expect(out.planned.map((p) => p.split("=")[0])).toEqual(["q"]);
-      expect(out.tables).toEqual({ q: { freshnessWindowSeconds: 86400 } });
-   });
-
-   it("an unannotated parameter application keeps no window of its own either", async () => {
-      const out = await plan(
+describe("a table takes the narrowest freshness of every source served through it", () => {
+   // v1 planned an inherited-only extension at its base's address, so its
+   // declaration joined the table's and the narrowest window won, its
+   // fallback applying too. The persist leg does not plan it (it has no
+   // table of its own), and folds its effective freshness into the table it
+   // reads: each case's stamped facts are the ones main c2390132f (v1)
+   // stamped. The base's own wire freshness carries the fold, so a host
+   // stamping from the plan and a run stamping from it agree, and the serve
+   // reads what was stamped.
+   const cases: [label: string, text: string, stamped: unknown][] = [
+      [
+         "an extension with a 1h window over a 24h base",
+         `${FLAGS}${T}#@ persist freshness.window="24h"\nsource: q is ${QUERY}\n#@ freshness.window="1h"\nsource: e is q extend { dimension: z is 1 }\n`,
+         { freshnessWindowSeconds: 3600 },
+      ],
+      [
+         "an extension's window and fallback over a base with none",
+         `${FLAGS}${T}#@ persist\nsource: q is ${QUERY}\n#@ freshness.window="1h" freshness.fallback="live"\nsource: e is q extend { dimension: z is 1 }\n`,
+         { freshnessWindowSeconds: 3600, freshnessFallback: "live" },
+      ],
+      [
+         "an extension's live fallback over a base's stale_ok",
+         `${FLAGS}${T}#@ persist freshness.window="24h" freshness.fallback="stale_ok"\nsource: q is ${QUERY}\n#@ freshness.fallback="live"\nsource: e is q extend { dimension: z is 1 }\n`,
+         { freshnessWindowSeconds: 86400, freshnessFallback: "live" },
+      ],
+      [
+         "an unannotated parameter application with a 1h window",
          `${FLAGS}${T}#@ persist freshness.window="24h"\nsource: q(p::number is 0) is ${QUERY}\n#@ freshness.window="1h"\nsource: x is q(p is 1)\n`,
+         { freshnessWindowSeconds: 3600 },
+      ],
+      [
+         "an extension's wider window leaves the table's",
+         `${FLAGS}${T}#@ persist freshness.window="1h"\nsource: q is ${QUERY}\n#@ freshness.window="24h"\nsource: e is q extend { dimension: z is 1 }\n`,
+         { freshnessWindowSeconds: 3600 },
+      ],
+   ];
+   for (const [label, text, stamped] of cases) {
+      it(label, async () => {
+         const control = await controlAddress();
+         const out = await plan(text);
+         // No table of its own, and the base's address unchanged.
+         expect(out.planned).toEqual([`q=${control}`]);
+         expect(out.tables).toEqual({ q: stamped });
+      });
+   }
+
+   it("an extension that opts out of #@ persist is not served through the table, and leaves its freshness alone", async () => {
+      const out = await plan(
+         `${FLAGS}${T}#@ persist freshness.window="24h"\nsource: q is ${QUERY}\n#@ -persist freshness.window="1h"\nsource: e is q extend { dimension: z is 1 }\n`,
       );
-      expect(out.planned.map((p) => p.split("=")[0])).toEqual(["q"]);
       expect(out.tables).toEqual({ q: { freshnessWindowSeconds: 86400 } });
    });
 });

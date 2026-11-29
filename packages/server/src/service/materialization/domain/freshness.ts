@@ -206,3 +206,37 @@ export function declaredFreshnessFacts(
       ...(fallback !== undefined ? { freshnessFallback: fallback } : {}),
    };
 }
+
+/**
+ * The one declaration that stamps what `declarations` stamp together
+ * ({@link declaredFreshnessFacts}): the narrowest window that reads as a
+ * duration (else the first window written), and the fallback that rule
+ * picks. Null when none declares anything. A table's sources fold into it,
+ * so a reader of one declaration per table stamps what the rule stamps for
+ * all of them.
+ */
+export function narrowestFreshness(
+   declarations: readonly (DeclaredFreshness | null | undefined)[],
+): DeclaredFreshness | null {
+   let window: { text: string; seconds?: number } | undefined;
+   for (const d of declarations) {
+      if (d?.window === undefined) continue;
+      const seconds = freshnessWindowSeconds(d.window);
+      if (
+         window === undefined ||
+         (seconds !== undefined &&
+            (window.seconds === undefined || seconds < window.seconds))
+      ) {
+         window = {
+            text: d.window,
+            ...(seconds !== undefined ? { seconds } : {}),
+         };
+      }
+   }
+   const fallback = declaredFreshnessFacts(declarations)?.freshnessFallback;
+   if (window === undefined && fallback === undefined) return null;
+   return {
+      ...(window !== undefined ? { window: window.text } : {}),
+      ...(fallback !== undefined ? { fallback } : {}),
+   };
+}

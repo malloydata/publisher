@@ -1112,6 +1112,34 @@ describe("each expected class holds to its definition", () => {
       }
    });
 
+   it("E1: the retained source's freshness narrowed to an inherited-only source's that left the plan", () => {
+      const base = snapshot({
+         sources: {
+            "base@<pkg>/m.malloy": source({
+               name: "base",
+               freshness: { window: "24h" },
+            }),
+            "ext@<pkg>/m.malloy": source({
+               name: "ext",
+               freshness: { window: "1h", fallback: "live" },
+            }),
+         },
+      });
+      const folded = (freshness: unknown) =>
+         snapshot({
+            sources: {
+               "base@<pkg>/m.malloy": source({ name: "base", freshness }),
+            },
+         });
+      expect(
+         classes(diffPlans(base, folded({ window: "1h", fallback: "live" }))),
+      ).toEqual(["E1_inherited_only_left_plan", "E1_inherited_only_left_plan"]);
+      // Any other move of the retained source's freshness is unexpected.
+      expect(
+         classes(diffPlans(base, folded({ window: "2h", fallback: "live" }))),
+      ).toContain("unexpected");
+   });
+
    it("E1: never an extension the ownership rule counts as owning a table, or one no owner was recorded for", () => {
       const base = snapshot({
          sources: {

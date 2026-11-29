@@ -43,7 +43,7 @@ import type {
    Runtime,
    SourceDef,
 } from "@malloydata/malloy";
-import { Manifest } from "@malloydata/malloy";
+import { Annotations, Manifest } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
@@ -67,7 +67,7 @@ import {
    persistAnnotationFindings,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
-import { tableOwnerOf } from "./declaration";
+import { declares, tableOwnerOf } from "./declaration";
 import {
    persistDeclarationProblems,
    persistNameProblems,
@@ -199,7 +199,11 @@ import {
    type MaterializedBases,
 } from "./rollup_compile";
 import { companionTargets, type PersistLegSource } from "./persist_compile";
-import { nearestPersistUpstreams, selectPersistSources } from "./persist_plan";
+import {
+   nearestPersistUpstreams,
+   persistOwnerAlongChain,
+   selectPersistSources,
+} from "./persist_plan";
 import {
    rollupGateEnforcedAtRead,
    rollupReadsGivenRefusal,
@@ -262,9 +266,15 @@ import {
 import {
    materializePlansOf,
    type CompiledBuildPlan as PlannedBuild,
+   type ServedThroughFreshness,
    type SourceBuild,
    stringCapabilityKey,
 } from "../domain/compiled_build_plan";
+import {
+   isFreshnessFallback,
+   narrowestFreshness,
+   type DeclaredFreshness,
+} from "../domain/freshness";
 import {
    databaseRefusalsByAddress,
    collectDatabaseSourceEligibility,
@@ -630,6 +640,8 @@ export interface BuildPlanParts {
    accessReads: string[];
    /** See {@link CompiledBuildPlan.stringCapabilityReads}: every model's. */
    stringCapabilityReads: Record<string, string>;
+   /** See {@link CompiledBuildPlan.servedThroughFreshness}: every model's. */
+   servedThroughFreshness: Record<string, ServedThroughFreshness>;
 }
 
 export function emptyBuildPlanParts(): BuildPlanParts {
@@ -642,6 +654,7 @@ export function emptyBuildPlanParts(): BuildPlanParts {
       omittedSources: [],
       accessReads: [],
       stringCapabilityReads: {},
+      servedThroughFreshness: {},
    };
 }
 
@@ -669,6 +682,7 @@ export function mergeBuildPlanParts(
       ...new Set([...into.accessReads, ...from.accessReads]),
    ].sort();
    Object.assign(into.stringCapabilityReads, from.stringCapabilityReads);
+   Object.assign(into.servedThroughFreshness, from.servedThroughFreshness);
 }
 
 /**
@@ -2103,6 +2117,93 @@ interface PersistFile {
    dotDirectory?: true;
 }
 
+/**
+ * Record each source `file` declares that is served through another's
+ * `#@ persist` table rather than planned: its chain declares `persist`
+ * (Malloy's parse, so `#@ -persist` opts out), it owns no table
+ * (`tableOwnerOf` is `none`), and a source the persist leg owns is reached
+ * along its chain. Its effective freshness, short of the package layer, is
+ * folded into that table's at projection ({@link foldServedThroughFreshness}).
+ */
+function recordServedThroughFreshness(
+   parts: BuildPlanParts,
+   file: PersistFile,
+   authorDef: unknown,
+   contents: Readonly<Record<string, unknown>>,
+): void {
+   for (const [name, object] of Object.entries(contents)) {
+      const def = object as
+         | { sourceID?: unknown; type?: unknown; annotations?: unknown }
+         | undefined;
+      if (!def || typeof def !== "object") continue;
+      const sourceID = def.sourceID;
+      if (typeof sourceID !== "string" || def.type === "query") continue;
+      const at = splitSourceID(sourceID);
+      if (!at || at.name !== name || !sameFile(at.url, file.href)) continue;
+      if (file.only && !file.only.has(sourceID)) continue;
+      let owner: string | undefined;
+      try {
+         if (tableOwnerOf(def as never, contents) !== "none") continue;
+         const notes = new Annotations(
+            (def.annotations ?? {}) as ConstructorParameters<
+               typeof Annotations
+            >[0],
+         );
+         if (!declares(notes, "@", "persist")) continue;
+         owner = persistOwnerAlongChain(authorDef, sourceID);
+      } catch {
+         continue;
+      }
+      if (owner === undefined || owner === sourceID) continue;
+      const source = persistSourceOf(file.model, sourceID);
+      if (!source) continue;
+      parts.servedThroughFreshness[sourceID] = {
+         owner,
+         freshness: resolveFreshness(source, null),
+      };
+   }
+}
+
+/**
+ * Fold into each planned `#@ persist` table's freshness the declarations of
+ * the sources served through it ({@link recordServedThroughFreshness}), each
+ * completed by the package layer: the narrowest window and the fallback the
+ * stamping rule picks ({@link narrowestFreshness}), so a run stamping the
+ * table, a host stamping it from the plan, and the serve reading what was
+ * stamped all hold it to the narrowest of every source it serves.
+ */
+function foldServedThroughFreshness(
+   wireSources: Record<string, WirePersistSourcePlan>,
+   served: Readonly<Record<string, ServedThroughFreshness>> | undefined,
+   packageMaterialization: WirePackageMaterialization | null | undefined,
+): void {
+   const byOwner = new Map<string, DeclaredFreshness[]>();
+   for (const { owner, freshness } of Object.values(served ?? {})) {
+      if (!wireSources[owner]) continue;
+      const pkg = packageMaterialization?.freshness;
+      const window = freshness?.window ?? pkg?.window ?? undefined;
+      const fallback =
+         freshness?.fallback ??
+         (isFreshnessFallback(pkg?.fallback) ? pkg?.fallback : undefined);
+      if (window === undefined && fallback === undefined) continue;
+      byOwner.set(owner, [
+         ...(byOwner.get(owner) ?? []),
+         {
+            ...(window !== undefined ? { window } : {}),
+            ...(fallback !== undefined ? { fallback } : {}),
+         },
+      ]);
+   }
+   for (const [owner, declared] of byOwner) {
+      const source = wireSources[owner];
+      const folded = narrowestFreshness([
+         source.freshness as DeclaredFreshness | null | undefined,
+         ...declared,
+      ]);
+      wireSources[owner] = { ...source, freshness: folded };
+   }
+}
+
 /** Plan the persist-leg sources of one declaring file into `parts`. */
 async function planPersistFile(
    parts: BuildPlanParts,
@@ -2111,6 +2212,7 @@ async function planPersistFile(
 ): Promise<void> {
    const authorDef = modelDefOf(file.model);
    const contents = (authorDef.contents ?? {}) as Record<string, unknown>;
+   recordServedThroughFreshness(parts, file, authorDef, contents);
    const selection = selectPersistSources(
       contents,
       (url) => sameFile(url, file.href),
@@ -2570,6 +2672,7 @@ export function deriveBuildPlan(
       | "omittedSources"
       | "tableFolds"
       | "upstreamSchemas"
+      | "servedThroughFreshness"
    > & { addresses: PlanAddresses },
    packageMaterialization?: WirePackageMaterialization | null,
    verdicts: ReadonlyMap<string, TableVerdict> = planVerdicts(compiled),
@@ -2641,6 +2744,11 @@ export function deriveBuildPlan(
       }
    }
 
+   foldServedThroughFreshness(
+      wireSources,
+      compiled.servedThroughFreshness,
+      packageMaterialization,
+   );
    refuseDatabaseTablesSharedWithARefusal(
       compiled,
       verdicts,

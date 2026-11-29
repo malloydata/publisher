@@ -60,6 +60,10 @@ import { declaredStorage } from "./persist_source_fields";
 import { deriveSelfInstructions } from "../run/run_instructions";
 import type { RunPlan } from "../run/run_plan";
 import type { ManifestEntry } from "../domain/types";
+import {
+   narrowestFreshness,
+   type DeclaredFreshness,
+} from "../domain/freshness";
 import { isPersistedQuerySourceID } from "../domain/table_plans";
 import {
    namesBefore,
@@ -283,6 +287,11 @@ function factsMoved(
       folded: boolean;
       unfolded: string | undefined;
    },
+   /**
+    * The recorded freshness of each source v1 planned at this address that
+    * left the plan (inherited-only): the table takes the narrowest of all.
+    */
+   leftAtAddress: readonly unknown[] = [],
 ): string[] {
    const facts = want.facts;
    // Refused in v1, so out of its wire plan: it must be out of this one too.
@@ -308,7 +317,14 @@ function factsMoved(
       ],
       [
          "freshness",
-         canonical(facts.freshness ?? null),
+         canonical(
+            leftAtAddress.length === 0
+               ? (facts.freshness ?? null)
+               : narrowestFreshness([
+                    facts.freshness as DeclaredFreshness | null,
+                    ...(leftAtAddress as (DeclaredFreshness | null)[]),
+                 ]),
+         ),
          canonical(planned.wire?.freshness ?? null),
       ],
       [
@@ -658,13 +674,28 @@ describe("#@ persist address parity over the hammer corpus", () => {
                   }
                   const id = plannedIDs.get(sourceID)!;
                   moved.push(
-                     ...factsMoved(stem, sourceID, want, {
-                        wire: facts.wire[id],
-                        tier: tierOf(compiled, id),
-                        incremental: plannedIncrementalFacts(incremental[id]),
-                        folded: compiled.tableFolds?.[id] !== undefined,
-                        unfolded: unfoldedAddressOf(compiled, id),
-                     }),
+                     ...factsMoved(
+                        stem,
+                        sourceID,
+                        want,
+                        {
+                           wire: facts.wire[id],
+                           tier: tierOf(compiled, id),
+                           incremental: plannedIncrementalFacts(
+                              incremental[id],
+                           ),
+                           folded: compiled.tableFolds?.[id] !== undefined,
+                           unfolded: unfoldedAddressOf(compiled, id),
+                        },
+                        [...recorded]
+                           .filter(
+                              ([other, r]) =>
+                                 other !== sourceID &&
+                                 r.address === want.address &&
+                                 !planned.has(other),
+                           )
+                           .map(([, r]) => r.facts?.freshness ?? null),
+                     ),
                   );
                }
                // The package's plan holds every model's sources; this

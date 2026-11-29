@@ -22,6 +22,10 @@
  */
 
 import { createHash } from "crypto";
+import {
+   narrowestFreshness,
+   type DeclaredFreshness,
+} from "../../service/materialization/domain/freshness";
 import type {
    PlanSnapshot,
    SnapshotFinding,
@@ -268,6 +272,41 @@ function withE1Mapped(value: unknown, e1: InheritedOnly): unknown {
    return JSON.parse(text);
 }
 
+/**
+ * The freshness the retained source `id` carries once the inherited-only
+ * sources that left the plan at its address fold theirs into its table's
+ * (the narrowest window, the stamping rule's fallback), or undefined when
+ * none left at its address.
+ */
+function foldedWithE1(
+   id: string,
+   b: SnapshotSource,
+   base: PlanSnapshot,
+   e1: InheritedOnly,
+): unknown {
+   const left = [...e1]
+      .filter(([, l]) => l.retained === id)
+      .map(([leftID]) => base.sources[leftID]?.freshness);
+   if (left.length === 0) return undefined;
+   return narrowestFreshness([b.freshness, ...left] as (
+      | DeclaredFreshness
+      | null
+      | undefined
+   )[]);
+}
+
+/** Whether `c`'s freshness is `b`'s folded with the E1 sources at its address. */
+function foldsWithE1(
+   id: string,
+   b: SnapshotSource,
+   c: SnapshotSource,
+   base: PlanSnapshot,
+   e1: InheritedOnly,
+): boolean {
+   const folded = foldedWithE1(id, b, base, e1);
+   return folded !== undefined && same(folded, c.freshness);
+}
+
 /** `text` as it appears inside a JSON string, quotes left off. */
 const jsonText = (text: string) => JSON.stringify(text).slice(1, -1);
 
@@ -432,8 +471,9 @@ function diffSource(
                LAYERED_FACTS.has(fact) &&
                movedToDeclaringLayers(base, b, c, fact)
                   ? "E10_declaring_file_layers"
-                  : fact === "stringReads" &&
-                      same(withE1Mapped(b[fact], e1), c[fact])
+                  : (fact === "stringReads" &&
+                         same(withE1Mapped(b[fact], e1), c[fact])) ||
+                      (fact === "freshness" && foldsWithE1(id, b, c, base, e1))
                     ? "E1_inherited_only_left_plan"
                     : fact === "stringReads" &&
                         b[fact] == null &&
