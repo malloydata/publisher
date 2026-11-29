@@ -218,15 +218,10 @@ export function resetAdmissionTelemetryForTesting(): void {
 
 /**
  * Judges a metadata PATCH under the package lock: `body` against `target`,
- * the metadata of the tree it is applied to, and `previous`, that of the
- * package an install replaces (absent for a metadata update, and when nothing
- * was resident). Returns the body to apply, or throws to refuse it.
+ * the metadata of the package it is applied to. Returns the body to apply, or
+ * throws to refuse it.
  */
-export type AdmitUpdate = (
-   body: ApiPackage,
-   target: ApiPackage,
-   previous: ApiPackage | undefined,
-) => ApiPackage;
+export type AdmitUpdate = (body: ApiPackage, target: ApiPackage) => ApiPackage;
 
 /** The publisher.json fields a metadata write may set. */
 type PackageManifestUpdate = {
@@ -4156,7 +4151,6 @@ export class Environment {
    public async installPackage(
       packageName: string,
       downloader: (stagingPath: string) => Promise<void>,
-      validate?: (pkg: Package) => string | undefined,
       options: {
          allowAdmission?: boolean;
          /**
@@ -4165,12 +4159,6 @@ export class Environment {
           * record one).
           */
          update?: ApiPackage;
-         /**
-          * Judges `update` under the lock, against the tree just loaded and
-          * the package it replaces, as the lock holder sees them: returns the
-          * body to apply, or throws to refuse it (the swap rolls back).
-          */
-         admit?: AdmitUpdate;
       } = {},
    ): Promise<Package> {
       assertSafePackageName(packageName);
@@ -4185,12 +4173,7 @@ export class Environment {
       );
       return measurePackageOperation("install", () =>
          this.trackPackageLoad(packageName, () =>
-            this._installPackageTracked(
-               packageName,
-               downloader,
-               validate,
-               options,
-            ),
+            this._installPackageTracked(packageName, downloader, options),
          ),
       );
    }
@@ -4355,7 +4338,7 @@ export class Environment {
          },
       );
       this.attachDestinationServeConfig(pkg);
-      // Publish, update and dry run only (reload passes no validator). A
+      // Publish and dry run only (an install passes no validator). A
       // validator refuses by returning why (400) or by throwing its own error.
       let validationMsg: string | undefined;
       try {
@@ -4394,8 +4377,7 @@ export class Environment {
    private async _installPackageTracked(
       packageName: string,
       downloader: (stagingPath: string) => Promise<void>,
-      validate: ((pkg: Package) => string | undefined) | undefined,
-      options: { update?: ApiPackage; admit?: AdmitUpdate },
+      options: { update?: ApiPackage },
    ): Promise<Package> {
       const stagingPath = await this.stageDownload(packageName, downloader);
 
@@ -4440,22 +4422,7 @@ export class Environment {
             });
          }
 
-         // The body as admitted under this lock hold, against the tree just
-         // loaded and the package it replaces: after the validator, so a
-         // request the publish checks refuse is answered 400 first.
-         let update = options.update;
-         const validateAndAdmit = (pkg: Package): string | undefined => {
-            const refused = validate?.(pkg);
-            if (refused) return refused;
-            if (update !== undefined && options.admit) {
-               update = options.admit(
-                  update,
-                  pkg.getPackageMetadata(),
-                  oldPackage?.getPackageMetadata(),
-               );
-            }
-            return undefined;
-         };
+         const update = options.update;
 
          let newPackage: Package;
          try {
@@ -4466,7 +4433,7 @@ export class Environment {
             newPackage = await this.loadStagedTree(
                packageName,
                canonicalPath,
-               validateAndAdmit,
+               undefined,
                { dryRun: false },
             );
             // The body's listing decides what the gates judge, so a refusal
@@ -5392,7 +5359,7 @@ export class Environment {
       // Under the lock and against this metadata, so a PATCH racing another
       // is judged against what the first one left, not what it read before.
       const body = options.admit
-         ? options.admit(requested, existing, undefined)
+         ? options.admit(requested, existing)
          : requested;
       // Normalized as the worker normalizes on-disk explores, so publish and
       // reload agree.

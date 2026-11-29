@@ -114,7 +114,6 @@ async function installUnversioned(
    await environment.installPackage(
       name,
       (staging) => fs.promises.cp(location, staging, { recursive: true }),
-      undefined,
       { update: { location } },
    );
 }

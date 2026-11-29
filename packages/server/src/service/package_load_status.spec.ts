@@ -234,7 +234,6 @@ describe("Package.status: serving and loading", () => {
       const reinstall = env.installPackage(
          "pkg",
          (stagingPath) => copyDir(fixture, stagingPath),
-         undefined,
          { update: { name: "pkg", description: "installed together" } },
       );
       await compile.entered;
@@ -272,7 +271,6 @@ describe("Package.status: serving and loading", () => {
       const installed = await env.installPackage(
          "pkg",
          (stagingPath) => copyDir(fixture, stagingPath),
-         undefined,
          { update: { manifestLocation: manifestFile } },
       );
 
@@ -298,7 +296,6 @@ describe("Package.status: serving and loading", () => {
       await env.installPackage(
          "pkg",
          (stagingPath) => copyDir(fixture, stagingPath),
-         undefined,
          {
             update: {
                resource: "/api/v0/environments/testEnv/packages/pkg",
@@ -344,7 +341,6 @@ describe("Package.status: serving and loading", () => {
             await download.promise;
             await copyDir(fixture, stagingPath);
          },
-         undefined,
          { update: { location } },
       );
       expect(env.describePackageStatus("pkg").serving).toBe(false);
@@ -396,7 +392,6 @@ describe("Package.status: serving and loading", () => {
       await env.installPackage(
          "pkg",
          (stagingPath) => copyDir(fixture, stagingPath),
-         undefined,
          {
             update: {
                resource: "/api/v0/environments/testEnv/packages/pkg",
@@ -470,15 +465,19 @@ describe("Package.status: serving and loading", () => {
       const fixture = path.join(rootDir, "fixture");
       await writePackageDir(fixture);
 
-      // A first install whose validation rejects the tree: the swap is rolled
+      // A first install of a tree that fails to load: the swap is rolled
       // back, nothing is resident, and nothing is loading.
+      const broken = path.join(rootDir, "broken");
+      writePackageFiles(
+         broken,
+         { "model.malloy": "source: nope is \n" },
+         { manifest: { name: "pkg", description: "broken" } },
+      );
       await expect(
-         env.installPackage(
-            "pkg",
-            (stagingPath) => copyDir(fixture, stagingPath),
-            () => "rejected by validation",
+         env.installPackage("pkg", (stagingPath) =>
+            copyDir(broken, stagingPath),
          ),
-      ).rejects.toThrow("rejected by validation");
+      ).rejects.toThrow();
       expect(env.describePackageStatus("pkg")).toEqual({
          serving: false,
          loading: false,
@@ -492,12 +491,10 @@ describe("Package.status: serving and loading", () => {
          copyDir(fixture, stagingPath),
       );
       await expect(
-         env.installPackage(
-            "pkg",
-            (stagingPath) => copyDir(fixture, stagingPath),
-            () => "rejected by validation",
+         env.installPackage("pkg", (stagingPath) =>
+            copyDir(broken, stagingPath),
          ),
-      ).rejects.toThrow("rejected by validation");
+      ).rejects.toThrow();
       expect(env.describePackageStatus("pkg")).toEqual({
          serving: true,
          loading: false,
@@ -520,7 +517,6 @@ describe("Package.status: serving and loading", () => {
             await firstDownload.promise;
             throw new Error("first download failed");
          },
-         undefined,
          { update: { location } },
       );
       const secondDownload = deferred();
@@ -530,7 +526,6 @@ describe("Package.status: serving and loading", () => {
             await secondDownload.promise;
             await copyDir(fixture, stagingPath);
          },
-         undefined,
          { update: { location } },
       );
 
@@ -570,7 +565,6 @@ describe("Package.status: serving and loading", () => {
             await download.promise;
             await copyDir(fixture, stagingPath);
          },
-         undefined,
          { update: { location } },
       );
       expect(env.describePackageStatus("pkg").loading).toBe(true);
@@ -635,7 +629,6 @@ describe("Package.status: serving and loading", () => {
       const installed = await env.installPackage(
          "pkg",
          (stagingPath) => copyDir(fixture, stagingPath),
-         undefined,
          { update: { location } },
       );
       expect(installed.getPackageMetadata().location).toBe(location);
@@ -664,7 +657,6 @@ describe("Package.status: serving and loading", () => {
          const installed = await env.installPackage(
             "pkg",
             (stagingPath) => copyDir(fixture, stagingPath),
-            undefined,
             { update: { location } },
          );
          expect(installed.getPackageMetadata().location).toBe(location);
@@ -690,7 +682,6 @@ describe("Package.status: serving and loading", () => {
       await env.installPackage(
          "pkg",
          (stagingPath) => copyDir(fixture, stagingPath),
-         undefined,
          { update: { location: first } },
       );
 
@@ -722,7 +713,6 @@ describe("Package.status: serving and loading", () => {
       await env.installPackage(
          "pkg",
          (stagingPath) => copyDir(fixture, stagingPath),
-         undefined,
          { update: { location: "gs://bucket/pkg___1.0.0.zip" } },
       );
 
@@ -733,7 +723,6 @@ describe("Package.status: serving and loading", () => {
             await download.promise;
             await copyDir(second, stagingPath);
          },
-         undefined,
          { update: { location: "gs://bucket/pkg___1.0.1.zip" } },
       );
       let patchSettled = false;

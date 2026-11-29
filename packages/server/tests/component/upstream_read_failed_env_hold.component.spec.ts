@@ -231,15 +231,15 @@ for (const failure of ["reload", "publish"] as const) {
             fs.rmSync(broken);
          } else {
             try {
-               await env.installPackage(
-                  PKG,
-                  async (staging) =>
-                     writePackageFiles(
-                        staging,
-                        { "m.malloy": MODEL },
-                        { manifest: { name: PKG, description: "fixture" } },
-                     ),
-                  () => "refused by the test's validator",
+               await env.installPackage(PKG, async (staging) =>
+                  writePackageFiles(
+                     staging,
+                     {
+                        "m.malloy": MODEL,
+                        "broken.malloy": "source: nope is \n",
+                     },
+                     { manifest: { name: PKG, description: "fixture" } },
+                  ),
                );
             } catch (e) {
                failedWith = (e as Error).message;

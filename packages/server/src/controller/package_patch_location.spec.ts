@@ -88,12 +88,9 @@ describe("PATCH of a package installed from a location", () => {
          testRetrieval(environmentStore),
       );
       // Installed from V1, as a publish records it.
-      await env.installPackage(
-         "pkg",
-         (staging) => writeTree(V1, staging),
-         undefined,
-         { update: { name: "pkg", location: V1 } },
-      );
+      await env.installPackage("pkg", (staging) => writeTree(V1, staging), {
+         update: { name: "pkg", location: V1 },
+      });
    });
 
    afterEach(async () => {
@@ -133,6 +130,56 @@ describe("PATCH of a package installed from a location", () => {
          description: "Sales",
       });
       expect((await metadata()).location).toBe(V1);
+   });
+
+   it("after a restart, judges a PATCH by the location the package records", async () => {
+      // A fresh Environment over the same directory: nothing is resident
+      // until a request reads it.
+      const fresh = await Environment.create(
+         "testEnv",
+         path.join(rootDir, "env"),
+         [],
+      );
+      const store = fakeOf<PackageAdmin>({
+         publisherConfigIsFrozen: false,
+         getEnvironment: sinon.stub().resolves(fresh),
+         addPackageToDatabase: sinon.stub().resolves(undefined),
+         downloadPackageInto: async () => {
+            throw new Error("a PATCH must not download");
+         },
+      });
+      const restarted = new PackageController(store, testRetrieval(store));
+      expect(fresh.peekPackage("pkg")).toBeUndefined();
+
+      await restarted.updatePackage("testEnv", "pkg", {
+         name: "pkg",
+         location: V1,
+      });
+      expect(
+         (
+            await fresh.getPackage(parsePackageName("pkg"), false)
+         ).getPackageMetadata().location,
+      ).toBe(V1);
+
+      const other = await Environment.create(
+         "testEnv",
+         path.join(rootDir, "env"),
+         [],
+      );
+      const otherStore = fakeOf<PackageAdmin>({
+         publisherConfigIsFrozen: false,
+         getEnvironment: sinon.stub().resolves(other),
+         addPackageToDatabase: sinon.stub().resolves(undefined),
+      });
+      const error = await new PackageController(
+         otherStore,
+         testRetrieval(otherStore),
+      )
+         .updatePackage("testEnv", "pkg", { name: "pkg", location: V2 })
+         .catch((e: Error) => e);
+      expect((error as PackageVersionError).reason).toBe(
+         "PACKAGE_NOT_VERSIONED",
+      );
    });
 
    it("still refuses a change a reload would discard", async () => {

@@ -118,6 +118,18 @@ describe("Package Commands", () => {
       }),
     ).rejects.toThrow(/create package --environment proj --package pkg-1/);
     expect(mockClient.updatePackage).not.toHaveBeenCalled();
+
+    // `--package` omitted: the command names a placeholder, not "undefined".
+    await expect(
+      packageCommands.updatePackage(
+        mockClient,
+        "proj",
+        undefined as unknown as string,
+        {
+          location: "/new/location",
+        },
+      ),
+    ).rejects.toThrow(/--package <package> --location/);
   });
 
   test("updatePackage should call update API with description", async () => {

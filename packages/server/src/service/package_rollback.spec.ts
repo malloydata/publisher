@@ -89,18 +89,14 @@ describe("publish-validation rollback (real Environment)", () => {
       expect(modelText).toBe(GOOD_MODEL);
    });
 
-   it("Fix 2: a rejected location reinstall restores the previous tree", async () => {
+   it("Fix 2: a reinstall whose tree fails to load restores the previous tree", async () => {
       const env = await Environment.create("testEnv", envPath, []);
 
       const goodFixture = path.join(rootDir, "good");
       const badFixture = path.join(rootDir, "bad");
       await writePackageDir(goodFixture, {}, GOOD_MODEL);
-      // A cron schedule needs "scope": "version"; the default is "package".
-      await writePackageDir(
-         badFixture,
-         { materialization: { schedule: "0 * * * *" } },
-         BAD_MODEL,
-      );
+      // A model that does not compile fails the load.
+      await writePackageDir(badFixture, {}, "source: nope is \n");
 
       // First install: the good tree is served.
       await env.installPackage("pkg", (stagingPath) =>
@@ -110,14 +106,12 @@ describe("publish-validation rollback (real Environment)", () => {
          GOOD_MODEL,
       );
 
-      // Reinstall with an invalid-policy tree, validated inside the swap.
+      // Reinstall with a tree that fails to load, inside the swap.
       await expect(
-         env.installPackage(
-            "pkg",
-            (stagingPath) => copyDir(badFixture, stagingPath),
-            (pkg) => pkg.formatInvalidPersistencePolicy(),
+         env.installPackage("pkg", (stagingPath) =>
+            copyDir(badFixture, stagingPath),
          ),
-      ).rejects.toBeInstanceOf(BadRequestError);
+      ).rejects.toThrow();
 
       // The previous (good) tree is still the one on disk — the rejected tree
       // was rolled back, not swapped in.
@@ -140,10 +134,8 @@ describe("publish-validation rollback (real Environment)", () => {
       await env.installPackage("pkg", (stagingPath) =>
          copyDir(goodFixture, stagingPath),
       );
-      await env.installPackage(
-         "pkg",
-         (stagingPath) => copyDir(nextFixture, stagingPath),
-         (pkg) => pkg.formatInvalidPersistencePolicy(),
+      await env.installPackage("pkg", (stagingPath) =>
+         copyDir(nextFixture, stagingPath),
       );
       expect(await env.getModelFileText("pkg", "model.malloy")).toBe(BAD_MODEL);
    });

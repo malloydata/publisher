@@ -861,33 +861,48 @@ describe("PackageController.updatePackage reinstall decision", () => {
       expect(rolledBack.updatePackage.called).toBe(false);
    });
 
-   it("a PATCH with a location on a package not resident here loads it, then refuses", async () => {
-      // Not resident is not absent: the package is read (a 404 if there is
-      // none), and one that exists is refused as a resident one is.
-      const installPackage = sinon.stub().resolves(servedPackage);
-      const updatePackage = sinon.stub().resolves({ name: "pkg" });
-      const getPackage = sinon.stub().resolves(servedPackage);
-      const { controller } = controllerWith({
-         peekPackage: () => undefined,
-         awaitPackageLoads: async () => {},
-         getPackage,
-         installPackage,
-         updatePackage,
-      });
+   it("a PATCH with a location on a package not resident here loads it and judges by its recorded location", async () => {
+      // Not resident is not absent (after a restart, say): the package is
+      // read (a 404 if there is none), and judged by the location it records,
+      // as a resident one is.
+      const notResident = (getPackage: sinon.SinonStub) => {
+         const installPackage = sinon.stub().resolves(servedPackage);
+         const updatePackage = sinon.stub().resolves({ name: "pkg" });
+         const { controller } = controllerWith({
+            peekPackage: () => undefined,
+            awaitPackageLoads: async () => {},
+            getPackage,
+            installPackage,
+            updatePackage,
+         });
+         return { controller, installPackage, updatePackage };
+      };
 
-      const error = await controller
+      // The location it was installed from: a metadata update.
+      const same = notResident(sinon.stub().resolves(servedPackage));
+      await same.controller.updatePackage("env", "pkg", {
+         name: "pkg",
+         location: "gs://bucket/pkg___1.0.0.zip",
+         manifestLocation: "gs://bucket/pkg___1.0.0.manifest.json",
+      });
+      expect(same.updatePackage.calledOnce).toBe(true);
+      expect(same.installPackage.called).toBe(false);
+
+      // Another location: refused.
+      const getPackage = sinon.stub().resolves(servedPackage);
+      const other = notResident(getPackage);
+      const error = await other.controller
          .updatePackage("env", "pkg", {
             name: "pkg",
-            location: "gs://bucket/pkg___1.0.0.zip",
+            location: "gs://bucket/pkg___1.0.1.zip",
          })
          .catch((e: Error) => e);
-
       expect((error as PackageVersionError).reason).toBe(
          "PACKAGE_NOT_VERSIONED",
       );
       expect(getPackage.calledOnce).toBe(true);
-      expect(installPackage.called).toBe(false);
-      expect(updatePackage.called).toBe(false);
+      expect(other.installPackage.called).toBe(false);
+      expect(other.updatePackage.called).toBe(false);
    });
 });
 
@@ -947,7 +962,7 @@ describe("PackageController.reloadPackage", () => {
       // drift check rebinds it. Nothing else the served copy carried is: the
       // description, surface and policy are the re-fetched tree's to declare,
       // and re-applying them would run publish-time checks after the swap.
-      expect(installPackage.firstCall.args[3]).toEqual({
+      expect(installPackage.firstCall.args[2]).toEqual({
          update: { location, manifestLocation },
       });
    });
