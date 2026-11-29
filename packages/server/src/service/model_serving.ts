@@ -120,6 +120,7 @@ import {
    prepareAndRun,
    serializeWithinCaps,
    type PreparedRun,
+   type StatementUsageHook,
 } from "./query_execution";
 import { responseBytes } from "./statement_usage";
 import { type CallerRegion } from "./caller_joins";
@@ -1490,18 +1491,10 @@ function assertNoCallerAnnotations(request: QueryRequest): void {
 function statementUsage(
    input: ModelQueryMetadataInput | undefined,
    packageName: string,
-):
-   | {
-        metered: (connectionName: string) => boolean;
-        catalog?: (connectionName: string) => string | undefined;
-        environment: string;
-        package: string;
-     }
-   | undefined {
-   if (!input?.meteredConnection || !input.environment) return undefined;
+): StatementUsageHook | undefined {
+   if (!input?.meteredSource || !input.environment) return undefined;
    return {
-      metered: input.meteredConnection,
-      catalog: input.meteredCatalog,
+      source: input.meteredSource,
       environment: input.environment,
       package: packageName,
    };

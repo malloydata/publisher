@@ -97,7 +97,10 @@ import {
    destinationOverlaps,
    refuseListedDestinationSchema,
 } from "./destination_overlap";
-import type { PackageMaterialization } from "./materialization";
+import {
+   destinationOfAlias,
+   type PackageMaterialization,
+} from "./materialization";
 import { Package, upstreamWithdrawalSentences } from "./package";
 import { canonicalJson } from "./package_revision";
 import { applyLoadGates } from "./package_load_gates";
@@ -1365,6 +1368,23 @@ export class Environment {
          );
       }
       return destination;
+   }
+
+   /**
+    * The storage destination a served copy, stored rollup or persisted view
+    * or query reads under `connectionName`, its internal alias, when it is
+    * one of this environment's destinations; undefined for any other name.
+    * Statement metering names a read served from storage by this, never by
+    * the alias (query_metadata.ts `meteringReaders`).
+    */
+   public storageDestinationOfServedAlias(
+      connectionName: string,
+   ): string | undefined {
+      const destinationName = destinationOfAlias(connectionName);
+      return destinationName !== undefined &&
+         this.hasStorageDestination(destinationName)
+         ? destinationName
+         : undefined;
    }
 
    public async getMalloyConnection(connectionName: string) {

@@ -40,7 +40,22 @@ import {
    type QueryRowLimitSource,
 } from "./model_limits";
 import { type QueryMetadata } from "./query_metadata";
-import { meterStatement, type PendingStatementUsage } from "./statement_usage";
+import {
+   meterStatement,
+   type MeteredSource,
+   type PendingStatementUsage,
+} from "./statement_usage";
+
+/**
+ * How a run meters its statement: where a statement on a connection name is
+ * metered (undefined when it is not), and the environment and package its
+ * record names.
+ */
+export interface StatementUsageHook {
+   source: (connectionName: string) => MeteredSource | undefined;
+   environment: string;
+   package?: string;
+}
 
 /**
  * The options prepare and run must agree on. Spread into both calls, so a key
@@ -79,13 +94,7 @@ export async function prepareAndRun(
          connectionName: string,
       ) => QueryMetadata | undefined | Promise<QueryMetadata | undefined>;
       /** Emit a usage record when the executing connection is metered. */
-      usage?: {
-         metered: (connectionName: string) => boolean;
-         /** The DuckLake catalog of a metered connection, for its record. */
-         catalog?: (connectionName: string) => string | undefined;
-         environment: string;
-         package?: string;
-      };
+      usage?: StatementUsageHook;
    },
 ): Promise<PreparedRun> {
    return withSpan("publisher.query.execute", {}, () =>
@@ -102,13 +111,7 @@ async function prepareAndRunUntraced(
       queryMetadata: (
          connectionName: string,
       ) => QueryMetadata | undefined | Promise<QueryMetadata | undefined>;
-      usage?: {
-         metered: (connectionName: string) => boolean;
-         /** The DuckLake catalog of a metered connection, for its record. */
-         catalog?: (connectionName: string) => string | undefined;
-         environment: string;
-         package?: string;
-      };
+      usage?: StatementUsageHook;
    },
 ): Promise<PreparedRun> {
    // Never undefined: Malloy reads an undefined `buildManifest` as "use the
@@ -136,14 +139,17 @@ async function prepareAndRunUntraced(
          queryMetadata,
       });
    const usage = run.usage;
-   if (usage && safeMetered(usage.metered, prepared.connectionName)) {
+   const source = usage
+      ? safeSource(usage.source, prepared.connectionName)
+      : undefined;
+   if (usage && source) {
       const metered = await meterStatement(
          {
             environment: usage.environment,
-            connection: prepared.connectionName,
+            connection: source.connection,
             surface: "serve",
             package: usage.package,
-            catalog: safeCatalog(usage.catalog, prepared.connectionName),
+            catalog: source.catalog,
          },
          execute,
          (r) => r.data.rowCount,
@@ -337,26 +343,14 @@ export function isGivenBindingFailure(err: unknown): boolean {
    );
 }
 
-/** Reading a record's catalog must never fail a query either. */
-function safeCatalog(
-   catalog: ((connectionName: string) => string | undefined) | undefined,
+/** A metering lookup must never fail a query: one that throws meters nothing. */
+function safeSource(
+   source: StatementUsageHook["source"],
    connectionName: string,
-): string | undefined {
+): MeteredSource | undefined {
    try {
-      return catalog?.(connectionName);
+      return source(connectionName);
    } catch {
       return undefined;
-   }
-}
-
-/** A metering check must never fail a query. */
-function safeMetered(
-   metered: (connectionName: string) => boolean,
-   connectionName: string,
-): boolean {
-   try {
-      return metered(connectionName);
-   } catch {
-      return false;
    }
 }
