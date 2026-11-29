@@ -355,8 +355,9 @@ Both also answer under `…/packages/{pkg}/connections/{conn}/…` (the
 per-package `duckdb` sandbox) and on the legacy
 `/api/v0/projects/{p}/connections/{c}/…` path. The `search_database_schema` MCP
 tool returns both when given a `tableName`, but never counts rows: on DuckDB and
-MotherDuck its stats answer `unsupported`, and the stats route counts on
-request. DuckLake's stats never count, so the tool answers them too.
+MotherDuck its stats answer DuckDB's own row estimate as a band from 0 to the
+estimate (`unsupported` for a view or a foreign catalog), and the stats route
+counts on request. DuckLake's stats never count, so the tool answers them too.
 
 ### Collations on the table read
 
