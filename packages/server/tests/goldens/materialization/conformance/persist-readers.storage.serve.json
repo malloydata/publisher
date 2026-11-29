@@ -218,7 +218,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "2375b815017e854f15706b749efb4d263a5bc0f59e2a56b56a5e4b2ccedd16da",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\"\nFROM \"lake\".\"summary\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:b3807ae2de24bf33",
           "tier": "storage",
           "via": "served_copy"
         },

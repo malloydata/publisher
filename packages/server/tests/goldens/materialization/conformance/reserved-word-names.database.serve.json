@@ -104,7 +104,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "ddeab0253bd9657798b023c29fabb35badff349b5ffe3f3fd2e14f144ba0e635",
-          "tableSql": "SELECT \n   base.\"select\" as \"select\",\n   CAST(base.\"order\" AS BIGINT) as \"order\",\n   COALESCE(SUM(base.\"count\"),0) as \"c\",\n   COALESCE(SUM(base.\"amt\"),0) as \"group\"\nFROM \"order\" as base\nGROUP BY 1,2\nORDER BY 3 desc NULLS LAST\n",
+          "tableSql": "sha256:885ea137eeefa624",
           "tier": "database",
           "via": "served_copy"
         },
@@ -195,7 +195,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "b1c24636d6f3b6c816d73f62633897d22a6daddc3b0713245fb2a83c0861cb48",
-          "tableSql": "SELECT \n   base.\"month\" as \"month\",\n   base.\"group\" as \"group\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"month\" as base\nGROUP BY 1,2\nORDER BY 1 ASC NULLS LAST,2 ASC NULLS LAST\n",
+          "tableSql": "sha256:c485da0858c8b4fe",
           "tier": "database",
           "via": "served_copy"
         },
@@ -292,7 +292,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "b1c24636d6f3b6c816d73f62633897d22a6daddc3b0713245fb2a83c0861cb48",
-          "tableSql": "SELECT \n   base.\"group\" as \"group\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"month\" as base\nWHERE (base.\"month\">0) and (COALESCE(base.\"group\"!='none',true))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:92dc3791ffe9183a",
           "tier": "database",
           "via": "served_copy"
         },

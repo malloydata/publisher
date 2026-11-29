@@ -49,6 +49,16 @@ export interface StatementUsage {
    status: "ok" | "error";
 }
 
+/**
+ * Where a metered statement ran, as its record names it: the connection or
+ * storage destination by the name the environment gives it, never an internal
+ * alias, and the DuckLake catalog it ran on.
+ */
+export interface MeteredSource {
+   connection: string;
+   catalog?: string;
+}
+
 /** The UTF-8 size of a serialized result, as `bytes_out` counts it. */
 export function responseBytes(serialized: string): number {
    return Buffer.byteLength(serialized, "utf8");

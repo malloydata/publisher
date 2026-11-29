@@ -92,7 +92,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "2ea58d1747888cfe4c616813579a380b00f03d1a4bbfd28942e6665ee41bc306",
-          "tableSql": "SELECT \n   EXTRACT(hour FROM (base.\"created_at\")::TIMESTAMPTZ AT TIME ZONE 'America/New_York') as \"h\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"inherits_zone\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:f16e4a312041000d",
           "tier": "database",
           "via": "served_copy"
         },
@@ -177,7 +177,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "2ea58d1747888cfe4c616813579a380b00f03d1a4bbfd28942e6665ee41bc306",
-          "tableSql": "SELECT \n   ((DATE_TRUNC('day', (base.\"created_at\")::TIMESTAMPTZ AT TIME ZONE 'America/New_York')) AT TIME ZONE 'America/New_York')::TIMESTAMP as \"d\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"inherits_zone\" as base\nGROUP BY 1\nORDER BY 1 ASC NULLS LAST\n",
+          "tableSql": "sha256:8a30d1e6008fa150",
           "tier": "database",
           "via": "served_copy"
         },
@@ -256,7 +256,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "3cbd1059d9a03ac598fb3304141ff1896a1ff3cac14141df8d7ae75f46294a3a",
-          "tableSql": "SELECT \n   base.\"h\" as \"h\",\n   COUNT(1) as \"n\"\nFROM \"sets_zone\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:1b58061b472b52e5",
           "tier": "database",
           "via": "served_copy"
         },
@@ -416,7 +416,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "2ea58d1747888cfe4c616813579a380b00f03d1a4bbfd28942e6665ee41bc306",
-          "tableSql": "SELECT \n   DATE_TRUNC('day', z_0.\"created_at\") as \"zd\",\n   COUNT(1) as \"n\"\nFROM (\n  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,\n         region, status,\n         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,\n         CAST(order_date AS DATE) AS order_date,\n         CAST(created_at AS TIMESTAMP) AS created_at,\n         CAST(\"order\" AS BIGINT) AS \"order\"\n  FROM read_csv('data/orders.csv', header=true, all_varchar=true)\n) as base\n LEFT JOIN \"inherits_zone\" AS z_0\n  ON (CAST(z_0.\"id\" AS BIGINT))=base.\"id\"\nGROUP BY 1\nORDER BY 1 desc NULLS LAST\n",
+          "tableSql": "sha256:beeab97b1d5e7822",
           "tier": "database",
           "via": "served_copy"
         },

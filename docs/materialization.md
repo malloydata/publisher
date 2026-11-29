@@ -2056,9 +2056,10 @@ read reaches a table at a name a build would write, neither the placeholder simu
 creates nor a table an earlier local run left there. Each read is bounded (15 seconds, and 2
 minutes for all of one package's), so a reload never holds a package's load on a slow warehouse; a
 read that fails or runs out of time is logged by its code and its fact says `not_knowable_locally`.
-A read that failed, or never started because the package's 2 minutes were already spent, is not
-cached: the next save reads it again, so a large package's tables are read over successive saves
-rather than never. A read that started and ran out of time is cached as unread until
+A read that failed, never started because the package's 2 minutes were already spent, or ran out
+of time when what was left of them was less than its 15 seconds, is not cached: the next save reads
+it again, so a large package's tables are read over successive saves rather than never. A read that
+had its full 15 seconds and ran out of time is cached as unread until
 `reload_package`: asking again on every save would issue the same too-slow scan each time. When its
 time is up a key count, a stats read or a native-type read is aborted where its driver takes the
 signal (BigQuery); on Postgres and DuckDB the driver does not, so the statement is abandoned and

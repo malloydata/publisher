@@ -78,7 +78,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "3f4562aa4a00b1792d2a380e8e007d40f57d6d24f3a52d472b1298cd7a48742c",
-          "tableSql": "SELECT \n   base.\"zone\" as \"zone\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"pkg__m__orders_m__p27f85e2e\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:d9b01d2d756e38d5",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -160,7 +160,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "3f4562aa4a00b1792d2a380e8e007d40f57d6d24f3a52d472b1298cd7a48742c",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\",\n   COUNT(1) as \"n\"\nFROM \"lake\".\"pkg__m__orders_m__p27f85e2e\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:1c5e20482c46c529",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -240,7 +240,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "3f4562aa4a00b1792d2a380e8e007d40f57d6d24f3a52d472b1298cd7a48742c",
-          "tableSql": "WITH __stage0 AS (\n  SELECT\n    group_set,\n    base.\"status\" as \"status__0\",\n    CASE WHEN group_set=1 THEN\n      base.\"zone\"\n      END as \"zone__1\",\n    CASE WHEN group_set=1 THEN\n      COUNT(1)\n      END as \"n__1\"\n  FROM \"lake\".\"pkg__m__orders_m__p27f85e2e\" as base\n  CROSS JOIN (SELECT UNNEST(GENERATE_SERIES(0,1,1)) as group_set  ) as group_set\n  GROUP BY 1,2,3\n)\nSELECT\n  \"status__0\" as \"status\",\n  COALESCE(LIST({\n    \"zone\": \"zone__1\", \n    \"n\": \"n__1\"}  ORDER BY  \"zone__1\" ASC NULLS LAST) FILTER (WHERE group_set=1),[]) as \"by_zone\"\nFROM __stage0\nGROUP BY 1\nORDER BY 1 asc NULLS LAST\n",
+          "tableSql": "sha256:47a2c1be56b69e32",
           "tier": "storage",
           "via": "served_copy"
         },

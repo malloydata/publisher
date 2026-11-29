@@ -78,7 +78,7 @@
           "mode": "local",
           "origin": "view",
           "tableId": "35c99c4e12ad2cdcfa61ed24112545dcfd2904216c718bf57a90cee803f16533",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   max(base.\"total\") as \"total\"\nFROM \"ov_by_region\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:68c5e91a6a0da5da",
           "tier": "database"
         },
         "warnings": []
@@ -153,7 +153,7 @@
           "mode": "local",
           "origin": "view",
           "tableId": "35c99c4e12ad2cdcfa61ed24112545dcfd2904216c718bf57a90cee803f16533",
-          "tableSql": "WITH __stage0 AS (\n  SELECT \n     base.\"region\" as \"region\",\n     max(base.\"total\") as \"total\"\n  FROM \"ov_by_region\" as base\n  GROUP BY 1\n)\nSELECT \n   base.\"region\" as \"region\",\n   base.\"total\" as \"total\"\nFROM __stage0 as base\n",
+          "tableSql": "sha256:f9a27b7bfbc211ad",
           "tier": "database"
         },
         "warnings": []

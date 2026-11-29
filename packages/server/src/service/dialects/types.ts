@@ -79,11 +79,18 @@ export type FederatedSourceType = "bigquery" | "snowflake" | "postgres";
  * `handle` a passthrough table function needs to reach it —
  *  - bigquery: the resolved project id (`bigquery_query('<project>', '<sql>')`),
  *  - snowflake: the created secret name (`snowflake_query('<sql>', '<secret>')`),
- *  - postgres: the ATTACH alias (`postgres_query('<alias>', '<sql>')`).
+ *  - postgres: the ATTACH alias (`postgres_query('<alias>', '<sql>')`), a
+ *    fresh reserved name per federation, never the connection's name.
  */
 export interface FederatedHandle {
    handle: string;
    sourceType: FederatedSourceType;
+   /**
+    * An internal name the federation attached the source under, set when the
+    * handle is one: never shown to a user, so a message that echoes it is
+    * rewritten to the connection's name.
+    */
+   privateAlias?: string;
    /**
     * Releases what the federation holds outside the DuckDB session (the SSH
     * tunnel of a proxied Postgres source), which disposing the session does not
@@ -94,8 +101,10 @@ export interface FederatedHandle {
 
 /**
  * The source connection's configuration needed to federate it onto a build
- * session. `name` is a caller-supplied, already-safe base for the secret/alias
- * identifiers; the type-specific config carries the credentials.
+ * session. `name` is the connection's name: the base of a BigQuery or Snowflake
+ * secret's identifier, and what messages name. A Postgres source is attached
+ * under an alias of its own, never this name (federatedSourceAlias). The
+ * type-specific config carries the credentials.
  */
 export interface FederationConfig {
    name: string;

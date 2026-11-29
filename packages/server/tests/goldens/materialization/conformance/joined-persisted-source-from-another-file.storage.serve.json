@@ -89,7 +89,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee",
-          "tableSql": "SELECT \n   c_0.\"segment\" as \"segment\",\n   COALESCE(SUM(base.\"amount\"),0) as \"t\"\nFROM \"lake\".\"order_facts\" as base\n LEFT JOIN \"lake\".\"customer_dim\" AS c_0\n  ON (CAST(base.\"customer_id\" AS HUGEINT))=(CAST(c_0.\"id\" AS HUGEINT))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:3fa14bf8e9cb6d2e",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -165,7 +165,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee",
-          "tableSql": "SELECT \n   c_0.\"segment\" as \"segment\",\n   COALESCE(SUM(base.\"amount\"),0) as \"t\"\nFROM \"lake\".\"order_facts\" as base\n LEFT JOIN \"lake\".\"customer_dim\" AS c_0\n  ON (CAST(base.\"customer_id\" AS HUGEINT))=(CAST(c_0.\"id\" AS HUGEINT))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:3fa14bf8e9cb6d2e",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -235,7 +235,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e",
-          "tableSql": "SELECT \n   base.\"segment\" as \"segment\",\n   COUNT(1) as \"n\"\nFROM \"lake\".\"customer_dim\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:02cf5b07057a1e4e",
           "tier": "storage",
           "via": "served_copy"
         },
