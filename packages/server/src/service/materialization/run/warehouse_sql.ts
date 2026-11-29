@@ -442,32 +442,62 @@ export function probeSelect(dialect: string, innerSelect: string): string {
 }
 
 /**
- * The statement the driver runs for a raw-SQL request. Malloy's Postgres
- * driver returns each row's `row` column, because its compiled queries project
- * one JSON column, so a caller's plain SELECT came back as rows of `undefined`
- * (and the streaming byte count failed on them, answering 502). Wrapping it in
- * `row_to_json` supplies that column ({@link probeSelect}). Trailing semicolons
- * are dropped, and the statement sits on its own lines so a trailing `--`
- * comment cannot swallow the closing parenthesis.
+ * The statements the driver tries, in order, for a raw-SQL request. The last
+ * is always the caller's statement as sent. The controller moves to the next
+ * only when Postgres rejects the text before running it, so the statement
+ * runs once.
  *
- * Only a statement that can sit in a subquery is wrapped: one that starts
- * with SELECT, WITH, VALUES or TABLE. Any other statement (CREATE, INSERT,
- * SET, ...) runs as sent, as it did before the wrapper: it returns no rows,
- * so it answers 200 with none, where wrapped it would be a syntax error.
- * Other dialects run every statement as sent.
+ * Malloy's Postgres driver returns each row's `row` column, because its
+ * compiled queries project one JSON column, so a caller's plain SELECT came
+ * back as rows of `undefined` (and the streaming byte count failed on them,
+ * answering 502). Wrapping the statement in `row_to_json` supplies that
+ * column. Trailing semicolons are dropped, and the statement sits on its own
+ * lines so a trailing `--` comment cannot swallow the closing parenthesis.
+ * There are two wrappers, tried in this order:
+ *
+ * 1. A subquery ({@link probeSelect}), for a statement that starts with
+ *    SELECT, WITH, VALUES or TABLE.
+ * 2. A top-level CTE, for a statement that starts with WITH, INSERT, UPDATE,
+ *    DELETE or MERGE and says RETURNING somewhere. A subquery cannot hold a
+ *    statement that writes, but a top-level CTE can, and it returns the
+ *    RETURNING rows. Without a RETURNING clause Postgres refuses it before
+ *    anything runs (0A000), so the text check only saves a round trip.
+ *
+ * Any other statement (CREATE, a plain INSERT, SET, ...) is tried only as
+ * sent, as before the wrapper: it returns no rows, so it answers 200 with
+ * none, where wrapped it would be a syntax error. Other dialects try every
+ * statement only as sent.
  */
-export function driverStatement(dialect: string, sql: string): string {
+export function driverStatements(dialect: string, sql: string): string[] {
    switch (registeredDialect(dialect)) {
-      case "postgres":
-         if (!SUBQUERY_KEYWORDS.has(firstKeyword(sql) ?? "")) return sql;
-         return probeSelect(dialect, `\n${sql.replace(/[\s;]+$/, "")}\n`);
+      case "postgres": {
+         const keyword = firstKeyword(sql) ?? "";
+         const body = `\n${sql.replace(/[\s;]+$/, "")}\n`;
+         const tries: string[] = [];
+         if (SUBQUERY_KEYWORDS.has(keyword))
+            tries.push(probeSelect(dialect, body));
+         if (RETURNING_KEYWORDS.has(keyword) && /\bRETURNING\b/i.test(sql))
+            tries.push(
+               `WITH __p AS (${body}) SELECT row_to_json(__p) AS "row" FROM __p`,
+            );
+         return [...tries, sql];
+      }
       default:
-         return sql;
+         return [sql];
    }
 }
 
 /** The first words of a Postgres statement that can sit in a subquery. */
 const SUBQUERY_KEYWORDS = new Set(["SELECT", "WITH", "VALUES", "TABLE"]);
+
+/** The first words of a Postgres statement whose RETURNING a CTE can hold. */
+const RETURNING_KEYWORDS = new Set([
+   "WITH",
+   "INSERT",
+   "UPDATE",
+   "DELETE",
+   "MERGE",
+]);
 
 /** The first keyword of `sql`, past leading whitespace, comments and `(`. */
 function firstKeyword(sql: string): string | undefined {

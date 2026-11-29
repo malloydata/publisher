@@ -69,7 +69,7 @@ import {
 import { ConnectionService } from "../service/connection_service";
 import {
    type ColumnCollations,
-   driverStatement,
+   driverStatements,
    readColumnCollations,
    readTableStats,
    statsCountRows,
@@ -280,38 +280,43 @@ function sqlRunFailure(
 }
 
 /**
- * Runs `wrapped`, the statement {@link driverStatement} made, and falls back to
- * the caller's statement as sent when Postgres rejects the wrapped form: a
- * syntax error (SQLSTATE 42601), or a feature it does not support there
- * (0A000). That catches a statement the first-keyword check lets through but a
- * subquery cannot hold, such as a WITH whose main statement writes (42601) or
- * whose CTE writes (0A000, "must be at the top level"). A caller's own syntax
- * error fails both times, and the second error is the one about the caller's
- * text.
+ * Runs the first of `statements` ({@link driverStatements}) that Postgres
+ * accepts. It moves to the next only when Postgres rejects the text it was
+ * given: a syntax error (SQLSTATE 42601), or a feature it does not support
+ * there (0A000). That is how a statement reaches a wrapper that can hold it,
+ * or runs as sent: a WITH whose main statement writes fails the subquery
+ * wrapper (42601), a WITH whose CTE writes fails both wrappers (0A000, "must
+ * be at the top level"), and a write without RETURNING fails the CTE wrapper
+ * (0A000). The last statement, the caller's as sent, is run with no fallback,
+ * so a caller's own syntax error is answered with the error about their text.
  *
- * The statement still runs once: only a rejection of the wrapped text itself
- * falls back, and Postgres raises that before anything runs. Such an error
- * carries `position`, its offset in the text. A syntax error that dynamic SQL
- * (a function's EXECUTE) raises while the statement runs has no `position`,
- * only `internalPosition`, and by then the statement has run, so it is thrown.
+ * The statement still runs once: only a rejection of the text itself falls
+ * back, and Postgres raises that before anything runs. Such an error carries
+ * `position`, its offset in the text. A syntax error that dynamic SQL (a
+ * function's EXECUTE) raises while the statement runs has no `position`, only
+ * `internalPosition`, and by then the statement has run, so it is thrown.
  */
-async function runWrappedOrAsSent<T>(
-   wrapped: string,
-   asSent: string,
+async function runFirstAccepted<T>(
+   statements: string[],
    run: (sql: string) => Promise<T>,
 ): Promise<T> {
-   if (wrapped === asSent) return run(asSent);
-   try {
-      return await run(wrapped);
-   } catch (error) {
-      const rejected = error as { code?: unknown; position?: unknown } | null;
-      if (
-         (rejected?.code !== "42601" && rejected?.code !== "0A000") ||
-         rejected.position === undefined
-      )
-         throw error;
-      return run(asSent);
+   const last = statements.length - 1;
+   for (let i = 0; i < last; i++) {
+      try {
+         return await run(statements[i]);
+      } catch (error) {
+         const rejected = error as {
+            code?: unknown;
+            position?: unknown;
+         } | null;
+         if (
+            (rejected?.code !== "42601" && rejected?.code !== "0A000") ||
+            rejected.position === undefined
+         )
+            throw error;
+      }
    }
+   return run(statements[last]);
 }
 
 /**
@@ -1567,7 +1572,7 @@ export class ConnectionController {
       //
       // runWithQueryTimeout turns a hung query into a 504, and its signal is
       // passed as abortSignal so the driver call is actually cancelled.
-      const statement = driverStatement(
+      const statements = driverStatements(
          malloyConnection.dialectName,
          sqlStatement,
       );
@@ -1580,7 +1585,7 @@ export class ConnectionController {
                };
                try {
                   return await metered(() =>
-                     runWrappedOrAsSent(statement, sqlStatement, (sql) =>
+                     runFirstAccepted(statements, (sql) =>
                         streamSqlWithBudget(
                            malloyConnection,
                            sql,
@@ -1598,7 +1603,7 @@ export class ConnectionController {
                      throw error;
                   if (error instanceof UnreadableRowError) {
                      throw new BadRequestError(
-                        `Raw SQL on connection '${connectionName}' returned rows Publisher cannot read. On Postgres only a SELECT, WITH, VALUES or TABLE statement returns rows here. For SHOW <name>, run SELECT current_setting('<name>'); EXPLAIN is not supported on this route.`,
+                        `Raw SQL on connection '${connectionName}' ran, but Publisher cannot read the rows it returned. Anything it wrote has taken effect, so do not resend it unchanged. On Postgres these return rows here: a SELECT, VALUES or TABLE; a WITH whose main statement is a SELECT; and an INSERT, UPDATE or DELETE with RETURNING, also under a WITH. A WITH whose CTE writes and whose main statement reads does not: put the write at the top level with RETURNING. For SHOW <name>, run SELECT current_setting('<name>'); EXPLAIN is not supported on this route.`,
                      );
                   }
                   // If the timer fired, runWithQueryTimeout replaces this with
@@ -1623,7 +1628,7 @@ export class ConnectionController {
             };
             try {
                return await metered(() =>
-                  runWrappedOrAsSent(statement, sqlStatement, (sql) =>
+                  runFirstAccepted(statements, (sql) =>
                      malloyConnection.runSQL(sql, optionsWithSignal),
                   ),
                );

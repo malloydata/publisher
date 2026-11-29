@@ -158,6 +158,48 @@ describe.skipIf(!url)("raw SQL on a Postgres connection", () => {
       expect((await run(`DROP TABLE ${table}`)).status).toBe(200);
    });
 
+   it("returns the RETURNING rows of a write, and writes once", async () => {
+      // A subquery cannot hold a write; a top-level CTE can.
+      const table = `raw_sql_${Math.random().toString(36).slice(2, 8)}`;
+      expect((await run(`CREATE TABLE ${table} (id int)`)).status).toBe(200);
+      const inserted = await run(
+         `INSERT INTO ${table} VALUES (10) RETURNING id;`,
+      );
+      expect({ status: inserted.status, rows: inserted.rows }).toEqual({
+         status: 200,
+         rows: [{ id: 10 }],
+      });
+      const withInserted = await run(
+         `WITH v AS (SELECT 11 AS id) INSERT INTO ${table} SELECT id FROM v RETURNING id -- note`,
+      );
+      expect({ status: withInserted.status, rows: withInserted.rows }).toEqual({
+         status: 200,
+         rows: [{ id: 11 }],
+      });
+      const updated = await run(
+         `UPDATE ${table} SET id = id + 100 WHERE id = 10 RETURNING id`,
+      );
+      expect(updated.rows).toEqual([{ id: 110 }]);
+      const read = await run(`SELECT count(*)::int AS n FROM ${table}`);
+      expect(read.rows).toEqual([{ n: 2 }]);
+      expect((await run(`DROP TABLE ${table}`)).status).toBe(200);
+   });
+
+   it("runs a write whose RETURNING is only in a string once, with no rows", async () => {
+      // The CTE wrapper is tried, Postgres refuses it before running it
+      // (0A000, no RETURNING clause), and the statement runs as sent.
+      const table = `raw_sql_${Math.random().toString(36).slice(2, 8)}`;
+      expect((await run(`CREATE TABLE ${table} (note text)`)).status).toBe(200);
+      const out = await run(`INSERT INTO ${table} VALUES ('returning')`);
+      expect({ status: out.status, rows: out.rows }).toEqual({
+         status: 200,
+         rows: [],
+      });
+      const read = await run(`SELECT count(*)::int AS n FROM ${table}`);
+      expect(read.rows).toEqual([{ n: 1 }]);
+      expect((await run(`DROP TABLE ${table}`)).status).toBe(200);
+   });
+
    it("runs a WITH whose CTE writes once, and answers 400 rather than 502", async () => {
       // Postgres refuses the wrapped form with 0A000 before anything runs, so
       // the statement runs as sent. Its rows have no `row` column to read.
@@ -167,6 +209,8 @@ describe.skipIf(!url)("raw SQL on a Postgres connection", () => {
          `WITH d AS (INSERT INTO ${table} VALUES (9) RETURNING id) SELECT * FROM d`,
       );
       expect(out.status).toBe(400);
+      // The 400 must not read as "nothing happened".
+      expect(JSON.stringify(out.body)).toContain("has taken effect");
       const read = await run(`SELECT id FROM ${table}`);
       expect(read.rows).toEqual([{ id: 9 }]);
       expect((await run(`DROP TABLE ${table}`)).status).toBe(200);
