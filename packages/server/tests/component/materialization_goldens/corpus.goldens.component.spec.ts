@@ -42,7 +42,6 @@ import {
    materializes,
    releasingEach,
 } from "../../../src/test_helpers/persist_corpus";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    addressesOf,
    GeneratedFiles,
@@ -146,7 +145,6 @@ const claimed = new Set<string>();
 const planned = new Map<string, Planned>();
 let root: string;
 
-useMaterializationOn();
 beforeAll(async () => {
    root = fs.mkdtempSync(path.join(os.tmpdir(), "mat-goldens-corpus-"));
    const { models } = await hammerModels(materializes);

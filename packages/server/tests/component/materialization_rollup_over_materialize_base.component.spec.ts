@@ -18,8 +18,8 @@
  *    as does a run whose base table is too old for the rollup's window; a
  *    host's reference to the base at another tier refuses the rollup, never
  *    builds it from the warehouse;
- *  - over a gated base, under G3 or with gated sources on, it stores the
- *    warehouse build's rows and answers each caller as live;
+ *  - over a gated base, under G3, it stores the warehouse build's rows and
+ *    answers each caller as live;
  *  - over an extension table (P10), it reads the extension's own table;
  *  - a base whose stored copy does not compile builds its rollup from the
  *    warehouse, and leaves every other rollup's reuse alone;
@@ -676,11 +676,6 @@ source: orders is raw extend {
       // Gated sources off: G3 keeps the base and the rollup, every gate the
       // base's own, each applied when a query reads the table.
       await setUp(GATED);
-      await expectGatedReuse();
-   });
-
-   it("builds a rollup over a gated base from the base's table, storing the warehouse build's rows, and answers each caller as live", async () => {
-      await setUp(GATED, { PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" });
       await expectGatedReuse();
    });
 

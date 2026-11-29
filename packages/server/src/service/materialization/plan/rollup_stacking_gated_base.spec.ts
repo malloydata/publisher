@@ -36,14 +36,7 @@ describe("a storage= rollup over a gated base is stacked as over an ungated one"
    });
    for (const gated of [false, true]) {
       it(`${gated ? "a gated base" : "an ungated base"}: stacked on its table`, async () => {
-         restores.push(
-            installSettings({
-               env: {
-                  PERSIST_STORAGE_MODE: "on",
-                  PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-               },
-            }).restore,
-         );
+         restores.push(installSettings({}).restore);
          const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rv-"));
          fs.writeFileSync(
             path.join(dir, "m.malloy"),

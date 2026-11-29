@@ -46,16 +46,9 @@ let rootDir: string;
 let envPath: string;
 let restoreSettings: () => void;
 
-function useStorageMode(mode: "on" | "off" | "write-only"): void {
-   restoreSettings();
-   restoreSettings = installSettings({
-      env: { PERSIST_STORAGE_MODE: mode },
-   }).restore;
-}
-
 beforeEach(async () => {
    restoreSettings = installSettings({
-      env: { PERSIST_STORAGE_MODE: "on" },
+      env: {},
    }).restore;
    rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "publisher-p13-"));
    envPath = path.join(rootDir, "env");
@@ -148,19 +141,6 @@ describe("a storage= destination the environment does not configure (P13)", () =
       const { env, pkg } = await load([]);
       env.markStorageDestinationsUnknown();
       expect(warningsWith(pkg, DESTINATION_MISSING)).toEqual([]);
-   });
-
-   it("is not reported under PERSIST_STORAGE_MODE=off, which ignores storage=", async () => {
-      useStorageMode("off");
-      const { pkg } = await load([]);
-      expect(warningsWith(pkg, DESTINATION_MISSING)).toEqual([]);
-      expect(verdictOf(pkg, "by_region")?.reason).toBe("storage_mode");
-   });
-
-   it("is reported under write-only, where the build would fail on it", async () => {
-      useStorageMode("write-only");
-      const { pkg } = await load([]);
-      expect(warningsWith(pkg, DESTINATION_MISSING)).toHaveLength(1);
    });
 });
 

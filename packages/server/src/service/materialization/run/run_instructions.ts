@@ -18,7 +18,6 @@ import {
    servableContract,
 } from "../domain/column_contract";
 import { PACKAGE_SANDBOX_CONNECTION } from "../../connection_config";
-import { storageWritable } from "../domain/placement";
 import { freshnessOf } from "../domain/freshness";
 import type { PersistSource } from "@malloydata/malloy";
 import * as path from "path";
@@ -45,7 +44,6 @@ import {
    splitSourceID,
    type MaterializePlan,
 } from "../domain/table_plans";
-import { getPersistStorageMode } from "../../../config";
 import {
    BuildInstructionsInvalidError,
    MaterializationEligibilityError,
@@ -62,7 +60,6 @@ import {
    assertPlacementNamed,
    assertTierEligible,
    computeSourceEntityId,
-   declaredStorage,
    foldDistinctTableNames,
    planAddresses,
    type RunPlan,
@@ -186,19 +183,6 @@ function gateSources(
             if (include && !include.has(persistSource.name)) continue;
          }
 
-         // A source that DECLARES `storage=` must never silently downgrade
-         // to a database CTAS into its own warehouse when
-         // PERSIST_STORAGE_MODE=off: the author did not ask for that, and
-         // production grants read-only warehouse access. It serves LIVE and
-         // Package.storageWarnings reports it. A plain `#@ persist` is
-         // unaffected; database is its intent.
-         if (
-            !storageWritable(getPersistStorageMode()) &&
-            declaredStorage(persistSource)
-         ) {
-            continue;
-         }
-
          const destination = resolveStorageDestination(persistSource);
          const isRollup = !!compiled.tables[persistSource.sourceID]?.rollup;
          // Gate BEFORE computeSourceEntityId: an unbound parameter or a given
@@ -219,9 +203,9 @@ function gateSources(
                tierGateInputs(compiled),
             );
             // Two sources an author's name= puts on one table: refused
-            // alone, never built, so neither overwrites the other (only
-            // reachable under PERSIST_COLLISION_ENFORCE=false; otherwise the
-            // package does not load).
+            // alone, never built, so neither overwrites the other (a
+            // package that declares one does not load, so this guards a
+            // plan derived some other way).
             const sharing = shared.get(persistSource.sourceID);
             if (sharing !== undefined) {
                throw new MaterializationEligibilityError({

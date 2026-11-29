@@ -10,7 +10,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -66,7 +65,6 @@ source: kept_west is kept extend {
 
 describe("R4: the served copy over #(materialize) answers equal to live", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": model, "kept.malloy": keptModel },

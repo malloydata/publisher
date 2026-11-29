@@ -73,8 +73,8 @@ export interface GoldenCase {
    entry: string;
    queries: GoldenQuery[];
    /**
-    * Settings beyond the harness's (`PERSIST_STORAGE_MODE=on` and the
-    * materialize switch), such as `PUBLISHER_MATERIALIZE_GATED_SOURCES`.
+    * Settings beyond the harness's, such as
+    * `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION`.
     * A case with any loads in a load pool of its own.
     */
    env?: Record<string, string>;
@@ -92,7 +92,6 @@ const SWITCHES: Switch[] = ["on"];
 function settingsFor(c: GoldenCase): () => void {
    return installSettings({
       env: {
-         PERSIST_STORAGE_MODE: "on",
          ...c.env,
       },
    }).restore;

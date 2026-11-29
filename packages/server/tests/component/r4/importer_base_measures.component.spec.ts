@@ -119,7 +119,7 @@ for (const shape of SHAPES) {
 
       beforeAll(async () => {
          restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on" },
+            env: {},
          }).restore;
          await freshLoadPool();
          loader = await loadFixture({ ...shape.files, "trips.csv": TRIPS });

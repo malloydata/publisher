@@ -126,7 +126,7 @@ describePg("an incremental table left out of the last run (Postgres)", () => {
 
    beforeAll(async () => {
       const { restore } = installSettings({
-         env: { PERSIST_STORAGE_MODE: "off" },
+         env: {},
       });
       await freshLoadPool();
       const storage = await openTempStorage("hn-", { id: "env-1", name: ENV });

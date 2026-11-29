@@ -156,7 +156,6 @@ function served(
 async function main() {
    const restore = installSettings({
       env: {
-         PERSIST_STORAGE_MODE: "on",
          ...(ROLLUP ? {} : {}),
       },
    }).restore;

@@ -58,9 +58,7 @@ async function compile(
 ): Promise<{ compiled: FinishedBuildPlan; packagePath: string }> {
    restore?.();
    restore = installSettings({
-      env: {
-         PERSIST_STORAGE_MODE: "on",
-      },
+      env: {},
    }).restore;
    // One file for both spellings: its path is in the build's SQL.
    const pkg = await packages.create({

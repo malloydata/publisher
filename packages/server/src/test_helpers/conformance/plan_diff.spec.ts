@@ -1073,6 +1073,45 @@ describe("diffPlans", () => {
       expect(onlyExpected(rows)).toBe(false);
    });
 
+   describe("a string read's held names", () => {
+      const read = (held?: string[]) => ({
+         upstream: "up@<pkg>/m.malloy",
+         names: ["region"],
+         ...(held ? { held } : {}),
+         need: "equality",
+      });
+      const withReads = (...reads: object[]) =>
+         snapshot({
+            sources: {
+               "base@<pkg>/m.malloy": source({
+                  name: "base",
+                  stringReads: { reads },
+               }),
+            },
+         });
+
+      it("absent on one side and equal to names on the other is no move", () => {
+         expect(
+            diffPlans(withReads(read()), withReads(read(["region"]))),
+         ).toEqual([]);
+         expect(
+            diffPlans(withReads(read(["region"])), withReads(read())),
+         ).toEqual([]);
+      });
+
+      it("differing from names, or from the other side's, is unexpected", () => {
+         for (const [b, c] of [
+            [read(), read(["region", "r"])],
+            [read(["region"]), read(["r"])],
+            [read(["region", "r"]), read()],
+         ]) {
+            const rows = diffPlans(withReads(b), withReads(c));
+            expect(classes(rows)).toEqual(["unexpected"]);
+            expect(rows[0].detail).toContain("stringReads moved");
+         }
+      });
+   });
+
    it("a changed refusal reason, a new finding, and a load failing on one side are unexpected", () => {
       const rows = diffPlans(
          snapshot({
@@ -1532,16 +1571,13 @@ describe("hand-accepted rows", () => {
 });
 
 describe("settings profiles", () => {
-   it("parses storage= and address-dest=, each optional", () => {
-      expect(parseProfile("storage=off,address-dest=true")).toEqual({
-         storageMode: "off",
+   it("parses address-dest=, optional", () => {
+      expect(parseProfile("address-dest=true")).toEqual({
          addressIncludesDestination: true,
       });
-      expect(parseProfile("storage=write-only")).toEqual({
-         storageMode: "write-only",
-      });
       expect(parseProfile("")).toEqual({});
-      expect(() => parseProfile("storage=maybe")).toThrow();
+      expect(() => parseProfile("address-dest=maybe")).toThrow();
+      expect(() => parseProfile("storage=on")).toThrow();
       expect(() => parseProfile("tier=on")).toThrow();
    });
 });
@@ -1590,7 +1626,7 @@ describe("runPlanDiff", () => {
          );
          const root = path.resolve(import.meta.dir, "../../../../..");
          const result = await runPlanDiff({
-            profile: "storage=write-only,address-dest=true",
+            profile: "address-dest=true",
             baseRoot: root,
             candidateRoot: root,
             packageDir: pkg,
@@ -1606,6 +1642,54 @@ describe("runPlanDiff", () => {
       },
       { timeout: 120000 },
    );
+
+   it("reads an older base's string read, upstream at the staged path and no held names, as the candidate's", async () => {
+      // Each side's runner prints a fixed snapshot: the base names the read's
+      // upstream by the stage's file URL, as releases before the snapshot
+      // normalized string reads did, and has no `held`.
+      const side = (upstream: string, held: boolean) => {
+         const root = fs.mkdtempSync(path.join(os.tmpdir(), "plan-diff-side-"));
+         dirs.push(root);
+         const scripts = path.join(root, "packages", "server", "scripts");
+         fs.mkdirSync(scripts, { recursive: true });
+         const read = {
+            upstream: "UPSTREAM",
+            names: ["region"],
+            ...(held ? { held: ["region"] } : {}),
+            need: "equality",
+         };
+         const snap = snapshot({
+            sources: {
+               "base@<pkg>/m.malloy": source({
+                  name: "base",
+                  stringReads: { reads: [read] },
+               }),
+            },
+         });
+         fs.writeFileSync(
+            path.join(scripts, "v1-cutover-conformance.ts"),
+            [
+               'import { pathToFileURL } from "url";',
+               'if (process.argv.includes("--help")) { console.log("--plan-snapshot"); process.exit(0); }',
+               'const stage = process.argv[process.argv.indexOf("--stage") + 1];',
+               'const pkg = pathToFileURL(stage + "/env/pkg").href;',
+               `const upstream = ${JSON.stringify(upstream)}.replace("PKG", pkg);`,
+               `console.log(JSON.stringify(${JSON.stringify(snap)}).replace("UPSTREAM", upstream));`,
+               "",
+            ].join("\n"),
+         );
+         return root;
+      };
+      const pkg = fs.mkdtempSync(path.join(os.tmpdir(), "plan-diff-pkg-"));
+      dirs.push(pkg);
+      const result = await runPlanDiff({
+         baseRoot: side("up@PKG/m.malloy", false),
+         candidateRoot: side("up@<pkg>/m.malloy", true),
+         packageDir: pkg,
+      });
+      expect(result.rows).toEqual([]);
+      expect(result.exitCode).toBe(0);
+   });
 
    it("cannot run without a package or a checkout", async () => {
       await expect(

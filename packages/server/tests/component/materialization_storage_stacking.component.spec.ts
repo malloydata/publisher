@@ -462,7 +462,6 @@ describe.skipIf(process.platform === "win32")(
       beforeEach(async () => {
          restore = installSettings({
             env: {
-               PERSIST_STORAGE_MODE: "on",
                PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
             },
          }).restore;
@@ -1181,7 +1180,7 @@ source: mid is parent extend {
          );
       });
 
-      it("never stacks a storage= rollup on a gated #(materialize) base's table: it is refused at run, access_filter", async () => {
+      it("stacks a storage= rollup on a gated #(materialize) base's table, its base's gate applied at read", async () => {
          await setUp({
             "m.malloy": materializeRollupModel()
                .replace(
@@ -1193,28 +1192,57 @@ source: mid is parent extend {
                   '#(access_filter) cat = $CAT\n#(materialize) storage="lake"',
                ),
          });
+         const answerAs = async (
+            givens: Record<string, unknown> | undefined,
+         ) => {
+            const pkg = await env.getPackage(parsePackageName(PKG), false);
+            try {
+               const result = await pkg.getModel("m.malloy")!.runQuery(
+                  unrecordedAudit(),
+                  {
+                     query: MATERIALIZE_ROLLUP_QUERY,
+                     ...(givens ? { givens } : {}),
+                  } as never,
+                  QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+               );
+               return {
+                  rows: plain(
+                     result.compactResult as Record<string, unknown>[],
+                  ),
+                  servedBy: result.path?.servedBy?.kind ?? "live",
+               };
+            } catch (e) {
+               return { error: (e as Error).message };
+            }
+         };
+         const callers: Record<string, Record<string, unknown> | undefined> = {
+            a: { CAT: "a" },
+            b: { CAT: "b" },
+            none: { CAT: "zzz" },
+            "missing given": undefined,
+         };
+         const live = new Map<string, unknown>();
+         for (const [name, givens] of Object.entries(callers)) {
+            live.set(name, await answerAs(givens));
+         }
          const m = await build();
          expect([m.status, m.error]).toEqual(["MANIFEST_FILE_READY", null]);
-         // Its rollups are refused (`access_filter`) and answer live: none
-         // is built, from the base's table or from the warehouse.
-         expect(
-            entriesOf(m).filter((e) => /^orders__rollup__/.test(e.sourceName)),
-         ).toEqual([]);
-         const refused = Object.values(
-            (
-               m.metadata as {
-                  refusedSources?: Record<
-                     string,
-                     { name: string; reason: string }
-                  >;
-               } | null
-            )?.refusedSources ?? {},
-         );
-         expect(
-            refused
-               .filter((r) => /^orders__rollup__/.test(r.name))
-               .map((r) => r.reason),
-         ).toEqual(["access_filter"]);
+         // Built over the base's stored table (gated sources off: the base's
+         // gate is its own, on a grain dimension), never from the warehouse.
+         const rollup = entryOf(m, /^orders__rollup__/);
+         expect(rollup.upstreamReuse).toBe("reused");
+         for (const [name, givens] of Object.entries(callers)) {
+            const served = (await answerAs(givens)) as {
+               rows?: unknown;
+               error?: string;
+               servedBy?: string;
+            };
+            const before = live.get(name) as typeof served;
+            expect(served.rows ?? served.error, name).toEqual(
+               before.rows ?? before.error,
+            );
+            if (givens) expect(served.servedBy, name).toBe("rollup");
+         }
       });
 
       it("refuses an extend-only #@ persist source named apart from its base whose base joins a stored table to the warehouse: never recomputed, answered live", async () => {

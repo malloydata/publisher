@@ -19,8 +19,6 @@ persisted source with only it reads its base's table.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.qmo_orders
 
 | order_id:int | region:text | order_date:date | amount:num |

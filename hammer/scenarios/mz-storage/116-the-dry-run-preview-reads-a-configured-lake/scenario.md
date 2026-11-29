@@ -25,8 +25,6 @@ throwaway copy of the package that nothing is bound to, so the source itself rea
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.pv_orders
 
 | order_id:int | order_date:date | region:text | amount:num |

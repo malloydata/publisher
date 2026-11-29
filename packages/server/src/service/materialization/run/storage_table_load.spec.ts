@@ -12,9 +12,14 @@ import {
 } from "../../../test_helpers/temp_storage";
 import type { components } from "../../../api";
 import { BadRequestError, ConflictError } from "../../../errors";
+import { startStubS3, type StubS3 } from "../../../test_helpers/stub_s3";
+import { installAndLoadExtension } from "../../duckdb_session_setup";
 import {
+   checkFilesPresent,
+   checkTableFiles,
    CommittedLoadError,
    comparePasses,
+   filesPresent,
    LoadRefusalError,
    loadLayout,
    loadStorageTable,
@@ -22,6 +27,7 @@ import {
    notNullViolation,
    objectUnreadable,
    packColumnGroups,
+   tableFileMissing,
    typeBytes,
    parquetRowBytes,
    readerSql,
@@ -29,6 +35,11 @@ import {
    typeVariants,
    writeTableAs,
 } from "./storage_table_load";
+import {
+   CommitOutcomeUnknownError,
+   createIsolatedBuildSession,
+   type IsolatedSessionConnection,
+} from "./materialization_build_session";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -453,20 +464,20 @@ describe("objectUnreadable: the reader failures a retry cannot cure", () => {
  * Postgres catalog.
  */
 describe("writeTableAs: the load's and the copy's write", () => {
-   let lake: TempDuckDB | undefined;
+   let lake: ReturnType<typeof createIsolatedBuildSession> | undefined;
    afterEach(async () => {
       if (!lake) return;
-      await lake.connection.runSQL("DETACH lake");
+      await lake.session.runSQL("DETACH lake");
       await lake.dispose();
       lake = undefined;
    });
 
    /** `inliningLimit`: a limit the catalog records itself, as a POST can set. */
-   async function attached(inliningLimit?: number): Promise<DuckDBConnection> {
-      lake = openTempDuckDB("write-table-as-", "write_as", {
-         file: "host.duckdb",
-      });
-      const { connection: conn, dir } = lake;
+   async function attached(
+      inliningLimit?: number,
+   ): Promise<IsolatedSessionConnection> {
+      lake = createIsolatedBuildSession("write_as");
+      const { session: conn, workDir: dir } = lake;
       await conn.runSQL("INSTALL ducklake");
       await conn.runSQL("LOAD ducklake");
       const limit =
@@ -1293,5 +1304,253 @@ describe("parquetRowBytes: a column's bytes per row from the footers", () => {
       expect(bytes.get("mixed")).toBeCloseTo(bytes.get("a")!, 0);
       expect(bytes.get("st")).toBeGreaterThan(15);
       expect(bytes.get("a, b")).toBeGreaterThan(9);
+   });
+});
+
+describe("checking a commit's files", () => {
+   let lake: ReturnType<typeof createIsolatedBuildSession> | undefined;
+   let stub: StubS3 | undefined;
+   afterEach(async () => {
+      await stub?.close();
+      stub = undefined;
+      if (!lake) return;
+      await lake.dispose();
+      lake = undefined;
+   });
+
+   /** A file catalog holding `inserts` data files of table `t`, and the absolute path of each. */
+   async function lakeWithFiles(inserts: number) {
+      lake = createIsolatedBuildSession("check_files");
+      const { session, workDir } = lake;
+      await session.runSQL("INSTALL ducklake");
+      await session.runSQL("LOAD ducklake");
+      await session.runSQL(
+         `ATTACH 'ducklake:${join(workDir, "catalog.ducklake")}' AS lake ` +
+            `(DATA_PATH '${join(workDir, "data")}/', METADATA_SCHEMA 'lakemeta', DATA_INLINING_ROW_LIMIT 0)`,
+      );
+      await session.runSQL("CREATE SCHEMA lake.s");
+      await session.runSQL("CREATE TABLE lake.s.t (id INTEGER)");
+      for (let i = 0; i < inserts; i++) {
+         await session.runSQL(`INSERT INTO lake.s.t VALUES (${i})`);
+      }
+      const listed = (await session.runSQL(
+         "SELECT data_file FROM ducklake_list_files('lake', 't', schema => 's')",
+      )) as unknown as { rows: { data_file: string }[] };
+      return { session, absolute: listed.rows.map((r) => r.data_file) };
+   }
+
+   const params = { destinationName: "lake", schemaName: "s", tableName: "t" };
+
+   describe("checkTableFiles", () => {
+      it("is present for files that are on disk, named by their relative path", async () => {
+         const { session, absolute } = await lakeWithFiles(2);
+         expect(absolute).toHaveLength(2);
+         const files = absolute.map((f) => ({ path: path.basename(f) }));
+         expect(await checkTableFiles(session, { ...params, files })).toBe(
+            "present",
+         );
+      });
+
+      it("throws, rather than answering present, for a path it cannot resolve to a live file", async () => {
+         const { session, absolute } = await lakeWithFiles(2);
+         const known = path.basename(absolute[0]);
+         for (const files of [
+            [{ path: "ducklake-not-a-file.parquet" }],
+            [{ path: known }, { path: "ducklake-not-a-file.parquet" }],
+         ]) {
+            await expect(
+               checkTableFiles(session, { ...params, files }),
+            ).rejects.toThrow(/ducklake-not-a-file\.parquet/);
+         }
+      });
+
+      it("is missing when one of them is gone", async () => {
+         const { session, absolute } = await lakeWithFiles(2);
+         fs.rmSync(absolute[0]);
+         const files = absolute.map((f) => ({ path: path.basename(f) }));
+         expect(await checkTableFiles(session, { ...params, files })).toBe(
+            "missing",
+         );
+      });
+   });
+
+   describe("checkFilesPresent", () => {
+      it("opens no session when there is nothing to check", async () => {
+         // The destination cannot be attached, so a session would throw.
+         expect(
+            await checkFilesPresent({
+               ...params,
+               destinationConnection: dest,
+               files: [],
+            }),
+         ).toBe("present");
+      });
+   });
+
+   describe("filesPresent, on object storage", () => {
+      async function s3Session(
+         objects: Record<string, 200 | 403 | 404 | 500 | "hang">,
+      ) {
+         stub = await startStubS3(objects);
+         lake = createIsolatedBuildSession("check_files_s3");
+         const { session } = lake;
+         await installAndLoadExtension(session, "httpfs");
+         await session.runSQL(
+            `CREATE SECRET stub (TYPE s3, KEY_ID 'k', SECRET 's', REGION 'us-east-1', ENDPOINT '${stub.endpoint}', URL_STYLE 'path', USE_SSL false)`,
+         );
+         return session;
+      }
+
+      it("asks storage with HEAD only, for each file", async () => {
+         const session = await s3Session({
+            "/b/a.parquet": 200,
+            "/b/c.parquet": 200,
+         });
+         expect(
+            await filesPresent(session, [
+               "s3://b/a.parquet",
+               "s3://b/c.parquet",
+            ]),
+         ).toBe("present");
+         expect([...stub!.requests].sort()).toEqual([
+            "HEAD /b/a.parquet",
+            "HEAD /b/c.parquet",
+         ]);
+      });
+
+      it("is missing for a 404", async () => {
+         const session = await s3Session({ "/b/a.parquet": 200 });
+         expect(
+            await filesPresent(session, [
+               "s3://b/a.parquet",
+               "s3://b/gone.parquet",
+            ]),
+         ).toBe("missing");
+      });
+
+      it.each([
+         ["a 403", 403],
+         ["a 500", 500],
+      ] as const)(
+         "rejects for %s, which cannot confirm the file",
+         async (_, status) => {
+            const session = await s3Session({ "/b/a.parquet": status });
+            await expect(
+               filesPresent(session, ["s3://b/a.parquet"]),
+            ).rejects.toThrow();
+         },
+      );
+
+      it("rejects a hung store within 25 seconds, and restores the session's HTTP settings", async () => {
+         const session = await s3Session({ "/b/a.parquet": "hang" });
+         const read = async (name: string) =>
+            String(
+               (
+                  (await session.runSQL(
+                     `SELECT value FROM duckdb_settings() WHERE name = '${name}'`,
+                  )) as unknown as { rows: { value: string }[] }
+               ).rows[0].value,
+            );
+         const before = [
+            await read("http_timeout"),
+            await read("http_retries"),
+         ];
+         const started = Date.now();
+         await expect(
+            filesPresent(session, ["s3://b/a.parquet"]),
+         ).rejects.toThrow();
+         expect(Date.now() - started).toBeLessThan(25_000);
+         expect([
+            await read("http_timeout"),
+            await read("http_retries"),
+         ]).toEqual(before);
+      }, 60_000);
+   });
+});
+
+describe("a read that finds a table file gone", () => {
+   const OBJECTS = ["gs://b/p/a.parquet"];
+   const FILE = "ducklake-0198e1a2-7c3b-7d11-9a4e-5b6f7a8b9c0d.parquet";
+   const local = `IO Error: Cannot open file "/data/s/t/${FILE}": No such file or directory`;
+
+   it("is a missing table file for a local path, and for a store's 404", () => {
+      expect(tableFileMissing(new Error(local), OBJECTS)).toBe(true);
+      expect(
+         tableFileMissing(
+            new Error(
+               `HTTP Error: HTTP GET error on 'https://s3.example/b/${FILE}' (HTTP 404)`,
+            ),
+            OBJECTS,
+         ),
+      ).toBe(true);
+   });
+
+   it("is one for a delete file, and for S3's single-quoted read error", () => {
+      for (const message of [
+         `HTTP Error: HTTP GET error reading 's3://b/s/t/${FILE.replace(".parquet", "-delete.parquet")}' in region 'us-east-1' (HTTP 404 Not Found)`,
+         `IO Error: Cannot open file '/data/s/t/${FILE}': No such file or directory`,
+      ]) {
+         expect(tableFileMissing(new Error(message), OBJECTS)).toBe(true);
+      }
+   });
+
+   it("is not one for a 404 that names no table file", () => {
+      for (const message of [
+         "HTTP Error: HTTP GET error on 'https://s3.example/b/' (HTTP 404)",
+         "IO Error: No files found that match the pattern",
+         "HTTP Error: Unable to connect to URL (HTTP 404 Not Found)",
+         `HTTP Error: HTTP GET error on 's3://b/other/x.parquet' (HTTP 404)`,
+      ]) {
+         expect([
+            message,
+            tableFileMissing(new Error(message), OBJECTS),
+         ]).toEqual([message, false]);
+      }
+   });
+
+   it("is never one for a commit whose outcome is unknown, whatever its cause names", () => {
+      expect(
+         tableFileMissing(
+            new CommitOutcomeUnknownError(new Error(local), 3),
+            OBJECTS,
+         ),
+      ).toBe(false);
+   });
+
+   it("is not one when it names an object of the request, which is a 422", () => {
+      expect(
+         tableFileMissing(
+            new Error(
+               'IO Error: Cannot open file "gs://b/p/a.parquet": No such file or directory',
+            ),
+            OBJECTS,
+         ),
+      ).toBe(false);
+      expect(
+         tableFileMissing(
+            new Error(
+               "HTTP Error: HTTP GET error on 'gs://b/p/a.parquet' (HTTP 404)",
+            ),
+            OBJECTS,
+         ),
+      ).toBe(false);
+   });
+
+   it("is not one for a spill file, a refused credential, or a failure that is no Error", () => {
+      expect(
+         tableFileMissing(
+            new Error(
+               'IO Error: Cannot open file "/tmp/duckdb_temp_storage-0.tmp": No such file or directory',
+            ),
+            OBJECTS,
+         ),
+      ).toBe(false);
+      expect(
+         tableFileMissing(
+            new Error("HTTP Error: HTTP GET error on 'x' (HTTP 403)"),
+            OBJECTS,
+         ),
+      ).toBe(false);
+      expect(tableFileMissing("IO Error: HTTP 404", OBJECTS)).toBe(false);
    });
 });

@@ -30,8 +30,6 @@ export interface HammerReport {
    version: 1;
    /** True when the run's exit code is 0. */
    ok: boolean;
-   /** `PUBLISHER_MATERIALIZE` as the run saw it; absent when unset. */
-   materialize?: string;
    startedAt: string;
    finishedAt: string;
    durationMs: number;
@@ -64,7 +62,6 @@ export function buildReport(opts: {
    startedAt: Date;
    finishedAt: Date;
    harnessError?: string;
-   materialize?: string;
 }): HammerReport {
    const counts: Record<ScenarioStatus, number> = {
       pass: 0,
@@ -98,9 +95,6 @@ export function buildReport(opts: {
    return {
       version: 1,
       ok: !opts.harnessError && counts.fail === 0 && counts.fixed === 0,
-      ...(opts.materialize !== undefined
-         ? { materialize: opts.materialize }
-         : {}),
       startedAt: opts.startedAt.toISOString(),
       finishedAt: opts.finishedAt.toISOString(),
       durationMs: opts.finishedAt.getTime() - opts.startedAt.getTime(),

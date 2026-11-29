@@ -33,7 +33,6 @@ import {
    materializes,
    releasingEach,
 } from "../../../test_helpers/persist_corpus";
-import { useMaterializationOn } from "../../../test_helpers/settings_env";
 
 const GOLDENS = path.resolve(
    import.meta.dir,
@@ -42,11 +41,11 @@ const GOLDENS = path.resolve(
 
 /**
  * The scenarios the design names as the corpus's chained persist cases
- * whose chain is in the plan. Two more it names, 73 and 91, chain only at
- * run time (one planned source, or two with no build edge between them), so
- * only a real build shows their chain.
+ * whose chain is in the plan. One more it names, 91, chains only at run
+ * time (two planned sources with no build edge between them), so only a
+ * real build shows its chain.
  */
-const NAMED_CHAINS = [11, 54, 71, 72, 74, 85, 95, 96, 101, 106, 107, 114];
+const NAMED_CHAINS = [11, 54, 85, 95, 96, 101, 106, 107, 114];
 
 /** One chained source as a golden records it. */
 interface RecordedChain {
@@ -81,12 +80,14 @@ function recordedAddresses(stem: string): Map<string, string> {
    return out;
 }
 
+/**
+ * The golden stem of a corpus model: `/`-separated on every platform, as
+ * {@link EDGES_THROUGH_AN_INHERITED_ONLY_JOIN} spells it.
+ */
 function stemOf(model: CorpusModel): string {
    const [, scenario, ...rest] = model.label.split("/");
-   return path.join(
-      "hammer",
-      scenario,
-      rest.join("__").replace(/\.malloy$/, ""),
+   return ["hammer", scenario, rest.join("__").replace(/\.malloy$/, "")].join(
+      "/",
    );
 }
 
@@ -121,7 +122,7 @@ function recordedChains(stem: string): Map<string, RecordedChain> {
 }
 
 /** How many chained persist sources the goldens record today. */
-const RECORDED_CHAINS = 43;
+const RECORDED_CHAINS = 40;
 
 /**
  * Every chained `persist` source the goldens record, as `<stem> <sourceID>`:
@@ -134,11 +135,11 @@ function recordedPersistChains(): Map<string, RecordedChain> {
    for (const scenario of fs.readdirSync(hammer)) {
       for (const file of fs.readdirSync(path.join(hammer, scenario))) {
          if (!file.endsWith(".build.sql")) continue;
-         const stem = path.join(
+         const stem = [
             "hammer",
             scenario,
             file.replace(/\.build\.sql$/, ""),
-         );
+         ].join("/");
          const planFile = path.join(GOLDENS, `${stem}.plan.json`);
          const kinds =
             (
@@ -157,7 +158,6 @@ function recordedPersistChains(): Map<string, RecordedChain> {
 }
 
 afterAll(closeCorpus);
-useMaterializationOn();
 
 describe("#@ persist chained-build parity over the hammer corpus", () => {
    it(
@@ -243,7 +243,7 @@ describe("#@ persist chained-build parity over the hammer corpus", () => {
                   }
                   compared++;
                   matched.add(`${stem} ${id}`);
-                  scenarios.add(Number(stem.split(path.sep)[1].split("-")[0]));
+                  scenarios.add(Number(stem.split("/")[1].split("-")[0]));
                   // Edges as a set: their order means nothing.
                   const reads = [...new Set(a.reads.map(norm))].sort();
                   const extra =

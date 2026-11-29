@@ -1642,7 +1642,6 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--duckdb-temp-directory",
    "--ducklake-row-group-size-bytes",
    "--ducklake-target-file-size-bytes",
-   "--persist-storage-mode",
    "--materialization-scheduler-interval-ms",
    "--materialization-scheduler-max-fires-per-tick",
    "--allow-s3-credential-chain",

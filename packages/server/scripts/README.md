@@ -12,7 +12,7 @@ packages. It has three modes; `--help` lists them.
 bun scripts/v1-cutover-conformance.ts --plan-diff \
   --base-publisher <base checkout root> \
   --package <staged fixture package dir> \
-  [--profile storage=<off|write-only|on>,address-dest=<true|false>] \
+  [--profile address-dest=<true|false>] \
   [--allow <accepted rows.json>] \
   --json
 ```
@@ -58,9 +58,22 @@ two unrelated sources that compile to one address never pass as E1.
 ```
 
 `sourceID` names a source (`name@<pkg>/<file>`, the staged path written
-`<pkg>`), an omitted file, a finding's subject, or `""` for the package. Without
-`--json` the same rows print as a Markdown table under a line naming both
-releases. Log lines go to stderr.
+`<pkg>`), an omitted file, a finding's subject, or `""` for the package. Every
+fact names the staged package as `<pkg>`, a base's snapshot included (one from
+before string reads were normalized is rewritten as it is read). A string read
+with no `held` names (one from before #2092) compares as holding its `names`,
+so only a `held` that differs from them moves.
+
+One limitation remains: a source's `sourceEntityId` and `compilerKey` hash
+the stage path, which is a new temp directory on every run. A row whose digest
+includes an address (a `sourceEntityId moved` or `compilerKey moved` row, or a
+detail or finding that quotes an address) therefore gets a different digest
+every run, and cannot be allowlisted if it is ever `unexpected`. The planned
+follow-up is for `diffPlans` to replace each address and compiler key in the
+digest input with a stable token, such as `addr(<sourceID>)`.
+
+Without `--json` the same rows print as a Markdown table under a line naming
+both releases. Log lines go to stderr.
 
 **Classes.** Each difference is one of the changes the native `#@ persist`
 planner is expected to make, or `unexpected`:
@@ -95,9 +108,8 @@ the candidate `v2`. On any other pair every difference is `unexpected`, and the
 row's detail names the class it resembles.
 
 **Profiles.** `--profile` is the settings profile both sides plan under:
-`storage=` sets `persist.storageMode` (default `on`), and `address-dest=` sets
-`persist.addressIncludesDestination` (default the deployment's). Both change
-which tables are planned and how they are addressed, so a flip gate runs the
+`address-dest=` sets `persist.addressIncludesDestination` (default the
+deployment's), which changes how tables are addressed, so a flip gate runs the
 diff once per profile.
 
 **Hand-accepted rows.** `--allow` names a JSON list of

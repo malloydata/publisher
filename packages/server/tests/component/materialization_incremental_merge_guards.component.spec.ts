@@ -221,9 +221,7 @@ source: events_json is evj -> { select: payload, loaded_at, amt }
                warehouse = `mkg_wh_${token}`;
                catalog = `mkg_lake_${token}`;
                restore = installSettings({
-                  env: {
-                     PERSIST_STORAGE_MODE: "on",
-                  },
+                  env: {},
                }).restore;
                await freshLoadPool();
                ({ root, db, repo } = await openTempStorage("merge-guard-", {

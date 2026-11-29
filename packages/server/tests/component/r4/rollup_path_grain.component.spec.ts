@@ -23,10 +23,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { unrecordedAudit } from "../../../src/service/access_record";
 import { QueryPrivileges } from "../../../src/service/model_query_request";
 import { strictRowDifference } from "../../../src/test_helpers/conformance/answer_difference";
-import {
-   installSettings,
-   useMaterializationOn,
-} from "../../../src/test_helpers/settings_env";
+import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    DESTINATION,
@@ -43,7 +40,7 @@ const PLACEMENTS = [
 ] as const;
 
 const SETTINGS = {
-   env: { PERSIST_STORAGE_MODE: "on" },
+   env: {},
 };
 
 function expectRollup(run: R4Run): void {
@@ -589,7 +586,6 @@ for (const [label, grain, cases] of [
    ] as const) {
       describe(`R4 #2048: a classified joined field under #(carries) [${carries}] [${label}]`, () => {
          let fixture: R4Fixture;
-         useMaterializationOn();
          beforeAll(async () => {
             fixture = await buildScenario({
                files: { "m.malloy": classedModel(carries, grain) },

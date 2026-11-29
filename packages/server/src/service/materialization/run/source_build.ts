@@ -31,7 +31,6 @@ import {
    recordChainedStorageBuild,
    recordUpstreamReadUnchecked,
 } from "../../../materialization_metrics";
-import { getPersistStorageMode } from "../../../config";
 import { mergeQueryMetadata, type QueryMetadata } from "../../query_metadata";
 import {
    buildSQLOf,
@@ -367,8 +366,7 @@ function renderBuildSQL(
    reach: ReturnType<typeof persistedReach>,
    moved: MovedUpstreams,
 ) {
-   const isStorageBuild =
-      instructionTier(instruction, getPersistStorageMode()) === "storage";
+   const isStorageBuild = instructionTier(instruction) === "storage";
    // Warehouse-executed build SQL cannot see a storage upstream's
    // DuckDB/DuckLake table, so storage upstreams are excluded from the build
    // manifest, and a render that reads one inlines it.

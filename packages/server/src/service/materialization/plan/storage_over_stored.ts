@@ -317,10 +317,10 @@ async function compileOverStandIns(
             ),
          },
       };
-   } catch (error) {
-      return why(
-         `it does not compile there (${error instanceof Error ? error.message : String(error)})`,
-      );
+   } catch {
+      // The compiler's text names the server's files, so it is never put in
+      // a reason a caller reads.
+      return why("its build over their tables does not compile there");
    }
 }
 

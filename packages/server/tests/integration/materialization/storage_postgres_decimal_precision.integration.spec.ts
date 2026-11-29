@@ -253,9 +253,7 @@ describe.skipIf(!url)(
                   },
                ],
             },
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-            },
+            env: {},
          };
          server = await spawnServer(spawnOptions);
          await server.waitUntilServing();

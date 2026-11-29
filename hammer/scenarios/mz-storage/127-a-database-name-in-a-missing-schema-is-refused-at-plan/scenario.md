@@ -31,8 +31,6 @@ Proves, against a real Postgres warehouse:
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.cnf_orders
 
 | order_id:int | order_date:date | amount:num |

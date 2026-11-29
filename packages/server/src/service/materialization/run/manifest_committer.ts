@@ -15,10 +15,8 @@
  */
 
 import { errorCodeOf } from "../../../error_code";
-import { storageWritable } from "../domain/placement";
 import { redactStorageUrls } from "../../../pg_helpers";
 import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
-import { getPersistStorageMode } from "../../../config";
 import { logger } from "../../../logger";
 import { recordAutoLoadOutcome } from "../../../materialization_metrics";
 import { ResourceRepository } from "../../../storage/DatabaseInterface";
@@ -572,9 +570,6 @@ export class ManifestCommitter {
     * caller has just bound itself. Best-effort per slot: answers whether
     * every slot rebound (or was taken out of service), so a caller can tell
     * that nothing loaded still reads what the store no longer names.
-    *
-    * Database is rebound regardless of `PERSIST_STORAGE_MODE` (it is not gated
-    * by the storage kill switch); storage= only when the tier is not `off`.
     */
    async rebindLoadedVersions(
       environmentName: string,
@@ -639,12 +634,8 @@ export class ManifestCommitter {
                      `rebind (package ${packageName})`,
                   );
                return {
-                  // Database: re-derive (or clear) regardless of mode.
                   database: tableNameManifest,
-                  // Storage=: only meaningful when the tier is not off.
-                  ...(storageWritable(getPersistStorageMode())
-                     ? { storage: storageEntries }
-                     : {}),
+                  storage: storageEntries,
                };
             });
          } catch (err) {

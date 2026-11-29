@@ -13,10 +13,7 @@
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
-import {
-   installSettings,
-   useMaterializationOn,
-} from "../../../src/test_helpers/settings_env";
+import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -60,7 +57,6 @@ function legOf(fixture: R4Fixture, name: string): Record<string, unknown> {
 describe("C1b: a rebind between pin and run does not split a served-copy query", () => {
    let fixture: R4Fixture;
    let undo: (() => void) | undefined;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {

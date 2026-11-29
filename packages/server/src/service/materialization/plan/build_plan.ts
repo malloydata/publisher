@@ -52,7 +52,7 @@ import {
    incrementalPolicyRejections,
    incrementalUnbuildableReason,
 } from "./incremental_policy";
-import { nearMissGateLines, relaxedCollision } from "./load_gate_text";
+import { nearMissGateLines } from "./load_gate_text";
 import {
    annotationNearMisses,
    authoredNotes,
@@ -209,7 +209,6 @@ import {
    rollupReadsGivenRefusal,
    rollupRefusalFinding,
 } from "./rollup_plan";
-import { getPersistCollisionEnforce } from "../../../config";
 import {
    resolveConnectionTypes,
    resolveManagedConnections,
@@ -2474,11 +2473,15 @@ async function persistOverMaterialized(
            ? undefined
            : "its build over them did not compile to the planned table (a Publisher bug worth reporting)";
    if (why === undefined && "stored" in compiled) return compiled.stored;
+   const names = upstreams.map((id) => `'${map.node(id)?.name ?? id}'`);
+   // refuseUncomparableStrings adds "a downstream is never built by
+   // recomputing its upstreams from raw".
    return {
       unusable:
-         `its upstreams are stored in its storage= destination ` +
-         `'${destination}', where it is built over their tables, and ${why}; ` +
-         `a downstream is never built by recomputing its upstreams from raw`,
+         `its upstream${names.length === 1 ? "" : "s"} ${names.join(", ")} ` +
+         `${names.length === 1 ? "is a #(materialize) table" : "are #(materialize) tables"} ` +
+         `in its storage= destination '${destination}', which this ` +
+         `#@ persist source is not yet built over: ${why}`,
    };
 }
 
@@ -3548,13 +3551,9 @@ export function derivePackagePlan(
       compiled.builds.length === 0 && !compiled.omittedSources.length
          ? null
          : deriveBuildPlan(compiled, materializationConfig, verdicts);
-   // A collision this deployment refuses alone, rather than failing the
-   // load, is a refusal record like any other.
    const projected = projectRefusals(
       derived,
-      compiled.annotationFindings.map((f) =>
-         relaxedCollision(f, getPersistCollisionEnforce()),
-      ),
+      compiled.annotationFindings,
       counts,
    );
    const { annotationFindings, refusalNotices } = projected;

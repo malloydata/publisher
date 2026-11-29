@@ -17,8 +17,6 @@ routes to the materialized table.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.rs_orders
 
 | order_id:int | order_date:date | region:text | amount:num |

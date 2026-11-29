@@ -1126,11 +1126,8 @@ ${BASE}
 source: orders is orders_raw
 `;
 
-   async function outcome(gatedSources: boolean, text = GATED) {
-      packages.settings({
-         PERSIST_STORAGE_MODE: "on",
-         PUBLISHER_MATERIALIZE_GATED_SOURCES: String(gatedSources),
-      });
+   async function outcome(text = GATED) {
+      packages.settings({});
       const c = await compiled(text);
       const [sourceID] = Object.keys(materializePlansIn(c) ?? {});
       return { c, sourceID, outcome: derivePackagePlan(c, null) };
@@ -1139,7 +1136,7 @@ source: orders is orders_raw
    it(
       "classifies the gate against the author's model, where its givens are declared",
       async () => {
-         const { c, sourceID } = await outcome(true);
+         const { c, sourceID } = await outcome();
          expect(gatesIn(c)?.[sourceID]).toEqual({
             classification: "row_level",
             attributed: true,
@@ -1149,38 +1146,33 @@ source: orders is orders_raw
    );
 
    it(
-      "is built and served from storage with materialize.gatedSources on or off (G3, its own gate)",
+      "is built and served from storage (G3, its own gate)",
       async () => {
-         for (const gatedSources of [true, false]) {
-            const o = await outcome(gatedSources);
-            expect(o.outcome.plan?.refusedSources ?? {}).toEqual({});
-            expect(o.outcome.sourceEligibility.eligible).toEqual([o.sourceID]);
-            expect(o.outcome.sourceEligibility.gateKept).toEqual([o.sourceID]);
-         }
+         const o = await outcome();
+         expect(o.outcome.plan?.refusedSources ?? {}).toEqual({});
+         expect(o.outcome.sourceEligibility.eligible).toEqual([o.sourceID]);
+         expect(o.outcome.sourceEligibility.gateKept).toEqual([o.sourceID]);
       },
       { timeout: 30000 },
    );
 
    it(
-      "builds a gated #@ persist storage= source under its own gate, switch on or off (G3), as a database one",
+      "builds a gated #@ persist storage= source under its own gate (G3), as a database one",
       async () => {
-         for (const gatedSources of [true, false]) {
-            const { outcome: o } = await outcome(
-               gatedSources,
-               `##! experimental { persistence givens }
+         const { outcome: o } = await outcome(
+            `##! experimental { persistence givens }
 given: GROUPS :: string[]
 ${BASE}
 #(access_filter) region in $GROUPS
 #@ persist storage="lake" name="o_all"
 source: orders is orders_raw -> { select: * }
 `,
-            );
-            expect(o.plan?.refusedSources ?? {}).toEqual({});
-            expect(o.sourceEligibility.eligible).toHaveLength(1);
-            expect(o.sourceEligibility.gateKept).toEqual(
-               o.sourceEligibility.eligible,
-            );
-         }
+         );
+         expect(o.plan?.refusedSources ?? {}).toEqual({});
+         expect(o.sourceEligibility.eligible).toHaveLength(1);
+         expect(o.sourceEligibility.gateKept).toEqual(
+            o.sourceEligibility.eligible,
+         );
       },
       { timeout: 30000 },
    );

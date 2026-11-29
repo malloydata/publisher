@@ -20,8 +20,7 @@
  *   copy does not read, carry no served-copy judgement;
  * - a source two models hold, one of whose copies is off: `serves`, with
  *   that model in `notServedIn`;
- * - a package that serves every table, a stale table, and
- *   `PERSIST_STORAGE_MODE` write-only and off.
+ * - a package that serves every table, and a stale table.
  *
  * Every verdict agrees with the `served-copy-not-served` warnings (one
  * compile of record) and with where each query is answered from; a served
@@ -163,7 +162,6 @@ type Query = { model: string; query: string };
 function scenario(
    files: Record<string, string>,
    queries: Record<string, Query>,
-   storageMode = "on",
 ) {
    const state: {
       fixture?: LoadedFixture;
@@ -173,11 +171,7 @@ function scenario(
    let restore: () => void;
    let loader: Awaited<ReturnType<typeof loadFixture>> | undefined;
    beforeAll(async () => {
-      restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: storageMode,
-         },
-      }).restore;
+      restore = installSettings({ env: {} }).restore;
       await freshLoadPool();
       loader = await loadFixture({ ...files, ...DATA });
       for (const [name, q] of Object.entries(queries)) {
@@ -506,29 +500,6 @@ describe("a package that serves every table, then one gone stale", () => {
       expect(answer(stale).rows).toBe(answer(s.live.acc_db).rows);
    });
 });
-
-for (const mode of ["write-only", "off"] as const) {
-   describe(`PERSIST_STORAGE_MODE=${mode}`, () => {
-      const s = scenario({ "m.malloy": SERVED }, SERVED_QUERIES, mode);
-
-      it("says storage_mode for the storage table, and serves the database one", () => {
-         expect(verdict(s.fixture, "acc_lake")).toMatchObject({
-            verdict: "live",
-            reason: "storage_mode",
-         });
-         expect(verdict(s.fixture, "acc_lake").notServedIn).toBeUndefined();
-         expect(verdict(s.fixture, "acc_db")).toMatchObject({
-            verdict: "serves",
-         });
-         expect(verdict(s.fixture, "acc_db").notServedIn).toBeUndefined();
-         expect(answer(s.served.acc_db).servedBy).toBe("materialized");
-         expect(answer(s.served.acc_lake).servedBy).toBe("live");
-         for (const name of Object.keys(SERVED_QUERIES)) {
-            expect(answer(s.served[name]).rows).toBe(answer(s.live[name]).rows);
-         }
-      });
-   });
-}
 
 // A database table, a storage table and a `#(materialize)` one, rebound by
 // hand so the verdicts can be read the moment a bind's commit returns.

@@ -85,7 +85,7 @@ for (const shape of SHAPES) {
 
       beforeAll(async () => {
          restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on" },
+            env: {},
          }).restore;
          await freshLoadPool();
          loader = await loadFixture({
@@ -185,7 +185,6 @@ for (const lake of ["duckdb", "parquet"] as const) {
       beforeAll(async () => {
          restore = installSettings({
             env: {
-               PERSIST_STORAGE_MODE: "on",
                // The Parquet lake's warehouse attaches with setupSQL.
                PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
             },

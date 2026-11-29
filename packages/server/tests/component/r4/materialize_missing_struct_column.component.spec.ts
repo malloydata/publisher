@@ -23,10 +23,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { AccessDeniedError } from "../../../src/errors";
-import {
-   installSettings,
-   useMaterializationOn,
-} from "../../../src/test_helpers/settings_env";
+import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -81,7 +78,6 @@ async function failure(run: () => Promise<unknown>): Promise<unknown> {
 
 describe("F-07: a #(materialize) storage= table missing a declared struct column", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": MODEL },
@@ -223,105 +219,97 @@ source: by_os is duckdb.table('ex') extend {
 }
 `;
 
-describe.each([true, false])(
-   "F-07, struct gates (gated serving %p): the same gate and givens over struct fields on both paths",
-   (gatedServing) => {
-      let fixture: R4Fixture;
-      let restore: () => void;
-      beforeAll(async () => {
-         restore = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-               ...(gatedServing
-                  ? { PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" }
-                  : {}),
-            },
-         }).restore;
-         fixture = await buildScenario({
-            files: { "m.malloy": GATED_MODEL },
-            seedSql: SEED,
-            materialize: true,
+describe("F-07, struct gates: the same gate and givens over struct fields on both paths", () => {
+   let fixture: R4Fixture;
+   let restore: () => void;
+   beforeAll(async () => {
+      restore = installSettings({
+         env: {},
+      }).restore;
+      fixture = await buildScenario({
+         files: { "m.malloy": GATED_MODEL },
+         seedSql: SEED,
+         materialize: true,
+      });
+      // The gate's struct is stored; another struct is missing.
+      await dropColumn(fixture, "gated", "params");
+   }, 120_000);
+   afterAll(async () => {
+      restore();
+      await disposeScenarios();
+   });
+
+   it("re-roots both sources", async () => {
+      expect(await fixture.servedCopyProblems()).toEqual([]);
+   });
+
+   it("scopes each caller to its own rows from the table, by a struct field", async () => {
+      for (const [org, n] of [
+         ["acme", 2],
+         ["globex", 2],
+      ] as const) {
+         const run = await fixture.run({
+            name: org,
+            malloy:
+               "run: gated -> { group_by: device.os; aggregate: n, total is amount.sum(); order_by: os }",
+            givens: { ORG: org },
          });
-         // The gate's struct is stored; another struct is missing.
-         await dropColumn(fixture, "gated", "params");
-      }, 120_000);
-      afterAll(async () => {
-         restore();
-         await disposeScenarios();
-      });
+         expect(rowDifference(run.live, run.served)).toBeUndefined();
+         expect(run.served.reduce((t, r) => t + Number(r.n), 0)).toBe(n);
+         expect(run.servedFrom).toBe(null);
+      }
+   });
 
-      it("re-roots both sources", async () => {
-         expect(await fixture.servedCopyProblems()).toEqual([]);
+   it("answers a caller's query reading the missing struct live, under the caller's gate", async () => {
+      const malloy =
+         "run: gated -> { group_by: t is params.tags.each; aggregate: c is count(); order_by: t }";
+      const acme = await fixture.run({
+         name: "acme",
+         malloy,
+         givens: { ORG: "acme" },
+         expectLive: true,
       });
+      expect(rowDifference(acme.live, acme.served)).toBeUndefined();
+      expect(acme.served).toEqual([
+         { t: "x", c: 1 },
+         { t: "y", c: 2 },
+      ]);
+      expect(acme.servedFrom).not.toBe("storage");
+   });
 
-      it("scopes each caller to its own rows from the table, by a struct field", async () => {
-         for (const [org, n] of [
-            ["acme", 2],
-            ["globex", 2],
-         ] as const) {
-            const run = await fixture.run({
-               name: org,
-               malloy:
-                  "run: gated -> { group_by: device.os; aggregate: n, total is amount.sum(); order_by: os }",
-               givens: { ORG: org },
-            });
-            expect(rowDifference(run.live, run.served)).toBeUndefined();
-            expect(run.served.reduce((t, r) => t + Number(r.n), 0)).toBe(n);
-            expect(run.servedFrom).toBe(gatedServing ? "storage" : null);
-         }
-      });
-
-      it("answers a caller's query reading the missing struct live, under the caller's gate", async () => {
-         const malloy =
-            "run: gated -> { group_by: t is params.tags.each; aggregate: c is count(); order_by: t }";
-         const acme = await fixture.run({
-            name: "acme",
-            malloy,
-            givens: { ORG: "acme" },
-            expectLive: true,
+   it("serves a view whose given filters a struct field from the table, equal to live", async () => {
+      for (const [os, n] of [
+         ["ios", 1],
+         ["android", 1],
+         ["mac", 1],
+      ] as const) {
+         const run = await fixture.run({
+            name: os,
+            malloy: "run: by_os -> for_os",
+            givens: { OS: os },
          });
-         expect(rowDifference(acme.live, acme.served)).toBeUndefined();
-         expect(acme.served).toEqual([
-            { t: "x", c: 1 },
-            { t: "y", c: 2 },
-         ]);
-         expect(acme.servedFrom).not.toBe("storage");
-      });
+         expect(rowDifference(run.live, run.served)).toBeUndefined();
+         expect(run.served).toEqual([{ n }]);
+         expect(run.servedFrom).toBe("storage");
+      }
+   });
 
-      it("serves a view whose given filters a struct field from the table, equal to live", async () => {
-         for (const [os, n] of [
-            ["ios", 1],
-            ["android", 1],
-            ["mac", 1],
-         ] as const) {
-            const run = await fixture.run({
-               name: os,
-               malloy: "run: by_os -> for_os",
-               givens: { OS: os },
-            });
-            expect(rowDifference(run.live, run.served)).toBeUndefined();
-            expect(run.served).toEqual([{ n }]);
-            expect(run.servedFrom).toBe("storage");
-         }
-      });
-
-      it.each([
-         "run: gated -> { aggregate: n }",
-         "run: gated -> { select: id, acct }",
-         "run: gated -> { select: id, params }",
-      ])(
-         "refuses a caller with no given, from the table as live: %s",
-         async (malloy) => {
-            fixture.setBindings([]);
-            const live = await failure(() => fixture.runAsIs(malloy));
-            expect(live).toBeInstanceOf(AccessDeniedError);
-            fixture.setBindings(fixture.bindings);
-            const served = await failure(() => fixture.runAsIs(malloy));
-            expect(served).toBeInstanceOf(AccessDeniedError);
-         },
-      );
-   },
-);
+   it.each([
+      "run: gated -> { aggregate: n }",
+      "run: gated -> { select: id, acct }",
+      "run: gated -> { select: id, params }",
+   ])(
+      "refuses a caller with no given, from the table as live: %s",
+      async (malloy) => {
+         fixture.setBindings([]);
+         const live = await failure(() => fixture.runAsIs(malloy));
+         expect(live).toBeInstanceOf(AccessDeniedError);
+         fixture.setBindings(fixture.bindings);
+         const served = await failure(() => fixture.runAsIs(malloy));
+         expect(served).toBeInstanceOf(AccessDeniedError);
+      },
+   );
+});
 
 const DATABASE_MODEL = `#(materialize)
 source: db_s is duckdb.table('ex') extend {
@@ -332,7 +320,6 @@ source: db_s is duckdb.table('ex') extend {
 
 describe("F-07: a database #(materialize) table with its struct columns", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": DATABASE_MODEL },
