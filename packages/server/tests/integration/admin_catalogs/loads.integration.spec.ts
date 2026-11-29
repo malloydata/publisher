@@ -2840,19 +2840,37 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                await until("the first load's lock to go", async () => {
                   return (await lockHolders()) === 0;
                });
-               const retry = await admin.loadTable(
-                  CATALOG,
-                  "s",
-                  table,
-                  body([more]),
-                  key,
-               );
+               // The retry's own fence ending the first load's backend is what keeps its held COMMIT from landing.
+               const endedAt: number[] = [];
+               const warn = spyOn(logger, "warn");
+               warn.mockImplementation(((message: string, meta?: unknown) => {
+                  if (
+                     message === "Ended an earlier load's catalog connection" &&
+                     (meta as { ended: number }).ended >= 1
+                  ) {
+                     endedAt.push(Date.now());
+                  }
+                  return logger;
+               }) as never);
+               let retry;
+               try {
+                  retry = await admin.loadTable(
+                     CATALOG,
+                     "s",
+                     table,
+                     body([more]),
+                     key,
+                  );
+               } finally {
+                  warn.mockRestore();
+               }
                expect(retry).toMatchObject({
                   created: true,
                   load: { rowsInserted: 2 },
                });
-               // The retry finished before the held COMMIT could reach Postgres.
-               expect(Date.now()).toBeLessThan(firedAt + HOLD_MS);
+               // Ended before the held COMMIT could reach Postgres.
+               expect(endedAt).toHaveLength(1);
+               expect(endedAt[0]).toBeLessThan(firedAt + HOLD_MS);
                const { stdout } = await first.closed;
                expect(stdout).toMatch(/^FAILED /m);
                await sleep(Math.max(0, firedAt + HOLD_MS + 1500 - Date.now()));

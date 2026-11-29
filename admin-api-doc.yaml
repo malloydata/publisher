@@ -644,15 +644,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-        "503":
-          description: No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or another load of this table or on this server is running, or an earlier load's catalog connection has not ended (`LOAD_BUSY`); the load was refused, not queued, so retry
+        "424":
+          description: |
+            Files the table needs are missing from storage (`LOAD_FILES_LOST`; DuckLake issue 1985 deletes a commit's files when its reply is lost), so reads of the table fail and so does every load of it. `detail` is a `FilesLostDetail` when the load that committed is known. Rebuild the table: `DELETE` it and load it again from its sources; a retry doesn't cure it
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-        "424":
-          description: |
-            Files the table needs are missing from storage (`LOAD_FILES_LOST`; DuckLake issue 1985 deletes a commit's files when its reply is lost), so reads of the table fail and so does every load of it. `detail` is a `FilesLostDetail` when the load that committed is known. Rebuild the table: `DELETE` it and load it again from its sources; a retry doesn't cure it
+        "503":
+          description: No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or another load of this table or on this server is running, or an earlier load's catalog connection has not ended (`LOAD_BUSY`); the load was refused, not queued, so retry
           content:
             application/json:
               schema:

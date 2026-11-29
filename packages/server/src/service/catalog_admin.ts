@@ -2188,14 +2188,17 @@ export async function readFilesSince(
    const nextFileId = (snapshot: number) =>
       `COALESCE((SELECT next_file_id FROM ${meta}.ducklake_snapshot WHERE snapshot_id = ` +
       `(SELECT MAX(snapshot_id) FROM ${meta}.ducklake_snapshot WHERE snapshot_id <= ${snapshot})), 0)`;
-   const live = (idColumn: string, from: string) =>
+   // A delete file of an ended data file keeps no end_snapshot but is never read, and `ducklake_list_files` no longer lists it.
+   const readByLiveData = `data_file_id IN (SELECT data_file_id FROM ${meta}.ducklake_data_file WHERE end_snapshot IS NULL)`;
+   const live = (idColumn: string, from: string, extra = "") =>
       `SELECT ${idColumn} AS id, path FROM ${meta}.${from} ` +
       `WHERE table_id = ${liveTable} AND end_snapshot IS NULL AND ${idColumn} >= ${nextFileId(fromSnapshot)}` +
       (throughSnapshot === undefined
          ? ""
-         : ` AND ${idColumn} < ${nextFileId(throughSnapshot)}`);
+         : ` AND ${idColumn} < ${nextFileId(throughSnapshot)}`) +
+      extra;
    const found = await pg(
-      `${live("data_file_id", "ducklake_data_file")} UNION ALL ${live("delete_file_id", "ducklake_delete_file")} ORDER BY id`,
+      `${live("data_file_id", "ducklake_data_file")} UNION ALL ${live("delete_file_id", "ducklake_delete_file", ` AND ${readByLiveData}`)} ORDER BY id`,
    );
    return found.map((row) => ({ id: Number(row.id), path: String(row.path) }));
 }

@@ -1312,6 +1312,102 @@ describe("readFilesSince", () => {
       expect(found[0].path).toContain("-delete.parquet");
    });
 
+   describe("a later write that ends the data file an earlier load's delete file was written against", () => {
+      /** Whether A's window, as a replay checks it, still resolves against the table's live files. */
+      async function replayOfA(a: string[], b: string[]) {
+         const { session } = await attached();
+         await session.runSQL(
+            "INSERT INTO lake.s.t VALUES (1, 1), (2, 1), (3, 1)",
+         );
+         const before = await snapshot(session);
+         await inTransaction(session, a);
+         const afterA = await snapshot(session);
+         await inTransaction(session, b);
+         expect(await snapshot(session)).toBeGreaterThan(afterA);
+         // The premise: A's delete file is still marked live though its data file ended.
+         const stranded = await rows(
+            session,
+            `SELECT count(*) AS n FROM ${meta}.ducklake_delete_file d WHERE d.end_snapshot IS NULL AND d.data_file_id NOT IN (SELECT data_file_id FROM ${meta}.ducklake_data_file WHERE end_snapshot IS NULL)`,
+         );
+         expect(Number(stranded[0].n)).toBeGreaterThan(0);
+         const files = await since(session, before, "t", afterA);
+         return tableLoad.checkTableFiles(session, {
+            destinationName: "lake",
+            schemaName: "s",
+            tableName: "t",
+            files,
+         });
+      }
+      const inTransaction = async (
+         session: IsolatedSessionConnection,
+         statements: string[],
+      ) => {
+         await session.runSQL("BEGIN TRANSACTION");
+         for (const statement of statements) await session.runSQL(statement);
+         await session.runSQL("COMMIT");
+      };
+
+      it("is present for a delete and re-insert, whose delete file is no longer listed", async () => {
+         expect(
+            await replayOfA(
+               [
+                  "DELETE FROM lake.s.t WHERE id = 1",
+                  "INSERT INTO lake.s.t VALUES (1, 2)",
+               ],
+               [
+                  "DELETE FROM lake.s.t WHERE id IN (2, 3)",
+                  "INSERT INTO lake.s.t VALUES (2, 2), (3, 2)",
+               ],
+            ),
+         ).toBe("present");
+      });
+
+      it("is present for a plain UPDATE that removes the data file's last live row", async () => {
+         expect(
+            await replayOfA(
+               ["UPDATE lake.s.t SET p = 2 WHERE id = 1"],
+               ["UPDATE lake.s.t SET p = 2 WHERE id IN (2, 3)"],
+            ),
+         ).toBe("present");
+      });
+   });
+
+   it("lists only files the table's live file list resolves, through inserts, deletes, updates, a compaction and a flush", async () => {
+      const { session } = await attached(100);
+      const statements = [
+         "INSERT INTO lake.s.t VALUES (1, 1), (2, 1), (3, 1)",
+         "CALL ducklake_flush_inlined_data('lake', schema_name => 's', table_name => 't')",
+         "INSERT INTO lake.s.t VALUES (4, 1)",
+         "CALL ducklake_flush_inlined_data('lake', schema_name => 's', table_name => 't')",
+         "DELETE FROM lake.s.t WHERE id = 1",
+         "UPDATE lake.s.t SET p = 2 WHERE id = 2",
+         "DELETE FROM lake.s.t WHERE id IN (2, 3)",
+         "INSERT INTO lake.s.t VALUES (5, 1)",
+         "CALL ducklake_flush_inlined_data('lake', schema_name => 's', table_name => 't')",
+         "CALL ducklake_merge_adjacent_files('lake', 't', schema => 's')",
+         "DELETE FROM lake.s.t WHERE id = 4",
+      ];
+      for (const statement of statements) {
+         await session.runSQL(statement);
+         const found = await since(session, 0);
+         const listed = (
+            await rows(
+               session,
+               `SELECT unnest([data_file, delete_file]) AS p FROM ducklake_list_files('lake', 't', schema => 's')`,
+            )
+         ).map((r) => String(r.p));
+         for (const file of found) {
+            expect([
+               statement,
+               file.path,
+               listed.some(
+                  (p) => p === file.path || p.endsWith(`/${file.path}`),
+               ),
+            ]).toEqual([statement, file.path, true]);
+         }
+      }
+   });
+
    it("lists a flushed file though it carries the earlier inlined rows' snapshot", async () => {
       const { session } = await attached(100);
       await session.runSQL("INSERT INTO lake.s.t VALUES (1, 1)");
