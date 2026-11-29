@@ -2020,7 +2020,7 @@ export const CONTRACT: Record<string, Case[]> = {
       {
          name: "not a URL",
          env: { ...KEY, EMBEDDING_API_BASE: "not a url" },
-         expect: fails("EMBEDDING_API_BASE"),
+         expect: fails("PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL"),
       },
       {
          name: "a rejected retrieval block's base URL is not used",

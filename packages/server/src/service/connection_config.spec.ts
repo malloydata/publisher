@@ -1890,7 +1890,7 @@ describe("assembleEnvironmentConnections — duckdb setupSQL", () => {
       expect(() =>
          assembleEnvironmentConnections([withSetupSQL()], "/tmp/env"),
       ).toThrow(
-         /setupSQL is not allowed on DuckDB connection "my_duckdb" when EXTENSION_FETCH_POLICY is "local-only"/i,
+         /setupSQL is not allowed on DuckDB connection "my_duckdb" when PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY is "local-only"/i,
       );
    });
 
