@@ -4,7 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import {
    buildServedCopy,
-   hiddenInclude,
+   accessInclude,
    SERVED_COPY_ACCESS_FLAG,
    declarationSpans,
    declaredBaseName,
@@ -850,7 +850,7 @@ describe("hidden stored columns (P3)", () => {
    });
 
    it("writes nothing, and the plain flag, when no stored column is hidden", () => {
-      expect(hiddenInclude([{ name: "a", type: "DOUBLE" }])).toBe("");
+      expect(accessInclude([{ name: "a" }])).toBe("");
       const copy = buildServedCopy(
          [reroot(text, "orders", { storedDimensions: [] })],
          () => text,
@@ -1031,11 +1031,9 @@ describe("hidden stored columns (P3)", () => {
    });
 
    it("quotes a hidden name that needs it", () => {
-      expect(
-         hiddenInclude([
-            { name: "source", type: "VARCHAR", access: "internal" },
-         ]),
-      ).toBe(" include { public: *; internal: `source` }");
+      expect(accessInclude([{ name: "source", access: "internal" }])).toBe(
+         " include { public: *; internal: `source` }",
+      );
    });
 });
 

@@ -747,7 +747,7 @@ Everything you need is on the package status and the logs:
 - Metrics (OpenTelemetry, under the `publisher` meter):
   - `publisher_query_route_total{leg,outcome,reason}` — one count per serving
     leg the router considered for a query: `leg` is `view`, `query`, `rollup`,
-    `materialized` (the served copy, which reads both `storage=` and database
+    `served` (the served copy, which reads both `storage=` and database
     tables) or `live`; `outcome` is `used`, `skipped` or `fallback`; `reason` is
     `NONE` when used, else the path report's skip reason (`NOT_BUILT`,
     `NOT_SERVED`, `OPTED_OUT`, `MISSING_FIELD`, `SHAPE_MISMATCH`,
@@ -763,9 +763,8 @@ Everything you need is on the package status and the logs:
   - `publisher_storage_chained_build_total{outcome=parent_reuse|strict_refused|infra_failure}`
     — for a chained source, whether it built by reading its parent's stored table
     (`parent_reuse`) or was refused because no build over its stored upstreams
-    exists (`strict_refused`); it never recomputes them from raw. The former
-    `inline_fallback` and `strict_shape_fallback` values are retained but no
-    longer produced. `infra_failure` is a destination that
+    exists (`strict_refused`); it never recomputes them from raw.
+    `infra_failure` is a destination that
     was unreachable, kept distinct from the shape limits so a store outage is not
     read as an un-carriable query.
   - `malloy_model_query_duration` carries `malloy.model.query.served_from`,

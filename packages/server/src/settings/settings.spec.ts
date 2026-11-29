@@ -715,6 +715,33 @@ describe("flags", () => {
          },
       );
    });
+
+   it("lets a later --no- turn off a switch an earlier flag turned on", () => {
+      // A scaffolded workspace's `npm start` passes --materialize-simulate,
+      // and its documented opt-out is `npm start -- --no-materialize-simulate`,
+      // which npm appends after it: the last flag wins.
+      withSettings(
+         {
+            argv: [
+               "--watch-env",
+               "default",
+               "--materialize-simulate",
+               "--no-materialize-simulate",
+            ],
+         },
+         () => {
+            expect(settings.get("materialize.simulate")).toBe(false);
+         },
+      );
+      withSettings(
+         {
+            argv: ["--no-materialize-simulate", "--materialize-simulate"],
+         },
+         () => {
+            expect(settings.get("materialize.simulate")).toBe(true);
+         },
+      );
+   });
 });
 
 describe("worker threads", () => {

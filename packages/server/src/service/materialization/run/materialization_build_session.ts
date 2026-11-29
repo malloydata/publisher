@@ -69,7 +69,6 @@ import {
    containsStatementSeparator,
 } from "../../single_select";
 import { fakedCollations } from "./column_contract_capture";
-import { fromSubselect } from "../subselect";
 import {
    type BuildCastOptions,
    canonicalRenames,
@@ -105,7 +104,6 @@ import { managedSearchPathSql } from "../../dialects/ducklake";
 import { showAliasAsConnection } from "../../dialects/postgres";
 import { serializeSQL } from "../../single_select";
 import { fileOutsideScope } from "../../same_catalog_tables";
-import type { PartitionKey } from "../../dialects/ducklake_catalog";
 import {
    connectionDialectOf,
    federateSourceForPassthrough,
@@ -168,26 +166,6 @@ export function wrapPassthrough(
       );
    }
    return passthrough.wrap(handle, innerSQL);
-}
-
-/**
- * The SELECT a partitioned insert reads, ordered by `expressions`.
- *
- * DuckDB's partitioned COPY (what a DuckLake insert into a laid-out table
- * plans) charges each appender one vector per column for every partition it
- * has met, before flushing any. Rows in partition order keep that set at one or
- * two partitions; interleaved rows bring in every partition within a few
- * chunks, and a wide, many-partition insert then exceeds `memory_limit` at any
- * flush threshold. Wrapped as a subselect so the SELECT is not parsed.
- */
-function orderByExpressions(
-   selectSQL: string,
-   expressions: readonly string[],
-): string {
-   if (expressions.length === 0) {
-      return selectSQL;
-   }
-   return `SELECT * ${fromSubselect(selectSQL, "partitioned_build")} ORDER BY ${expressions.join(", ")}`;
 }
 
 /**
@@ -905,7 +883,7 @@ export async function assertSingleSelect(sql: string): Promise<void> {
 /**
  * Confine a destination session to `allow` and the paths its setup recorded
  * (duckdb_lockdown.ts). The configuration is left unlocked: a build sets
- * per-step options (threads around a partitioned write, a search path).
+ * per-step options (a search path).
  */
 export async function lockDownDestinationSession(
    session: DuckDBConnection,
@@ -1196,8 +1174,6 @@ export async function buildSourceIntoStorage(params: {
     * Absent for a non-incremental source, which always builds in full.
     */
    incremental?: StorageIncrementalRefresh;
-   /** See StorageBuildRequest.replacesView. */
-   replacesView?: string[];
    /** The run's cancel signal: interrupts the build's session on abort. */
    signal?: AbortSignal;
    /**
@@ -1248,7 +1224,7 @@ export async function buildSourceIntoStorage(params: {
             // Setup done (the destination attached, the source federated):
             // confine the session to them (duckdb_lockdown.ts). The
             // configuration is left unlocked because the build itself sets
-            // per-step options (threads around a partitioned write); no caller
+            // per-step options; no caller
             // or author SQL runs in DuckDB here, as the build's SQL runs in the
             // source warehouse through the passthrough.
             await lockDownDestinationSession(
@@ -1383,9 +1359,6 @@ async function buildOnFederatedSession(
             captured,
             sourceType,
             ...(recast?.described ? { described: recast.described } : {}),
-            ...(params.replacesView
-               ? { replacesView: params.replacesView }
-               : {}),
          },
       );
    } finally {
@@ -1458,7 +1431,6 @@ async function buildSameCatalogIntoStorage(params: {
    declaredColumns?: readonly DeclaredColumn[];
    castOptions?: BuildCastOptions;
    environmentPath: string;
-   replacesView?: string[];
 }): Promise<StorageBuildResult> {
    const { destinationName, destinationConnection, physicalTableName } = params;
    const alias = params.sourceConnection.name || destinationName;
@@ -1494,9 +1466,6 @@ async function buildSameCatalogIntoStorage(params: {
             { columns: params.declaredColumns ?? [], ...params.castOptions },
             {
                captured,
-               ...(params.replacesView
-                  ? { replacesView: params.replacesView }
-                  : {}),
                // A managed connection reads only its scope; the destination's
                // credential reads the whole catalog. An unmanaged one reads the
                // whole catalog itself, so its views and files have no scope to
@@ -1919,8 +1888,6 @@ export async function buildDownstreamIntoStorage(params: {
    /** Logical, unquoted physical table path for the downstream's own table. */
    physicalTableName: string;
    environmentPath: string;
-   /** See StorageBuildRequest.replacesView. */
-   replacesView?: string[];
    /**
     * Other destinations the build reads (an extension's parent in another
     * destination), each attached read-only under its own name.
@@ -2045,8 +2012,6 @@ export async function buildProjectionIntoStorage(params: {
    /** Logical, unquoted physical table path for the downstream's own table. */
    physicalTableName: string;
    environmentPath: string;
-   /** See StorageBuildRequest.replacesView. */
-   replacesView?: string[];
 }): Promise<StorageBuildResult> {
    const { destinationName, destinationConnection, environmentPath } = params;
    return withDestinationSession(
@@ -2071,7 +2036,6 @@ async function writeStackedTable(
       destinationName: string;
       destinationConnection: ApiConnection;
       physicalTableName: string;
-      replacesView?: string[];
    },
    sql: string,
    downstream: PersistSource,
@@ -2096,7 +2060,6 @@ async function writeStackedTable(
       { columns: casts.declaredColumns, ...casts.castOptions },
       {
          captured,
-         ...(params.replacesView ? { replacesView: params.replacesView } : {}),
       },
    );
    return {
@@ -2467,13 +2430,7 @@ export async function createTableAndDescribe(
    selectSQL: string,
    options: {
       /**
-       * Statements that drop this package's own leftover `name=` view at the
-       * name, run first in the same transaction, so a failure leaves the view
-       * (leftover_name_views.ts).
-       */
-      replacesView?: string[];
-      /**
-       * Run first in the same transaction, after `replacesView`: what it
+       * Run first in the same transaction: what it
        * reads of the catalog is the snapshot the CREATE reads. It throws to
        * refuse the build, which rolls back.
        */
@@ -2497,9 +2454,6 @@ export async function createTableAndDescribe(
    // CREATE OR REPLACE committed would delete the name the previous manifest
    // serves from.
    return await inTransaction(session, quotedTablePath, async () => {
-      for (const sql of options.replacesView ?? []) {
-         await session.runSQL(sql);
-      }
       await options.beforeCreate?.();
       await session.runSQL(
          `CREATE OR REPLACE TABLE ${quotedTablePath} AS (${selectSQL})`,
@@ -2522,127 +2476,6 @@ export async function createTableAndDescribe(
       }
       return described;
    });
-}
-
-const TIME_TRANSFORMS = new Set(["year", "month", "day", "hour"]);
-const BUCKET_TRANSFORM = /^bucket\((\d+)\)$/;
-
-/**
- * A partition key as `ALTER TABLE … SET PARTITIONED BY` takes it, from the
- * transform DuckLake records for it. A transform outside the ones DuckLake
- * defines is refused rather than written as some other layout.
- */
-export function partitionKeySql(key: PartitionKey): string {
-   const column = quoteIdentifier(key.column, STORAGE_DIALECT);
-   if (key.transform === "identity") return column;
-   if (TIME_TRANSFORMS.has(key.transform)) return `${key.transform}(${column})`;
-   const bucket = BUCKET_TRANSFORM.exec(key.transform);
-   if (bucket) return `bucket(${Number(bucket[1])}, ${column})`;
-   throw new BadRequestError(
-      `Partition transform '${key.transform}' on column '${key.column}' is not one ` +
-         "DuckLake defines (identity, year, month, day, hour, bucket(N)), so the " +
-         "table cannot be written with that layout.",
-   );
-}
-
-/**
- * The ORDER BY terms that bring a partitioned insert's rows in partition order:
- * each key as DuckLake partitions on it (`year("day")`, not `"day"`, so a year's
- * categories are not interleaved across its days), then each transformed key's
- * own column, so a time partition's rows also arrive in time order. Each term
- * once, in key order.
- *
- * A `bucket(N)` key cannot be ordered by: DuckDB has no scalar `bucket`, only
- * the partition transform. It orders by its column, which does not group a
- * bucket's rows, so on a bucketed key the appender can meet every bucket at
- * once and the memory bound the order exists for does not hold for that key.
- */
-export function partitionOrderSql(keys: readonly PartitionKey[]): string[] {
-   const terms: string[] = [];
-   const add = (term: string) => {
-      if (!terms.includes(term)) terms.push(term);
-   };
-   for (const key of keys) {
-      if (!BUCKET_TRANSFORM.test(key.transform)) add(partitionKeySql(key));
-   }
-   for (const key of keys) {
-      if (key.transform !== "identity") {
-         add(quoteIdentifier(key.column, STORAGE_DIALECT));
-      }
-   }
-   return terms;
-}
-
-/**
- * Rows the appender buffers before a partitioned copy flushes them to the
- * partition files (DuckDB's `partitioned_write_flush_threshold`, whose own
- * default is 524,288). Measured at a `768MB` memory limit on 122 columns, 616k
- * rows, 308 partitions: ordered rows on one thread complete at this value and
- * fail at DuckDB's default.
- */
-const PARTITIONED_WRITE_FLUSH_THRESHOLD = 8192;
-
-/**
- * Create `quotedTablePath` empty, lay it out by `keys`, and fill it from
- * `selectSQL`, all in ONE transaction. Used only by the admin API's copy of a
- * partitioned table (`copyStorageTable`), which keeps the source table's
- * layout; a build writes every table unpartitioned.
- *
- * Create-empty / lay out / insert because DuckLake applies a layout only to files
- * written after it is set. Run bare, `WITH NO DATA` would hold zero rows until
- * the INSERT lands, and a failed INSERT would lose the previous table; a
- * ROLLBACK keeps it.
- *
- * The layout only means something because the session disabled inlining
- * (`ducklake_default_data_inlining_row_limit=0`); inlined rows have no files.
- *
- * Memory is bounded three ways, which only work together: the insert reads its
- * rows in partition order ({@link orderByExpressions}), on one thread, at a
- * low flush threshold ({@link PARTITIONED_WRITE_FLUSH_THRESHOLD}).
- */
-export async function writePartitionedTable(
-   session: IsolatedSessionConnection,
-   params: {
-      quotedTablePath: string;
-      selectSQL: string;
-      keys: readonly PartitionKey[];
-      createStatement: "CREATE TABLE" | "CREATE OR REPLACE TABLE";
-   },
-): Promise<void> {
-   const { quotedTablePath, selectSQL, keys } = params;
-   const layout = keys.map(partitionKeySql).join(", ");
-   const order = partitionOrderSql(keys);
-   // The session is this copy's own instance, so the setting reaches nothing
-   // else.
-   await session.runSQL(
-      `SET partitioned_write_flush_threshold = ${PARTITIONED_WRITE_FLUSH_THRESHOLD}`,
-   );
-   // One appender: a sorted result is read in parallel, so with several
-   // threads each meets every partition again and the insert runs out of
-   // memory. `SET threads` is NOT transactional, so the RESET in the finally is
-   // what restores it after a rollback.
-   await session.runSQL("SET threads = 1");
-   try {
-      await inTransaction(session, quotedTablePath, async () => {
-         await session.runSQL(
-            `${params.createStatement} ${quotedTablePath} AS (${selectSQL}) WITH NO DATA`,
-         );
-         await session.runSQL(
-            `ALTER TABLE ${quotedTablePath} SET PARTITIONED BY (${layout})`,
-         );
-         await session.runSQL(
-            `INSERT INTO ${quotedTablePath} (${orderByExpressions(selectSQL, order)})`,
-         );
-      });
-   } finally {
-      // Best-effort: the session is disposed with the copy, so a stuck setting
-      // dies with it.
-      try {
-         await session.runSQL("RESET threads");
-      } catch {
-         // see above
-      }
-   }
 }
 
 /** A COMMIT that failed with its outcome unknown: the catalog database may have committed it before the reply was lost. */

@@ -305,11 +305,22 @@ const BIND_HOST = "127.0.0.1";
  */
 export const SERVER_VERSION = "0.0.250";
 
+/**
+ * The workspace's own boot. `--materialize-simulate` beside `--watch-env` makes
+ * `npm start` an authoring server: every materialized source of the watched
+ * package is planned, its build simulated and bound, and its queries answered
+ * live, so an author sees each plan, verdict and path report before publishing,
+ * with no table written (docs/materialization.md#simulated-materialization).
+ * The server refuses simulation without a watched environment, which this
+ * command always carries. A pinned server older than the setting reads the
+ * flag as unknown, warns, and boots as before, so the flag is safe on every pin.
+ * `npm start -- --no-materialize-simulate` turns it off: the last flag wins.
+ */
 function startCommandFor(envName: string): string {
    return (
       `npx -y @malloy-publisher/server@${SERVER_VERSION} --server_root . ` +
       `--config ./publisher.config.json --host ${BIND_HOST} ` +
-      `--watch-env ${envName}`
+      `--watch-env ${envName} --materialize-simulate`
    );
 }
 
@@ -1308,8 +1319,12 @@ const GENERATED_FLAGS: Record<
    "--watch-env": (value, envName) => value === envName,
 };
 
-/** Flags that take no value in a generated boot. */
-const GENERATED_BOOLEAN_FLAGS = new Set(["--init"]);
+/**
+ * Flags that take no value in a generated boot. Neither is required:
+ * `--materialize-simulate` is absent from a workspace generated before it was
+ * written, which is still a boot this tool wrote.
+ */
+const GENERATED_BOOLEAN_FLAGS = new Set(["--init", "--materialize-simulate"]);
 
 /**
  * Whether the script is, token for token, a boot this tool could have written:

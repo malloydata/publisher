@@ -28,7 +28,7 @@
 import { isUnkeyable } from "./addressing";
 import { sourceDefOf } from "../../governance/ir/compiled_model";
 import type { PersistSource } from "@malloydata/malloy";
-import { DEPLOYED_GATE_SWITCHES, tableKeepsGates } from "../domain/gate_policy";
+import { tableKeepsGates } from "../domain/gate_policy";
 import {
    gateRefusalReason,
    type GateRefusalReason,
@@ -458,20 +458,17 @@ export function assertDatabasePersistNotAuthorizeGated(
    // serving grafts exactly what a live query would.
    if (
       origin === "persist" &&
-      tableKeepsGates(
-         {
-            kind: "persist",
-            tier: "database",
-            declaredByPersist: true,
-            gate: {
-               rowLevel: gateOutcome?.classification === "row_level",
-               attributed: gateOutcome?.attributed === true,
-               // Refused above, with its own message.
-               inheritedRowFilter: false,
-            },
+      tableKeepsGates({
+         kind: "persist",
+         tier: "database",
+         declaredByPersist: true,
+         gate: {
+            rowLevel: gateOutcome?.classification === "row_level",
+            attributed: gateOutcome?.attributed === true,
+            // Refused above, with its own message.
+            inheritedRowFilter: false,
          },
-         DEPLOYED_GATE_SWITCHES,
-      )
+      })
    ) {
       return;
    }
@@ -865,26 +862,25 @@ export function gateEnforcedAtRead(
       // A v1 `#@ persist` source, asked only as `storage=`. A persisted
       // view's or query's build (its companion file) is not one.
       if (!storage || isPersistedResultSourceID(sourceID)) return false;
-      return tableKeepsGates(
-         { kind: "persist", tier: "storage", declaredByPersist: true, gate },
-         DEPLOYED_GATE_SWITCHES,
-      );
-   }
-   return tableKeepsGates(
-      {
-         kind: "materialize",
-         // Database only when neither the caller nor the plan says storage:
-         // Own-gate keeping admits a database table alone, so a doubt reads as
-         // storage.
-         tier:
-            !storage && materialized.persist?.storage === undefined
-               ? "database"
-               : "storage",
-         declaredByPersist: false,
+      return tableKeepsGates({
+         kind: "persist",
+         tier: "storage",
+         declaredByPersist: true,
          gate,
-      },
-      DEPLOYED_GATE_SWITCHES,
-   );
+      });
+   }
+   return tableKeepsGates({
+      kind: "materialize",
+      // Database only when neither the caller nor the plan says storage:
+      // Own-gate keeping admits a database table alone, so a doubt reads as
+      // storage.
+      tier:
+         !storage && materialized.persist?.storage === undefined
+            ? "database"
+            : "storage",
+      declaredByPersist: false,
+      gate,
+   });
 }
 
 /**
@@ -1191,13 +1187,12 @@ export function assertTierEligible(
       });
    }
    // A persisted view's or query's table over a gated source is read past
-   // the gate only by its own leg, which passes a gate only with gated
-   // sources on (the view leg; the query leg never), and they are off until
-   // a security review. Off, the table would be built and never read past
-   // the gate, so it is refused, on this tier as on `storage=`.
+   // the gate only by its own leg, which never passes a gate (the view leg,
+   // `legMayPassGate`; the query leg has no row). The table would be built
+   // and never read past the gate, so it is refused, on this tier as on
+   // `storage=`.
    if (
       isPersistedResultSourceID(source.sourceID) &&
-      !DEPLOYED_GATE_SWITCHES.gatedSources &&
       referencesAuthorize(source)
    ) {
       throw new MaterializationEligibilityError({

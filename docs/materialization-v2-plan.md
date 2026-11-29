@@ -202,7 +202,7 @@ Why generations need a Publisher half: an OSS server running the opt-in schedule
 | Crosses the boundary | What has to hold |
 | --- | --- |
 | Generated build sources on the build-plan wire | The wire maps each one back to the user's source name and file. The control plane keys anchors on (version, source name, model path) and runs its name-collision and container checks on those names, so generated names and in-memory model paths must not reach anchors, runs, cred or the app. |
-| The `name=` view | *Superseded 2026-11-15 (decision 44, #1757):* the view is removed. A one-shot cleanup (`run/leftover_name_views.ts`) drops a package's own leftover marked views when its tables are reclaimed. |
+| The `name=` view | *Superseded 2026-11-15 (decision 44, #1757):* the view is removed. A one-shot cleanup (`run/leftover_name_views.ts`) dropped a package's own leftover marked views when its tables were reclaimed; it was removed in the materialization quality pass, so such views are dropped by hand. |
 | The rolling-window delete | A new mutation. The incremental ledger records it. Not yet: the delete runs in the build's own transaction and shows in the step's statements, but the ledger column and wire field wait for a spec sync with the control plane (2026-11-12). |
 | New wire fields (`servedBy`, the skip reasons, the outcomes) | The spec sync lands in the same PR as the Publisher bump, because the generated clients are strict. |
 
