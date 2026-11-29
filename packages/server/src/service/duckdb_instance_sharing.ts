@@ -38,11 +38,18 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import * as fs from "fs";
 import * as path from "path";
 import { getDuckDBThreads } from "../config";
+import { ServiceUnavailableError } from "../errors";
+import { markUnrecoverable } from "../liveness";
 import { logger } from "../logger";
 import {
    bindDuckDBHandle,
    dbDuckDBBindingFieldsMatch,
+   deadInstanceClosed,
    hardCloseIfAwaitingHandle,
+   instanceOfHandle,
+   isDeadDuckDBInstance,
+   onDuckDBInstanceDead,
+   releaseDeadInstanceIfIdle,
 } from "./duckdb_hard_close";
 import {
    differsOnlyInLockedSetup,
@@ -89,6 +96,12 @@ interface OpenFile {
 
 const openFiles = new Map<string, OpenFile>();
 /**
+ * The dead instance of each file whose instance died of a fatal error. The
+ * file reopens only once that instance has closed: never a second open of one
+ * file.
+ */
+const deadFiles = new Map<string, ActiveDB>();
+/**
  * A first open of a file in flight. A second connection to the same file waits
  * for it rather than opening the file again: both would otherwise find no open
  * instance and each create one.
@@ -134,6 +147,38 @@ export class DuckDBInstanceSettingsChangedError extends Error {
             `supported, so the change applies after a restart.`,
       );
       this.name = "DuckDBInstanceSettingsChangedError";
+   }
+}
+
+/**
+ * Raised, retryable (503), while a file's invalidated instance is still
+ * draining: its file reopens once the last connection on it has closed.
+ */
+export class DuckDBInstanceDrainingError extends ServiceUnavailableError {
+   constructor(file: string) {
+      super(
+         `DuckDB database file "${file}" is closed after a fatal error, and ` +
+            `its connections are still draining. It reopens once they ` +
+            `finish: retry.`,
+      );
+      this.name = "DuckDBInstanceDrainingError";
+   }
+}
+
+/**
+ * Raised when a file's instance was invalidated by a fatal error and cannot be
+ * closed (a connection on it may hold a transaction), so the file cannot be
+ * opened again in this process.
+ */
+export class DuckDBInstanceInvalidatedError extends Error {
+   constructor(file: string) {
+      super(
+         `DuckDB database file "${file}" was invalidated by a fatal error ` +
+            `and cannot be closed while a transaction may be open on it. ` +
+            `Two instances of one file are not supported, so the server must ` +
+            `be restarted.`,
+      );
+      this.name = "DuckDBInstanceInvalidatedError";
    }
 }
 
@@ -217,6 +262,15 @@ export function installDuckDBInstanceSharing(): void {
       );
       return;
    }
+
+   // A dead instance leaves the share key and the open-files map at once, so
+   // the next open gets a fresh instance; a file waits for the dead one to close.
+   onDuckDBInstanceDead((dead) => {
+      for (const [file, open] of openFiles) {
+         if (open.activeDB === dead) deadFiles.set(file, open.activeDB);
+      }
+      dropAliases(dead as ActiveDB);
+   });
 
    // DuckDB starts one thread per core per instance, and a process holds many
    // instances: cap each pool unless the connection sets its own `threads`
@@ -378,7 +432,12 @@ export function installDuckDBInstanceSharing(): void {
             cached
                ? pinnedWhile(cached, () => init.call(this))
                : init.call(this)
-         ).then(() => bindHandle(this));
+         ).then(() =>
+            bindHandle(
+               this,
+               cached ?? DuckDBConnection.activeDBs[this.shareKey],
+            ),
+         );
       }
 
       const pending = pendingOpens.get(file);
@@ -389,6 +448,22 @@ export function installDuckDBInstanceSharing(): void {
             () => proto.init.call(this),
             () => proto.init.call(this),
          );
+      }
+
+      const dead = deadFiles.get(file);
+      if (dead) {
+         return closeOutcomeWithin(dead, lockedReopenWaitMs).then((outcome) => {
+            if (outcome === "closed") {
+               if (deadFiles.get(file) === dead) deadFiles.delete(file);
+               return proto.init.call(this);
+            }
+            if (outcome === "abandoned") {
+               this.setupError = new DuckDBInstanceInvalidatedError(file);
+               markUnrecoverable("file_instance");
+            } else {
+               this.setupError = new DuckDBInstanceDrainingError(file);
+            }
+         });
       }
 
       const instanceKey = instanceKeyOf(normalized);
@@ -430,9 +505,10 @@ export function installDuckDBInstanceSharing(): void {
             : init.call(this).then(() => true)
       ).then((live) => {
          if (!live) return;
-         bindHandle(this);
-         const activeDB = DuckDBConnection.activeDBs[this.shareKey];
-         if (activeDB && !this.setupError) {
+         const activeDB =
+            open?.activeDB ?? DuckDBConnection.activeDBs[this.shareKey];
+         bindHandle(this, activeDB);
+         if (activeDB && !this.setupError && !isDeadDuckDBInstance(activeDB)) {
             openFiles.set(file, { instanceKey, activeDB });
          }
       });
@@ -480,6 +556,15 @@ export function installDuckDBInstanceSharing(): void {
    };
 
    proto.detachInstance = function (this: DuckDBConnectionInternals): void {
+      const handle = this.connection;
+      // A repeat close has nothing to detach, and db-duckdb's detach would run against whatever the share key holds now.
+      if (!handle) return;
+      const bound = instanceOfHandle(handle);
+      if (bound && isDeadDuckDBInstance(bound)) {
+         // db-duckdb's detach reads the share key, which may hold a fresh instance; the death module closes this one once its list is empty.
+         bound.connections = bound.connections.filter((c) => c !== handle);
+         return;
+      }
       const activeDB = DuckDBConnection.activeDBs[this.shareKey];
       detachInstance.call(this);
       if (!activeDB || activeDB.connections.length > 0) return;
@@ -490,12 +575,15 @@ export function installDuckDBInstanceSharing(): void {
 let bindingWarned = false;
 
 /**
- * Tie the handle a connection's open produced to the instance it joined, so a
- * fatal error on the handle marks that instance and no other
- * (duckdb_hard_close.ts). Nothing to bind when the open failed or its instance
- * was already released.
+ * Tie the handle a connection's open produced to `activeDB`, the instance its
+ * open joined (a dead instance has left the share key), so a fatal error on the
+ * handle marks that instance and no other (duckdb_hard_close.ts). Nothing to
+ * bind when the open failed or its instance was already released.
  */
-function bindHandle(connection: DuckDBConnectionInternals): void {
+function bindHandle(
+   connection: DuckDBConnectionInternals,
+   activeDB: ActiveDB | undefined,
+): void {
    const wrapper = connection as unknown as DuckDBConnection;
    const handle = connection.connection;
    if (!handle) return;
@@ -509,7 +597,6 @@ function bindHandle(connection: DuckDBConnectionInternals): void {
       }
       return;
    }
-   const activeDB = DuckDBConnection.activeDBs[connection.shareKey];
    if (activeDB?.connections.includes(handle as never)) {
       bindDuckDBHandle(wrapper, handle, activeDB);
    }
@@ -534,7 +621,9 @@ function pinnedWhile(
    const unpin = (): boolean => {
       shared.connections = shared.connections.filter((c) => c !== pin);
       if (shared.connections.length > 0) return true;
-      releaseInstance(shared);
+      // A dead instance is closed by the death module, which waits for its handles.
+      if (isDeadDuckDBInstance(shared)) releaseDeadInstanceIfIdle(shared);
+      else releaseInstance(shared);
       return false;
    };
    return connect().then(unpin, (error: unknown) => {
@@ -739,6 +828,15 @@ async function releasedWithin(open: OpenFile, ms: number): Promise<boolean> {
       });
    }
    return true;
+}
+
+/** How `dead` ended within `ms`: closed, abandoned, or still draining. */
+async function closeOutcomeWithin(
+   dead: ActiveDB,
+   ms: number,
+): Promise<"closed" | "abandoned" | "pending"> {
+   const closed = deadInstanceClosed(dead);
+   return (await settlesWithin(closed, ms)) ? closed : "pending";
 }
 
 /** Whether `promise` settles, either way, within `ms`. */

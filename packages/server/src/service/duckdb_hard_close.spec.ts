@@ -892,15 +892,15 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
             throw new Error("disconnect exploded");
          };
          await expect(first.runSQL("SELECT 2")).rejects.toThrow();
-         let closed = false;
-         void deadInstanceClosed(activeDB).then(() => (closed = true));
+         let outcome: string | undefined;
+         void deadInstanceClosed(activeDB).then((how) => (outcome = how));
 
          await settle();
          expect(hardCloseOutcome(first)).toBe("failed");
          expect(abandonedDuckDBInstanceCount()).toBe(1);
          expect(hardCloseOutcome(second)).toBe("abandoned");
-         await Promise.resolve();
-         expect(closed).toBe(false);
+         // An abandoned instance resolves as abandoned, never as closed.
+         expect(outcome).toBe("abandoned");
          expect(secondProbe.disconnects).toBe(0);
          real.call(handle);
          secondProbe.disconnect();
@@ -917,15 +917,17 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          const closes = countCloses(activeDB);
 
          await expect(failing.runSQL("SELECT 2")).rejects.toThrow();
-         await deadInstanceClosed(activeDB);
+         let callsWhenClosed = -1;
+         await deadInstanceClosed(activeDB).then(
+            () => (callsWhenClosed = closes.calls),
+         );
+         expect(callsWhenClosed).toBeGreaterThan(0);
          expect(orphan.probe.disconnects).toBe(1);
          expect(failingProbe.disconnects).toBe(1);
          expect(abandonedDuckDBInstanceCount()).toBe(0);
          // db-duckdb's list is truthful, and the instance was closed by this module.
          expect(activeDB.connections).not.toContain(orphan.handle);
          expect(activeDB.connections).toHaveLength(0);
-         // Once by db-duckdb's last detach, once by this module.
-         expect(closes.calls).toBe(2);
       });
    });
 

@@ -299,13 +299,16 @@ const mayHoldTransaction = new WeakMap<object, boolean>();
 /** Wrappers opened with database invalidation off: a fatal error fails the statement and the instance lives. */
 const invalidationOff = new WeakMap<object, boolean>();
 
+/** How a dead instance ended: closed, or kept for good because a handle may hold a transaction. */
+export type DeadInstanceOutcome = "closed" | "abandoned";
+
 /** A dead instance and the handles on it that are not yet disconnected. */
 interface DeadInstance {
    instance: DuckDBActiveInstance;
    handles: Set<object>;
    abandoned: boolean;
-   closed: Promise<void>;
-   resolveClosed(): void;
+   closed: Promise<DeadInstanceOutcome>;
+   resolveClosed(outcome: DeadInstanceOutcome): void;
 }
 let deadInstances = new WeakSet<DuckDBActiveInstance>();
 /**
@@ -405,13 +408,14 @@ export function onDuckDBInstanceDead(
 }
 
 /**
- * Resolves when every handle of a dead instance is disconnected. Never, for an
- * abandoned instance; at once, for one that is not dead or already closed.
+ * Resolves "closed" when every handle of a dead instance is disconnected and
+ * the instance is closed, or "abandoned" when it is kept for good; at once, as
+ * "closed", for one that is not dead or already closed.
  */
 export function deadInstanceClosed(
    activeDB: DuckDBActiveInstance,
-): Promise<void> {
-   return pinned.get(activeDB)?.closed ?? Promise.resolve();
+): Promise<DeadInstanceOutcome> {
+   return pinned.get(activeDB)?.closed ?? Promise.resolve("closed");
 }
 
 /** Forget the death state specs made, except what must outlive them: abandoned instances, and listeners (each spec unsubscribes its own). */
@@ -569,8 +573,10 @@ function pinDeadInstance(
    instance: DuckDBActiveInstance,
    handles: Iterable<object>,
 ): DeadInstance {
-   let resolveClosed!: () => void;
-   const closed = new Promise<void>((resolve) => (resolveClosed = resolve));
+   let resolveClosed!: (outcome: DeadInstanceOutcome) => void;
+   const closed = new Promise<DeadInstanceOutcome>(
+      (resolve) => (resolveClosed = resolve),
+   );
    const dead = {
       instance,
       handles: new Set(handles),
@@ -599,6 +605,7 @@ function deadInstanceOf(handle: object): DeadInstance | undefined {
 function abandon(dead: DeadInstance): void {
    if (dead.abandoned) return;
    dead.abandoned = true;
+   dead.resolveClosed("abandoned");
    if (abandonedDuckDBInstanceCount() > MAX_ABANDONED_INSTANCES) {
       markUnrecoverable("abandoned_cap");
    }
@@ -622,6 +629,23 @@ function mustAbandon(dead: DeadInstance): boolean {
 /** `handle` is disconnected: unpin it, and close the instance with its last one. */
 function releaseDeadHandle(dead: DeadInstance, handle: object): void {
    dead.handles.delete(handle);
+   closeIfDrained(dead);
+}
+
+/**
+ * Close a dead instance whose pending connect ended without leaving a handle on
+ * it (sharing's placeholder was the last thing in its list), which no handle
+ * release will ever do. Nothing for an instance that is abandoned, never died,
+ * or still has a pinned handle.
+ */
+export function releaseDeadInstanceIfIdle(
+   activeDB: DuckDBActiveInstance,
+): void {
+   const dead = pinned.get(activeDB);
+   if (dead) closeIfDrained(dead);
+}
+
+function closeIfDrained(dead: DeadInstance): void {
    if (dead.handles.size > 0 || dead.abandoned) return;
    // A connect still pending on the instance rejoins through bindDuckDBHandle, which closes it and comes back here.
    if (dead.instance.connections.length > 0) return;
@@ -632,7 +656,7 @@ function releaseDeadHandle(dead: DeadInstance, handle: object): void {
       // Best effort, as db-duckdb's own cleanup.
    }
    pinned.delete(dead.instance);
-   dead.resolveClosed();
+   dead.resolveClosed("closed");
 }
 
 async function* countedStream(

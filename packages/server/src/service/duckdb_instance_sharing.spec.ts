@@ -9,6 +9,8 @@ import * as path from "path";
 import {
    canonicalDuckDBFile,
    dbDuckDBInternalsMatch,
+   DuckDBInstanceDrainingError,
+   DuckDBInstanceInvalidatedError,
    DuckDBInstanceSettingsChangedError,
    installDuckDBInstanceSharing,
    instanceKeyOf,
@@ -19,10 +21,14 @@ import {
    withThreadCap,
 } from "./duckdb_instance_sharing";
 import { attachmentDigest } from "./connection";
+import { ServiceUnavailableError } from "../errors";
+import { livenessFault, resetLivenessForTests } from "../liveness";
 import {
+   deadInstanceClosed,
    hardCloseOutcome,
    hardCloseWhenIdle,
    installDuckDBHardClose,
+   resetDuckDBDeathForTests,
 } from "./duckdb_hard_close";
 import { Environment } from "./environment";
 import { availableCpus, cgroupCpuLimit } from "../settings/registry/storage";
@@ -117,6 +123,42 @@ afterEach(async () => {
    expect(openFilesHere()).toEqual([]);
    fs.rmSync(dir, { recursive: true, force: true });
 });
+
+const INTERNAL_ERROR =
+   "INTERNAL Error: Attempted to dereference shared_ptr that is NULL!";
+const INVALIDATED_ERROR =
+   "FATAL Error: Failed: database has been invalidated because of a previous fatal error. The database must be restarted prior to being used again.";
+type Handle = {
+   run(sql: string): Promise<unknown>;
+   disconnectSync(): void;
+};
+const handleOf = (connection: DuckDBConnection) =>
+   (connection as unknown as { connection: Handle }).connection;
+const activeDBOf = (connection: DuckDBConnection) =>
+   DuckDBConnection.activeDBs[shareKeyOf(connection)];
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/** Fail `connection`'s next statement the way DuckDB does when it invalidates its instance. */
+async function kill(connection: DuckDBConnection): Promise<void> {
+   handleOf(connection).run = () => Promise.reject(new Error(INTERNAL_ERROR));
+   await expect(connection.runSQL("SELECT 2")).rejects.toThrow(
+      /^INTERNAL Error:/,
+   );
+}
+
+/** A statement on `connection` that stays in flight until released, then fails as on a dead instance. */
+function holdStatement(connection: DuckDBConnection) {
+   let release!: () => void;
+   const gate = new Promise<void>((resolve) => (release = resolve));
+   let entered!: () => void;
+   const started = new Promise<void>((resolve) => (entered = resolve));
+   handleOf(connection).run = async () => {
+      entered();
+      await gate;
+      throw new Error(INVALIDATED_ERROR);
+   };
+   return { release, started };
+}
 
 describe("canonicalDuckDBFile", () => {
    it("names no file for in-memory and MotherDuck databases", () => {
@@ -770,5 +812,201 @@ describe("package-load workers", () => {
          [...bare].filter((s) => s.startsWith("@malloydata/db-duckdb")),
       ).toEqual([]);
       expect([...bare].filter((s) => s.startsWith("@duckdb/"))).toEqual([]);
+   });
+});
+
+describe("a DuckDB instance that died of a fatal error", () => {
+   afterEach(() => {
+      resetDuckDBDeathForTests();
+      resetLivenessForTests();
+      setDuckDBLockedReopenWaitMsForTesting(undefined);
+   });
+
+   it("leaves activeDBs and the open-files map, and the same share key opens a new instance", async () => {
+      const file = path.join(dir, "dead.duckdb");
+      const a = open({ databasePath: file });
+      await a.runSQL("SELECT 1");
+      const dead = activeDBOf(a);
+      expect(openFilesHere()).toEqual([canonicalDuckDBFile(file)!]);
+
+      await kill(a);
+      expect(activeDBOf(a)).toBeUndefined();
+      expect(openFilesHere()).toEqual([]);
+      await deadInstanceClosed(dead);
+
+      if (!canReopenAfterClose) return;
+      const b = open({ databasePath: file });
+      expect((await b.runSQL("SELECT 1 AS one")).rows).toEqual([{ one: 1 }]);
+      expect(shareKeyOf(b)).toBe(shareKeyOf(a));
+      expect(activeDBOf(b)).toBeDefined();
+      expect(activeDBOf(b)).not.toBe(dead);
+   });
+
+   it("closing a dead instance's wrapper never closes the fresh instance", async () => {
+      const options = { databasePath: ":memory:", workingDirectory: dir };
+      const a = open(options);
+      await a.runSQL("SELECT 1");
+      const sibling = open(options);
+      await sibling.runSQL("SELECT 1");
+      const dead = activeDBOf(a);
+      expect(activeDBOf(sibling)).toBe(dead);
+      // A statement in flight on the sibling keeps the dead instance draining.
+      const held = holdStatement(sibling);
+      const pending = sibling
+         .runSQL("SELECT 5")
+         .catch((error: unknown) => error);
+      await held.started;
+
+      await kill(a);
+      const fresh = open(options);
+      await fresh.runSQL("SELECT 1");
+      const freshActiveDB = activeDBOf(fresh);
+      expect(freshActiveDB).not.toBe(dead);
+      const closeFresh = mock(() => {});
+      const realClose = freshActiveDB.instance.closeSync.bind(
+         freshActiveDB.instance,
+      );
+      freshActiveDB.instance.closeSync = () => {
+         closeFresh();
+         realClose();
+      };
+
+      // Repeat closes of the dead instance's wrappers, then its drain finishing.
+      await a.close();
+      await sibling.close();
+      held.release();
+      expect(((await pending) as Error).message).toMatch(/^FATAL Error:/);
+      expect(await deadInstanceClosed(dead)).toBe("closed");
+
+      expect(closeFresh).not.toHaveBeenCalled();
+      expect(activeDBOf(fresh)).toBe(freshActiveDB);
+      expect((await fresh.runSQL("SELECT 6 AS n")).rows).toEqual([{ n: 6 }]);
+      await fresh.close();
+   });
+
+   it("two aliases of one dead file instance are both dropped", async () => {
+      const file = path.join(dir, "aliases.duckdb");
+      const a = open({ databasePath: file, setupSQL: "SELECT 1" });
+      await a.runSQL("SELECT 1");
+      const b = open({ databasePath: file, setupSQL: "SELECT 2" });
+      await b.runSQL("SELECT 1");
+      const dead = activeDBOf(a);
+      expect(activeDBOf(b)).toBe(dead);
+      expect(shareKeyOf(a)).not.toBe(shareKeyOf(b));
+
+      await kill(a);
+      expect(activeDBOf(a)).toBeUndefined();
+      expect(activeDBOf(b)).toBeUndefined();
+      expect(openFilesHere()).toEqual([]);
+      await deadInstanceClosed(dead);
+   });
+
+   it("a file reopens after its dead instance closes, with its committed data", async () => {
+      const file = path.join(dir, "committed.duckdb");
+      const a = open({ databasePath: file });
+      await a.runSQL("CREATE TABLE t AS SELECT 42 AS v");
+      const dead = activeDBOf(a);
+      await kill(a);
+
+      // The open waits for the dead instance to close: it never opens the file beside it.
+      if (!canReopenAfterClose) return;
+      const b = open({ databasePath: file });
+      expect((await b.runSQL("SELECT v FROM t")).rows).toEqual([{ v: 42 }]);
+      expect(activeDBOf(b)).not.toBe(dead);
+      expect(await deadInstanceClosed(dead)).toBe("closed");
+   });
+
+   it("a file whose dead instance still drains is refused as retryable", async () => {
+      const file = path.join(dir, "draining.duckdb");
+      const a = open({ databasePath: file });
+      await a.runSQL("CREATE TABLE t AS SELECT 7 AS v");
+      const sibling = open({ databasePath: file });
+      await sibling.runSQL("SELECT 1");
+      const dead = activeDBOf(a);
+      const held = holdStatement(sibling);
+      const pending = sibling
+         .runSQL("SELECT 5")
+         .catch((error: unknown) => error);
+      await held.started;
+      await kill(a);
+
+      setDuckDBLockedReopenWaitMsForTesting(50);
+      const refused = open({ databasePath: file });
+      const error = await refused.runSQL("SELECT 1").catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(DuckDBInstanceDrainingError);
+      expect(error).toBeInstanceOf(ServiceUnavailableError);
+      expect(livenessFault()).toBe(false);
+
+      held.release();
+      await pending;
+      expect(await deadInstanceClosed(dead)).toBe("closed");
+      if (!canReopenAfterClose) return;
+      const retried = open({ databasePath: file });
+      expect((await retried.runSQL("SELECT v FROM t")).rows).toEqual([
+         { v: 7 },
+      ]);
+   });
+
+   it("a file whose dead instance was abandoned is refused with DuckDBInstanceInvalidatedError", async () => {
+      const file = path.join(dir, "abandoned.duckdb");
+      const a = open({ databasePath: file });
+      await a.runSQL("SELECT 1");
+      const dead = activeDBOf(a);
+      const handle = handleOf(a);
+      const run = handle.run.bind(handle);
+      // A transaction left open on the handle abandons the instance at death.
+      await a.runSQL("BEGIN");
+      await kill(a);
+      try {
+         expect(await deadInstanceClosed(dead)).toBe("abandoned");
+
+         const refused = open({ databasePath: file });
+         await expect(refused.runSQL("SELECT 1")).rejects.toBeInstanceOf(
+            DuckDBInstanceInvalidatedError,
+         );
+         expect(livenessFault()).toBe(true);
+      } finally {
+         // No real invalidation happened, so the transaction can go.
+         handle.run = run;
+         handle.disconnectSync();
+         dead.instance.closeSync();
+      }
+   });
+
+   it("a connect pending at death is bound, closed, and lets the instance drain", async () => {
+      const options = { databasePath: ":memory:", workingDirectory: dir };
+      const a = open(options);
+      await a.runSQL("SELECT 1");
+      const dead = activeDBOf(a);
+      const held = holdConnects(a);
+      const late = open(options);
+      await settle();
+
+      await kill(a);
+      // The pending connect holds the instance open.
+      expect(held.closed()).toBe(false);
+      held.release();
+      await (late as unknown as { connecting: Promise<void> }).connecting;
+      expect(await deadInstanceClosed(dead)).toBe("closed");
+      expect((late as unknown as { closed: boolean }).closed).toBe(true);
+      expect(hardCloseOutcome(late)).toBe("disconnected");
+      expect(held.closed()).toBe(true);
+   });
+
+   it("a connect that fails on a dead instance still lets it close", async () => {
+      const options = { databasePath: ":memory:", workingDirectory: dir };
+      const a = open(options);
+      await a.runSQL("SELECT 1");
+      const dead = activeDBOf(a);
+      const held = holdConnects(a);
+      const late = open(options);
+      await settle();
+
+      await kill(a);
+      expect(held.closed()).toBe(false);
+      held.fail(new Error("connect failed"));
+      await (late as unknown as { connecting: Promise<void> }).connecting;
+      expect(await deadInstanceClosed(dead)).toBe("closed");
+      expect(held.closed()).toBe(true);
    });
 });
