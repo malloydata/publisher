@@ -526,6 +526,74 @@ describe("flags", () => {
       }
    });
 
+   it("reads a retired name as unset where a live one is: an empty list, and a blank flag value", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      const file = path.join(dir, "publisher.config.json");
+      const messages = (argv: string[], retrieval?: unknown) => {
+         fs.writeFileSync(
+            file,
+            JSON.stringify(retrieval === undefined ? {} : { retrieval }),
+         );
+         return Settings.load({ argv, env: {}, cwd: dir }).warnings.map(
+            (warning) => warning.message,
+         );
+      };
+      const ignored = (name: string) =>
+         `${name} is ignored: retrieval.egress.preset was removed`;
+      try {
+         // A list is set when anything in it is, as a block is.
+         expect(messages([], { egress: [] })).toEqual([]);
+         expect(messages([], { egress: [null, " "] })).toEqual([]);
+         expect(messages([], { egress: ["full"] })[0]).toStartWith(
+            ignored(`"retrieval.egress" in ${file}`),
+         );
+         // A blank value, joined or after the flag, is unset, as a blank
+         // variable is; the one after it is not consumed, by the rule every
+         // value flag follows, so the flag has no value.
+         expect(messages(["--retrieval-egress-preset="])).toEqual([]);
+         expect(messages(["--retrieval-egress-preset= "])).toEqual([]);
+         expect(messages(["--retrieval-egress-preset", ""])).toEqual([
+            "--retrieval-egress-preset has no value after it, so it is ignored.",
+         ]);
+         expect(messages(["--retrieval-egress-preset", " "])).toEqual([]);
+         expect(messages(["--retrieval-egress-preset=full"])[0]).toStartWith(
+            ignored("--retrieval-egress-preset=full"),
+         );
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("warns when a value flag, live or retired, takes a flag's name as its value, and parses it the same", () => {
+      const loaded = Settings.load({
+         argv: [
+            "--retrieval-egress-preset",
+            "--host",
+            "127.0.0.1",
+            "--config",
+            "--port",
+            "5000",
+         ],
+         env: {},
+         cwd: "/nonexistent",
+      });
+      const messages = loaded.warnings.map((warning) => warning.message);
+      expect(messages).toContain(
+         "--retrieval-egress-preset took '--host' as its value, so --host is not read as a flag. If --retrieval-egress-preset was meant to have a value of its own, write it after --retrieval-egress-preset.",
+      );
+      expect(messages).toContain(
+         "--config took '--port' as its value, so --port is not read as a flag. If --config was meant to have a value of its own, write it after --config.",
+      );
+      // Parsing is unchanged: neither --host nor --port was read.
+      Settings.install(loaded);
+      try {
+         expect(settings.source("host").kind).toBe("default");
+         expect(settings.source("port").kind).toBe("default");
+      } finally {
+         Settings.install(undefined);
+      }
+   });
+
    it("warns that packageVersioning is ignored, by each name, without failing", () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
       const file = path.join(dir, "publisher.config.json");
