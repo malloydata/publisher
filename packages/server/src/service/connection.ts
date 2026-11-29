@@ -54,6 +54,7 @@ import {
    BadRequestError,
    ConnectionNotFoundError,
    ConnectionPoolExhaustedError,
+   noFreeDatabaseSessionMessage,
    TableNotFoundError,
    UnconfiguredConnectionError,
 } from "../errors";
@@ -1270,7 +1271,7 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
                   "fewer concurrent queries on this connection, or raise PUBLISHER_POSTGRES_POOL_MAX",
             });
             throw new ConnectionPoolExhaustedError(
-               `Connection '${this.name}' has no free database session: this server opens at most ${max} at a time for it, and none came free within ${waitSeconds} s. Retry once fewer queries are running on this connection.`,
+               noFreeDatabaseSessionMessage(this.name, max, waitSeconds),
             );
          }
          throw err;

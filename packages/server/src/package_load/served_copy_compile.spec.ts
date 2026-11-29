@@ -132,6 +132,89 @@ describe("a served copy's pass on the load worker", () => {
       );
    });
 
+   it("fails as the inline pass fails when its database is busy, rather than handing the compile back to this thread", async () => {
+      // A rejected pass is compiled again inline, against the same busy
+      // database, one session wait per table: so a busy read must not reject
+      // the pass, only fail its model, as the inline pass would.
+      const realFetch = duckdb.fetchSchemaForTables.bind(duckdb);
+      duckdb.fetchSchemaForTables = async (tables) => ({
+         schemas: {},
+         errors: Object.fromEntries(
+            Object.keys(tables).map((key) => [
+               key,
+               "Connection 'duckdb' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
+            ]),
+         ),
+      });
+      try {
+         // A table no earlier pass read, so the worker's schema cache cannot answer it.
+         const text = `source: nums is duckdb.table("stored_while_busy")`;
+         const onWorker = await compileServedCopyOnWorker(pool, job(text)).then(
+            (result) => result,
+            (e: unknown) => e,
+         );
+         expect(onWorker).toBeInstanceOf(MalloyError);
+         expect((onWorker as MalloyError).message).toContain(
+            "has no free database session",
+         );
+      } finally {
+         duckdb.fetchSchemaForTables = realFetch;
+      }
+   });
+
+   it("answers its later schema reads on a busy connection without asking the database", async () => {
+      // `m.malloy`'s own table is read first and answers busy; the file it
+      // imports reads `after_busy_t` only after that, once the connection is
+      // known to be busy, so that read must not reach the database (in
+      // production each such read waits for a session). The pass still fails
+      // as a compile error, never rejects.
+      const realFetch = duckdb.fetchSchemaForTables.bind(duckdb);
+      const reads: string[][] = [];
+      duckdb.fetchSchemaForTables = async (tables, fetchOptions) => {
+         const paths = Object.values(tables);
+         reads.push(paths);
+         if (paths.includes("busy_root_t")) {
+            return {
+               schemas: {},
+               errors: Object.fromEntries(
+                  Object.keys(tables).map((key) => [
+                     key,
+                     "Connection 'duckdb' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
+                  ]),
+               ),
+            };
+         }
+         return realFetch(tables, fetchOptions);
+      };
+      try {
+         await duckdb.runSQL(
+            "create or replace table after_busy_t as select 1 as b",
+         );
+         const files = new Map([
+            [
+               overlayKeyOfPath(path.join(dir, "a.malloy")),
+               `source: a is duckdb.table("after_busy_t")`,
+            ],
+            [
+               overlayKeyOfPath(path.join(dir, "m.malloy")),
+               `import "a.malloy"\nsource: mine is duckdb.table("busy_root_t")`,
+            ],
+         ]);
+         const onWorker = await compileServedCopyOnWorker(pool, {
+            ...job(""),
+            files,
+         }).then(
+            (result) => result,
+            (e: unknown) => e,
+         );
+         expect(onWorker).toBeInstanceOf(MalloyError);
+         expect(reads.flat()).toContain("busy_root_t");
+         expect(reads.flat()).not.toContain("after_busy_t");
+      } finally {
+         duckdb.fetchSchemaForTables = realFetch;
+      }
+   });
+
    it("is not taken once the pool shuts down", async () => {
       const other = new PackageLoadPool(1);
       await other.shutdown();

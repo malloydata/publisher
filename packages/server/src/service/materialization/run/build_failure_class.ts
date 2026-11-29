@@ -35,6 +35,7 @@ import {
 } from "../../../errors";
 import {
    causeChain,
+   hasDeterministicMarker,
    isConnectionFailure,
    isCredentialRejection,
 } from "../../../driver_errors";
@@ -72,28 +73,12 @@ import type { RefusedSource, SourceFailure } from "../domain/types";
  */
 export type BuildRetryable = boolean | undefined;
 
-// Lower-cased substrings of a message that mark a failure as deterministic.
-// Checked before the transient markers, so a defect whose message echoes SQL
-// mentioning, say, a `timeout` column is still read as the defect it is.
-// Never read for a failure that carries a SQLSTATE: the code decides, so a
-// transient one whose message echoes SQL mentioning these is not settled.
-const DETERMINISTIC_MARKERS: readonly string[] = [
-   // Malloy and SQL compile defects.
-   "failed to compile",
-   "compilation error",
-   "syntax error",
-   "parser error",
-   // Postgres data exceptions (SQLSTATE class 22) by their own wording, for
-   // a build that carries the message without the code (a DuckDB passthrough
-   // of a Postgres query).
-   "invalid input syntax for type",
-   "division by zero",
-   "numeric field overflow",
-   "value too long for type",
-   // A grant the connection lacks; no retry acquires it.
-   "permission denied",
-   "access denied",
-];
+// The deterministic phrases (hasDeterministicMarker, shared with a package
+// load's busy-database check) are read before the transient markers, so a
+// defect whose message echoes SQL mentioning, say, a `timeout` column is still
+// read as the defect it is. Never read for a failure that carries a SQLSTATE:
+// the code decides, so a transient one whose message echoes SQL mentioning
+// these is not settled.
 
 // Lower-cased substrings of a message that mark a failure as transient.
 const TRANSIENT_MARKERS: readonly string[] = [
@@ -325,10 +310,7 @@ export function classifyBuildError(err: unknown): BuildRetryable {
 
    const message = errMessage(err).toLowerCase();
    // A SQLSTATE the warehouse sent decides over the message's wording.
-   if (
-      sqlStateOf(err) === undefined &&
-      DETERMINISTIC_MARKERS.some((m) => message.includes(m))
-   ) {
+   if (sqlStateOf(err) === undefined && hasDeterministicMarker(message)) {
       return false;
    }
    if (TRANSIENT_MARKERS.some((m) => message.includes(m))) return true;

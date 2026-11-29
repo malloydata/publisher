@@ -573,7 +573,16 @@ applies `statementTimeoutMilliseconds`, the same way; its `sslmode` is described
   transaction mode may not carry a session setting from one statement to the next. The timeout
   bounds every statement on the connection, including persisted-source builds: a database
   `#@ persist` build and a federated `storage=` build run on sessions that carry it, so size it
-  for the longest build, not only for interactive queries.
+  for the longest build, not only for interactive queries. It bounds a package load's schema
+  reads too, and a schema read it cancels counts as a busy database (below).
+
+When a package load reads a schema while its database has no room (this server's sessions for
+the connection are all taken, or the database answers too many connections, out of shared
+memory, starting up, shutting down or in recovery, or a statement timeout), the whole package fails to load with a
+`database_busy` 503, its models on other connections included. A package that is already
+serving keeps serving the models it compiled before, reported stale, until a reload compiles.
+Publisher does not retry the load itself, so whatever loads it (an operator, a script) retries
+later. A statement timeout shorter than the schema read never passes, so size it above that read.
 
 A DuckLake catalog connection given as fields applies `sslmode` (when unset, the deployment
 `PGSSLMODE` applies) but not `statementTimeoutMilliseconds`.

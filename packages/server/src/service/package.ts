@@ -36,6 +36,7 @@ import type {
    TargetContainer,
    TargetContainerReadings,
 } from "./materialization/domain/target_containers";
+import { createHash } from "crypto";
 import * as fs from "fs/promises";
 import * as path from "path";
 import { pathToFileURL } from "url";
@@ -89,6 +90,7 @@ import {
 } from "../constants";
 import {
    BadRequestError,
+   DatabaseBusyError,
    ModelCompilationError,
    PackageManifestError,
    PackageNotFoundError,
@@ -446,6 +448,9 @@ function packageLoadFailureStatus(error: unknown): PackageLoadStatus {
       error instanceof PackageManifestError
    ) {
       return "policy_rejected";
+   }
+   if (error instanceof DatabaseBusyError) {
+      return "database_busy";
    }
    if (error instanceof ServiceUnavailableError) {
       return "pool_unavailable";
@@ -3453,17 +3458,28 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          manifestEntryCount: Object.keys(buildManifest).length,
       });
 
-      const outcome = await loadOutcomeOrThrow(
-         getPackageLoadPool().loadPackage({
-            upstreamSchemas: readUpstreamSchemas,
-            packagePath: this.packagePath,
-            packageName: this.packageName,
-            environmentName: this.environmentName,
-            malloyConfig: this.malloyConfig,
-            defaultConnectionName: "duckdb",
-            buildManifest,
-         }),
-      );
+      let outcome: Awaited<ReturnType<typeof loadOutcomeOrThrow>>;
+      try {
+         outcome = await loadOutcomeOrThrow(
+            getPackageLoadPool().loadPackage({
+               upstreamSchemas: readUpstreamSchemas,
+               packagePath: this.packagePath,
+               packageName: this.packageName,
+               environmentName: this.environmentName,
+               malloyConfig: this.malloyConfig,
+               defaultConnectionName: "duckdb",
+               buildManifest,
+            }),
+         );
+      } catch (error) {
+         if (
+            error instanceof DatabaseBusyError &&
+            (await this.keepModelsThroughBusyReload(error, entries, observed))
+         ) {
+            return false;
+         }
+         throw error;
+      }
 
       // Same check as create, before anything is swapped.
       assertOutcomeStagesAvailable(outcome);
@@ -3626,6 +3642,80 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                .join(" "),
          };
       }
+   }
+
+   /**
+    * A reload whose database was busy compiled nothing, but this package
+    * serves: keep serving its models, as a reload whose every file failed
+    * to compile keeps them ({@link keepLastGoodModels}). Each model that
+    * compiled is kept, with `error` as its compile error; its sources whose
+    * upstream changed stop serving their stored tables and answer live
+    * ({@link withdrawChangedUpstreams}); and `entries` are bound, so no
+    * stored table the new manifest leaves out (one being rebuilt, say) is
+    * read. The package reports itself stale until a reload compiles.
+    *
+    * Only when no file a kept model read changed on disk since it compiled:
+    * an author's edit is never served from the model before it. Returns
+    * false, keeping nothing, otherwise or when no model compiled; the
+    * caller then answers the busy database as a load would.
+    */
+   private async keepModelsThroughBusyReload(
+      error: DatabaseBusyError,
+      entries: FreshnessManifest,
+      observed: Awaited<
+         ReturnType<PackageMaterialization["readDatabaseColumns"]>
+      >,
+   ): Promise<boolean> {
+      const compiled = [...this.models].filter(
+         ([modelPath, model]) =>
+            !model.getCompilationError() && this.compiledFrom.has(modelPath),
+      );
+      if (compiled.length === 0) return false;
+      for (const [modelPath] of compiled) {
+         for (const [url, digest] of this.compiledFrom.get(modelPath)!) {
+            const text = await fs
+               .readFile(new URL(url), "utf8")
+               .catch(() => undefined);
+            if (
+               text === undefined ||
+               createHash("sha256").update(text).digest("hex") !== digest
+            ) {
+               return false;
+            }
+         }
+      }
+      const kept: KeptModel[] = compiled.map(([modelPath, model]) => ({
+         modelPath,
+         error: error.message,
+         sources: (model.getSources() ?? [])
+            .map((s) => s.name)
+            .filter((name): name is string => typeof name === "string")
+            .sort(),
+      }));
+      logger.warn(
+         "The database was busy during a reload; serving the models compiled before it",
+         { packageName: this.packageName, modelCount: kept.length },
+      );
+      const withdrawn = await this.withdrawChangedUpstreams({
+         modelPaths: kept.map((k) => k.modelPath),
+      });
+      this.kept = { models: kept, withdrawn };
+      this.recompileFailedWarnings = kept.map((k) =>
+         recompileFailedWarning(k, withdrawn),
+      );
+      this.mz.plan.holdWithdrawn(true);
+      this.keptModelStaleness = {
+         message: this.recompileFailedWarnings.map((w) => w.message).join(" "),
+         failedAt: new Date().toISOString(),
+      };
+      await this.mz.bindCompiled({
+         database: entries,
+         databaseAsGiven: true,
+         observed,
+         models: "installed",
+      });
+      // Not compiled for these entries: the next reload compiles again.
+      return true;
    }
 
    /**
