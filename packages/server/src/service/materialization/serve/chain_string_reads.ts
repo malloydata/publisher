@@ -122,16 +122,21 @@ function readsOf(
    // Each read is judged against its own upstream's contract: one not
    // followed to a stored upstream refuses there.
    return [
-      ...reads.columns.map((names, i) => ({
-         upstream: reads.columnUpstreams?.[i],
-         names: [...names],
-         need,
-      })),
+      ...reads.columns.map((names, i) => {
+         const held = reads.columnHeld?.[i];
+         return {
+            upstream: reads.columnUpstreams?.[i],
+            names: [...names],
+            ...(held ? { held: [...held] } : {}),
+            need,
+         };
+      }),
       // A read through a query computed when the tables are read (an inner
       // query's base): its column is compared by the build all the same.
       ...(reads.elsewhereColumns ?? []).map((c) => ({
          upstream: c.upstream,
          names: [...c.names],
+         ...(c.held ? { held: [...c.held] } : {}),
          need,
       })),
    ];

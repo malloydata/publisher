@@ -96,6 +96,11 @@ source: sql_where_inline is bytes extend { where: sql_boolean("\${v} = 'apple'")
 source: join_inline is bytes extend { join_one: u is unstored on id = u.id } -> {
   group_by: t is u.tag
 }
+source: joined_sql_inline is bytes extend {
+  join_one: t is bytes extend { dimension: q is sql_string("v") } on id = t.id
+} -> { group_by: q is t.q }
+source: bytes_raw_base is bytes extend { dimension: q is sql_string("v") }
+source: raw_named is bytes_raw_base -> { group_by: q }
 source: unnamed_inline is (bytes -> { select: id, v }) extend { dimension: w is v } -> {
   group_by: w
 }
@@ -237,6 +242,8 @@ describe("chainBuildStringReads over a DuckDB source", () => {
          "sql_where_inline",
          // A join to a source nothing stores.
          "join_inline",
+         // Raw SQL in the source a declared join joins.
+         "joined_sql_inline",
          // A base with no name of its own.
          "unnamed_inline",
       ]) {
@@ -248,6 +255,12 @@ describe("chainBuildStringReads over a DuckDB source", () => {
       expect(UNNAMED_BASE).toContain(
          "declare that base as a source of its own",
       );
+   });
+
+   it("refuses raw SQL that interpolates no field, which may name a column in its text", async () => {
+      expect(await readsOf("raw_named")).toEqual({
+         refused: "a string it compares could not be followed to a column",
+      });
    });
 
    it("refuses a downstream it cannot find", async () => {
@@ -403,5 +416,94 @@ source: by_both is aj -> { group_by: name, bn is b.name; aggregate: n is count()
       expect(
          stringReadsRefusal(reads, new Map([[a, named("name", "exact")]])),
       ).toContain("from a table no stored upstream holds");
+   });
+});
+
+/**
+ * One stored upstream with a NOCASE column `ci` (recorded `none`) beside a
+ * byte-exact `cc` (recorded `exact`). A downstream that gives `ci`'s value
+ * the name `cc` (a dimension that shadows it, a stage output's name) still
+ * reads `ci`, so it is judged by `ci`'s record, never by the other column
+ * the table holds under that name.
+ */
+describe("chainBuildStringReads over a value named like another stored column", () => {
+   const connection = new DuckDBConnection("duckdb");
+   const runtime = new SingleConnectionRuntime({ connection } as never);
+   const model = runtime.loadModel(`
+source: two is duckdb.sql("""
+  SELECT CAST(id AS BIGINT) AS id, v COLLATE NOCASE AS ci, v AS cc
+  FROM (VALUES (1, 'apple'), (2, 'Apple'), (3, 'banana')) AS t(id, v)
+""") -> { select: id, ci, cc } extend { dimension: ci_t is trim(ci) }
+source: two_shadow is two extend { except: cc; dimension: cc is ci_t }
+source: shadow_named is two_shadow -> { group_by: cc; aggregate: n is count() }
+source: shadow_inline is two extend { except: cc; dimension: cc is ci_t } -> {
+  group_by: cc; aggregate: n is count()
+}
+source: output_alias is two -> { group_by: cc is ci; aggregate: n is count() }
+source: by_cc is two -> { group_by: cc; aggregate: n is count() }
+source: cc_renamed is two -> { group_by: ci is cc; aggregate: n is count() }
+`);
+   const load = (query: string) => model.loadQuery(query);
+   const contract: ColumnContract = {
+      v: 1,
+      dialect: "duckdb",
+      columns: [
+         {
+            name: "id",
+            nativeType: "BIGINT",
+            collation: null,
+            compare: "exact",
+            gateExact: true,
+         },
+         {
+            name: "ci",
+            nativeType: "VARCHAR",
+            collation: "nocase",
+            compare: "none",
+            gateExact: true,
+         },
+         {
+            name: "cc",
+            nativeType: "VARCHAR",
+            collation: "binary",
+            compare: "exact",
+            gateExact: true,
+         },
+      ],
+   };
+   const refusal = async (downstream: string) => {
+      const contents = (
+         (await model.getModel()) as unknown as {
+            _modelDef: { contents: Record<string, { sourceID?: string }> };
+         }
+      )._modelDef.contents;
+      const id = contents.two.sourceID!;
+      const reads = await chainBuildStringReads(load, {
+         downstream,
+         stored: [id],
+      });
+      return stringReadsRefusal(reads, new Map([[id, contract]]));
+   };
+
+   afterAll(async () => {
+      await connection.close();
+   });
+
+   it("judges a value by the column it reads, not one sharing a name it is given downstream", async () => {
+      for (const downstream of [
+         "shadow_inline",
+         "shadow_named",
+         "output_alias",
+      ]) {
+         expect([downstream, await refusal(downstream)]).toEqual([
+            downstream,
+            expect.stringContaining("compared unlike live"),
+         ]);
+      }
+   });
+
+   it("stacks a read of the byte-exact column, whatever it is named downstream", async () => {
+      expect(await refusal("by_cc")).toBeUndefined();
+      expect(await refusal("cc_renamed")).toBeUndefined();
    });
 });

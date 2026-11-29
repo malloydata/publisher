@@ -165,6 +165,19 @@ source: cc_sql_inline is a extend { dimension: r is sql_string("lower(\${cc})") 
 source: cc_join_inline is a extend { join_one: t is tags on id = t.id } -> {
   group_by: tag is t.tag; aggregate: n is count()
 }
+
+// The case-insensitive column's value under the binary column's name: a
+// dimension that shadows it, inline and named, and a stage output's name.
+// Each reads ci, so it is refused, as the column it reads is.
+#@ persist storage="lake" name="shadow_inline"
+source: shadow_inline is a extend { except: cc; dimension: cc is ci_t } -> {
+  group_by: cc; aggregate: n is count()
+}
+source: a_shadow is a extend { except: cc; dimension: cc is ci_t }
+#@ persist storage="lake" name="shadow_named"
+source: shadow_named is a_shadow -> { group_by: cc; aggregate: n is count() }
+#@ persist storage="lake" name="output_alias"
+source: output_alias is a -> { group_by: cc is ci; aggregate: n is count() }
 `;
 
 /** Each downstream's build: stacked on `a`'s table, or refused. */
@@ -181,6 +194,9 @@ const BUILT: Record<string, "reused" | "refused"> = {
    cc_top_inline: "reused",
    cc_sql_inline: "refused",
    cc_join_inline: "refused",
+   shadow_inline: "refused",
+   shadow_named: "refused",
+   output_alias: "refused",
 };
 
 /** Pairs judged alike: the inline form, and its named-base twin. */
@@ -190,6 +206,7 @@ const TWINS: [string, string][] = [
    ["ci_group_inline", "ci_group_named"],
    ["ci_where_inline", "ci_where_named"],
    ["cc_top_inline", "cc_top_named"],
+   ["shadow_inline", "shadow_named"],
 ];
 
 interface Answer {
@@ -421,6 +438,16 @@ describe.skipIf(!POSTGRES_URL)(
          );
          expect(refusal("cat_group_inline")).toBeUndefined();
          expect(refusal("cc_top_inline")).toBeUndefined();
+         // A value named like another stored column is judged by the
+         // column it reads.
+         for (const source of ["shadow_inline", "output_alias"]) {
+            expect([source, refusal(source)]).toEqual([
+               source,
+               expect.stringContaining(
+                  "it groups or compares 'cc', which its upstream's table records as compared unlike live",
+               ),
+            ]);
+         }
       });
 
       it("refuses an inline extend whose reads cannot be traced, as an unnamed base", () => {

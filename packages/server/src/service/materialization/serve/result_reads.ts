@@ -235,6 +235,13 @@ interface Col {
     */
    readonly names: readonly string[];
    /**
+    * The names the column goes by where the walk reached its source (its
+    * own, and the name a query reads it by there): the ones a stored table
+    * holding it may hold it under. A name given to the value downstream (a
+    * dimension's, a stage output's) is in {@link names} only.
+    */
+   readonly held: readonly string[];
+   /**
     * The column's source is known to be read live, never from a stored
     * table ({@link ResultReadWalk.knownLive}).
     */
@@ -276,19 +283,26 @@ function combine(srcs: readonly Src[]): Src {
    return dflt ? DEFAULT : NONE;
 }
 
-/** The column `path` (read from the entry point or not), as a {@link Src}. */
+/**
+ * The column `path` (read from the entry point or not), as a {@link Src}:
+ * held by its own name (`name`) and the name the path reads it by.
+ */
 function column(
    path: readonly string[],
    entry: boolean,
    live: boolean,
    upstream: string | undefined,
+   name: unknown,
 ): Src {
+   const read = path[path.length - 1];
+   const names =
+      typeof name === "string" && name !== read ? [read, name] : [read];
    return {
       kind: "columns",
       cols: new Map([
          [
             `${entry ? "e" : "x"}\u0000${path.join("\u0000")}`,
-            { path, entry, names: [path[path.length - 1]], live, upstream },
+            { path, entry, names, held: names, live, upstream },
          ],
       ]),
    };
@@ -331,6 +345,8 @@ class Reads {
    readonly paths = new Map<string, readonly string[]>();
    /** Each entry path's names, by its key. */
    readonly names = new Map<string, Set<string>>();
+   /** Each entry path's held names ({@link Col.held}), by its key. */
+   readonly held = new Map<string, Set<string>>();
    /** The keys of entry paths every read of which is of a known-live source. */
    readonly live = new Map<string, boolean>();
    /**
@@ -346,7 +362,7 @@ class Reads {
     */
    readonly elsewhereColumns = new Map<
       string,
-      { names: Set<string>; upstream: string | undefined }
+      { names: Set<string>; held: Set<string>; upstream: string | undefined }
    >();
    /** A string under the database's default collation was compared. */
    literal = false;
@@ -367,10 +383,12 @@ class Reads {
             if (seen === undefined) {
                this.elsewhereColumns.set(k, {
                   names: new Set(c.names),
+                  held: new Set(c.held),
                   upstream: c.upstream,
                });
             } else {
                for (const n of c.names) seen.names.add(n);
+               for (const n of c.held) seen.held.add(n);
                if (seen.upstream !== c.upstream) seen.upstream = undefined;
             }
          } else {
@@ -382,6 +400,12 @@ class Reads {
                this.names.set(key, names);
             }
             for (const n of c.names) names.add(n);
+            let held = this.held.get(key);
+            if (held === undefined) {
+               held = new Set();
+               this.held.set(key, held);
+            }
+            for (const n of c.held) held.add(n);
             this.live.set(key, (this.live.get(key) ?? true) && c.live);
             const seen = this.upstreams.has(key);
             this.upstreams.set(
@@ -720,13 +744,11 @@ class ResultReadWalk {
       }
       return nonStringType(f.type)
          ? NONE
-         : alias(
-              column(
-                 [...prefix, last],
-                 scope.entry,
-                 this.knownLive(owner),
-                 this.upstreamOf(owner),
-              ),
+         : column(
+              [...prefix, last],
+              scope.entry,
+              this.knownLive(owner),
+              this.upstreamOf(owner),
               f.name,
            );
    }
@@ -984,7 +1006,13 @@ class ResultReadWalk {
          case "function_call":
             return this.functionCall(n, scope, mode, stage, depth);
          case "genericSQLExpr": {
-            // Raw SQL: what it does with its arguments is not read.
+            // Raw SQL: what it does with its arguments is not read. Raw SQL
+            // that interpolates no field may still name a column in its
+            // text, which no read can follow.
+            if (asArray(kids.args).length === 0) {
+               this.unresolved = true;
+               return NONE;
+            }
             const args = asArray(kids.args).map(sub);
             for (const a of args) need(a, "order");
             const src = combine(args);
@@ -1071,11 +1099,16 @@ function readsOf(
    return {
       names: new Set(entryPaths.flat()),
       columns: keys.map((k) => [...(reads.names.get(k) ?? [])]),
+      columnHeld: keys.map((k) => [...(reads.held.get(k) ?? [])]),
       columnUpstreams: keys.map((k) => reads.upstreams.get(k)),
       ...(reads.elsewhereColumns.size > 0
          ? {
               elsewhereColumns: [...reads.elsewhereColumns.values()].map(
-                 (c) => ({ names: [...c.names], upstream: c.upstream }),
+                 (c) => ({
+                    names: [...c.names],
+                    held: [...c.held],
+                    upstream: c.upstream,
+                 }),
               ),
            }
          : {}),
@@ -1313,26 +1346,47 @@ export async function chainBuildBaseOf(
  * declares over its base (`base`) can be traced to the base's columns: an
  * expression of Malloy's own functions and operators over fields. Raw SQL
  * (a `sql_` function, a `name!(...)` call) is not traced, nor is a node the
- * walk cannot follow, in an expression or a join's `on`. A join it declares
- * is followed by the walk, which records a read through one it cannot
- * resolve to a stored upstream with no upstream, and the caller refuses that.
+ * walk cannot follow, in an expression or a join's `on`, nor anywhere in
+ * the source a join it declares joins: that source's fields, its filters
+ * and its own joins. A join it declares is followed by the walk, which
+ * records a read through one it cannot resolve to a stored upstream with
+ * no upstream, and the caller refuses that.
  */
 function tracedDeclarations(extended: unknown, base: unknown): boolean {
-   const listed = (s: unknown, key: "fields" | "filterList") =>
-      asArray((s as Record<string, unknown> | undefined)?.[key]);
    for (const key of ["fields", "filterList"] as const) {
       const inherited = new Set(
          listed(base, key).map((x) => JSON.stringify(x)),
       );
       for (const declared of listed(extended, key)) {
          if (inherited.has(JSON.stringify(declared))) continue;
-         const d = declared as FieldLike | undefined;
-         if (!tracedExpression(d?.e) || !tracedExpression(d?.onExpression)) {
+         if (!tracedDeclaration(declared as FieldLike | undefined, 0)) {
             return false;
          }
       }
    }
    return true;
+}
+
+/** A source's `fields` or `filterList`. */
+function listed(s: unknown, key: "fields" | "filterList"): unknown[] {
+   return asArray((s as Record<string, unknown> | undefined)?.[key]);
+}
+
+/**
+ * Whether one declared field or filter is traced: its expression and its
+ * `on`, and, for a join, every field and filter of the source it joins.
+ */
+function tracedDeclaration(d: FieldLike | undefined, depth: number): boolean {
+   if (depth > 16) return false;
+   if (!tracedExpression(d?.e) || !tracedExpression(d?.onExpression)) {
+      return false;
+   }
+   if (d?.join === undefined) return true;
+   return (["fields", "filterList"] as const).every((key) =>
+      listed(d, key).every((x) =>
+         tracedDeclaration(x as FieldLike | undefined, depth + 1),
+      ),
+   );
 }
 
 /** The nodes a traced declaration may not hold: raw SQL, and what the walk cannot follow. */

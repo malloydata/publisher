@@ -1084,11 +1084,16 @@ the upstream and why. Each answers live until the model changes:
   against the contract of the upstream whose table holds its column, followed to that column
   through the fields the downstream reads: a named base's, or those an inline `extend` of a
   stored source declares (`(orders_base extend { dimension: r is lower(region_name) }) -> { … }`
-  reads `orders_base.region_name`, so its `region` column). A read that cannot be followed there
-  is refused, and the remedy is to declare its base as a named source and build over that: an
-  inline `extend` that declares a field or a `where:` in raw SQL (a `sql_` function, a
-  `name!(…)` call) or joins a source nothing stores, an unnamed query, or a base more than one
-  source declares. While a `#(materialize)`
+  reads `orders_base.region_name`, so its `region` column). A string is judged only by the names
+  the upstream's table holds its column under, never a name the downstream gives the value; where
+  two of the table's columns could be the one read and compare differently, the weaker decides. A
+  read that cannot be followed there is refused. Raw SQL (a `sql_` function, a `name!(…)` call)
+  is never built over a stored table, named base or not. A string read through a join to a source
+  nothing stores needs the join pointed at a stored source. A query over an unnamed query, or over
+  a base more than one source declares, needs that base declared as a named source. This holds
+  for a `#@ persist` downstream over a `#@ persist` base. A `#(materialize)` downstream over an
+  extend of a `#(materialize)` base is built from the warehouse instead, not over the base's
+  table. While a `#(materialize)`
   Postgres upstream's table is not bound, each is judged instead by how the upstream's source
   compares it live, as the package's bind read records it per field: a binary column may be
   grouped and ordered, a deterministic one only grouped. The plan a load derives before that read

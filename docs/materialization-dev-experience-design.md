@@ -464,11 +464,11 @@ annotations approved as a set, and any shape change individually with its diff; 
     restart with `--no-materialize-simulate` for a real local build;
   - one line on the `#@ preaggregate` synonym (#2069): it is read as `#(rollup)` and warns, so write
     `#(rollup)`.
-- `reference/chaining.md`: the named-base rule (below), the remedy for a string read the planner
-  cannot trace. The fix has landed: `chainedStringReads` (`mat/plan/build_plan.ts`, through
-  `chainBuildBaseOf` in `mat/serve/result_reads.ts`) follows a field an inline extend declares
-  through its expression to the named upstream's columns (the build side of #2073's `stringPaths`
-  fix), so the rule and its shape-change approval now cover only reads still untraced.
+- `reference/chaining.md`: the named-base rule (below). The fix has landed: `chainedStringReads`
+  (`mat/plan/build_plan.ts`, through `chainBuildBaseOf` in `mat/serve/result_reads.ts`) follows a
+  field an inline extend declares through its expression to the named upstream's columns (the build
+  side of #2073's `stringPaths` fix), so the rule and its shape-change approval now cover only reads
+  still untraced, and the named-base remedy only an unnamed or ambiguous base.
 - `reference/storage.md`: collation as the destination's byte-exact compare, and what it means for an
   upstream's string columns.
 - One-line pointers in `malloy-model`, `malloy-modeling` and `malloy-source-unreachable` (a slow source
@@ -477,11 +477,14 @@ annotations approved as a set, and any shape change individually with its diff; 
 **The named-base rule.** The destination compares strings byte for byte. Publisher checks that each
 string the downstream groups, orders or filters compares there as it does live, following it to a
 stored upstream's column through a named base, or through the fields an inline extend of a stored
-base declares. A read it cannot follow there is refused, and the remedy is a named base: raw SQL (a
-`sql_` function, a `name!(…)` call) in a field or `where:` the inline extend declares, a join it
-declares to a source nothing stores, an unnamed query, or a base more than one source declares.
-The shapes below are the ones `stacked_storage_inline_extend_collation.component.spec.ts` builds
-against Postgres: a `#@ persist` downstream over a `#@ persist` base.
+base declares, and judges it only by the names the upstream's table holds its column under. A read
+it cannot follow there is refused. A named base is the remedy only for a query over an unnamed query
+or over a base more than one source declares. A string read through a join to a source nothing
+stores needs the join pointed at a stored source. Raw SQL (a `sql_` function, a `name!(…)` call) is
+never built over a stored table, named base or not. The shapes below are the ones
+`stacked_storage_inline_extend_collation.component.spec.ts` builds against Postgres: a `#@ persist`
+downstream over a `#@ persist` base. A `#(materialize)` downstream over an extend of a
+`#(materialize)` base is built from the warehouse instead, unstacked, so the rule does not reach it.
 
 ```malloy
 // Builds: the downstream reads a NAMED stored base.
@@ -507,7 +510,7 @@ source: orders_by_region is (orders_base extend { dimension: r is lower(region_n
 ```
 
 ```malloy
-// Refused: `r` is raw SQL, which is not traced. Declare the extend as a named base.
+// Refused, and answered live: `r` is raw SQL, which no chained build carries, named base or not.
 #@ persist storage="lake"
 source: orders_by_region is (orders_base extend { dimension: r is sql_string("lower(${region_name})") }) -> {
   group_by: r

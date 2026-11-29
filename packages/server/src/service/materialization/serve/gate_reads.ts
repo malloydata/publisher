@@ -359,6 +359,8 @@ class GateReadWalk {
    readonly columnOrigins: (ColumnOrigin | undefined)[] = [];
    /** Each of {@link columns}'s stored upstream, by position (GateReads.columnUpstreams). */
    readonly columnUpstreams: (string | undefined)[] = [];
+   /** Each of {@link columns}'s held names, by position (GateReads.columnHeld). */
+   readonly columnHeld: string[][] = [];
    unresolved = false;
    scoped = false;
    equalityOnly = true;
@@ -882,6 +884,17 @@ class GateReadWalk {
       const flattened =
          joins.length === 0 ? [] : along.map((n) => [...joins, n].join("__"));
       this.columns.push([...new Set([...along, ...flattened])]);
+      // The names its table may hold it under: those it goes by here, at
+      // its source, never one the gate's chain gave it downstream.
+      const here = [...new Set([name, stored])];
+      this.columnHeld.push([
+         ...new Set([
+            ...here,
+            ...(joins.length === 0
+               ? []
+               : here.map((n) => [...joins, n].join("__"))),
+         ]),
+      ]);
       this.columnOrigins.push(tableColumnOf(source, stored));
       this.columnUpstreams.push(this.upstreamOf(source));
    }
@@ -1773,6 +1786,7 @@ export function gateReads(
       columns: walk.columns,
       columnOrigins: walk.columnOrigins,
       columnUpstreams: walk.columnUpstreams,
+      columnHeld: walk.columnHeld,
       unresolved: walk.unresolved,
       scoped: walk.scoped,
       gated: exprs.length > 0,
@@ -2017,6 +2031,7 @@ export async function queryFilterReadsOfQuery(
          columns: walk.columns,
          columnOrigins: walk.columnOrigins,
          columnUpstreams: walk.columnUpstreams,
+         columnHeld: walk.columnHeld,
          unresolved: walk.unresolved,
          scoped: walk.scoped,
          gated: false,
