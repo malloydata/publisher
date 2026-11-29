@@ -810,6 +810,12 @@ match:
 | `E12_incremental_judged_on_refused`      | The candidate's load newly failing only on an incremental-declaration rejection (`refresh="incremental"` with no `watermark=`, and the other keys judged without the build's columns) of a source the base refused `free_parameter`, with the rows that failure takes away                                                                                                                                                                                                                                                              | expected |
 | `unexpected`                             | Everything else: any moved address, name or edge; a changed refusal reason; a new or missing finding; any gate loosening; a plan that fails on one side                                                                                                                                                                                                                                                                                                                                                                                 | **bug**  |
 
+E11 and E12 are proven by twins the candidate also plans: E11's package with each `#@ preaggregate`
+line written as its `#(rollup)` line must plan exactly as the package, apart from the deprecation
+warning, and a new rollup counts only at a grain a `#@ preaggregate` line on its base declares;
+E12's package with the rejected sources' incremental keys removed is compared, source by source,
+with the base's plan, so a load the candidate now fails still compares every other source.
+
 An E1 whose address does **not** equal a retained source's would mean the extension had a table of
 its own that v2 drops. It is a bug until shown otherwise.
 

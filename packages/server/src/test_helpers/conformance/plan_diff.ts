@@ -947,8 +947,9 @@ function preaggregateOnlyRuleSources(
  *
  *  - a base-only finding of one of v1's four `#@ preaggregate`-only rules;
  *  - the base's refusal of a source's rollups for its fan-out join;
- *  - a rollup of a source such a finding names, newly planned, and its
- *    placement advisories;
+ *  - a rollup of a source such a finding names, newly planned at a grain a
+ *    `#@ preaggregate` line on it declares (`preaggregateGrains`), and its
+ *    placement advisories; a rollup at any other grain stays unexpected;
  *  - when the base's load failed for those findings alone and the
  *    candidate's loads: the load row, and everything the candidate now
  *    plans or warns about.
@@ -974,8 +975,28 @@ function judgedAsRollup(
       base.findings
          .filter((f) => f.tier === "malformed")
          .every((f) => ruled.has(f));
-   const rollupOfNamed = (name: string) =>
-      [...named].some((s) => name.startsWith(`${s}__rollup__`));
+   // A newly planned rollup is accepted only at a grain a `#@ preaggregate`
+   // line on its base declares, of a source a dropped rule named (any base
+   // when the base's load failed for those rules alone).
+   const grains = candidate.preaggregateGrains ?? base.preaggregateGrains ?? {};
+   const rollupNames = new Set(
+      Object.values(candidate.sources)
+         .filter((c) => c.origin === "rollup")
+         .map((c) => c.name),
+   );
+   const accepted = new Set(
+      Object.values(candidate.sources)
+         .filter((c) => {
+            const of = c.rollupOf;
+            return (
+               c.origin === "rollup" &&
+               of !== undefined &&
+               (loadNowSucceeds || named.has(of.base)) &&
+               (grains[of.base] ?? []).some((g) => same(g, of.grain))
+            );
+         })
+         .map((c) => c.name),
+   );
    for (const row of rows) {
       if (row.class !== "unexpected" || row.about === undefined) continue;
       const a = row.about;
@@ -997,9 +1018,9 @@ function judgedAsRollup(
       } else if (
          a.kind === "source" &&
          a.side === "candidate" &&
-         (loadNowSucceeds ||
-            (candidate.sources[a.id]?.origin === "rollup" &&
-               rollupOfNamed(candidate.sources[a.id].name)))
+         (candidate.sources[a.id]?.origin === "rollup"
+            ? accepted.has(candidate.sources[a.id].name)
+            : loadNowSucceeds)
       ) {
          why = loadNowSucceeds
             ? "planned now that the load succeeds"
@@ -1007,9 +1028,10 @@ function judgedAsRollup(
       } else if (
          a.kind === "finding" &&
          a.side === "candidate" &&
-         (loadNowSucceeds ||
-            (STORAGE_ADVISORIES.has(a.finding.code) &&
-               rollupOfNamed(subjectOf(a.finding))))
+         (rollupNames.has(subjectOf(a.finding))
+            ? accepted.has(subjectOf(a.finding)) &&
+              (loadNowSucceeds || STORAGE_ADVISORIES.has(a.finding.code))
+            : loadNowSucceeds)
       ) {
          why = loadNowSucceeds
             ? "raised now that the load succeeds"
@@ -1298,4 +1320,63 @@ export function onlyExpectedOrAccepted(
    rows: readonly (DiffRow & { accepted?: true })[],
 ): boolean {
    return rows.every((r) => r.class !== "unexpected" || r.accepted);
+}
+
+/**
+ * The differences between `candidate` and `twin`, the same package with each
+ * `#@ preaggregate` line written as its `#(rollup)` line, both planned by the
+ * candidate: every one but the deprecation warning, which only the synonym
+ * raises, as an `unexpected` row. Empty when E11's rows are proven: the
+ * synonym plans exactly as `#(rollup)`.
+ */
+export function rollupTwinDifferences(
+   twin: PlanSnapshot,
+   candidate: PlanSnapshot,
+): DiffRow[] {
+   return diffPlans(
+      { ...twin, persistLeg: "v2" },
+      { ...candidate, persistLeg: "v2" },
+   )
+      .filter(
+         (r) =>
+            !/\[deprecated-preaggregate-annotation\]/.test(
+               r.detail.split(" (looks like")[0],
+            ),
+      )
+      .map((r) => ({
+         ...r,
+         class: "unexpected" as const,
+         detail: `differs from its #(rollup) twin: ${r.detail}`,
+      }));
+}
+
+/**
+ * The rows the base and `twin` differ by, where `twin` is the package with
+ * the incremental keys of the sources E12 names removed, planned by the
+ * candidate: every source but those is compared there, since the candidate
+ * itself fails to load. Each row that is not an expected class (or E12's
+ * own) is returned, `unexpected`.
+ */
+export function incrementalTwinRows(
+   base: PlanSnapshot,
+   twin: PlanSnapshot,
+): DiffRow[] {
+   return diffPlans(base, twin)
+      .filter((r) => r.class === "unexpected")
+      .map((r) => ({
+         ...r,
+         detail: `with its incremental keys removed: ${r.detail}`,
+      }));
+}
+
+/**
+ * The sources whose incremental declaration the candidate's load rejects
+ * (E12), by name: the ones E12's twin removes the incremental keys of.
+ */
+export function incrementalRejectionsOf(candidate: PlanSnapshot): Set<string> {
+   return new Set(
+      candidate.findings
+         .map((f) => INCREMENTAL_REJECTION.exec(f.message)?.[1])
+         .filter((n): n is string => n !== undefined),
+   );
 }

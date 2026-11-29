@@ -81,6 +81,13 @@ planner is expected to make, or `unexpected`:
 | `E12_incremental_judged_on_refused`      | the candidate's load newly failing only on an incremental-declaration rejection (`refresh="incremental"` with no `watermark=`, and the other keys judged without the build's columns) of a source the base refused `free_parameter`, with the rows that failure takes away                                                                                                                                                                                                    |
 | `unexpected`                             | anything else: a moved address, key, SQL, name or edge, a changed reason, a new or missing finding, a one-sided load failure                                                                                                                                                                                                                                                                                                                                                  |
 
+**E11 and E12 are proven, not assumed.** A diff with an E11 row also plans, with the candidate, the
+package with each `#@ preaggregate` line written as its `#(rollup)` line: every difference between
+the two plans but the deprecation warning is an `unexpected` row, and a new rollup is E11 only at a
+grain a `#@ preaggregate` line on its base declares. A diff with an E12 row plans, with the
+candidate, the package with the rejected sources' incremental keys removed, and compares every
+other source with the base's plan there.
+
 **Only across the planner change.** Each snapshot records `persistLeg`, the
 planner that planned its `#@ persist` sources (`v1`, Malloy core's walk; `v2`,
 the native persist leg). E1 to E12 are accepted only when the base is `v1` and

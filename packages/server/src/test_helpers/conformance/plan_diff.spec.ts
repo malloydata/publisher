@@ -787,14 +787,17 @@ describe("diffPlans", () => {
    });
 
    describe("E11: a #@ preaggregate line judged by #(rollup)'s rules alone", () => {
-      const rollup = (name: string) =>
+      const rollup = (name: string, base = "orders", grain = ["region"]) =>
          source({
             name,
             origin: "rollup",
             kind: "rollup",
             sourceEntityId: "r".repeat(64),
             compilerKey: "r".repeat(64),
+            rollupOf: { base, grain },
          });
+      // The grains the package's `#@ preaggregate` lines declare.
+      const preaggregateGrains = { orders: [["region"]] };
       const advisory = (subject: string) => ({
          code: "materialization-destination-missing",
          subject,
@@ -805,6 +808,7 @@ describe("diffPlans", () => {
       it("a fan-out source's rollups, refused by v1, now planned", () => {
          const base = snapshot({
             preaggregateMeasures: ["orders.total"],
+            preaggregateGrains,
             refused: {
                "orders@<pkg>/m.malloy.preaggregate.malloy": {
                   name: "orders",
@@ -823,6 +827,7 @@ describe("diffPlans", () => {
          });
          const candidate = snapshot({
             preaggregateMeasures: ["orders.total"],
+            preaggregateGrains,
             sources: {
                "base@<pkg>/m.malloy": source({ name: "base" }),
                "orders__rollup__region__1@<pkg>/m.malloy.preaggregate.malloy":
@@ -844,10 +849,32 @@ describe("diffPlans", () => {
                ...candidate.sources,
                "items__rollup__a__2@<pkg>/m.malloy.preaggregate.malloy": rollup(
                   "items__rollup__a__2",
+                  "items",
                ),
             },
          });
          expect(classes(diffPlans(base, other))).toContain("unexpected");
+         // Nor does a rollup of the named source at a grain no
+         // `#@ preaggregate` line declares.
+         const extraGrain = snapshot({
+            ...candidate,
+            sources: {
+               ...candidate.sources,
+               "orders__rollup__category__3@<pkg>/m.malloy.preaggregate.malloy":
+                  rollup("orders__rollup__category__3", "orders", ["category"]),
+            },
+            findings: [
+               ...candidate.findings,
+               advisory("orders__rollup__category__3"),
+            ],
+         });
+         const extra = diffPlans(base, extraGrain).filter((r) =>
+            r.sourceID.startsWith("orders__rollup__category__3"),
+         );
+         expect(extra.map((r) => r.class)).toEqual([
+            "unexpected",
+            "unexpected",
+         ]);
       });
 
       it("a load v1 failed for a grain through a join, conflicting placements or a quoted storage=, now loading", () => {
@@ -873,10 +900,12 @@ describe("diffPlans", () => {
                loadFailed: true,
                sources: {},
                preaggregateMeasures: ["orders.total"],
+               preaggregateGrains,
                findings: [{ code, message, tier: "malformed" }],
             });
             const candidate = snapshot({
                preaggregateMeasures: ["orders.total"],
+               preaggregateGrains,
                sources: {
                   "base@<pkg>/m.malloy": source({ name: "base" }),
                   "orders__rollup__region__1@<pkg>/m.malloy.preaggregate.malloy":
@@ -897,6 +926,24 @@ describe("diffPlans", () => {
             expect(new Set(classes(rows)), message).toEqual(
                new Set(["E11_preaggregate_judged_as_rollup"]),
             );
+            const extraGrain = diffPlans(base, {
+               ...candidate,
+               sources: {
+                  ...candidate.sources,
+                  "orders__rollup__category__3@<pkg>/m.malloy.preaggregate.malloy":
+                     rollup("orders__rollup__category__3", "orders", [
+                        "category",
+                     ]),
+               },
+            });
+            expect(
+               extraGrain
+                  .filter((r) =>
+                     r.sourceID.startsWith("orders__rollup__category"),
+                  )
+                  .map((r) => r.class),
+               message,
+            ).toEqual(["unexpected"]);
          }
       });
 
@@ -912,6 +959,7 @@ describe("diffPlans", () => {
             loadFailed: true,
             sources: {},
             preaggregateMeasures: ["orders.total"],
+            preaggregateGrains,
             findings: [
                grain,
                {
@@ -928,6 +976,7 @@ describe("diffPlans", () => {
             loadFailed: true,
             sources: {},
             preaggregateMeasures: ["orders.total"],
+            preaggregateGrains,
             findings: [
                {
                   code: "rollup-unknown-grain",

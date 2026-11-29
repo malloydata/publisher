@@ -21,10 +21,18 @@ import * as path from "path";
 import {
    type AcceptedRow,
    diffPlans,
+   incrementalRejectionsOf,
+   incrementalTwinRows,
    onlyExpectedOrAccepted,
+   rollupTwinDifferences,
    withAccepted,
    type DiffRow,
 } from "./plan_diff";
+import {
+   incrementalTwinText,
+   rollupTwinText,
+   writeTwin,
+} from "./plan_diff_twins";
 import type { PlanSnapshot } from "./plan_snapshot";
 
 /** The conformance runner, relative to a checkout's root. */
@@ -133,6 +141,81 @@ async function snapshotWith(
 }
 
 /**
+ * The rows the twins add, proving E11 and E12 rather than assuming them
+ * (plan_diff_twins.ts): for an E11 package, every difference between the
+ * candidate's plan and its plan of the `#(rollup)` twin; for an E12 package,
+ * every unexpected difference between the base's plan and the candidate's
+ * plan of the package with those sources' incremental keys removed. A twin
+ * that cannot be written is itself an unexpected row.
+ */
+async function twinRows(args: {
+   rows: readonly DiffRow[];
+   base: PlanSnapshot;
+   candidate: PlanSnapshot;
+   candidateRoot: string;
+   packageDir: string;
+   stage: string;
+   profile: string | undefined;
+}): Promise<DiffRow[]> {
+   const out: DiffRow[] = [];
+   const twinOf = async (
+      label: string,
+      rewrite: (text: string) => string | undefined,
+   ): Promise<PlanSnapshot | undefined> => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "publisher-twin-"));
+      try {
+         const twin = path.join(dir, path.basename(args.packageDir));
+         if (!writeTwin(args.packageDir, twin, rewrite)) return undefined;
+         return await snapshotWith(
+            label,
+            args.candidateRoot,
+            twin,
+            args.stage,
+            args.profile,
+         );
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   };
+   if (args.rows.some((r) => r.class === "E11_preaggregate_judged_as_rollup")) {
+      const twin = await twinOf("candidate (#(rollup) twin)", rollupTwinText);
+      out.push(
+         ...(twin === undefined
+            ? [
+                 {
+                    sourceID: "",
+                    class: "unexpected" as const,
+                    detail:
+                       "E11 is not proven: a #@ preaggregate line has no #(rollup) twin (a clearing line or the nested form)",
+                 },
+              ]
+            : rollupTwinDifferences(twin, args.candidate)),
+      );
+   }
+   if (args.rows.some((r) => r.class === "E12_incremental_judged_on_refused")) {
+      const names = incrementalRejectionsOf(args.candidate);
+      const twin = await twinOf("candidate (incremental keys removed)", (t) =>
+         incrementalTwinText(t, names),
+      );
+      out.push(
+         ...(twin === undefined
+            ? []
+            : twin.loadFailed
+              ? [
+                   {
+                      sourceID: "",
+                      class: "unexpected" as const,
+                      detail:
+                         "E12 is not proven: the package still fails to load with the incremental keys removed",
+                   },
+                ]
+              : incrementalTwinRows(args.base, twin)),
+      );
+   }
+   return out;
+}
+
+/**
  * Plan `packageDir` with the base checkout at `baseRoot` and with
  * `candidateRoot` (this checkout), and diff the plans.
  */
@@ -176,8 +259,20 @@ export async function runPlanDiff(args: {
          stage,
          args.profile,
       );
+      const diffed: DiffRow[] = diffPlans(base, candidate);
+      diffed.push(
+         ...(await twinRows({
+            rows: diffed,
+            base,
+            candidate,
+            candidateRoot: path.resolve(args.candidateRoot),
+            packageDir,
+            stage,
+            profile: args.profile,
+         })),
+      );
       const rows = withAccepted(
-         diffPlans(base, candidate),
+         diffed,
          args.accepted ?? [],
          packageNameOf(packageDir),
       );

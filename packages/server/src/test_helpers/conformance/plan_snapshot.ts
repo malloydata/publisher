@@ -110,6 +110,8 @@ export interface SnapshotSource {
    tableName?: string;
    /** The planned sources its build reads (the wire graph's `dependsOn`). */
    dependsOn: string[];
+   /** A rollup's base source and grain (the wire `preaggregate`). */
+   rollupOf?: { base: string; grain: string[] };
 }
 
 /** A refused source, as the diff compares it. */
@@ -179,6 +181,12 @@ export interface PlanSnapshot {
     * `#(rollup)` line did, since both are worded as `#(rollup)`'s.
     */
    preaggregateMeasures?: string[];
+   /**
+    * Each grain a `#@ preaggregate` line declares, by its source: the
+    * dimensions sorted, read from the files' text. E11 accepts a newly
+    * planned rollup only at one of these.
+    */
+   preaggregateGrains?: Record<string, string[][]>;
    /**
     * Each source the package's models declare, by sourceID, to the leg that
     * owns its table under the ownership rule (`tableOwnerOf`): recorded by a
@@ -277,6 +285,7 @@ export async function planSnapshot(args: {
       imports: importsIn(pkgDir),
       layers: layersIn(pkgDir),
       preaggregateMeasures: preaggregateMeasuresIn(pkgDir),
+      preaggregateGrains: preaggregateGrainsIn(pkgDir),
    };
    try {
       await freshLoadPool();
@@ -374,6 +383,14 @@ export async function planSnapshot(args: {
                ? { tableName: tableNames.get(s.sourceEntityId) }
                : {}),
             dependsOn: (dependsOn.get(sourceID) ?? []).map(norm).sort(),
+            ...(s.preaggregate
+               ? {
+                    rollupOf: {
+                       base: s.preaggregate.baseSourceName,
+                       grain: [...s.preaggregate.grainDimensions].sort(),
+                    },
+                 }
+               : {}),
          };
       }
       for (const [sourceID, r] of Object.entries(wire.refusedSources ?? {})) {
@@ -510,6 +527,38 @@ function preaggregateMeasuresIn(pkgDir: string): string[] {
       }
    }
    return [...out].sort();
+}
+
+/**
+ * Each grain a `#@ preaggregate` line declares, by the source last opened
+ * above it (see `preaggregateGrains`): `grain="a, b"` or `grain=["a", "b"]`.
+ */
+function preaggregateGrainsIn(pkgDir: string): Record<string, string[][]> {
+   const out: Record<string, string[][]> = {};
+   for (const { text } of modelFiles(pkgDir)) {
+      let source: string | undefined;
+      for (const line of text.split("\n")) {
+         const opened =
+            /^\s*source:\s*`?([A-Za-z_]\w*)`?\s*(?:\([^)]*\))?\s+is\b/.exec(
+               line,
+            );
+         if (opened) source = opened[1];
+         if (source === undefined) continue;
+         if (!/^\s*#@[^\n]*(?:^|[\s{])preaggregate\b/.test(line)) continue;
+         const listed = /grain\s*=\s*\[([^\]]*)\]/.exec(line)?.[1];
+         const text = /grain\s*=\s*"([^"]*)"/.exec(line)?.[1];
+         const dims = (
+            listed !== undefined
+               ? listed.split(",").map((d) => d.trim().replace(/^"|"$/g, ""))
+               : (text ?? "").split(",").map((d) => d.trim())
+         )
+            .filter((d) => d.length > 0)
+            .sort();
+         if (dims.length === 0) continue;
+         (out[source] ??= []).push(dims);
+      }
+   }
+   return out;
 }
 
 /** Each `.malloy` file under `pkgDir`: its model path and text. */
