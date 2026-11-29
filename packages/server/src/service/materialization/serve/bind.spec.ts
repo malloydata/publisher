@@ -304,7 +304,7 @@ describe("deriveDatabaseServeBindings: v1 database #@ persist (the v1 cutover, G
               }),
       });
 
-   it("binds nothing for a v1 source without the switch (no persistSchema)", () => {
+   it("binds nothing for a #@ persist source when the bind is given no persistSchema", () => {
       expect(derive({ v1: false })).toEqual([]);
    });
 

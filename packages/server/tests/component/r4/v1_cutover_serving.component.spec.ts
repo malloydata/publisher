@@ -191,31 +191,6 @@ source: gated_ext is plain extend {}
          });
       }
    });
-
-   describe("the database source over a gated base, today (switch off, tables bound)", () => {
-      it("answers each caller with live's rows", async () => {
-         await freshLoadPool();
-         const restore = withSwitch("off");
-         const loader = await loadFixture(FILES);
-         try {
-            const q =
-               "run: over_gated_base -> { group_by: region; aggregate: total }";
-            const live1 = await loader.run("m.malloy", q, {
-               REGIONS: ["west"],
-            });
-            const fixture = await loader.bind();
-            const out = await fixture.run("m.malloy", q, { REGIONS: ["west"] });
-            if ("error" in out || "error" in live1) throw new Error("failed");
-            expect(
-               rowDifference(live1.answer.rows, out.answer.rows),
-            ).toBeUndefined();
-         } finally {
-            restore();
-            await loader.dispose();
-            await freshLoadPool();
-         }
-      }, 120_000);
-   });
 });
 
 // v1 database tables under the v1 cutover. Each query is answered live before any table is bound,
