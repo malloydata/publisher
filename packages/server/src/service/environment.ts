@@ -3465,10 +3465,13 @@ export class Environment {
                         return "done";
                      } catch (error) {
                         // A busy database is not retried here: the load
-                        // already retried its refused reads, and a busy
-                        // reload of a serving version keeps it serving
-                        // (Package.reloadAllModels), so one that throws
-                        // has nothing to keep.
+                        // already retried its refused reads. A busy reload
+                        // keeps serving only when it can keep the models
+                        // compiled before (keepModelsThroughBusyReload), so
+                        // one that throws had none to keep: no model
+                        // compiled, or a file changed since. The version
+                        // then goes out of service on this first busy load,
+                        // and loads again on its next read.
                         if (
                            error instanceof ServiceUnavailableError &&
                            !(error instanceof DatabaseBusyError) &&

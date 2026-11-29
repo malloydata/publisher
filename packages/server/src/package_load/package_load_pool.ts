@@ -1055,11 +1055,10 @@ export class PackageLoadPool {
     * `read` of `tables` on `connectionName`, with each table the database
     * refused at once ({@link databaseRefusedRead}) read again under
     * {@link REFUSED_READ_RETRY} (three retries, after a growing random wait),
-    * each retry logged. Only a
-    * load retries: a served copy's pass reads once. Stops early when the job
-    * ends or another read already found its database busy. At most 4 reads
-    * per table: no caller retries a busy load on top of these (a rebind does
-    * not, since a busy reload of a serving package keeps it serving).
+    * each retry logged. Only a load retries: a served copy's pass reads
+    * once. Stops early when the job ends or another read already found its
+    * database busy. At most 4 reads per table: no caller retries a busy load
+    * on top of these (a rebind does not; see rebindVersionFromStore).
     *
     * `read` takes the time a retry asks from (`performance.now()`, the clock
     * a refreshing load's `refreshRequestedAt` is read on), so a refreshing
