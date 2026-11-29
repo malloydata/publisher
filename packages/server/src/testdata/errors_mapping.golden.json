@@ -467,6 +467,37 @@
       ]
     }
   },
+  "VersionRegistryUnboundError": {
+    "class": "VersionRegistryUnboundError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "Environment acme has no version registry bound yet, so it cannot publish a package version. Retry once the environment is added; if it persists, check the server log for why its database row was not written."
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Environment acme has no version registry bound yet, so it cannot publish a package version. Retry once the environment is added; if it persists, check the server log for why its database row was not written.",
+      "suggestions": [
+        "Retry once the environment is added; if it persists, the server log says why its database row was not written."
+      ],
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "Environment acme has no version registry bound yet, so it cannot publish a package version. Retry once the environment is added; if it persists, check the server log for why its database row was not written.",
+      "suggestions": [
+        "Retry once the environment is added; if it persists, the server log says why its database row was not written."
+      ],
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "NotImplementedError": {
     "class": "NotImplementedError",
     "http": {
@@ -3554,6 +3585,39 @@
       "suggestions": [
         "Retry once the publisher is below its configured memory or concurrency limit.",
         "If this persists, raise the limit or scale up the pod."
+      ],
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "DatabaseBusyError": {
+    "class": "DatabaseBusyError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "Connection 'pg' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection."
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Connection 'pg' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
+      "suggestions": [
+        "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
+        "If this persists, reduce the load on that database, or raise PUBLISHER_POSTGRES_POOL_MAX when the message says this server opened all the sessions it may."
+      ],
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "Connection 'pg' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
+      "suggestions": [
+        "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
+        "If this persists, reduce the load on that database, or raise PUBLISHER_POSTGRES_POOL_MAX when the message says this server opened all the sessions it may."
       ],
       "logs": [
         [

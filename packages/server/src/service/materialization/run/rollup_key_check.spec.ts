@@ -18,7 +18,6 @@ import {
    sourcesIn,
    targetsIn,
 } from "../../../test_helpers/materialization_test_fixtures";
-import { useMaterializationOn } from "../../../test_helpers/settings_env";
 import { computeSourceEntityId } from "../plan/build_plan";
 import { compilePackageBuildPlan } from "../plan/build_plan_compile";
 import type { MaterializePlan, RollupVariantPlan } from "../domain/table_plans";
@@ -53,7 +52,6 @@ import {
 import { packageRelativeSourceID } from "../text/read_text";
 
 const packages = tempBuildPlanPackages();
-useMaterializationOn({ each: true });
 afterEach(async () => {
    await packages.cleanup();
 });

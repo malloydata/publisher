@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [
       {
@@ -28,7 +27,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "daily@<hammer>/cxd/cxd.malloy": "persist"
     },

@@ -17,8 +17,6 @@ unload stops *serving* — it is not a garbage-collect of the stored data.)
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.puw_orders
 
 | order_id:int | order_date:date | amount:num |

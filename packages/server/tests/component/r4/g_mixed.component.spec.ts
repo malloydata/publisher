@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * g-mixed: a gated entry point over an UNGATED stored source, with the
- * gated-sources switch off, through the real package path
+ * g-mixed: a gated entry point over an UNGATED stored source, through the
+ * real package path
  * (conformance/package_runner.ts): the plan's eligibility, the bind, the
  * router and `govern()`.
  *
@@ -351,11 +351,7 @@ const ORDER = [
    NULL_REGION,
 ];
 
-const G3_ONLY = {
-   PERSIST_STORAGE_MODE: "on",
-   PUBLISHER_MATERIALIZE: "true",
-   PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-};
+const G3_ONLY = {};
 
 const key = (malloy: string, givens: object) =>
    `${malloy} ${JSON.stringify(givens)}`;
@@ -477,7 +473,7 @@ const FILES = {
 /** Every value a region column holds, to look for in a record or a path. */
 const REGION_VALUES = ["north", "south", "east", "west"];
 
-describe("g-mixed: a gated entry point over an ungated storage= source (gated sources off)", () => {
+describe("g-mixed: a gated entry point over an ungated storage= source", () => {
    let restore: () => void = () => {};
    let loader: Loader;
    let fixture: LoadedFixture;
@@ -538,14 +534,18 @@ describe("g-mixed: a gated entry point over an ungated storage= source (gated so
          "v1_cust:serves",
       ]);
       // The one source the plan refused derives from a gated one. A v1
-      // extension whose own gate reads through its join (`c.home_region`)
-      // stores into its own table, whose gate columns cannot be listed, so
-      // that table keeps no gate (#1855's rule): its queries answer live.
-      // Every other gate is on an entry point the plan stores nothing for,
-      // or a v1 extension's own (G3).
+      // extension that only inherits `#@ persist` has no table and no
+      // verdict of its own: it is served through its base's table, its gate
+      // grafted and proven at read. Every other gate is on an entry point
+      // the plan stores nothing for.
       expect(
          fixture.verdicts.filter((v) => v.includes(":live")).sort(),
-      ).toEqual(["mz_derived:live:refused", "v1_by_home:live:row_level_gate"]);
+      ).toEqual(["mz_derived:live:refused"]);
+      expect(
+         fixture.verdicts.filter((v) =>
+            /^v1_(by_home|regional|locked|inh_lock)/.test(v),
+         ),
+      ).toEqual([]);
       const plan = fixture.pkg.getBuildPlan()?.sources ?? {};
       const ungated = (
          fixture.pkg.materialization() as unknown as {
@@ -555,8 +555,9 @@ describe("g-mixed: a gated entry point over an ungated storage= source (gated so
       const names = (ungated ?? []).map((id) => plan[id]?.name).sort();
       expect(names).toContain("mz_orders");
       expect(names).not.toContain("mz_derived");
-      // `v1_orders` is ungated itself, but its gated extensions share its
-      // address, so its table is not marked (below).
+      // `v1_orders` is ungated itself, and its gated extensions only inherit
+      // its `#@ persist`, so they hold no table: its table holds only
+      // ungated rows, and is marked so (below).
       expect(names).toContain("v1_orders");
       expect(names).not.toContain("v1_regional");
    });
@@ -594,21 +595,20 @@ describe("g-mixed: a gated entry point over an ungated storage= source (gated so
             "mz_orders",
             "mz_cust",
             "v1_cust",
-            // A v1 extension inherits `#@ persist` and shares its base's
-            // table, so `v1_orders`' table holds a gated source's rows (its
-            // gated extensions'): admitted past their own gate (G3) as
-            // before, never proven ungated.
+            // A v1 extension that only inherits `#@ persist` holds no table,
+            // so `v1_orders`' table holds only its own, ungated rows; each
+            // gated extension is served through it with its gate grafted.
             "v1_orders",
-            "v1_regional",
          ].map(flags),
       ).toEqual([
          "cust_sto:ungated",
          "mz_orders:ungated",
          "mz_cust:ungated",
          "v1_cust:ungated",
-         "v1_orders:kept",
-         "v1_regional:kept",
+         "v1_orders:ungated",
       ]);
+      // …and the extension has no binding of its own.
+      expect(bindings.some((b) => b.sourceName === "v1_regional")).toBe(false);
    });
 
    for (const kase of CASES) {

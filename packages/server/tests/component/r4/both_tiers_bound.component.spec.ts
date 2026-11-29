@@ -4,8 +4,7 @@
 /**
  * A source bound in both tiers: a host placed it in a storage destination
  * while a database table for it is still bound. For every leg, under every
- * PERSIST_STORAGE_MODE and every freshness of the two tables, the serve
- * verdict says what each query actually read: its tier, and `serves` exactly
+ * freshness of the two tables, the serve verdict says what each query actually read: its tier, and `serves` exactly
  * when a table answered.
  *
  * The expected answers are written out as literals, not derived from the
@@ -14,11 +13,7 @@
  *
  * Before the fix the served copy re-rooted a source bound fresh in both
  * tiers on both tables, spliced its declaration twice and refused both, so
- * its queries were answered live under `on` while the verdict said
- * `storage/serves`; under `write-only` and `off` they were served from the
- * database table while the verdict said `storage/live/storage_mode`. Under
- * those modes every leg now reads a database table bound beside a storage
- * one, and its verdict judges it on the database tier. A
+ * its queries were answered live while the verdict said `storage/serves`. A
  * storage table the served copy then dropped (one missing a column) left
  * the source live too, though its database table was complete: it now falls
  * back to the database table. A column the storage table holds but cannot
@@ -159,12 +154,16 @@ const STALE = {
    freshnessWindowSeconds: 60,
    freshnessFallback: "live",
 };
+/** Past its window, and still read: its fallback is `stale_ok`. */
+const STALE_OK = { ...STALE, freshnessFallback: "stale_ok" };
+
+/** A table's freshness: within its window, or past it, read live or not. */
+type Staleness = false | "live" | "stale_ok";
+const STAMP = { live: STALE, stale_ok: STALE_OK } as const;
 
 interface Setup {
-   mode: string;
-   gatedSources?: boolean;
-   storageStale?: boolean;
-   databaseStale?: boolean;
+   storageStale?: Staleness;
+   databaseStale?: Staleness;
    /**
     * Change one source's storage table after it is built, returning the
     * schema its binding carries (as the build that left it so recorded it).
@@ -202,12 +201,7 @@ async function loadAndBind(
 ): Promise<Loaded> {
    const { restore } = installSettings({
       env: {
-         PERSIST_STORAGE_MODE: setup.mode,
          PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
-         PUBLISHER_MATERIALIZE: "true",
-         PUBLISHER_MATERIALIZE_GATED_SOURCES: String(
-            setup.gatedSources ?? true,
-         ),
       },
    });
    await __setPackageLoadPoolForTests(null);
@@ -277,7 +271,7 @@ async function loadAndBind(
             tableName: table,
             contract: await describedContract(warehouse, table),
             connectionName: "duckdb",
-            ...(setup.databaseStale ? STALE : {}),
+            ...(setup.databaseStale ? STAMP[setup.databaseStale] : {}),
          };
          const computed = await lake.runSQL(`DESCRIBE (${entry.sql})`);
          const select = castToDeclaredTypes(entry.sql, [], {
@@ -305,7 +299,7 @@ async function loadAndBind(
             contract: storageContractFor(schema),
             storageDestinationName: "lake",
             ...(entry.origin === "rollup" ? { origin: "rollup" } : {}),
-            ...(setup.storageStale ? STALE : {}),
+            ...(setup.storageStale ? STAMP[setup.storageStale] : {}),
             schema,
          };
       }
@@ -344,41 +338,41 @@ const LIVE_STORAGE_STALE: Expected = {
    read: "live",
    verdict: { tier: "storage", verdict: "live", reason: "stale" },
 };
-const LIVE_DATABASE_STALE: Expected = {
-   read: "live",
-   verdict: { tier: "database", verdict: "live", reason: "stale" },
-};
 
-type Freshness = "both fresh" | "storage stale" | "database stale";
+/** Each freshness, as the storage table's and the database table's. */
+const FRESHNESS = {
+   "both fresh": { storageStale: false, databaseStale: false },
+   "storage stale": { storageStale: "live", databaseStale: false },
+   "database stale": { storageStale: false, databaseStale: "live" },
+   "both stale": { storageStale: "live", databaseStale: "live" },
+   "storage stale_ok, database fresh": {
+      storageStale: "stale_ok",
+      databaseStale: false,
+   },
+   "storage stale, database stale_ok": {
+      storageStale: "live",
+      databaseStale: "stale_ok",
+   },
+} as const satisfies Record<string, Setup>;
+type Freshness = keyof typeof FRESHNESS;
 
 /**
  * The served copy's expectation, then the other legs' (rollup, persisted
- * view, persisted query), for each mode and freshness.
+ * view, persisted query), for each freshness. They are the same: every leg
+ * reads the fresh twin, and `stale_ok` keeps a table read.
  */
-const MATRIX: Record<
-   string,
-   Record<Freshness, { copy: Expected; legs: Expected }>
-> = {
-   on: {
-      "both fresh": { copy: SERVES_STORAGE, legs: SERVES_STORAGE },
-      "storage stale": { copy: SERVES_DATABASE, legs: LIVE_STORAGE_STALE },
-      "database stale": { copy: SERVES_STORAGE, legs: SERVES_STORAGE },
+const MATRIX: Record<Freshness, { copy: Expected; legs: Expected }> = {
+   "both fresh": { copy: SERVES_STORAGE, legs: SERVES_STORAGE },
+   "storage stale": { copy: SERVES_DATABASE, legs: SERVES_DATABASE },
+   "database stale": { copy: SERVES_STORAGE, legs: SERVES_STORAGE },
+   "both stale": { copy: LIVE_STORAGE_STALE, legs: LIVE_STORAGE_STALE },
+   "storage stale_ok, database fresh": {
+      copy: SERVES_STORAGE,
+      legs: SERVES_STORAGE,
    },
-   "write-only": {
-      "both fresh": { copy: SERVES_DATABASE, legs: SERVES_DATABASE },
-      "storage stale": { copy: SERVES_DATABASE, legs: SERVES_DATABASE },
-      "database stale": {
-         copy: LIVE_DATABASE_STALE,
-         legs: LIVE_DATABASE_STALE,
-      },
-   },
-   off: {
-      "both fresh": { copy: SERVES_DATABASE, legs: SERVES_DATABASE },
-      "storage stale": { copy: SERVES_DATABASE, legs: SERVES_DATABASE },
-      "database stale": {
-         copy: LIVE_DATABASE_STALE,
-         legs: LIVE_DATABASE_STALE,
-      },
+   "storage stale, database stale_ok": {
+      copy: SERVES_DATABASE,
+      legs: SERVES_DATABASE,
    },
 };
 
@@ -406,51 +400,35 @@ function expectAgreement(v: { tier: string; verdict: string }, a: Answer) {
    if (a.servedBy !== "live") expect(v.tier).toBe(readOf(a));
 }
 
-for (const mode of ["on", "write-only", "off"] as const) {
-   for (const freshness of [
-      "both fresh",
-      "storage stale",
-      "database stale",
-   ] as const) {
-      for (const gatedSources of [false, true]) {
-         describe(`PERSIST_STORAGE_MODE=${mode}, ${freshness}, gated sources ${gatedSources ? "materialized" : "not materialized"}`, () => {
-            let ctx: Loaded | undefined;
-            beforeAll(async () => {
-               ctx = await loadAndBind(
-                  {
-                     mode,
-                     gatedSources,
-                     storageStale: freshness === "storage stale",
-                     databaseStale: freshness === "database stale",
-                  },
-                  LEG_CASES,
-               );
-            });
-            afterAll(async () => {
-               await ctx?.dispose();
-            });
+for (const freshness of Object.keys(FRESHNESS) as Freshness[]) {
+   describe(freshness, () => {
+      let ctx: Loaded | undefined;
+      beforeAll(async () => {
+         ctx = await loadAndBind(FRESHNESS[freshness], LEG_CASES);
+      });
+      afterAll(async () => {
+         await ctx?.dispose();
+      });
 
-            for (const c of LEG_CASES) {
-               const row = MATRIX[mode][freshness];
-               const expected = c.leg === "materialized" ? row.copy : row.legs;
-               it(`${c.label}: read ${expected.read}, verdict ${expected.verdict.tier}/${expected.verdict.verdict}, equal to live`, async () => {
-                  const { run, live, verdicts } = ctx!;
-                  const before = live.get(c.query)!;
-                  const after = await run(c);
-                  expect(before.servedBy).toBe("live");
-                  expect(after.rows).toEqual(before.rows);
-                  const v = verdictOf(verdicts, c);
-                  expectAgreement(v, after);
-                  expect(readOf(after)).toBe(expected.read);
-                  if (expected.read !== "live") {
-                     expect(after.servedBy).toBe(c.leg);
-                  }
-                  expect(v).toEqual(expected.verdict);
-               });
+      for (const c of LEG_CASES) {
+         const row = MATRIX[freshness];
+         const expected = c.leg === "materialized" ? row.copy : row.legs;
+         it(`${c.label}: read ${expected.read}, verdict ${expected.verdict.tier}/${expected.verdict.verdict}, equal to live`, async () => {
+            const { run, live, verdicts } = ctx!;
+            const before = live.get(c.query)!;
+            const after = await run(c);
+            expect(before.servedBy).toBe("live");
+            expect(after.rows).toEqual(before.rows);
+            const v = verdictOf(verdicts, c);
+            expectAgreement(v, after);
+            expect(readOf(after)).toBe(expected.read);
+            if (expected.read !== "live") {
+               expect(after.servedBy).toBe(c.leg);
             }
+            expect(v).toEqual(expected.verdict);
          });
       }
-   }
+   });
 }
 
 // The storage table holds the source's rows but not its column `t`, while
@@ -458,7 +436,7 @@ for (const mode of ["on", "write-only", "off"] as const) {
 // table (it does not carry a field the source exposes) and falls back to the
 // database one, so every query, one reading `t` or not, is served from the
 // database, and the verdict says so.
-describe("PERSIST_STORAGE_MODE=on, both fresh, the storage table missing a column", () => {
+describe("both fresh, the storage table missing a column", () => {
    const QUERIES: Case[] = [
       COPY,
       { ...COPY, query: "run: copy_h -> { group_by: region }" },
@@ -467,7 +445,6 @@ describe("PERSIST_STORAGE_MODE=on, both fresh, the storage table missing a colum
    beforeAll(async () => {
       ctx = await loadAndBind(
          {
-            mode: "on",
             alterStorage: {
                sourceName: "copy_h",
                alter: async (lake, table) => {
@@ -516,7 +493,7 @@ describe("PERSIST_STORAGE_MODE=on, both fresh, the storage table missing a colum
 // keeps the re-root, so a query reading it declines and answers live, and a
 // query that does not is served from storage. It does not fall back to the
 // database table for either, as on a storage table alone.
-describe("PERSIST_STORAGE_MODE=on, both fresh, a list column stored as its text", () => {
+describe("both fresh, a list column stored as its text", () => {
    const LIST: Case = {
       label: "the served copy, a list stored as text",
       leg: "materialized",
@@ -531,7 +508,6 @@ describe("PERSIST_STORAGE_MODE=on, both fresh, a list column stored as its text"
    beforeAll(async () => {
       ctx = await loadAndBind(
          {
-            mode: "on",
             alterStorage: {
                sourceName: "copy_l",
                alter: async (lake, table) => {

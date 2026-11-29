@@ -12,7 +12,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -80,7 +79,6 @@ source: older is events extend {
 
 describe("R4: a rolling window served at a pinned clock answers equal to live", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": model },

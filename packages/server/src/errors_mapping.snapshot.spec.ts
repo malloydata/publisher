@@ -11,6 +11,7 @@ import {
    AgentNotFoundError,
    BadRequestError,
    BuildPlanRefreshingError,
+   VersionRegistryUnboundError,
    BuildPlanUnavailableError,
    ChainedShapeNotCarriedError,
    ContractCaptureFailedError,
@@ -31,6 +32,7 @@ import {
    DashboardNotFoundError,
    DestinationNotFoundError,
    ContainerNotFoundError,
+   DatabaseBusyError,
    DryRunCapacityError,
    EnvironmentNotFoundError,
    FrozenConfigError,
@@ -167,6 +169,10 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "BuildPlanRefreshingError",
       () => new BuildPlanRefreshingError("build plan is being re-derived"),
+   ],
+   [
+      "VersionRegistryUnboundError",
+      () => new VersionRegistryUnboundError("acme"),
    ],
    [
       "NotImplementedError",
@@ -594,6 +600,14 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "PackageAdmissionRefusedError",
       () => new PackageAdmissionRefusedError("package load refused"),
+   ],
+   [
+      "DatabaseBusyError",
+      () =>
+         new DatabaseBusyError(
+            "pg",
+            "Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
+         ),
    ],
    [
       "DryRunCapacityError",

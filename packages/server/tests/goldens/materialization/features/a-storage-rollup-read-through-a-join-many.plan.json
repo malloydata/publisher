@@ -21,7 +21,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "lines__rollup__order_id__7c483835@<pkg>/m.malloy.preaggregate.malloy": "rollup",
       "orders@<pkg>/m.malloy": "materialize"

@@ -52,7 +52,7 @@ const USAGE = `usage:
   bun scripts/v1-cutover-conformance.ts --package <dir> --queries <file.json> [--json]
       Answer each query live and served; one row per query.
   bun scripts/v1-cutover-conformance.ts --plan-diff --base-publisher <root> --package <dir>
-      [--profile storage=<off|write-only|on>,address-dest=<true|false>]
+      [--profile address-dest=<true|false>]
       [--allow <file.json>] [--json]
       Plan the package with the base Publisher checkout at <root> and with this
       one, and class each difference (E1..E10 expected from a v1 to a v2 planner, or unexpected). Exits 0

@@ -40,9 +40,7 @@
  * variant's source, so `govern()` grafts and proves them on the variant as on
  * live. Only a view whose gate fields it groups by is ever built
  * (`persisted_view_compile.ts`), and a gated entry point is tried
- * only with `PUBLISHER_MATERIALIZE_GATED_SOURCES` on.
- *
- * Behind `materialize.enabled`.
+ * only with gated sources on, which they are not until a security review.
  */
 
 import { VariantCompileCache } from "./variant_compile_cache";
@@ -92,6 +90,7 @@ import {
    type Pinned,
    storageLookupOf,
 } from "../domain/binding";
+import { freshTwinReadsDatabase } from "../domain/placement";
 import type { MaterializedTableCatalog } from "./query_path";
 import { fieldNotes, noteSource } from "../text/field_notes";
 import { TIMEFRAMES } from "./served_copy";
@@ -170,15 +169,14 @@ export interface ViewTable {
    /** Bound, but past its freshness window. */
    stale: boolean;
    /**
-    * A storage table bound, but no storage destination is read
-    * (`PERSIST_STORAGE_MODE` write-only or off), and no database table is
-    * bound beside it: the serve verdict's `storage_mode`.
+    * A storage table bound, but no storage destination is configured to
+    * read it through, and no database table is bound beside it.
     */
    storageNotServed?: true;
    /**
-    * A database table read because the storage mode reads no destination,
+    * A database table read because no storage destination is configured,
     * while a storage table is bound beside it: the path report names that
-    * one `NOT_SERVED` (`storage_mode`).
+    * one `NOT_SERVED` (`destination_missing`).
     */
    storageTwinNotServed?: true;
    dataAsOf?: string;
@@ -378,7 +376,7 @@ export class PersistedViewServe {
          throw new LegDecline("view_not_built");
       }
       if (table.storageNotServed) {
-         throw new LegDecline("view_storage_mode");
+         throw new LegDecline("view_destination_missing");
       }
       if (table.stale || (!table.virtualMap && !table.databaseTable)) {
          throw new LegDecline("view_stale");
@@ -434,13 +432,20 @@ export class PersistedViewServe {
          isPersistedQuerySourceID(plan.buildSourceID) ? "query" : "view",
          plan.storage !== undefined,
       );
-      // No storage destination is read (PERSIST_STORAGE_MODE write-only or
-      // off): a database table bound beside the storage one answers, as
-      // `on`'s rules would with the storage tier removed.
-      const lookup = !storageServes && bound ? undefined : stored;
+      // No storage destination is configured: a database table bound beside
+      // the storage one answers, as with the storage tier removed. A stale
+      // storage table gives way to a fresh database twin, as on the served
+      // copy.
+      const databaseFresh =
+         tableId !== undefined && freshManifest?.entries[tableId] !== undefined;
+      const lookup =
+         (!storageServes && bound) ||
+         freshTwinReadsDatabase(stored, databaseFresh)
+            ? undefined
+            : stored;
       // The storage table read in its place, named by the path report.
       const databaseId =
-         !lookup && stored && stored.state !== "not_built"
+         !lookup && !storageServes && stored && stored.state !== "not_built"
             ? { ...withId, storageTwinNotServed: true as const }
             : withId;
       if (lookup) {
@@ -452,7 +457,7 @@ export class PersistedViewServe {
             ? { dataAsOf: binding.freshAsOf }
             : {};
          if (!storageServes) {
-            // Not read whatever its freshness: the storage mode decides.
+            // Not read whatever its freshness: no destination reads it.
             return {
                ...withId,
                ...dataAsOf,

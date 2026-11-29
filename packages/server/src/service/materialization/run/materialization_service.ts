@@ -33,7 +33,6 @@ import {
 import { quoteTablePath, UnquotableIdentifierError } from "../../quoting";
 import { isUsableTableName } from "./manifest_loader";
 import { logger } from "../../../logger";
-import { getPersistCollisionEnforce } from "../../../config";
 import { MaterializationMode } from "../../../materialization_metrics";
 import {
    Materialization,
@@ -1379,7 +1378,6 @@ export class MaterializationService {
          environment.getRefusedReloads().has(packageName);
       // The load gate's own text, so the run and the load agree.
       const invalid = runPlanGateText(packagePlan, {
-         enforceCollisions: getPersistCollisionEnforce(),
          versionScoped: owned !== undefined,
       });
       if (stale || invalid) {

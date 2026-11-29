@@ -5291,8 +5291,7 @@ components:
                     - PROVIDER_ERROR
                   description: "`INDEX_COOLDOWN`: the embedding provider is rate-limiting; the server builds again at
                     `retryAt`, or `:reload` starts it sooner. `PROVIDER_ERROR`: the provider failed. (The index has no
-                    entity cap: `retrieval.indexing.maxEntities` no longer does anything, so there is no reason for
-                    exceeding one.)"
+                    entity cap, so there is no reason for exceeding one.)"
                 retryAt:
                   type: string
                   format: date-time
@@ -7139,8 +7138,7 @@ components:
       properties:
         code:
           type: string
-          description: "The serve verdict's reason: `storage_mode` (built into storage, but the server routes no query to
-            it), `unreachable` (no published source reaches it), `row_level_gate` (every published entry point over it
+          description: "The serve verdict's reason: `unreachable` (no published source reaches it), `row_level_gate` (every published entry point over it
             carries a gate it cannot keep yet), `refused` (the package refuses to serve it) or `shadowed` (its storage
             table is bound to another source of the same name). An open set: treat a code you do not know as a warning
             like any other."

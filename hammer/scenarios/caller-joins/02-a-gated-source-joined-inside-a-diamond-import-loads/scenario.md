@@ -29,8 +29,6 @@ refused as a run target, and the filtered source still filters.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.dj_t
 
 | id:int | name:text | region:text |

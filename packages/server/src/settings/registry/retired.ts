@@ -1,0 +1,129 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Settings that were removed. None is read any more; each name a deployment
+ * may still set (its variables, flags and file key, the ones it shipped
+ * under) is warned about at startup as ignored, rather than dropped in
+ * silence. An entry stays for as long as a deployment may still carry the
+ * name.
+ */
+export interface RetiredSetting {
+   /** The removed setting's key. */
+   key: string;
+   /** The variables it was read from. */
+   env: readonly string[];
+   /** Its flags, both spellings of a switch. */
+   flags: readonly string[];
+   /** Whether its flag took a value (`--name <value>`), not a switch. */
+   takesValue?: boolean;
+   /**
+    * Its path in `publisher.config.json`; for a setting that was its block's
+    * only key, the block, so whatever the block still holds is warned about.
+    */
+   file: string;
+   /** What happens now instead, for the warning. */
+   now: string;
+}
+
+export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
+   {
+      key: "materialize.enabled",
+      env: ["PUBLISHER_MATERIALIZE_ENABLED", "PUBLISHER_MATERIALIZE"],
+      flags: ["--materialize-enabled", "--no-materialize-enabled"],
+      file: "materialize.enabled",
+      now: "materialization v2 is always on",
+   },
+   {
+      key: "persist.storageMode",
+      env: ["PUBLISHER_PERSIST_STORAGE_MODE", "PERSIST_STORAGE_MODE"],
+      flags: ["--persist-storage-mode"],
+      takesValue: true,
+      file: "persist.storageMode",
+      now: "a storage= source is always built into its destination and served from it",
+   },
+   {
+      key: "persist.collisionEnforcementEnabled",
+      env: [
+         "PUBLISHER_PERSIST_COLLISION_ENFORCEMENT_ENABLED",
+         "PERSIST_COLLISION_ENFORCE",
+      ],
+      flags: [
+         "--persist-collision-enforcement-enabled",
+         "--no-persist-collision-enforcement-enabled",
+      ],
+      file: "persist.collisionEnforcementEnabled",
+      now: "two persist sources resolving to the same table always fail the publish and the load",
+   },
+   {
+      key: "materialize.gatedSources",
+      env: ["PUBLISHER_MATERIALIZE_GATED_SOURCES"],
+      flags: ["--materialize-gated-sources", "--no-materialize-gated-sources"],
+      file: "materialize.gatedSources",
+      now: "it stays off until a security review: a stored table answers past a row-level gate only under its source's own gate",
+   },
+   {
+      // Never had a flag.
+      key: "packageVersioning",
+      env: ["PUBLISHER_PACKAGE_VERSIONING"],
+      flags: [],
+      file: "packageVersioning",
+      now: "a publish from a location always publishes the immutable version its publisher.json declares, and a missing or non-semver version is refused (400)",
+   },
+   {
+      key: "materialization.schedulerMaxFiresPerTick",
+      env: ["PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK"],
+      flags: ["--materialization-scheduler-max-fires-per-tick"],
+      takesValue: true,
+      file: "materialization.schedulerMaxFiresPerTick",
+      now: "the scheduler fires at most 10 packages per sweep, and a capped package fires on a later one",
+   },
+   {
+      key: "workloadLog.store",
+      env: ["PUBLISHER_WORKLOAD_LOG_STORE"],
+      flags: ["--workload-log-store"],
+      takesValue: true,
+      file: "workloadLog.store",
+      now: "Publisher keeps no local copy of the access records; they go to the log only",
+   },
+   {
+      key: "workloadLog.retentionDays",
+      env: ["PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS"],
+      flags: ["--workload-log-retention-days"],
+      takesValue: true,
+      file: "workloadLog.retentionDays",
+      now: "Publisher keeps no local copy of the access records; they go to the log only",
+   },
+   {
+      key: "workloadLog.maxRows",
+      env: ["PUBLISHER_WORKLOAD_LOG_MAX_ROWS"],
+      flags: ["--workload-log-max-rows"],
+      takesValue: true,
+      file: "workloadLog.maxRows",
+      now: "Publisher keeps no local copy of the access records; they go to the log only",
+   },
+   {
+      key: "retrieval.egress.preset",
+      env: ["PUBLISHER_RETRIEVAL_EGRESS_PRESET"],
+      flags: ["--retrieval-egress-preset"],
+      takesValue: true,
+      file: "retrieval.egress",
+      now: "the #(index) tag alone decides whether a dimension's values reach the configured embedding provider and LLM; to keep them on this machine, set retrieval.dimensionValues.enabled to false",
+   },
+   {
+      // Never had a variable or a flag.
+      key: "retrieval.indexing.maxEntities",
+      env: [],
+      flags: [],
+      file: "retrieval.indexing",
+      now: "the search index has no entity cap",
+   },
+];
+
+/** The warning for one name of a retired setting that is still set. */
+export function retiredSettingWarning(
+   name: string,
+   retired: RetiredSetting,
+): string {
+   return `${name} is ignored: ${retired.key} was removed, and ${retired.now} (see the release notes).`;
+}

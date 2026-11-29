@@ -8,31 +8,18 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# A colliding publish is refused by default; PERSIST_COLLISION_ENFORCE=false opts out
+# A colliding publish is refused
 
-A within-package persist-target collision is a hard **publish rejection** by
-default (`PERSIST_COLLISION_ENFORCE` defaults to `true`) — but only on the
-author-in-the-loop publish path (POST /packages), never at startup/reload, which
-stays fail-safe and only warns (see `within-package-collision`). A deployment
-whose existing packages carry a latent collision it cannot fix yet opts out with
-`PERSIST_COLLISION_ENFORCE=false`, which turns the rejection back into a warning.
-
-The discriminating pair: the SAME colliding package published against two
-publishers. The one booted with the default refuses the publish; the one booted
-with `PERSIST_COLLISION_ENFORCE=false` accepts it (warn-only). The flag is fixed
-at process start, so each is a separate publisher (`## Publisher` carries the
-env var).
+A within-package persist-target collision is a hard **publish rejection** on the
+author-in-the-loop publish path (POST /packages): two sources would overwrite
+each other's table, and one source's readers would get the other's rows. There
+is no opt-out.
 
 `alpha` and `beta` both declare `name="coe_dup" storage=lake` — the collision.
 
-Package versioning is off on both publishers: `## Republish` re-publishes in place (`POST /packages` with no location), which a versioned package refuses with `PACKAGE_IS_VERSIONED`. This scenario is about the collision gate, not versions.
 
-## Publisher strict
+## Publisher
 
-Boot with the default: collisions are enforced.
-
-- PERSIST_STORAGE_MODE: on
-- PUBLISHER_PACKAGE_VERSIONING: off
 
 ## Data orders_pg.coe_orders
 
@@ -63,19 +50,6 @@ source: beta is orders -> {
 
 ## Republish refused coe
 
-By default, publishing the colliding package is rejected.
+Publishing the colliding package is rejected.
 
 cites: resolve to the same materialized table
-
-## Publisher lax
-
-A second publisher that opts out.
-
-- PERSIST_STORAGE_MODE: on
-- PUBLISHER_PACKAGE_VERSIONING: off
-- PERSIST_COLLISION_ENFORCE: false
-
-## Republish coe
-
-Warn-only: the same colliding package publishes successfully (the collision is
-surfaced as a warning, not a rejection).

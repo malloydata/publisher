@@ -12,7 +12,10 @@
  */
 
 import type { StringReads } from "../domain/string_reads";
-import { sourcesIn } from "../../../test_helpers/materialization_test_fixtures";
+import {
+   materializePlansIn,
+   sourcesIn,
+} from "../../../test_helpers/materialization_test_fixtures";
 import { compiledTextReader } from "../../../utils";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -32,6 +35,7 @@ import {
    spyOn,
 } from "bun:test";
 import * as fs from "fs";
+import { overlayKey } from "../../overlay_key";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
@@ -39,6 +43,7 @@ import {
    ChainedShapeNotCarriedError,
    ChainedUpstreamMissingError,
    MaterializationEligibilityError,
+   SchemaIncompatibleError,
    UpstreamContractUnreadError,
 } from "../../../errors";
 import { buildEnvironmentStub } from "../../../test_helpers/materialization_service_harness";
@@ -90,13 +95,15 @@ interface Chain {
    dir: string;
    sources: Record<string, PersistSource>;
    facts: ChainedPlanFacts;
+   /** The plan's `#(materialize)` plans, by sourceID. */
+   plans: ReturnType<typeof materializePlansIn>;
    byName(name: string): { id: string; source: PersistSource };
 }
 
 let restore: () => void = () => {};
 let dirs: string[] = [];
 beforeEach(() => {
-   restore = installSettings({ env: { PERSIST_STORAGE_MODE: "on" } }).restore;
+   restore = installSettings({ env: {} }).restore;
 });
 afterEach(() => {
    restore();
@@ -123,29 +130,50 @@ async function planChain(
       fs.writeFileSync(path.join(dir, name), other);
    }
    const base = pathToFileURL(dir + "/");
-   const runtime = new Runtime({ urlReader: reader(), connections });
-   const materializer = runtime.loadModel(new URL("m.malloy", base), {
-      importBaseURL: base,
-   });
    const parts = emptyBuildPlanParts();
-   await collectModelBuildPlan(parts, {
-      modelPath: "m.malloy",
-      packagePath: dir,
-      materializer,
-      malloyModel: await materializer.getModel(),
-      runtime,
-      getRuntime: async () => ({ runtime, importBaseURL: base }),
-   });
+   // Every file a model, as a package load plans them: a source is planned
+   // in the file that declares it, whichever file imports it.
+   for (const modelPath of [
+      "m.malloy",
+      ...Object.keys(others).filter((n) => n.endsWith(".malloy")),
+   ]) {
+      const runtime = new Runtime({ urlReader: reader(), connections });
+      const materializer = runtime.loadModel(new URL(modelPath, base), {
+         importBaseURL: base,
+      });
+      await collectModelBuildPlan(parts, {
+         modelPath,
+         packagePath: dir,
+         materializer,
+         malloyModel: await materializer.getModel(),
+         runtime,
+         // A generated companion is served from its overlay, as a load serves it.
+         getRuntime: async (overlay) => ({
+            runtime: new Runtime({
+               urlReader: {
+                  readURL: async (url: URL) =>
+                     overlay.get(overlayKey(url)) ??
+                     fs.readFileSync(url, "utf8"),
+               },
+               connections,
+            }),
+            importBaseURL: base,
+         }),
+      });
+   }
    const facts = chainedPlanFacts(
       parts.tables,
       { duckdb: "digest" },
       undefined,
       undefined,
    );
+   const plans = materializePlansIn(parts);
    return {
       dir,
       sources: sourcesIn(parts),
-      facts,
+      // As an instructed run carries them (instructed_build.ts).
+      facts: { ...facts, materializePlans: plans },
+      plans,
       byName(name) {
          const hit = Object.entries(sourcesIn(parts)).find(
             ([, s]) => s.name === name,
@@ -245,7 +273,7 @@ async function stack(
                chainBuildText(request, {
                   modelPath: "m.malloy",
                   modelDef: source._model?._modelDef,
-                  context: [chain.dir, {} as never, {}],
+                  context: [chain.dir, {} as never, chain.plans],
                }) ?? { declined: "no model declares the downstream" },
          } as never,
          `${name}_t`,
@@ -1062,5 +1090,97 @@ source: monthly is daily -> {
          }
          expect(answers[0]).toBe(answers[1]);
       });
+   },
+);
+
+/**
+ * A pair table (an inlined join_many) and a `storage=` `#@ persist` source
+ * stacked on it: the chained text re-roots the pair table with its join put
+ * back, which relies on the leaf key check its build recorded.
+ */
+const PAIR_CHAIN = `##! experimental.persistence
+source: items is duckdb.sql("""
+  SELECT * FROM (VALUES (100, 1, 3.0), (101, 1, 4.5), (102, 2, 6.0))
+    AS t(item_id, order_id, price)
+""") extend { primary_key: item_id }
+
+#(materialize) storage="lake" inline=["items"]
+source: orders is duckdb.sql("""
+  SELECT * FROM (VALUES (1, 'x'), (2, 'x'), (3, 'y')) AS t(id, cust)
+""") extend {
+  primary_key: id
+  join_many: items is items on items.order_id = id
+}
+
+#@ persist storage="lake"
+source: p is orders -> {
+  group_by: id
+  aggregate: n is count(), price_sum is items.price.sum()
+}
+`;
+
+describe.skipIf(process.platform === "win32")(
+   "a chained storage= build stacked on a pair table",
+   () => {
+      /** The pair table's entry, its contract's leaf key check as given. */
+      const pairEntry = (
+         chain: Chain,
+         keys: Record<string, unknown> | undefined,
+      ): Record<string, ManifestEntry> => {
+         const [id] = Object.entries(chain.plans).find(
+            ([, plan]) => plan.sourceName === "orders",
+         )!;
+         const address = chain.facts.addressBySourceId[id]!;
+         return {
+            [address]: {
+               sourceEntityId: address,
+               sourceName: chain.sources[id].name,
+               physicalTableName: "orders_pairs",
+               connectionName: "duckdb",
+               storageDestinationName: "lake",
+               realization: "COPY",
+               rowCount: 4,
+               schema: [
+                  { name: "id", type: "INTEGER" },
+                  { name: "cust", type: "VARCHAR" },
+                  { name: "__parent_row", type: "BOOLEAN" },
+                  { name: "items__item_id", type: "INTEGER" },
+                  { name: "items__order_id", type: "INTEGER" },
+                  { name: "items__price", type: "DECIMAL(2,1)" },
+               ],
+               ...(keys
+                  ? { contract: { v: 1, dialect: "duckdb", columns: [], keys } }
+                  : {}),
+            } as ManifestEntry,
+         };
+      };
+
+      for (const [label, keys, what] of [
+         [
+            "held more than once or NULL",
+            { "leaf:items.item_id": { unique: false, level: "leaf" } },
+            /found the key 'items\.item_id' held more than once or NULL/,
+         ],
+         [
+            "not recorded",
+            undefined,
+            /recorded no result for the key 'items\.item_id'/,
+         ],
+      ] as const) {
+         it(`is refused schema_incompatible when the leaf key check is ${label}, before any text is written`, async () => {
+            const chain = await planChain(PAIR_CHAIN);
+            const { error, models } = await stack(
+               chain,
+               "p",
+               pairEntry(chain, keys),
+            );
+            expect(error).toBeInstanceOf(SchemaIncompatibleError);
+            expect((error as Error).message).toMatch(
+               /'p' was not built over its upstream 'orders''s pair table/,
+            );
+            expect((error as Error).message).toMatch(what);
+            expect(models).toEqual([]);
+         });
+      }
    },
 );

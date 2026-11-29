@@ -14,7 +14,7 @@ import { resetMaterializationTelemetryForTesting } from "../../../src/materializ
 let restoreSettings: () => void;
 beforeAll(() => {
    restoreSettings = installSettings({
-      env: { PERSIST_STORAGE_MODE: "on" },
+      env: {},
    }).restore;
 });
 afterAll(async () => {
@@ -62,6 +62,8 @@ source: daily is orders -> {
          tier: "storage",
          tableId: daily,
          via: "served_copy",
+         measuredOn: "table",
+         tableSql: expect.stringContaining("r4_daily_0"),
       });
       expect(path?.considered).toEqual([
          {
@@ -135,14 +137,14 @@ source: daily is orders -> {
          );
          expect(
             await harness.collectCounter("publisher_query_route_total", {
-               leg: "materialized",
+               leg: "served",
                outcome: "skipped",
                reason: "STALE",
             }),
          ).toBe(1);
          expect(
             await harness.collectCounter("publisher_query_route_total", {
-               leg: "materialized",
+               leg: "served",
                outcome: "skipped",
                reason: "NOT_SERVED",
             }),
@@ -153,7 +155,7 @@ source: daily is orders -> {
       }
    });
 
-   it("reports a chosen table whose read failed as RUN_FAILED, answered live", async () => {
+   it("reports a chosen table whose read failed as READ_FAILED, answered live", async () => {
       const missing = "lake.no_such_table";
       fixture.setBindings(
          fixture.bindings.map((b) => ({

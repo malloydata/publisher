@@ -18,7 +18,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -104,7 +103,6 @@ for (const [shape, body] of Object.entries(shapes)) {
 
    describe(`R4: ${shape}, moved across connections by a re-root`, () => {
       let fixture: R4Fixture;
-      useMaterializationOn();
       beforeAll(async () => {
          fixture = await buildScenario({
             files: { "deals.malloy": deals },
@@ -164,7 +162,6 @@ for (const [shape, body] of Object.entries(shapes)) {
 
    describe(`R4: an importer of a file with ${shape}`, () => {
       let fixture: R4Fixture;
-      useMaterializationOn();
       beforeAll(async () => {
          fixture = await buildScenario({
             files: { "importer.malloy": importer, "deals.malloy": deals },
@@ -243,7 +240,6 @@ import "deals.malloy"
 
 describe("R4: a cross-connection join in the model and another in a file it imports", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "deals.malloy": importingDeals, "crm.malloy": importedCrm },
@@ -307,7 +303,6 @@ describe("R4: a cross-connection join in the model and another in a file it impo
 
 describe("R4: an importer of a model whose imported file also refuses a join", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {

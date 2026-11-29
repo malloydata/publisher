@@ -41,7 +41,7 @@ import {
    DryRunCapacityError,
    PackageAdmissionRefusedError,
 } from "../errors";
-import { getPersistStorageMode, isPackageInlineFieldsEnabled } from "../config";
+import { isPackageInlineFieldsEnabled } from "../config";
 import { logger } from "../logger";
 import { errorCodeOf } from "../error_code";
 import {
@@ -75,6 +75,7 @@ import { pathToFileURL } from "url";
 import {
    buildEnvironmentMalloyConfig,
    EnvironmentMalloyConfig,
+   isCatalogNotCreatedYet,
    InternalConnection,
 } from "./connection";
 import {
@@ -97,7 +98,12 @@ import {
    destinationOverlaps,
    refuseListedDestinationSchema,
 } from "./destination_overlap";
-import type { PackageMaterialization } from "./materialization";
+import {
+   destinationOfAlias,
+   type PackageMaterialization,
+   SimulationCache,
+   simulateBuild,
+} from "./materialization";
 import { Package, upstreamWithdrawalSentences } from "./package";
 import { canonicalJson } from "./package_revision";
 import { applyLoadGates } from "./package_load_gates";
@@ -124,7 +130,6 @@ import {
 } from "./compile_source";
 import { type OverlayFile } from "./request_overlay";
 import { destinationSchemaOf } from "./materialization/domain/storage_table_path";
-import { storageWritable } from "./materialization/domain/placement";
 
 export {
    COMPILE_SCOPES,
@@ -580,6 +585,12 @@ export class Environment {
    // What each loaded version last bound from the store, so a settle rebinds
    // only when the store moved since (see settleSharedBindings).
    private readonly storeBindingReads = new WeakMap<Package, string>();
+   /**
+    * What simulated materialization read of each package's tables (column
+    * metadata, collations, key counts), by package name: a save reads only
+    * its new tables, and an explicit reload clears the package's.
+    */
+   private readonly simulationCaches = new Map<string, SimulationCache>();
    // The loaded versions already settled once they became findable.
    private readonly settledVersions = new WeakSet<Package>();
    // The versions a host owns (see isHostOwned), by `package@version`, for
@@ -1366,6 +1377,23 @@ export class Environment {
          );
       }
       return destination;
+   }
+
+   /**
+    * The storage destination a served copy, stored rollup or persisted view
+    * or query reads under `connectionName`, its internal alias, when it is
+    * one of this environment's destinations; undefined for any other name.
+    * Statement metering names a read served from storage by this, never by
+    * the alias (query_metadata.ts `meteringReaders`).
+    */
+   public storageDestinationOfServedAlias(
+      connectionName: string,
+   ): string | undefined {
+      const destinationName = destinationOfAlias(connectionName);
+      return destinationName !== undefined &&
+         this.hasStorageDestination(destinationName)
+         ? destinationName
+         : undefined;
    }
 
    public async getMalloyConnection(connectionName: string) {
@@ -2390,10 +2418,8 @@ export class Environment {
     *
     * Both tiers come from the same manifest ({@link splitManifestEntries}):
     *  - database → {@link Package.bindDatabaseServeManifest}, a per-query
-    *    override with no recompile; restored regardless of
-    *    `PERSIST_STORAGE_MODE`, which does not gate a plain `#@ persist`.
-    *  - storage= → {@link Package.bindStorageServeBindings}; only when the
-    *    storage tier is not `off`.
+    *    override with no recompile.
+    *  - storage= → {@link Package.bindStorageServeBindings}.
     *
     * Skipped when the package has a `manifestLocation`: the host's manifest is
     * then authoritative, and this rebind (which runs after
@@ -2417,10 +2443,14 @@ export class Environment {
                }),
             );
       }
-      if (!this.storageBindingResolver) return;
       // Simulation binds no run-store table: an earlier local run's tables
-      // would serve beside the simulated ones.
-      if (simulationActive()) return;
+      // would serve beside the simulated ones. It binds a watched package's
+      // simulated build instead; every other package serves live.
+      if (simulationActive()) {
+         if (await this.simulates(pkg)) await this.bindSimulation(pkg);
+         return;
+      }
+      if (!this.storageBindingResolver) return;
       if (
          pkg.getVersionId() === undefined &&
          !this.restoreUnversionedFromLocalStore
@@ -2448,10 +2478,7 @@ export class Environment {
                   .readDatabaseColumns(tableNameManifest),
             });
          }
-         if (
-            storageWritable(getPersistStorageMode()) &&
-            Object.keys(storageEntries).length > 0
-         ) {
+         if (Object.keys(storageEntries).length > 0) {
             await pkg.materialization().bindCompiled({
                storage: storageEntries,
                storageObserved: await pkg
@@ -2466,6 +2493,125 @@ export class Environment {
             {
                packageName,
                error: err instanceof Error ? err.message : String(err),
+            },
+         );
+      }
+   }
+
+   /**
+    * Whether simulated materialization serves `pkg`: an unversioned package
+    * watch mode mounts in place. A published version plans and serves as
+    * it does without simulation (live, since nothing binds under it).
+    */
+   private async simulates(pkg: Package): Promise<boolean> {
+      // A package with a `manifestLocation` serves live under simulation,
+      // as its `simulation-manifest-bound` warning says.
+      return (
+         pkg.getVersionId() === undefined &&
+         !pkg.getManifestLocation() &&
+         (await this.isWatchMountedPackage(pkg.getPackageName()))
+      );
+   }
+
+   /** Whether `packageName` is mounted in place by watch mode (a symlink). */
+   private async isWatchMountedPackage(packageName: string): Promise<boolean> {
+      const stat = await fs.promises
+         .lstat(safeJoinUnderRoot(this.environmentPath, packageName))
+         .catch(() => undefined);
+      return stat?.isSymbolicLink() === true;
+   }
+
+   /** Forget what simulation read of `packageName`'s tables: an explicit reload's. */
+   private clearSimulationCache(packageName: string): void {
+      this.simulationCaches.get(packageName)?.clear();
+   }
+
+   /**
+    * Simulate `pkg`'s build and bind what it predicts, as a run's commit
+    * would bind its manifest: the database entries recompile the models
+    * over them, the `storage=` entries replace the storage bindings, and
+    * every read of their columns answers the prediction
+    * (`PackageMaterialization.applySimulation`). Nothing is written. A
+    * simulation that fails leaves the package serving live, still
+    * `simulated`. Caller holds the package lock.
+    */
+   private async bindSimulation(pkg: Package): Promise<void> {
+      const packageName = pkg.getPackageName();
+      const mz = pkg.materialization();
+      let cache = this.simulationCaches.get(packageName);
+      if (!cache) {
+         cache = new SimulationCache();
+         this.simulationCaches.set(packageName, cache);
+      }
+      try {
+         const missing = new Map<string, Promise<boolean>>();
+         const build = await simulateBuild({
+            pkg,
+            environmentName: this.environmentName,
+            packageName,
+            packagePath: pkg.getPackagePath(),
+            cache,
+            // A lookup attaches read-only and never creates a catalog.
+            destinationCatalogMissing: (name) => {
+               let known = missing.get(name);
+               if (!known) {
+                  known = this.getStorageDestinationMalloyConfig()
+                     .connections.lookupConnection(name)
+                     .then(
+                        () => false,
+                        (err) => isCatalogNotCreatedYet(err),
+                     );
+                  missing.set(name, known);
+               }
+               return known;
+            },
+         });
+         for (const n of build.notes) {
+            logger.info(
+               "Simulated materialization could not make a read; what it would have given stays unknown",
+               {
+                  environmentName: this.environmentName,
+                  packageName,
+                  sourceName: n.sourceName,
+                  step: n.step,
+                  code: n.code,
+               },
+            );
+         }
+         mz.applySimulation(build);
+         const { tableNameManifest, storageEntries } = splitManifestEntries(
+            build.entries,
+            `simulated build (package ${packageName})`,
+            { quiet: true },
+         );
+         if (
+            Object.keys(tableNameManifest).length > 0 ||
+            mz.hasBoundTableNameManifest()
+         ) {
+            await pkg.reloadAllModels(tableNameManifest);
+         }
+         await mz.bindCompiled({
+            storage: storageEntries,
+            storageObserved: await mz.readStorageColumns(storageEntries, this),
+            storageSite: this,
+         });
+         logger.info(
+            "Simulated materialization bound a package's predicted tables",
+            {
+               environmentName: this.environmentName,
+               packageName,
+               databaseTableCount: Object.keys(tableNameManifest).length,
+               storageTableCount: Object.keys(storageEntries).length,
+            },
+         );
+      } catch (err) {
+         mz.markSimulated();
+         logger.warn(
+            "Simulated materialization could not simulate a package's build; it serves live",
+            {
+               environmentName: this.environmentName,
+               packageName,
+               code: errorCodeOf(err),
             },
          );
       }
@@ -3104,12 +3250,8 @@ export class Environment {
                   this.unversionedReadsHeld.delete(packageName);
                }
             },
-            isWatchMounted: async (packageName) => {
-               const stat = await fs.promises
-                  .lstat(safeJoinUnderRoot(this.environmentPath, packageName))
-                  .catch(() => undefined);
-               return stat?.isSymbolicLink() === true;
-            },
+            isWatchMounted: (packageName) =>
+               this.isWatchMountedPackage(packageName),
             retireUnversioned: (packageName) => {
                const unversioned = this.packages.get(packageName);
                if (!unversioned) return;
@@ -3436,15 +3578,13 @@ export class Environment {
          await pkg.reloadAllModels(tableNameManifest);
          reloaded = true;
       }
-      if (storageWritable(getPersistStorageMode())) {
-         await pkg.materialization().bindCompiled({
-            storage: storageEntries,
-            storageObserved: await pkg
-               .materialization()
-               .readStorageColumns(storageEntries, this),
-            storageSite: this,
-         });
-      }
+      await pkg.materialization().bindCompiled({
+         storage: storageEntries,
+         storageObserved: await pkg
+            .materialization()
+            .readStorageColumns(storageEntries, this),
+         storageSite: this,
+      });
       if (pkg.getVersionId() !== undefined) {
          this.storeBindingReads.set(pkg, signature);
       }
@@ -3825,6 +3965,9 @@ export class Environment {
             // The load failure is the caller's answer and the package's
             // status: it names the package's files package-relative, never
             // where this server keeps them, binding included.
+            // An explicit reload sees a warehouse change: simulation reads
+            // its tables again, as the load reads its upstreams again.
+            if (refreshSchemas) this.clearSimulationCache(packageName);
             const _package = await withPackageRelativeErrors(
                packagePath,
                async () => {
@@ -6143,19 +6286,27 @@ function materializationDigestOf(pkg: Package | undefined): {
 }
 
 /**
- * A loaded package's serve verdicts, for its serving state; nothing when it is
- * not loaded or materializes nothing.
+ * A loaded package's serve verdicts and materialization summary, for its
+ * serving state; nothing when it is not loaded or materializes nothing.
  */
 function servingVerdicts(pkg: Package | undefined): {
    serveVerdicts?: ReturnType<PackageMaterialization["serveVerdicts"]>;
+   materializationSummary?: ApiPackageServingState["materializationSummary"];
 } {
    if (!pkg) return {};
    try {
-      const verdicts = pkg.materialization().serveVerdicts();
-      return verdicts.length > 0 ? { serveVerdicts: verdicts } : {};
+      const mz = pkg.materialization();
+      // One verdict pass, read by both.
+      const verdicts = mz.serveVerdicts();
+      const summary = mz.servingSummary(verdicts);
+      return {
+         ...(verdicts.length > 0 && { serveVerdicts: verdicts }),
+         ...(summary && { materializationSummary: summary }),
+      };
    } catch (error) {
       logger.warn("Could not compute serve verdicts", {
-         error: error instanceof Error ? error.message : String(error),
+         packageName: pkg.getPackageName(),
+         code: errorCodeOf(error),
       });
       return {};
    }

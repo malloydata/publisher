@@ -24,6 +24,31 @@ export const UNNAMED_BASE =
    "its own and build this one over it by name";
 
 /**
+ * The refusal of a downstream over an inline `extend` that declares raw
+ * SQL: no build over a stored table carries it, named base or not.
+ */
+export const INLINE_RAW_SQL =
+   "its inline `extend` declares raw SQL (a `sql_` function or a " +
+   "`name!(…)` call), in a field, a filter or a join, or in a source such " +
+   "a join joins, which no build over a stored table carries, whatever " +
+   "its base is named; write it in Malloy instead";
+
+/**
+ * The refusal of a downstream over an inline `extend` that reads a string
+ * (`name`) through a join it declares to a source not stored in the
+ * downstream's destination: stored nowhere, in another destination, or in
+ * its own warehouse.
+ */
+export function inlineUnstoredJoin(name: string): string {
+   return (
+      `it reads '${name}' through a join its inline \`extend\` declares ` +
+      `to a source not stored in this downstream's destination, which no ` +
+      `table there can stand in for; join a source stored in the same ` +
+      `destination instead`
+   );
+}
+
+/**
  * What the build `request` names compares, read in the model `load`
  * compiles queries in: a query-shaped source's own query over its base, a
  * rollup's grouping of its base by its grain with its measures, or a view's
@@ -37,6 +62,7 @@ export async function chainBuildStringReads(
    const stored = new Set(request.stored);
    let runnable: QueryMaterializer;
    let downstream: string | undefined;
+   let inline = false;
    if ("run" in request) {
       runnable = load(request.run);
    } else {
@@ -44,13 +70,17 @@ export async function chainBuildStringReads(
       let base = rollup?.baseName;
       if (rollup === undefined) {
          downstream = request.downstream;
-         base = await chainBuildBaseOf(
+         const found = await chainBuildBaseOf(
             load(`run: ${quotedIdentifier(downstream)} -> { select: * }`),
             downstream,
          );
+         if (found && "rawSql" in found) return { refused: INLINE_RAW_SQL };
+         base = found?.name;
+         inline = found?.inline ?? false;
       }
-      // A query over an inline `extend` (or an unnamed query) has no base
-      // name to read it on; naming that base is the author's fix.
+      // An unnamed query, a base more than one name declares, or an inline
+      // `extend` whose declarations cannot be traced to its base's columns,
+      // has no base to read it on; naming that base is the author's fix.
       if (base === undefined) return { refused: UNNAMED_BASE };
       const clauses: string[] = [];
       if (rollup && rollup.grain.length > 0) {
@@ -65,18 +95,30 @@ export async function chainBuildStringReads(
          `run: ${quotedIdentifier(base)} -> { ${clauses.join("; ")} }`,
       );
    }
-   const reads = await chainBuildReadsOfQuery(runnable, stored, downstream);
+   const reads = await chainBuildReadsOfQuery(
+      runnable,
+      stored,
+      downstream,
+      inline,
+   );
+   // Over an inline `extend`, a read not followed to a stored upstream's
+   // column fails closed, refused as an unnamed base is: naming the base
+   // is still the author's fix.
+   const refuse = (why: string): StringReads => ({
+      refused: inline ? UNNAMED_BASE : why,
+   });
    if (reads === undefined)
-      return { refused: "the strings it compares could not be read" };
+      return refuse("the strings it compares could not be read");
    // What its stages' filters compare: a `where:`, a `having:`, a filtered
    // measure's own or one it names.
    const filters = await queryFilterReadsOfQuery(runnable, stored, {
       fromStage: 0,
       namedMeasures: true,
       pipeline: reads.stages,
+      ...(inline ? { source: reads.entry } : {}),
    });
    if (filters === undefined)
-      return { refused: "the strings its filters compare could not be read" };
+      return refuse("the strings its filters compare could not be read");
    const out: StringRead[] = [];
    for (const [gate, need] of [
       [reads.ordered, "exact"],
@@ -85,10 +127,20 @@ export async function chainBuildStringReads(
    ] as const) {
       const judged = readsOf(gate, need);
       if (judged === undefined)
-         return {
-            refused: "a string it compares could not be followed to a column",
-         };
+         return refuse(
+            "a string it compares could not be followed to a column",
+         );
       out.push(...judged);
+   }
+   const unstored = inline
+      ? out.find((r) => r.upstream === undefined)
+      : undefined;
+   if (unstored !== undefined) {
+      return {
+         refused: inlineUnstoredJoin(
+            unstored.names[unstored.names.length - 1] ?? "?",
+         ),
+      };
    }
    return { reads: out };
 }
@@ -103,16 +155,21 @@ function readsOf(
    // Each read is judged against its own upstream's contract: one not
    // followed to a stored upstream refuses there.
    return [
-      ...reads.columns.map((names, i) => ({
-         upstream: reads.columnUpstreams?.[i],
-         names: [...names],
-         need,
-      })),
+      ...reads.columns.map((names, i) => {
+         const held = reads.columnHeld?.[i];
+         return {
+            upstream: reads.columnUpstreams?.[i],
+            names: [...names],
+            ...(held ? { held: [...held] } : {}),
+            need,
+         };
+      }),
       // A read through a query computed when the tables are read (an inner
       // query's base): its column is compared by the build all the same.
       ...(reads.elsewhereColumns ?? []).map((c) => ({
          upstream: c.upstream,
          names: [...c.names],
+         ...(c.held ? { held: [...c.held] } : {}),
          need,
       })),
    ];

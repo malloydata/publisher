@@ -25,11 +25,8 @@ import {
 } from "@malloydata/malloy";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { beforeAll, describe, expect, it } from "bun:test";
-import {
-   addressSQL,
-   buildTargetOf,
-   plannedSources,
-} from "./materialization/plan/build_plan";
+import { addressSQL, plannedSources } from "./materialization/plan/build_plan";
+import { buildTargetOf } from "./materialization/plan/addressing";
 import { duckdbTestConnections } from "../test_helpers/incremental_test_harness";
 import { assembleEnvironmentConnections } from "./connection_config";
 

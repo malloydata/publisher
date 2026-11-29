@@ -100,7 +100,7 @@ for (const shape of SHAPES) {
 
       beforeAll(async () => {
          restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+            env: {},
          }).restore;
          await freshLoadPool();
          loader = await loadFixture({

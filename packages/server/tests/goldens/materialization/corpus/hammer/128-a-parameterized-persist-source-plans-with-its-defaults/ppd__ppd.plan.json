@@ -1,0 +1,152 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "by_region@<hammer>/ppd/ppd.malloy": [],
+          "by_region_lake@<hammer>/ppd/ppd.malloy": [],
+          "by_region_unbound@<hammer>/ppd/ppd.malloy": []
+        },
+        "order": [
+          "by_region@<hammer>/ppd/ppd.malloy",
+          "by_region_lake@<hammer>/ppd/ppd.malloy",
+          "by_region_unbound@<hammer>/ppd/ppd.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "by_region@<hammer>/ppd/ppd.malloy": "persist",
+      "by_region_lake@<hammer>/ppd/ppd.malloy": "persist",
+      "by_region_unbound@<hammer>/ppd/ppd.malloy": "persist"
+    },
+    "materializePlans": {},
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "by_region@<hammer>/ppd/ppd.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "by_region_lake@<hammer>/ppd/ppd.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "by_region_unbound@<hammer>/ppd/ppd.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "by_region@<hammer>/ppd/ppd.malloy": "ppd.malloy",
+      "by_region_lake@<hammer>/ppd/ppd.malloy": "ppd.malloy",
+      "by_region_unbound@<hammer>/ppd/ppd.malloy": "ppd.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "by_region@<hammer>/ppd/ppd.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "by_region_lake@<hammer>/ppd/ppd.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "by_region_unbound@<hammer>/ppd/ppd.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {
+      "by_region_unbound@<hammer>/ppd/ppd.malloy": {
+        "message": "'by_region_unbound' cannot be materialized: it declares unbound parameter(s) 'tenant'; a source with an unbound parameter is not stored. Bind it (`by_region_unbound(tenant is …)`) to store it. It serves live.",
+        "modelPath": "ppd.malloy",
+        "name": "by_region_unbound",
+        "origin": "persist",
+        "reason": "free_parameter",
+        "sourceID": "by_region_unbound@<hammer>/ppd/ppd.malloy",
+        "tier": "storage"
+      }
+    },
+    "sources": {
+      "by_region@<hammer>/ppd/ppd.malloy": {
+        "annotationFields": {
+          "name": "ppd_by_region"
+        },
+        "columns": [
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "total",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "ppd.malloy",
+        "name": "by_region",
+        "origin": "persist",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.ppd_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "f6d0d83dd93c3646eac596da34fa50c71d39ff74397c1df6b15c050b1dacb808",
+        "sourceID": "by_region@<hammer>/ppd/ppd.malloy",
+        "sql": "sha256:c30312edb117871b"
+      },
+      "by_region_lake@<hammer>/ppd/ppd.malloy": {
+        "annotationFields": {
+          "name": "ppd_lake",
+          "storage": "lake"
+        },
+        "columns": [
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "total",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "ppd.malloy",
+        "name": "by_region_lake",
+        "origin": "persist",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.ppd_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "f6384e21435f4c83f3fb3b47e8ba6c92366627d2b6d796f63c7e670923dff47d",
+        "sourceID": "by_region_lake@<hammer>/ppd/ppd.malloy",
+        "sql": "sha256:c30312edb117871b"
+      }
+    }
+  }
+}

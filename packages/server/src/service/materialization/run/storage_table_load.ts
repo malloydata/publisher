@@ -3,8 +3,7 @@
 
 /**
  * Loading a file into a DuckLake destination as a table
- * ({@link loadStorageTable}), copying a table between catalogs for a
- * migration ({@link copyStorageTable}), and applying Parquet objects to a table
+ * ({@link loadStorageTable}), and applying Parquet objects to a table
  * by key under a schema contract ({@link mergeStorageTable}), with the reader
  * SQL and the refusals around them. Read by catalog_admin.ts.
  *
@@ -22,28 +21,24 @@ import {
    ConflictError,
    logInternalFailure,
 } from "../../../errors";
+import { attachDuckLakeReadWrite } from "../../connection";
 import {
-   attachDuckLakeReadOnly,
-   attachDuckLakeReadWrite,
-} from "../../connection";
-import {
-   type PartitionKey,
    recordedCatalogSettings,
    stripTrailingSlashes,
-   tablePartitionKeys,
 } from "../../dialects/ducklake_catalog";
 import { redactStorageUrls } from "../../../pg_helpers";
 import { runInternalSQL } from "../../duckdb_lockdown";
 import { escapeSQL, installAndLoadExtension } from "../../duckdb_session_setup";
 import {
    applyLoadSessionSettings,
+   CommitOutcomeUnknownError,
    createLocalDataPaths,
    inTransaction,
    isCatalogDestination,
+   type IsolatedSessionConnection,
    lockDownDestinationSession,
    pinSessionToUTC,
    withIsolatedSession,
-   writePartitionedTable,
 } from "./materialization_build_session";
 import { nullSafeKeyMatch } from "./incremental_apply";
 import { quoteIdentifier } from "../../quoting";
@@ -209,7 +204,7 @@ async function withLoadSession<T>(
       uris: readonly string[];
       extensions?: string[];
    },
-   fn: (session: DuckDBConnection) => Promise<T>,
+   fn: (session: IsolatedSessionConnection) => Promise<T>,
 ): Promise<T> {
    const { destinationName, destinationConnection, schemaName, tableName } =
       params;
@@ -326,149 +321,6 @@ function readerWords(
 }
 
 /**
- * Copies a table from one DuckLake catalog into a table of another (or the
- * same) catalog, both in the same catalog database: a migration's copy, run on
- * the bytes the source catalog already holds.
- *
- * - A source in another catalog is attached read-only and the destination
- *   read-write, each as its own owner; a source within the destination's own
- *   catalog is read through the destination's attach. The rows are rewritten
- *   as the destination's own Parquet, so an encrypted destination stays
- *   encrypted whatever the source is.
- * - The same table guarantees as {@link loadStorageTable}: one DuckLake
- *   transaction, `create` refusing a table that exists (409), a transient
- *   session with the build session's teardown.
- * - A partitioned source (one an earlier release's `partition=` build wrote) is
- *   written with its partition spec and in partition order, and the spec is
- *   returned. A partitioned table copied onto itself is refused (400).
- *   Copied with `replace` onto a table an incremental build manages, the
- *   spec stays until that build's next full refresh, and its deltas into it
- *   run without the copy's memory bounds.
- * - The caller checks that the source exists and that the destination may
- *   hold its rows before calling: this attaches and writes.
- *
- * Exists for one migration (legacy per-organization catalogs into per-database
- * ones); remove it with the `table` source once those catalogs are dropped.
- */
-export async function copyStorageTable(params: {
-   destinationName: string;
-   destinationConnection: ApiConnection;
-   schemaName: string;
-   tableName: string;
-   source: {
-      catalogName: string;
-      connection: ApiConnection;
-      schemaName: string;
-      tableName: string;
-   };
-   mode: "create" | "replace";
-}): Promise<{
-   rowCount: number;
-   columns: { name: string; type: string }[];
-   partitionedBy: PartitionKey[];
-}> {
-   const { destinationName, destinationConnection, source } = params;
-   for (const conn of [destinationConnection, source.connection]) {
-      if (!isCatalogDestination(conn) || !conn.ducklakeConnection) {
-         throw new BadRequestError(
-            "Only a DuckLake catalog is a copy's source or destination.",
-         );
-      }
-   }
-   for (const part of [
-      params.schemaName,
-      params.tableName,
-      source.schemaName,
-      source.tableName,
-   ]) {
-      if (!IDENT.test(part)) {
-         throw new BadRequestError(
-            "Schema and table names must be plain identifiers.",
-         );
-      }
-   }
-   const sameCatalog = source.catalogName === destinationName;
-   // Attached under its own alias, so it never shadows the destination: the
-   // attach is ATTACH OR REPLACE, so a destination catalog named like the alias
-   // would otherwise be replaced by the read-only source.
-   const sourceAlias = sameCatalog
-      ? destinationName
-      : destinationName === COPY_SOURCE_ALIAS
-        ? `${COPY_SOURCE_ALIAS}_2`
-        : COPY_SOURCE_ALIAS;
-
-   return withIsolatedSession(`copy_${destinationName}`, async (session) => {
-      await applyLoadSessionSettings(session);
-      await attachDuckLakeReadWrite(
-         session,
-         destinationName,
-         destinationConnection.ducklakeConnection!,
-      );
-      // The destination's own data path, before the read-only source is
-      // attached: only the catalog written into is created.
-      const destinationPath =
-         destinationConnection.ducklakeConnection?.storage?.bucketUrl;
-      createLocalDataPaths(session, destinationPath ? [destinationPath] : []);
-      if (!sameCatalog) {
-         await attachDuckLakeReadOnly(
-            session,
-            sourceAlias,
-            source.connection.ducklakeConnection!,
-         );
-      }
-      // Confined to the two catalogs' data paths (configured, or recorded by
-      // the attaches) before it reads or writes (duckdb_lockdown.ts).
-      await lockDownDestinationSession(
-         session,
-         [destinationConnection, source.connection].flatMap((conn) => {
-            const dataPath = conn.ducklakeConnection?.storage?.bucketUrl;
-            return dataPath ? [dataPath] : [];
-         }),
-      );
-      const from = [sourceAlias, source.schemaName, source.tableName]
-         .map((part) => quoteIdentifier(part, STORAGE_DIALECT))
-         .join(".");
-      // The copy keeps the source's layout: DuckLake applies a partition spec
-      // only to files written after it is set, so a copy written without it
-      // stays unpartitioned until something rewrites it.
-      const partitionedBy = await tablePartitionKeys(
-         session,
-         sourceAlias,
-         source.connection.ducklakeConnection!.catalog?.metadataSchema,
-         source.schemaName,
-         source.tableName,
-      );
-      if (
-         partitionedBy.length > 0 &&
-         sameCatalog &&
-         fold(source.schemaName) === fold(params.schemaName) &&
-         fold(source.tableName) === fold(params.tableName)
-      ) {
-         // The partitioned write replaces the table empty before it reads the
-         // source, so onto itself it would commit zero rows. DuckDB resolves
-         // names case-insensitively, so `Events` onto `events` is itself too.
-         throw new BadRequestError(
-            `Table '${source.schemaName}.${source.tableName}' is partitioned and cannot ` +
-               "be copied onto itself; copy it to another name.",
-         );
-      }
-      return {
-         ...(await writeTableAs(
-            session,
-            params,
-            from,
-            undefined,
-            partitionedBy,
-         )),
-         partitionedBy,
-      };
-   });
-}
-
-/** The alias a copy attaches its source catalog under. */
-const COPY_SOURCE_ALIAS = "__copy_source";
-
-/**
  * `CREATE [OR REPLACE] TABLE <destination>.<schema>.<table> AS SELECT * FROM
  * <from>` on a session that has the destination attached read-write, with
  * inlining off, and the table's row count and columns after.
@@ -482,7 +334,7 @@ const COPY_SOURCE_ALIAS = "__copy_source";
  * which needs a Postgres catalog, so a spec drives it on a file catalog.
  */
 export async function writeTableAs(
-   session: DuckDBConnection,
+   session: IsolatedSessionConnection,
    params: {
       destinationName: string;
       schemaName: string;
@@ -491,7 +343,6 @@ export async function writeTableAs(
    },
    from: string,
    refused?: (error: unknown) => Error | null,
-   partitionedBy: readonly PartitionKey[] = [],
 ): Promise<{ rowCount: number; columns: { name: string; type: string }[] }> {
    const { destinationName, schemaName, tableName } = params;
    // Rows go to Parquet, never into the catalog database: inlining off for this
@@ -503,18 +354,7 @@ export async function writeTableAs(
    const create =
       params.mode === "replace" ? "CREATE OR REPLACE TABLE" : "CREATE TABLE";
    try {
-      if (partitionedBy.length === 0) {
-         await session.runSQL(`${create} ${target} AS SELECT * FROM ${from}`);
-      } else {
-         // Bounded: the writer's memory, not the source's, is what a wide
-         // many-partition insert exhausts.
-         await writePartitionedTable(session, {
-            quotedTablePath: target,
-            selectSQL: `SELECT * FROM ${from}`,
-            keys: partitionedBy,
-            createStatement: create,
-         });
-      }
+      await session.runSQL(`${create} ${target} AS SELECT * FROM ${from}`);
    } catch (error) {
       if (
          params.mode === "create" &&
@@ -607,10 +447,12 @@ export interface LoadRecord {
 }
 
 /** What a load reports: its counts, and whether it committed a snapshot. */
-interface LoadOutcome {
+export interface LoadOutcome {
    result: LoadResult;
    /** Present when the load committed: the snapshot its transaction read, a floor below its own snapshot for finding its record. */
    committedAfter?: number;
+   /** Present when the load committed nothing: the snapshot its transaction read, the floor of any file its flush writes. */
+   readAt?: number;
 }
 
 type LoadRefusalReason =
@@ -1534,6 +1376,23 @@ export class PostApplyError extends Error {
 /** A failure after the load's rows were committed, which the admin API must not report as a load that wrote nothing. */
 export class CommittedLoadError extends PostApplyError {}
 
+/**
+ * A load's flush of inlined rows failed, which may have written files whose
+ * reply was lost (DuckLake issue 1985 then deletes them). A post-apply 500
+ * unless the caller finds the files written above `fromSnapshot` missing.
+ */
+export class FlushOutcomeUnknownError extends PostApplyError {
+   constructor(
+      cause: unknown,
+      /** The snapshot the load read: the floor of every file its commit or flush wrote. */
+      readonly fromSnapshot: number,
+      /** What the load applied before its flush; `committedAfter` is absent for a load that changed nothing. */
+      readonly outcome: LoadOutcome,
+   ) {
+      super(cause);
+   }
+}
+
 const afterCommit = (error: unknown): never => {
    throw new CommittedLoadError(error);
 };
@@ -1690,7 +1549,8 @@ export async function mergeStorageTable(
             session,
             target,
             () => planAndApply(session, params, target, stage),
-            "Failed to roll back a table load; the load was not committed",
+            "Failed to roll back a table load",
+            (applied) => applied.committedAfter,
          );
          await flushInlinedRows(
             session,
@@ -1698,11 +1558,12 @@ export async function mergeStorageTable(
             schemaName,
             tableName,
          ).catch((error: unknown) => {
-            // A load that changed nothing committed nothing, so this is no failure after its commit.
-            if (outcome.committedAfter === undefined) {
-               throw new PostApplyError(error);
-            }
-            return afterCommit(error);
+            // A load that changed nothing committed nothing, but its flush may have written files.
+            throw new FlushOutcomeUnknownError(
+               error,
+               (outcome.committedAfter ?? outcome.readAt)!,
+               outcome,
+            );
          });
          return outcome;
       },
@@ -1714,20 +1575,147 @@ export async function mergeStorageTable(
  * load runs it, since the retry it answers may follow a load that committed
  * and failed before its own flush.
  */
-export async function flushStorageTable(params: {
+export async function flushCommittedLoad(params: {
    destinationName: string;
    destinationConnection: ApiConnection;
    schemaName: string;
    tableName: string;
+   /** Throws when the caller's exclusion on the table is gone; called before the flush writes. */
+   assertLockHeld: () => Promise<void>;
 }): Promise<void> {
    return withLoadSession({ ...params, purpose: "load", uris: [] }, (session) =>
-      flushInlinedRows(
-         session,
-         params.destinationName,
-         params.schemaName,
-         params.tableName,
-      ).catch(afterCommit),
+      params
+         .assertLockHeld()
+         .then(() =>
+            flushInlinedRows(
+               session,
+               params.destinationName,
+               params.schemaName,
+               params.tableName,
+            ),
+         )
+         .catch(afterCommit),
    );
+}
+
+/**
+ * Whether storage still holds every one of `paths`, by one `read_blob` of their
+ * sizes: a HEAD request per object, never a read of its bytes. A path that is
+ * not there is `"missing"`; a store that cannot say (a 403, a 5xx, a timeout)
+ * throws, since neither answer is then proven.
+ */
+export async function filesPresent(
+   session: DuckDBConnection,
+   paths: readonly string[],
+): Promise<"present" | "missing"> {
+   // A hung store otherwise holds the table lock for minutes (4 attempts of 30 s).
+   await session.runSQL("SET http_timeout = 10");
+   await session.runSQL("SET http_retries = 1");
+   try {
+      const sizes = rows(
+         await session.runSQL(
+            `SELECT size FROM read_blob([${quotedList(paths)}])`,
+         ),
+      );
+      // A local path that does not exist yields no row, where storage answers 404.
+      return sizes.length < paths.length ? "missing" : "present";
+   } catch (error) {
+      if (error instanceof Error && readerFault(error, paths) === "missing") {
+         return "missing";
+      }
+      throw error;
+   } finally {
+      // The session is discarded next, so a failed reset must not hide the check's own answer.
+      await session.runSQL("RESET http_timeout").catch(() => undefined);
+      await session.runSQL("RESET http_retries").catch(() => undefined);
+   }
+}
+
+/**
+ * `filesPresent` for files named by their catalog metadata path, which is
+ * relative to the data path or absolute: they are resolved against the table's
+ * live files (`ducklake_list_files`, data and delete columns only; its other
+ * columns carry encryption keys), matching the whole path or its tail after a
+ * separator. Both sides are compared with `\` read as `/`: DuckLake joins a
+ * local path on Windows with `\`, so a live file there reads
+ * `D:\lake\s\t\ducklake-….parquet`.
+ */
+export async function checkTableFiles(
+   session: DuckDBConnection,
+   params: {
+      destinationName: string;
+      schemaName: string;
+      tableName: string;
+      files: readonly { path: string }[];
+   },
+): Promise<"present" | "missing"> {
+   const wanted = params.files.map((file) => `('${escapeSQL(file.path)}')`);
+   const resolved = rows(
+      await session.runSQL(
+         `SELECT v.w AS w, l.p AS p FROM (VALUES ${wanted.join(", ")}) v(w) LEFT JOIN ` +
+            `(SELECT DISTINCT unnest([data_file, delete_file]) AS p FROM ` +
+            `ducklake_list_files('${escapeSQL(params.destinationName)}', '${escapeSQL(params.tableName)}', schema => '${escapeSQL(params.schemaName)}')) l ` +
+            `ON l.p IS NOT NULL AND (l.p = v.w OR ends_with(` +
+            `replace(l.p, '\\', '/'), '/' || replace(v.w, '\\', '/')))`,
+      ),
+   );
+   // A path that resolves to no live file is no proof either way, so the check cannot be made.
+   const unresolved = [
+      ...new Set(resolved.filter((row) => row.p == null).map((r) => r.w)),
+   ];
+   if (unresolved.length > 0) {
+      throw new Error(
+         `Could not resolve ${unresolved.length} of the committed files to a live file of the table: ${unresolved.join(", ")}`,
+      );
+   }
+   return filesPresent(session, [...new Set(resolved.map((r) => String(r.p)))]);
+}
+
+/**
+ * Whether the files a commit wrote (as `readFilesSince` lists them) are all in
+ * storage, checked in a fresh load session since the one that committed is gone.
+ * A check that cannot be made is a failure after a commit.
+ */
+export async function checkFilesPresent(params: {
+   destinationName: string;
+   destinationConnection: ApiConnection;
+   schemaName: string;
+   tableName: string;
+   files: readonly { path: string }[];
+}): Promise<"present" | "missing"> {
+   if (params.files.length === 0) return "present";
+   return withLoadSession({ ...params, purpose: "load", uris: [] }, (session) =>
+      checkTableFiles(session, params).catch(afterCommit),
+   );
+}
+
+/** The name DuckLake gives every data and delete file it writes, after a `/` or, locally on Windows, a `\`. */
+const DUCKLAKE_FILE = /(?:^|[\\/])ducklake-[0-9a-f-]+(?:-delete)?\.parquet$/;
+
+/**
+ * A read of the table that found one of its own files gone from storage: a
+ * missing DuckLake-named file the request's `objects` do not name (those are
+ * 422s, read once into the stage). A 404 that names no such file, and a failed
+ * COMMIT whatever its cause says, are not. The table is then broken until it is
+ * rebuilt.
+ */
+export function tableFileMissing(
+   error: unknown,
+   objects: readonly string[],
+): boolean {
+   if (
+      !(error instanceof Error) ||
+      error instanceof CommitOutcomeUnknownError
+   ) {
+      return false;
+   }
+   const said = error.message.split(ECHOED_SQL)[0];
+   if (objects.some((uri) => said.includes(uri))) return false;
+   // DuckDB quotes a path with double quotes locally and single quotes over HTTP.
+   const named = [...said.matchAll(/(["'])([^"']+\.parquet)\1/g)]
+      .map((m) => m[2])
+      .filter((path) => DUCKLAKE_FILE.test(path));
+   return named.length > 0 && readerFault(error, named) === "missing";
 }
 
 /** Defense in depth: DuckDB's NOT NULL refusal as the load's own, should a NULL get past the staged-row check. */
@@ -1834,7 +1822,13 @@ async function planAndApply(
          ),
       };
    }
-   return { result };
+   const [snapshot] = rows(
+      await runInternalSQL(
+         session,
+         `SELECT id FROM ${q(params.destinationName)}.current_snapshot()`,
+      ),
+   );
+   return { result, readAt: Number(snapshot.id) };
 }
 
 /**

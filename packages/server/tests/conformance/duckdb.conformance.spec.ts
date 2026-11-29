@@ -8,7 +8,7 @@
  * the engine Publisher embeds: each test runs what the capability promises,
  * through the statements Publisher sends where they exist, and asserts the
  * observation matches `CAPABILITIES.duckdb`. A test name here is a probe
- * reference in `domain/dialect_evidence.ts`; renaming one fails
+ * reference in `test_helpers/dialect_evidence.ts`; renaming one fails
  * `dialect_evidence.spec.ts`. In-process, so it runs everywhere.
  */
 
@@ -80,7 +80,6 @@ describe("DuckDB conformance", () => {
       await duck.runSQL(`CREATE TABLE stage AS SELECT 2 AS v`);
       // Publisher's swap text, failing at its rename after the drop ran.
       const failing = transactionalSwapSql("duckdb", {
-         before: [],
          quotedPhysical: `"phys"`,
          quotedStaging: `"no_such_stage"`,
          renameTarget: `"phys"`,
@@ -89,7 +88,6 @@ describe("DuckDB conformance", () => {
       await duck.runSQL(failing.rollback!);
       const keptOnFailure = await exists("phys");
       const swap = transactionalSwapSql("duckdb", {
-         before: [],
          quotedPhysical: `"phys"`,
          quotedStaging: `"stage"`,
          renameTarget: `"phys"`,

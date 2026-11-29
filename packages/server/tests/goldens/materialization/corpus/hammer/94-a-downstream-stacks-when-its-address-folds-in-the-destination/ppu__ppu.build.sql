@@ -41,3 +41,44 @@ SELECT
 FROM built.orders_all as base
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/ppu/ppu.malloy (text 1 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: raw is orders_pg.sql('SELECT order_id, org_id, amount FROM public.ppu_orders')
+
+                                         
+source: orders_all is raw -> { select: * }
+
+                                         
+source: rollup is orders_all -> {
+  group_by: org_id
+  aggregate: total is amount.sum()
+}
+
+#@ persist name="ppu_orders" storage=lake
+source: orders_all__persist is orders_all
+
+#@ persist name="ppu_rollup" storage=lake
+source: rollup__persist is rollup
+
+-- ==== <hammer>/ppu/ppu.malloy (text 2 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: raw is orders_pg.sql('SELECT order_id, org_id, amount FROM public.ppu_orders')
+
+#@ persist name="ppu_orders" storage=lake
+source: orders_all is raw -> { select: * }
+
+                                         
+source: rollup is orders_all -> {
+  group_by: org_id
+  aggregate: total is amount.sum()
+}
+
+#@ persist name="ppu_rollup" storage=lake
+source: rollup__persist is rollup

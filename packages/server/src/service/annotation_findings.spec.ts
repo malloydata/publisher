@@ -115,7 +115,7 @@ async function withMaterialize<T>(
    env: Record<string, string> = {},
 ): Promise<T> {
    const { restore } = installSettings({
-      env: { PUBLISHER_MATERIALIZE: "true", ...env },
+      env: { ...env },
    });
    // The load worker reads its settings when it starts.
    await __setPackageLoadPoolForTests(new PackageLoadPool(1));
@@ -287,7 +287,7 @@ source: daily is raw -> { where: category = $CAT; group_by: category; aggregate:
    );
 
    it(
-      "names #(materialize) as the fix with materialization v2 on, and not with it off",
+      "names #(materialize) as the fix",
       async () => {
          const model = `${RAW}#@ persist\nsource: passthrough is duckdb.table('rows.csv') extend { where: a > 0 }\n`;
          const on = await withMaterialize(() => loadError(model));
@@ -295,12 +295,6 @@ source: daily is raw -> { where: category = $CAT; group_by: category; aggregate:
             "Mark a table-shaped source `#(materialize)` instead, which stores a table-shaped source as well as a query-shaped one",
          );
          expect(on).toContain("[persist-not-materializable]");
-         const off = await withMaterialize(() => loadError(model), {
-            PUBLISHER_MATERIALIZE: "false",
-         });
-         expect(off).not.toContain("#(materialize)");
-         expect(off).toContain("Persist a query source over it");
-         expect(off).toContain("[persist-not-materializable]");
       },
       { timeout: 60000 },
    );
@@ -495,84 +489,45 @@ describe("annotation findings on a loaded package", () => {
    it(
       "plans #(materialize) name= at that name, whatever the package's scope, database or stored",
       async () => {
-         await withMaterialize(
-            async () => {
-               for (const [manifest, keys] of [
-                  [{}, ""],
-                  [
-                     { materialization: { scope: "package" } },
-                     ' storage="lake"',
-                  ],
-                  [{ materialization: { scope: "version" } }, ""],
+         await withMaterialize(async () => {
+            for (const [manifest, keys] of [
+               [{}, ""],
+               [{ materialization: { scope: "package" } }, ' storage="lake"'],
+               [{ materialization: { scope: "version" } }, ""],
+            ] as const) {
+               for (const [name, written] of [
+                  [' name="main.orders_t"', "main.orders_t"],
+                  ["", "orders"],
                ] as const) {
-                  for (const [name, written] of [
-                     [' name="main.orders_t"', "main.orders_t"],
-                     ["", "orders"],
-                  ] as const) {
-                     await fs.rm(path.join(envPath, "pkg"), {
-                        recursive: true,
-                        force: true,
-                     });
-                     const pkg = await loadPackage(
-                        `${RAW}#(materialize)${name}${keys}\nsource: orders is raw\n`,
-                        manifest,
-                     );
-                     // Planned, under the author's name (schema included) or
-                     // the source's own; the run adds a suffix only to the latter.
-                     expect(
-                        Object.values(pkg.getBuildPlan()?.sources ?? {}).map(
-                           (s) => s.annotationFields?.name,
-                        ),
-                     ).toEqual([written]);
-                     expect(formatPublishRejections(pkg)).toBeUndefined();
-                  }
-               }
-               // A rollup's name= places and prefixes its table, so one with
-               // an empty table name is invalid.
-               await fs.rm(path.join(envPath, "pkg"), {
-                  recursive: true,
-                  force: true,
-               });
-               const message = await loadError(
-                  `${RAW}source: sales is raw extend {\n  #(rollup) grain=["category"] name="analytics."\n  measure: total is amount.sum()\n}\n`,
-               );
-               expect(message).toContain("[rollup-invalid]");
-            },
-            { PERSIST_STORAGE_MODE: "on" },
-         );
-      },
-      { timeout: 60000 },
-   );
-
-   it(
-      "with the switch off, reads neither v2 route: no finding, and the package loads",
-      async () => {
-         await withMaterialize(
-            async () => {
-               for (const line of [
-                  '#(materialize) nmae="t"',
-                  '#(materialize) name="t',
-                  '#(rollup) grian=["category"]',
-                  '#(rollup) grain=["category"',
-               ]) {
+                  await fs.rm(path.join(envPath, "pkg"), {
+                     recursive: true,
+                     force: true,
+                  });
                   const pkg = await loadPackage(
-                     `${RAW}${line}\nsource: orders is raw\n`,
+                     `${RAW}#(materialize)${name}${keys}\nsource: orders is raw\n`,
+                     manifest,
                   );
-                  const codes = (pkg.getPackageMetadata().warnings ?? []).map(
-                     (w) => w.code,
-                  );
+                  // Planned, under the author's name (schema included) or
+                  // the source's own; the run adds a suffix only to the latter.
                   expect(
-                     codes.filter(
-                        (c) =>
-                           c?.startsWith("materialize-") ||
-                           c?.startsWith("preaggregate-"),
+                     Object.values(pkg.getBuildPlan()?.sources ?? {}).map(
+                        (s) => s.annotationFields?.name,
                      ),
-                  ).toEqual([]);
+                  ).toEqual([written]);
                   expect(formatPublishRejections(pkg)).toBeUndefined();
                }
-            },
-            { PUBLISHER_MATERIALIZE: "false" },
-         );
+            }
+            // A rollup's name= places and prefixes its table, so one with
+            // an empty table name is invalid.
+            await fs.rm(path.join(envPath, "pkg"), {
+               recursive: true,
+               force: true,
+            });
+            const message = await loadError(
+               `${RAW}source: sales is raw extend {\n  #(rollup) grain=["category"] name="analytics."\n  measure: total is amount.sum()\n}\n`,
+            );
+            expect(message).toContain("[rollup-invalid]");
+         }, {});
       },
       { timeout: 60000 },
    );
@@ -597,28 +552,6 @@ source: v2 is raw extend { where: amount > 0 }
             ).toBe(true);
             expect(lines.some((l) => l.includes('source "v2"'))).toBe(true);
          });
-      },
-      { timeout: 30000 },
-   );
-
-   it(
-      "under PERSIST_COLLISION_ENFORCE=false, plans neither side, each refused under its own code",
-      async () => {
-         await withMaterialize(
-            async () => {
-               const pkg = await loadPackage(MIXED);
-               expect(Object.keys(pkg.getBuildPlan()?.sources ?? {})).toEqual(
-                  [],
-               );
-               expect(
-                  coded(pkg, "persist-not-built").map((w) => w.subject),
-               ).toEqual(["v1"]);
-               expect(
-                  coded(pkg, "materialize-not-built").map((w) => w.subject),
-               ).toEqual(["v2"]);
-            },
-            { PERSIST_COLLISION_ENFORCE: "false" },
-         );
       },
       { timeout: 30000 },
    );
@@ -683,123 +616,89 @@ describe("an invalid #(materialize) fails the load", () => {
    it(
       "a defaulted name never meets another source's table; two equal name=s do, unless a published scope: version version names them per version",
       async () => {
-         await withMaterialize(
-            async () => {
-               const reload = async (
-                  model: string,
-                  manifest: Record<string, unknown> = {},
-               ) => {
-                  await fs.rm(path.join(envPath, "pkg"), {
-                     recursive: true,
-                     force: true,
-                  });
-                  return loadPackage(model, manifest);
-               };
-               const defaultedAndNamed = `${RAW}#(materialize) storage="lake"
+         await withMaterialize(async () => {
+            const reload = async (
+               model: string,
+               manifest: Record<string, unknown> = {},
+            ) => {
+               await fs.rm(path.join(envPath, "pkg"), {
+                  recursive: true,
+                  force: true,
+               });
+               return loadPackage(model, manifest);
+            };
+            const defaultedAndNamed = `${RAW}#(materialize) storage="lake"
 source: daily is raw extend { where: amount > 0 }
 
 #(materialize) name="daily" storage="lake"
 source: other is raw extend { where: amount < 0 }
 `;
-               for (const manifest of [
-                  {},
-                  { materialization: { scope: "version" } },
-               ]) {
-                  const pkg = await reload(defaultedAndNamed, manifest);
-                  expect(coded(pkg, "materialize-not-built")).toEqual([]);
-               }
-               const twoNamed = `${RAW}#(materialize) name="t" storage="lake"
+            for (const manifest of [
+               {},
+               { materialization: { scope: "version" } },
+            ]) {
+               const pkg = await reload(defaultedAndNamed, manifest);
+               expect(coded(pkg, "materialize-not-built")).toEqual([]);
+            }
+            const twoNamed = `${RAW}#(materialize) name="t" storage="lake"
 source: daily is raw extend { where: amount > 0 }
 
 #(materialize) name="t" storage="lake"
 source: other is raw extend { where: amount < 0 }
 `;
-               const collisions = (message: string) =>
-                  message
-                     .split("\n")
-                     .filter((l) =>
-                        l.includes("[materialization-table-collision]"),
-                     );
-               // Unversioned, a name= is written as given, whatever the
-               // scope: two equal ones are one table.
-               for (const manifest of [
-                  {},
-                  { materialization: { scope: "version" } },
-               ]) {
-                  await fs.rm(path.join(envPath, "pkg"), {
-                     recursive: true,
-                     force: true,
-                  });
-                  expect(
-                     collisions(await loadError(twoNamed, manifest)),
-                  ).toHaveLength(2);
-               }
-               // A published version of a scope: version package takes the
-               // name= as the start of a readable name hashed over the
-               // version and source: two tables.
+            const collisions = (message: string) =>
+               message
+                  .split("\n")
+                  .filter((l) =>
+                     l.includes("[materialization-table-collision]"),
+                  );
+            // Unversioned, a name= is written as given, whatever the
+            // scope: two equal ones are one table.
+            for (const manifest of [
+               {},
+               { materialization: { scope: "version" } },
+            ]) {
                await fs.rm(path.join(envPath, "pkg"), {
                   recursive: true,
                   force: true,
                });
-               writePackageFiles(
-                  path.join(envPath, "pkg"),
-                  { "model.malloy": twoNamed, "rows.csv": "a\n1\n" },
-                  {
-                     manifest: {
-                        name: "pkg",
-                        description: "fixture",
-                        materialization: { scope: "version" },
-                     },
-                  },
-               );
-               const version = await Package.create(
-                  "testEnv",
-                  "pkg",
-                  path.join(envPath, "pkg"),
-                  new Map(),
-                  false,
-                  { versionId: "1.0.0" },
-               );
-               try {
-                  expect(coded(version, "materialize-not-built")).toEqual([]);
-                  expect(version.formatInvalidAnnotations()).toBe("");
-               } finally {
-                  await version.getMalloyConfig().shutdown("close");
-               }
-            },
-            { PERSIST_STORAGE_MODE: "on" },
-         );
-      },
-      { timeout: 60000 },
-   );
-
-   it(
-      "with PERSIST_COLLISION_ENFORCE=false, the colliding sources are refused alone and the package loads",
-      async () => {
-         await withMaterialize(
-            async () => {
-               const pkg = await loadPackage(
-                  `${RAW}#(materialize) name="t"
-source: daily is raw extend { where: amount > 0 }
-
-#(materialize) name="t"
-source: other is raw extend { where: amount < 0 }
-`,
-               );
                expect(
-                  coded(pkg, "materialize-not-built")
-                     .map((w) => [w.subject, w.severity])
-                     .sort(),
-               ).toEqual([
-                  ["daily", "warn"],
-                  ["other", "warn"],
-               ]);
-               expect(Object.keys(pkg.getBuildPlan()?.sources ?? {})).toEqual(
-                  [],
-               );
-            },
-            { PERSIST_COLLISION_ENFORCE: "false" },
-         );
+                  collisions(await loadError(twoNamed, manifest)),
+               ).toHaveLength(2);
+            }
+            // A published version of a scope: version package takes the
+            // name= as the start of a readable name hashed over the
+            // version and source: two tables.
+            await fs.rm(path.join(envPath, "pkg"), {
+               recursive: true,
+               force: true,
+            });
+            writePackageFiles(
+               path.join(envPath, "pkg"),
+               { "model.malloy": twoNamed, "rows.csv": "a\n1\n" },
+               {
+                  manifest: {
+                     name: "pkg",
+                     description: "fixture",
+                     materialization: { scope: "version" },
+                  },
+               },
+            );
+            const version = await Package.create(
+               "testEnv",
+               "pkg",
+               path.join(envPath, "pkg"),
+               new Map(),
+               false,
+               { versionId: "1.0.0" },
+            );
+            try {
+               expect(coded(version, "materialize-not-built")).toEqual([]);
+               expect(version.formatInvalidAnnotations()).toBe("");
+            } finally {
+               await version.getMalloyConfig().shutdown("close");
+            }
+         }, {});
       },
       { timeout: 60000 },
    );

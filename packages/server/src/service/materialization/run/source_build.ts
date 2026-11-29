@@ -31,7 +31,6 @@ import {
    recordChainedStorageBuild,
    recordUpstreamReadUnchecked,
 } from "../../../materialization_metrics";
-import { getPersistStorageMode } from "../../../config";
 import { mergeQueryMetadata, type QueryMetadata } from "../../query_metadata";
 import {
    buildSQLOf,
@@ -91,6 +90,7 @@ import {
    type BigQueryBuildUnread,
    bigqueryUnreadMayRead,
 } from "../domain/collation";
+import { splitSourceID } from "../domain/table_plans";
 
 /**
  * The persisted sources `persistSource` reads, from the author's model
@@ -366,8 +366,7 @@ function renderBuildSQL(
    reach: ReturnType<typeof persistedReach>,
    moved: MovedUpstreams,
 ) {
-   const isStorageBuild =
-      instructionTier(instruction, getPersistStorageMode()) === "storage";
+   const isStorageBuild = instructionTier(instruction) === "storage";
    // Warehouse-executed build SQL cannot see a storage upstream's
    // DuckDB/DuckLake table, so storage upstreams are excluded from the build
    // manifest, and a render that reads one inlines it.
@@ -481,7 +480,7 @@ function renderBuildSQL(
    // declare by the author's source it stands for, read from the
    // companion's own name for it or its declared name.
    const presentedMiss = (sourceID: string, name?: string) => {
-      for (const n of [name, sourceID.split("@")[0]]) {
+      for (const n of [name, splitSourceID(sourceID)?.name ?? sourceID]) {
          if (n === undefined) continue;
          const presented = presentedSourceName(n, planFacts);
          if (presented !== n) return presented;
@@ -800,12 +799,6 @@ export interface SourceBuildOptions {
    /** The default knows nothing; only test seams rely on it. */
    planFacts?: ChainedPlanFacts;
    /**
-    * Statements that drop this package's own leftover `name=` view at the
-    * table's name, run first in the build's own transaction (DuckDB,
-    * Postgres; leftover_name_views.ts).
-    */
-   replacesView?: string[];
-   /**
     * A `storage=` rollup's base stored in its destination, which the run
     * holds current and fresh enough (instructed_build.ts): the build groups
     * that table's rows in the destination, and reads the warehouse only
@@ -878,7 +871,6 @@ export async function buildSource(
       incremental,
       contentSourceEntityId,
       planFacts = NO_PLAN_FACTS,
-      replacesView,
       storedBase,
       storedInDestination,
       stringReads,
@@ -995,7 +987,6 @@ export async function buildSource(
          planFacts,
          lift,
          ...(extensionParent ? { extensionParent } : {}),
-         ...(replacesView ? { replacesView } : {}),
          ...(storedBase ? { storedBase } : {}),
          ...(storedInDestination ? { storedInDestination } : {}),
          ...(stringReads ? { stringReads } : {}),
@@ -1037,7 +1028,6 @@ export async function buildSource(
          sourceEntityId: contentSourceEntityId,
          ...(extensionParent ? { parent: extensionParent } : {}),
       }),
-      ...(replacesView ? { replacesView } : {}),
       ...(signal ? { signal } : {}),
    };
    const built = await DATABASE.build(request);

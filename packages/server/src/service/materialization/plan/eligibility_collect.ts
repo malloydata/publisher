@@ -29,6 +29,7 @@ import {
    assertBuildReadsNoCurrentTime,
    assertDatabasePersistNotAuthorizeGated,
    assertMaterializationEligible,
+   assertNoUnboundParameter,
    assertPlacementNamed,
    assertTierEligible,
    gateEnforcedAtRead,
@@ -291,9 +292,8 @@ export function describeMembers(
  * Neither may be served from that table: it holds whichever build ran last,
  * so serving it hands one source's readers the other's rows. Both are still
  * planned and built; a query on either is answered live until each
- * has a `name=` of its own. Serving is refused whatever
- * `PERSIST_COLLISION_ENFORCE` says: that flag (on by default) decides whether
- * a publish is refused, and a wrong answer is never the alternative.
+ * has a `name=` of its own. Serving is refused as well as the publish and
+ * the load: a wrong answer is never the alternative.
  */
 export function sharedTables(
    compiled: EligibilityPlan,
@@ -317,15 +317,13 @@ export function sharedTables(
  * The compiled plan less every `#(materialize)` source whose table is also
  * another source's table (same destination, same physical name, a different
  * content address), each reported as `materialization-table-collision`
- * naming the others, which fails the load (under
- * `PERSIST_COLLISION_ENFORCE=false`, a `materialize-not-built` refusal). Refused outright, not built, whether its name is the default (the
+ * naming the others, which fails the load. Refused outright, not built, whether its name is the default (the
  * source's own, with no `name=`) or a `name=` the author chose:
  * `#(materialize)` has no packages to stay compatible with, and a build over
  * another source's table would hand one source's readers the other's rows.
  * The same source reached through two models is one address, and is no
  * collision. What still shares a table afterwards (v1 sources only) is
- * {@link sharedTables}', served live, and a load failure under
- * `PERSIST_COLLISION_ENFORCE`.
+ * {@link sharedTables}', served live, and a load failure.
  */
 export function refuseCollidingMaterialize<
    T extends EligibilityPlan & {
@@ -358,10 +356,8 @@ export function refuseCollidingMaterialize<
                ? undefined
                : destination,
          );
-         // An author's names collide: invalid, unless the deployment opts
-         // out (PERSIST_COLLISION_ENFORCE=false, applied where the package
-         // loads), which refuses each source alone. A `#@ persist` partner is
-         // refused with it, so neither side is built.
+         // An author's names collide: invalid, which fails the load. A
+         // `#@ persist` partner is refused with it, so neither side is built.
          refused.set(
             member.sourceID,
             plan
@@ -688,6 +684,7 @@ function eligibilityOf(
    if (!rollup) {
       const err = refusalOf(() => {
          assertPlacementNamed(source);
+         assertNoUnboundParameter(source);
          if (declaresStorage) {
             assertTierEligible(source, true, ctx.gateInputs, annotationFields);
          } else if (ctx.database !== undefined) {

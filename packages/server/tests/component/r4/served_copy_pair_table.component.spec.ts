@@ -23,10 +23,7 @@ import { tmpdir } from "os";
 import path from "path";
 import { SingleConnectionRuntime } from "@malloydata/malloy";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import {
-   installSettings,
-   useMaterializationOn,
-} from "../../../src/test_helpers/settings_env";
+import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    rerootDeclaration,
    typeDeclaration,
@@ -155,7 +152,6 @@ source: carriers is duckdb.table('notes') extend {
 
 describe("R4: an inlined join_many, served flat from its pair table, answers equal to live", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": model },
@@ -572,7 +568,6 @@ source: flights_one is duckdb.table('flights') include {
 `;
 
 describe("R4: a pair table keeps the joined source's classifications", () => {
-   useMaterializationOn();
    afterAll(async () => {
       await disposeScenarios();
    });
@@ -693,7 +688,6 @@ source: flights_one is duckdb.table('flights') include {
 
 describe("R4: an inherited, render-tagged or inferred-class joined field", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": inherited },
@@ -863,16 +857,14 @@ source: by_carrier_noted is duckdb.table('flights') extend {
 }
 `;
 
+// A gated storage= table is read past its gate only when the bind marks it,
+// which this harness does not run: every answer here is live's.
 describe("R4: a row-level gate on a pair source", () => {
    let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-         },
+         env: {},
       }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": gatedModel },
@@ -901,24 +893,24 @@ describe("R4: a row-level gate on a pair source", () => {
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 
-   it("serves child measures under a gate that reads the child", async () => {
+   it("answers child measures under a gate that reads the child live", async () => {
       const run = await fixture.run({
          name: "child gate, child measures",
          malloy:
             "run: by_region -> { group_by: carrier; aggregate: seg_n, seg_w }",
          givens: { R: "east" },
       });
-      expectPairServedVia(run, PATH_COUNTS);
+      expect(run.servedVia).toBeUndefined();
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 
-   it("serves parent and child measures under a gate on the parent", async () => {
+   it("answers parent and child measures under a gate on the parent live", async () => {
       const run = await fixture.run({
          name: "parent gate",
          malloy: mixed("by_carrier"),
          givens: { C: "AA" },
       });
-      expectPairServedVia(run, PATH_COUNTS);
+      expect(run.servedVia).toBeUndefined();
       expect(run.served.map((r) => r.carrier)).toEqual(["AA"]);
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
@@ -947,13 +939,13 @@ describe("R4: a row-level gate on a pair source", () => {
       expect(skipped?.detail).toMatch(/fans out the pair table's rows/);
    });
 
-   it("serves a source beside a join_many it does not inline, under a gate on the parent", async () => {
+   it("answers a source beside a join_many it does not inline, under a gate on the parent live", async () => {
       const run = await fixture.run({
          name: "parent gate beside a join_many",
          malloy: mixed("by_carrier_noted"),
          givens: { C: "AA" },
       });
-      expectPairServedVia(run, PATH_COUNTS);
+      expect(run.servedVia).toBeUndefined();
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 });
@@ -992,7 +984,6 @@ source: plain is duckdb.table('flights') extend {
 
 describe("R4: a pair table the served copy cannot read flat", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": unreadable },
@@ -1070,7 +1061,6 @@ source: by_hub is duckdb.table('flights') extend {
 
 describe("R4: a one-hop pair table beside a join_one whose source joins many", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": hubModel },
@@ -1155,7 +1145,6 @@ const parentKeySeeds = {
 for (const [label, flights] of Object.entries(parentKeySeeds)) {
    describe(`R4: a one-hop pair table over ${label} is not built, and answers live`, () => {
       let fixture: R4Fixture;
-      useMaterializationOn();
       beforeAll(async () => {
          fixture = await buildScenario({
             files: { "m.malloy": keyedModel },
@@ -1205,7 +1194,6 @@ for (const [label, flights] of Object.entries(parentKeySeeds)) {
 // row past the cut-off comes first, so DuckDB's unordered row_number flags it.
 describe("R4: a one-hop pair table whose key repeats only past an upper-bound window is not built", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {

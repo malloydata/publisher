@@ -71,7 +71,7 @@ import {
    applyObservedColumns,
    deriveDatabaseServeBindings,
    kindFromPlan,
-   v1StoredColumnsOf,
+   persistStoredColumnsOf,
 } from "../../../src/service/materialization/serve/bind";
 import { capturedNativeSchema } from "../../../src/service/materialization/run/database_native_types";
 import { capturedDatabaseSchema } from "../../../src/service/materialization/run/database_build_strategy";
@@ -1398,9 +1398,9 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          materializePlans,
          eligible: databaseEligible,
          // A fallback only: each table's build captured its schema above.
-         v1Schema: (sourceID) =>
-            v1StoredColumnsOf(authorMap.node(sourceID)?.def),
-         notV1: (sourceID) => viewBuildSourceIDs.has(sourceID),
+         persistSchema: (sourceID) =>
+            persistStoredColumnsOf(authorMap.node(sourceID)?.def),
+         notPersist: (sourceID) => viewBuildSourceIDs.has(sourceID),
       }),
    ];
 

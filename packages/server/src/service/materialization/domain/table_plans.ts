@@ -63,11 +63,16 @@ export interface KeptAlias {
    range: KeptRange;
 }
 
-/** `<name>@<url>` split, or undefined for any other shape. */
+/**
+ * `<name>@<url>` split, or undefined for any other shape. Anchored on the
+ * URL's scheme, so a `@` in the name or in the URL's path (`/x/@scope/pkg/`)
+ * splits where the URL starts, and a name may hold any character, a newline
+ * among them.
+ */
 export function splitSourceID(
    sourceID: string,
 ): { name: string; url: string } | undefined {
-   const match = /^(.+)@([a-z][a-z0-9+.-]*:.*)$/i.exec(sourceID);
+   const match = /^([\s\S]+)@([a-z][a-z0-9+.-]*:[\s\S]*)$/i.exec(sourceID);
    return match ? { name: match[1], url: match[2] } : undefined;
 }
 
@@ -436,7 +441,7 @@ export interface ChainMode {
    /**
     * Set when the parent is a pair table (an inlined join_many, or several
     * inlined paths): the build re-roots the parent on its join put back
-    * (plan/pair_reroot.ts), so the extension reads one row per parent. The
+    * (text/pair_reroot.ts), so the extension reads one row per parent. The
     * re-root counts each level by its key, so the build relies on the leaf
     * checks `leafKeys` names (`ColumnContract.keys`, as
     * `pairLeafContractKeys` writes them) having passed on the parent's
@@ -519,6 +524,29 @@ export interface StoredParent {
    pair?: { leafKeys: string[] };
 }
 
+/**
+ * A `#@ persist` parent as a stored chain re-roots it: the name its stored
+ * table is declared under in the extension's destination build, and the
+ * columns its table holds, which are its query's output. Its `extend`
+ * blocks compute their fields at read, so none of its columns is computed.
+ */
+export interface PersistRerootParent {
+   buildSourceName: string;
+   columns: MaterializeColumn[];
+   /** Each column's Malloy type, as the parent's source declares it. */
+   columnTypes: { name: string; type: string }[];
+}
+
+/** The parent a re-root reads: a `#(materialize)` plan, or a `#@ persist` parent. */
+export type RerootParent = MaterializePlan | PersistRerootParent;
+
+/** The `#(materialize)` plan `parent` is, or undefined for a `#@ persist` parent. */
+export function materializeParentPlan(
+   parent: RerootParent,
+): MaterializePlan | undefined {
+   return "persist" in parent ? parent : undefined;
+}
+
 /** The parent an extension table builds over. */
 export interface MaterializeParent {
    /** The parent's identity: its `sourceID` (the keying rule). */
@@ -545,6 +573,14 @@ export interface MaterializeParent {
     */
    overStored?: StoredChain;
    /**
+    * Set when the parent is a `#@ persist` source, which the persist leg
+    * plans: how its table is re-rooted in the extension's `storage=` build
+    * (`overStored`). No build copy is written for such an extension: a
+    * build in the parent's warehouse reads the parent's table through
+    * Malloy's build manifest, as any build over a `#@ persist` source does.
+    */
+   persistParent?: PersistRerootParent;
+   /**
     * Declarations of the same file, off the chain, that the build copy
     * replaces with an empty source over the parent's build source: each read
     * the parent's re-rooted declaration and did not compile over it, which
@@ -565,8 +601,12 @@ export interface MaterializeParent {
    crossFile?: {
       /** The parent's model file, as an absolute path. */
       modelFile: string;
-      /** The URL of the generated file declaring the parent's build source. */
-      buildSourceURL: string;
+      /**
+       * The URL of the generated file declaring the parent's build source.
+       * Absent for a `#@ persist` parent (`persistParent`), which the
+       * persist leg plans: no build copy imports a build source for it.
+       */
+      buildSourceURL?: string;
       /**
        * The model files the chain passes through between the extension's
        * file and the parent's, as absolute paths, the extension's side
@@ -1005,6 +1045,11 @@ export type TablePlan = TablePlanFacts &
             */
            storedBase?: {
               baseSourceID: string;
+              /**
+               * The planned source whose table the base reads, when the
+               * base only inherits its `#@ persist` and so has no plan entry.
+               */
+              tableSourceID?: string;
               companion: { url: string; text: string };
            };
         }
@@ -1042,6 +1087,13 @@ export interface StoredInDestination {
       sourceID: string;
       handle: string;
       columns: readonly { name: string; type: string }[];
+      /**
+       * For a pair table (re-rooted with its join put back,
+       * text/pair_reroot.ts): the contract keys of the leaf key checks the
+       * build relies on, as {@link OverStoredBase.pairLeafKeys}. A run
+       * refuses unless the upstream's table records each as passed.
+       */
+      pairLeafKeys?: readonly string[];
    }[];
 }
 
@@ -1100,6 +1152,32 @@ export function pairLeafContractKeys(plan: MaterializePlan): string[] {
       const leaf = pairLeafPath(p);
       return contractKeyName("leaf", leaf.names.join("."), leaf.keyColumn);
    });
+}
+
+/**
+ * The row flag of a level between the source and the leaf of a path of more
+ * than one hop: `__child_row` for the path's first join, `__child_row_2` for
+ * its second, and so on. True on one row per distinct row of that level (the
+ * keys from the source down to it), a childless row's null-extended row
+ * included; past a block's own last hop, true on every row.
+ */
+export function pairLevelRowColumn(level: number): string {
+   return level === 1 ? "__child_row" : `__child_row_${level}`;
+}
+
+/**
+ * The stored key column of each level of a pair's path, the source's first:
+ * the source's primary key, then each joined source's key as stored
+ * (`items__item_id`, `items__options__option_id`).
+ */
+export function pairKeyColumns(pair: MaterializePair): string[] {
+   const names = [pair.join];
+   const keys = [pair.parentKey, `${pair.join}__${pair.childKey}`];
+   for (const hop of pair.hops ?? []) {
+      names.push(hop.join);
+      keys.push(`${names.join("__")}__${hop.key}`);
+   }
+   return keys;
 }
 
 /**

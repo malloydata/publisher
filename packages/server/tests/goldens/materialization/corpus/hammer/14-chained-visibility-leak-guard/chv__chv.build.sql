@@ -47,3 +47,54 @@ SELECT
 FROM built.daily as base
 GROUP BY 1,2
 ORDER BY 1 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/chv/chv.malloy (text 1 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.chv_orders')
+
+                                        
+source: daily is orders -> {
+  group_by: order_date, region
+  aggregate: total_amount is amount.sum()
+}
+
+                                         
+source: rollup is daily -> {
+  group_by: order_date, region
+  aggregate: t is total_amount.sum()
+} extend {
+  except: region
+}
+
+#@ persist name="chv_daily" storage=lake
+source: daily__persist is daily
+
+#@ persist name="chv_rollup" storage=lake
+source: rollup__persist is rollup
+
+-- ==== <hammer>/chv/chv.malloy (text 2 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.chv_orders')
+
+#@ persist name="chv_daily" storage=lake
+source: daily is orders -> {
+  group_by: order_date, region
+  aggregate: total_amount is amount.sum()
+}
+
+                                         
+source: rollup is daily -> {
+  group_by: order_date, region
+  aggregate: t is total_amount.sum()
+} extend {
+  except: region
+}
+
+#@ persist name="chv_rollup" storage=lake
+source: rollup__persist is rollup

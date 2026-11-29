@@ -1009,8 +1009,8 @@ report into a package mounted in place (a watched environment) and reloads it. O
 - `403` under `frozenConfig`.
 - `409` with `reason` `PACKAGE_IS_VERSIONED` for a package with published versions, which by default is every
   package outside a watched environment: a version is immutable. Add the report to the package's source, bump
-  `version` in its `publisher.json`, and publish it again. With versioning off, a package installed from a
-  `location` (a publish over the API that named one) answers `409` with `reason`
+  `version` in its `publisher.json`, and publish it again. A package an earlier release installed from a
+  `location` with versioning off answers `409` with `reason`
   `PACKAGE_INSTALLED_FROM_LOCATION` instead: a reload fetches it again and replaces its files, so a report
   written into it would be lost. Only `FILE_EXISTS` means another path may be free.
 
