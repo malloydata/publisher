@@ -102,8 +102,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "19d80b436ce31978acec04b3d99ce0adea58a8c832e8f450c8d8052ce14b7016",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   (COUNT(CASE WHEN base.\"__parent_row\" THEN 1 END)) as \"order_n\",\n   (COALESCE(SUM(CASE WHEN base.\"__parent_row\" THEN base.\"amount\" END),0)) as \"amount_sum\",\n   (COUNT(CASE WHEN ({\"line_id\":CAST(base.\"lines__line_id\" AS HUGEINT),\"order_id\":CAST(base.\"lines__order_id\" AS HUGEINT),\"sku\":base.\"lines__sku\",\"qty\":CAST(base.\"lines__qty\" AS HUGEINT)}.\"line_id\" IS NOT NULL) THEN 1 END)) as \"line_n\",\n   COALESCE(SUM({\"line_id\":CAST(base.\"lines__line_id\" AS HUGEINT),\"order_id\":CAST(base.\"lines__order_id\" AS HUGEINT),\"sku\":base.\"lines__sku\",\"qty\":CAST(base.\"lines__qty\" AS HUGEINT)}.\"qty\"),0) as \"qty_sum\"\nFROM \"lake\".\"pkg__m__orders_pair__p6b5965b0\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -175,8 +178,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "19d80b436ce31978acec04b3d99ce0adea58a8c832e8f450c8d8052ce14b7016",
+          "tableSql": "SELECT \n   {\"line_id\":CAST(base.\"lines__line_id\" AS HUGEINT),\"order_id\":CAST(base.\"lines__order_id\" AS HUGEINT),\"sku\":base.\"lines__sku\",\"qty\":CAST(base.\"lines__qty\" AS HUGEINT)}.\"sku\" as \"sku\",\n   COALESCE(SUM({\"line_id\":CAST(base.\"lines__line_id\" AS HUGEINT),\"order_id\":CAST(base.\"lines__order_id\" AS HUGEINT),\"sku\":base.\"lines__sku\",\"qty\":CAST(base.\"lines__qty\" AS HUGEINT)}.\"qty\"),0) as \"qty_sum\"\nFROM \"lake\".\"pkg__m__orders_pair__p6b5965b0\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -326,8 +332,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "86beef7e3f90b49adcf4a9b57106ab241236ddb36df39ba354767030f794e373",
+          "tableSql": "SELECT \n   base.\"segment\" as \"segment\",\n   (COUNT(CASE WHEN base.\"__parent_row\" THEN 1 END)) as \"customer_n\",\n   COALESCE(SUM({\"id\":CAST(base.\"orders__id\" AS HUGEINT),\"customer_id\":CAST(base.\"orders__customer_id\" AS HUGEINT),\"region\":base.\"orders__region\",\"status\":base.\"orders__status\",\"amount\":base.\"orders__amount\",\"discount\":base.\"orders__discount\",\"order_date\":base.\"orders__order_date\",\"created_at\":base.\"orders__created_at\",\"order\":CAST(base.\"orders__order\" AS HUGEINT),\"lines\":({\"line_id\":CAST(base.\"orders__lines__line_id\" AS HUGEINT),\"order_id\":CAST(base.\"orders__lines__order_id\" AS HUGEINT),\"sku\":base.\"orders__lines__sku\",\"qty\":CAST(base.\"orders__lines__qty\" AS HUGEINT)})}.\"lines\".\"qty\"),0) as \"qty_sum\"\nFROM \"lake\".\"pkg__m__customers_path__pef49dd57\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -414,8 +423,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "86beef7e3f90b49adcf4a9b57106ab241236ddb36df39ba354767030f794e373",
+          "tableSql": "SELECT \n   base.\"segment\" as \"segment\",\n   (COUNT(CASE WHEN (base.\"__child_row\")\n  AND (({\"id\":CAST(base.\"orders__id\" AS HUGEINT),\"customer_id\":CAST(base.\"orders__customer_id\" AS HUGEINT),\"region\":base.\"orders__region\",\"status\":base.\"orders__status\",\"amount\":base.\"orders__amount\",\"discount\":base.\"orders__discount\",\"order_date\":base.\"orders__order_date\",\"created_at\":base.\"orders__created_at\",\"order\":CAST(base.\"orders__order\" AS HUGEINT),\"lines\":({\"line_id\":CAST(base.\"orders__lines__line_id\" AS HUGEINT),\"order_id\":CAST(base.\"orders__lines__order_id\" AS HUGEINT),\"sku\":base.\"orders__lines__sku\",\"qty\":CAST(base.\"orders__lines__qty\" AS HUGEINT)})}.\"id\" IS NOT NULL)) THEN 1 END)) as \"order_n\",\n   COALESCE(SUM({\"id\":CAST(base.\"orders__id\" AS HUGEINT),\"customer_id\":CAST(base.\"orders__customer_id\" AS HUGEINT),\"region\":base.\"orders__region\",\"status\":base.\"orders__status\",\"amount\":base.\"orders__amount\",\"discount\":base.\"orders__discount\",\"order_date\":base.\"orders__order_date\",\"created_at\":base.\"orders__created_at\",\"order\":CAST(base.\"orders__order\" AS HUGEINT),\"lines\":({\"line_id\":CAST(base.\"orders__lines__line_id\" AS HUGEINT),\"order_id\":CAST(base.\"orders__lines__order_id\" AS HUGEINT),\"sku\":base.\"orders__lines__sku\",\"qty\":CAST(base.\"orders__lines__qty\" AS HUGEINT)})}.\"lines\".\"qty\"),0) as \"qty_sum\"\nFROM \"lake\".\"pkg__m__customers_path__pef49dd57\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -496,8 +508,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "c058478f6fd7ba6db74b5a5bfc1e6e83509095e4f9088595a8f3d8f110b275a9",
+          "tableSql": "SELECT \n   base.\"segment\" as \"segment\",\n   COALESCE(SUM({\"id\":CAST(base.\"orders__id\" AS HUGEINT),\"customer_id\":CAST(base.\"orders__customer_id\" AS HUGEINT),\"region\":base.\"orders__region\",\"status\":base.\"orders__status\",\"amount\":base.\"orders__amount\",\"discount\":base.\"orders__discount\",\"order_date\":base.\"orders__order_date\",\"created_at\":base.\"orders__created_at\",\"order\":CAST(base.\"orders__order\" AS HUGEINT),\"lines\":({\"line_id\":CAST(base.\"orders__lines__line_id\" AS HUGEINT),\"order_id\":CAST(base.\"orders__lines__order_id\" AS HUGEINT),\"sku\":base.\"orders__lines__sku\",\"qty\":CAST(base.\"orders__lines__qty\" AS HUGEINT)})}.\"lines\".\"qty\"),0) as \"qty_sum\"\nFROM \"lake\".\"pkg__m__customers_blocks__p0e6dc265\" as base\nWHERE base.\"__pair_lane\"=0\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -578,8 +593,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "c058478f6fd7ba6db74b5a5bfc1e6e83509095e4f9088595a8f3d8f110b275a9",
+          "tableSql": "SELECT \n   base.\"segment\" as \"segment\",\n   (COUNT(CASE WHEN ({\"id\":CAST(base.\"big_orders__id\" AS HUGEINT),\"customer_id\":CAST(base.\"big_orders__customer_id\" AS HUGEINT),\"region\":base.\"big_orders__region\",\"status\":base.\"big_orders__status\",\"amount\":base.\"big_orders__amount\",\"discount\":base.\"big_orders__discount\",\"order_date\":base.\"big_orders__order_date\",\"created_at\":base.\"big_orders__created_at\",\"order\":CAST(base.\"big_orders__order\" AS HUGEINT)}.\"id\" IS NOT NULL) THEN 1 END)) as \"big_n\"\nFROM \"lake\".\"pkg__m__customers_blocks__p0e6dc265\" as base\nWHERE base.\"__pair_lane\"=1\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },

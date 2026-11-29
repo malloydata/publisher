@@ -242,7 +242,10 @@ export class WorkloadLogStore implements AccessRecordSink {
                      record.modelPath ?? null,
                      record.source ?? null,
                      record.shape?.key ?? null,
-                     record.servedFrom ?? null,
+                     // A simulated table's answer is never a stored hit.
+                     record.mode === "simulated"
+                        ? null
+                        : (record.servedFrom ?? null),
                      record.outcome,
                      record.durationMs,
                      record.rowCount ?? null,

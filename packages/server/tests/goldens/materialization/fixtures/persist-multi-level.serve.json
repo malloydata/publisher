@@ -73,8 +73,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "1bb28858164cefd3a2649fb9cb621d7d9f68d5389410c61e7701a3b891f6d911",
+          "tableSql": "SELECT \n   COUNT(1) as \"n\"\nFROM \"orders_base\" as base\n",
           "tier": "database",
           "via": "served_copy"
         },
@@ -131,8 +134,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "ae2e931a995f7c0422af9e9930b2a6012974e4ba5ae5ce6bb59261c6c6f0cdd2",
+          "tableSql": "SELECT \n   COUNT(1) as \"n\"\nFROM \"orders_rollup\" as base\n",
           "tier": "database",
           "via": "served_copy"
         },

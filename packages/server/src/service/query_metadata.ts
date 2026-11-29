@@ -617,42 +617,38 @@ export interface MeteringEnvironment {
  * connection marked `managed`, or a storage destination a stored source runs
  * on. Every route that runs a model's statements passes these in its
  * {@link ModelQueryMetadataInput}; a route that leaves them out meters nothing.
+ *
+ * A connection and a destination may share a name, and a statement carries
+ * only the name. A name that is a connection is decided by that connection
+ * alone; only a name that is no connection is looked up as a destination.
  */
 export function meteringReaders(
    environment: MeteringEnvironment,
 ): Pick<ModelQueryMetadataInput, "meteredConnection" | "meteredCatalog"> {
+   /** The metered source a statement on `connectionName` ran on, if any. */
+   const meteredSource = (
+      connectionName: string,
+   ): UsageCatalogSource | undefined => {
+      let connection: (UsageCatalogSource & { managed?: boolean }) | undefined;
+      try {
+         connection = environment.getApiConnection(connectionName);
+      } catch {
+         // Not a connection; a served stored source runs on its destination.
+      }
+      if (connection) {
+         return connection.managed === true ? connection : undefined;
+      }
+      if (!environment.getStorageDestination) return undefined;
+      try {
+         return environment.getStorageDestination(connectionName) ?? {};
+      } catch {
+         return undefined;
+      }
+   };
    return {
-      meteredConnection: (connectionName) => {
-         try {
-            if (environment.getApiConnection(connectionName).managed === true) {
-               return true;
-            }
-         } catch {
-            // Not a connection; a served stored source runs on its destination.
-         }
-         try {
-            environment.getStorageDestination?.(connectionName);
-            return environment.getStorageDestination !== undefined;
-         } catch {
-            return false;
-         }
-      },
-      meteredCatalog: (connectionName) => {
-         // The same order as `meteredConnection`: the managed connection of
-         // that name, else the storage destination a stored source runs on.
-         try {
-            const connection = environment.getApiConnection(connectionName);
-            if (connection.managed === true) return usageCatalog(connection);
-         } catch {
-            // Not a connection.
-         }
-         try {
-            return usageCatalog(
-               environment.getStorageDestination?.(connectionName),
-            );
-         } catch {
-            return undefined;
-         }
-      },
+      meteredConnection: (connectionName) =>
+         meteredSource(connectionName) !== undefined,
+      meteredCatalog: (connectionName) =>
+         usageCatalog(meteredSource(connectionName)),
    };
 }

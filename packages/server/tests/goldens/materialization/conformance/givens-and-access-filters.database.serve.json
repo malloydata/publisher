@@ -93,8 +93,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "439322f15aaa7b722da31ed15c9726c991147a06d9a3d3ee61b698b270b2f4f9",
+          "tableSql": "SELECT \n   base.\"status\" as \"status\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"scoped\" as base\nWHERE base.\"region\"='north'\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "database",
           "via": "served_copy"
         },
@@ -180,8 +183,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "439322f15aaa7b722da31ed15c9726c991147a06d9a3d3ee61b698b270b2f4f9",
+          "tableSql": "SELECT \n   base.\"status\" as \"status\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"scoped\" as base\nWHERE base.\"region\"='east'\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "database",
           "via": "served_copy"
         },
@@ -273,8 +279,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "439322f15aaa7b722da31ed15c9726c991147a06d9a3d3ee61b698b270b2f4f9",
+          "tableSql": "SELECT \n   base.\"status\" as \"status\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"scoped\" as base\nWHERE (base.\"region\"='south')\nAND ((base.\"region\" IN ('south','west')))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "database",
           "via": "served_copy"
         },
@@ -364,8 +373,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"gated\" as base\nWHERE (base.\"region\" IN ('north','east'))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "database",
           "via": "served_copy"
         },
@@ -455,8 +467,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"gated\" as base\nWHERE (base.\"region\" IN ('west'))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "database",
           "via": "served_copy"
         },
@@ -548,8 +563,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "439322f15aaa7b722da31ed15c9726c991147a06d9a3d3ee61b698b270b2f4f9",
+          "tableSql": "SELECT \n   base.\"status\" as \"status\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"scoped\" as base\nWHERE (base.\"region\"='west')\nAND ((base.\"region\" IN ('west')))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "database",
           "via": "served_copy"
         },

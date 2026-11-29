@@ -146,8 +146,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "4c8462933bea4ad5a18f5d69a16f80e4a82f7387ef86f18ce8632d17f3c62de7",
+          "tableSql": "SELECT \n   base.\"is_big\" as \"is_big\",\n   COUNT(1) as \"n\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"stored_t\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -252,8 +255,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "00d0e92abe259082227975f4087359ecee8908192038e4bd8b47020dd75a8d13",
+          "tableSql": "SELECT \n   base.\"status\" as \"status\",\n   COUNT(1) as \"n\"\nFROM \"lake\".\"east_t\" as base\nWHERE base.\"region\"='east'\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -476,8 +482,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "89346a5441a6acebb9ed864a77a0577a19037eaf9209176e639247880b52728a",
+          "tableSql": "SELECT \n   base.\"status\" as \"status\",\n   COUNT(1) as \"n\"\nFROM \"lake\".\"by_given_t\" as base\nWHERE base.\"region\"='west'\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -582,8 +591,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "d5200d694f4551cc166e0f821e6651d42d736db4be01c931f45b8a3fbb918bda",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM((CAST(base.\"order_id\" AS HUGEINT))),0) as \"id_total\"\nFROM \"lake\".\"renamed_t\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -696,8 +708,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "bfd63fc0b64f3eb8051d97c6733d8cfd5603c84a195da169efa44f21f9f990a1",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COUNT(1) as \"n\"\nFROM \"database_ext_t\" as base\nWHERE base.\"status\"='shipped'\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "database",
           "via": "served_copy"
         },
