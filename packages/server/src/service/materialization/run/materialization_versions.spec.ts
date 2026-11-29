@@ -1399,7 +1399,10 @@ describe('scope "package": the versions share the package\'s tables', () => {
       expect(
          await env.rebindVersionFromStore(PKG, "1.0.0", async () => {
             calls += 1;
-            throw new DatabaseBusyError("warehouse", "sorry, too many clients already");
+            throw new DatabaseBusyError(
+               "warehouse",
+               "sorry, too many clients already",
+            );
          }),
       ).toBe(true);
       expect(calls).toBe(1);
