@@ -982,15 +982,17 @@ export function pgAttachSecretName(handle: string): string {
  * with no credential in it. `secret` is the secret's name, for the ATTACH's
  * `SECRET` option (or DuckLake's `METADATA_PARAMETERS`); undefined when the
  * string carries none of them. Runs before an instance's
- * lock, as every attach does.
+ * lock, as every attach does. `subject` is what a refusal of the string names,
+ * the handle by default: a caller whose handle is internal names the connection.
  */
 export async function createPgAttachSecret(
    connection: DuckDBConnection,
    handle: string,
    conninfo: string,
+   subject = `Connection '${handle}'`,
 ): Promise<{ path: string; secret?: string }> {
    const { path, user, password, sslpassword } = splitPgAttachCredentials(
-      `Connection '${handle}'`,
+      subject,
       conninfo,
    );
    if (
