@@ -487,6 +487,8 @@ export function installDuckDBInstanceSharing(): void {
    };
 }
 
+let bindingWarned = false;
+
 /**
  * Tie the handle a connection's open produced to the instance it joined, so a
  * fatal error on the handle marks that instance and no other
@@ -496,7 +498,17 @@ export function installDuckDBInstanceSharing(): void {
 function bindHandle(connection: DuckDBConnectionInternals): void {
    const wrapper = connection as unknown as DuckDBConnection;
    const handle = connection.connection;
-   if (!handle || !dbDuckDBBindingFieldsMatch(wrapper)) return;
+   if (!handle) return;
+   if (!dbDuckDBBindingFieldsMatch(wrapper)) {
+      // `shareKey` is an instance field, so only a connection shows it missing.
+      if (!bindingWarned) {
+         bindingWarned = true;
+         logger.warn(
+            "DuckDB death detection is off (a fatal error is not noticed): @malloydata/db-duckdb's activeDBs or shareKey changed shape",
+         );
+      }
+      return;
+   }
    const activeDB = DuckDBConnection.activeDBs[connection.shareKey];
    if (activeDB?.connections.includes(handle as never)) {
       bindDuckDBHandle(wrapper, handle, activeDB);
