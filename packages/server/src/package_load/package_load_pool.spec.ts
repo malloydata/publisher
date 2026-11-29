@@ -921,6 +921,127 @@ source: orders is duckdb.table('shared_t') extend {
       }
    });
 
+   /** Every table read in `tables` answered as a database with no free session answers it. */
+   const busyAnswer = (tables: Record<string, string>) => ({
+      schemas: {},
+      errors: Object.fromEntries(
+         Object.keys(tables).map((key) => [
+            key,
+            "Connection 'duckdb' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
+         ]),
+      ),
+   });
+
+   it("settles a load stopped by a busy database only once its worker is done with the job", async () => {
+      // The caller's cleanup (closing the package's connections, removing its
+      // directory) runs when the load settles. One model's read answers busy
+      // while another's is still in flight: settling then would close the
+      // connections that read, and the rest of the compile, still use.
+      fs.writeFileSync(
+         path.join(tempDir, "busy.malloy"),
+         `source: b is duckdb.table('busy_now_t')\n`,
+      );
+      fs.writeFileSync(
+         path.join(tempDir, "held.malloy"),
+         `source: h is duckdb.table('held_read_t')\n`,
+      );
+      let heldArrived!: () => void;
+      const heldIsIn = new Promise<void>((r) => (heldArrived = r));
+      let releaseHeld!: () => void;
+      const held = new Promise<void>((r) => (releaseHeld = r));
+      const { duckdb, load, tearDown } = await setUp(() => Promise.resolve(), {
+         jobTimeoutMs: 60_000,
+      });
+      const realFetch = duckdb.fetchSchemaForTables;
+      duckdb.fetchSchemaForTables = async (tables, fetchOptions) => {
+         const paths = Object.values(tables);
+         if (paths.includes("busy_now_t")) {
+            // Answer busy only once the other read is in flight.
+            await heldIsIn;
+            return busyAnswer(tables);
+         }
+         if (paths.includes("held_read_t")) {
+            heldArrived();
+            await held;
+         }
+         return realFetch(tables, fetchOptions);
+      };
+      try {
+         await duckdb.runSQL(
+            "create or replace table held_read_t as select 1 as a",
+         );
+         let settled = false;
+         const outcome = loadOutcomeOrThrow(load(false))
+            .then(
+               () => undefined,
+               (err: unknown) => err,
+            )
+            .finally(() => {
+               settled = true;
+            });
+         await heldIsIn;
+         await sleep(500);
+         expect(settled).toBe(false);
+         releaseHeld();
+         expect(await outcome).toBeInstanceOf(DatabaseBusyError);
+      } finally {
+         releaseHeld();
+         duckdb.fetchSchemaForTables = realFetch;
+         await tearDown();
+      }
+   }, 30_000);
+
+   it("answers a busy load's later schema reads without asking the database", async () => {
+      // `importer` asks for its own table only once `base` has compiled, and
+      // `base`'s read is held until the busy answer is out: so `after_t` is
+      // asked for after the load is known to be busy, and must not reach the
+      // database.
+      fs.writeFileSync(
+         path.join(tempDir, "busy.malloy"),
+         `source: b is duckdb.table('busy_first_t')\n`,
+      );
+      fs.writeFileSync(
+         path.join(tempDir, "base.malloy"),
+         `source: base is duckdb.table('base_t')\n`,
+      );
+      fs.writeFileSync(
+         path.join(tempDir, "importer.malloy"),
+         `import "base.malloy"\nsource: mine is duckdb.table('after_t')\n`,
+      );
+      let busyIsOut!: () => void;
+      const busyAnswered = new Promise<void>((r) => (busyIsOut = r));
+      const lateReads: string[][] = [];
+      const { duckdb, load, tearDown } = await setUp(() => Promise.resolve(), {
+         jobTimeoutMs: 60_000,
+      });
+      const realFetch = duckdb.fetchSchemaForTables;
+      duckdb.fetchSchemaForTables = async (tables, fetchOptions) => {
+         const paths = Object.values(tables);
+         if (paths.includes("busy_first_t")) {
+            setTimeout(busyIsOut, 200);
+            return busyAnswer(tables);
+         }
+         if (paths.includes("base_t")) await busyAnswered;
+         if (paths.includes("after_t")) lateReads.push(paths);
+         return realFetch(tables, fetchOptions);
+      };
+      try {
+         await duckdb.runSQL("create or replace table base_t as select 1 as a");
+         await duckdb.runSQL(
+            "create or replace table after_t as select 1 as b",
+         );
+         const error = await loadOutcomeOrThrow(load(false)).then(
+            () => undefined,
+            (err: unknown) => err,
+         );
+         expect(error).toBeInstanceOf(DatabaseBusyError);
+         expect(lateReads).toEqual([]);
+      } finally {
+         duckdb.fetchSchemaForTables = realFetch;
+         await tearDown();
+      }
+   }, 30_000);
+
    it("answers a schema fetch that outlives its job's timeout without ending the process", async () => {
       // The answer reaches a worker the timeout has terminated. Under Bun 1.3
       // posting to it throws, and an unhandled throw there ends the process,

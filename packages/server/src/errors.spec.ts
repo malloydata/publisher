@@ -14,6 +14,7 @@ import {
    ConnectionFailedError,
    ConnectionPoolExhaustedError,
    databaseBusyMarker,
+   noFreeDatabaseSessionMessage,
    InvalidArgumentError,
    MaterializationEligibilityError,
    TableOwnershipError,
@@ -939,6 +940,32 @@ describe("databaseBusyMarker", () => {
          "Not found: Table proj:dataset.table was not found in location US",
          undefined,
          "",
+      ]) {
+         expect(databaseBusyMarker(message)).toBeUndefined();
+      }
+   });
+
+   it("reads a busy database inside the wrappers a schema read puts around the driver's message", () => {
+      for (const message of [
+         // Postgres's table read returns its error under this prefix.
+         "Error fetching schema for etl.persons: out of shared memory",
+         // A .sql() source's read, as a Postgres role at its connection limit answers it.
+         'Invalid SQL, too many connections for role "reader"',
+         'too many connections for role "reader"',
+         // This server's session cap, built by the code the connection uses.
+         `Error fetching schema for etl.persons: ${noFreeDatabaseSessionMessage("pg", 10, 30)}`,
+      ]) {
+         expect(databaseBusyMarker(message)).toBeDefined();
+      }
+   });
+
+   it("does not read a busy database into a name or SQL a deterministic error quotes", () => {
+      for (const message of [
+         'relation "out of shared memory" does not exist',
+         'column "sorry, too many clients already" does not exist',
+         'syntax error at or near "Too many connections"',
+         "You have an error in your SQL syntax; check the manual near 'Too many connections' at line 1",
+         'Error fetching schema for "out of shared memory".t: relation does not exist',
       ]) {
          expect(databaseBusyMarker(message)).toBeUndefined();
       }

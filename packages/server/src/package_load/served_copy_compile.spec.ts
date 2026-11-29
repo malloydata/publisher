@@ -132,6 +132,36 @@ describe("a served copy's pass on the load worker", () => {
       );
    });
 
+   it("fails as the inline pass fails when its database is busy, rather than handing the compile back to this thread", async () => {
+      // A rejected pass is compiled again inline, against the same busy
+      // database, one session wait per table: so a busy read must not reject
+      // the pass, only fail its model, as the inline pass would.
+      const realFetch = duckdb.fetchSchemaForTables.bind(duckdb);
+      duckdb.fetchSchemaForTables = async (tables) => ({
+         schemas: {},
+         errors: Object.fromEntries(
+            Object.keys(tables).map((key) => [
+               key,
+               "Connection 'duckdb' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
+            ]),
+         ),
+      });
+      try {
+         // A table no earlier pass read, so the worker's schema cache cannot answer it.
+         const text = `source: nums is duckdb.table("stored_while_busy")`;
+         const onWorker = await compileServedCopyOnWorker(pool, job(text)).then(
+            (result) => result,
+            (e: unknown) => e,
+         );
+         expect(onWorker).toBeInstanceOf(MalloyError);
+         expect((onWorker as MalloyError).message).toContain(
+            "has no free database session",
+         );
+      } finally {
+         duckdb.fetchSchemaForTables = realFetch;
+      }
+   });
+
    it("is not taken once the pool shuts down", async () => {
       const other = new PackageLoadPool(1);
       await other.shutdown();

@@ -8,6 +8,7 @@ import type { EligibilityRefusalReason } from "./materialization_metrics";
 import type { InheritedFilterReason } from "./service/inherited_filter_reasons";
 import {
    causeChain,
+   hasDeterministicMarker,
    isConnectionFailure,
    isCredentialRejection,
    objectStoreRefusalUrl,
@@ -897,6 +898,21 @@ export class ConnectionPoolExhaustedError extends ConnectionError {
       super(message, { callerSafe: true });
       this.name = "ConnectionPoolExhaustedError";
    }
+}
+
+/**
+ * The phrase every {@link ConnectionPoolExhaustedError} message carries, which
+ * a schema read reports only as text: {@link databaseBusyMarker} matches it.
+ */
+const NO_FREE_DATABASE_SESSION = "has no free database session";
+
+/** The message a {@link ConnectionPoolExhaustedError} for connection `name` carries. */
+export function noFreeDatabaseSessionMessage(
+   name: string,
+   max: number,
+   waitSeconds: number,
+): string {
+   return `Connection '${name}' ${NO_FREE_DATABASE_SESSION}: this server opens at most ${max} at a time for it, and none came free within ${waitSeconds} s. Retry once fewer queries are running on this connection.`;
 }
 
 /**
@@ -1826,31 +1842,57 @@ export class DatabaseBusyError extends ServiceUnavailableError {
 }
 
 /**
- * Text a connection reports when its database is reachable but has no
+ * How a database's own message starts when it is reachable but has no
  * capacity for a read right now, each a condition a later attempt can clear.
  * A missing table, a refused credential or bad SQL is not here: those are the
  * package's or the connection's to fix, and still fail the load as before.
+ * Matched only at the start of the driver's message, so a name or SQL that a
+ * deterministic error quotes (`relation "…" does not exist`) never matches.
  */
 const DATABASE_BUSY_MARKERS = [
-   // This server's own per-connection session cap (ConnectionPoolExhaustedError).
-   "has no free database session",
    // Postgres: the lock table filled up under concurrent reads.
    "out of shared memory",
    // Postgres: the connection's statement_timeout cancelled the read.
    "canceling statement due to statement timeout",
-   // Postgres: max_connections reached.
+   // Postgres: max_connections reached, or the role's own connection limit.
    "sorry, too many clients already",
    "remaining connection slots are reserved",
+   "too many connections for role",
    // MySQL: max_connections reached.
    "Too many connections",
 ] as const;
+
+/**
+ * This server's own per-connection session cap, as a
+ * {@link ConnectionPoolExhaustedError} words it ({@link noFreeDatabaseSessionMessage}).
+ */
+const SESSION_CAP = new RegExp(
+   `^Connection '[^']*' ${NO_FREE_DATABASE_SESSION}`,
+);
+
+/**
+ * What a schema read puts in front of the driver's message: Postgres's table
+ * read (`Error fetching schema for <path>: `) and a `.sql()` source's read
+ * (`Invalid SQL, `). Stripped before the markers are matched at the start.
+ */
+const SCHEMA_READ_PREFIXES = [
+   /^Error fetching schema for [^:]*: /,
+   /^Invalid SQL, /,
+];
 
 /** The marker `message` carries when its database was busy, or undefined. */
 export function databaseBusyMarker(
    message: string | undefined,
 ): string | undefined {
-   if (!message) return undefined;
-   return DATABASE_BUSY_MARKERS.find((marker) => message.includes(marker));
+   if (!message || hasDeterministicMarker(message)) return undefined;
+   let driverMessage = message;
+   for (const prefix of SCHEMA_READ_PREFIXES) {
+      driverMessage = driverMessage.replace(prefix, "");
+   }
+   if (SESSION_CAP.test(driverMessage)) return NO_FREE_DATABASE_SESSION;
+   return DATABASE_BUSY_MARKERS.find((marker) =>
+      driverMessage.startsWith(marker),
+   );
 }
 
 /**
