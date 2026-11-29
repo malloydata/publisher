@@ -1478,6 +1478,7 @@ describe("PackageController.getPackageBuildPlan", () => {
       },
       replanIfContainersAppeared: (
          pkg: unknown,
+         options?: { bounded?: boolean },
       ) => Promise<boolean> = async () => false,
    ): PackageController {
       const environmentStore = fakeOf<PackageAdmin>({
@@ -1529,6 +1530,28 @@ describe("PackageController.getPackageBuildPlan", () => {
       expect(await controller.getPackageBuildPlan("env", "pkg")).toBe(
          replanned,
       );
+   });
+
+   it("bounds its wait for that re-derivation: past it, a 503 with Retry-After", async () => {
+      let bounded: boolean | undefined;
+      const controller = controllerServing(
+         {
+            getBuildPlan: () => ({ graphs: [], sources: {} }),
+            isBuildPlanUnavailable: () => false,
+         },
+         async (_pkg, options) => {
+            bounded = options?.bounded;
+            throw new BuildPlanRefreshingError("being re-derived");
+         },
+      );
+      const err = await controller
+         .getPackageBuildPlan("env", "pkg")
+         .catch((e: unknown) => e);
+      expect(bounded).toBe(true);
+      expect(err).toBeInstanceOf(BuildPlanRefreshingError);
+      expect(
+         internalErrorToHttpError(err as Error, { log: false }).status,
+      ).toBe(503);
    });
 
    it("waits for a re-derivation a connection edit started (ms2data/service#6145)", async () => {

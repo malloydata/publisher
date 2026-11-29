@@ -27,19 +27,20 @@ import {
 } from "../constants";
 import {
    BadRequestError,
+   BuildPlanRefreshingError,
    ConnectionNotFoundError,
    DestinationNotFoundError,
+   DryRunCapacityError,
    EnvironmentNotFoundError,
    InvalidModelPathError,
    ManifestBindFailedError,
+   PackageAdmissionRefusedError,
    PackageNotFoundError,
    PackageVersionError,
    ServiceUnavailableError,
    WriteRollbackFailedError,
    WriteRolledBackError,
    WriteVerifyError,
-   DryRunCapacityError,
-   PackageAdmissionRefusedError,
 } from "../errors";
 import { isPackageInlineFieldsEnabled } from "../config";
 import { logger } from "../logger";
@@ -99,6 +100,7 @@ import {
    refuseListedDestinationSchema,
 } from "./destination_overlap";
 import {
+   BUILD_PLAN_REFRESH_WAIT_MS,
    destinationOfAlias,
    type PackageMaterialization,
    SimulationCache,
@@ -4856,14 +4858,23 @@ export class Environment {
     * connection edit's re-derivation is: an unversioned package whose last
     * reload refused its files keeps the plan it has. Before a bind of
     * entries a run elsewhere built (a host's manifest, the store), and before
-    * a host reads or is checked against the plan. Never throws.
+    * a host reads or is checked against the plan. `bounded` (a request's)
+    * waits at most BUILD_PLAN_REFRESH_WAIT_MS, then rejects with
+    * BuildPlanRefreshingError (a 503 with Retry-After); nothing else throws.
     */
-   public replanIfContainersAppeared(pkg: Package): Promise<boolean> {
+   public replanIfContainersAppeared(
+      pkg: Package,
+      options: { bounded?: boolean } = {},
+   ): Promise<boolean> {
       return pkg
          .replanIfContainersAppeared({
             isStale: () => this.servesOlderModel(pkg),
+            ...(options.bounded ? { waitMs: BUILD_PLAN_REFRESH_WAIT_MS } : {}),
          })
-         .catch(() => false);
+         .catch((err: unknown) => {
+            if (err instanceof BuildPlanRefreshingError) throw err;
+            return false;
+         });
    }
 
    /**

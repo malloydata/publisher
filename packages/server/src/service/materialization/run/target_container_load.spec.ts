@@ -27,6 +27,7 @@ import {
 import type { ResourceRepository } from "../../../storage/DatabaseInterface";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
 import { unrecordedAudit } from "../../access_record";
+import { BuildPlanRefreshingError } from "../../../errors";
 import { Environment } from "../../environment";
 import { parsePackageName } from "../../identity";
 import { QueryPrivileges } from "../../model_query_request";
@@ -242,5 +243,15 @@ describe("F-03: a package load refuses a table whose container does not exist", 
       await env!.rebindPackageFromStore(PKG, async () => ({ database: {} }));
       expect(derivations.count).toBe(1);
       expect(refusedNames(pkg)).toEqual([]);
+   });
+   it("bounds a request's wait for the re-derivation, as a 503 to retry", async () => {
+      const pkg = await loaded();
+      await createSchema();
+      // A re-derivation that does not finish within the request's wait.
+      pkg.refreshBuildPlan = () => new Promise<boolean>(() => {});
+      const err = await pkg
+         .replanIfContainersAppeared({ waitMs: 50 })
+         .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(BuildPlanRefreshingError);
    });
 });

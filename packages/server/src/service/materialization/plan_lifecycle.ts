@@ -57,7 +57,7 @@ type ApiPackage = components["schemas"]["Package"];
  * enough for an ordinary package's recompile, short enough that a caller's
  * own timeout never fires first.
  */
-const BUILD_PLAN_REFRESH_WAIT_MS = 10_000;
+export const BUILD_PLAN_REFRESH_WAIT_MS = 10_000;
 
 /** What a {@link PlanLifecycle} reads of the package that holds it. */
 interface PlanLifecycleOwner {

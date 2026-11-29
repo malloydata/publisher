@@ -91,6 +91,7 @@ import {
 } from "../constants";
 import {
    BadRequestError,
+   BuildPlanRefreshingError,
    DatabaseBusyError,
    ModelCompilationError,
    PackageManifestError,
@@ -495,6 +496,24 @@ const JOIN_BYPASS_NOTE =
  * host's manifest poll or plan read costs one catalog read per window.
  */
 const CONTAINER_RECHECK_MS = 10_000;
+
+/**
+ * `work`, or past `ms` a rejection with `timedOut()`; `work` carries on
+ * either way.
+ */
+function boundedWait<T>(
+   work: Promise<T>,
+   ms: number,
+   timedOut: () => Error,
+): Promise<T> {
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   return Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+         timer = setTimeout(() => reject(timedOut()), ms);
+      }),
+   ]).finally(() => clearTimeout(timer));
+}
 
 export class Package implements LoadGatedPackage, ReportViewPackage {
    private readonly environmentName: string;
@@ -2616,10 +2635,34 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * refused nothing so; a check is reused for {@link CONTAINER_RECHECK_MS},
     * so a poll costs one read. `isStale` and a failure behave as for
     * {@link replanWhereRunPlans}. Resolves true when it re-derived the plan.
+    *
+    * `waitMs` bounds the wait (a request's): past it the call rejects with
+    * BuildPlanRefreshingError, a 503 with Retry-After, and the check and
+    * any re-derivation carry on.
     */
    public replanIfContainersAppeared(
-      options: { isStale?: () => boolean } = {},
+      options: {
+         isStale?: () => boolean;
+         waitMs?: number;
+      } = {},
    ): Promise<boolean> {
+      const check = this.containerCheck(options);
+      return options.waitMs === undefined
+         ? check
+         : boundedWait(
+              check,
+              options.waitMs,
+              () =>
+                 new BuildPlanRefreshingError(
+                    `The build plan of package ${this.packageName} is being re-derived: a container it refused sources for exists now. Retry shortly.`,
+                 ),
+           );
+   }
+
+   /** {@link replanIfContainersAppeared}'s check, unbounded. */
+   private containerCheck(options: {
+      isStale?: () => boolean;
+   }): Promise<boolean> {
       const containers = this.mz.missingContainers();
       if (containers.length === 0) return Promise.resolve(false);
       const last = this.containerRecheck;
@@ -2655,7 +2698,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             this.mz.markBuildPlanStale();
             return await this.refreshBuildPlan({
                keepOnFailure: true,
-               ...options,
+               ...(options.isStale ? { isStale: options.isStale } : {}),
             });
          } finally {
             check.pending = false;

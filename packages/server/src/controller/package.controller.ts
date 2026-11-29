@@ -328,7 +328,9 @@ export class PackageController {
          parseEnvironmentName(environmentName),
          false,
       );
-      await environment.replanIfContainersAppeared(pkg);
+      // Bounded: past BUILD_PLAN_REFRESH_WAIT_MS, a 503 with Retry-After,
+      // as for a connection edit's re-derivation.
+      await environment.replanIfContainersAppeared(pkg, { bounded: true });
       if (pkg.isBuildPlanUnavailable()) {
          throw new BuildPlanUnavailableError(
             `The build plan of package ${packageName} could not be derived (at load, or after a connection change). Reload the package to derive it again; retrying the read does not.`,
