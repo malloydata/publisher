@@ -168,6 +168,8 @@ describe("the access record's copy of the path report", () => {
          "run: daily -> { group_by: region; aggregate: t is total.sum() }",
       );
       // The served copy answers a v1 database table (the v1 cutover).
+      // How the table came to be, and what the answer was measured on;
+      // never the SQL that read it.
       expect(audit.path).toEqual({
          servedBy: {
             kind: "materialized",
@@ -175,6 +177,8 @@ describe("the access record's copy of the path report", () => {
             tier: "database",
             tableId: entityIdOf(pkg, "daily"),
             via: "served_copy",
+            mode: "local",
+            measuredOn: "table",
          },
          considered: [
             {
@@ -241,6 +245,9 @@ describe("the path report over database #@ persist", () => {
          tableId: entityIdOf(pkg, "daily"),
          dataAsOf: "2026-11-01T00:00:00.000Z",
          via: "served_copy",
+         mode: "local",
+         measuredOn: "table",
+         tableSql: expect.stringContaining("built_daily"),
       });
       expect(report.considered).toEqual([
          {
@@ -264,9 +271,11 @@ describe("the path report over database #@ persist", () => {
          origin: "persist",
          tableId: entityIdOf(pkg, "daily"),
       });
-      // Persistence is inherited, and an extension that adds only a dimension
-      // builds the same SQL, so it is the same table, named once.
-      expect(entityIdOf(pkg, "daily_ext")).toBe(entityIdOf(pkg, "daily"));
+      // E1: an extension that only inherits #@ persist has no table of its
+      // own and leaves the plan; it is served through its base's table.
+      expect(
+         Object.values(pkg.getBuildPlan()?.sources ?? {}).map((s) => s.name),
+      ).not.toContain("daily_ext");
       expect(report.considered).toEqual([
          {
             tableId: entityIdOf(pkg, "daily"),
@@ -463,6 +472,9 @@ describe("the path report over a database rollup", () => {
          origin: "rollup",
          tableId: rollupId,
          tier: "database",
+         mode: "local",
+         measuredOn: "table",
+         tableSql: expect.stringContaining("built_rollup"),
       });
       expect(report.considered).toEqual([
          {
@@ -535,10 +547,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
    type Mode = "on";
    async function underMode(_mode: Mode): Promise<void> {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
-         },
+         env: {},
       }).restore;
       // A worker reads its settings at spawn, and the plan is made there.
       await __setPackageLoadPoolForTests(null);

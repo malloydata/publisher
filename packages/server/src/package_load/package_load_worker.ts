@@ -139,6 +139,8 @@ import type {
    SchemaForSqlResponse,
    UpstreamSchemasRequest,
    UpstreamSchemasResponse,
+   TargetContainersRequest,
+   TargetContainersResponse,
    SchemaForTablesRequest,
    SchemaForTablesResponse,
    SerializedModel,
@@ -204,6 +206,7 @@ function dispatchMainResponse(message: MainToWorkerMessage): void {
       message.type === "schema-for-tables-response" ||
       message.type === "schema-for-sql-response" ||
       message.type === "upstream-schemas-response" ||
+      message.type === "target-containers-response" ||
       message.type === "read-url-response" ||
       message.type === "connection-metadata-response"
    ) {
@@ -693,12 +696,17 @@ function buildWorkerMalloyConfig(
                         refresh,
                      ),
                      response.metadata.connectionType,
-                     response.metadata.managedSchemas
-                        ? {
-                             managed: true,
-                             schemas: new Set(response.metadata.managedSchemas),
-                          }
-                        : {},
+                     {
+                        ...(response.metadata.managedSchemas
+                           ? {
+                                managed: true,
+                                schemas: new Set(
+                                   response.metadata.managedSchemas,
+                                ),
+                             }
+                           : {}),
+                        remoteType: response.metadata.remoteConnectionType,
+                     },
                   );
                   proxies.set(effectiveName, proxy);
                   inflight.delete(effectiveName);
@@ -1665,6 +1673,19 @@ async function finishWorkerBuildPlan(
                   port.postMessage(req);
                })
             ).readings,
+         // Read on the main thread too, each container once.
+         readTargetContainers: async (containers) =>
+            (
+               await callMain<TargetContainersResponse>((requestId) => {
+                  const req: TargetContainersRequest = {
+                     type: "target-containers",
+                     requestId,
+                     jobId,
+                     containers,
+                  };
+                  port.postMessage(req);
+               })
+            ).readings,
       });
       digestSkipped = finished.digestSkipped;
       return {
@@ -1761,8 +1782,19 @@ async function compileServedCopy(
       });
       // Not a `file://` template, which parses host=`D:` on Windows.
       const modelURL = pathToFileURL(path.join(job.packagePath, job.modelPath));
+      const virtualMap = job.virtualMap
+         ? new Map(
+              job.virtualMap.map(
+                 ([connection, handles]) =>
+                    [connection, new Map(handles)] as const,
+              ),
+           )
+         : undefined;
       const model = await runtime
-         .loadModel(modelURL, { importBaseURL: new URL(".", modelURL) })
+         .loadModel(modelURL, {
+            importBaseURL: new URL(".", modelURL),
+            ...(virtualMap ? { virtualMap } : {}),
+         })
          .getModel();
       return done({ modelDef: model._modelDef });
    } catch (error) {

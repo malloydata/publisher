@@ -286,6 +286,23 @@ export function numberLiteral(text: string): string {
    return text;
 }
 
+/** A date, `YYYY-MM-DD`, and a timestamp, the date and `HH:MM[:SS[.fff]]`. */
+const DATE_TEXT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+const TIMESTAMP_TEXT =
+   /^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?$/;
+
+/**
+ * A Malloy date or timestamp literal (`@2024-01-01`, `@2024-01-01 10:20:30`)
+ * for a value read back from a compiled literal. Throws on anything else, a
+ * zone included, so nothing but a plain time literal is spliced as one.
+ */
+export function timeLiteral(type: "date" | "timestamp", text: string): string {
+   if (!(type === "date" ? DATE_TEXT : TIMESTAMP_TEXT).test(text)) {
+      throw new Error(`not a Malloy ${type} literal: ${JSON.stringify(text)}`);
+   }
+   return `@${text}`;
+}
+
 /**
  * A function's name in a call (`coalesce(…)`), always bare: Malloy reads a
  * quoted name before `(` as a field, and `count` or `sum` quoted is no longer

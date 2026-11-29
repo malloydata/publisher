@@ -15,3 +15,20 @@ SELECT
 FROM public.ivm_orders as base
 GROUP BY 1,2
 ORDER BY 3 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/ivm/ivm.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.ivm_orders')
+
+                                                                                                    
+source: order_rows is orders -> {
+  group_by: order_id, batch
+  aggregate: amount_total is amount.sum()
+}
+
+#@ persist name="ivm_rows" storage=lake refresh="incremental" watermark="batch" merge_key="order_id"
+source: order_rows__persist is order_rows

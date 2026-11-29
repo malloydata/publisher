@@ -441,9 +441,6 @@ describe("the storage tier's build (chained-build fallback ladder)", () => {
          );
          for (const [outcome, n] of [
             ["parent_reuse", 1],
-            // Retained, no longer produced: nothing recomputes from raw.
-            ["strict_shape_fallback", 0],
-            ["inline_fallback", 0],
             ["strict_refused", 3],
             ["infra_failure", 1],
          ] as const) {
@@ -460,7 +457,7 @@ describe("the storage tier's build (chained-build fallback ladder)", () => {
          expect(result.storageDestinationName).toBe("lake");
          expect(
             await harness.collectCounter(
-               "publisher_storage_serve_shape_type_fallback_total",
+               "publisher_storage_build_columns_left_out_total",
                { kind: "unrecognized" },
             ),
          ).toBe(2);

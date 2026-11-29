@@ -1,0 +1,21 @@
+{
+  "rollups": [
+    {
+      "sourceID": "orders__rollup__region__409e9efb@<root>/pa/m.malloy.preaggregate.malloy",
+      "name": "orders__rollup__region__409e9efb",
+      "base": "orders",
+      "grain": [
+        "region"
+      ],
+      "measures": [
+        "total"
+      ],
+      "address": "44f5b4a9faa98ad192d2909e0bd5daceea18380a2d623c5cf419bb9782129a58",
+      "key": "44f5b4a9faa98ad192d2909e0bd5daceea18380a2d623c5cf419bb9782129a58",
+      "table": "pa__m__orders_by_region__p50b79f40"
+    }
+  ],
+  "refused": [],
+  "gate": [],
+  "findings": []
+}

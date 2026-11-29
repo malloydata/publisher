@@ -18,11 +18,6 @@ scoped by the author's name builds it; one scoped by the generated name selects
 nothing. The table is addressed exactly as the generated source's SQL says, so
 presenting it under the author's name moves no key.
 
-## Publisher
-
-- PERSIST_STORAGE_MODE: on
-- PUBLISHER_MATERIALIZE: true
-
 ## Data orders_pg.mzn_orders
 
 | order_id:int | order_date:date | region:text | amount:num |

@@ -17,9 +17,14 @@
  *   it holds names a `COLLATE` (the source's own text is scanned per query,
  *   with no read);
  * - BigQuery: each connection's catalog for every table a source of the
- *   model reads, through every join: the projects' collated datasets, the
- *   tables' types, and the collated columns of each table in a collated
- *   dataset, as `BigQueryCatalog` reads them.
+ *   model reads, through every join, as `BigQueryCatalog` reads them: the
+ *   project-wide region reads first (the projects' collated datasets, the
+ *   tables' types, then each collated dataset's tables). When those are
+ *   refused the caller (a dataset-scoped account) and the tables span at
+ *   most `MAX_DATASET_READS` datasets, each dataset's own
+ *   `INFORMATION_SCHEMA` instead, which a dataset's READER may read, as a
+ *   `storage=` build reads it. Author SQL, which may read any dataset, and a
+ *   view are proved only project-wide.
  *
  * A field past the join bound, one Malloy cannot select alone (a measure),
  * and anything a read failed on is absent, which a lookup reads as unknown:
@@ -48,18 +53,29 @@ import {
 } from "../domain/collation";
 import { DUCKDB_COLLATE_DEFINITIONS } from "../domain/collation";
 import { collationReaderOf } from "./collation";
+import type { BigQueryBuildUnread, CapabilityRound } from "../domain/collation";
 import {
    BigQueryCatalog,
+   MAX_DATASET_READS,
    type PlacedTable,
    placeTable,
    sqlProjects,
+   TABLE_TYPES,
+   withJobContext,
 } from "./collation/bigquery";
-import type { CatalogIO } from "./collation/catalog_io";
 import {
+   type CatalogIO,
+   CatalogReadReleasedError,
+   type HeldCatalogIO,
+   heldCatalogIO,
+} from "./collation/catalog_io";
+import {
+   isColumnError,
+   isUncollatableType,
    POSTGRES_COLLATION,
    unfinalizedPostgresSQL,
 } from "./collation/postgres";
-import { catalogIO } from "./collation/catalog_io";
+import { errorCodeOf } from "../../../error_code";
 
 /** How many joins deep a source's string fields are read; past it, unknown. */
 export const MAX_JOIN_DEPTH = 4;
@@ -82,8 +98,16 @@ export interface RecordedBigQuery {
    readonly projects: readonly string[];
    /** Each project's collated datasets; undefined: not read or not provable. */
    readonly collated: ReadonlyMap<string, ReadonlySet<string> | undefined>;
-   /** Every table's type by `project.dataset.name`, as `tableTypes` read it. */
-   readonly types: ReadonlyMap<string, string> | "no_region" | undefined;
+   /**
+    * Every table's type by `project.dataset.name`, as `tableTypes` read it;
+    * `per_dataset`: every table's dataset was read in its own catalog
+    * instead, so `datasets` holds every table the model reads, by type.
+    */
+   readonly types:
+      | ReadonlyMap<string, string>
+      | "no_region"
+      | "per_dataset"
+      | undefined;
    /** The datasets read table by table; undefined: the read failed. */
    readonly datasets: ReadonlyMap<
       string,
@@ -254,8 +278,140 @@ const compiled = new WeakMap<
    Map<string, Promise<{ sql: string; column: string }[] | undefined>[]>
 >();
 
+/**
+ * Why a bind's BigQuery catalog read could not prove what it read, and where:
+ * a comparison over it answers live. Told, never logged here: the caller logs
+ * it, with no driver text in it.
+ */
+export type CapabilityUnread = BigQueryBuildUnread & {
+   readonly connectionName: string;
+};
+
+/** What failed in one {@link CapabilityReadRound}, by connection. */
+interface CapabilityReadFailures {
+   readonly connection: string;
+   /**
+    * Distinct statements the round sent: a repeat answers from the first
+    * send, failure included, and is counted once.
+    */
+   readonly statements: number;
+   readonly failed: number;
+   /** Failures by {@link errorCodeOf}; never a message. */
+   readonly codes: Readonly<Record<string, number>>;
+}
+
+/**
+ * The capability reads of one package load or bind commit, across all of its
+ * models. Each connection's reads share one {@link heldCatalogIO}: on
+ * Postgres one session, one statement at a time, and a statement two models
+ * send (a source both import, the connection's default collation) reaches
+ * the database once. {@link end} it when every model's read is done, or
+ * {@link stop} it when the package is released.
+ */
+export class CapabilityReadRound implements CapabilityRound {
+   readonly kind = "capability-read-round" as const;
+   private readonly ios = new Map<string, Promise<HeldCatalogIO>>();
+   private readonly sent = new Map<string, number>();
+   /** The statements each connection's reads sent, by SQL text. */
+   private readonly seen = new Map<string, Set<string>>();
+   private readonly failed = new Map<string, Map<string, number>>();
+   private stopped = false;
+
+   /** The I/O of connection `name`, opened through `open` on first use. */
+   io(name: string, open: () => Promise<Connection>): Promise<CatalogIO> {
+      if (this.stopped) return Promise.reject(new CatalogReadReleasedError());
+      let held = this.ios.get(name);
+      if (!held) {
+         // A column-scoped reader is Postgres's: one held session.
+         held = open().then(
+            (connection) =>
+               heldCatalogIO(
+                  connection,
+                  collationReaderOf(connection.dialectName)?.scope === "column",
+               ),
+            (err) => {
+               this.noteFailure(name, err);
+               throw err;
+            },
+         );
+         this.ios.set(name, held);
+      }
+      return held.then((io) => this.counted(name, io));
+   }
+
+   /** `io`, counting what it sends and what fails, for the summary. */
+   private counted(name: string, io: HeldCatalogIO): CatalogIO {
+      return {
+         ...io,
+         rows: async (sql) => {
+            const seen = this.seen.get(name) ?? new Set<string>();
+            this.seen.set(name, seen);
+            // `io` answers a repeat from its first send: count each once.
+            const first = !seen.has(sql);
+            seen.add(sql);
+            if (first) this.sent.set(name, (this.sent.get(name) ?? 0) + 1);
+            try {
+               return await io.rows(sql);
+            } catch (err) {
+               // A stopped round, and a column whose type takes no
+               // collation (read again alone), are not failures to report.
+               if (first && !isUncollatableType(err)) {
+                  this.noteFailure(name, err);
+               }
+               throw err;
+            }
+         },
+      };
+   }
+
+   private noteFailure(name: string, err: unknown): void {
+      // A stopped round's reads fail because it was stopped: not reported.
+      if (this.stopped || err instanceof CatalogReadReleasedError) return;
+      const code = errorCodeOf(err);
+      const byCode = this.failed.get(name) ?? new Map<string, number>();
+      byCode.set(code, (byCode.get(code) ?? 0) + 1);
+      this.failed.set(name, byCode);
+   }
+
+   /**
+    * Every read is done: release the sessions, and say what failed, for the
+    * caller to log (a probe that fails is otherwise silent: the comparison
+    * over its field answers live).
+    */
+   end(): CapabilityReadFailures[] {
+      this.release();
+      if (this.stopped) return [];
+      return [...this.failed].map(([connection, byCode]) => ({
+         connection,
+         statements: this.sent.get(connection) ?? 0,
+         failed: [...byCode.values()].reduce((a, b) => a + b, 0),
+         codes: Object.fromEntries(byCode),
+      }));
+   }
+
+   /** The package is released: refuse every later read and free the sessions. */
+   stop(): void {
+      this.stopped = true;
+      this.release();
+   }
+
+   private release(): void {
+      for (const held of this.ios.values()) {
+         held.then(
+            (io) => io.release(),
+            () => undefined,
+         );
+      }
+   }
+}
+
 /** What reading a model's capabilities goes through. */
 interface CapabilityReadArgs {
+   /**
+    * The round this read shares connections and answers with; absent, the
+    * read is a round of its own.
+    */
+   readonly round?: CapabilityRound;
    readonly modelDef: ModelDef;
    /** Compiles a query in the model as it serves (`Model.authorQueryLoader`). */
    readonly load: (query: string) => QueryMaterializer;
@@ -263,6 +419,10 @@ interface CapabilityReadArgs {
    readonly connection: (name: string) => Promise<Connection>;
    /** A value for each given that has no default, for the probe compiles. */
    readonly givens?: Record<string, unknown>;
+   /** Told each BigQuery catalog read that failed or saw too little. */
+   readonly onUnread?: (unread: CapabilityUnread) => void;
+   /** `MAX_DATASET_READS`, which a spec lowers. */
+   readonly datasetReadLimit?: number;
 }
 
 /**
@@ -270,6 +430,22 @@ interface CapabilityReadArgs {
  * connection those sources read. Never throws: what fails is left out.
  */
 export async function readStringCapabilities(
+   args: CapabilityReadArgs,
+): Promise<StringCapabilities> {
+   // The one CapabilityRound there is; a model hands it on as the token.
+   if (args.round instanceof CapabilityReadRound) {
+      return readWithin(args.round, args);
+   }
+   const round = new CapabilityReadRound();
+   try {
+      return await readWithin(round, args);
+   } finally {
+      round.end();
+   }
+}
+
+async function readWithin(
+   round: CapabilityReadRound,
    args: CapabilityReadArgs,
 ): Promise<StringCapabilities> {
    const contents = ((args.modelDef as unknown as { contents?: unknown })
@@ -288,7 +464,7 @@ export async function readStringCapabilities(
    const ios = new Map<string, CatalogIO>();
    for (const name of connectionNames) {
       try {
-         const io = catalogIO(await args.connection(name));
+         const io = await round.io(name, () => args.connection(name));
          ios.set(name, io);
          const dialect = named.find(([, s]) => s.connection === name)?.[1]
             .dialect as string;
@@ -299,6 +475,7 @@ export async function readStringCapabilities(
                dialect,
                name,
                named.filter(([, s]) => s.connection === name).map(([, s]) => s),
+               args,
             ),
          );
       } catch {
@@ -326,6 +503,7 @@ async function connectionCapability(
    dialect: string,
    name: string,
    structs: readonly SourceShape[],
+   args: Pick<CapabilityReadArgs, "onUnread" | "datasetReadLimit">,
 ): Promise<ConnectionCapability> {
    const reader = collationReaderOf(dialect);
    if (reader?.scope === "column") {
@@ -356,14 +534,33 @@ async function connectionCapability(
       };
    }
    if (reader?.scope === "dataset") {
+      const tell = (unread: BigQueryBuildUnread) => {
+         try {
+            args.onUnread?.({
+               connectionName: name,
+               ...withJobContext(unread, io),
+            });
+         } catch {
+            // A listener's failure is not the read's.
+         }
+      };
       return {
          dialect,
-         catalog: await recordBigQuery(io, name, structs).catch(() => ({
-            projects: [],
-            collated: new Map(),
-            types: undefined,
-            datasets: new Map(),
-         })),
+         catalog: await recordBigQuery(
+            io,
+            name,
+            structs,
+            tell,
+            args.datasetReadLimit ?? MAX_DATASET_READS,
+         ).catch(() => {
+            tell({ reason: "read_failed" });
+            return {
+               projects: [],
+               collated: new Map(),
+               types: undefined,
+               datasets: new Map(),
+            };
+         }),
       };
    }
    return { dialect };
@@ -408,22 +605,33 @@ export function irSql(node: unknown, out: string[] = [], depth = 0): string[] {
    return out;
 }
 
-/** What `catalog` reads for every table `structs` read, through every join. */
+/**
+ * What `catalog` reads for every table `structs` read, through every join:
+ * the project-wide region reads, or, when those are refused the caller and
+ * the tables are all placed in at most `datasetReadLimit` datasets, each
+ * dataset's own catalog. Each read
+ * that fails or sees too little is told to `tell`; what it did not read is
+ * absent, which a lookup reads as unknown.
+ */
 async function recordBigQuery(
    io: CatalogIO,
    name: string,
    structs: readonly SourceShape[],
+   tell: (unread: BigQueryBuildUnread) => void,
+   datasetReadLimit: number,
 ): Promise<RecordedBigQuery> {
    const catalog = new BigQueryCatalog(new Map(), io, name);
    const { job } = catalog;
-   const projects = new Set(job.projects);
+   // The projects an unplaced read (author SQL) may read.
+   const unplaced = new Set<string>();
    const placed: PlacedTable[] = [];
    for (const struct of structs) {
       // One stage with no join usage recorded reads every join it reaches.
       const tables = queryTableReads(struct, [{}]);
       if (tables === undefined) {
+         for (const p of job.projects) unplaced.add(p);
          for (const p of sqlProjects(irSql(struct).join("\n"))) {
-            projects.add(p);
+            unplaced.add(p);
          }
          continue;
       }
@@ -432,15 +640,28 @@ async function recordBigQuery(
          const p = placeTable(t.table, job.projects);
          if (p === undefined) continue;
          placed.push(p);
-         for (const project of p.projects) projects.add(project);
       }
    }
+   // The project-wide region views first: two queries per project and
+   // region, however many datasets the tables are in.
    const collated = new Map<string, ReadonlySet<string> | undefined>();
-   for (const project of projects) {
+   for (const project of new Set([
+      ...job.projects,
+      ...unplaced,
+      ...placed.flatMap((t) => t.projects),
+   ])) {
       collated.set(project, await catalog.collatedDatasets(project));
    }
    const types =
       placed.length > 0 ? await catalog.tableTypes(placed) : new Map();
+   // Each unread project of `projects`, told.
+   const tellUnread = (projects: Iterable<string>) => {
+      for (const project of new Set(projects)) {
+         if (collated.get(project) === undefined) {
+            tell({ reason: "project_unread", project });
+         }
+      }
+   };
    const datasets = new Map<
       string,
       | ReadonlyMap<
@@ -449,17 +670,70 @@ async function recordBigQuery(
         >
       | undefined
    >();
+   const readDataset = async (t: PlacedTable) => {
+      if (datasets.has(t.dataset)) return;
+      const listed = await catalog.datasetTables(t.dataset).catch(() => {
+         tell({
+            reason: "dataset_unread",
+            project: t.projects[0],
+            dataset: t.datasetName,
+         });
+         return undefined;
+      });
+      datasets.set(t.dataset, listed);
+   };
+   const wideProved =
+      types !== undefined &&
+      placed.every((t) =>
+         t.projects.every((p) => collated.get(p) !== undefined),
+      );
+   if (
+      !wideProved &&
+      catalog.projectReadDenied &&
+      placed.length > 0 &&
+      new Set(placed.map((t) => t.dataset)).size <= datasetReadLimit
+   ) {
+      // Refused the region views (a dataset-scoped account): every placed
+      // table's dataset in its own catalog, which a dataset's READER may
+      // read. A view and author SQL stay proved project-wide only.
+      const unprovable = new Set(unplaced);
+      for (const t of placed) {
+         await readDataset(t);
+         const listed = datasets.get(t.dataset);
+         if (listed === undefined) continue;
+         const table = listed.get(t.name);
+         const where = {
+            project: t.projects[0],
+            dataset: t.datasetName,
+            table: t.name,
+         };
+         if (table === undefined) {
+            tell({ reason: "dataset_table_not_listed", ...where });
+         } else if (!TABLE_TYPES.has(table.type)) {
+            // A view's columns carry no collation of what it reads: proved
+            // only by its whole project holding no collated column.
+            for (const p of t.projects) unprovable.add(p);
+         }
+      }
+      tellUnread(unprovable);
+      return {
+         projects: job.projects,
+         collated,
+         types: "per_dataset",
+         datasets,
+      };
+   }
+   tellUnread(collated.keys());
+   if (types === undefined) {
+      tell({ reason: "table_types_unread", project: placed[0]?.projects[0] });
+   }
    for (const t of placed) {
-      if (datasets.has(t.dataset)) continue;
       const inCollated = t.projects.some((p) => {
          const d = collated.get(p);
          return d === undefined || d.has(t.datasetName);
       });
       if (types !== "no_region" && !inCollated) continue;
-      datasets.set(
-         t.dataset,
-         await catalog.datasetTables(t.dataset).catch(() => undefined),
-      );
+      await readDataset(t);
    }
    return { projects: job.projects, collated, types, datasets };
 }
@@ -494,16 +768,21 @@ async function postgresFields(
          if (c?.[0]) reads.push({ leaf: leaves[j], ...c[0] });
       });
    }
-   // One statement per batch; a batch that fails (one column of a type
-   // Postgres collates nothing of, a `bytea` or an `interval` Malloy reads
-   // as a string, fails the whole statement) is read column by column, so
-   // only the column that fails is unknown.
+   // One statement per batch. A batch that fails on an error only a column
+   // can cause (a type that takes no collation, a `bytea` or an `interval`
+   // Malloy reads as a string; a value the column cannot read) is read
+   // column by column, so only that column is unknown. Any other failure
+   // (the source's SQL refused, a lock timeout, a refused or lost
+   // connection) leaves the batch unknown: every single-column statement
+   // carries the same source SQL and would fail the same way.
    const read = async (
       batch: typeof reads,
    ): Promise<(Record<string, unknown> | undefined)[]> => {
-      const rows = await io
-         .rows(collationStatement(batch))
-         .catch(() => undefined);
+      let failure: unknown;
+      const rows = await io.rows(collationStatement(batch)).catch((err) => {
+         failure = err;
+         return undefined;
+      });
       if (rows !== undefined) {
          const row = rows[0];
          return batch.map((_, j) =>
@@ -512,7 +791,9 @@ async function postgresFields(
                : undefined,
          );
       }
-      if (batch.length === 1) return [undefined];
+      if (batch.length === 1 || !isColumnError(failure)) {
+         return batch.map(() => undefined);
+      }
       const each: (Record<string, unknown> | undefined)[] = [];
       for (const r of batch) each.push(...(await read([r])));
       return each;

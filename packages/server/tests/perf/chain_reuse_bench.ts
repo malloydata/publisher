@@ -31,7 +31,7 @@ import { installSettings } from "../../src/test_helpers/settings_env";
 const ROWS = Number(process.argv[2] ?? 5_000_000);
 const CHAIN = process.argv[3] !== "rollup";
 const MARK = "bench_raw_rows";
-if (CHAIN) installSettings({ env: { PUBLISHER_MATERIALIZE: "true" } });
+if (CHAIN) installSettings({ env: {} });
 
 const MODEL = `##! experimental.persistence
 source: raw is duckdb.sql("""

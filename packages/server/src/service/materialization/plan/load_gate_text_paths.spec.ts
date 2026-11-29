@@ -96,7 +96,6 @@ async function planText(model: string): Promise<string> {
          await packages.create({ "model.malloy": model }),
       );
       return loadGateText(outcome, {
-         enforceCollisions: true,
          versionScoped: false,
       });
    } finally {
@@ -105,7 +104,7 @@ async function planText(model: string): Promise<string> {
 }
 
 describe("the load gate's text on the load and on a derived plan", () => {
-   const settings = installSettings({ env: { PUBLISHER_MATERIALIZE: "true" } });
+   const settings = installSettings({ env: {} });
    usePackageLoadPool();
    afterAll(() => settings.restore());
 

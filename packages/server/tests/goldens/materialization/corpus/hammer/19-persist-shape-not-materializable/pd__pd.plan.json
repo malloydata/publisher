@@ -1,10 +1,4 @@
 {
-  "droppedPersistSources": [
-    {
-      "modelPath": "pd.malloy",
-      "name": "high_value"
-    }
-  ],
   "internal": {
     "annotationFindings": [
       {
@@ -17,12 +11,6 @@
       }
     ],
     "builds": [],
-    "droppedPersistSources": [
-      {
-        "modelPath": "pd.malloy",
-        "name": "high_value"
-      }
-    ],
     "kinds": {},
     "materializePlans": {},
     "rollupPlans": {},

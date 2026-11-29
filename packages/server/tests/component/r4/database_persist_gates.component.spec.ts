@@ -3,7 +3,7 @@
 
 /**
  * R4 for database v1 `#@ persist` tables past a row-level gate and across
- * column shapes, with the gated-sources switch off (G3), held to the real
+ * column shapes, under G3, held to the real
  * package path. Each source is built and bound twice: by the R4 harness, and
  * by a real package (conformance/package_runner.ts: its build plan, its
  * database bind, the router and `govern()`). For every caller, interleaved:
@@ -150,11 +150,7 @@ const CASES: Case[] = [
    },
 ];
 
-const G3_ONLY = {
-   PERSIST_STORAGE_MODE: "on",
-   PUBLISHER_MATERIALIZE: "true",
-   PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-};
+const G3_ONLY = {};
 
 /** `v` as a number when it reads as one, so DECIMAL, BIGINT and DOUBLE compare. */
 function plain(rows: Row[]): Row[] {
@@ -177,7 +173,7 @@ function answered(o: Outcome): { rows: Row[]; via: string } {
    return { rows: o.answer.rows, via: o.answer.via ?? o.answer.servedBy };
 }
 
-describe("R4: database #@ persist past its own row-level gate, and its column shapes, as a package serves them (gated sources off)", () => {
+describe("R4: database #@ persist past its own row-level gate, and its column shapes, as a package serves them (G3)", () => {
    let restore: () => void = () => {};
    let r4: R4Fixture;
    let pkg: LoadedFixture;

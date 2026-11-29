@@ -11,7 +11,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    databaseFiles,
@@ -124,7 +123,6 @@ for (const [label, storage, parentInline, problems, chained] of [
    // written, which crosses connections; the extension's copy does not.
    describe(`R4: an inlined join declared in a kept ancestor's block (${label})`, () => {
       let fixture: R4Fixture;
-      useMaterializationOn();
       beforeAll(async () => {
          const files = { "m.malloy": model(storage, parentInline) };
          fixture = await buildScenario({
@@ -226,7 +224,6 @@ for (const [label, storage, parentInline, problems, chained] of [
  */
 describe("R4: an internal inlined join declared in a kept ancestor's block", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {

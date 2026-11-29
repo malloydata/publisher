@@ -206,7 +206,7 @@ describe("one table per stored projection", () => {
 
    function withStorage<T>(fn: () => T): T {
       const { restore } = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on" },
+         env: {},
       });
       try {
          return fn();
@@ -358,7 +358,7 @@ source: a_drops is raw -> { select: id, region, status } extend { except: status
 
    async function addressesOf(model: string) {
       const { restore } = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on" },
+         env: {},
       });
       try {
          const compiled = await compilePackageBuildPlan(
@@ -389,7 +389,7 @@ source: a_drops is raw -> { select: id, region, status } extend { except: status
       expect(two).toEqual(one);
    });
 
-   it("keeps an extension on its base's table, whatever it renames or adds", async () => {
+   it("plans no table for an extension of a persisted source, whatever it renames or adds", async () => {
       const addresses = await addressesOf(
          [
             "##! experimental.persistence",
@@ -399,7 +399,9 @@ source: a_drops is raw -> { select: id, region, status } extend { except: status
             "source: ext is base extend { rename: zone is area; dimension: one is 1 }",
          ].join("\n"),
       );
-      expect(addresses.ext).toBe(addresses.base);
+      // It has no table of its own: it is served through its base's (E1).
+      expect(addresses.base).toBeDefined();
+      expect(addresses.ext).toBeUndefined();
    });
 });
 
@@ -500,7 +502,7 @@ describe("a bare name between two schemas", () => {
 });
 
 function withStorage<T>(fn: () => T): T {
-   const { restore } = installSettings({ env: { PERSIST_STORAGE_MODE: "on" } });
+   const { restore } = installSettings({ env: {} });
    try {
       return fn();
    } finally {
@@ -532,7 +534,7 @@ describe("a bare name between two schemas, over the real compiler", () => {
                ),
             ].join("\n");
             const { restore } = installSettings({
-               env: { PERSIST_STORAGE_MODE: "on" },
+               env: {},
             });
             try {
                const compiled = await compilePackageBuildPlan(
@@ -548,7 +550,7 @@ describe("a bare name between two schemas, over the real compiler", () => {
                         ? { materializePlans: outcome.materializePlans }
                         : {}),
                   },
-                  { enforceCollisions: true, versionScoped: false },
+                  { versionScoped: false },
                );
                expect(text).toContain("[materialization-table-collision]");
                for (const i of [0, 1, 2]) expect(text).toContain(`"src${i}"`);

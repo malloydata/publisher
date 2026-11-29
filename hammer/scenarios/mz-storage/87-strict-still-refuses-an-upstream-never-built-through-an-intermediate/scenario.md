@@ -25,8 +25,6 @@ the missing upstream.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.snb_orders
 
 | order_id:int | order_date:date | amount:num |

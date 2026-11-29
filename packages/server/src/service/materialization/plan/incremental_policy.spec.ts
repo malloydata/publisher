@@ -94,6 +94,18 @@ describe("incrementalPolicyRejections", () => {
       expect(rejections({})).toEqual([]);
    });
 
+   it("names a #(materialize) source's declaration by its own route", () => {
+      const invalid = declaration({ incremental: true });
+      const [persist] = rejections({ declaration: invalid });
+      const [materialize] = rejections({
+         declaration: invalid,
+         invalidCode: "materialize-invalid",
+      });
+      expect(persist).toContain('#@ persist source "daily_revenue"');
+      expect(materialize).toContain('#(materialize) source "daily_revenue"');
+      expect(materialize).not.toContain("#@ persist");
+   });
+
    it("is silent for a coherent keyless incremental declaration", () => {
       expect(
          rejections({
@@ -1119,13 +1131,14 @@ source: daily is raw -> {
    it(
       "gates an extending child on the declaration it INHERITED, and reports BOTH",
       async () => {
-         // Two things at once. The child declares nothing at all, so every rule
-         // has to read the effective merged tag to see it, and both rejections
-         // travel in the one thrown message, so a model with two broken
-         // declarations takes one republish to fix rather than two.
+         // Two things at once. The child writes only its own name, so every
+         // rule has to read the effective merged tag to see its refresh, and
+         // both rejections travel in the one thrown message, so a model with
+         // two broken declarations takes one republish to fix rather than two.
          const messages = await loadRejection(
             `${RAW}#@ persist name="t" refresh="incremental"\n${ROLLUP}
 
+#@ name="child_t"
 source: child is daily extend { }`,
          );
          // Two sources, one invalid rule each (no watermark=), with its code.
@@ -1135,6 +1148,22 @@ source: child is daily extend { }`,
             expect(lines[0]).toContain("no watermark=");
             expect(lines[0]).toContain("[persist-invalid]");
          }
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "rejects only the declaring source when a child declares nothing of its own",
+      async () => {
+         // A child that only inherits `#@ persist` has no table of its own:
+         // the declaration is its base's, and fails the load there, once.
+         const messages = await loadRejection(
+            `${RAW}#@ persist name="t" refresh="incremental"\n${ROLLUP}
+
+source: child is daily extend { }`,
+         );
+         expect(messages.filter((m) => m.includes('"daily"'))).toHaveLength(1);
+         expect(messages.filter((m) => m.includes('"child"'))).toEqual([]);
       },
       { timeout: 30000 },
    );

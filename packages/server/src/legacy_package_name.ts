@@ -6,17 +6,15 @@
  *
  * An orchestrator that predates package versions names a version by a
  * combined package name, `<package>___<version>`, and sends no `versionId`.
- * With `PUBLISHER_PACKAGE_VERSIONING=on`, such a request is read as
- * `<package>` at `<version>`, so a server that turns versioning on keeps
- * answering the orchestrator still running while the two roll one after the
- * other. Every route then validates the recovered package name and version as
- * it validates ones a caller sent.
+ * Such a request is read as `<package>` at `<version>`, so a versioned
+ * server keeps answering an orchestrator that still sends combined names.
+ * Every route then validates the recovered package name and version as it
+ * validates ones a caller sent.
  *
  * Remove once every caller names its version with `versionId`.
  */
 
 import type express from "express";
-import { isVersioningEnabled } from "./config";
 import { API_PREFIX } from "./constants";
 import { logger } from "./logger";
 import { isSemver } from "./service/versions/semver";
@@ -42,8 +40,7 @@ export function splitLegacyPackageName(
 }
 
 /**
- * The package and version a request means. With versioning on and no
- * version named (absent, null, empty or `latest`), or the same version the
+ * The package and version a request means. With no version named (absent, null, empty or `latest`), or the same version the
  * name carries, a combined name is split into its package and version.
  * Anything else is returned as it came, for the routes to validate.
  */
@@ -52,7 +49,6 @@ export function recoverVersionFromName(
    versionId: unknown,
 ): { packageName: string; versionId: unknown; recovered: boolean } {
    const unchanged = { packageName, versionId, recovered: false };
-   if (!isVersioningEnabled()) return unchanged;
    const split = splitLegacyPackageName(packageName);
    if (!split) return unchanged;
    const unnamed =

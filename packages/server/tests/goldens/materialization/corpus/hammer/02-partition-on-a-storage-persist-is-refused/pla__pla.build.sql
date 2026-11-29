@@ -13,3 +13,23 @@ SELECT
    base."order_id" as "order_id",
    base."org_id" as "org_id"
 FROM (SELECT order_id, org_id, amount FROM public.pla_orders) as base
+
+-- generated files
+
+-- ==== <hammer>/pla/pla.malloy
+##! experimental.persistence
+##! experimental.persistence
+##! experimental.givens
+
+given:
+  ORG_ID :: number is 1
+
+source: raw is orders_pg.sql('SELECT order_id, org_id, amount FROM public.pla_orders')
+
+                                                            
+source: orders is raw -> { select: * } extend {
+  where: org_id = $ORG_ID
+}
+
+#@ persist name="pla_orders" storage=lake partition="org_id"
+source: orders__persist is orders

@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -15,7 +14,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "alpha@<hammer>/coe/coe.malloy": "persist",
       "beta@<hammer>/coe/coe.malloy": "persist"

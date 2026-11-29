@@ -8,7 +8,6 @@ import * as path from "path";
 
 import { Environment } from "./environment";
 import type { Package } from "./package";
-import { installSettings } from "../test_helpers/settings_env";
 import { BadRequestError } from "../errors";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { parsePackageName } from "./identity";
@@ -446,8 +445,7 @@ source: b is duckdb.sql("SELECT 2 as y")
          expect(message).toContain('"b"');
          expect(message).toContain('"dup"');
          expect(message).toContain("[materialization-table-collision]");
-         // Naming the operator's opt-out.
-         expect(message).toContain("PERSIST_COLLISION_ENFORCE=false");
+         expect(message).not.toContain("PERSIST_COLLISION_ENFORCE");
       },
       { timeout: 30000 },
    );
@@ -522,36 +520,6 @@ source: b is duckdb.sql("SELECT 2 as y")
          expect(pkg.materialization().persistenceCollisionWarnings()).toEqual(
             [],
          );
-      },
-      { timeout: 30000 },
-   );
-
-   it(
-      "with PERSIST_COLLISION_ENFORCE=false, loads and refuses the colliding sources alone, on the package's warnings",
-      async () => {
-         const { restore } = installSettings({
-            env: { PERSIST_COLLISION_ENFORCE: "false" },
-         });
-         try {
-            const pkg = await loadPackage(COLLIDING_MODEL);
-            expect(
-               pkg.materialization().persistenceCollisionWarnings(),
-            ).toHaveLength(1);
-            const collision = (pkg.getPackageMetadata().warnings ?? []).find(
-               (w) =>
-                  w.message?.includes("resolve to the same materialized table"),
-            );
-            expect(collision).toMatchObject({
-               code: "persist-not-built",
-               severity: "warn",
-            });
-            expect(collision!.message).toContain('"dup"');
-            expect(pkg.formatInvalidAnnotations()).toBe("");
-            // The manifest policy set never carries it.
-            expect(pkg.persistencePolicyWarnings()).toEqual([]);
-         } finally {
-            restore();
-         }
       },
       { timeout: 30000 },
    );

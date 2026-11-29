@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -7,18 +6,14 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "deals@<hammer>/frp/frp.malloy": [],
-          "deals_alias@<hammer>/frp/frp.malloy": [],
-          "pipeline_now@<hammer>/frp/frp.malloy": [],
           "w@<hammer>/frp/frp.malloy": [
             "deals@<hammer>/frp/frp.malloy"
           ],
           "x@<hammer>/frp/frp.malloy": [
-            "deals@<hammer>/frp/frp.malloy",
-            "pipeline_now@<hammer>/frp/frp.malloy"
+            "deals@<hammer>/frp/frp.malloy"
           ],
           "y@<hammer>/frp/frp.malloy": [
-            "deals@<hammer>/frp/frp.malloy",
-            "deals_alias@<hammer>/frp/frp.malloy"
+            "deals@<hammer>/frp/frp.malloy"
           ],
           "z@<hammer>/frp/frp.malloy": [
             "deals@<hammer>/frp/frp.malloy"
@@ -26,20 +21,15 @@
         },
         "order": [
           "deals@<hammer>/frp/frp.malloy",
-          "pipeline_now@<hammer>/frp/frp.malloy",
-          "deals_alias@<hammer>/frp/frp.malloy",
+          "w@<hammer>/frp/frp.malloy",
           "x@<hammer>/frp/frp.malloy",
           "y@<hammer>/frp/frp.malloy",
-          "z@<hammer>/frp/frp.malloy",
-          "w@<hammer>/frp/frp.malloy"
+          "z@<hammer>/frp/frp.malloy"
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "deals@<hammer>/frp/frp.malloy": "persist",
-      "deals_alias@<hammer>/frp/frp.malloy": "persist",
-      "pipeline_now@<hammer>/frp/frp.malloy": "persist",
       "w@<hammer>/frp/frp.malloy": "persist",
       "x@<hammer>/frp/frp.malloy": "persist",
       "y@<hammer>/frp/frp.malloy": "persist",
@@ -49,14 +39,6 @@
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "deals@<hammer>/frp/frp.malloy": {
-        "attributed": true,
-        "classification": "row_level"
-      },
-      "deals_alias@<hammer>/frp/frp.malloy": {
-        "attributed": true,
-        "classification": "row_level"
-      },
-      "pipeline_now@<hammer>/frp/frp.malloy": {
         "attributed": true,
         "classification": "row_level"
       },
@@ -79,8 +61,6 @@
     },
     "sourceModelPaths": {
       "deals@<hammer>/frp/frp.malloy": "frp.malloy",
-      "deals_alias@<hammer>/frp/frp.malloy": "frp.malloy",
-      "pipeline_now@<hammer>/frp/frp.malloy": "frp.malloy",
       "w@<hammer>/frp/frp.malloy": "frp.malloy",
       "x@<hammer>/frp/frp.malloy": "frp.malloy",
       "y@<hammer>/frp/frp.malloy": "frp.malloy",
@@ -99,24 +79,20 @@
               "sourceID": "deals@<hammer>/frp/frp.malloy"
             },
             {
-              "dependsOn": [],
-              "sourceID": "pipeline_now@<hammer>/frp/frp.malloy"
-            },
-            {
-              "dependsOn": [],
-              "sourceID": "deals_alias@<hammer>/frp/frp.malloy"
+              "dependsOn": [
+                "deals@<hammer>/frp/frp.malloy"
+              ],
+              "sourceID": "w@<hammer>/frp/frp.malloy"
             },
             {
               "dependsOn": [
-                "deals@<hammer>/frp/frp.malloy",
-                "pipeline_now@<hammer>/frp/frp.malloy"
+                "deals@<hammer>/frp/frp.malloy"
               ],
               "sourceID": "x@<hammer>/frp/frp.malloy"
             },
             {
               "dependsOn": [
-                "deals@<hammer>/frp/frp.malloy",
-                "deals_alias@<hammer>/frp/frp.malloy"
+                "deals@<hammer>/frp/frp.malloy"
               ],
               "sourceID": "y@<hammer>/frp/frp.malloy"
             },
@@ -125,12 +101,6 @@
                 "deals@<hammer>/frp/frp.malloy"
               ],
               "sourceID": "z@<hammer>/frp/frp.malloy"
-            },
-            {
-              "dependsOn": [
-                "deals@<hammer>/frp/frp.malloy"
-              ],
-              "sourceID": "w@<hammer>/frp/frp.malloy"
             }
           ]
         ]
@@ -180,90 +150,6 @@
         "refresh": null,
         "sourceEntityId": "9dce68668f4c9afdd11326365c251098976f35118dcac86137845d120b1606eb",
         "sourceID": "deals@<hammer>/frp/frp.malloy",
-        "sql": "sha256:74410f416dfdb875"
-      },
-      "deals_alias@<hammer>/frp/frp.malloy": {
-        "annotationFields": {
-          "name": "frp_deals",
-          "storage": "lake"
-        },
-        "columns": [
-          {
-            "name": "amount",
-            "type": "number"
-          },
-          {
-            "name": "deal_id",
-            "type": "number"
-          },
-          {
-            "name": "is_deleted",
-            "type": "boolean"
-          },
-          {
-            "name": "is_open",
-            "type": "boolean"
-          }
-        ],
-        "connectionName": "orders_pg",
-        "dialect": "duckdb",
-        "freshness": null,
-        "modelPath": "frp.malloy",
-        "name": "deals_alias",
-        "origin": "persist",
-        "preaggregate": null,
-        "queryMetadata": null,
-        "reads": [
-          {
-            "connectionName": "orders_pg",
-            "table": "public.frp_deals"
-          }
-        ],
-        "refresh": null,
-        "sourceEntityId": "9dce68668f4c9afdd11326365c251098976f35118dcac86137845d120b1606eb",
-        "sourceID": "deals_alias@<hammer>/frp/frp.malloy",
-        "sql": "sha256:74410f416dfdb875"
-      },
-      "pipeline_now@<hammer>/frp/frp.malloy": {
-        "annotationFields": {
-          "name": "frp_deals",
-          "storage": "lake"
-        },
-        "columns": [
-          {
-            "name": "amount",
-            "type": "number"
-          },
-          {
-            "name": "deal_id",
-            "type": "number"
-          },
-          {
-            "name": "is_deleted",
-            "type": "boolean"
-          },
-          {
-            "name": "is_open",
-            "type": "boolean"
-          }
-        ],
-        "connectionName": "orders_pg",
-        "dialect": "duckdb",
-        "freshness": null,
-        "modelPath": "frp.malloy",
-        "name": "pipeline_now",
-        "origin": "persist",
-        "preaggregate": null,
-        "queryMetadata": null,
-        "reads": [
-          {
-            "connectionName": "orders_pg",
-            "table": "public.frp_deals"
-          }
-        ],
-        "refresh": null,
-        "sourceEntityId": "9dce68668f4c9afdd11326365c251098976f35118dcac86137845d120b1606eb",
-        "sourceID": "pipeline_now@<hammer>/frp/frp.malloy",
         "sql": "sha256:74410f416dfdb875"
       },
       "w@<hammer>/frp/frp.malloy": {

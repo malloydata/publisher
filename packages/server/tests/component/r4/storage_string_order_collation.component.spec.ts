@@ -430,7 +430,7 @@ const SHAPES: Shape[] = [
    {
       name: "rollup: ordered by the string",
       query: "run: r -> { group_by: cat; aggregate: rn; order_by: cat }",
-      want: { live: "ROW_LEVEL_GATE" },
+      want: { live: "COMPARISON_SEMANTICS" },
    },
    // A view over a `storage=` #(materialize) source is built over that
    // source's table in its destination. Before that table is bound, the
@@ -461,7 +461,7 @@ const SHAPES: Shape[] = [
    {
       name: "persisted query: a later stage ordered by the string",
       query: "run: q_by_cat -> { select: cat, n; order_by: cat }",
-      want: { live: "MISSING_FIELD" },
+      want: { live: "COMPARISON_SEMANTICS" },
    },
 ];
 
@@ -551,10 +551,7 @@ describe.skipIf(!POSTGRES_URL)(
 
       beforeAll(async () => {
          restore = installSettings({
-            env: {
-               PUBLISHER_MATERIALIZE: "true",
-               PERSIST_STORAGE_MODE: "on",
-            },
+            env: {},
          }).restore;
          await freshLoadPool();
          ({ root, db, repo } = await openTempStorage("str-order-", {
@@ -777,7 +774,7 @@ describe("a storage= copy of a DuckDB source answers a NOCASE string as its sour
 
    beforeAll(async () => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+         env: {},
       }).restore;
       await freshLoadPool();
       loader = await loadFixture({ "m.malloy": DUCKDB_MODEL });

@@ -169,8 +169,7 @@ describe("CLI integration (real server)", () => {
 
   // ── schedule set / view / clear ───────────────────────────────────
   //
-  // Package versioning is on by default, so `it-env`'s package is a published
-  // version: immutable, its schedule declared in its publisher.json. A
+  // `it-env`'s package is a published version: immutable, its schedule declared in its publisher.json. A
   // schedule PATCH applies only to a package with no versions, which here is
   // the watched environment's in-place copy.
 

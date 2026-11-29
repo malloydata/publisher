@@ -21,16 +21,11 @@ not just `storage=`, or a deleted run's database source keeps routing to its tab
 (the delete is record-only, so the table is still there and answers stale), instead
 of falling back to live.
 
-Runs with the tier `off` (database is the v0 path, not gated by the storage kill
-switch), proving the database post-delete rebind is not behind the storage gate.
-
 Proof: build + route, mutate so live differs from the snapshot, confirm stale
 (routed), delete the run, then re-query with NO restart. Fresh ⇒ the inline post-delete
 rebind cleared the database binding and serving fell back to live.
 
 ## Publisher
-
-- PERSIST_STORAGE_MODE: off
 
 ## Data orders_pg.rrc_orders
 

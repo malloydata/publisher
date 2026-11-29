@@ -71,8 +71,9 @@ export function withReferenceTable(doc: string): string {
 /**
  * `publisher.config.json.example`: every setting the file can hold, at its
  * key, with its default, so a copy of it changes nothing. A launch setting is
- * left out, since it decides which file is read, and a temporary one, so no
- * copy comes to depend on it. `null`, which the file reads
+ * left out, since it decides which file is read, as is one the file must not
+ * carry (`fileForbidden`), and a temporary one, so no copy comes to depend on
+ * it. `null`, which the file reads
  * as unset, stands where the default is unset, follows another setting
  * (`mcp.host`), or is a secret's, which the file can give only as a `${VAR}`
  * reference. It also stands for a setting another default follows (`host`,
@@ -95,7 +96,12 @@ export function exampleConfig(): Record<string, unknown> {
    const example: Record<string, unknown> = {};
    for (const entry of REGISTRY) {
       const block = validatedBlockOf(entry.key);
-      if (entry.kind === "launch" || entry.temporary || block === entry.key) {
+      if (
+         entry.kind === "launch" ||
+         entry.fileForbidden ||
+         entry.temporary ||
+         block === entry.key
+      ) {
          continue;
       }
       const fallback = entry.default;

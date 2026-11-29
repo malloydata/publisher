@@ -4,21 +4,15 @@
 /// <reference types="bun-types" />
 
 /**
- * `PUBLISHER_PACKAGE_VERSIONING`, the transition flag, over HTTP.
- *
- * - Off: a publish from a location does what it did
- *   before versions, whatever the tree's publisher.json says. Each publish
- *   answers 200 and replaces the package in place; the package has no
- *   versions.
- * - On: a publish from a location publishes the version its publisher.json
- *   declares, and a tree that declares none, or one that is not semver, is
- *   refused with 400.
- *
- * The flag is read when a publish runs, so one server is switched between the
- * two here. Reads and the versions routes work either way.
+ * Package versioning is always on: a publish from a location publishes the
+ * version its publisher.json declares, and a tree that declares none, or one
+ * that is not semver, is refused with 400. `PUBLISHER_PACKAGE_VERSIONING`,
+ * the transition setting that could turn it off, is retired: a server that
+ * still sets it to `off` publishes versions all the same, and `/status` no
+ * longer reports it.
  */
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -41,10 +35,6 @@ function setVariable(name: string, value: string | undefined): void {
    variables[name] = value;
    restoreSettings?.();
    restoreSettings = installVariables(variables);
-}
-
-function versioning(value: "on" | "off" | undefined): void {
-   setVariable(FLAG, value);
 }
 
 /** A package folder answering `answer`, with `manifest` as publisher.json. */
@@ -98,16 +88,10 @@ async function answerOf(name: string, query = ""): Promise<number> {
    return Number((JSON.parse(json.result) as { answer: number }[])[0].answer);
 }
 
-async function packageVersioning(): Promise<unknown> {
-   const status = (await (await fetch(`${baseUrl}/api/v0/status`)).json()) as {
-      packageVersioning?: unknown;
-   };
-   return status.packageVersioning;
-}
-
-describe("PUBLISHER_PACKAGE_VERSIONING", () => {
+describe("package versioning, always on", () => {
    beforeAll(async () => {
-      versioning("off");
+      // The retired setting, still set the way a deployment may carry it.
+      setVariable(FLAG, "off");
       root = fs.realpathSync(
          fs.mkdtempSync(path.join(os.tmpdir(), "versioning-flag-")),
       );
@@ -125,10 +109,6 @@ describe("PUBLISHER_PACKAGE_VERSIONING", () => {
       expect(created.status).toBeLessThan(300);
    }, 180_000);
 
-   afterEach(() => {
-      versioning("off");
-   });
-
    afterAll(async () => {
       await fetch(`${baseUrl}/api/v0/environments/${ENV_NAME}`, {
          method: "DELETE",
@@ -138,141 +118,51 @@ describe("PUBLISHER_PACKAGE_VERSIONING", () => {
       restoreSettings?.();
    });
 
-   it("/status reports the setting", async () => {
-      expect(await packageVersioning()).toBe("off");
-      versioning("on");
-      expect(await packageVersioning()).toBe("on");
+   it("/status does not report the retired setting", async () => {
+      const status = (await (
+         await fetch(`${baseUrl}/api/v0/status`)
+      ).json()) as Record<string, unknown>;
+      expect(status).not.toHaveProperty("packageVersioning");
    });
 
-   describe("off", () => {
-      it("answers 200 every time and replaces the package, as before versions", async () => {
-         const first = writePackage("plain-1", { name: "plain" }, 1);
-         const published = await publish("plain", first);
-         expect(published.status).toBe(200);
-         expect(published.json.versionId).toBeUndefined();
-         expect(await answerOf("plain")).toBe(1);
-
-         // The same location again: 200, and the package is unchanged.
-         expect((await publish("plain", first)).status).toBe(200);
-         expect(await answerOf("plain")).toBe(1);
-
-         // Other content, from another location: 200, and it replaces the
-         // first.
-         const second = writePackage("plain-2", { name: "plain" }, 2);
-         expect((await publish("plain", second)).status).toBe(200);
-         expect(await answerOf("plain")).toBe(2);
-
-         // Other content at the first location: 200, replaced again.
-         writePackage("plain-1", { name: "plain" }, 3);
-         expect((await publish("plain", first)).status).toBe(200);
-         expect(await answerOf("plain")).toBe(3);
-
-         // It has no versions: a version named is no version of it.
-         expect((await fetch(api("/plain?versionId=1.0.0"))).status).toBe(404);
-      });
-
-      it("installs a tree that declares a semantic version in place too, never answering 409", async () => {
-         // The real off switch: the version in publisher.json is not read, so
-         // changed content under the same version replaces the package.
-         const first = writePackage(
-            "semver-1",
-            { name: "semver", version: "1.0.0" },
-            1,
-         );
-         const published = await publish("semver", first);
-         expect(published.status).toBe(200);
-         expect(published.json.versionId).toBeUndefined();
-         const changed = writePackage(
-            "semver-2",
-            { name: "semver", version: "1.0.0" },
-            2,
-         );
-         expect((await publish("semver", changed)).status).toBe(200);
-         expect(await answerOf("semver")).toBe(2);
-         const versions = (await (
-            await fetch(api("/semver/versions"))
-         ).json()) as unknown[];
-         expect(versions).toEqual([]);
-      });
-
-      it("installs a version that is not semver in place", async () => {
-         const first = writePackage(
-            "dated-1",
-            { name: "dated", version: "1.0" },
-            1,
-         );
-         expect((await publish("dated", first)).status).toBe(200);
-         const second = writePackage(
-            "dated-2",
-            { name: "dated", version: "2026_08_15_1200" },
-            2,
-         );
-         expect((await publish("dated", second)).status).toBe(200);
-         expect(await answerOf("dated")).toBe(2);
-      });
-   });
-
-   describe("on", () => {
-      it("refuses a tree that declares no version, or one that is not semver, and creates nothing", async () => {
-         versioning("on");
-         const missing = await publish(
-            "strict",
-            writePackage("strict-none", { name: "strict" }, 1),
-         );
-         expect([missing.status, missing.json.reason]).toEqual([
-            400,
-            "MANIFEST_VERSION_MISSING",
-         ]);
-         const invalid = await publish(
-            "strict",
-            writePackage("strict-bad", { name: "strict", version: "1.0" }, 2),
-         );
-         expect([invalid.status, invalid.json.reason]).toEqual([
-            400,
-            "MANIFEST_VERSION_INVALID",
-         ]);
-         expect((await fetch(api("/strict"))).status).toBe(404);
-      });
-
-      it("publishes a version, a package that was installed in place included", async () => {
-         // Installed in place while off, then published as a version once on:
-         // the version replaces the single slot and is what reads get.
-         const plain = writePackage("moved-0", { name: "moved" }, 1);
-         expect((await publish("moved", plain)).status).toBe(200);
-
-         versioning("on");
-         const versioned = writePackage(
-            "moved-1",
-            { name: "moved", version: "1.0.0" },
-            2,
-         );
-         const published = await publish("moved", versioned);
-         expect([published.status, published.json.versionId]).toEqual([
-            200,
-            "1.0.0",
-         ]);
-         expect(await answerOf("moved")).toBe(2);
-         expect(await answerOf("moved", "?versionId=1.0.0")).toBe(2);
-      });
-   });
-
-   it("off again: versions published while on keep serving, and are not replaced in place", async () => {
-      versioning("on");
+   it("publishes the declared version, with the retired setting at off", async () => {
       const v1 = writePackage("kept-1", { name: "kept", version: "1.0.0" }, 1);
-      expect((await publish("kept", v1)).status).toBe(200);
-
-      versioning("off");
+      const published = await publish("kept", v1);
+      expect([published.status, published.json.versionId]).toEqual([
+         200,
+         "1.0.0",
+      ]);
       expect(await answerOf("kept")).toBe(1);
       expect(await answerOf("kept", "?versionId=1.0.0")).toBe(1);
-      const replaced = await publish(
+      // Other content under the same version is a conflict, not a replace.
+      const changed = await publish(
          "kept",
-         writePackage("kept-2", { name: "kept" }, 2),
+         writePackage("kept-2", { name: "kept", version: "1.0.0" }, 2),
       );
-      expect([replaced.status, replaced.json.reason]).toEqual([
+      expect([changed.status, changed.json.reason]).toEqual([
          409,
-         "PACKAGE_IS_VERSIONED",
+         "VERSION_CONFLICT",
       ]);
-      expect(String(replaced.json.message)).toContain(`${FLAG}=on`);
       expect(await answerOf("kept")).toBe(1);
+   });
+
+   it("refuses a tree that declares no version, or one that is not semver, and creates nothing", async () => {
+      const missing = await publish(
+         "strict",
+         writePackage("strict-none", { name: "strict" }, 1),
+      );
+      expect([missing.status, missing.json.reason]).toEqual([
+         400,
+         "MANIFEST_VERSION_MISSING",
+      ]);
+      const invalid = await publish(
+         "strict",
+         writePackage("strict-bad", { name: "strict", version: "1.0" }, 2),
+      );
+      expect([invalid.status, invalid.json.reason]).toEqual([
+         400,
+         "MANIFEST_VERSION_INVALID",
+      ]);
+      expect((await fetch(api("/strict"))).status).toBe(404);
    });
 });
