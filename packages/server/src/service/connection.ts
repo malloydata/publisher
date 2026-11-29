@@ -61,7 +61,10 @@ import {
 import { logAxiosError, logger } from "../logger";
 import { redactConnectionSecretShapes, redactPgSecrets } from "../pg_helpers";
 import { assertSafePackageName } from "../path_safety";
-import { reservedCatalogNameRefusal } from "./reserved_catalog_names";
+import {
+   assertAttachableCatalogName,
+   reservedCatalogNameRefusal,
+} from "./reserved_catalog_names";
 import {
    assembleEnvironmentConnections,
    attachesUnderItsName,
@@ -544,8 +547,8 @@ async function attachDatabasesToDuckDB(
                  )
                : undefined;
             if (reserved !== undefined) {
-               // Never attached: under some of these names an ATTACH fails in
-               // a way that invalidates the whole instance. Skipped rather than
+               // Never attached: an attach under a DuckDB-reserved catalog
+               // name can damage a shared instance. Skipped rather than
                // failing the connection, because a config written before the
                // API refused these names must keep loading: a `temp` or
                // `memory` entry used to be skipped as already attached (it is
@@ -1821,6 +1824,10 @@ export function buildEnvironmentMalloyConfig(
       name: string,
       metadata: EnvironmentConnectionMetadata,
    ): Promise<DuckLakeConnection> {
+      // Before anything opens or looks: `SHOW DATABASES` always lists DuckDB's
+      // own catalogs, so the already-attached check below would answer a
+      // reserved name as attached and never reach the attach's own refusal.
+      assertAttachableCatalogName(name);
       for (let attempt = 0; ; attempt++) {
          let connectionPromise = duckLakeCache.get(name);
          if (!connectionPromise) {

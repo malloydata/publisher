@@ -85,6 +85,31 @@ describe("a schema name", () => {
    });
 });
 
+describe("a catalog name DuckDB reserves", () => {
+   // Refused as a 400 before any Postgres lookup: this admin's catalog
+   // database is unreachable, so reaching it would fail differently.
+   it.each(["main", "System", "TEMP", "memory", "information_schema"])(
+      "is a 400 on a create and on an operation that attaches %p",
+      async (name) => {
+         for (const attempt of [
+            () => admin.createCatalog({ name, dataPath: "/tmp/lake" }),
+            () => admin.listTables(name),
+         ]) {
+            const error = await attempt().then(
+               () => undefined,
+               (e) => e,
+            );
+            expect(error).toBeInstanceOf(CatalogAdminError);
+            expect([
+               (error as CatalogAdminError).status,
+               (error as CatalogAdminError).reason,
+            ]).toEqual([400, "INVALID_REQUEST"]);
+            expect(String((error as Error).message)).toMatch(/DuckDB reserves/);
+         }
+      },
+   );
+});
+
 const source = { uri: "gs://b/p/a.parquet", format: "parquet" };
 
 /** What an attempt answers, or undefined when it got past every refusal and failed connecting to the catalog database. */

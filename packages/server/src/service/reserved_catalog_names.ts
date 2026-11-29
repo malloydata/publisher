@@ -2,20 +2,21 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The catalog names a DuckDB instance keeps for itself: `memory` (the in-memory
- * primary every Publisher instance opens), `system` and `temp` (its built-in
- * catalogs) and `main` (the default schema, which DuckDB's ATTACH refuses as a
- * name). Compared without regard to case, because DuckDB resolves catalogs that
- * way: in the pinned DuckDB, an alias that differs from one of these only in
- * case either fails, aliases the built-in catalog, makes `main.<table>`
- * ambiguous, or (for `system`) fails with an internal error that invalidates
- * the whole instance. None of them attaches a usable database.
+ * The catalog names a DuckDB instance keeps for itself: its own catalogs
+ * (`memory`, the in-memory primary every Publisher instance opens, `system`
+ * and `temp`), its default schema (`main`), and the schemas Publisher reads
+ * unqualified on shared instances (`information_schema`, `pg_catalog`).
+ * Compared without regard to case, because DuckDB resolves catalogs that way.
+ * A database attached under one of them is never usable, and the attach can
+ * damage a shared instance, so none is ever attached.
  */
 export const RESERVED_DUCKDB_CATALOG_NAMES: readonly string[] = Object.freeze([
    "main",
    "memory",
    "system",
    "temp",
+   "information_schema",
+   "pg_catalog",
 ]);
 
 /** Whether `name` is one of {@link RESERVED_DUCKDB_CATALOG_NAMES}, in any case. */
@@ -43,10 +44,10 @@ export function reservedCatalogNameRefusal(
 }
 
 /**
- * Throws before an ATTACH under `alias` when the alias is reserved. Config
+ * Throws before an ATTACH under `alias` when the alias is reserved. API
  * validation refuses these names first; this is the last check at each attach
- * site, so no name that slipped past validation can reach DuckDB, where one of
- * them can invalidate the instance it is attached on.
+ * site, so no name that slipped past it (a config file that predates it)
+ * reaches DuckDB.
  */
 export function assertAttachableCatalogName(alias: string): void {
    const refusal = reservedCatalogNameRefusal(alias, "The attach name");

@@ -63,6 +63,7 @@ import { canonicalSha } from "./package_revision";
 import { redactPgSecrets } from "../pg_helpers";
 import { errMessage } from "../utils";
 import { quoteIdentifier } from "./quoting";
+import { reservedCatalogNameRefusal } from "./reserved_catalog_names";
 import { refuseUnderSimulation } from "./simulation";
 import { containsStatementSeparator } from "./single_select";
 import { withStatementUsage } from "./statement_usage";
@@ -448,7 +449,7 @@ export class CatalogAdmin {
       schemas?: unknown;
    }): Promise<Catalog> {
       refuseUnderSimulation("creating a catalog");
-      const name = identifier(request.name, "name");
+      const name = attachableCatalogName(request.name, "name");
       if (typeof request.dataPath !== "string" || !request.dataPath.trim()) {
          throw badRequest(
             "'dataPath' is required: where the catalog's files live.",
@@ -1520,7 +1521,7 @@ export class CatalogAdmin {
       mode: "read" | "write",
       fn: (session: DuckDBConnection) => Promise<T>,
    ): Promise<T> {
-      identifier(name, "catalog");
+      attachableCatalogName(name, "catalog");
       const owner = await this.withCatalogDatabase(async (pg) => {
          await this.requireCatalog(pg, name);
          return this.schemaOwner(pg, name);
@@ -2101,6 +2102,17 @@ function identifier(value: unknown, what: string): string {
       );
    }
    return value;
+}
+
+/**
+ * A catalog name the admin API attaches as: a plain identifier, and not a
+ * catalog name DuckDB reserves. Refused before any Postgres lookup.
+ */
+function attachableCatalogName(value: unknown, what: string): string {
+   const name = identifier(value, what);
+   const refusal = reservedCatalogNameRefusal(name, `'${what}'`);
+   if (refusal !== undefined) throw badRequest(refusal);
+   return name;
 }
 
 /** A schema name the admin API may create: lowercase and not reserved. */

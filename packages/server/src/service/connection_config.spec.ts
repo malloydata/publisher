@@ -2237,6 +2237,8 @@ describe("a name DuckDB reserves for its own catalogs is refused where it become
       "MAIN",
       "System",
       "Temp",
+      "information_schema",
+      "PG_Catalog",
    ];
 
    it.each(RESERVED)("refuses a DuckLake connection named %p", (name) => {

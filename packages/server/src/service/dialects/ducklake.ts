@@ -589,9 +589,8 @@ async function attachDuckLakeWithMode(
    ducklakeConfig: components["schemas"]["DucklakeConnection"],
    options: DestinationAttachMode,
 ): Promise<boolean> {
-   // OR REPLACE stays (a connection edit re-attaches on an instance already
-   // holding the alias), so a reserved alias is refused first: OR REPLACE on
-   // one fails with an error that invalidates the whole instance.
+   // An attach under a DuckDB-reserved catalog name can damage a shared
+   // instance, so one is refused before anything runs.
    assertAttachableCatalogName(dbName);
    // Never implicitly auto-install, whatever the policy: the DuckLake stack is
    // installed explicitly below.

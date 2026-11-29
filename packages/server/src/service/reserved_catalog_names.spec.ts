@@ -1,10 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// A reserved catalog name never reaches an ATTACH. Config validation refuses
-// it first (connection_config.spec.ts); these cover the last check at the
-// attach sites, against a real DuckDB instance: the attach fails with the
-// refusal and the instance keeps answering.
+// A reserved catalog name never reaches an ATTACH. API validation refuses it
+// first (connection_config.spec.ts); these cover the last check at the attach
+// sites, against a real DuckDB instance: the attach fails with the refusal
+// and the instance keeps answering.
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import type { components } from "../api";
@@ -65,6 +65,23 @@ describe("the pinned DuckDB still keeps these names for itself", () => {
       },
    );
 
+   // Publisher reads these schemas unqualified on shared instances.
+   it.each([
+      [
+         "information_schema",
+         "SELECT count(*) AS n FROM information_schema.tables",
+      ],
+      ["pg_catalog", "SELECT count(*) AS n FROM pg_catalog.pg_namespace"],
+   ])(
+      "still resolves an unqualified read of %p through the built-in schema only",
+      async (name, read) => {
+         conn = new DuckDBConnection("reserved_canary", ":memory:");
+         await conn.runSQL(read);
+         await conn.runSQL(`ATTACH ':memory:' AS "${name}"`);
+         await expect(conn.runSQL(read)).rejects.toThrow(/Ambiguous/);
+      },
+   );
+
    it("holds memory as the instance's own primary catalog", async () => {
       conn = new DuckDBConnection("reserved_canary", ":memory:");
       const { rows } = await conn.runSQL(
@@ -93,7 +110,14 @@ describe("a DuckLake attach under a reserved name", () => {
       await conn?.close();
    });
 
-   it.each(["System", "SYSTEM", "system", "memory", "Main", "temp"])(
+   it.each([
+      "main",
+      "Memory",
+      "system",
+      "TEMP",
+      "information_schema",
+      "PG_Catalog",
+   ])(
       "fails before anything runs as %p, and the instance keeps answering",
       async (name) => {
          conn = new DuckDBConnection("reserved_lake", ":memory:");
