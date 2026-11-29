@@ -63,6 +63,16 @@ source: r_mid is e_mid extend {
   measure: t is amount.sum()
 }
 
+// A persisted view on such an extend, and a persisted named query over it.
+source: pv is reads_x(x is 50) extend {
+  dimension: kv is 1
+  #@ persist name="bi_view"
+  view: by_status is { group_by: status; aggregate: c is count() }
+}
+
+#@ persist name="bi_query"
+query: pq is pv -> { group_by: status; aggregate: c is count() }
+
 // What works, unchanged: a query source over the invocation, an extension
 // of a call whose source reads no parameter, and one joining a call whose
 // source does (the reference is the joined call's, not its own).
@@ -107,6 +117,16 @@ const CASES: Case[] = [
       cell: "#(rollup) storage=",
       malloy:
          "run: rs -> { group_by: region; aggregate: total; order_by: region }",
+      servedBy: "live",
+   },
+   {
+      cell: "a persisted view on the extend",
+      malloy: "run: pv -> by_status",
+      servedBy: "live",
+   },
+   {
+      cell: "a persisted named query over the extend",
+      malloy: "run: pq",
       servedBy: "live",
    },
    {
@@ -186,6 +206,8 @@ describe("an extension of a bound invocation that cannot be keyed", () => {
             "mc:database:bound_invocation_unkeyable",
             "ms:storage:bound_invocation_unkeyable",
             "e_two:database:upstream_table_unusable",
+            "pv__by_status__view:database:bound_invocation_unkeyable",
+            "pq__query:database:bound_invocation_unkeyable",
             "e_over_mid:database:bound_invocation_unkeyable",
             "r_mid.t:database:bound_invocation_unkeyable",
             "rc.total:database:bound_invocation_unkeyable",
@@ -252,6 +274,20 @@ describe("an extension of a bound invocation that cannot be keyed", () => {
          "it extends 'e_mid', which extends a bound invocation",
       );
       expect(warned("r_mid.t")?.code).toBe("rollup-not-built");
+      const legs = fixture.warnings
+         .filter(
+            (w) =>
+               (w.message ?? "").includes("bound invocation") &&
+               ["persist-view-not-built", "persist-query-not-built"].includes(
+                  w.code ?? "",
+               ),
+         )
+         .map((w) => w.code)
+         .sort();
+      expect(legs).toEqual([
+         "persist-query-not-built",
+         "persist-view-not-built",
+      ]);
    });
 
    it("plans and builds the shapes that work", () => {
