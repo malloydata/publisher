@@ -323,53 +323,66 @@ an edit.
 
 #### Read the cross-platform and hammer nightlies before you dispatch
 
-Two nightly workflows know things the release does not, and a dispatch is the
-wrong place to learn them. `release.yml` repeats the macOS and Windows legs, but
-only after you have committed to a dispatch, and a failure there costs 30 to 60
-minutes and a re-dispatch (0.18.7 failed its Windows gate on 40 tests that the
-nightly had reported that morning). It never runs the hammer at all, so a
-release can ship with the hammer red or never run on the commits being shipped.
+Two nightly workflows already know things a dispatch would only tell you late.
+`release.yml` repeats the macOS and Windows legs, but only after you have
+committed to a dispatch, so a failure there costs 30 to 60 minutes and a
+re-dispatch. It never runs the hammer, so a release can ship with the hammer
+red, or never run on the commits it ships.
 
-**Cross-platform.** Find the latest run and the commit it ran on:
+**Cross-platform.** Find the latest completed run and how far `main` has moved
+past the commit it ran on:
 
 ```bash
+git fetch origin
 gh run list --workflow cross-platform-nightly.yml --branch main --limit 3 \
-  --json databaseId,conclusion,headSha,createdAt,url
-git rev-list --count "<headSha>..origin/main"   # commits main has moved since
+  --json databaseId,status,conclusion,headSha,createdAt,url
+git diff --stat <headSha> origin/main -- packages/ package.json bun.lock
 ```
 
-It must have succeeded on the release commit or close to it: if main has moved
-only by docs or by changes nowhere near what the failing legs cover, that is close
-enough. If the latest run failed, or main has moved past a stale green by
-anything that touches code, do not dispatch. Fix the failure first, or run it on
-the current main and wait for it (it takes 30 to 60 minutes):
+A run still `in_progress` or `queued` has no conclusion: treat it as not yet run
+and wait for it. The result is good enough when it succeeded on the release
+commit, or on a commit whose diff to it touches no server code (docs, skills,
+workflow comments). Otherwise, including when the latest run failed, do not
+dispatch. Fix the failure, or run it on the current `main` and wait:
 
 ```bash
+T=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 gh workflow run cross-platform-nightly.yml --ref main
-gh run watch "$(gh run list --workflow cross-platform-nightly.yml --limit 1 --json databaseId --jq '.[0].databaseId')"
+# wait for the run this dispatch created, not an older or PR-triggered one
+until ID=$(gh run list --workflow cross-platform-nightly.yml --event workflow_dispatch \
+  --branch main --limit 1 --json databaseId,createdAt \
+  --jq "map(select(.createdAt >= \"$T\"))[0].databaseId") && [ -n "$ID" ]; do sleep 5; done
+gh run watch "$ID" --exit-status
 ```
 
-A fix on a PR is proven by the same suite: put the `cross-platform` label on the
-PR (it runs when the label is added and on every push while the label stays).
+A fix on a PR is proven by the same suite: put the `cross-platform` label on
+the PR (it runs when the label is added and on every push while it stays).
 
-**Hammer.** The same check, but its result is read against known failures, not
-for plain green:
+**Hammer.** Same lookup, but read the result against known failures, not for
+plain green. Wait for a completed run (`--log-failed` only works on one), and
+dispatch `gh workflow run hammer-nightly.yml --ref main` if none ran on or near
+the release commit, by the same test as above.
 
 ```bash
 gh run list --workflow hammer-nightly.yml --branch main --limit 3 \
-  --json databaseId,conclusion,headSha,createdAt,url
-gh workflow run hammer-nightly.yml --ref main    # if none ran on or near the release commit
-gh run view <run-id> --log-failed | sed 's/\x1b\[[0-9;]*m//g' | grep -E '^.*FAIL  '
+  --json databaseId,status,conclusion,headSha,createdAt,url
+gh run view <run-id> --log-failed | sed 's/\x1b\[[0-9;]*m//g' | grep -E 'FAIL  |FIXED  ' | sort -u
 ```
 
-Each failed scenario is a line like `FAIL  <scenario-id>  n/m` (`KRED` is a
-`known-red` scenario failing as declared, and is not a failure). For each failed
-scenario id, check whether it also fails on the previous release's tag, by
-running the hammer on `v<npm latest>` (`gh workflow run hammer-nightly.yml --ref
-v<version>`) or finding the nightly that ran on it. A scenario that fails on the
-previous release too is pre-existing and does not block; say so when you report.
-Anything that passed on the previous release and fails now is new and blocks the
-dispatch.
+Each scenario line reads `FAIL  <scenario-id>  n/m` after a log prefix, and
+prints once per matrix leg, hence the `sort -u`. Three outcomes matter:
+
+- `FAIL` on a scenario that passed on the previous release is new and blocks.
+- `FAIL` on one that fails on the previous release too is pre-existing and does
+  not block; say so when you report. Check by running only those ids on the
+  last tag: `gh workflow run hammer-nightly.yml --ref v<version> -f
+  scenarios=<id>[,<id>]`. A scenario added since that tag cannot fail there: it
+  is new, so its failure blocks.
+- `FIXED` is a `known-red` scenario that now passes, and it fails the run
+  (`hammer/README.md`). A run red only because of `FIXED` is a stale tag, not a
+  regression: remove the `known-red` tag and do not hold the release for it.
+  `KRED` is a known-red scenario still failing as declared, and is not a
+  failure.
 
 ### 4. Dispatch
 
