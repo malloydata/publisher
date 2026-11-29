@@ -152,7 +152,9 @@ jobs:
   connection-integration-tests:
     name: Connection Integration Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The job took about 13 minutes before the session budget step, which
+    # adds about 1.5.
+    timeout-minutes: 20
     # Skip on fork PRs: pull_request runs from a fork don't have access
     # to repo secrets, so the BQ_PRESTO_TRINO_KEY / BIGQUERY_PUBLIC_DATA_SA
     # `if [ -z ... ]; then exit 1; fi` checks below would hard-fail with
