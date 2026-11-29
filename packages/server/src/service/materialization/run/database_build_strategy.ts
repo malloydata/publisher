@@ -115,18 +115,13 @@ export class DatabaseTier
    async drop(site: DatabaseSite, table: DroppedTable): Promise<void> {
       const { connection, runOptions } = site;
       const dialect = connection.dialectName;
-      try {
-         await connection.runSQL(
-            `DROP TABLE IF EXISTS ${quoteTablePath(
-               table.physicalTableName,
-               dialect,
-            )}`,
-            runOptions,
-         );
-      } catch (err) {
-         if (!table.onDropFailed) throw err;
-         await table.onDropFailed(err);
-      }
+      await connection.runSQL(
+         `DROP TABLE IF EXISTS ${quoteTablePath(
+            table.physicalTableName,
+            dialect,
+         )}`,
+         runOptions,
+      );
       if (table.leftoversOf === undefined) return;
       await connection.runSQL(
          `DROP TABLE IF EXISTS ${quoteTablePath(
@@ -164,7 +159,6 @@ export class DatabaseTier
          buildSQL,
          runOptions,
          incrementalRefresh,
-         replacesView,
          signal,
       } = request;
       const sourceEntityId = instruction.sourceEntityId;
@@ -259,7 +253,6 @@ export class DatabaseTier
          stagingTableName,
          backupTableName: `${physicalTableName}${backupSuffix(sourceEntityId)}`,
          connectionName: persistSource.connectionName,
-         ...(replacesView ? { replacesView } : {}),
       });
 
       // Visible to later downstreams in this run, under the SAME quoted path
@@ -431,8 +424,6 @@ interface SwapArgs {
    stagingTableName: string;
    backupTableName: string;
    connectionName: string;
-   /** Run first in the swap's transaction: see DatabaseBuildRequest. */
-   replacesView?: string[];
 }
 
 /**
@@ -448,13 +439,6 @@ export async function swapIntoPlace(args: SwapArgs): Promise<void> {
    if (capabilitiesOf(args.dialect).transactionalSwap) {
       await swapInTransaction(args);
       return;
-   }
-   if (args.replacesView?.length) {
-      // Only DuckDB and Postgres are given these, whose swap is one
-      // transaction; anywhere else they run just before it.
-      for (const sql of args.replacesView) {
-         await args.connection.runSQL(sql, args.runOptions);
-      }
    }
    await swapByRenamingAside(args);
 }
@@ -485,11 +469,9 @@ async function swapInTransaction({
    physicalTableName,
    stagingTableName,
    connectionName,
-   replacesView,
 }: SwapArgs): Promise<void> {
    const run = (sql: string) => connection.runSQL(sql, runOptions);
    const swap = transactionalSwapSql(dialect, {
-      before: replacesView ?? [],
       quotedPhysical: quoteTablePath(physicalTableName, dialect),
       quotedStaging: quoteTablePath(stagingTableName, dialect),
       renameTarget: quoteRenameTarget(physicalTableName, dialect),
@@ -524,14 +506,6 @@ async function swapInTransaction({
          stagingTableName,
          connectionName,
       });
-      if (replacesView?.length && dependedOn(failure)) {
-         throw new Error(
-            `the table cannot take the name '${physicalTableName}': the name= ` +
-               `view this package left there in an earlier release has views of ` +
-               `its own over it, so dropping it would drop them too. Nothing was ` +
-               `changed. Drop or repoint those views, then build again.`,
-         );
-      }
       throw failure;
    }
 }

@@ -73,17 +73,12 @@ export interface Capabilities {
    pairDelta: boolean;
    /**
     * DDL is transactional and a swap reaches one session, so a build's swap
-    * (and a leftover `name=` view's drop with it) is one transaction. Not
+    * is one transaction. Not
     * Snowflake, MySQL, Databricks or Trino, which commit DDL as it runs, nor
     * BigQuery, which refuses DROP and RENAME in a transaction, nor SQL
     * Server, whose transactional DDL does not cover this rename.
     */
    transactionalSwap: boolean;
-   /**
-    * The in-transaction guard on a leftover `name=` view reads the view's
-    * dependencies from the catalog, not its definition's text.
-    */
-   dependencyGuard: boolean;
    /**
     * Its relations' comments can be read back by the shared relation probe.
     * MySQL and Presto are probed by the ownership mark's own queries.
@@ -243,7 +238,6 @@ const NONE: Capabilities = Object.freeze({
    mergeGatedByServerVersion: false,
    pairDelta: false,
    transactionalSwap: false,
-   dependencyGuard: false,
    relationProbe: false,
    tableOwnership: false,
    needsQualifiedTable: false,
@@ -297,7 +291,6 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       mergeGatedByServerVersion: true,
       decodedTablePath: true,
       transactionalSwap: true,
-      dependencyGuard: true,
       relationProbe: true,
       tableOwnership: true,
       castsToIntegerType: true,

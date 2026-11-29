@@ -1173,8 +1173,6 @@ export async function buildSourceIntoStorage(params: {
     * Absent for a non-incremental source, which always builds in full.
     */
    incremental?: StorageIncrementalRefresh;
-   /** See StorageBuildRequest.replacesView. */
-   replacesView?: string[];
    /** The run's cancel signal: interrupts the build's session on abort. */
    signal?: AbortSignal;
    /**
@@ -1350,9 +1348,6 @@ async function buildOnFederatedSession(
             captured,
             sourceType,
             ...(recast?.described ? { described: recast.described } : {}),
-            ...(params.replacesView
-               ? { replacesView: params.replacesView }
-               : {}),
          },
       );
    } finally {
@@ -1425,7 +1420,6 @@ async function buildSameCatalogIntoStorage(params: {
    declaredColumns?: readonly DeclaredColumn[];
    castOptions?: BuildCastOptions;
    environmentPath: string;
-   replacesView?: string[];
 }): Promise<StorageBuildResult> {
    const { destinationName, destinationConnection, physicalTableName } = params;
    const alias = params.sourceConnection.name || destinationName;
@@ -1461,9 +1455,6 @@ async function buildSameCatalogIntoStorage(params: {
             { columns: params.declaredColumns ?? [], ...params.castOptions },
             {
                captured,
-               ...(params.replacesView
-                  ? { replacesView: params.replacesView }
-                  : {}),
                // A managed connection reads only its scope; the destination's
                // credential reads the whole catalog. An unmanaged one reads the
                // whole catalog itself, so its views and files have no scope to
@@ -1886,8 +1877,6 @@ export async function buildDownstreamIntoStorage(params: {
    /** Logical, unquoted physical table path for the downstream's own table. */
    physicalTableName: string;
    environmentPath: string;
-   /** See StorageBuildRequest.replacesView. */
-   replacesView?: string[];
    /**
     * Other destinations the build reads (an extension's parent in another
     * destination), each attached read-only under its own name.
@@ -2012,8 +2001,6 @@ export async function buildProjectionIntoStorage(params: {
    /** Logical, unquoted physical table path for the downstream's own table. */
    physicalTableName: string;
    environmentPath: string;
-   /** See StorageBuildRequest.replacesView. */
-   replacesView?: string[];
 }): Promise<StorageBuildResult> {
    const { destinationName, destinationConnection, environmentPath } = params;
    return withDestinationSession(
@@ -2038,7 +2025,6 @@ async function writeStackedTable(
       destinationName: string;
       destinationConnection: ApiConnection;
       physicalTableName: string;
-      replacesView?: string[];
    },
    sql: string,
    downstream: PersistSource,
@@ -2063,7 +2049,6 @@ async function writeStackedTable(
       { columns: casts.declaredColumns, ...casts.castOptions },
       {
          captured,
-         ...(params.replacesView ? { replacesView: params.replacesView } : {}),
       },
    );
    return {
@@ -2434,13 +2419,7 @@ export async function createTableAndDescribe(
    selectSQL: string,
    options: {
       /**
-       * Statements that drop this package's own leftover `name=` view at the
-       * name, run first in the same transaction, so a failure leaves the view
-       * (leftover_name_views.ts).
-       */
-      replacesView?: string[];
-      /**
-       * Run first in the same transaction, after `replacesView`: what it
+       * Run first in the same transaction: what it
        * reads of the catalog is the snapshot the CREATE reads. It throws to
        * refuse the build, which rolls back.
        */
@@ -2464,9 +2443,6 @@ export async function createTableAndDescribe(
    // CREATE OR REPLACE committed would delete the name the previous manifest
    // serves from.
    return await inTransaction(session, quotedTablePath, async () => {
-      for (const sql of options.replacesView ?? []) {
-         await session.runSQL(sql);
-      }
       await options.beforeCreate?.();
       await session.runSQL(
          `CREATE OR REPLACE TABLE ${quotedTablePath} AS (${selectSQL})`,

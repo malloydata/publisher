@@ -393,8 +393,6 @@
     "src/service/materialization/run/key_check_null_rule.spec.ts": 331,
     "src/service/materialization/run/key_check_policy.spec.ts": 5,
     "src/service/materialization/run/keyed_lock.spec.ts": 12,
-    "src/service/materialization/run/leftover_name_views.spec.ts": 9100,
-    "src/service/materialization/run/leftover_name_views_postgres.spec.ts": 2,
     "src/service/materialization/run/manifest_loader.spec.ts": 7,
     "src/service/materialization/run/materialization_build_one_source.spec.ts": 41,
     "src/service/materialization/run/materialization_build_session.spec.ts": 2745,

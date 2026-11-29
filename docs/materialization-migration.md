@@ -673,9 +673,8 @@ it. The build plan, the manifest and reuse all key on it.
 - **A rolling window deletes as well as appends.** An incremental refresh of a source with a
   rolling window deletes the rows below the new cut-off in the same transaction.
 - **No `name=` view.** A run that names a `#(materialize)` table by generation makes no view at
-  `name=`. One an earlier release made carries the comment `malloy-publisher:name-view …`; a sweeper
-  must not drop it as an orphan table, and Publisher drops this package's own only with the table it
-  provably reads
+  `name=`. One an earlier release made carries the comment `malloy-publisher:name-view …`; Publisher no
+  longer drops or replaces it, so drop it by hand once nothing reads it
   ([leftover `name=` views](materialization.md#the-name-view-materialization-v2)).
   Generations and promote arrive in phase 5. See
   [the plan's control-plane contract](materialization-v2-plan.md#ownership).

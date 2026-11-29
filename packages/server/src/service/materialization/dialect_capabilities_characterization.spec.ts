@@ -5,8 +5,7 @@
  * What each warehouse dialect is allowed to do, per dialect and one unknown
  * dialect, read through the public functions that decide it: the incremental
  * refresh's source range, target DML, MERGE, pair delta and Postgres version
- * floor; the transactional swap; the relation probe and ownership mark; a
- * leftover `name=` view's in-transaction drop and its dependency guard; the
+ * floor; the transactional swap; the relation probe and ownership mark; the
  * BigQuery `name=` rule; nested stored columns; big-integer reads; and table
  * name case folding.
  *
@@ -41,8 +40,7 @@ import {
    planSourceRefresh,
    type IncrementalRunContext,
 } from "./run/incremental_build";
-import { replaceOwnViewStatements } from "./run/leftover_name_views";
-import { relationProbeSupported } from "./run/warehouse_sql";
+import { relationProbeSql } from "./run/warehouse_sql";
 import { ownedElsewhere } from "./run/table_ownership";
 import { persistStoredColumnsOf } from "./serve/bind";
 import { bigIntegerReadOf, liveKeepsBigIntegers } from "./stored_column_types";
@@ -228,20 +226,14 @@ async function swapsInOneCall(dialect: string): Promise<boolean> {
    );
 }
 
-function viewDrop(dialect: string): string {
-   const statements = replaceOwnViewStatements(
-      {
-         name: "v",
-         target: "t__m1",
-         comment: "malloy-publisher:name-view owner=env%2Fpkg",
-         definition: "CREATE VIEW v AS SELECT * FROM t__m1;",
-      },
-      { dialect, segments: (name) => ["sch", name] },
-   );
-   if (statements === undefined) return "before the build";
-   return statements[0].startsWith("DO $guard$")
-      ? "in transaction, dependency guard"
-      : "in transaction, definition guard";
+/** Whether the shared relation probe can be written for the dialect. */
+function relationProbeSupported(dialect: string): boolean {
+   try {
+      relationProbeSql(["s", "v"], dialect);
+      return true;
+   } catch {
+      return false;
+   }
 }
 
 function materializeRefused(dialect: string): boolean {
@@ -360,9 +352,8 @@ async function observe(): Promise<Record<string, Record<Dialect, unknown>>> {
       probesServerVersion: await per(probesServerVersion),
       mergeRefusedBelowFloor: await per(mergeRefusedBelowFloor),
       swapsInOneCall: await per(swapsInOneCall),
-      relationProbeSupported: await per((d) => relationProbeSupported(d)),
+      relationProbeSupported: await per(relationProbeSupported),
       ownershipProbed: await per(ownershipProbed),
-      viewDrop: await per(viewDrop),
       materializeRefusedWithoutName: await per(materializeRefused),
       v1KeepsNest: await per(v1KeepsNest),
       capturedKeepsNest: await per(capturedKeepsNest),
@@ -534,18 +525,6 @@ const DECIDED: Record<string, Record<Dialect, unknown>> = {
       mysql: true,
       sqlserver: true,
       unknown_dialect: false,
-   },
-   viewDrop: {
-      duckdb: "in transaction, definition guard",
-      postgres: "in transaction, dependency guard",
-      standardsql: "before the build",
-      snowflake: "before the build",
-      databricks: "before the build",
-      trino: "before the build",
-      presto: "before the build",
-      mysql: "before the build",
-      sqlserver: "before the build",
-      unknown_dialect: "before the build",
    },
    materializeRefusedWithoutName: {
       duckdb: false,

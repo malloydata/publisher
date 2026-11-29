@@ -80,7 +80,6 @@ describe("DuckDB conformance", () => {
       await duck.runSQL(`CREATE TABLE stage AS SELECT 2 AS v`);
       // Publisher's swap text, failing at its rename after the drop ran.
       const failing = transactionalSwapSql("duckdb", {
-         before: [],
          quotedPhysical: `"phys"`,
          quotedStaging: `"no_such_stage"`,
          renameTarget: `"phys"`,
@@ -89,7 +88,6 @@ describe("DuckDB conformance", () => {
       await duck.runSQL(failing.rollback!);
       const keptOnFailure = await exists("phys");
       const swap = transactionalSwapSql("duckdb", {
-         before: [],
          quotedPhysical: `"phys"`,
          quotedStaging: `"stage"`,
          renameTarget: `"phys"`,
