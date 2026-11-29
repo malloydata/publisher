@@ -28,6 +28,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { pathToFileURL } from "url";
 import { Model } from "./model";
+import { recordModelCapabilities } from "../test_helpers/string_capability";
 import type { Binding } from "./materialization/domain/binding";
 import { installSettings } from "../test_helpers/settings_env";
 import { QueryPrivileges } from "./model_query_request";
@@ -35,15 +36,10 @@ import { QueryPrivileges } from "./model_query_request";
 /** Puts back the settings the current test installed. */
 let restoreSettings: (() => void) | undefined;
 
-/**
- * Install PERSIST_STORAGE_MODE=`mode` for this test, before its model is built;
- * every other setting is at its default.
- */
-function setStorageMode(mode: string): void {
+/** Install the default settings for this test, before its model is built. */
+function useDefaultSettings(): void {
    restoreSettings?.();
-   restoreSettings = installSettings({
-      env: { PERSIST_STORAGE_MODE: mode },
-   }).restore;
+   restoreSettings = installSettings({}).restore;
 }
 
 afterEach(() => {
@@ -135,6 +131,7 @@ async function buildModel(src: string = MODEL_SRC): Promise<Model> {
    serveConfig.wrapConnections(() => new FixedConnectionMap(connMap, "duckdb"));
    model.setServeDestinationConfig(() => serveConfig);
    model.setServedCopyContext(dir, connMap);
+   await recordModelCapabilities(model);
    return model;
 }
 
@@ -159,7 +156,7 @@ describe("storage= serve routing with joins and views (end-to-end)", () => {
    });
 
    it("serves a join query from the materialized tables when both sources are bound", async () => {
-      setStorageMode("on");
+      useDefaultSettings();
       const model = await buildModel();
       model.setServeBindings([ORDERS_BINDING, REGIONS_BINDING]);
       const row = await runRow<{ region_name: string }>(model, JOIN_QUERY);
@@ -167,7 +164,7 @@ describe("storage= serve routing with joins and views (end-to-end)", () => {
    });
 
    it("records the classified fields of a query it serves from storage", async () => {
-      setStorageMode("on");
+      useDefaultSettings();
       const model = await buildModel(
          MODEL_SRC.replace(
             "  measure: total",
@@ -188,7 +185,7 @@ describe("storage= serve routing with joins and views (end-to-end)", () => {
    });
 
    it("serves a named view (grouping by a joined field) from the materialized tables", async () => {
-      setStorageMode("on");
+      useDefaultSettings();
       const model = await buildModel();
       model.setServeBindings([ORDERS_BINDING, REGIONS_BINDING]);
       const row = await runRow<{ region_name: string; total: number }>(
@@ -200,7 +197,7 @@ describe("storage= serve routing with joins and views (end-to-end)", () => {
    });
 
    it("falls back to live when the joined source is not materialized (the gate)", async () => {
-      setStorageMode("on");
+      useDefaultSettings();
       const model = await buildModel();
       // Only `orders` is bound; the join to `regions` is not carried, so a query
       // traversing it cannot compile against the serve shape → live.
@@ -211,7 +208,7 @@ describe("storage= serve routing with joins and views (end-to-end)", () => {
    });
 
    it("a view that reaches a non-materialized join does not disable base serving (escalation)", async () => {
-      setStorageMode("on");
+      useDefaultSettings();
       const model = await buildModel();
       // Only `orders` bound: the join is gated out, so the emitted `by_region`
       // view references an absent join and the RICH shape fails to compile. The
@@ -224,15 +221,6 @@ describe("storage= serve routing with joins and views (end-to-end)", () => {
       );
       expect(
          (await runRow<{ region_name: string }>(model, VIEW_QUERY)).region_name,
-      ).toBe("LIVE");
-   });
-
-   it("mode=off serves live even with both bindings present", async () => {
-      setStorageMode("off");
-      const model = await buildModel();
-      model.setServeBindings([ORDERS_BINDING, REGIONS_BINDING]);
-      expect(
-         (await runRow<{ region_name: string }>(model, JOIN_QUERY)).region_name,
       ).toBe("LIVE");
    });
 });
@@ -267,6 +255,7 @@ async function buildGatedModel(): Promise<Model> {
    serveConfig.wrapConnections(() => new FixedConnectionMap(connMap, "duckdb"));
    model.setServeDestinationConfig(() => serveConfig);
    model.setServedCopyContext(dir, connMap);
+   await recordModelCapabilities(model);
    model.setServeBindings([ORDERS_BINDING, REGIONS_BINDING]);
    return model;
 }
@@ -286,7 +275,7 @@ async function runGivens(
 
 describe("storage= serve routing with a caller join to a row-gated source", () => {
    it("serves the ungated run target alone from storage (control)", async () => {
-      setStorageMode("on");
+      useDefaultSettings();
       const model = await buildGatedModel();
       const row = await runGivens(
          model,
@@ -296,7 +285,7 @@ describe("storage= serve routing with a caller join to a row-gated source", () =
    });
 
    it("serves an author join into the row-gated source from storage", async () => {
-      setStorageMode("on");
+      useDefaultSettings();
       const model = await buildGatedModel();
       const row = await runGivens(
          model,
@@ -307,7 +296,7 @@ describe("storage= serve routing with a caller join to a row-gated source", () =
    });
 
    it("runs live when the request joins the row-gated source itself", async () => {
-      setStorageMode("on");
+      useDefaultSettings();
       const model = await buildGatedModel();
       const row = await runGivens(
          model,

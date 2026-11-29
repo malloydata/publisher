@@ -1,0 +1,15 @@
+{
+  "rollups": [],
+  "refused": [],
+  "gate": [
+    "m.malloy: #(rollup) on measure \"total\" of source \"orders\" has a grain=[…] that names nothing, or holds something other than quoted dimension names. [rollup-invalid]"
+  ],
+  "findings": [
+    {
+      "code": "rollup-invalid",
+      "subject": "orders.total",
+      "tier": "malformed",
+      "message": "#(rollup) on measure \"total\" of source \"orders\" has a grain=[…] that names nothing, or holds something other than quoted dimension names"
+    }
+  ]
+}

@@ -15,20 +15,27 @@
  */
 
 import { MalloyError } from "@malloydata/malloy";
+import * as path from "path";
+import { packageRelativeSourceID } from "../text/read_text";
 import {
    BadRequestError,
    ChainedShapeNotCarriedError,
    ChainedUpstreamMissingError,
    ConnectionAuthError,
    ConnectionError,
+   ContainerNotFoundError,
    DestinationNotFoundError,
    MaterializationEligibilityError,
    ModelCompilationError,
    UnconfiguredConnectionError,
-   WarehouseRecomputeRefusedError,
+   ContractCaptureFailedError,
+   SchemaIncompatibleError,
+   UpstreamContractInsufficientError,
+   UpstreamContractUnreadError,
 } from "../../../errors";
 import {
    causeChain,
+   hasDeterministicMarker,
    isConnectionFailure,
    isCredentialRejection,
 } from "../../../driver_errors";
@@ -36,9 +43,9 @@ import { errMessage } from "../../../utils";
 import {
    HostSuppliedWrongTierError,
    strictMissSourceId,
-} from "./materialization_run_support";
+} from "./build_upstreams";
 import { InlinedJoinNotUniqueError } from "./inline_uniqueness";
-import type { SourceFailure } from "../domain/types";
+import type { RefusedSource, SourceFailure } from "../domain/types";
 
 /**
  * Whether retrying one source's failed build could succeed, as reported on
@@ -66,26 +73,12 @@ import type { SourceFailure } from "../domain/types";
  */
 export type BuildRetryable = boolean | undefined;
 
-// Lower-cased substrings of a message that mark a failure as deterministic.
-// Checked before the transient markers, so a defect whose message echoes SQL
-// mentioning, say, a `timeout` column is still read as the defect it is.
-const DETERMINISTIC_MARKERS: readonly string[] = [
-   // Malloy and SQL compile defects.
-   "failed to compile",
-   "compilation error",
-   "syntax error",
-   "parser error",
-   // Postgres data exceptions (SQLSTATE class 22) by their own wording, for
-   // a build that carries the message without the code (a DuckDB passthrough
-   // of a Postgres query).
-   "invalid input syntax for type",
-   "division by zero",
-   "numeric field overflow",
-   "value too long for type",
-   // A grant the connection lacks; no retry acquires it.
-   "permission denied",
-   "access denied",
-];
+// The deterministic phrases (hasDeterministicMarker, shared with a package
+// load's busy-database check) are read before the transient markers, so a
+// defect whose message echoes SQL mentioning, say, a `timeout` column is still
+// read as the defect it is. Never read for a failure that carries a SQLSTATE:
+// the code decides, so a transient one whose message echoes SQL mentioning
+// these is not settled.
 
 // Lower-cased substrings of a message that mark a failure as transient.
 const TRANSIENT_MARKERS: readonly string[] = [
@@ -139,11 +132,14 @@ const TRANSIENT_CODES_IN_MESSAGES: readonly string[] = [
 const DETERMINISTIC_SQLSTATE = /^(22|42)[0-9A-Z]{3}$/;
 
 /**
- * The SQLSTATEs in those classes left unclassified, as the rest of this file
- * leaves them: a missing table or column (Postgres 42P01, 42703; Snowflake
- * 42S02, 42S22), since an upstream reclaimed mid-build reads the same as a
- * model defect, and a privilege the connection lacks (42501), which a grant
- * can restore between attempts.
+ * The SQLSTATEs in those classes not read as a statement wrong in itself: a
+ * missing table or column (Postgres 42P01, 42703; Snowflake 42S02, 42S22),
+ * left unclassified, since an upstream reclaimed mid-build reads the same as
+ * a model defect; and a privilege the connection lacks (42501). A Postgres
+ * 42501 is deterministic all the same ({@link isPostgresPrivilegeRefusal}):
+ * no retry acquires the grant, and once it is granted a rebuild succeeds,
+ * as a BigQuery read refused for want of a permission is settled until a
+ * grant and a rebuild. A Snowflake 42501 stays unclassified.
  */
 const UNCLASSIFIED_SQLSTATES: ReadonlySet<string> = new Set([
    "42P01",
@@ -167,7 +163,9 @@ const BIGQUERY_DETERMINISTIC_REASONS: ReadonlySet<string> = new Set([
 
 /**
  * A BigQuery message for a missing table or column, which `invalidQuery` also
- * carries: left unclassified, as a Postgres or Snowflake one is.
+ * carries: left unclassified, as a Postgres or Snowflake one is. A missing
+ * dataset for the table a build writes never reaches here: the build checks
+ * its container first (`ContainerNotFoundError`, deterministic).
  */
 const BIGQUERY_MISSING_NAME = /unrecognized name|not found:/i;
 
@@ -215,6 +213,38 @@ function isDeterministicWarehouseError(err: unknown): boolean {
    return false;
 }
 
+/** A Postgres SQLSTATE: five characters, digits and capitals, with a digit. */
+const SQLSTATE_SHAPE = /^(?=[0-9A-Z]*[0-9])[0-9A-Z]{5}$/;
+
+/**
+ * The SQLSTATE `err` or a cause carries (Postgres's `code`, Snowflake's
+ * `sqlState`), or undefined. When present it decides over the message's
+ * deterministic markers, which a message that echoes SQL ("… syntax error
+ * …" in a quoted literal) could otherwise trip on a transient code.
+ */
+function sqlStateOf(err: unknown): string | undefined {
+   for (const e of causeChain(err)) {
+      const { code, sqlState } = e as Error & {
+         code?: unknown;
+         sqlState?: unknown;
+      };
+      for (const value of [sqlState, code]) {
+         if (typeof value === "string" && SQLSTATE_SHAPE.test(value)) {
+            return value;
+         }
+      }
+   }
+   return undefined;
+}
+
+/** Whether `err` is Postgres refusing a privilege (SQLSTATE 42501 in `code`). */
+function isPostgresPrivilegeRefusal(err: unknown): boolean {
+   for (const e of causeChain(err)) {
+      if ((e as Error & { code?: unknown }).code === "42501") return true;
+   }
+   return false;
+}
+
 /**
  * Whether `err` is the refusal of a build whose persisted upstream no
  * manifest holds: the chained `storage=` refusal, or Malloy's strict manifest
@@ -237,9 +267,15 @@ export function classifyBuildError(err: unknown): BuildRetryable {
    // The host supplied an upstream at the wrong tier: the same instructions
    // fail the same way, so the host must change them.
    if (err instanceof HostSuppliedWrongTierError) return false;
-   // The instructions refused the only build there is (warehouseReach:
-   // refuse): the same instructions refuse it again.
-   if (err instanceof WarehouseRecomputeRefusedError) return false;
+   // A table's contract did not read back: a retry reads it again.
+   if (err instanceof ContractCaptureFailedError) return true;
+   // The plan was stale: the package derives it again, and a retry builds
+   // or the plan refuses.
+   if (err instanceof SchemaIncompatibleError) return true;
+   // Its upstreams, once rebuilt (`staleUpstreams`), let it build.
+   if (err instanceof UpstreamContractInsufficientError) return true;
+   // Its upstreams, rebuilt (`staleUpstreams`), read the catalog again.
+   if (err instanceof UpstreamContractUnreadError) return true;
    // An upstream no manifest holds: unclassified on its own (see above).
    if (isUpstreamMissingError(err)) return undefined;
    // A property of the model, the package or the environment's configuration.
@@ -252,7 +288,8 @@ export function classifyBuildError(err: unknown): BuildRetryable {
       err instanceof BadRequestError ||
       err instanceof ConnectionAuthError ||
       err instanceof UnconfiguredConnectionError ||
-      err instanceof DestinationNotFoundError
+      err instanceof DestinationNotFoundError ||
+      err instanceof ContainerNotFoundError
    ) {
       return false;
    }
@@ -266,11 +303,16 @@ export function classifyBuildError(err: unknown): BuildRetryable {
    for (const e of causeChain(err)) {
       if (e.name === "AbortError") return true;
    }
-   // The warehouse's own code for a statement wrong in itself.
+   // The warehouse's own code for a statement wrong in itself, or for a
+   // privilege the connection lacks.
    if (isDeterministicWarehouseError(err)) return false;
+   if (isPostgresPrivilegeRefusal(err)) return false;
 
    const message = errMessage(err).toLowerCase();
-   if (DETERMINISTIC_MARKERS.some((m) => message.includes(m))) return false;
+   // A SQLSTATE the warehouse sent decides over the message's wording.
+   if (sqlStateOf(err) === undefined && hasDeterministicMarker(message)) {
+      return false;
+   }
    if (TRANSIENT_MARKERS.some((m) => message.includes(m))) return true;
    // A driver that folds the system code into its message ("connect
    // ECONNREFUSED 10.0.0.1:5432") rather than setting `code`.
@@ -296,9 +338,7 @@ export interface FailedUpstream {
  * unclassified otherwise. Its reason then names the upstream's own failure,
  * so the dependent does not read as a mere absence.
  *
- * Any other error is the source's own (for instance a non-strict build that
- * recomputed the failed upstream from raw and then failed itself), so it is
- * classified on its own.
+ * Any other error is the source's own, so it is classified on its own.
  */
 export function classifySourceFailure(
    err: unknown,
@@ -313,6 +353,110 @@ export function classifySourceFailure(
       .join("; ");
    return { retryable, upstreamDetail };
 }
+
+/**
+ * The file a source id (`name@<model>`) names, as an author reads it: its
+ * path in the package, directories kept, never the server's path to it. A
+ * file URL inside `packagePath` reads relative to it; a relative id as it
+ * is; any other URL by its last path segment.
+ */
+function modelLabelOf(
+   sourceID: string,
+   packagePath: string | undefined,
+): string | undefined {
+   const at = sourceID.indexOf("@");
+   if (at < 0) return undefined;
+   const model = sourceID.slice(at + 1);
+   if (!model) return undefined;
+   if (!model.includes("://")) return model;
+   if (packagePath !== undefined) {
+      const relative = packageRelativeSourceID(packagePath, sourceID);
+      const file = relative.slice(relative.indexOf("@") + 1);
+      if (
+         relative !== sourceID &&
+         file &&
+         !file.startsWith("../") &&
+         !path.isAbsolute(file)
+      ) {
+         return file;
+      }
+   }
+   try {
+      const segments = new URL(model).pathname.split("/").filter(Boolean);
+      return segments.length > 0
+         ? decodeURIComponent(segments[segments.length - 1])
+         : undefined;
+   } catch {
+      return undefined;
+   }
+}
+
+/**
+ * The reason a build refused by Malloy's strict manifest miss records, in the
+ * author's terms rather than the compiler's ("Persisted source 'x@m.malloy'
+ * not found in manifest (buildId: …)"): the upstream by name and file, and
+ * either the build error it failed with in this run or that it has no table
+ * the build can read. Undefined for any other error, which keeps its own message.
+ */
+export function strictMissReason(
+   sourceName: string,
+   err: unknown,
+   failedUpstreams: readonly FailedUpstream[],
+   options: {
+      /** Malloy's message, as redacted for the record; the error's own by default. */
+      message?: string;
+      /** The package root, which the upstream's file is named relative to. */
+      packagePath?: string;
+   } = {},
+): string | undefined {
+   const message =
+      options.message ?? String((err as { message?: unknown } | null)?.message);
+   const miss = strictMissSourceId(err);
+   if (miss === undefined) return undefined;
+   const prefix = `Failed to materialize source '${sourceName}': `;
+   const label = miss.sourceID
+      ? modelLabelOf(miss.sourceID, options.packagePath)
+      : undefined;
+   const named = (name: string) =>
+      `its persisted upstream '${name}'${label ? ` (${label})` : ""}`;
+   // What Malloy adds after its miss, kept: the per-value hint of a source
+   // split by givens, and the manifest's load error on the lines after.
+   const perValue = message.includes(GIVENS_MISS_HINT)
+      ? ` ${GIVENS_MISS_HINT}`
+      : "";
+   const newline = message.indexOf("\n");
+   const loadError =
+      newline >= 0 ? message.slice(newline + 1).trim() : undefined;
+   const tail =
+      perValue +
+      (loadError ? ` The build manifest failed to load: ${loadError}` : "");
+   if (failedUpstreams.length > 0) {
+      return (
+         prefix +
+         failedUpstreams
+            .map(
+               (u) =>
+                  `${named(u.name)} failed to build in this run: ${u.reason}`,
+            )
+            .join("; ") +
+         (tail ? `.${tail}` : "")
+      );
+   }
+   const upstream = miss.sourceID
+      ? named(miss.sourceID.split("@")[0])
+      : "a persisted upstream it reads";
+   const why = perValue
+      ? `${upstream} has no table this build can read.${tail}`
+      : `${upstream} has no table this build can read (it is not built ` +
+        `yet, or was supplied where this build cannot read it), and a build ` +
+        `never recomputes a persisted upstream from its definition` +
+        (tail ? `.${tail}` : "");
+   return prefix + why;
+}
+
+/** Malloy's strict miss hint for a source whose tables are split by givens. */
+const GIVENS_MISS_HINT =
+   "This source reads givens, and no table was built for the given values this query supplies.";
 
 /**
  * The upstream sources of `sourceID` that failed earlier in this run: the
@@ -380,6 +524,8 @@ export class BuildRunFailedError extends Error {
    readonly retryable: BuildRetryable;
    /** Each source's own failure, by sourceEntityId ({@link withFailedRunManifest}). */
    runFailures?: Record<string, SourceFailure>;
+   /** The refused sources `runFailures` does not report, by sourceID. */
+   runRefused?: Record<string, RefusedSource>;
 
    constructor(message: string, retryable: BuildRetryable) {
       super(message);
@@ -395,8 +541,14 @@ export class BuildRunFailedError extends Error {
  * or binds it, since every reader that binds or reuses a run counts
  * MANIFEST_FILE_READY runs only.
  */
-export interface FailedRunManifest {
+interface FailedRunManifest {
    failures: Record<string, SourceFailure>;
+   /**
+    * Refused sources `failures` does not report (one beside another
+    * source's failure on its address), by sourceID: recorded as the run's
+    * `metadata.refusedSources`, as a committed run records them.
+    */
+   refusedSources?: Record<string, RefusedSource>;
 }
 
 /** An error a run that built nothing throws, which carries its failures. */
@@ -415,6 +567,11 @@ export function withFailedRunManifest<E extends CarriesRunFailures>(
    manifest: FailedRunManifest,
 ): E {
    err.runFailures = manifest.failures;
+   if (manifest.refusedSources && Object.keys(manifest.refusedSources).length) {
+      err.runRefused = manifest.refusedSources;
+   } else {
+      delete err.runRefused;
+   }
    return err;
 }
 
@@ -425,7 +582,14 @@ export function failedRunManifestOf(
    if (!carriesRunFailures(err) || err.runFailures === undefined) {
       return undefined;
    }
-   return { failures: err.runFailures as Record<string, SourceFailure> };
+   return {
+      failures: err.runFailures as Record<string, SourceFailure>,
+      ...(err.runRefused
+         ? {
+              refusedSources: err.runRefused as Record<string, RefusedSource>,
+           }
+         : {}),
+   };
 }
 
 /** Whether retrying a whole run that threw `err` could succeed. */

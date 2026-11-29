@@ -3,11 +3,16 @@
     "buildErrors": {},
     "built": [
       {
+        "name": "month",
+        "tier": "database"
+      },
+      {
         "name": "order",
         "tier": "database"
       }
     ],
     "verdicts": [
+      "month:serves",
       "order:serves"
     ],
     "warnings": []
@@ -71,7 +76,16 @@
             "tableId": "ddeab0253bd9657798b023c29fabb35badff349b5ffe3f3fd2e14f144ba0e635"
           }
         ],
-        "notConsidered": [],
+        "notConsidered": [
+          {
+            "built": true,
+            "kind": "materialized",
+            "origin": "persist",
+            "relationship": "sibling",
+            "sourceName": "month",
+            "tableId": "b1c24636d6f3b6c816d73f62633897d22a6daddc3b0713245fb2a83c0861cb48"
+          }
+        ],
         "query": {
           "filteredBy": [],
           "groupedBy": [
@@ -86,8 +100,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "ddeab0253bd9657798b023c29fabb35badff349b5ffe3f3fd2e14f144ba0e635",
+          "tableSql": "sha256:885ea137eeefa624",
           "tier": "database",
           "via": "served_copy"
         },
@@ -96,7 +113,7 @@
       "query": "reserved-word fields",
       "servedBy": "materialized",
       "servedFrom": "database",
-      "switch": "off"
+      "switch": "on"
     },
     {
       "access": {
@@ -104,19 +121,15 @@
         "fieldsRead": [
           {
             "classifications": [],
-            "path": "count"
-          },
-          {
-            "classifications": [],
             "path": "group"
           },
           {
             "classifications": [],
-            "path": "order"
+            "path": "month"
           },
           {
             "classifications": [],
-            "path": "select"
+            "path": "total"
           }
         ],
         "fieldsReadComplete": true,
@@ -129,56 +142,163 @@
         "shape": {
           "complete": true,
           "dimensions": [
-            "order",
-            "select"
+            "group",
+            "month"
           ],
           "filteredDimensions": [],
           "filters": [],
-          "key": "8b4b7d98270a9d71",
+          "key": "2aefd4d19bb42175",
           "kind": "reduce",
           "measures": [
-            "aggregate:sum(count)",
-            "group"
+            "aggregate:sum(total)"
           ],
-          "source": "order",
+          "source": "month",
           "stages": 1
         },
-        "source": "order"
+        "source": "month"
       },
       "equalToLive": true,
-      "malloy": "run: `order` -> { group_by: `select`, `order`; aggregate: c is `count`.sum(), `group` }",
+      "malloy": "run: `month` -> { group_by: `month`, `group`; aggregate: t is total.sum(); order_by: `month`, `group` }",
       "path": {
         "considered": [
           {
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "tableId": "b1c24636d6f3b6c816d73f62633897d22a6daddc3b0713245fb2a83c0861cb48"
+          }
+        ],
+        "notConsidered": [
+          {
+            "built": true,
+            "kind": "materialized",
+            "origin": "persist",
+            "relationship": "sibling",
+            "sourceName": "order",
             "tableId": "ddeab0253bd9657798b023c29fabb35badff349b5ffe3f3fd2e14f144ba0e635"
           }
         ],
-        "notConsidered": [],
         "query": {
           "filteredBy": [],
           "groupedBy": [
-            "select",
-            "order"
-          ],
-          "measures": [
-            "count",
+            "month",
             "group"
           ],
-          "sourceName": "order"
+          "measures": [
+            "total"
+          ],
+          "sourceName": "month"
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
-          "tableId": "ddeab0253bd9657798b023c29fabb35badff349b5ffe3f3fd2e14f144ba0e635",
+          "tableId": "b1c24636d6f3b6c816d73f62633897d22a6daddc3b0713245fb2a83c0861cb48",
+          "tableSql": "sha256:c485da0858c8b4fe",
           "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
-      "query": "reserved-word fields",
+      "query": "stored columns named month and group",
+      "servedBy": "materialized",
+      "servedFrom": "database",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "group"
+          },
+          {
+            "classifications": [],
+            "path": "month"
+          },
+          {
+            "classifications": [],
+            "path": "total"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "group"
+          ],
+          "filteredDimensions": [
+            "group",
+            "month"
+          ],
+          "filters": [
+            "and(>(month,?),!=(group,?))"
+          ],
+          "key": "0712bbd93cc1a0f3",
+          "kind": "reduce",
+          "measures": [
+            "aggregate:sum(total)"
+          ],
+          "source": "month",
+          "stages": 1
+        },
+        "source": "month"
+      },
+      "equalToLive": true,
+      "malloy": "run: `month` -> { where: `month` > 0 and `group` != 'none'; group_by: `group`; aggregate: t is total.sum() }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "persist",
+            "outcome": "used",
+            "tableId": "b1c24636d6f3b6c816d73f62633897d22a6daddc3b0713245fb2a83c0861cb48"
+          }
+        ],
+        "notConsidered": [
+          {
+            "built": true,
+            "kind": "materialized",
+            "origin": "persist",
+            "relationship": "sibling",
+            "sourceName": "order",
+            "tableId": "ddeab0253bd9657798b023c29fabb35badff349b5ffe3f3fd2e14f144ba0e635"
+          }
+        ],
+        "query": {
+          "filteredBy": [
+            "month",
+            "group"
+          ],
+          "groupedBy": [
+            "group"
+          ],
+          "measures": [
+            "total"
+          ],
+          "sourceName": "month"
+        },
+        "servedBy": {
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "persist",
+          "tableId": "b1c24636d6f3b6c816d73f62633897d22a6daddc3b0713245fb2a83c0861cb48",
+          "tableSql": "sha256:92dc3791ffe9183a",
+          "tier": "database",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "a filter on the stored month and group columns",
       "servedBy": "materialized",
       "servedFrom": "database",
       "switch": "on"

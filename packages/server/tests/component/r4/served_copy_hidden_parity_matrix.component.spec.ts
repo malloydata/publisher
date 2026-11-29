@@ -37,7 +37,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -731,7 +730,6 @@ const scenarios: HiddenScenario[] = [
 for (const scenario of scenarios) {
    describe(scenario.title, () => {
       let fixture: R4Fixture;
-      useMaterializationOn();
       beforeAll(async () => {
          fixture = await buildScenario({
             files: scenario.files,
@@ -814,7 +812,6 @@ source: private_join is duckdb.table('orders') extend {
    /** The joined values a refusal must never carry. */
    const JOINED = /acme-east|globex-west|East|West/;
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": inlineModel },

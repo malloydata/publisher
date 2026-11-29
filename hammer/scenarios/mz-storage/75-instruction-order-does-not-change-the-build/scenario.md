@@ -32,8 +32,6 @@ one that never got far enough to matter.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.iob_orders
 
 | order_id:int | order_date:date | amount:num |
@@ -61,7 +59,7 @@ source: rollup is daily -> {
 }
 ```
 
-## Build (orchestrated, strict, pkg=iob)
+## Build (orchestrated, pkg=iob)
 
 The dependent is listed FIRST. `daily` must still be built before `rollup` reads
 it, which is only true if the build orders by the graph.

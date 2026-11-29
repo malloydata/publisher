@@ -11,8 +11,7 @@
  * tenants' rows for either caller. The build now fails instead
  * (`run/postgres_numeric_precision.spec.ts`); this spec pins the second layer:
  * whatever wrote it, a table whose gate column is stored as a float is never
- * read past the gate. The answer is live's, under G3 and with the
- * gated-sources switch on.
+ * read past the gate. The answer is live's, under G3.
  *
  * The inexact table is made here as such a build left it: the exact column
  * altered to DOUBLE in the destination and bound with that type. A control
@@ -273,14 +272,6 @@ function difference(live: Outcome, served: Outcome): string | undefined {
    return rowDifference(live.answer.rows, served.answer.rows);
 }
 
-const MODES: [string, Record<string, string>][] = [
-   ["G3 (gated sources off)", { PUBLISHER_MATERIALIZE_GATED_SOURCES: "false" }],
-   [
-      "the gated-sources switch on",
-      { PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" },
-   ],
-];
-
 describe("L2: a gate over a column stored inexactly is never read from the table", () => {
    let restore: () => void;
    let loader: Awaited<ReturnType<typeof loadFixture>>;
@@ -289,13 +280,7 @@ describe("L2: a gate over a column stored inexactly is never read from the table
    const key = (malloy: string, caller: string) => `${malloy}\u0000${caller}`;
 
    beforeAll(async () => {
-      restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-         },
-      }).restore;
+      restore = installSettings({ env: {} }).restore;
       await freshLoadPool();
       loader = await loadFixture({ "m.malloy": MODEL });
       for (const q of QUERIES) {
@@ -319,10 +304,25 @@ describe("L2: a gate over a column stored inexactly is never read from the table
          entry.schema = (entry.schema as { name: string; type: string }[]).map(
             (c) => (c.name === "acct" ? { ...c, type: "DOUBLE" } : c),
          );
+         // And its contract, as that build recorded the column it wrote, so
+         // the bind's contract check finds the table as it was built.
+         const contract = entry.contract as
+            | { columns?: { name: string; nativeType: string }[] }
+            | undefined;
+         if (contract?.columns) {
+            entry.contract = {
+               ...contract,
+               columns: contract.columns.map((c) =>
+                  c.name === "acct"
+                     ? { ...c, nativeType: "DOUBLE", gateExact: false }
+                     : c,
+               ),
+            };
+         }
       }
       // A database table altered in its warehouse after the build.
       const warehouse = (await loader.pkg.getMalloyConnection(
-         "duckdb",
+         loader.origin,
       )) as unknown as { runSQL(sql: string): Promise<unknown> };
       for (const name of DB_DRIFTED) {
          await warehouse.runSQL(
@@ -358,7 +358,7 @@ describe("L2: a gate over a column stored inexactly is never read from the table
       // A stored source whose query reads a given is never built.
       expect(built.filter((b) => b.startsWith(`${REFUSED}:`))).toEqual([]);
       const warehouse = (await loader.pkg.getMalloyConnection(
-         "duckdb",
+         loader.origin,
       )) as unknown as {
          runSQL(sql: string): Promise<{ rows: Record<string, unknown>[] }>;
       };
@@ -370,74 +370,62 @@ describe("L2: a gate over a column stored inexactly is never read from the table
       }
    });
 
-   for (const [mode, env] of MODES) {
-      describe(mode, () => {
-         const served = new Map<string, Outcome[]>();
-         beforeAll(async () => {
-            const { restore: undo } = installSettings({
-               env: {
-                  PERSIST_STORAGE_MODE: "on",
-                  PUBLISHER_MATERIALIZE: "true",
-                  ...env,
-               },
-            });
-            try {
-               for (const q of QUERIES) {
-                  for (const caller of ORDER) {
-                     const outcomes = served.get(key(q.malloy, caller)) ?? [];
-                     outcomes.push(
-                        await fixture.run(
-                           "m.malloy",
-                           q.malloy,
-                           CALLERS[caller],
-                        ),
-                     );
-                     served.set(key(q.malloy, caller), outcomes);
-                  }
+   describe("served under G3", () => {
+      const served = new Map<string, Outcome[]>();
+      beforeAll(async () => {
+         const { restore: undo } = installSettings({ env: {} });
+         try {
+            for (const q of QUERIES) {
+               for (const caller of ORDER) {
+                  const outcomes = served.get(key(q.malloy, caller)) ?? [];
+                  outcomes.push(
+                     await fixture.run("m.malloy", q.malloy, CALLERS[caller]),
+                  );
+                  served.set(key(q.malloy, caller), outcomes);
                }
-            } finally {
-               undo();
             }
-         }, 600_000);
-
-         for (const q of QUERIES) {
-            it(`${q.malloy}: every caller gets live's answer`, () => {
-               for (const caller of Object.keys(CALLERS)) {
-                  const want = live.get(key(q.malloy, caller))!;
-                  for (const got of served.get(key(q.malloy, caller)) ?? []) {
-                     const diff = difference(want, got);
-                     expect(
-                        diff,
-                        `${caller}: ${diff ?? ""}\n${show(got)}`,
-                     ).toBeUndefined();
-                  }
-               }
-            });
-            // A join to the stored base is held to live's rows above; where
-            // it is answered from depends on the switch, not on this rule.
-            if (q.source === "via_join" || q.source === "wd_join") continue;
-            const goesLive =
-               INEXACT.includes(q.source) ||
-               OVER_INEXACT.includes(q.source) ||
-               DB_DRIFTED.includes(q.source) ||
-               SCOPED_AT_READ.includes(q.source) ||
-               q.source === REFUSED ||
-               q.source === "sh_gated";
-            it(`${q.malloy}: is answered from ${goesLive ? "live" : "the table"}`, () => {
-               const got = served.get(key(q.malloy, "the ...992 caller"))![0];
-               expect("answer" in got).toBe(true);
-               if (!("answer" in got)) return;
-               if (goesLive) {
-                  expect(got.answer.servedBy).toBe("live");
-                  if (q.source === "acct_db_open") {
-                     expect(got.answer.servedSkip?.reason).toBe("NOT_SERVED");
-                  }
-               } else {
-                  expect(got.answer.via).toBe("served_copy");
-                  expect(got.answer.servedFrom).toBe("storage");
-               }
-            });
+         } finally {
+            undo();
          }
-      });
-   }
+      }, 600_000);
+
+      for (const q of QUERIES) {
+         it(`${q.malloy}: every caller gets live's answer`, () => {
+            for (const caller of Object.keys(CALLERS)) {
+               const want = live.get(key(q.malloy, caller))!;
+               for (const got of served.get(key(q.malloy, caller)) ?? []) {
+                  const diff = difference(want, got);
+                  expect(
+                     diff,
+                     `${caller}: ${diff ?? ""}\n${show(got)}`,
+                  ).toBeUndefined();
+               }
+            }
+         });
+         // A join to the stored base is held to live's rows above; where
+         // it is answered from is not this rule's.
+         if (q.source === "via_join" || q.source === "wd_join") continue;
+         const goesLive =
+            INEXACT.includes(q.source) ||
+            OVER_INEXACT.includes(q.source) ||
+            DB_DRIFTED.includes(q.source) ||
+            SCOPED_AT_READ.includes(q.source) ||
+            q.source === REFUSED ||
+            q.source === "sh_gated";
+         it(`${q.malloy}: is answered from ${goesLive ? "live" : "the table"}`, () => {
+            const got = served.get(key(q.malloy, "the ...992 caller"))![0];
+            expect("answer" in got).toBe(true);
+            if (!("answer" in got)) return;
+            if (goesLive) {
+               expect(got.answer.servedBy).toBe("live");
+               if (q.source === "acct_db_open") {
+                  expect(got.answer.servedSkip?.reason).toBe("NOT_SERVED");
+               }
+            } else {
+               expect(got.answer.via).toBe("served_copy");
+               expect(got.answer.servedFrom).toBe("storage");
+            }
+         });
+      }
+   });
 });

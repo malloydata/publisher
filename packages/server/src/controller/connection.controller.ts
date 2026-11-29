@@ -28,6 +28,8 @@ import {
    TableNotFoundError,
    UnconfiguredConnectionError,
 } from "../errors";
+import { errorCodeOf } from "../error_code";
+import { bigIntReplacer } from "../json_utils";
 import { recordQueryCapExceeded } from "../query_cap_metrics";
 import { logger } from "../logger";
 import { assertSafePackageName } from "../path_safety";
@@ -39,14 +41,48 @@ import {
 } from "../service/access_record";
 import { testConnectionConfig } from "../service/connection";
 import {
+   connectionDialectOf,
+   registeredConnectionType,
+} from "../service/dialects";
+import {
    toPublicConnection,
    toPublicConnections,
 } from "../service/connection_public_view";
-import { validateDuckdbApiSurface } from "../service/connection_config";
+import {
+   validateConnectionSqlFields,
+   validateDuckdbApiSurface,
+} from "../service/connection_config";
+import { managedSchemas } from "../service/connection_type";
+import {
+   managedCatalogMessage,
+   managedCatalogRefusal,
+   managedTablePathRefusal,
+   withoutCatalogSuggestions,
+} from "../service/managed_catalog_scope";
 import { assertSingleSelect } from "../service/single_select";
+import {
+   meterStatement,
+   responseBytes,
+   usageCatalog,
+   type PendingStatementUsage,
+} from "../service/statement_usage";
 import { ConnectionService } from "../service/connection_service";
 import {
+   type ColumnCollations,
+   readColumnCollations,
+   readTableStats,
+   statsCountRows,
+} from "../service/materialization";
+import type { ForwardedCollations } from "../service/dialects/types";
+import {
+   foldedTablePathParts,
+   quotePathParts,
+   tablePathParts,
+} from "../service/quoting";
+import {
    columnsOfSchema,
+   forwardedTableCollations,
+   forwardedTableStats,
    getSchemasForConnection,
    listTablesForSchema,
    validateAzureUrl,
@@ -61,6 +97,7 @@ import {
    type QueryMetadata,
 } from "../service/query_metadata";
 import type { Environment } from "../service/environment";
+import type { QuerySlotHandle } from "../query_concurrency";
 import type { ConnectionAdmin } from "../service/environment_ports";
 import { isStreamingConnection, streamSqlWithBudget } from "../stream_helpers";
 import {
@@ -76,6 +113,7 @@ type ApiTable = components["schemas"]["Table"];
 type ApiQueryData = components["schemas"]["QueryData"];
 type ApiTemporaryTable = components["schemas"]["TemporaryTable"];
 type ApiSchema = components["schemas"]["Schema"];
+type ApiTableStats = components["schemas"]["TableStats"];
 
 function validateAzureAttachedDatabases(connectionConfig: ApiConnection): void {
    if (connectionConfig.type !== "duckdb") return;
@@ -237,6 +275,54 @@ function sqlRunFailure(
 }
 
 /**
+ * Refuse raw SQL on a managed connection that names anything outside the
+ * schemas it may read (managed_catalog_scope.ts), before it runs.
+ */
+async function assertManagedCatalogScope(
+   connectionName: string,
+   sqlStatement: string,
+   schemas: ReadonlySet<string>,
+): Promise<void> {
+   const refused = await managedCatalogRefusal(
+      sqlStatement,
+      connectionName,
+      schemas,
+   );
+   if (refused) {
+      throw new BadRequestError(
+         managedCatalogMessage("Raw SQL", connectionName, refused),
+      );
+   }
+}
+
+/**
+ * Refuse a metadata read on a managed connection of a table outside the
+ * schemas it may read, as its `.table()` read is refused
+ * (managed_catalog_scope.ts): the path checked is the one read, its parts
+ * folded and re-quoted as the read re-quotes them.
+ */
+async function assertManagedTableScope(
+   connectionName: string,
+   tablePath: string,
+   dialect: string,
+   schemas: ReadonlySet<string>,
+): Promise<void> {
+   const parts = foldedTablePathParts(tablePath, dialect);
+   const refused = parts
+      ? await managedTablePathRefusal(
+           quotePathParts(parts, dialect),
+           connectionName,
+           schemas,
+        )
+      : "a table path it cannot read";
+   if (refused) {
+      throw new BadRequestError(
+         managedCatalogMessage("A table read", connectionName, refused),
+      );
+   }
+}
+
+/**
  * `refusal` marked managed when its URL lies under a data path `environment`
  * configures (StorageAccessDeniedError.managed).
  */
@@ -265,20 +351,6 @@ async function withDatabaseAccessClassified<T>(
    }
 }
 
-const CONNECTION_TYPES = new Set<string>([
-   "postgres",
-   "bigquery",
-   "snowflake",
-   "trino",
-   "databricks",
-   "mysql",
-   "sqlserver",
-   "duckdb",
-   "motherduck",
-   "ducklake",
-   "publisher",
-]);
-
 const connectionOperations = lazyCounter(
    "publisher_connection_operations_total",
    "Connection create/update/delete/test requests. Labels: operation ('create'|'update'|'delete'|'test'), type (the connection type, 'unknown' when absent or unrecognised), outcome ('success'|'failed'|'refused'). 'failed' is a test that ran and could not connect; 'refused' threw (a 4xx or 5xx).",
@@ -299,10 +371,7 @@ async function metered<T>(
 ): Promise<T> {
    const label = {
       operation,
-      type:
-         typeof type === "string" && CONNECTION_TYPES.has(type)
-            ? type
-            : "unknown",
+      type: registeredConnectionType(type) ?? "unknown",
    };
    const startedAt = performance.now();
    const record = (outcome: string) => {
@@ -321,6 +390,131 @@ async function metered<T>(
       record("refused");
       throw error;
    }
+}
+
+/**
+ * A table path on a DuckLake connection under its catalog (the connection's
+ * name), as `getTable` and the metadata operations read it; any other
+ * connection's path as it is. db-publisher sends `tablePath.split('.')[0]`
+ * as the schema, so `table('t')` arrives as schema `t`, which reads the
+ * catalog's default schema; a `schema.table` path gains the catalog; a path
+ * of three or more parts, or one already under the catalog, is kept. Parts
+ * are counted as `dialect` parses them, so a quoted part holding a dot is
+ * one part.
+ */
+function catalogTablePath(
+   connection: ApiConnection,
+   connectionName: string,
+   schemaName: string,
+   tablePath: string,
+   dialect: string,
+): string {
+   if (connection.type !== "ducklake") return tablePath;
+   const parsed = tablePathParts(tablePath, dialect);
+   const parts = parsed?.length ?? tablePath.split(".").length;
+   if (parts === 1) {
+      return schemaName === tablePath
+         ? `${connectionName}.${tablePath}`
+         : `${connectionName}.${schemaName}.${tablePath}`;
+   }
+   const underCatalog =
+      tablePath.startsWith(connectionName) || parsed?.[0] === connectionName;
+   return parts === 2 && !underCatalog
+      ? `${connectionName}.${tablePath}`
+      : tablePath;
+}
+
+/**
+ * The path a metadata operation reads: a DuckLake table under its catalog
+ * ({@link catalogTablePath}); elsewhere a bare name qualified by
+ * `schemaName`, as the listing qualifies it, and any other path as it is.
+ */
+function metadataTablePath(
+   connection: ApiConnection,
+   connectionName: string,
+   schemaName: string,
+   tablePath: string,
+   dialect: string,
+): string {
+   const catalogued = catalogTablePath(
+      connection,
+      connectionName,
+      schemaName,
+      tablePath,
+      dialect,
+   );
+   if (catalogued !== tablePath) return catalogued;
+   const parts = tablePathParts(tablePath, dialect) ?? [tablePath];
+   return parts.length === 1 ? `${schemaName}.${tablePath}` : tablePath;
+}
+
+/** The extra parts a table read may include (its `include` query parameter). */
+export const TABLE_INCLUDES = ["collations"] as const;
+export type TableInclude = (typeof TABLE_INCLUDES)[number];
+
+/** The column of `columns` named `name`: exactly, else the one that matches it case-blind. */
+function columnNamed<C extends { name: string }>(
+   columns: readonly C[],
+   name: string,
+): C | undefined {
+   const exact = columns.find((c) => c.name === name);
+   if (exact) return exact;
+   const folded = columns.filter(
+      (c) => c.name.toLowerCase() === name.toLowerCase(),
+   );
+   return folded.length === 1 ? folded[0] : undefined;
+}
+
+/**
+ * `table` with a collation read merged in: each column the read names gains
+ * its `nativeType` and, where read, `collation` (and `storedAsDouble`); a
+ * record's members, which the read does not name, gain neither. The table
+ * gains `method`, `asOf`, and `defaultCollation` or `collationUnsupported`.
+ */
+function mergedCollations(
+   table: ApiTable,
+   read: ColumnCollations | ForwardedCollations,
+): ApiTable {
+   const readColumns = read.columns ?? [];
+   return {
+      ...table,
+      columns: (table.columns ?? []).map((c) => {
+         const own = c.name ? columnNamed(readColumns, c.name) : undefined;
+         if (!own) return c;
+         return {
+            ...c,
+            nativeType: own.nativeType,
+            ...(own.collation !== undefined
+               ? { collation: own.collation }
+               : {}),
+            ...(own.storedAsDouble ? { storedAsDouble: true } : {}),
+         };
+      }),
+      method: read.method,
+      asOf: read.asOf,
+      ...(read.collationUnsupported !== undefined
+         ? { collationUnsupported: read.collationUnsupported }
+         : { defaultCollation: read.defaultCollation ?? null }),
+   };
+}
+
+/** How a caller asks for a metadata operation, beyond the table it names. */
+export interface TableMetadataOptions {
+   /**
+    * False: a connection whose stats are counted (DuckDB) answers
+    * `unsupported` rather than count. The REST route counts; the MCP table
+    * tier does not.
+    */
+   countRows?: boolean;
+   /** Who asked, for the access record a counted stats answer writes. */
+   identity?: AccessIdentity;
+   /** Aborted when the caller goes away. */
+   signal?: AbortSignal;
+   /**
+    * Takes the query slot a stats read holds while it runs (the REST route's
+    * pool), throwing at the cap.
+    */
+   admit?: () => QuerySlotHandle;
 }
 
 export class ConnectionController {
@@ -349,6 +543,20 @@ export class ConnectionController {
       return environment.getApiConnection(connectionName);
    }
 
+   /** A managed connection's DuckLake catalog, for its usage records. */
+   private managedCatalog(
+      environment: Environment,
+      connectionName: string,
+   ): string | undefined {
+      try {
+         return usageCatalog(
+            this.getApiConnectionForLookup(environment, connectionName),
+         );
+      } catch {
+         return undefined;
+      }
+   }
+
    /**
     * Whether caller SQL on this connection runs only as a single SELECT, and
     * why: a managed DuckLake connection, or a locked-down DuckDB connection
@@ -373,7 +581,7 @@ export class ConnectionController {
          if (error instanceof ConnectionNotFoundError) return undefined;
          throw error;
       }
-      return type === "duckdb" || type === "ducklake" || type === "motherduck"
+      return connectionDialectOf(type)?.lockedDown === true
          ? "locked-down DuckDB connection"
          : undefined;
    }
@@ -396,6 +604,17 @@ export class ConnectionController {
          if (error instanceof ConnectionNotFoundError) return false;
          throw error;
       }
+   }
+
+   /** The schemas raw SQL on a managed connection may name (managed_catalog_scope.ts). */
+   private configuredManagedSchemas(
+      environment: Environment,
+      connectionName: string,
+   ): ReadonlySet<string> {
+      return managedSchemas(
+         this.getApiConnectionForLookup(environment, connectionName)
+            .ducklakeConnection?.readableSchemas,
+      );
    }
 
    /**
@@ -724,6 +943,13 @@ export class ConnectionController {
       if (singleSelect) {
          await assertSingleSelect(connectionName, sqlStatement, singleSelect);
       }
+      if (singleSelect === "managed database") {
+         await assertManagedCatalogScope(
+            connectionName,
+            sqlStatement,
+            this.configuredManagedSchemas(environment, connectionName),
+         );
+      }
 
       const malloyConnection = await this.getMalloyConnection(
          environmentName,
@@ -759,7 +985,62 @@ export class ConnectionController {
       }
    }
 
+   /**
+    * A table and its columns. With `include` naming `collations`, each
+    * column also carries its native type and collation and the table its
+    * default collation ({@link withCollations}); without it, the table
+    * exactly as read, with no further catalog read.
+    */
    public async getTable(
+      environmentName: string,
+      connectionName: string,
+      schemaName: string,
+      tablePath: string,
+      packageName?: string,
+      versionId: VersionRef = VersionRef.LATEST,
+      options: { include?: ReadonlySet<TableInclude> } = {},
+   ): Promise<ApiTable> {
+      const table = await this.readTable(
+         environmentName,
+         connectionName,
+         schemaName,
+         tablePath,
+         packageName,
+         versionId,
+      );
+      if (!options.include?.has("collations")) return table;
+      const environment = await this.environmentStore.getEnvironment(
+         parseEnvironmentName(environmentName),
+         false,
+      );
+      const connection = this.getApiConnectionForLookup(
+         environment,
+         connectionName,
+      );
+      const malloyConnection = await this.getMalloyConnection(
+         environmentName,
+         connectionName,
+         packageName,
+         versionId,
+      );
+      return this.withCollations(table, {
+         environment,
+         connection,
+         connectionName,
+         schemaName,
+         // The path the table was read on.
+         tablePath: catalogTablePath(
+            connection,
+            connectionName,
+            schemaName,
+            tablePath,
+            malloyConnection.dialectName,
+         ),
+         malloyConnection,
+      });
+   }
+
+   private async readTable(
       environmentName: string,
       connectionName: string,
       schemaName: string,
@@ -782,22 +1063,13 @@ export class ConnectionController {
          connectionName,
       );
 
-      if (connection.type === "ducklake") {
-         if (tablePath.split(".").length === 1) {
-            // db-publisher sends `tablePath.split('.')[0]` as the schema, so `table('t')` arrives as schema `t`.
-            tablePath =
-               schemaName === tablePath
-                  ? `${connectionName}.${tablePath}`
-                  : `${connectionName}.${schemaName}.${tablePath}`;
-         } else if (
-            tablePath.split(".").length === 2 &&
-            !tablePath.startsWith(connectionName)
-         ) {
-            // tablePath is schemaName.tableName but missing connection prefix
-            tablePath = `${connectionName}.${tablePath}`;
-         }
-         // If tablePath already has 3+ parts or starts with connection name, use as-is
-      }
+      tablePath = catalogTablePath(
+         connection,
+         connectionName,
+         schemaName,
+         tablePath,
+         malloyConnection.dialectName,
+      );
 
       if (connection.type === "duckdb") {
          const attachedDbs =
@@ -847,6 +1119,194 @@ export class ConnectionController {
       }
 
       return this.fetchTable(malloyConnection, tableKey, tablePath);
+   }
+
+   /**
+    * A table's row count, bytes and last modification, admitted like a
+    * query: forwarded by a `publisher` proxy connection to its remote,
+    * answered by any other from Publisher's own catalog reads
+    * (materialization/run/table_metadata_read.ts) over the table's path, a
+    * bare name qualified by `schemaName` as the listing qualifies it. On a
+    * managed connection the path is held to the schemas it may read, as the
+    * table's own read is, before anything runs; the read holds a DuckDB path
+    * to the locked gate's refusal and to the relations the catalog lists. It
+    * runs under the query timeout, holding a query slot (`options.admit`).
+    * Never a row; on a connection whose stats count (DuckDB), the count reads
+    * the table, so that answer writes an access record, `ungated` as raw
+    * SQL's does. A DuckLake connection reads only its catalog's metadata
+    * tables, so it writes no access record; it holds a slot like the rest.
+    */
+   public async getTableStats(
+      environmentName: string,
+      connectionName: string,
+      schemaName: string,
+      tablePath: string,
+      packageName?: string,
+      versionId: VersionRef = VersionRef.LATEST,
+      options: TableMetadataOptions = {},
+   ): Promise<ApiTableStats> {
+      const environment = await this.environmentStore.getEnvironment(
+         parseEnvironmentName(environmentName),
+         false,
+      );
+      environment.assertCanAdmitQuery();
+      const connection = this.getApiConnectionForLookup(
+         environment,
+         connectionName,
+      );
+      // Held from here, once the connection is known, for every connection:
+      // a DuckLake catalog read runs no query on the lake, but it loads the
+      // metadata database every reader and writer of the lake shares.
+      const slot = options.admit?.();
+      try {
+         const forwarded = await withDatabaseAccessClassified(() =>
+            forwardedTableStats(connection, schemaName, tablePath),
+         );
+         if (forwarded) return forwarded;
+         const malloyConnection = await this.getMalloyConnection(
+            environmentName,
+            connectionName,
+            packageName,
+            versionId,
+         );
+         const dialect = malloyConnection.dialectName;
+         const resolved = metadataTablePath(
+            connection,
+            connectionName,
+            schemaName,
+            tablePath,
+            dialect,
+         );
+         await this.assertManagedScopeOf(
+            environment,
+            connectionName,
+            resolved,
+            dialect,
+         );
+         const read = () =>
+            runWithQueryTimeout(
+               (signal) =>
+                  withDatabaseAccessClassified(() =>
+                     readTableStats({
+                        connection: malloyConnection,
+                        connectionType: connection.type,
+                        tablePath: resolved,
+                        signal,
+                        ...(options.countRows === false
+                           ? { countRows: false }
+                           : {}),
+                        ducklakeMetadataSchema:
+                           connection.ducklakeConnection?.catalog
+                              ?.metadataSchema,
+                     }),
+                  ),
+               getQueryTimeoutMs(),
+               options.signal,
+            );
+         if (
+            options.countRows === false ||
+            !statsCountRows(dialect, connection.type)
+         ) {
+            return await read();
+         }
+         return await withAccessRecord(
+            {
+               environment: environmentName,
+               package: packageName ?? "",
+               connection: connectionName,
+               adHoc: true,
+               decision: "ungated",
+               ...options.identity,
+            },
+            options.signal,
+            read,
+         );
+      } finally {
+         slot?.release();
+      }
+   }
+
+   /** On a managed connection, refuse `tablePath` outside the schemas it may read. */
+   private async assertManagedScopeOf(
+      environment: Environment,
+      connectionName: string,
+      tablePath: string,
+      dialect: string,
+   ): Promise<void> {
+      if (!this.isManagedConnection(environment, connectionName)) return;
+      await assertManagedTableScope(
+         connectionName,
+         tablePath,
+         dialect,
+         this.configuredManagedSchemas(environment, connectionName),
+      );
+   }
+
+   /**
+    * `table` with its columns' native types and collations and its default
+    * collation (`include=collations`), read after the table itself, on the
+    * path it was read on: a `publisher` proxy reads its remote's table with
+    * the same parameter; any other connection is first held to the managed
+    * scope and then read from its own catalog (the read holds a DuckDB path
+    * to the locked gate's refusal and to the relations the catalog lists).
+    * A read that cannot answer, is refused or fails sets
+    * `collationUnsupported`, by a reason a caller may see; the table still
+    * answers.
+    */
+   private async withCollations(
+      table: ApiTable,
+      target: {
+         environment: Environment;
+         connection: ApiConnection;
+         connectionName: string;
+         schemaName: string;
+         tablePath: string;
+         malloyConnection: Connection;
+      },
+   ): Promise<ApiTable> {
+      const { environment, connection, connectionName, malloyConnection } =
+         target;
+      let read: ColumnCollations | ForwardedCollations;
+      try {
+         read =
+            (await forwardedTableCollations(
+               connection,
+               target.schemaName,
+               target.tablePath,
+            )) ??
+            (await (async () => {
+               await this.assertManagedScopeOf(
+                  environment,
+                  connectionName,
+                  target.tablePath,
+                  malloyConnection.dialectName,
+               );
+               return readColumnCollations({
+                  connection: malloyConnection,
+                  connectionType: connection.type,
+                  tablePath: target.tablePath,
+               });
+            })());
+      } catch (error) {
+         const callerSafe =
+            error instanceof BadRequestError ||
+            error instanceof TableNotFoundError;
+         if (!callerSafe) {
+            logger.warn("column collations did not read", {
+               code: errorCodeOf(error),
+            });
+         }
+         read = {
+            method: "catalog",
+            asOf: new Date().toISOString(),
+            collationUnsupported: callerSafe
+               ? withoutCatalogSuggestions((error as Error).message).split(
+                    "\n",
+                 )[0]
+               : "The catalog's collation read failed",
+         };
+      }
+      return mergedCollations(table, read);
    }
 
    /**
@@ -930,9 +1390,50 @@ export class ConnectionController {
          environmentForAdmission,
          connectionName,
       );
+      // Metering is keyed on `managed`, not on running as a single SELECT: a
+      // locked-down DuckDB connection is the deployment's own and no meter's.
+      const managed = singleSelect === "managed database";
       if (singleSelect) {
          await assertSingleSelect(connectionName, sqlStatement, singleSelect);
       }
+      if (managed) {
+         await assertManagedCatalogScope(
+            connectionName,
+            sqlStatement,
+            this.configuredManagedSchemas(
+               environmentForAdmission,
+               connectionName,
+            ),
+         );
+      }
+      // A managed connection is metered (statement_usage.ts): the statement
+      // that runs below emits one usage record, whether it answers or fails.
+      // One refused above, or by a check before the run, never ran and emits
+      // none. A statement that answered emits it once its response is
+      // serialized, with the response's size; the finally below covers a
+      // response that never is (the row cap refused it).
+      let pending: PendingStatementUsage | undefined;
+      const metered = async <T extends { rows: unknown[] }>(
+         run: () => Promise<T>,
+      ): Promise<T> => {
+         if (!managed) return run();
+         const { result, usage } = await meterStatement(
+            {
+               environment: environmentName,
+               connection: connectionName,
+               surface: "sql",
+               package: packageName,
+               catalog: this.managedCatalog(
+                  environmentForAdmission,
+                  connectionName,
+               ),
+            },
+            run,
+            (answered) => answered.rows.length,
+         );
+         pending = usage;
+         return result;
+      };
 
       const malloyConnection = await this.getMalloyConnection(
          environmentName,
@@ -1026,29 +1527,54 @@ export class ConnectionController {
       //
       // runWithQueryTimeout turns a hung query into a 504, and its signal is
       // passed as abortSignal so the driver call is actually cancelled.
-      if (isStreamingConnection(malloyConnection)) {
-         const streamed = await runWithQueryTimeout(async (signal) => {
+      try {
+         if (isStreamingConnection(malloyConnection)) {
+            const streamed = await runWithQueryTimeout(async (signal) => {
+               const optionsWithSignal: RunSQLOptions = {
+                  ...runSQLOptions,
+                  abortSignal: signal,
+               };
+               try {
+                  return await metered(() =>
+                     streamSqlWithBudget(
+                        malloyConnection,
+                        sqlStatement,
+                        optionsWithSignal,
+                        { maxRows, maxBytes },
+                     ),
+                  );
+               } catch (error) {
+                  // Already classified, with a message written for the caller.
+                  if (
+                     error instanceof PayloadTooLargeError ||
+                     error instanceof ConnectionError
+                  )
+                     throw error;
+                  // If the timer fired, runWithQueryTimeout replaces this with
+                  // a QueryTimeoutError, so this matters only for real driver
+                  // failures.
+                  throw sqlRunFailure(
+                     error,
+                     connectionName,
+                     environmentForAdmission,
+                  );
+               }
+            }, getQueryTimeoutMs());
+            const data = JSON.stringify(streamed, bigIntReplacer);
+            pending?.emit(responseBytes(data));
+            return { data, queryCorrelationId };
+         }
+
+         const result = await runWithQueryTimeout(async (signal) => {
             const optionsWithSignal: RunSQLOptions = {
                ...runSQLOptions,
                abortSignal: signal,
             };
             try {
-               return await streamSqlWithBudget(
-                  malloyConnection,
-                  sqlStatement,
-                  optionsWithSignal,
-                  { maxRows, maxBytes },
+               return await metered(() =>
+                  malloyConnection.runSQL(sqlStatement, optionsWithSignal),
                );
             } catch (error) {
-               // Already classified, with a message written for the caller.
-               if (
-                  error instanceof PayloadTooLargeError ||
-                  error instanceof ConnectionError
-               )
-                  throw error;
-               // If the timer fired, runWithQueryTimeout replaces this with
-               // a QueryTimeoutError, so this matters only for real driver
-               // failures.
                throw sqlRunFailure(
                   error,
                   connectionName,
@@ -1056,34 +1582,22 @@ export class ConnectionController {
                );
             }
          }, getQueryTimeoutMs());
-         return { data: JSON.stringify(streamed), queryCorrelationId };
-      }
 
-      const result = await runWithQueryTimeout(async (signal) => {
-         const optionsWithSignal: RunSQLOptions = {
-            ...runSQLOptions,
-            abortSignal: signal,
-         };
-         try {
-            return await malloyConnection.runSQL(
-               sqlStatement,
-               optionsWithSignal,
+         if (maxRows > 0 && result.rows.length > maxRows) {
+            // Counted on the buffered path too, so the metric covers every
+            // connector, not just streaming ones.
+            recordQueryCapExceeded("rows", "connection_sql");
+            throw new PayloadTooLargeError(
+               `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_MAX_QUERY_ROWS.`,
             );
-         } catch (error) {
-            throw sqlRunFailure(error, connectionName, environmentForAdmission);
          }
-      }, getQueryTimeoutMs());
 
-      if (maxRows > 0 && result.rows.length > maxRows) {
-         // Counted on the buffered path too, so the metric covers every
-         // connector, not just streaming ones.
-         recordQueryCapExceeded("rows", "connection_sql");
-         throw new PayloadTooLargeError(
-            `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_MAX_QUERY_ROWS.`,
-         );
+         const data = JSON.stringify(result, bigIntReplacer);
+         pending?.emit(responseBytes(data));
+         return { data, queryCorrelationId };
+      } finally {
+         pending?.emit();
       }
-
-      return { data: JSON.stringify(result), queryCorrelationId };
    }
 
    /** Raw SQL like {@link getConnectionQueryData}, so it is recorded as ungated too. */
@@ -1239,11 +1753,19 @@ export class ConnectionController {
       // is a 400 rather than a failed test. Other types accept any name; an
       // empty name falls through to the service's missing-name failure.
       if (
-         (connectionConfig.type === "duckdb" ||
-            connectionConfig.type === "ducklake") &&
+         connectionDialectOf(connectionConfig.type)?.fileNamed === true &&
          connectionConfig.name
       ) {
          assertSafePackageName(connectionConfig.name);
+      }
+
+      // An attached database's name becomes a DuckDB alias and its S3 region
+      // a secret literal: either off its documented pattern is a 400, before
+      // any ATTACH is tried.
+      try {
+         validateConnectionSqlFields(connectionConfig);
+      } catch (error) {
+         throw new BadRequestError((error as Error).message);
       }
 
       try {

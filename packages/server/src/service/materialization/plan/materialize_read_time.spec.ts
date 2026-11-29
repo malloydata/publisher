@@ -516,7 +516,7 @@ source: orders is dated extend { where: t >= now - 30 days }
             // The address reads the switch when it is computed, so each is
             // computed under its own setting.
             const addressUnder = async (env: Record<string, string>) => {
-               settings({ PERSIST_STORAGE_MODE: "on", ...env });
+               settings({ ...env });
                const { c } = await packages.plan(ORDERS);
                const g = generated(c);
                return {
@@ -668,7 +668,10 @@ source: parent is raw extend { where: org_id = $ORG_ID }
 source: child is parent extend { dimension: tag is 'x' }
 `);
             expect(materializePlanNamed(c, "child")).toBeUndefined();
-            expect(notBuiltMessage(c, "child")).toContain(MOVE_WHERE);
+            // Never over the raw chain: its rows depend on the caller.
+            expect(notBuiltMessage(c, "child")).toContain(
+               "one shared table cannot serve every caller",
+            );
             const parent = materializePlanNamed(c, "parent");
             expect(parent?.readTimeTerms?.map((t) => t.code)).toEqual([
                "org_id = $ORG_ID",

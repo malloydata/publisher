@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -17,7 +16,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "daily@<hammer>/sbh/sbh.malloy": "persist",
       "rollup@<hammer>/sbh/sbh.malloy": "persist"
@@ -87,6 +85,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.sbh_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "7c769a2988ad1793356217858a2327168a9e194d6910cc598174fc4ce0273b93",
         "sourceID": "daily@<hammer>/sbh/sbh.malloy",
@@ -111,6 +115,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.sbh_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "c632e21d38920afa8a6eca2dfc9c690dd369087a28e1c7d670f80bb4b1a33148",
         "sourceID": "rollup@<hammer>/sbh/sbh.malloy",

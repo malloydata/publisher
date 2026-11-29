@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # Tutorial: materialize a source into DuckLake and serve it back
 
-Malloy Publisher can materialize a `#@ persist` source into a **store you choose**
+Malloy Publisher can materialize a `#(materialize)` source into a **store you choose**
 — a registered DuckLake storage destination — instead of the source's own
 warehouse, and then serve queries against that source **straight from the
 materialized table**, cross-dialect, with no changes to your model. The query
@@ -15,11 +15,13 @@ materialized table instead of re-scanning the warehouse.
 This walkthrough takes you end to end on your own machine: register a warehouse
 source and a DuckLake you create, materialize a rollup into it, and query it —
 watching each step through the server's status and logs. It also shows the
-`PERSIST_STORAGE_MODE` deployment switch and the safety behaviors (fallback,
-eligibility refusals) so you can see exactly what the feature does and doesn't
-do. Every step here was run against a real server; the outputs shown are real.
+safety behaviors (fallback, eligibility refusals) so you can see exactly what the feature does and doesn't
+do. The outputs shown were captured from a real server running this walkthrough
+with v1's `#@ persist` spelling; the `#(materialize)` spelling shown in its place
+was checked by planning it, not re-run. Message wording and some identifiers can
+differ between releases.
 
-> **Terminology.** `storage=` is the authoring keyword on the persist
+> **Terminology.** `storage=` is the authoring keyword on the `#(materialize)`
 > annotation. The default (no `storage=`) is a **database** materialization: the
 > source materializes into and serves from its own warehouse, unchanged. This
 > tutorial is about **external** materialization — materialize into a _separate_
@@ -44,7 +46,7 @@ do. Every step here was run against a real server; the outputs shown are real.
   inlining on materialization writes, so data always lands as Parquet in the
   data directory, not inside the catalog database.)
 - A tiny package with a rollup source `daily_orders` annotated
-  `#@ persist name="daily_orders" storage=lake`.
+  `#(materialize) name="daily_orders" storage="lake"`.
 
 One Postgres container does double duty: it holds the source `orders` table
 **and** the DuckLake catalog (two separate databases).
@@ -87,13 +89,13 @@ mkdir -p /tmp/publisher-tutorial-lake     # local DuckLake data directory
 
 ---
 
-## 2. Start the server (feature off — the safe default)
+## 2. Start the server
 
-`PERSIST_STORAGE_MODE` is off by default. We'll turn it up in stages; changing
-it means restarting the server (it's read at startup).
+`storage=` is always honored: a `storage=` source is built into its destination
+and served from it, with no deployment switch to set.
 
 ```bash
-PERSIST_STORAGE_MODE=off bun run start        # REST :4000, MCP :4040
+bun run start        # REST :4000, MCP :4040
 curl -s http://localhost:4000/api/v0/status | jq -r .operationalState   # -> "serving"
 ```
 
@@ -180,13 +182,11 @@ cat > "$ENVDIR/persist-tutorial/publisher.json" <<'JSON'
 JSON
 
 cat > "$ENVDIR/persist-tutorial/orders.malloy" <<'MALLOY'
-##! experimental.persistence
-
 source: orders is orders_pg.table('public.orders')
 
 // A daily rollup, materialized into the `lake` DuckLake and served from there.
 // `name=` is the logical table name; `storage=` picks the destination.
-#@ persist name="daily_orders" storage=lake
+#(materialize) name="daily_orders" storage="lake"
 source: daily_orders is orders -> {
   group_by: order_date
   aggregate:
@@ -199,52 +199,29 @@ MALLOY
 # compiles; the destination is resolved at build and serve time, not at compile.
 curl -s -X POST http://localhost:4000/api/v0/environments/examples/packages \
   -H 'content-type: application/json' -d '{"name":"persist-tutorial"}' \
-  | jq '{name, warnings}'
+  | jq '{name}'
 
 # The persist plan the load derived.
 curl -s http://localhost:4000/api/v0/environments/examples/packages/persist-tutorial/build-plan \
   | jq '{sources: (.sources|keys|map(split("@")[0]))}'
 ```
 
-Because the server is in `off` mode, the persist plan compiles but the
-`storage=` annotation is reported as ignored:
-
-```json
-{
-  "name": "persist-tutorial",
-  "warnings": [
-    {
-      "model": "orders.malloy",
-      "target": "daily_orders",
-      "message": "declares storage=\"lake\" but PERSIST_STORAGE_MODE is off; the annotation is ignored and the source is served live from its own warehouse."
-    }
-  ]
-}
-```
+The persist plan lists the source:
 
 ```json
 { "sources": ["daily_orders"] }
 ```
 
-That's the kill switch working: with the feature off the package loads and
-serves normally — the `storage=` intent is reported, not acted on.
+Until a build writes its table, the source is served live from Postgres.
 
 > After editing a model later, re-read it without a restart with
 > `GET …/packages/persist-tutorial?reload=true`.
 
 ---
 
-## 5. Mode 1 — `write-only`: materialize and inspect the table
+## 5. Materialize and inspect the table
 
-Stop the server (Ctrl-C) and restart in `write-only`: the build runs (the rollup
-lands in DuckLake) but the serve path still runs live. Connections and the
-package persist across the restart.
-
-```bash
-PERSIST_STORAGE_MODE=write-only bun run start
-```
-
-Trigger an auto-run build (the publisher plans and builds every persist source):
+Trigger an auto-run build (the publisher plans and builds every materialized source):
 
 ```bash
 curl -s -X POST http://localhost:4000/api/v0/environments/examples/packages/persist-tutorial/materializations \
@@ -335,35 +312,12 @@ duckdb -c "
 # └────────────┴─────────────┴──────────────┘
 ```
 
-Now query the source through Publisher. In `write-only` it's still served
-**live** from Postgres (`/status` carries a `write-only` warning). Query results
-come back on the `result` field; with `compactJson:true` that field is a JSON
-string of row objects:
-
-```bash
-curl -s -X POST http://localhost:4000/api/v0/environments/examples/packages/persist-tutorial/models/orders.malloy/query \
-  -H 'content-type: application/json' \
-  -d '{ "query":"run: daily_orders -> { aggregate: t is total_amount.sum() }", "compactJson":true }' \
-  | jq -r '.result' | jq '.'
-# -> [ { "t": 375 } ]     (computed live in Postgres)
-```
-
 ---
 
-## 6. Mode 2 — `on`: serve from the materialized table
+## 6. Serve from the materialized table
 
-Restart in `on`, then rebuild so the running server binds the serve path:
-
-```bash
-PERSIST_STORAGE_MODE=on bun run start
-
-curl -s -X POST http://localhost:4000/api/v0/environments/examples/packages/persist-tutorial/materializations \
-  -H 'content-type: application/json' -d '{"forceRefresh": true}' >/dev/null
-# (wait for MANIFEST_FILE_READY as in step 5)
-```
-
-Confirm the source is bound for storage serve — the warning is gone from the
-package, and its serving state (`GET …/packages/{pkg}/status`) shows the routing
+The build in step 5 bound the serve path. Confirm the source is bound for
+storage serve — the package carries no warning, and its serving state (`GET …/packages/{pkg}/status`) shows the routing
 in `storageServeBindings`:
 
 ```bash
@@ -389,7 +343,9 @@ curl -s http://localhost:4000/api/v0/environments/examples/packages/persist-tuto
 The `tablePath` is the exact table the manifest recorded (your `name=`,
 destination-qualified) — the serve path binds to it directly.
 
-Query it — the answer now comes from the DuckLake table, served cross-dialect:
+Query the source through Publisher — the answer comes from the DuckLake table,
+served cross-dialect. Query results come back on the `result` field; with
+`compactJson:true` that field is a JSON string of row objects:
 
 ```bash
 curl -s -X POST http://localhost:4000/api/v0/environments/examples/packages/persist-tutorial/models/orders.malloy/query \
@@ -515,8 +471,8 @@ Each answer's path report says which happened: an answer read from the lake
 carries `servedBy` with `via: "served_copy"` and `servedFrom: "storage"`, and
 a live answer carries no `servedFrom`.
 
-Fallback means turning the feature on can never make a query wrong — at worst it
-serves live, exactly as it would with the feature off.
+Fallback means serving from storage can never make a query wrong — at worst it
+serves live, exactly as it would with no table built.
 
 ### Opting a reader out: `#@ -persist`
 
@@ -525,7 +481,7 @@ extension's own fields are computed over the stored rows. Annotate the extension
 with `#@ -persist` to force it live instead:
 
 ```malloy
-#@ persist name="daily_orders" storage=lake
+#(materialize) name="daily_orders" storage="lake"
 source: daily_orders is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -556,8 +512,8 @@ stored table.
 
 ### Joining and chaining sources
 
-**Joining non-persisted sources is the simple case.** A persist source whose
-query joins plain (non-persist) sources materializes the _joined result_ — the
+**Joining non-persisted sources is the simple case.** A materialized source whose
+query joins plain (non-materialized) sources materializes the _joined result_ — the
 join runs once, at build time, in the source warehouse, and only the result
 lands in storage. You do **not** persist the joined-in sources:
 
@@ -568,7 +524,7 @@ source: customers is orders_pg.table('public.customers') // NOT persisted
 source: orders_with_region is orders extend {
   join_one: c is customers on customer_id = c.customer_id
 }
-#@ persist name="orders_by_region" storage=lake   // only this is persisted
+#(materialize) name="orders_by_region" storage="lake"   // only this is materialized
 source: orders_by_region is orders_with_region -> {
   group_by: region is c.region
   aggregate: total_amount is amount.sum()
@@ -580,51 +536,56 @@ from storage; `orders`/`customers` are just its build-time inputs. (This assumes
 the joined sources share one connection — Malloy can't join across two warehouses
 in a single query, with or without `storage=`.)
 
-**Chaining persist sources works too.** A persist source can read _another_
-persist source:
+**Chaining materialized sources works too, through an extension.** A source that
+`extend`s a materialized source and declares its own `#(materialize)` gets a table
+of its own, built over its parent's stored table:
 
 ```malloy
-#@ persist name="daily_orders" storage=lake
-source: daily_orders is orders -> { group_by: order_date; aggregate: total_amount is amount.sum() }
+#(materialize) name="daily_orders" storage="lake"
+source: daily_orders is orders -> { group_by: order_date; aggregate: total_amount is amount.sum() } extend {
+  measure: amount_total is total_amount.sum()
+}
 
-#@ persist name="monthly_orders" storage=lake
-source: monthly_orders is daily_orders -> { group_by: order_month is order_date.month; aggregate: monthly_total is total_amount.sum() }
+#(materialize) name="recent_orders" storage="lake"
+source: recent_orders is daily_orders extend {
+  where: order_date >= @2024-02-01
+}
 ```
 
-Both materialize, and each serves from its own table. When the whole chain lands
-in the same destination, the downstream (`monthly_orders`) is built by **reading
-the upstream's materialized table** — `daily_orders`'s stored rows are rolled up
-in DuckDB, the upstream is never re-scanned from raw. This reuses the parent's
-work and makes the downstream **consistent by construction**: it is a pure
-function of the parent's stored rows, so a chain built in one package run cannot
-drift between levels.
+Planned, `recent_orders` depends on `daily_orders` and is built over its table
+(the build plan's `dependsOn` and the materialize plan's `buildsOver` both name
+`daily_orders`). When both land in the same destination, the build reads
+`daily_orders`'s stored rows in DuckDB and never re-scans the warehouse, so the
+child is **consistent by construction**: a pure function of the parent's stored
+rows.
 
-The downstream need not name the upstream directly. Non-persisted sources
-between them — a `select: *` wrapper, an `extend` that adds a dimension, a query
-over the upstream — are carried into the build, in dependency order and under
-the `##!` flags of the files that declare them, so the downstream still reads
-the upstream's stored table through them.
+A query-shaped `#(materialize)` source over another does **not** chain:
+`monthly_orders is daily_orders -> { group_by: order_month is order_date.month; … }`
+with `#(materialize) storage="lake"` plans with no dependency and is built from the
+warehouse, recomputing `daily_orders`'s query. To roll a stored source up without
+re-reading the warehouse, use `#(rollup)` on its measure
+([preaggregation.md](preaggregation.md)). Legacy `#@ persist` chains do link through
+a query: with `#@ persist storage="lake"` on both, `monthly_orders` depends on
+`daily_orders` and is built over its table, and non-persisted sources between them
+(a `select: *` wrapper, an `extend` that adds a dimension, a query over the
+upstream) are carried into the build.
 
-If the downstream can't be built that way — it reads the warehouse through a
-source between them (one that joins a live, non-materialized table), or it
-reaches a field defined on the parent that isn't a stored column — Publisher
-falls back to **recomputing the upstream from raw** (inlining it into the
-downstream's build query). That still produces a correct table, but two
-independently-timed builds can then drift; rebuild the whole package together
-(`forceRefresh`) to keep them aligned. Under `strictUpstreams` (orchestrated
-builds) only the first kind is recomputed, because no build over the stored
-tables exists for a source that reaches the warehouse (an orchestrator that
-must never read the warehouse sets `warehouseReach: refuse` in its build
-instructions, and the source fails instead, not retryable); everything else strict
-refuses, since recomputing it would rebuild a table the orchestrator meant to
-pin — an upstream the build neither materialized nor was handed by reference,
-one whose table lives in a _different_ destination, or a shape over stored
-upstreams the build could not carry. Each entry says which happened: `upstreamReuse` is `reused` when
-every persisted upstream was read from its table and `recomputed` when one was
-inlined, with `upstreamRecomputeReason` naming it. The
+If a chained build (an extension with its own `#(materialize)`, or a legacy
+`#@ persist` downstream) can't be built over the stored tables, it is **refused,
+never built by recomputing its upstreams from raw**, in every build. Where the plan
+can tell (it reads the warehouse through a source between them, its upstream lives
+in a _different_ destination, or it compares a string its upstream's table records
+as compared otherwise than live), it is refused when the package is planned,
+as `upstream_table_unusable`; what only a run finds (an upstream the build
+neither materialized nor was handed by reference, or a shape over stored
+upstreams the build could not carry) fails that build. The source answers live
+until it can be built. `strictUpstreams` is accepted and ignored, and
+`warehouseReach` is refused (400). A built entry says `upstreamReuse: reused`: every persisted
+upstream was read from its table (`recomputed` is retained for entries older
+releases wrote, and never written). The
 `publisher_storage_chained_build_total` counter (labeled `parent_reuse` /
-`inline_fallback` / `strict_shape_fallback` / `strict_refused`) reports which
-path each chained build took.
+`strict_refused` / `infra_failure`) reports which path each chained build
+took.
 
 ### Eligibility refusals (refused at build time)
 
@@ -654,11 +615,10 @@ Add the refused form and materialize it:
 
 ```bash
 cat > "$ENVDIR/persist-tutorial/givens.malloy" <<'MALLOY'
-##! experimental.persistence
 ##! experimental.givens
 given: region_filter :: string is 'US'
 source: orders_g is orders_pg.table('public.orders')
-#@ persist name="secret_rollup" storage=lake
+#(materialize) name="secret_rollup" storage="lake"
 source: secret_rollup is orders_g -> {
   where: region = $region_filter
   aggregate: total is amount.sum()
@@ -696,15 +656,15 @@ term where the build leaves it out, and the source materializes. Remove
 `givens.malloy` and reload to continue.
 
 The other refusal is an **unbound (free) parameter** — a source with a free
-parameter is a template with no single relation to freeze. Naming it in
+parameter is never stored, on any tier or mechanism, whether or not its rows
+read it. Naming it in
 `sourceNames` asks for exactly that table, so the run fails:
 
 ```bash
 cat > "$ENVDIR/persist-tutorial/paramtest.malloy" <<'MALLOY'
-##! experimental.persistence
 ##! experimental.parameters
 source: orders_p is orders_pg.table('public.orders')
-#@ persist name="param_rollup" storage=lake
+#(materialize) name="param_rollup" storage="lake"
 source: param_rollup(threshold::number) is orders_p -> { aggregate: total is amount.sum() }
 MALLOY
 curl -s "http://localhost:4000/api/v0/environments/examples/packages/persist-tutorial?reload=true" >/dev/null
@@ -718,7 +678,7 @@ curl -s http://localhost:4000/api/v0/environments/examples/packages/persist-tuto
 ```json
 {
   "status": "FAILED",
-  "error": "Source 'param_rollup' cannot be materialized into a storage destination: it has unbound parameter(s) 'threshold'. A source with a free parameter is a template instantiated per query, so there is no single relation to materialize. Bind the parameter to a constant, or drop 'storage=' to serve it live from the source warehouse."
+  "error": "'param_rollup' cannot be materialized: it declares unbound parameter(s) 'threshold'; a source with an unbound parameter is not stored. Bind it (`param_rollup(threshold is …)`) to store it. It serves live."
 }
 ```
 
@@ -784,9 +744,9 @@ Everything you need is on the package status and the logs:
   and this one while `PUBLISHER_PACKAGE_INLINE_FIELDS` is `on`, also carries it
   on `GET …/packages/{pkg}`.)
 - `GET …/packages/{pkg}` → `warnings`: a `{model, subject, message}` entry for
-  any `storage=` source not served from storage — mode `off` (ignored) or
-  `write-only` (built, served live). Empty when everything routes.
-- `GET …/packages/{pkg}/build-plan` → the persist sources the load planned.
+  any `storage=` source that cannot be served from storage, such as one naming a
+  destination the environment does not configure. Empty when everything routes.
+- `GET …/packages/{pkg}/build-plan` → the materialized sources the load planned.
 - `GET …/materializations/{id}` → run status and, on success, the manifest entry
   with `storageDestinationName` and the captured `schema`.
 - Server logs → `info` when a query serves from storage, and `info` when it
@@ -796,7 +756,7 @@ Everything you need is on the package status and the logs:
 - Metrics (OpenTelemetry, under the `publisher` meter):
   - `publisher_query_route_total{leg,outcome,reason}` — one count per serving
     leg the router considered for a query: `leg` is `view`, `query`, `rollup`,
-    `materialized` (the served copy, which reads both `storage=` and database
+    `served` (the served copy, which reads both `storage=` and database
     tables) or `live`; `outcome` is `used`, `skipped` or `fallback`; `reason` is
     `NONE` when used, else the path report's skip reason (`NOT_BUILT`,
     `NOT_SERVED`, `OPTED_OUT`, `MISSING_FIELD`, `SHAPE_MISMATCH`,
@@ -806,16 +766,14 @@ Everything you need is on the package status and the logs:
     reading it failed, so the caller still got a correct answer, from the
     warehouse, while the table is broken. `live` counts `used` whenever live
     answered a query that had a candidate. A query with no applicable leg
-    counts nothing, and a database `#@ persist` table that Malloy substitutes
+    counts nothing, and a database table that Malloy substitutes
     into a live run is not a routing decision, so it is not counted here (read
     `servedFrom: "database"` on the result, or the attribute below).
-  - `publisher_storage_chained_build_total{outcome=parent_reuse|inline_fallback|strict_shape_fallback|strict_refused|infra_failure}`
+  - `publisher_storage_chained_build_total{outcome=parent_reuse|strict_refused|infra_failure}`
     — for a chained source, whether it built by reading its parent's stored table
-    (`parent_reuse`) or fell back to recompute-from-raw (`inline_fallback`
-    non-strict, `strict_shape_fallback` under `strictUpstreams`, where only a
-    shape the destination cannot express is recomputed). `strict_refused` is an
-    upstream strict would not recompute, or a warehouse recompute that
-    `warehouseReach: refuse` refused. `infra_failure` is a destination that
+    (`parent_reuse`) or was refused because no build over its stored upstreams
+    exists (`strict_refused`); it never recomputes them from raw.
+    `infra_failure` is a destination that
     was unreachable, kept distinct from the shape limits so a store outage is not
     read as an un-carriable query.
   - `malloy_model_query_duration` carries `malloy.model.query.served_from`,
@@ -825,10 +783,9 @@ Everything you need is on the package status and the logs:
     as the route counter's `outcome="fallback"`). The attribute is absent for
     a query no table answered.
 
-`PERSIST_STORAGE_MODE` (`off` default | `write-only` | `on`) is read at startup;
-change it by restarting. It's a kill switch: moving it **down** never fails a
-loaded package — a `storage=` source just reverts to serving live and shows up
-as a warning.
+`PERSIST_STORAGE_MODE`, the former `off` / `write-only` / `on` switch, was
+removed: `storage=` is always honored, and a server that still sets the
+variable warns at startup that it is ignored.
 
 **Two deliberate defaults** for a shared/multitenant lake, both of which can be
 made configurable on request: materialized data is written as **Parquet**

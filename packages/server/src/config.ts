@@ -11,7 +11,6 @@ import {
    PUBLISHER_CONFIG_NAME,
 } from "./constants";
 import { logger } from "./logger";
-import type { GateSwitches } from "./service/materialization/domain/gate_policy";
 import { defaultOpenAiBaseUrl } from "./retrieval/llm/openai_compatible";
 import {
    describeSource,
@@ -29,7 +28,6 @@ import type {
    ProviderName,
 } from "./retrieval/llm/types";
 import {
-   DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES,
    loadedRetrievalConfig,
    parseRetrievalConfig,
    type RetrievalConfig,
@@ -40,7 +38,6 @@ import {
 // Re-exported: callers import these from here.
 export {
    DEFAULT_EMBEDDING_MIN_SIMILARITY,
-   DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES,
    parseRetrievalConfig,
    type RetrievalConfig,
 };
@@ -157,24 +154,11 @@ export type PublisherConfig = {
 };
 
 /**
- * `PUBLISHER_PACKAGE_VERSIONING`: `on` (the default) or `off`. A TRANSITION
- * flag, read from the environment only, and checked in one place: the publish
- * from a location. Off, that publish installs the package in place as before
- * versions; on, it publishes the version its publisher.json declares and
- * refuses a tree that declares none. The flag and the off branch go together,
- * once every deployment runs with it on.
- */
-export type PackageVersioningMode = "off" | "on";
-
-/**
  * `PUBLISHER_MODEL_PAGE`: which page the Console shows for a model, `explorer`
  * (the default) or `viewer`. Read from the environment only, and reported on
  * `/status` as `modelPage`, where the Console reads it; the Console keeps both
- * pages. The Explorer writes the queries it builds back to Malloy text through
- * `@malloydata/malloy-interfaces`, which puts a string value in unescaped
- * (`escapeString` is a TODO), so a drilled value holding a double quote
- * rewrites the query. `viewer` shows a page that builds no query, and takes
- * the Explorer out of the legacy notebook too.
+ * pages. `viewer` shows a page that builds no query, and takes the Explorer out
+ * of the legacy notebook too.
  */
 export type ModelPageMode = "explorer" | "viewer";
 
@@ -331,7 +315,18 @@ export const getDuckDBTempDirectory = (): string | undefined =>
  * sensible zero.
  */
 const DUCKDB_BYTE_SIZE =
-   /^(?!0+(\.0+)?\s*[A-Za-z])\d+(\.\d+)?\s*(B|KB|KIB|MB|MIB|GB|GIB|TB|TIB)$/i;
+   /^(?!0+(\.0+)?\s*[A-Za-z])(?<amount>\d+(\.\d+)?)\s*(?<unit>B|KB|KIB|MB|MIB|GB|GIB|TB|TIB)$/i;
+
+/** A size {@link DUCKDB_BYTE_SIZE} accepts, in bytes: `GB` is 1000^3 and `GiB` 1024^3, as DuckDB reads them. */
+export function duckDBByteSize(size: string): number {
+   const groups = DUCKDB_BYTE_SIZE.exec(size.trim())?.groups;
+   if (!groups) throw new Error(`Not a DuckDB size: "${size}"`);
+   const unit = groups.unit.toUpperCase();
+   return (
+      Number(groups.amount) *
+      (unit.includes("I") ? 1024 : 1000) ** "BKMGT".indexOf(unit[0])
+   );
+}
 
 /**
  * Validate the DuckDB resource settings at boot, and create the spill
@@ -347,6 +342,18 @@ export function assertDuckDBResourceConfig(): void {
          `Invalid value for PUBLISHER_DUCKDB_MEMORY_LIMIT: expected a size like ` +
             `"1GB" or "512MB" (or "off" to disable), got "${memoryLimit}"`,
       );
+   }
+   for (const [key, variable] of [
+      ["admin.memoryLimit", "PUBLISHER_ADMIN_MEMORY_LIMIT"],
+      ["admin.maxTempDirectorySize", "PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE"],
+   ] as const) {
+      const size = settings.get(key);
+      if (!DUCKDB_BYTE_SIZE.test(size)) {
+         throw new Error(
+            `Invalid value for ${variable}: expected a size like "1.5GB" or ` +
+               `"6GiB", got "${size}"`,
+         );
+      }
    }
    const rowGroupSizeBytes = getDuckLakeRowGroupSizeBytes();
    if (
@@ -733,8 +740,11 @@ export const schemaEmbeddingEnabled = (): boolean =>
 export interface MaterializationSchedulerConfig {
    /** Cadence of the due-schedule sweep, in milliseconds. */
    tickIntervalMs: number;
-   /** Max packages fired per tick — a stampede guard for large deployments. */
-   maxFiresPerTick: number;
+   /**
+    * Max packages fired per tick, a stampede guard. Not a setting: the
+    * scheduler's own MAX_FIRES_PER_TICK unless a test sets it.
+    */
+   maxFiresPerTick?: number;
 }
 
 /**
@@ -753,9 +763,6 @@ export const getMaterializationSchedulerConfig =
       }
       return {
          tickIntervalMs: settings.get("materialization.schedulerIntervalMs"),
-         maxFiresPerTick: settings.get(
-            "materialization.schedulerMaxFiresPerTick",
-         ),
       };
    };
 
@@ -807,6 +814,16 @@ export const getMaxConcurrentQueries = (): number =>
  */
 export const getPostgresPoolMax = (): number =>
    settings.get("postgres.poolMax");
+
+/**
+ * The client application every Snowflake session reports
+ * (`PUBLISHER_SNOWFLAKE_APPLICATION_NAME`), or undefined to leave each driver's
+ * own. A variable only, as the ADBC driver shim reads it too. The registry's
+ * type refuses a value snowflake-sdk would refuse, when the settings load, so
+ * every startup path fails on it before any connection is built.
+ */
+export const getSnowflakeApplicationName = (): string | undefined =>
+   settings.get("snowflake.applicationName");
 
 /**
  * DuckDB extension-fetch policy. Governs whether Publisher's explicit extension
@@ -876,29 +893,6 @@ export const getS3CredentialChainPolicy = (): S3CredentialChainPolicy =>
    settings.get("allow.s3CredentialChain");
 
 /**
- * The three `#@ persist storage=<conn>` deployment modes, read from
- * `PERSIST_STORAGE_MODE`. A runtime kill switch: flipping DOWN must never fail
- * an already-loaded package, only change how `storage=` is honored.
- *
- *  - `off` (default): `storage=` is inert; sources build and serve in their own
- *    warehouse, and a source declaring it is served live with a package warning.
- *  - `write-only`: builds materialize into the destination, but serving stays
- *    live.
- *  - `on`: build into storage AND serve from it, falling back to live per query
- *    for anything the transform cannot serve.
- *
- * No mode hard-fails a package on `storage=`; a stricter policy is the caller's.
- */
-export type PersistStorageMode = "off" | "write-only" | "on";
-
-/**
- * The `storage=` deployment mode from `PERSIST_STORAGE_MODE` (default `off`).
- * Case-insensitive; throws on an unrecognized value.
- */
-export const getPersistStorageMode = (): PersistStorageMode =>
-   settings.get("persist.storageMode");
-
-/**
  * Whether a `storage=` source's destination is folded into its content
  * address (materialization v2's P12), from
  * `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` (default `false`). Turning
@@ -906,45 +900,6 @@ export const getPersistStorageMode = (): PersistStorageMode =>
  */
 export const getPersistAddressIncludesDestination = (): boolean =>
    settings.get("persist.addressIncludesDestination");
-
-/**
- * Whether materialization v2 is on: `#(materialize)` and `#(rollup)` read,
- * built and served, from `PUBLISHER_MATERIALIZE` (default `true`). `false`
- * opts out, and the build plan is exactly what it was without it. The setting
- * is removed one release after this default ships.
- */
-export const getMaterializeEnabled = (): boolean =>
-   settings.get("materialize.enabled");
-
-/**
- * Whether the served copy may answer a query through a row-level gate, with
- * the gate grafted on it (materialization v2's R3), from
- * `PUBLISHER_MATERIALIZE_GATED_SOURCES` (default `false`). The served copy
- * reads every v1 table (the v1 cutover), so this switch alone decides.
- */
-export const getMaterializeGatedSources = (): boolean =>
-   settings.get("materialize.gatedSources");
-
-/**
- * The switches gate keeping reads, read once at a shell and passed to the
- * policy (`materialization/domain/gate_policy.ts`).
- */
-export const gateSwitches = (): GateSwitches => ({
-   materialize: getMaterializeEnabled(),
-   gatedSources: getMaterializeGatedSources(),
-});
-
-/**
- * Whether a within-package persist-target COLLISION (two distinct persist
- * sources resolving to the same physical table in the same destination) fails
- * the publish and the load (and refuses a build), from
- * `PERSIST_COLLISION_ENFORCE` (default `true`). `false` opts out of both, for
- * a deployment whose existing packages carry a latent collision it cannot fix
- * yet: the colliding sources are then refused alone, and still never served
- * from the shared table (`sharedTables`).
- */
-export const getPersistCollisionEnforce = (): boolean =>
-   settings.get("persist.collisionEnforcementEnabled");
 
 /**
  * Which origins may read a cross-origin response from the MCP endpoint, from
@@ -1210,13 +1165,6 @@ export const isPackageInlineFieldsEnabled = (): boolean =>
    settings.get("packageInlineFields") === "on";
 
 /**
- * Whether a publish from a location publishes versions
- * (`PUBLISHER_PACKAGE_VERSIONING`, on unless set to `off`).
- */
-export const isVersioningEnabled = (): boolean =>
-   settings.get("packageVersioning") === "on";
-
-/**
  * The Console's model page, {@link ModelPageMode}: `PUBLISHER_MODEL_PAGE`, or
  * `explorer` when unset.
  */
@@ -1229,33 +1177,6 @@ export const getModelPageMode = (): ModelPageMode => settings.get("modelPage");
  */
 export const getVersionPromotionMode = (): VersionPromotionMode =>
    settings.get("versionPromotion");
-
-/**
- * The entity cap for the semantic index: `retrieval.indexing.maxEntities`
- * from publisher.config.json, or {@link DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES}.
- * Read once at startup. Throws, with the fix, on an invalid value; a config
- * file that cannot be read or parsed gives the default.
- */
-export const getSemanticIndexMaxEntities = (serverRoot: string): number => {
-   try {
-      return (
-         getPublisherConfig(serverRoot).retrieval?.indexing?.maxEntities ??
-         DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES
-      );
-   } catch (error) {
-      // An unparseable file is reported where the config is used (/status
-      // names it). This runs at module load, before /status exists, so
-      // throwing would kill the process unexplained. An invalid `retrieval`
-      // value still throws.
-      if (
-         error instanceof Error &&
-         error.message.startsWith("Failed to parse ")
-      ) {
-         return DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES;
-      }
-      throw error;
-   }
-};
 
 /** The `retrieval` block's leaves that the block's parser reads; not its secrets. */
 const RETRIEVAL_LEAVES = REGISTRY.filter(
@@ -1304,10 +1225,9 @@ export function assembleRetrieval(file: unknown): {
       return { block: file, ignored };
    }
    const block = (file ? structuredClone(file) : {}) as Record<string, unknown>;
-   // Every leaf, the keys included: null is unset for each.
-   for (const leaf of REGISTRY.filter(
-      (entry) =>
-         entry.key.startsWith("retrieval.") && entry.kind !== "structured",
+   // Every leaf, the keys and file-only leaves included: null is unset for each.
+   for (const leaf of REGISTRY.filter((entry) =>
+      entry.key.startsWith("retrieval."),
    )) {
       const pathInBlock = leaf.key.split(".").slice(1);
       const parent = nodeAt(block, pathInBlock.slice(0, -1));

@@ -103,3 +103,94 @@ SELECT
 FROM built.orders_base as base
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
+
+-- generated files
+
+-- ==== <pkg>/base.malloy (text 1 of 4)
+##! experimental.persistence
+##! experimental { persistence }
+import "raw.malloy"
+
+                                            
+source: orders_base is orders_raw -> {
+  group_by: region, status
+  aggregate: total_amount is amount.sum()
+}
+
+                                              
+source: orders_rollup is orders_base -> {
+  group_by: status
+  aggregate: regions is count(), t is total_amount.sum()
+}
+
+#@ persist name="orders_base" storage="lake"
+source: orders_base__persist is orders_base
+
+#@ persist name="orders_rollup" storage="lake"
+source: orders_rollup__persist is orders_rollup
+
+-- ==== <pkg>/base.malloy (text 2 of 4)
+##! experimental.persistence
+##! experimental { persistence }
+import "raw.malloy"
+
+#@ persist name="orders_base" storage="lake"
+source: orders_base is orders_raw -> {
+  group_by: region, status
+  aggregate: total_amount is amount.sum()
+}
+
+                                              
+source: orders_rollup is orders_base -> {
+  group_by: status
+  aggregate: regions is count(), t is total_amount.sum()
+}
+
+#@ persist name="orders_rollup" storage="lake"
+source: orders_rollup__persist is orders_rollup
+
+-- ==== <pkg>/base.malloy (text 3 of 4)
+##! experimental { persistence }
+import "raw.malloy"
+
+                                            
+source: orders_base is orders_raw -> {
+  group_by: region, status
+  aggregate: total_amount is amount.sum()
+}
+
+                                              
+source: orders_rollup is orders_base -> {
+  group_by: status
+  aggregate: regions is count(), t is total_amount.sum()
+}
+
+-- ==== <pkg>/base.malloy (text 4 of 4)
+##! experimental { persistence }
+import "raw.malloy"
+
+#@ persist name="orders_base" storage="lake"
+source: orders_base is orders_raw -> {
+  group_by: region, status
+  aggregate: total_amount is amount.sum()
+}
+
+                                              
+source: orders_rollup is orders_base -> {
+  group_by: status
+  aggregate: regions is count(), t is total_amount.sum()
+}
+
+-- ==== <pkg>/rollup.malloy
+##! experimental.persistence
+##! experimental { persistence }
+import "base.malloy"
+
+                                                
+source: orders_rollup_x is orders_base -> {
+  group_by: region
+  aggregate: statuses is count(), t is total_amount.sum()
+}
+
+#@ persist name="orders_rollup_x" storage="lake"
+source: orders_rollup_x__persist is orders_rollup_x

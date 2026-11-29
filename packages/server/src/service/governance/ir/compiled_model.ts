@@ -16,6 +16,8 @@
  * Pure: reads only what it is handed.
  */
 
+import type { PersistSource } from "@malloydata/malloy";
+
 /** The `ModelDef` a compiled `Model` (or anything carrying one) holds. */
 export function modelDefOf<T extends { _modelDef: unknown }>(
    model: T,
@@ -35,6 +37,25 @@ export function sourceDefOf<T extends { _sourceDef: unknown }>(
    source: T,
 ): T["_sourceDef"] {
    return source._sourceDef;
+}
+
+/**
+ * The compiled model's `PersistSource` view of the query-shaped source
+ * `sourceID` declares, read in that model's compile (its notes, positions
+ * and node intact); undefined when the model cannot resolve it or it is not
+ * query-shaped.
+ */
+export function persistSourceOf(
+   model: unknown,
+   sourceID: string,
+): PersistSource | undefined {
+   try {
+      return (
+         model as { _persistSourceFor?: (id: string) => PersistSource }
+      )._persistSourceFor?.(sourceID);
+   } catch {
+      return undefined;
+   }
 }
 
 /** A persist source's compiled explore (its fields as Malloy presents them). */
@@ -74,8 +95,7 @@ export function plannedModelDefOf(source: {
 
 /**
  * A compiled field's access modifier when it is not public, or undefined. Fails
- * closed, as `isHidden` in preaggregation_synthesis.ts does: a modifier it does
- * not know reads as private. The one reader of `accessModifier` for P3: the
+ * closed: a modifier it does not know reads as private. The one reader of `accessModifier` for P3: the
  * plan, the build copy's selectable set and the bind guard's access proof.
  */
 export function hiddenAccess(field: {
@@ -125,6 +145,115 @@ export function queryTimezoneOf(structDef: unknown): string | undefined {
       if (typeof stage?.queryTimezone === "string") tz = stage.queryTimezone;
    }
    return typeof tz === "string" && tz !== "" ? tz : undefined;
+}
+
+/**
+ * Whether two query time zones are one: unset is `'UTC'`, Malloy's default,
+ * which compiles to the same SQL. Only that spelling: an alias such as
+ * `'Etc/UTC'` is another zone, since a dialect may not know it (MySQL without
+ * its time zone tables converts it to NULL).
+ */
+export function sameZone(
+   a: string | undefined,
+   b: string | undefined,
+): boolean {
+   const utc = (z: string | undefined) => (z === "UTC" ? undefined : z);
+   return utc(a) === utc(b);
+}
+
+/**
+ * The one zone a query-shaped source's query computes every timestamp
+ * truncation it outputs in: each stage's own `timezone:`, and, for a stage
+ * that sets none, the zone of the base the query runs on, written inline (as
+ * Malloy compiles a query-shaped source, carrying the zone it inherits).
+ * Only over a base that is not itself query-shaped, so each truncation is
+ * computed by one of these stages: a base's query may pass through a
+ * truncation it computed in its own zone. Undefined when the base is
+ * query-shaped or not inline, or the zones are not all one.
+ */
+export function queryStageZone(
+   def: unknown,
+): { zone: string | undefined } | undefined {
+   const query = (
+      def as { query?: { structRef?: unknown; pipeline?: unknown } } | undefined
+   )?.query;
+   const stages = Array.isArray(query?.pipeline) ? query.pipeline : [];
+   if (stages.length === 0) return undefined;
+   const zoneOf = (x: unknown) => {
+      const z = (x as { queryTimezone?: unknown } | null)?.queryTimezone;
+      return typeof z === "string" && z !== "" ? z : undefined;
+   };
+   const base = query?.structRef as
+      | { query?: unknown; type?: unknown }
+      | null
+      | undefined;
+   if (
+      base === null ||
+      typeof base !== "object" ||
+      base.query !== undefined ||
+      base.type === "query_source"
+   ) {
+      return undefined;
+   }
+   const own = stages.map(zoneOf);
+   const zones = own.filter((z) => z !== undefined) as (string | undefined)[];
+   if (own.some((z) => z === undefined)) zones.push(zoneOf(base));
+   const [first, ...rest] = zones;
+   return rest.every((z) => sameZone(z, first)) ? { zone: first } : undefined;
+}
+
+/**
+ * The timestamp truncations a query-shaped source outputs that its query
+ * computed in a zone other than the default (a stage's own `timezone:`, or
+ * one the query inherits from the source it runs on), by name: each holds
+ * the value truncated there, which a truncation again in another zone
+ * changes. When {@link queryStageZone} cannot name the zone, every one is
+ * listed. Empty for a source that is not query-shaped, or whose query
+ * computes in the default zone.
+ */
+export function stageZonedTruncations(def: unknown): Set<string> {
+   const d = def as
+      | {
+           query?: unknown;
+           fields?: {
+              name?: unknown;
+              as?: unknown;
+              type?: unknown;
+              e?: unknown;
+              timeframe?: unknown;
+           }[];
+        }
+      | undefined;
+   if (d?.query === undefined) return new Set();
+   if (queryTimezoneOf(d) === undefined && !anyTimezone(d.query)) {
+      return new Set();
+   }
+   const stage = queryStageZone(d);
+   if (stage !== undefined && sameZone(stage.zone, undefined)) {
+      return new Set();
+   }
+   return new Set(
+      (d.fields ?? [])
+         .filter(
+            (f) =>
+               typeof f.timeframe === "string" &&
+               f.e === undefined &&
+               (f.type === "timestamp" || f.type === "timestamptz"),
+         )
+         .map((f) => String(f.as ?? f.name)),
+   );
+}
+
+/** Whether any part of a compiled query sets a `queryTimezone`. */
+function anyTimezone(node: unknown, depth = 0): boolean {
+   if (!node || typeof node !== "object" || depth > MAX_WALK_DEPTH) {
+      return depth > MAX_WALK_DEPTH;
+   }
+   return Object.entries(node).some(([k, v]) =>
+      k === "queryTimezone"
+         ? typeof v === "string" && v !== ""
+         : anyTimezone(v, depth + 1),
+   );
 }
 
 /** Max IR depth to walk; deep enough for real sources, a hang backstop. */

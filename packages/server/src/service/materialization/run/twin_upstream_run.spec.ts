@@ -24,7 +24,7 @@ import type {
 } from "../domain/types";
 import { foldDistinctTableNames, planAddresses } from "../plan/addressing";
 import { InstructedBuild } from "./instructed_build";
-import type { BuildEnvironment } from "./materialization_run_support";
+import { type BuildEnvironment } from "./build_upstreams";
 
 const SHARED = "btwinshared0address";
 const DOWNSTREAM = "btwindownstream0col";
@@ -77,7 +77,7 @@ function selfInstructions(plan: ReturnType<typeof compiled>) {
 describe("P2-21: twins in two tiers and the database chain over one", () => {
    it("instructs each twin under its own address", () => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on" },
+         env: {},
       }).restore;
       const { instructions, refused } = selfInstructions(compiled());
       expect(refused).toEqual({});
@@ -91,7 +91,7 @@ describe("P2-21: twins in two tiers and the database chain over one", () => {
    for (const twinFails of [false, true]) {
       it(`builds col_b over col_a's database entry when twin_a ${twinFails ? "fails" : "builds"}`, async () => {
          restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on" },
+            env: {},
          }).restore;
          const plan = compiled();
          const { instructions } = selfInstructions(plan);

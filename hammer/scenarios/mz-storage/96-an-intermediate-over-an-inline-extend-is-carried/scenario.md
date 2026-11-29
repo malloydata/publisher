@@ -22,8 +22,6 @@ table.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.iie_orders
 
 | order_id:int | region_id:int | amount:num |
@@ -96,7 +94,7 @@ Expect:
 | ------------ | ------------- | ---------- |
 | 99           | 10            | 1000       |
 
-## Build (orchestrated, strict, pkg=iie)
+## Build (orchestrated, pkg=iie)
 
 Strict: `rollup` alone over the two stored tables, through the inline extend.
 

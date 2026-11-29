@@ -19,8 +19,6 @@ This is the guarantee, on a stored source: identity wins over position.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.ivm_orders
 
 Row-grained on purpose — a row has an identity (`order_id`) independent of the

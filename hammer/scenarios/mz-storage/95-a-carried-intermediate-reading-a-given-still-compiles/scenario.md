@@ -25,8 +25,6 @@ table: `reused`, and stale after the warehouse changes.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.cig_orders
 
 | order_id:int | order_date:date | region:text | amount:num |
@@ -84,7 +82,7 @@ Expect:
 | ------------ | --------------- | ----------- | ---------- |
 | 99           | 2026-01-03      | east        | 1000       |
 
-## Build (orchestrated, strict, pkg=cig)
+## Build (orchestrated, pkg=cig)
 
 Strict: `rollup` alone over the stored `daily`, through the intermediate that
 reads the given. Succeeds, from the table.

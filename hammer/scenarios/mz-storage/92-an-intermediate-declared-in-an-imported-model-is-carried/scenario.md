@@ -25,8 +25,6 @@ and 104 cover those.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.cim_orders
 
 | order_id:int | order_date:date | amount:num |
@@ -95,7 +93,7 @@ Expect:
 | ------------ | --------------- | ---------- |
 | 99           | 2026-01-03      | 1000       |
 
-## Build (orchestrated, strict, pkg=cim)
+## Build (orchestrated, pkg=cim)
 
 - rollup -> cim_rollup__g2 @ lake (reused)
   reference: daily

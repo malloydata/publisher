@@ -22,3 +22,21 @@ FROM (
 ) as base
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
+
+-- generated files
+
+-- ==== <pkg>/m.malloy
+##! experimental.persistence
+##! experimental { persistence }
+import "raw.malloy"
+
+                             
+                 
+source: split_daily is orders_raw -> {
+  group_by: region
+  aggregate: total is amount.sum()
+}
+
+#@ persist name="split_daily"
+#@ storage="lake"
+source: split_daily__persist is split_daily

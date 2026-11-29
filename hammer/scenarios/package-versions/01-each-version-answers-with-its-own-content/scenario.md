@@ -10,8 +10,7 @@ SPDX-License-Identifier: MIT
 
 # Every published version keeps answering with its own content
 
-With package versioning on, a publish from a location publishes an immutable
-version, numbered by the `version` in the package's own publisher.json. Each
+A publish from a location publishes an immutable version, numbered by the `version` in the package's own publisher.json. Each
 version keeps serving the content it was published with: a request that names a
 version gets that version's answer, a request that names none gets `latest`, and
 a version the package never published is refused rather than answered from
@@ -22,8 +21,6 @@ read off the answer.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-- PUBLISHER_PACKAGE_VERSIONING: on
 
 ## Model anchor/anchor.malloy
 

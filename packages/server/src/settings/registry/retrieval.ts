@@ -12,7 +12,6 @@ import {
    DEFAULT_LLM_MAX_CALLS_PER_SYNC,
    DEFAULT_LLM_TIMEOUT_MS,
    DIMENSION_VALUE_DEFAULTS,
-   EGRESS_PRESETS,
 } from "../../retrieval/defaults";
 import { setting } from "../setting";
 import { boolean, integer, number, oneOf, string, structured } from "../types";
@@ -24,7 +23,6 @@ import { boolean, integer, number, oneOf, string, structured } from "../types";
  * since `provider` decides which other fields apply. So a leaf has no default
  * here where the block's validation supplies one (an `llm` block needs a
  * provider before its limits mean anything); its `defaultText` says what it is.
- * `indexing.maxEntities` does nothing since #1469 and gets no variable.
  */
 export const retrieval = [
    setting({
@@ -32,7 +30,7 @@ export const retrieval = [
       type: structured(),
       kind: "structured",
       description:
-         "Semantic retrieval: indexing limits, the LLM, the embedding provider and egress.",
+         "Semantic retrieval: indexing limits, the LLM, the embedding provider and value search.",
       aliases: { file: ["retrieval"] },
    }),
    setting({
@@ -138,15 +136,6 @@ export const retrieval = [
       aliases: { file: ["retrieval.embedding.documentPrefix"] },
    }),
    setting({
-      key: "retrieval.egress.preset",
-      type: oneOf(EGRESS_PRESETS),
-      default: "default",
-      description:
-         "What may be sent to the LLM: default (names, doc text, schema context) or full (also code and dimension values).",
-      notes: "`default` sends entity names, doc text (`#(doc)`, `#\"`, and the database's descriptions on a connection with `dbmeta` on) and schema context. `full` also sends code and dimension values. Access predicates (`#(access_filter)`, `#(authorize)`) never leave, whatever this says.",
-      aliases: { file: ["retrieval.egress.preset"] },
-   }),
-   setting({
       key: "retrieval.dimensionValues.enabled",
       type: boolean(),
       default: DIMENSION_VALUE_DEFAULTS.enabled,
@@ -157,6 +146,16 @@ export const retrieval = [
          // The block's parser took a JSON boolean only.
          today: { file: "json-boolean" },
       },
+   }),
+   setting({
+      key: "retrieval.dimensionValues.givens",
+      type: structured(),
+      kind: "structured",
+      description:
+         "Local development: per package, the givens the value index reads with, so a source gated by `column = $GIVEN` is indexed for the listed values only.",
+      notes: 'An object of packages, each an object of givens, each one value or a list: `{ "<package>": { "REPORT_ID": [123, 456] } }`. Each `#(index)` dimension is read once per combination of the listed values (at most 50), through its gate. A source gated by `column = $GIVEN` is skipped unless its given is listed here. Never published with a package, and not a way to limit what hosted Credible indexes. See "Dimension value search" below.',
+      defaultText: "_unset_ (gated sources skipped)",
+      aliases: { file: ["retrieval.dimensionValues.givens"] },
    }),
    setting({
       key: "retrieval.embedding.apiKey",

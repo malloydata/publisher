@@ -8,7 +8,6 @@ import type { PackageController } from "../../controller/package.controller";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
 import { jsonResource } from "../tool_response";
-import { withoutRetainedAliases } from "../../service/materialization";
 
 const reloadShape = {
    environmentName: z
@@ -53,10 +52,10 @@ ${RELOAD_FAILURE_IS_SAFE} compile_model at scope "package" first is the faster w
 - environmentName, packageName (required): the package to recompile. Use the names get_context returns.
 
 ## Behavior
-With versioning off (PUBLISHER_PACKAGE_VERSIONING=off), a configured package recompiles from its copy under publisher_data/, and one installed from a location is re-fetched, overwriting on-disk edits.
+A package an earlier release installed from a location with versioning off is re-fetched, overwriting on-disk edits.
 
 ## Response
-A JSON object with status "reloaded", a mode, the package name, sourceContentSha and servedRevision, any render-tag warnings, and any exploresWarnings (curated-discovery entries that did not resolve to a model). Mode "in-place" recompiled your on-disk edits; "reinstalled" re-fetched over them; "unchanged" is a published version, with a message saying your edit was not applied. A hard compile error returns an error payload instead.`;
+A JSON object with status "reloaded", a mode, the package name, sourceContentSha and servedRevision, any render-tag warnings, any exploresWarnings (unresolved curated-discovery entries), and materializationSummary. Mode "in-place" recompiled your on-disk edits; "reinstalled" re-fetched over them; "unchanged" is a published version, with a message saying your edit was not applied. A hard compile error returns an error payload instead.`;
 
 /**
  * Registers reload_package: recompiles a package from disk so a saved edit is
@@ -96,6 +95,7 @@ export function registerReloadPackageTool(
             metadata: pkg,
             operational,
             mode,
+            materializationSummary,
          } = await packageController.reloadPackage(
             environmentName,
             packageName,
@@ -121,11 +121,9 @@ export function registerReloadPackageTool(
             ...(pkg.description !== undefined && {
                description: pkg.description,
             }),
-            // A renamed code's retained alias repeats its warning, same
-            // message, for REST clients; an agent reads it once.
             ...(pkg.warnings !== undefined &&
                pkg.warnings.length > 0 && {
-                  warnings: withoutRetainedAliases(pkg.warnings),
+                  warnings: pkg.warnings,
                }),
             // An explores entry that did not resolve to a model, so a
             // mistyped explores edit is not silently swallowed.
@@ -133,6 +131,9 @@ export function registerReloadPackageTool(
                pkg.exploresWarnings.length > 0 && {
                   exploresWarnings: pkg.exploresWarnings,
                }),
+            // Each materialized item's state and whether it serves, so an
+            // edit that leaves one refused or answered live is seen here.
+            ...(materializationSummary && { materializationSummary }),
          };
 
          return jsonResource(uri, payload);

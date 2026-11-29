@@ -25,7 +25,14 @@
  *   ready and idle now, with nothing queued, and never queues or spawns: a
  *   query may be waiting on it, and its caller compiles inline instead.
  */
+import {
+   upstreamTableKey,
+   type UpstreamSchemaReader,
+   type UpstreamSchemaReading,
+} from "../service/materialization/domain/upstream_schemas";
+import type { TargetContainerReader } from "../service/materialization/domain/target_containers";
 import type {
+   Connection,
    FetchSchemaOptions,
    InfoConnection,
    LookupConnection,
@@ -39,9 +46,14 @@ import { Worker } from "node:worker_threads";
 import { dirname, join } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 
+import {
+   DatabaseBusyError,
+   databaseBusyMarker,
+   databaseRefusedRead,
+} from "../errors";
 import { logger } from "../logger";
 import { recordUnhandledRejection } from "../process_safety";
-import { ImportOutsidePackageError } from "../utils";
+import { ImportOutsidePackageError, errMessage } from "../utils";
 import { Settings, settings } from "../settings";
 import type {
    PackageMaterializationConfig,
@@ -57,12 +69,17 @@ import type {
    LoadPackageError,
    LoadPackageRequest,
    LoadPackageResult,
+   ForgetSchemasMessage,
    MainToWorkerMessage,
    ReadUrlRequest,
    ReadUrlResponse,
    RpcErrorResponse,
    SchemaForSqlRequest,
    SchemaForSqlResponse,
+   UpstreamSchemasRequest,
+   UpstreamSchemasResponse,
+   TargetContainersRequest,
+   TargetContainersResponse,
    SchemaForTablesRequest,
    SchemaForTablesResponse,
    SerializedModel,
@@ -73,7 +90,18 @@ import {
    checkCompileServedCopyResult,
    checkLoadPackageResult,
 } from "./protocol_decode";
-import { connectionTypeOf } from "../service/connection_type";
+import {
+   connectionTypeOf,
+   managedSchemasOf,
+   remoteConnectionTypeOf,
+} from "../service/connection_type";
+import { SchemaRefetches } from "./schema_refetch";
+import {
+   backoffDelayMs,
+   DEFAULT_RETRY,
+   type RetryPolicy,
+} from "../service/http_retry";
+import { sqlKey } from "@malloydata/malloy";
 
 // ──────────────────────────────────────────────────────────────────────
 // Configuration
@@ -132,7 +160,36 @@ interface JobContext {
    /** Settles the job with its result message, checked by kind. */
    resolve: (result: LoadPackageResult | CompileServedCopyResult) => void;
    reject: (err: Error) => void;
+   /** A package load, or a served copy's pass (which a busy database never stops early). */
+   kind: "load" | "served-copy";
+   /**
+    * Set once a schema read found a load's database busy: every later request
+    * the worker makes for the job is answered with this at once, so its
+    * compile ends in moments instead of waiting on each table, and the job
+    * then settles with this 503 rather than its result. The caller hears only
+    * then, so its cleanup (closing the package's connections, removing its
+    * directory) never runs while the worker is still reading through them.
+    */
+   databaseBusy?: DatabaseBusyError;
+   /**
+    * A served copy's pass only: each connection a schema read found busy,
+    * with the database's words. A later read on it is answered with those
+    * words as its error, as the database would answer it, without opening a
+    * session; the pass fails as a compile error and is never rejected, since
+    * a rejected pass is compiled again on this thread against the same
+    * database.
+    */
+   busyConnections?: Map<string, string>;
    timeout: ReturnType<typeof setTimeout>;
+   /**
+    * When a refreshing load was requested, on `performance.now()`: a refetch
+    * begun since answers it (see SchemaRefetches).
+    */
+   refreshRequestedAt?: number;
+   /** See {@link LoadPackageJob.upstreamSchemas}. */
+   upstreamSchemas?: UpstreamSchemaReader;
+   /** See {@link LoadPackageJob.targetContainers}. */
+   targetContainers?: TargetContainerReader;
 }
 
 /**
@@ -170,6 +227,8 @@ type QueuedJob =
    | {
         kind: "load";
         request: LoadPackageJob;
+        /** See JobContext.refreshRequestedAt. */
+        refreshRequestedAt?: number;
         /** When it was queued, for {@link nextQueuedJobIndex}'s aging. */
         enqueuedAt?: number;
         resolve: (result: LoadPackageOutcome) => void;
@@ -220,6 +279,19 @@ export interface LoadPackageJob {
    defaultConnectionName: string | null;
    /** Custom URLReader for non-file:// imports; falls back to fs in the worker. */
    urlReader?: PackageLoadUrlReader;
+   /**
+    * Reads the catalog types of the tables a build reads, for the address
+    * fingerprint (materialization's `readUpstreamSchemas`). Absent, every
+    * table reads as `unread: "no_catalog"`: a caller that compiles no
+    * materialization (a dry run, a test) need not pass it.
+    */
+   upstreamSchemas?: UpstreamSchemaReader;
+   /**
+    * Reads whether the containers the plan's database tables are placed in
+    * exist (materialization's `readTargetContainers`). Absent, none is read
+    * and none is refused for it.
+    */
+   targetContainers?: TargetContainerReader;
    /** Optional buildManifest passed through to Malloy Runtime. */
    buildManifest?: unknown;
    /** Optional in-memory model replacement for a package compile dry-run. */
@@ -230,8 +302,6 @@ export interface LoadPackageJob {
    collectProblems?: boolean;
    /** See {@link LoadPackageRequest.computeBuildPlan}. */
    computeBuildPlan?: boolean;
-   /** See {@link LoadPackageRequest.withPreaggregateCompanions}. */
-   withPreaggregateCompanions?: boolean;
    /** See {@link LoadPackageRequest.publishedVersion}. */
    publishedVersion?: boolean;
    /** See {@link LoadPackageRequest.withEntities}. */
@@ -242,6 +312,12 @@ export interface LoadPackageJob {
     * waits for at most the background job already running, never a backlog.
     */
    background?: boolean;
+   /**
+    * An explicit refresh (a reload, a publish): refetch every schema the load
+    * reads, here and in every worker's cache (see
+    * {@link LoadPackageRequest.refreshTimestamp}).
+    */
+   refreshSchemas?: boolean;
 }
 
 /** One pass of a model's served copy to compile (see CompileServedCopyRequest). */
@@ -258,6 +334,8 @@ export interface CompileServedCopyJob {
    defaultConnectionName: string | null;
    /** The re-rooted files, by overlay key. */
    files: ReadonlyMap<string, string>;
+   /** See {@link CompileServedCopyRequest.virtualMap}. */
+   virtualMap?: ReadonlyMap<string, ReadonlyMap<string, string>>;
    /** Never background work: a query may be waiting on it. */
    background?: undefined;
 }
@@ -298,6 +376,8 @@ export interface LoadPackageOutcome {
    timings: LoadPackageResult["timings"];
    /** See {@link LoadPackageResult.buildPlan}. */
    buildPlan?: LoadPackageResult["buildPlan"];
+   /** See {@link LoadPackageResult.fileDigests}. */
+   fileDigests?: Readonly<Record<string, string>>;
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -336,8 +416,18 @@ export class PackageLoadPool {
    private readonly schemaCacheBytes: number;
    private readonly mainThreadWorkBudgetMs: number;
    private readonly jobTimeoutMs: number;
+   private readonly refusedReadRetry: RefusedReadRetry;
    /** How long a job may run before it is terminated (see JOB_LIMIT_FACTOR). */
    private readonly jobLimitMs: number;
+   /** Refreshing loads' refetches, shared while they overlap. */
+   private readonly tableRefetches: SchemaRefetches<{
+      schema?: TableSourceDef;
+      error?: string;
+   }>;
+   private readonly sqlRefetches: SchemaRefetches<{
+      structDef?: SQLSourceDef;
+      error?: string;
+   }>;
 
    constructor(
       maxWorkers: number,
@@ -347,6 +437,8 @@ export class PackageLoadPool {
          mainThreadWorkBudgetMs?: number;
          /** Overrides `packageLoad.jobTimeoutMs`. */
          jobTimeoutMs?: number;
+         /** Overrides {@link REFUSED_READ_RETRY}, so a test need not wait. */
+         refusedReadRetry?: RefusedReadRetry;
       } = {},
    ) {
       if (!Number.isFinite(maxWorkers) || maxWorkers < 1) {
@@ -364,9 +456,14 @@ export class PackageLoadPool {
       this.jobTimeoutMs =
          options.jobTimeoutMs ?? settings.get("packageLoad.jobTimeoutMs");
       this.jobLimitMs = JOB_LIMIT_FACTOR * this.jobTimeoutMs;
+      // A refreshing load can wait in the queue before its job runs.
+      const refetchWindowMs = this.jobLimitMs + this.jobTimeoutMs;
+      this.tableRefetches = new SchemaRefetches(refetchWindowMs);
+      this.sqlRefetches = new SchemaRefetches(refetchWindowMs);
       this.mainThreadWorkBudgetMs =
          options.mainThreadWorkBudgetMs ??
          MAIN_THREAD_WORK_BUDGET_SHARE * this.jobTimeoutMs;
+      this.refusedReadRetry = options.refusedReadRetry ?? REFUSED_READ_RETRY;
    }
 
    get size(): number {
@@ -394,6 +491,11 @@ export class PackageLoadPool {
             resolve,
             reject,
             enqueuedAt: Date.now(),
+            // When it is asked for, not when a worker takes it, so loads
+            // queued behind one worker share each other's refetches.
+            ...(request.refreshSchemas
+               ? { refreshRequestedAt: performance.now() }
+               : {}),
          });
          this.tryDispatch();
       });
@@ -527,6 +629,7 @@ export class PackageLoadPool {
                clearTimeout(timeout);
                qj.reject(err);
             },
+            kind: "served-copy",
             timeout,
          });
          const message: CompileServedCopyRequest = {
@@ -537,6 +640,17 @@ export class PackageLoadPool {
             modelPath: qj.request.modelPath,
             defaultConnectionName: qj.request.defaultConnectionName,
             files: [...qj.request.files],
+            ...(qj.request.virtualMap
+               ? {
+                    virtualMap: [...qj.request.virtualMap].map(
+                       ([connection, handles]) =>
+                          [connection, [...handles]] as [
+                             string,
+                             [string, string][],
+                          ],
+                    ),
+                 }
+               : {}),
          };
          pw.worker.postMessage(message);
          return;
@@ -546,15 +660,27 @@ export class PackageLoadPool {
          pw,
          connections: qj.request.malloyConfig.connections,
          urlReader: qj.request.urlReader ?? defaultUrlReader,
+         ...(qj.request.upstreamSchemas
+            ? { upstreamSchemas: qj.request.upstreamSchemas }
+            : {}),
+         ...(qj.request.targetContainers
+            ? { targetContainers: qj.request.targetContainers }
+            : {}),
          resolve: (result) => {
             clearTimeout(timeout);
-            qj.resolve(adaptResult(checkLoadPackageResult(result)));
+            const checked = checkLoadPackageResult(result);
+            this.forgetElsewhere(pw, checked.refreshedSchemaKeys);
+            qj.resolve(adaptResult(checked));
          },
          reject: (err) => {
             clearTimeout(timeout);
             qj.reject(err);
          },
+         kind: "load",
          timeout,
+         ...(qj.refreshRequestedAt !== undefined
+            ? { refreshRequestedAt: qj.refreshRequestedAt }
+            : {}),
       });
 
       const message: LoadPackageRequest = {
@@ -569,12 +695,32 @@ export class PackageLoadPool {
          overlay: qj.request.overlay,
          collectProblems: qj.request.collectProblems,
          computeBuildPlan: qj.request.computeBuildPlan,
-         withPreaggregateCompanions: qj.request.withPreaggregateCompanions,
          ...(qj.request.publishedVersion ? { publishedVersion: true } : {}),
          withEntities: qj.request.withEntities,
          mainThreadWorkBudgetMs: this.mainThreadWorkBudgetMs,
+         ...(qj.request.refreshSchemas
+            ? { refreshTimestamp: nextRefreshTimestamp() }
+            : {}),
       };
       pw.worker.postMessage(message);
+   }
+
+   /**
+    * Tell every worker but `refreshed`, the one that ran a refreshing load,
+    * to drop its entries for the schemas that load refetched, so none of them
+    * compiles the package (or another reading the same table) against the
+    * columns from before. A load under way in another worker may still use
+    * what it already read.
+    */
+   private forgetElsewhere(
+      refreshed: PoolWorker,
+      keys: string[] | undefined,
+   ): void {
+      if (!keys || keys.length === 0) return;
+      const message: ForgetSchemasMessage = { type: "forget-schemas", keys };
+      for (const pw of this.workers) {
+         if (pw !== refreshed) this.postToWorker(pw, message);
+      }
    }
 
    /**
@@ -738,6 +884,12 @@ export class PackageLoadPool {
          case "schema-for-sql":
             this.answerWorker(pw, msg, this.handleSchemaForSql(pw, msg));
             return;
+         case "upstream-schemas":
+            this.answerWorker(pw, msg, this.handleUpstreamSchemas(pw, msg));
+            return;
+         case "target-containers":
+            this.answerWorker(pw, msg, this.handleTargetContainers(pw, msg));
+            return;
          case "read-url":
             this.answerWorker(pw, msg, this.handleReadUrl(pw, msg));
             return;
@@ -766,6 +918,12 @@ export class PackageLoadPool {
       if (!ctx) return;
       this.jobs.delete(msg.requestId);
       pw.inFlight.delete(msg.requestId);
+      if (ctx.databaseBusy) {
+         // The compile drained; its result is incomplete, so the load is the 503.
+         ctx.reject(ctx.databaseBusy);
+         this.tryDispatch();
+         return;
+      }
       // The message is structured-clone data typed only by the union; the
       // job's resolve checks its protocol version and envelope before
       // anything casts into it.
@@ -791,7 +949,8 @@ export class PackageLoadPool {
       if (!ctx) return;
       this.jobs.delete(msg.requestId);
       pw.inFlight.delete(msg.requestId);
-      ctx.reject(deserializeError(msg.error));
+      // A compile the busy answers broke is still the 503.
+      ctx.reject(ctx.databaseBusy ?? deserializeError(msg.error));
       this.tryDispatch();
    }
 
@@ -839,7 +998,130 @@ export class PackageLoadPool {
       if (!ctx) return;
       this.jobs.delete(jobId);
       ctx.pw.inFlight.delete(jobId);
-      ctx.reject(error);
+      ctx.reject(ctx.databaseBusy ?? error);
+   }
+
+   /**
+    * When one of `messages`, a schema read's errors for a load, says its
+    * database is busy: mark the job so every later request for it is answered
+    * at once, and so it settles with a 503 once the worker is done with it.
+    * Without this the compile waits on each of the package's tables in turn
+    * (each up to a session wait, then a compile error), holding the worker for
+    * many minutes, and the load ends as a compile error that reads as a broken
+    * package. A served copy's pass is never marked, since a rejected pass is
+    * compiled again on this thread against the same database: it records the
+    * connection instead ({@link JobContext.busyConnections}). Returns whether
+    * the job is (now) marked.
+    */
+   private noteDatabaseBusy(
+      ctx: JobContext,
+      connectionName: string,
+      messages: readonly (string | undefined)[],
+   ): boolean {
+      if (ctx.databaseBusy) return true;
+      const detail = messages.find((m) => databaseBusyMarker(m) !== undefined);
+      if (detail === undefined) return false;
+      if (ctx.kind !== "load") {
+         if (!ctx.busyConnections?.has(connectionName)) {
+            (ctx.busyConnections ??= new Map()).set(connectionName, detail);
+         }
+         return false;
+      }
+      const error = new DatabaseBusyError(connectionName, detail);
+      ctx.databaseBusy = error;
+      logger.warn(
+         "PackageLoadPool: stopping a load early, its database is busy",
+         {
+            jobId: ctx.jobId,
+            workerId: ctx.pw.id,
+            connection: connectionName,
+            marker: databaseBusyMarker(detail),
+         },
+      );
+      return true;
+   }
+
+   /** The answer to any request for a job already marked by {@link noteDatabaseBusy}. */
+   private busyReply(ctx: JobContext, requestId: string): RpcErrorResponse {
+      return {
+         type: "rpc-error",
+         requestId,
+         ok: false,
+         error: serializeError(ctx.databaseBusy),
+      };
+   }
+
+   /**
+    * `read` of `tables` on `connectionName`, with each table the database
+    * refused at once ({@link databaseRefusedRead}) read again under
+    * {@link REFUSED_READ_RETRY} (three retries, after a growing random wait),
+    * each retry logged. Only a load retries: a served copy's pass reads
+    * once. Stops early when the job ends or another read already found its
+    * database busy. At most 4 reads per table: no caller retries a busy load
+    * on top of these (a rebind does not; see rebindVersionFromStore).
+    *
+    * `read` takes the time a retry asks from (`performance.now()`, the clock
+    * a refreshing load's `refreshRequestedAt` is read on), so a refreshing
+    * load's retry reads the database again instead of answering from the
+    * refetch it already made (see SchemaRefetches); undefined on the first
+    * read.
+    */
+   private async retryingRefusedReads(
+      ctx: JobContext,
+      connectionName: string,
+      tables: Record<string, string>,
+      read: (
+         tables: Record<string, string>,
+         retryRequestedAt?: number,
+      ) => Promise<{
+         schemas: Record<string, unknown>;
+         errors: Record<string, string>;
+      }>,
+   ): Promise<{
+      schemas: Record<string, unknown>;
+      errors: Record<string, string>;
+   }> {
+      const result = await read(tables);
+      // A served copy's pass reads once, as the inline pass it stands in for
+      // does, so its answer never depends on whether a worker was idle.
+      if (ctx.kind !== "load") return result;
+      const running = () =>
+         this.jobs.get(ctx.jobId) === ctx && ctx.databaseBusy === undefined;
+      const policy = this.refusedReadRetry;
+      for (let n = 1; n < policy.maxAttempts; n++) {
+         const refused = Object.keys(result.errors).filter((key) =>
+            databaseRefusedRead(result.errors[key]),
+         );
+         if (refused.length === 0 || !running()) break;
+         const delay = backoffDelayMs(policy, n);
+         logger.warn(
+            "PackageLoadPool: database refused a schema read; retrying",
+            {
+               jobId: ctx.jobId,
+               connection: connectionName,
+               attempt: n,
+               maxAttempts: policy.maxAttempts,
+               retryInMs: Math.round(delay),
+               tables: refused.length,
+               error: result.errors[refused[0]],
+            },
+         );
+         await policy.sleep(delay);
+         if (!running()) break;
+         const again = await read(
+            Object.fromEntries(refused.map((key) => [key, tables[key]])),
+            performance.now(),
+         );
+         for (const key of refused) {
+            if (again.schemas[key] !== undefined) {
+               result.schemas[key] = again.schemas[key];
+               delete result.errors[key];
+            } else if (again.errors[key] !== undefined) {
+               result.errors[key] = again.errors[key];
+            }
+         }
+      }
+      return result;
    }
 
    private async handleConnectionMetadata(
@@ -861,10 +1143,16 @@ export class PackageLoadPool {
          });
          return;
       }
+      if (ctx.databaseBusy) {
+         reply(this.busyReply(ctx, msg.requestId));
+         return;
+      }
       try {
          const conn = await ctx.connections.lookupConnection(
             msg.connectionName,
          );
+         const schemas = managedSchemasOf(conn);
+         const remoteType = remoteConnectionTypeOf(conn);
          reply({
             type: "connection-metadata-response",
             requestId: msg.requestId,
@@ -873,12 +1161,130 @@ export class PackageLoadPool {
                name: msg.connectionName,
                dialectName: conn.dialectName,
                connectionType: connectionTypeOf(conn),
+               ...(remoteType ? { remoteConnectionType: remoteType } : {}),
+               ...(schemas ? { managedSchemas: [...schemas] } : {}),
                digest:
                   typeof conn.getDigest === "function"
                      ? conn.getDigest()
                      : msg.connectionName,
                generation: connectionGeneration(conn),
             },
+         });
+      } catch (error) {
+         reply({
+            type: "rpc-error",
+            requestId: msg.requestId,
+            ok: false,
+            error: serializeError(error),
+         });
+      }
+   }
+
+   /**
+    * Read whether a worker's plan's target containers exist through the
+    * job's connections; a job handed no reader reads none.
+    */
+   private async handleTargetContainers(
+      pw: PoolWorker,
+      msg: TargetContainersRequest,
+   ): Promise<void> {
+      const ctx = this.jobs.get(msg.jobId);
+      const reply = (
+         response: TargetContainersResponse | RpcErrorResponse,
+      ): void => {
+         this.postToWorker(pw, response as MainToWorkerMessage);
+      };
+      if (!ctx) {
+         reply({
+            type: "rpc-error",
+            requestId: msg.requestId,
+            ok: false,
+            error: { name: "Error", message: `Unknown jobId ${msg.jobId}` },
+         });
+         return;
+      }
+      if (ctx.databaseBusy) {
+         reply(this.busyReply(ctx, msg.requestId));
+         return;
+      }
+      try {
+         const readings = ctx.targetContainers
+            ? await ctx.targetContainers({
+                 containers: msg.containers,
+                 connection: async (name) =>
+                    (await ctx.connections.lookupConnection(
+                       name,
+                    )) as unknown as Connection,
+              })
+            : {};
+         reply({
+            type: "target-containers-response",
+            requestId: msg.requestId,
+            ok: true,
+            readings,
+         });
+      } catch (error) {
+         reply({
+            type: "rpc-error",
+            requestId: msg.requestId,
+            ok: false,
+            error: serializeError(error),
+         });
+      }
+   }
+
+   /**
+    * Read the native column types of a worker's plan's upstream tables
+    * through the job's connections; a refreshing load reads them again.
+    */
+   private async handleUpstreamSchemas(
+      pw: PoolWorker,
+      msg: UpstreamSchemasRequest,
+   ): Promise<void> {
+      const ctx = this.jobs.get(msg.jobId);
+      const reply = (
+         response: UpstreamSchemasResponse | RpcErrorResponse,
+      ): void => {
+         this.postToWorker(pw, response as MainToWorkerMessage);
+      };
+      if (!ctx) {
+         reply({
+            type: "rpc-error",
+            requestId: msg.requestId,
+            ok: false,
+            error: { name: "Error", message: `Unknown jobId ${msg.jobId}` },
+         });
+         return;
+      }
+      if (ctx.databaseBusy) {
+         reply(this.busyReply(ctx, msg.requestId));
+         return;
+      }
+      try {
+         const read: UpstreamSchemaReader =
+            ctx.upstreamSchemas ??
+            (async ({ tables }) =>
+               Object.fromEntries(
+                  tables.map((t) => [
+                     upstreamTableKey(t),
+                     { unread: "no_catalog" } as UpstreamSchemaReading,
+                  ]),
+               ));
+         const readings = await read({
+            tables: msg.tables,
+            // The job's own connections, on this thread: real ones, which
+            // run SQL (the lookup's type is the compile's narrower view).
+            connection: async (name) =>
+               (await ctx.connections.lookupConnection(
+                  name,
+               )) as unknown as Connection,
+            refresh: ctx.refreshRequestedAt !== undefined,
+         });
+         reply({
+            type: "upstream-schemas-response",
+            requestId: msg.requestId,
+            ok: true,
+            readings,
          });
       } catch (error) {
          reply({
@@ -909,13 +1315,58 @@ export class PackageLoadPool {
          });
          return;
       }
+      const busyTables = (detail: string): SchemaForTablesResponse => ({
+         type: "schema-for-tables-response",
+         requestId: msg.requestId,
+         ok: true,
+         schemas: {},
+         errors: Object.fromEntries(
+            Object.keys(msg.tables).map((key) => [key, detail]),
+         ),
+      });
+      if (ctx.databaseBusy) {
+         reply(this.busyReply(ctx, msg.requestId));
+         return;
+      }
+      const knownBusy = ctx.busyConnections?.get(msg.connectionName);
+      if (knownBusy !== undefined) {
+         reply(busyTables(knownBusy));
+         return;
+      }
       try {
          const conn = await ctx.connections.lookupConnection(
             msg.connectionName,
          );
-         const result = await conn.fetchSchemaForTables(
+         // Marked busy while the lookup was pending: do not open a session.
+         if (ctx.databaseBusy) {
+            reply(this.busyReply(ctx, msg.requestId));
+            return;
+         }
+         const busyNow = ctx.busyConnections?.get(msg.connectionName);
+         if (busyNow !== undefined) {
+            reply(busyTables(busyNow));
+            return;
+         }
+         const options = buildFetchOptions(msg.options);
+         const result = await this.retryingRefusedReads(
+            ctx,
+            msg.connectionName,
             msg.tables,
-            buildFetchOptions(msg.options),
+            (tables, retryRequestedAt) =>
+               options.refreshTimestamp !== undefined &&
+               ctx.refreshRequestedAt !== undefined
+                  ? this.refetchTables(
+                       conn,
+                       tables,
+                       options,
+                       retryRequestedAt ?? ctx.refreshRequestedAt,
+                    )
+                  : conn.fetchSchemaForTables(tables, options),
+         );
+         this.noteDatabaseBusy(
+            ctx,
+            msg.connectionName,
+            Object.values(result.errors),
          );
          reply({
             type: "schema-for-tables-response",
@@ -925,6 +1376,7 @@ export class PackageLoadPool {
             errors: result.errors,
          });
       } catch (error) {
+         this.noteDatabaseBusy(ctx, msg.connectionName, [errMessage(error)]);
          reply({
             type: "rpc-error",
             requestId: msg.requestId,
@@ -932,6 +1384,57 @@ export class PackageLoadPool {
             error: serializeError(error),
          });
       }
+   }
+
+   /**
+    * A refreshing load's table fetch: each table refetched once across the
+    * refreshing loads that overlap (see SchemaRefetches). Keyed by table
+    * path, as the connection caches it.
+    */
+   private async refetchTables(
+      conn: InfoConnection,
+      tables: Record<string, string>,
+      options: FetchSchemaOptions,
+      requestedAt: number,
+   ): Promise<{
+      schemas: Record<string, unknown>;
+      errors: Record<string, string>;
+   }> {
+      const answers = await this.tableRefetches.fetch(
+         conn,
+         Object.values(tables),
+         requestedAt,
+         async (paths) => {
+            const wanted = new Set(paths);
+            const asked = Object.entries(tables).filter(([, p]) =>
+               wanted.has(p),
+            );
+            const read = await conn.fetchSchemaForTables(
+               Object.fromEntries(asked),
+               options,
+            );
+            const byPath = new Map<
+               string,
+               { schema?: TableSourceDef; error?: string }
+            >();
+            for (const [key, p] of asked) {
+               if (byPath.has(p)) continue;
+               byPath.set(p, {
+                  schema: read.schemas[key] as TableSourceDef | undefined,
+                  error: read.errors[key],
+               });
+            }
+            return byPath;
+         },
+      );
+      const schemas: Record<string, unknown> = {};
+      const errors: Record<string, string> = {};
+      for (const [key, p] of Object.entries(tables)) {
+         const answer = answers.get(p);
+         if (answer?.schema) schemas[key] = answer.schema;
+         else errors[key] = answer?.error ?? "No schema returned for the table";
+      }
+      return { schemas, errors };
    }
 
    private async handleSchemaForSql(
@@ -953,16 +1456,97 @@ export class PackageLoadPool {
          });
          return;
       }
+      const busySql = (detail: string): SchemaForSqlResponse => ({
+         type: "schema-for-sql-response",
+         requestId: msg.requestId,
+         ok: true,
+         error: detail,
+      });
+      if (ctx.databaseBusy) {
+         reply(this.busyReply(ctx, msg.requestId));
+         return;
+      }
+      const knownBusy = ctx.busyConnections?.get(msg.connectionName);
+      if (knownBusy !== undefined) {
+         reply(busySql(knownBusy));
+         return;
+      }
       try {
          const conn = await ctx.connections.lookupConnection(
             msg.connectionName,
          );
-         const result = await conn.fetchSchemaForSQLStruct(
-            msg.sentence as Parameters<
-               InfoConnection["fetchSchemaForSQLStruct"]
-            >[0],
-            buildFetchOptions(msg.options),
+         // Marked busy while the lookup was pending: do not open a session.
+         if (ctx.databaseBusy) {
+            reply(this.busyReply(ctx, msg.requestId));
+            return;
+         }
+         const busyNow = ctx.busyConnections?.get(msg.connectionName);
+         if (busyNow !== undefined) {
+            reply(busySql(busyNow));
+            return;
+         }
+         const sentence = msg.sentence as Parameters<
+            InfoConnection["fetchSchemaForSQLStruct"]
+         >[0];
+         const options = buildFetchOptions(msg.options);
+         const requestedAt = ctx.refreshRequestedAt;
+         const readSql = async (
+            retryRequestedAt?: number,
+         ): Promise<{
+            structDef?: unknown;
+            error?: string;
+         }> => {
+            let result: { structDef?: unknown; error?: string };
+            if (
+               options.refreshTimestamp !== undefined &&
+               requestedAt !== undefined
+            ) {
+               const key = sqlKey(sentence.connection, sentence.selectStr);
+               const answers = await this.sqlRefetches.fetch(
+                  conn,
+                  [key],
+                  retryRequestedAt ?? requestedAt,
+                  async () =>
+                     new Map([
+                        [
+                           key,
+                           (await conn.fetchSchemaForSQLStruct(
+                              sentence,
+                              options,
+                           )) as {
+                              structDef?: SQLSourceDef;
+                              error?: string;
+                           },
+                        ],
+                     ]),
+               );
+               result = answers.get(key) ?? {
+                  error: "No schema returned for the SQL",
+               };
+            } else {
+               result = await conn.fetchSchemaForSQLStruct(sentence, options);
+            }
+            return result;
+         };
+         // As one table of one read, so it retries the same way.
+         const read = await this.retryingRefusedReads(
+            ctx,
+            msg.connectionName,
+            { sql: "" },
+            async (_tables, retryRequestedAt) => {
+               const r = await readSql(retryRequestedAt);
+               const errors: Record<string, string> = {};
+               const schemas: Record<string, unknown> = {};
+               if (r.error !== undefined) errors.sql = r.error;
+               else schemas.sql = r.structDef;
+               return { schemas, errors };
+            },
          );
+         const result: { structDef?: unknown; error?: string } =
+            read.errors.sql !== undefined
+               ? { error: read.errors.sql }
+               : { structDef: read.schemas.sql };
+         this.noteDatabaseBusy(ctx, msg.connectionName, [result.error]);
          if (result.error !== undefined) {
             reply({
                type: "schema-for-sql-response",
@@ -979,6 +1563,7 @@ export class PackageLoadPool {
             });
          }
       } catch (error) {
+         this.noteDatabaseBusy(ctx, msg.connectionName, [errMessage(error)]);
          reply({
             type: "rpc-error",
             requestId: msg.requestId,
@@ -1005,6 +1590,10 @@ export class PackageLoadPool {
          });
          return;
       }
+      if (ctx.databaseBusy) {
+         reply(this.busyReply(ctx, msg.requestId));
+         return;
+      }
       try {
          const raw = await ctx.urlReader.readURL(new URL(msg.url));
          const contents = typeof raw === "string" ? raw : raw.contents;
@@ -1024,6 +1613,39 @@ export class PackageLoadPool {
       }
    }
 }
+
+let lastRefreshTimestamp = 0;
+
+/**
+ * A refreshing load's stamp, strictly increasing: a connection refetches an
+ * entry only when the stamp is greater than the entry's own. It is not what
+ * forces the refetch, since SchemaRefetches drops the entry first; it decides
+ * only for a connection with no cache to drop from, where an entry stored
+ * under a clock later stepped back could still be judged current.
+ */
+function nextRefreshTimestamp(): number {
+   lastRefreshTimestamp = Math.max(Date.now() + 1, lastRefreshTimestamp + 1);
+   return lastRefreshTimestamp;
+}
+
+/** How a load reads again a schema read the database refused at once. */
+export type RefusedReadRetry = Pick<
+   RetryPolicy,
+   "maxAttempts" | "baseDelayMs" | "maxDelayMs" | "sleep" | "random"
+>;
+
+/**
+ * The first read and three retries. The waits are between half and all of
+ * 0.5, 1, then 2 s ({@link backoffDelayMs}), so loads refused together do
+ * not come back together.
+ */
+export const REFUSED_READ_RETRY: RefusedReadRetry = {
+   maxAttempts: 4,
+   baseDelayMs: 500,
+   maxDelayMs: 2_000,
+   sleep: DEFAULT_RETRY.sleep,
+   random: Math.random,
+};
 
 function buildFetchOptions(options: {
    refreshTimestamp?: number;
@@ -1078,6 +1700,7 @@ function adaptResult(result: LoadPackageResult): LoadPackageOutcome {
       loadDurationMs: result.loadDurationMs,
       timings: result.timings,
       buildPlan: result.buildPlan,
+      ...(result.fileDigests ? { fileDigests: result.fileDigests } : {}),
    };
 }
 

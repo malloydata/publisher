@@ -5,6 +5,10 @@
 // a real bound database manifest: which table answered, which could not and
 // why, and the nearby tables the query could not use. The `storage=` tier is
 // covered over the R4 harness in r4/path_report.component.spec.ts.
+import {
+   recordedNativeSchema,
+   withNativeSchema,
+} from "../../src/test_helpers/host_manifest";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs/promises";
@@ -12,6 +16,7 @@ import * as os from "os";
 import * as path from "path";
 import { unrecordedAudit } from "../../src/service/access_record";
 import { Environment } from "../../src/service/environment";
+import type { Model } from "../../src/service/model";
 import { parsePackageName } from "../../src/service/identity";
 import { QueryPrivileges } from "../../src/service/model_query_request";
 import type { Package } from "../../src/service/package";
@@ -93,11 +98,10 @@ async function buildAndBind(
       await connection.runSQL(
          `CREATE OR REPLACE TABLE ${table} AS ${source.sql}`,
       );
-      bound[source.sourceEntityId] = {
-         tableName: table,
-         connectionName: "duckdb",
-         ...extra,
-      };
+      bound[source.sourceEntityId] = withNativeSchema(
+         { tableName: table, connectionName: "duckdb", ...extra },
+         await recordedNativeSchema(connection, table),
+      );
    }
    pkg.materialization().bind({ database: bound as never });
 }
@@ -164,6 +168,8 @@ describe("the access record's copy of the path report", () => {
          "run: daily -> { group_by: region; aggregate: t is total.sum() }",
       );
       // The served copy answers a v1 database table (the v1 cutover).
+      // How the table came to be, and what the answer was measured on;
+      // never the SQL that read it.
       expect(audit.path).toEqual({
          servedBy: {
             kind: "materialized",
@@ -171,6 +177,8 @@ describe("the access record's copy of the path report", () => {
             tier: "database",
             tableId: entityIdOf(pkg, "daily"),
             via: "served_copy",
+            mode: "local",
+            measuredOn: "table",
          },
          considered: [
             {
@@ -237,6 +245,9 @@ describe("the path report over database #@ persist", () => {
          tableId: entityIdOf(pkg, "daily"),
          dataAsOf: "2026-11-01T00:00:00.000Z",
          via: "served_copy",
+         mode: "local",
+         measuredOn: "table",
+         tableSql: expect.stringContaining("built_daily"),
       });
       expect(report.considered).toEqual([
          {
@@ -260,9 +271,11 @@ describe("the path report over database #@ persist", () => {
          origin: "persist",
          tableId: entityIdOf(pkg, "daily"),
       });
-      // Persistence is inherited, and an extension that adds only a dimension
-      // builds the same SQL, so it is the same table, named once.
-      expect(entityIdOf(pkg, "daily_ext")).toBe(entityIdOf(pkg, "daily"));
+      // E1: an extension that only inherits #@ persist has no table of its
+      // own and leaves the plan; it is served through its base's table.
+      expect(
+         Object.values(pkg.getBuildPlan()?.sources ?? {}).map((s) => s.name),
+      ).not.toContain("daily_ext");
       expect(report.considered).toEqual([
          {
             tableId: entityIdOf(pkg, "daily"),
@@ -439,7 +452,10 @@ describe("the path report over a database rollup", () => {
       );
       pkg.materialization().bind({
          database: {
-            [rollupId]: { tableName: "built_rollup", connectionName: "duckdb" },
+            [rollupId]: withNativeSchema(
+               { tableName: "built_rollup", connectionName: "duckdb" },
+               await recordedNativeSchema(connection, "built_rollup"),
+            ),
          } as never,
       });
       return { pkg, rollupId };
@@ -456,6 +472,9 @@ describe("the path report over a database rollup", () => {
          origin: "rollup",
          tableId: rollupId,
          tier: "database",
+         mode: "local",
+         measuredOn: "table",
+         tableSql: expect.stringContaining("built_rollup"),
       });
       expect(report.considered).toEqual([
          {
@@ -528,10 +547,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
    type Mode = "on";
    async function underMode(_mode: Mode): Promise<void> {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
-         },
+         env: {},
       }).restore;
       // A worker reads its settings at spawn, and the plan is made there.
       await __setPackageLoadPoolForTests(null);
@@ -558,11 +574,10 @@ describe("a table past its freshness window, bound by a host's reload", () => {
          await connection.runSQL(
             `CREATE OR REPLACE TABLE ${t.table} AS ${t.sql}`,
          );
-         entries[t.entityId] = {
-            tableName: t.table,
-            connectionName: "duckdb",
-            ...t.extra,
-         };
+         entries[t.entityId] = withNativeSchema(
+            { tableName: t.table, connectionName: "duckdb", ...t.extra },
+            await recordedNativeSchema(connection, t.table),
+         );
       }
       await pkg.reloadAllModels(entries as never);
    }
@@ -759,10 +774,10 @@ describe("a table past its freshness window, bound by a host's reload", () => {
       }, 60_000);
    }
 
-   // A notebook runs each cell against the cell's own model, which carries
-   // `##! experimental.persistence` only through what it imports. Malloy
-   // refuses a non-empty manifest on a model without the flag, so a table
-   // bound for another model must not reach such a cell.
+   // A notebook's model carries `##! experimental.persistence` only through
+   // what it imports. Malloy refuses a non-empty manifest on a model without
+   // the flag, so a table bound for another model must not reach a query on
+   // such a notebook's path.
    for (const mode of ["on"] as const) {
       it(`runs a notebook cell whose model has no persistence flag, beside a bound table [${mode}]`, async () => {
          await underMode(mode);
@@ -770,8 +785,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
             "flagless.malloy": `source: plain is duckdb.sql("SELECT 1 AS x")`,
             "persisting.malloynb": `>>>malloy\nimport "model.malloy"\n${DAILY_QUERY}\n`,
             "flagless.malloynb": `>>>malloy\nimport "flagless.malloy"\nrun: plain -> { aggregate: c is count() }\n`,
-            // Decided per cell, not per file: the file's last cell imports
-            // the flagged model, its first does not.
+            // The file's last cell imports the flagged model, its first does not.
             "mixed.malloynb": `>>>malloy\nimport "flagless.malloy"\nrun: plain -> { aggregate: c is count() }\n>>>malloy\nimport "model.malloy"\n${DAILY_QUERY}\n`,
          });
          const dailyId = entityIdOf(pkg, "daily");
@@ -791,23 +805,30 @@ describe("a table past its freshness window, bound by a host's reload", () => {
          const persisting = pkg.getModel("persisting.malloynb");
          if (!flagless || !persisting)
             throw new Error("notebooks did not load");
+         // Each cell's query, run on its notebook's own path.
+         const onNotebook = (model: Model, query: string) =>
+            model.runQuery(
+               unrecordedAudit(),
+               { query },
+               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+            );
+         const PLAIN_QUERY = "run: plain -> { aggregate: c is count() }";
          // Before the fix: "A non-empty `buildManifest` was supplied, but the
          // model is missing `##! experimental.persistence`".
-         const plain = await flagless.executeNotebookCell(unrecordedAudit(), 0);
-         expect(plain.result).toContain('"number_value":1');
-         // A cell that imports the persisting model still reads its table.
-         const read = await persisting.executeNotebookCell(
-            unrecordedAudit(),
-            0,
-         );
-         expect(read.result).toContain("built_daily_sentinel");
+         const plain = await onNotebook(flagless, PLAIN_QUERY);
+         expect(plain.compactResult).toEqual([{ c: 1 }]);
+         // A notebook's path has no served copy, so a query on it answers
+         // live, where the removed cell route read the bound table.
+         const read = await onNotebook(persisting, DAILY_QUERY);
+         expect(read.result.sql).not.toContain("built_daily_sentinel");
+         expect(read.compactResult).toEqual(DAILY_LIVE);
          const mixed = pkg.getModel("mixed.malloynb");
          if (!mixed) throw new Error("mixed.malloynb did not load");
-         const first = await mixed.executeNotebookCell(unrecordedAudit(), 0);
-         expect(first.result).toContain('"number_value":1');
-         const second = await mixed.executeNotebookCell(unrecordedAudit(), 1);
-         expect(second.result).toContain("built_daily_sentinel");
-         // Still freshness-filtered: past its window, a cell reads live.
+         const first = await onNotebook(mixed, PLAIN_QUERY);
+         expect(first.compactResult).toEqual([{ c: 1 }]);
+         const second = await onNotebook(mixed, DAILY_QUERY);
+         expect(second.compactResult).toEqual(DAILY_LIVE);
+         // Past its window too, a cell reads live.
          await bindThroughReload(pkg, [
             {
                entityId: dailyId,
@@ -818,9 +839,9 @@ describe("a table past its freshness window, bound by a host's reload", () => {
          ]);
          const reloaded = pkg.getModel("persisting.malloynb");
          if (!reloaded) throw new Error("persisting.malloynb did not reload");
-         const live = await reloaded.executeNotebookCell(unrecordedAudit(), 0);
-         expect(live.result).not.toContain("built_daily_sentinel");
-         expect(live.result).toContain("107.5");
+         const live = await onNotebook(reloaded, DAILY_QUERY);
+         expect(live.result.sql).not.toContain("built_daily_sentinel");
+         expect(live.compactResult).toEqual(DAILY_LIVE);
       }, 60_000);
    }
 

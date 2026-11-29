@@ -9,8 +9,7 @@
  * `region != 'east'` and the copy showed it, and live admits `East` and
  * `EAST` to `region = 'east'` and the copy dropped them. Through the real
  * package path, on the served copy (`#(materialize)` and `#@ persist`,
- * gated and not) and the rollup leg, with the gated-sources switch off and
- * on. Every caller equals live; a byte-exact column is still served.
+ * gated and not) and the rollup leg. Every caller equals live; a byte-exact column is still served.
  *
  * A gate column stored with a zone (`TIMESTAMP WITH TIME ZONE`) is compared
  * in the destination session's zone, so it is not read from the copy either.
@@ -233,88 +232,79 @@ function difference(live: Outcome, served: Outcome): string | undefined {
    return rowDifference(live.answer.rows, served.answer.rows);
 }
 
-for (const gatedSources of [false, true]) {
-   describe(`a stored copy compares a string column as its source does (gated sources ${gatedSources ? "on" : "off"})`, () => {
-      let restore: () => void;
-      let loader: Awaited<ReturnType<typeof loadFixture>>;
-      let fixture: LoadedFixture;
-      const live = new Map<string, Outcome>();
-      const served = new Map<string, Outcome[]>();
-      const key = (c: Case, i: number) => `${c.name}\u0000${i}`;
+describe("a stored copy compares a string column as its source does", () => {
+   let restore: () => void;
+   let loader: Awaited<ReturnType<typeof loadFixture>>;
+   let fixture: LoadedFixture;
+   const live = new Map<string, Outcome>();
+   const served = new Map<string, Outcome[]>();
+   const key = (c: Case, i: number) => `${c.name}\u0000${i}`;
 
-      beforeAll(async () => {
-         restore = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: String(gatedSources),
-            },
-         }).restore;
-         await freshLoadPool();
-         loader = await loadFixture({ "m.malloy": MODEL });
-         for (const c of CASES) {
-            for (const [i, givens] of c.callers.entries()) {
-               live.set(
-                  key(c, i),
-                  await loader.run("m.malloy", c.malloy, givens),
-               );
-            }
-         }
-         fixture = await loader.bind({ includeRollups: true });
-         for (const round of [0, 1]) {
-            for (const c of CASES) {
-               const order = [...c.callers.keys()];
-               for (const i of round === 0 ? order : order.reverse()) {
-                  const outcomes = served.get(key(c, i)) ?? [];
-                  outcomes.push(
-                     await fixture.run("m.malloy", c.malloy, c.callers[i]),
-                  );
-                  served.set(key(c, i), outcomes);
-               }
-            }
-         }
-      }, 900_000);
-
-      afterAll(async () => {
-         await fixture?.dispose();
-         await loader?.dispose().catch(() => {});
-         restore?.();
-         await freshLoadPool();
-      });
-
-      it("builds every stored table", () => {
-         expect(fixture.buildErrors).toEqual({});
-      });
-
+   beforeAll(async () => {
+      restore = installSettings({
+         env: {},
+      }).restore;
+      await freshLoadPool();
+      loader = await loadFixture({ "m.malloy": MODEL });
       for (const c of CASES) {
-         it(`${c.name}: every caller gets live's answer`, () => {
-            for (const i of c.callers.keys()) {
-               for (const got of served.get(key(c, i)) ?? []) {
-                  const diff = difference(live.get(key(c, i))!, got);
-                  expect(
-                     diff,
-                     `${JSON.stringify(c.callers[i])}: ${diff}`,
-                  ).toBeUndefined();
-               }
-            }
-         });
-         if (c.served !== undefined) {
-            it(`${c.name}: is answered from ${c.served}`, () => {
-               const got = served.get(key(c, 0))![0];
-               expect("answer" in got, show(got)).toBe(true);
-               if (!("answer" in got)) return;
-               if (c.served === "served_copy") {
-                  expect(got.answer.via).toBe("served_copy");
-               } else if (c.served === "rollup") {
-                  expect(got.answer.servedBy).toBe("rollup");
-               } else {
-                  expect(got.answer.servedBy).toBe("live");
-               }
-            });
+         for (const [i, givens] of c.callers.entries()) {
+            live.set(key(c, i), await loader.run("m.malloy", c.malloy, givens));
          }
       }
+      fixture = await loader.bind({ includeRollups: true });
+      for (const round of [0, 1]) {
+         for (const c of CASES) {
+            const order = [...c.callers.keys()];
+            for (const i of round === 0 ? order : order.reverse()) {
+               const outcomes = served.get(key(c, i)) ?? [];
+               outcomes.push(
+                  await fixture.run("m.malloy", c.malloy, c.callers[i]),
+               );
+               served.set(key(c, i), outcomes);
+            }
+         }
+      }
+   }, 900_000);
+
+   afterAll(async () => {
+      await fixture?.dispose();
+      await loader?.dispose().catch(() => {});
+      restore?.();
+      await freshLoadPool();
    });
-}
+
+   it("builds every stored table", () => {
+      expect(fixture.buildErrors).toEqual({});
+   });
+
+   for (const c of CASES) {
+      it(`${c.name}: every caller gets live's answer`, () => {
+         for (const i of c.callers.keys()) {
+            for (const got of served.get(key(c, i)) ?? []) {
+               const diff = difference(live.get(key(c, i))!, got);
+               expect(
+                  diff,
+                  `${JSON.stringify(c.callers[i])}: ${diff}`,
+               ).toBeUndefined();
+            }
+         }
+      });
+      if (c.served !== undefined) {
+         it(`${c.name}: is answered from ${c.served}`, () => {
+            const got = served.get(key(c, 0))![0];
+            expect("answer" in got, show(got)).toBe(true);
+            if (!("answer" in got)) return;
+            if (c.served === "served_copy") {
+               expect(got.answer.via).toBe("served_copy");
+            } else if (c.served === "rollup") {
+               expect(got.answer.servedBy).toBe("rollup");
+            } else {
+               expect(got.answer.servedBy).toBe("live");
+            }
+         });
+      }
+   }
+});
 
 /**
  * The stored side: a `storage=` table's gate column made case-insensitive
@@ -335,87 +325,77 @@ source: dest_altered is ${BIN} extend { primary_key: id }
 source: dest_kept is ${BIN} extend { primary_key: id }
 `;
 
-for (const gatedSources of [false, true]) {
-   describe(`a stored table whose gate column the destination compares case-insensitively answers live (gated sources ${gatedSources ? "on" : "off"})`, () => {
-      let restore: () => void;
-      let loader: Awaited<ReturnType<typeof loadFixture>>;
-      let fixture: LoadedFixture;
-      const query = (s: string) =>
-         `run: ${s} -> { group_by: region; aggregate: n is count(); order_by: region }`;
-      const callers = [
-         { REGION: "east" },
-         { REGION: "EAST" },
-         { REGION: "West" },
-      ];
-      const live = new Map<string, Outcome>();
+describe("a stored table whose gate column the destination compares case-insensitively answers live", () => {
+   let restore: () => void;
+   let loader: Awaited<ReturnType<typeof loadFixture>>;
+   let fixture: LoadedFixture;
+   const query = (s: string) =>
+      `run: ${s} -> { group_by: region; aggregate: n is count(); order_by: region }`;
+   const callers = [{ REGION: "east" }, { REGION: "EAST" }, { REGION: "West" }];
+   const live = new Map<string, Outcome>();
 
-      beforeAll(async () => {
-         restore = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: String(gatedSources),
-            },
-         }).restore;
-         await freshLoadPool();
-         loader = await loadFixture({ "m.malloy": STORED_MODEL });
-         for (const s of ["dest_altered", "dest_kept"]) {
-            for (const [i, g] of callers.entries()) {
-               live.set(`${s}${i}`, await loader.run("m.malloy", query(s), g));
-            }
-         }
-         fixture = await loader.bind();
-         for (const entry of Object.values(fixture.stored)) {
-            if (entry.sourceName !== "dest_altered") continue;
-            const table = `"${String(entry.physicalTableName).replace(/"/g, '""')}"`;
-            await loader.lake.runSQL(
-               `ALTER TABLE ${table} ALTER COLUMN region SET DATA TYPE VARCHAR COLLATE NOCASE`,
-            );
-         }
-         await fixture.rebind();
-      }, 900_000);
-
-      afterAll(async () => {
-         await fixture?.dispose();
-         await loader?.dispose().catch(() => {});
-         restore?.();
-         await freshLoadPool();
-      });
-
-      it("answers every caller of the altered table as live does, from live", async () => {
+   beforeAll(async () => {
+      restore = installSettings({
+         env: {},
+      }).restore;
+      await freshLoadPool();
+      loader = await loadFixture({ "m.malloy": STORED_MODEL });
+      for (const s of ["dest_altered", "dest_kept"]) {
          for (const [i, g] of callers.entries()) {
-            const got = await fixture.run("m.malloy", query("dest_altered"), g);
-            expect(
-               difference(live.get(`dest_altered${i}`)!, got),
-            ).toBeUndefined();
-            expect("answer" in got && got.answer.servedBy).toBe("live");
+            live.set(`${s}${i}`, await loader.run("m.malloy", query(s), g));
          }
-      });
+      }
+      fixture = await loader.bind();
+      for (const entry of Object.values(fixture.stored)) {
+         if (entry.sourceName !== "dest_altered") continue;
+         const table = `"${String(entry.physicalTableName).replace(/"/g, '""')}"`;
+         await loader.lake.runSQL(
+            `ALTER TABLE ${table} ALTER COLUMN region SET DATA TYPE VARCHAR COLLATE NOCASE`,
+         );
+      }
+      await fixture.rebind();
+   }, 900_000);
 
-      it("still serves the untouched table from the copy", async () => {
+   afterAll(async () => {
+      await fixture?.dispose();
+      await loader?.dispose().catch(() => {});
+      restore?.();
+      await freshLoadPool();
+   });
+
+   it("answers every caller of the altered table as live does, from live", async () => {
+      for (const [i, g] of callers.entries()) {
+         const got = await fixture.run("m.malloy", query("dest_altered"), g);
+         expect(difference(live.get(`dest_altered${i}`)!, got)).toBeUndefined();
+         expect("answer" in got && got.answer.servedBy).toBe("live");
+      }
+   });
+
+   it("still serves the untouched table from the copy", async () => {
+      for (const [i, g] of callers.entries()) {
+         const got = await fixture.run("m.malloy", query("dest_kept"), g);
+         expect(difference(live.get(`dest_kept${i}`)!, got)).toBeUndefined();
+         expect("answer" in got && got.answer.via).toBe("served_copy");
+      }
+   });
+
+   it("answers live under a destination default_collation", async () => {
+      // Set in the destination's configuration, which every session it
+      // opens runs (a bind's own read among them), after the build.
+      await loader.reconfigureLake(NOCASE_DESTINATION);
+      // Seen at the next bind, which holds the table to its contract.
+      await fixture.rebind();
+      try {
          for (const [i, g] of callers.entries()) {
             const got = await fixture.run("m.malloy", query("dest_kept"), g);
             expect(difference(live.get(`dest_kept${i}`)!, got)).toBeUndefined();
-            expect("answer" in got && got.answer.via).toBe("served_copy");
+            expect("answer" in got && got.answer.servedBy).toBe("live");
          }
-      });
-
-      it("answers live under a destination default_collation", async () => {
-         await loader.lake.runSQL("SET default_collation = 'nocase'");
-         try {
-            for (const [i, g] of callers.entries()) {
-               const got = await fixture.run("m.malloy", query("dest_kept"), g);
-               expect(
-                  difference(live.get(`dest_kept${i}`)!, got),
-               ).toBeUndefined();
-               expect("answer" in got && got.answer.servedBy).toBe("live");
-            }
-         } finally {
-            await loader.lake.runSQL("SET default_collation = ''");
-         }
-      });
+      } finally {
+         await loader.reconfigureLake(undefined);
+      }
    });
-}
+});
 
 /**
  * A collated table elsewhere in a DuckDB warehouse leaves an unrelated
@@ -455,11 +435,7 @@ describe("a collated table elsewhere in the warehouse leaves an unrelated databa
 
    beforeAll(async () => {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-         },
+         env: {},
       }).restore;
       await freshLoadPool();
       loader = await loadFixture({ "m.malloy": UNRELATED_MODEL });
@@ -486,6 +462,12 @@ describe("a collated table elsewhere in the warehouse leaves an unrelated databa
 });
 
 /**
+ * A destination configuration whose every session compares strings
+ * case-insensitively, as an operator sets one (`setupSQL`).
+ */
+const NOCASE_DESTINATION = "SET default_collation = 'nocase'";
+
+/**
  * A warehouse whose session compares strings case-insensitively, configured
  * as an operator would: an environment DuckDB connection whose `setupSQL`
  * sets the collation before the lockdown locks its configuration (the
@@ -506,7 +488,7 @@ function onNocaseWarehouse(model: string): string {
  * A comparison that makes a string of something else (a cast, a `pick`)
  * compares under a collation too, though no field it reads is a string: a
  * NOCASE session on either side changes what it admits. On the destination
- * (its `default_collation` set after the build) and on the source (the
+ * (its configured `default_collation` changed after the build) and on the source (the
  * warehouse session's), every caller of a scope or gate written that way, on
  * the served copy and on a `storage=` rollup, gets live's answer.
  */
@@ -567,70 +549,60 @@ const CAST_CALLERS: Record<string, string>[] = [
 ];
 
 for (const side of ["destination", "source"] as const) {
-   for (const gatedSources of [false, true]) {
-      describe(`a comparison that makes a string compares as live does, under a NOCASE ${side} (gated sources ${gatedSources ? "on" : "off"})`, () => {
-         let restore: () => void;
-         let loader: Awaited<ReturnType<typeof loadFixture>>;
-         let fixture: LoadedFixture;
-         const live = new Map<string, Outcome>();
+   describe(`a comparison that makes a string compares as live does, under a NOCASE ${side}`, () => {
+      let restore: () => void;
+      let loader: Awaited<ReturnType<typeof loadFixture>>;
+      let fixture: LoadedFixture;
+      const live = new Map<string, Outcome>();
 
-         beforeAll(async () => {
-            restore = installSettings({
-               env: {
-                  PERSIST_STORAGE_MODE: "on",
-                  PUBLISHER_MATERIALIZE: "true",
-                  PUBLISHER_MATERIALIZE_GATED_SOURCES: String(gatedSources),
-                  // The operator's opt-in to a connection's setupSQL.
-                  ...(side === "source"
-                     ? { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" }
-                     : {}),
-               },
-            }).restore;
-            await freshLoadPool();
-            loader =
-               side === "source"
-                  ? await loadFixture(
-                       { "m.malloy": onNocaseWarehouse(CAST_MODEL) },
-                       { connections: [NOCASE_WAREHOUSE] },
-                    )
-                  : await loadFixture({ "m.malloy": CAST_MODEL });
-            for (const [name, malloy] of CAST_CASES) {
-               for (const [i, g] of CAST_CALLERS.entries()) {
-                  live.set(
-                     `${name}${i}`,
-                     await loader.run("m.malloy", malloy, g),
-                  );
-               }
-            }
-            fixture = await loader.bind({ includeRollups: true });
-            if (side === "destination") {
-               await loader.lake.runSQL("SET default_collation = 'nocase'");
-            }
-         }, 900_000);
-
-         afterAll(async () => {
-            if (side === "destination") {
-               await loader?.lake
-                  .runSQL("SET default_collation = ''")
-                  .catch(() => {});
-            }
-            await fixture?.dispose();
-            await loader?.dispose().catch(() => {});
-            restore?.();
-            await freshLoadPool();
-         });
-
+      beforeAll(async () => {
+         restore = installSettings({
+            env: {
+               // The operator's opt-in to a connection's setupSQL.
+               ...(side === "source"
+                  ? { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" }
+                  : {}),
+            },
+         }).restore;
+         await freshLoadPool();
+         loader =
+            side === "source"
+               ? await loadFixture(
+                    { "m.malloy": onNocaseWarehouse(CAST_MODEL) },
+                    { connections: [NOCASE_WAREHOUSE] },
+                 )
+               : await loadFixture({ "m.malloy": CAST_MODEL });
          for (const [name, malloy] of CAST_CASES) {
-            it(`${name}: every caller gets live's answer`, async () => {
-               for (const [i, g] of CAST_CALLERS.entries()) {
-                  const got = await fixture.run("m.malloy", malloy, g);
-                  const diff = difference(live.get(`${name}${i}`)!, got);
-                  expect(diff, `${JSON.stringify(g)}: ${diff}`).toBeUndefined();
-               }
-            });
+            for (const [i, g] of CAST_CALLERS.entries()) {
+               live.set(`${name}${i}`, await loader.run("m.malloy", malloy, g));
+            }
          }
+         fixture = await loader.bind({ includeRollups: true });
+         if (side === "destination") {
+            // The destination reconfigured after the build; seen at the
+            // next bind, which holds the tables to their contracts.
+            await loader.reconfigureLake(NOCASE_DESTINATION);
+            await fixture.rebind();
+         }
+      }, 900_000);
+
+      afterAll(async () => {
+         await fixture?.dispose();
+         await loader?.dispose().catch(() => {});
+         restore?.();
+         await freshLoadPool();
       });
-   }
+
+      for (const [name, malloy] of CAST_CASES) {
+         it(`${name}: every caller gets live's answer`, async () => {
+            for (const [i, g] of CAST_CALLERS.entries()) {
+               const got = await fixture.run("m.malloy", malloy, g);
+               const diff = difference(live.get(`${name}${i}`)!, got);
+               expect(diff, `${JSON.stringify(g)}: ${diff}`).toBeUndefined();
+            }
+         });
+      }
+   });
 }
 
 /**
@@ -697,79 +669,81 @@ const ROLE_CALLERS: Record<string, string | number>[] = [
 ];
 
 for (const side of ["destination", "source"] as const) {
-   for (const gatedSources of [false, true]) {
-      describe(`a given compared with a string literal compares as live does, under a NOCASE ${side} (gated sources ${gatedSources ? "on" : "off"})`, () => {
-         let restore: () => void;
-         let loader: Awaited<ReturnType<typeof loadFixture>>;
-         let fixture: LoadedFixture;
-         const live = new Map<string, Outcome>();
+   describe(`a given compared with a string literal compares as live does, under a NOCASE ${side}`, () => {
+      let restore: () => void;
+      let loader: Awaited<ReturnType<typeof loadFixture>>;
+      let fixture: LoadedFixture;
+      const live = new Map<string, Outcome>();
 
-         beforeAll(async () => {
-            restore = installSettings({
-               env: {
-                  PERSIST_STORAGE_MODE: "on",
-                  PUBLISHER_MATERIALIZE: "true",
-                  PUBLISHER_MATERIALIZE_GATED_SOURCES: String(gatedSources),
-                  // The operator's opt-in to a connection's setupSQL.
-                  ...(side === "source"
-                     ? { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" }
-                     : {}),
-               },
-            }).restore;
-            await freshLoadPool();
-            loader =
-               side === "source"
-                  ? await loadFixture(
-                       { "m.malloy": onNocaseWarehouse(ROLE_MODEL) },
-                       { connections: [NOCASE_WAREHOUSE] },
-                    )
-                  : await loadFixture({ "m.malloy": ROLE_MODEL });
-            for (const [name, malloy] of ROLE_CASES) {
-               for (const [i, g] of ROLE_CALLERS.entries()) {
-                  live.set(
-                     `${name}${i}`,
-                     await loader.run("m.malloy", malloy, g),
-                  );
-               }
-            }
-            fixture = await loader.bind({ includeRollups: true });
-            if (side === "destination") {
-               await loader.lake.runSQL("SET default_collation = 'nocase'");
-            }
-         }, 900_000);
-
-         afterAll(async () => {
-            if (side === "destination") {
-               await loader?.lake
-                  .runSQL("SET default_collation = ''")
-                  .catch(() => {});
-            }
-            await fixture?.dispose();
-            await loader?.dispose().catch(() => {});
-            restore?.();
-            await freshLoadPool();
-         });
-
+      beforeAll(async () => {
+         restore = installSettings({
+            env: {
+               // The operator's opt-in to a connection's setupSQL.
+               ...(side === "source"
+                  ? { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" }
+                  : {}),
+            },
+         }).restore;
+         await freshLoadPool();
+         loader =
+            side === "source"
+               ? await loadFixture(
+                    { "m.malloy": onNocaseWarehouse(ROLE_MODEL) },
+                    { connections: [NOCASE_WAREHOUSE] },
+                 )
+               : await loadFixture({ "m.malloy": ROLE_MODEL });
          for (const [name, malloy] of ROLE_CASES) {
-            it(`${name}: every caller gets live's answer`, async () => {
-               for (const [i, g] of ROLE_CALLERS.entries()) {
-                  const got = await fixture.run("m.malloy", malloy, g);
-                  const diff = difference(live.get(`${name}${i}`)!, got);
-                  expect(diff, `${JSON.stringify(g)}: ${diff}`).toBeUndefined();
-               }
-            });
+            for (const [i, g] of ROLE_CALLERS.entries()) {
+               live.set(`${name}${i}`, await loader.run("m.malloy", malloy, g));
+            }
          }
-
+         fixture = await loader.bind({ includeRollups: true });
          if (side === "destination") {
-            it("m_lock: a lock alone is decided in Publisher, so the source stays served", async () => {
-               const got = await fixture.run(
-                  "m.malloy",
-                  sel("m_lock"),
-                  ROLE_CALLERS[0],
-               );
-               expect("answer" in got && got.answer.via).toBe("served_copy");
-            });
+            // The destination reconfigured after the build; seen at the
+            // next bind, which holds the tables to their contracts.
+            await loader.reconfigureLake(NOCASE_DESTINATION);
+            await fixture.rebind();
          }
+      }, 900_000);
+
+      afterAll(async () => {
+         await fixture?.dispose();
+         await loader?.dispose().catch(() => {});
+         restore?.();
+         await freshLoadPool();
       });
-   }
+
+      for (const [name, malloy] of ROLE_CASES) {
+         it(`${name}: every caller gets live's answer`, async () => {
+            for (const [i, g] of ROLE_CALLERS.entries()) {
+               const got = await fixture.run("m.malloy", malloy, g);
+               const diff = difference(live.get(`${name}${i}`)!, got);
+               expect(diff, `${JSON.stringify(g)}: ${diff}`).toBeUndefined();
+            }
+         });
+      }
+
+      if (side === "source") {
+         it("m_lock: a lock alone is decided in Publisher, so the source stays served", async () => {
+            const got = await fixture.run(
+               "m.malloy",
+               sel("m_lock"),
+               ROLE_CALLERS[0],
+            );
+            expect("answer" in got && got.answer.via).toBe("served_copy");
+         });
+      } else {
+         // A destination whose configured default is not the one its
+         // tables were built under no longer holds them to their
+         // contracts: the bind unbinds each, a lock-only source's too.
+         it("m_lock: its table, built under another destination default, answers live", async () => {
+            const got = await fixture.run(
+               "m.malloy",
+               sel("m_lock"),
+               ROLE_CALLERS[0],
+            );
+            expect("answer" in got && got.answer.servedBy).toBe("live");
+         });
+      }
+   });
 }

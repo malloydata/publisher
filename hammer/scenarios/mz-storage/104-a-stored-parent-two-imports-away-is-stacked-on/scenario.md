@@ -23,8 +23,6 @@ table, and `weekly` on `daily`'s, which its planning model never names.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.tim_orders
 
 | order_id:int | order_date:date | amount:num |
@@ -100,7 +98,7 @@ Expect:
 | ------------ | --------------- | ---------- |
 | 99           | 2026-01-03      | 1000       |
 
-## Build (orchestrated, strict, pkg=tim)
+## Build (orchestrated, pkg=tim)
 
 Strict: `weekly` and `monthly`, `daily` by reference. Both stack.
 

@@ -9,10 +9,13 @@
  * text, which differs by dialect, is warehouse_sql.ts's.
  */
 
+import type { ColumnContract } from "../domain/column_contract";
+import { captureDatabaseContract } from "./column_contract_capture";
+import { persistSourceDeclaredColumns } from "../stored_column_types";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import { logger } from "../../../logger";
-import { errorCodeOf } from "./error_code";
+import { errorCodeOf } from "../../../error_code";
 import { errMessage } from "../../../utils";
 import { quoteRenameTarget, quoteTablePath } from "../../quoting";
 import { storedColumnsOfOutput } from "../stored_column_types";
@@ -27,17 +30,53 @@ import type {
    KeyCheckRecord,
    TierAdapter,
 } from "./tier";
-import { runRollupKeyCheck } from "./inline_uniqueness";
+import { runKeyCheck } from "./inline_uniqueness";
 import { buildDatabaseDelta } from "./incremental_delta_strategy";
 import {
    advanceLedgerAfterSeed,
+   ledgerExtensionKeys,
    ledgerFields,
    refreshFields,
    resetLedger,
 } from "./incremental_build";
-import { backupSuffix, stagingSuffix } from "./materialization_run_support";
+import { backupSuffix, stagingSuffix } from "./build_table_names";
 import { transactionalSwapSql } from "./warehouse_sql";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
+import { ContainerNotFoundError } from "../../../errors";
+import {
+   containerOfTableName,
+   missingContainerReason,
+} from "../domain/target_containers";
+import { readTargetContainerOrUnread } from "./target_container_read";
+
+/**
+ * Throw {@link ContainerNotFoundError} when the table's `name=` places it in
+ * a container (a BigQuery dataset, a schema) its warehouse does not hold, or
+ * holds in another location than the connection declares, as the plan's
+ * `container_not_found` refusal says. A read that fails stops nothing.
+ */
+async function assertContainerExists(args: {
+   connection: MalloyConnection;
+   physicalTableName: string;
+   connectionName: string;
+   sourceName: string;
+   runOptions: DatabaseBuildRequest["runOptions"];
+}): Promise<void> {
+   const container = containerOfTableName(args.physicalTableName);
+   if (container === undefined) return;
+   const target = { connectionName: args.connectionName, container };
+   const reading = await readTargetContainerOrUnread(
+      async () => args.connection,
+      target,
+      { runOptions: args.runOptions },
+   );
+   if ("notFound" in reading || "otherLocation" in reading) {
+      throw new ContainerNotFoundError(
+         `Source '${args.sourceName}' cannot be built: ` +
+            `${missingContainerReason(target, args.connection.dialectName, reading)}.`,
+      );
+   }
+}
 
 /**
  * A full rebuild of a database table in the source's own warehouse: COPY into
@@ -71,47 +110,41 @@ export class DatabaseTier
     * Drop the table, quoted as the build quoted it so what built also drops,
     * then the staging table a crash between its create and the swap can
     * leave, and the previous copy a crash between the swap's two renames
-    * can leave.
+    * can leave. The leftovers are dropped even when the table's own drop
+    * fails (another object, such as a view, holds its name), and that
+    * failure is thrown after them, as the storage tier does.
     */
    async drop(site: DatabaseSite, table: DroppedTable): Promise<void> {
       const { connection, runOptions } = site;
       const dialect = connection.dialectName;
-      try {
-         await connection.runSQL(
-            `DROP TABLE IF EXISTS ${quoteTablePath(
-               table.physicalTableName,
-               dialect,
-            )}`,
+      const dropTable = (name: string) =>
+         connection.runSQL(
+            `DROP TABLE IF EXISTS ${quoteTablePath(name, dialect)}`,
             runOptions,
          );
+      let dropErr: unknown;
+      try {
+         await dropTable(table.physicalTableName);
       } catch (err) {
-         if (!table.onDropFailed) throw err;
-         await table.onDropFailed(err);
+         dropErr = err;
       }
-      if (table.leftoversOf === undefined) return;
-      await connection.runSQL(
-         `DROP TABLE IF EXISTS ${quoteTablePath(
+      if (table.leftoversOf !== undefined) {
+         await dropTable(
             `${table.physicalTableName}${stagingSuffix(table.leftoversOf)}`,
-            dialect,
-         )}`,
-         runOptions,
-      );
-      await connection.runSQL(
-         `DROP TABLE IF EXISTS ${quoteTablePath(
+         );
+         await dropTable(
             `${table.physicalTableName}${backupSuffix(table.leftoversOf)}`,
-            dialect,
-         )}`,
-         runOptions,
-      );
+         );
+      }
+      if (dropErr !== undefined) throw dropErr;
    }
 
    /** On the warehouse connection itself. */
    checkKey(
       site: DatabaseSite,
       check: KeyCheck,
-      table: string,
    ): Promise<KeyCheckRecord | undefined> {
-      return runRollupKeyCheck(check, site.connection, table);
+      return runKeyCheck(check, site.connection);
    }
 
    /** The staging CTAS and the swap onto the served name. */
@@ -126,7 +159,6 @@ export class DatabaseTier
          buildSQL,
          runOptions,
          incrementalRefresh,
-         replacesView,
          signal,
       } = request;
       const sourceEntityId = instruction.sourceEntityId;
@@ -147,6 +179,17 @@ export class DatabaseTier
             incrementalRefresh.lineage,
          );
       }
+
+      // Before any statement: a container the warehouse does not hold fails
+      // every attempt the same way, and the plan's read of it may have
+      // failed open, or it was dropped since.
+      await assertContainerExists({
+         connection,
+         physicalTableName,
+         connectionName: persistSource.connectionName,
+         sourceName: persistSource.name,
+         runOptions,
+      });
 
       const startTime = performance.now();
       await connection.runSQL(
@@ -178,6 +221,30 @@ export class DatabaseTier
          });
          throw err;
       }
+      // The column contract, read over the staging table before the swap:
+      // a capture that fails drops it and leaves the previous table serving.
+      let contract: ColumnContract;
+      try {
+         contract = await captureDatabaseContract({
+            connection: {
+               dialectName: dialect,
+               runSQL: (sql, options) =>
+                  connection.runSQL(sql, { ...runOptions, ...options }),
+            },
+            tableName: stagingTableName,
+            physicalTableName,
+            declared: persistSourceDeclaredColumns(persistSource),
+         });
+      } catch (err) {
+         await dropStagingAfterFailure({
+            connection,
+            runOptions,
+            dialect,
+            stagingTableName,
+            connectionName: persistSource.connectionName,
+         });
+         throw err;
+      }
       await swapIntoPlace({
          connection,
          runOptions,
@@ -186,7 +253,6 @@ export class DatabaseTier
          stagingTableName,
          backupTableName: `${physicalTableName}${backupSuffix(sourceEntityId)}`,
          connectionName: persistSource.connectionName,
-         ...(replacesView ? { replacesView } : {}),
       });
 
       // Visible to later downstreams in this run, under the SAME quoted path
@@ -197,7 +263,7 @@ export class DatabaseTier
       const durationMs = Math.round(performance.now() - startTime);
       // A database `#@ persist` table is bound on the served copy with the
       // columns its build wrote, captured here as a `storage=` build captures
-      // them (the v1 cutover's G1).
+      // them (the v1 cutover's).
       const schema = await capturedDatabaseSchema({
          connection,
          physicalTableName,
@@ -207,7 +273,7 @@ export class DatabaseTier
 
       // Each column's type as the warehouse names it, so the served copy
       // reads a big-integer column through a cast to exactly that type and
-      // never narrows one (known limitation 12). Captured on every build: a
+      // never narrows one. Captured on every build: a
       // `#(materialize)` table records no other schema.
       const nativeSchema = await capturedNativeSchema({
          run: (sql, options) =>
@@ -236,7 +302,16 @@ export class DatabaseTier
          physicalTableName,
          connectionName: persistSource.connectionName,
          realization: "COPY",
-         ...ledgerFields(incrementalRefresh?.lineage, seededThrough),
+         ...ledgerFields(
+            incrementalRefresh?.lineage,
+            seededThrough,
+            ledgerExtensionKeys(
+               incrementalRefresh,
+               instruction.reseed,
+               incrementalRefresh?.context.materializationId,
+               incrementalRefresh ? "full" : undefined,
+            ),
+         ),
          // Reported for any incremental source that rebuilt, so a full rebuild
          // is distinguishable from a delta.
          ...refreshFields(incrementalRefresh ? "full" : undefined),
@@ -247,6 +322,7 @@ export class DatabaseTier
          ...(schema?.length ? { schema } : {}),
          ...(nativeSchema?.length ? { nativeSchema } : {}),
          ...request.upstreamReuse,
+         contract,
       };
    }
 }
@@ -256,7 +332,8 @@ export class DatabaseTier
  * through the connection's own schema reader and spelled as a `storage=`
  * entry's are (DuckDB's names; `storedColumnsOfOutput`). Undefined when the
  * read fails or yields nothing: the build stands, and the served copy derives
- * the columns from the compiled source instead (database_bindings.ts).
+ * the columns from the compiled source instead (`persistStoredColumnsOf`,
+ * serve/bind.ts).
  */
 export async function capturedDatabaseSchema(args: {
    connection: Pick<MalloyConnection, "fetchSchemaForTables">;
@@ -297,7 +374,7 @@ export async function capturedDatabaseSchema(args: {
          {
             sourceName: args.sourceName,
             physicalTableName: key,
-            error: errMessage(err),
+            code: errorCodeOf(err),
          },
       );
       return undefined;
@@ -333,7 +410,7 @@ async function dropStagingAfterFailure({
          {
             stagingTableName,
             connectionName,
-            cleanupError: errMessage(cleanupErr),
+            cleanupCode: errorCodeOf(cleanupErr),
          },
       );
    }
@@ -347,8 +424,6 @@ interface SwapArgs {
    stagingTableName: string;
    backupTableName: string;
    connectionName: string;
-   /** Run first in the swap's transaction: see DatabaseBuildRequest. */
-   replacesView?: string[];
 }
 
 /**
@@ -364,13 +439,6 @@ export async function swapIntoPlace(args: SwapArgs): Promise<void> {
    if (capabilitiesOf(args.dialect).transactionalSwap) {
       await swapInTransaction(args);
       return;
-   }
-   if (args.replacesView?.length) {
-      // Only DuckDB and Postgres are given these, whose swap is one
-      // transaction; anywhere else they run just before it.
-      for (const sql of args.replacesView) {
-         await args.connection.runSQL(sql, args.runOptions);
-      }
    }
    await swapByRenamingAside(args);
 }
@@ -401,11 +469,9 @@ async function swapInTransaction({
    physicalTableName,
    stagingTableName,
    connectionName,
-   replacesView,
 }: SwapArgs): Promise<void> {
    const run = (sql: string) => connection.runSQL(sql, runOptions);
    const swap = transactionalSwapSql(dialect, {
-      before: replacesView ?? [],
       quotedPhysical: quoteTablePath(physicalTableName, dialect),
       quotedStaging: quoteTablePath(stagingTableName, dialect),
       renameTarget: quoteRenameTarget(physicalTableName, dialect),
@@ -425,7 +491,7 @@ async function swapInTransaction({
             logger.warn("Failed to roll back a materialized table swap", {
                physicalTableName,
                connectionName,
-               error: errMessage(rollbackErr),
+               code: errorCodeOf(rollbackErr),
                // The swap's error can quote its SQL; it reaches the run's
                // record.
                causeCode: errorCodeOf(failure),
@@ -440,20 +506,12 @@ async function swapInTransaction({
          stagingTableName,
          connectionName,
       });
-      if (replacesView?.length && dependedOn(failure)) {
-         throw new Error(
-            `the table cannot take the name '${physicalTableName}': the name= ` +
-               `view this package left there in an earlier release has views of ` +
-               `its own over it, so dropping it would drop them too. Nothing was ` +
-               `changed. Drop or repoint those views, then build again.`,
-         );
-      }
       throw failure;
    }
 }
 
 /** Whether a statement failed because other objects depend on what it drops. */
-function dependedOn(err: unknown): boolean {
+export function dependedOn(err: unknown): boolean {
    const code = (err as { code?: unknown } | null)?.code;
    return (
       code === "2BP01" ||
@@ -580,8 +638,8 @@ async function swapByRenamingAside({
                   backupTableName,
                   stagingTableName,
                   connectionName,
-                  error: errMessage(err),
-                  restoreError: errMessage(restoreErr),
+                  code: errorCodeOf(err),
+                  restoreCode: errorCodeOf(restoreErr),
                },
             );
             throw err;
@@ -602,7 +660,7 @@ async function swapByRenamingAside({
             physicalTableName,
             backupTableName,
             connectionName,
-            error: errMessage(dropErr),
+            code: errorCodeOf(dropErr),
          },
       );
    }

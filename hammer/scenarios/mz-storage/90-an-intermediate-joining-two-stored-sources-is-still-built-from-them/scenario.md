@@ -19,8 +19,6 @@ neither from the warehouse.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.ctp_orders
 
 | order_id:int | order_date:date | amount:num |
@@ -86,7 +84,7 @@ Expect:
 | ------------ | --------------- | ---------- |
 | 99           | 2026-01-03      | 1000       |
 
-## Build (orchestrated, strict, pkg=ctp)
+## Build (orchestrated, pkg=ctp)
 
 Rebuild `rollup` alone, reusing both stored parents.
 

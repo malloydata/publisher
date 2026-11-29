@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * `#@ persist` on a view (P14): reading the
+ * `#@ persist` on a view: reading the
  * declarations and writing their build file.
  *
  *     source: ops is duckdb.table('flights') extend {
@@ -17,7 +17,7 @@
  *
  * The build is generated Malloy, in a companion model beside the declaring
  * file (`<file>.persist-view.malloy`, never on disk and never in the package's
- * model list), which Malloy's own persistence planner builds on v1's pipeline:
+ * model list), which Malloy's own persistence planner builds:
  *
  *     ##! experimental.persistence
  *     import { ops__pv_base is ops } from "flights.malloy"
@@ -47,9 +47,9 @@
  * compiled them (`build_plan.ts`): a view that reads a given or the current
  * time (its result differs per caller or per read), a nested result on
  * either tier (the view leg cannot rebuild a nest's rows exactly), and a
- * gated source whose gate the view's result cannot keep (question 3).
+ * gated source whose gate the view's result cannot keep.
  *
- * Behind `PUBLISHER_MATERIALIZE`. Every name in the generated text goes
+ * Every name in the generated text goes
  * through `malloy_text`; the author's own `#@` line is copied verbatim.
  *
  * `#@ persist` on a top-level `query:` (read in `persisted_query.ts`) is
@@ -374,6 +374,44 @@ export function persistedViewRefusalFinding(
    };
 }
 
+/** Why a persisted view or query whose result reads a given is not built. */
+export const READS_A_GIVEN =
+   "its result reads a given, so it differs per caller and a table holds one caller's result";
+
+/** The refusal of a planned persisted view whose result reads a given. */
+export function persistedViewReadsGivenRefusal(
+   plan: Pick<
+      PersistedViewPlan,
+      "sourceID" | "sourceName" | "viewName" | "storage"
+   >,
+): PersistedViewRefusal {
+   return {
+      sourceID: plan.sourceID,
+      sourceName: plan.sourceName,
+      viewName: plan.viewName,
+      reason: READS_A_GIVEN,
+      outcome: { refused: "reads_given" },
+      ...(plan.storage !== undefined ? { storage: plan.storage } : {}),
+   };
+}
+
+/**
+ * The refusal of a planned persisted query whose result reads a given: the
+ * query's own stages, its source's own given-reading `where:`, or one it
+ * inherits.
+ */
+export function persistedQueryReadsGivenRefusal(
+   plan: Pick<PersistedQueryPlan, "queryName" | "declaringURL" | "storage">,
+): PersistedQueryRefusal {
+   return {
+      queryName: plan.queryName,
+      reason: READS_A_GIVEN,
+      refusal: "reads_given",
+      declaringURL: plan.declaringURL,
+      ...(plan.storage !== undefined ? { storage: plan.storage } : {}),
+   };
+}
+
 /**
  * The refusal record of a persisted view or query: keyed by the generated
  * build source it would have had.
@@ -531,7 +569,7 @@ export function persistedQueryRefusalFinding(
 }
 
 /** {@link resultRefusalKey} for the named query `queryName`. */
-export function persistedQueryRefusalKey(
+function persistedQueryRefusalKey(
    queryName: string,
    declaringURL: string,
    reason: RefusedReason,

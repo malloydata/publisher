@@ -11,14 +11,69 @@
  * connection is resolved: the environment's from its configuration
  * (connection.ts), the package's DuckDB sandbox as `duckdb` (package.ts), and,
  * in the package-load worker, from the metadata the main thread sends.
+ *
+ * A `publisher` proxy (a connection to another Publisher's connection) is
+ * recorded as `publisher`, and also with the type of the connection it
+ * proxies ({@link remoteConnectionTypeOf}), which planning against a host
+ * reads: the proxy's dialect is the remote's, and does not tell its type.
  */
 
 import { externalEnv } from "../settings/external";
 
 const recorded = new WeakMap<object, string>();
+/** The remote connection type of each `publisher` proxy ({@link remoteConnectionTypeOf}). */
+const remoteTypes = new WeakMap<object, string>();
+/**
+ * Connections configured `managed` (a catalog an orchestrator provisions), with
+ * the schemas SQL on each may name (managed_catalog_scope.ts).
+ */
+const managed = new WeakMap<object, ReadonlySet<string>>();
+/**
+ * The configuration each connection was resolved from, for the build's
+ * catalog identity check (`isSameCatalog`), which a served copy reads to
+ * tell a destination and a connection over one catalog.
+ */
+const configs = new WeakMap<object, object>();
+/**
+ * The schemas a managed read-only DuckLake view may read besides `main`, as one
+ * canonical list: sorted, deduplicated, `main` dropped, undefined when empty. The
+ * one place that decides which lists mean the same, so a reordering never
+ * reopens the connection, and the attach scopes, and the SQL check allows, what
+ * the identity names.
+ */
+export function normalizeReadableSchemas(
+   list?: string[],
+): string[] | undefined {
+   // A raw request body reaches here before the shape check that answers 400, so anything but a list of names is not one.
+   const names = [
+      ...new Set(
+         Array.isArray(list)
+            ? list.filter((name) => typeof name === "string")
+            : [],
+      ),
+   ]
+      .filter((name) => name !== "main")
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+   return names.length > 0 ? names : undefined;
+}
+
+/** The schemas SQL on a managed connection may name: `main` and its normalized readable schemas. */
+export function managedSchemas(
+   readableSchemas?: string[],
+): ReadonlySet<string> {
+   return new Set([
+      "main",
+      ...(normalizeReadableSchemas(readableSchemas) ?? []),
+   ]);
+}
+
+/** Kept here, not in managed_catalog_scope.ts, which would load DuckDB into the package-load worker. */
+export const MAIN_ONLY: ReadonlySet<string> = managedSchemas();
 
 /** Test seam layers: connection name -> the type to record instead. */
 const overrides: Map<string, string>[] = [];
+/** Test seam layers: connection names to record as `managed`. */
+const managedOverrides: Set<string>[] = [];
 
 /**
  * Test seam: record each connection named in `types` as the type it maps to,
@@ -68,6 +123,35 @@ function pushOverrides(types: Record<string, string>): () => void {
    };
 }
 
+/**
+ * Test seam: record each connection named in `names` as `managed`, until the
+ * returned restore is called. Throws outside a test process, as
+ * {@link recordConnectionsAsForTests} does.
+ */
+export function recordConnectionsManagedForTests(
+   names: readonly string[],
+): () => void {
+   if (externalEnv("NODE_ENV") !== "test") {
+      throw new Error(
+         "recordConnectionsManagedForTests is a test seam: it runs only under NODE_ENV=test",
+      );
+   }
+   const layer = new Set(names);
+   managedOverrides.push(layer);
+   return () => {
+      const at = managedOverrides.indexOf(layer);
+      if (at >= 0) managedOverrides.splice(at, 1);
+   };
+}
+
+function managedOverrideOf(connection: object): boolean {
+   const name = (connection as { name?: unknown }).name;
+   return (
+      typeof name === "string" &&
+      managedOverrides.some((layer) => layer.has(name))
+   );
+}
+
 function overrideOf(connection: object): string | undefined {
    const name = (connection as { name?: unknown }).name;
    if (typeof name !== "string") return undefined;
@@ -78,14 +162,97 @@ function overrideOf(connection: object): string | undefined {
    return undefined;
 }
 
-/** Record `connection`'s configured type; returns `connection`. */
+/**
+ * Record `connection`'s configured type, and whether it is configured
+ * `managed`, with the schemas SQL on it may name (`managedSchemas`); returns `connection`.
+ */
 export function recordConnectionType<T extends object>(
    connection: T,
    type: string | undefined,
+   options: {
+      managed?: boolean;
+      schemas?: ReadonlySet<string>;
+      /** The configuration it was resolved from ({@link connectionConfigOf}). */
+      config?: object;
+      /** A proxy's remote connection type ({@link remoteConnectionTypeOf}). */
+      remoteType?: string;
+   } = {},
 ): T {
    const recordedType = overrideOf(connection) ?? type;
    if (recordedType) recorded.set(connection, recordedType);
+   if (options.remoteType) remoteTypes.set(connection, options.remoteType);
+   if (options.config) configs.set(connection, options.config);
+   if (options.managed === true || managedOverrideOf(connection)) {
+      managed.set(connection, options.schemas ?? MAIN_ONLY);
+   }
    return connection;
+}
+
+/**
+ * The connection type a `publisher` proxy's remote connection reports
+ * (`duckdb`, `ducklake`, `postgres`, ...), from the connection data the
+ * proxy read from the remote's `getConnection` when it was created; undefined
+ * for a connection that holds none, or a remote that named no type. Read once,
+ * where the connection is resolved, and recorded with it.
+ */
+export function proxyRemoteTypeOf(connection: object): string | undefined {
+   // db-publisher's PublisherConnection keeps the answer as `connectionData`,
+   // a private field with no accessor.
+   const data = (connection as { connectionData?: unknown }).connectionData;
+   const type =
+      data && typeof data === "object"
+         ? (data as { type?: unknown }).type
+         : undefined;
+   return typeof type === "string" && type !== "" ? type : undefined;
+}
+
+/**
+ * The type of the connection a `publisher` proxy proxies, as recorded where
+ * it was resolved; undefined for any other connection. Planning against a
+ * host reads it: a proxy's dialect is the remote's, and a dialect does not
+ * tell DuckDB from DuckLake.
+ */
+export function remoteConnectionTypeOf(
+   connection: object | null | undefined,
+): string | undefined {
+   return connection ? remoteTypes.get(connection) : undefined;
+}
+
+/** The configuration `connection` was resolved from, when it was recorded. */
+export function connectionConfigOf(
+   connection: object | null | undefined,
+): object | undefined {
+   return connection ? configs.get(connection) : undefined;
+}
+
+/** Whether `connection` was recorded as configured `managed`. */
+export function isManagedConnection(
+   connection: object | null | undefined,
+): boolean {
+   return !!connection && managed.has(connection);
+}
+
+/**
+ * The schemas SQL on `connection` may name when it was recorded as `managed`;
+ * undefined when it was not.
+ */
+export function managedSchemasOf(
+   connection: object | null | undefined,
+): ReadonlySet<string> | undefined {
+   return connection ? managed.get(connection) : undefined;
+}
+
+/**
+ * The names of the resolved connections recorded as `managed`, sorted, for
+ * the build plan (`CompiledBuildPlan.managedConnections`).
+ */
+export function resolveManagedConnections(
+   connections: ReadonlyMap<string, object>,
+): string[] {
+   return [...connections]
+      .filter(([, connection]) => managed.has(connection))
+      .map(([name]) => name)
+      .sort();
 }
 
 /** The type recorded for `connection`, or undefined when none was. */

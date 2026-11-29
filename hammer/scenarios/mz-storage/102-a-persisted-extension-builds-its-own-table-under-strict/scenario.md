@@ -20,8 +20,6 @@ succeed, not refuse itself as "missing `daily`".
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.pex_orders
 
 | order_id:int | order_date:date | amount:num |
@@ -50,7 +48,7 @@ source: daily_wide is daily extend {
 }
 ```
 
-## Build (orchestrated, strict, pkg=pex)
+## Build (orchestrated, pkg=pex)
 
 The shared address, strict, nothing by reference.
 

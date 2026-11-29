@@ -13,10 +13,11 @@ import {
 } from "bun:test";
 import { type ChildProcess, spawn } from "child_process";
 import fs from "fs";
-import net from "net";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
+import { getFreePort } from "../../harness/spawn_server";
+import { testFileURL } from "../../../src/test_helpers/test_file_url";
 
 /**
  * Published versions across a real restart: a server process publishes,
@@ -33,8 +34,9 @@ import { fileURLToPath } from "url";
  * materialization_versions.spec.ts.
  *
  * The manifest a version is bound to is a `gs://` URI that cannot be fetched
- * here: what a restart must keep is the binding itself, on that version only,
- * and the version tries it (`live_fallback`) where the others have none.
+ * here, named by its publish (a manifest PUT refuses it): what a restart must
+ * keep is the binding itself, on that version only, and the version tries it
+ * (`bind_failed`) where the others have none.
  */
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -43,20 +45,6 @@ const ENV_NAME = "restart-env";
 const json = { "Content-Type": "application/json" };
 
 setDefaultTimeout(300_000);
-
-async function freePort(): Promise<number> {
-   return new Promise<number>((resolve, reject) => {
-      const srv = net.createServer();
-      srv.on("error", reject);
-      srv.listen(0, "127.0.0.1", () => {
-         const addr = srv.address();
-         const found = typeof addr === "object" && addr ? addr.port : 0;
-         srv.close(() =>
-            found ? resolve(found) : reject(new Error("no free port")),
-         );
-      });
-   });
-}
 
 async function poll(
    predicate: () => Promise<boolean>,
@@ -106,9 +94,8 @@ class Server {
       // A hook that timed out keeps running after teardown; it must not
       // spawn a server nothing will stop.
       if (this.closed) throw new Error("server closed");
-      const port = await freePort();
-      let mcpPort = await freePort();
-      while (mcpPort === port) mcpPort = await freePort();
+      const port = await getFreePort();
+      const mcpPort = await getFreePort();
       this.baseUrl = `http://127.0.0.1:${port}`;
       this.exited = false;
       // Again here: teardown can land during the port lookups above.
@@ -121,7 +108,6 @@ class Server {
             PUBLISHER_HOST: "127.0.0.1",
             PUBLISHER_PORT: String(port),
             MCP_PORT: String(mcpPort),
-            PUBLISHER_PACKAGE_VERSIONING: "on",
             PUBLISHER_VERSION_PROMOTION: "on-publish",
             PUBLISHER_NO_MCP_CONFIG: "1",
          },
@@ -182,7 +168,12 @@ describe("published versions across a restart", () => {
    let server: Server;
    let serverRoot: string;
    let srcRoot: string;
-   const manifestUri = "gs://versions-restart-unreachable/manifest.json";
+   // A local file that does not exist, so a fetch of it answers "not found"
+   // on every machine (a bucket answers by network and credentials).
+   const manifestUri = testFileURL(
+      "versions-restart-unreachable",
+      "manifest.json",
+   );
    const runs: Record<string, string> = {};
 
    const pkgApi = (name: string) =>
@@ -221,6 +212,7 @@ describe("published versions across a restart", () => {
       version: string,
       n: number,
       scope?: "version" | "package",
+      manifestLocation?: string,
    ): Promise<{ status: number; reason?: string }> {
       const res = await fetch(
          `${server.baseUrl}/api/v0/environments/${ENV_NAME}/packages`,
@@ -230,6 +222,7 @@ describe("published versions across a restart", () => {
             body: JSON.stringify({
                name,
                location: packageDir(name, version, n, scope),
+               ...(manifestLocation ? { manifestLocation } : {}),
             }),
          },
       );
@@ -314,7 +307,11 @@ describe("published versions across a restart", () => {
       server = new Server(serverRoot);
       await server.start();
 
-      expect(await publish("kept", "1.0.0", 7)).toEqual({ status: 200 });
+      // A publish binds the manifest it names, reporting a failed bind as
+      // `bind_failed` rather than refusing the version.
+      expect(await publish("kept", "1.0.0", 7, undefined, manifestUri)).toEqual(
+         { status: 200 },
+      );
       expect(await publish("kept", "1.1.0", 8)).toEqual({ status: 200 });
       expect(await publish("kept", "1.2.0", 9)).toEqual({ status: 200 });
       const rollback = await fetch(`${pkgApi("kept")}/latest`, {
@@ -329,12 +326,17 @@ describe("published versions across a restart", () => {
          body: JSON.stringify({ archiveStatus: "archive" }),
       });
       expect(archived.status).toBe(200);
+      // The PUT refuses a manifest location with nothing at it as the
+      // caller's input, and keeps the row.
       const bound = await fetch(`${pkgApi("kept")}/versions/1.0.0/manifest`, {
          method: "PUT",
          headers: json,
          body: JSON.stringify({ manifestLocation: manifestUri }),
       });
-      expect(bound.status).toBe(200);
+      expect(bound.status).toBe(400);
+      expect(((await bound.json()) as { reason?: string }).reason).toBe(
+         "MANIFEST_NOT_FOUND",
+      );
 
       expect(await publish("owned", "1.0.0", 1, "version")).toEqual({
          status: 200,

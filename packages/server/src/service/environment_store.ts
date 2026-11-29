@@ -20,7 +20,6 @@ import {
    getModelPageMode,
    getUnresolvedPublisherConfigPath,
    getVersionPromotionMode,
-   isVersioningEnabled,
    isMcpIncludeHiddenFilesAndSources,
    isPublisherConfigFrozen,
    ProcessedEnvironment,
@@ -33,6 +32,7 @@ import {
    PUBLISHER_DATA_DIR,
 } from "../constants";
 import {
+   BadRequestError,
    ConnectionSaveError,
    EnvironmentNotFoundError,
    FrozenConfigError,
@@ -50,6 +50,8 @@ import {
    type ResourceRepository,
 } from "../storage/DatabaseInterface";
 import { StorageConfig, StorageManager } from "../storage/StorageManager";
+import { validateConnectionSqlFields } from "./connection_config";
+import { deleteUnconfiguredRetrievalRows } from "../storage/duckdb/schema";
 import { extractErrorDataFromError, validateAzureUrl } from "./db_utils";
 import {
    Environment,
@@ -60,9 +62,9 @@ import { formatPublishRejections } from "./publish_checks";
 import type { Package } from "./package";
 import { environmentResource } from "../api_resource";
 import { type EnvironmentName, parseEnvironmentName } from "./identity";
+import { refuseUnderSimulation } from "./simulation";
 import { VersionStore } from "./versions/version_store";
 import { storageBindingResolverFor } from "./versions/materialization_scope";
-import { withRollupKeyRecords } from "./materialization/run/inline_uniqueness";
 import { keptTablesResolverFor } from "./materialization";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import { SERVER_VERSION } from "../version";
@@ -167,6 +169,19 @@ const connectionSaveFailureCounter = lazyCounter(
    "Environment syncs to the database whose connection rows did not all save, so the connections in memory will differ after a restart. Label: path ('request'|'boot'|'load'|'reload').",
 );
 
+/** Each connection's attached database names and S3 regions, as a 400 (connection_config.ts). */
+function validateEnvironmentConnectionSqlFields(
+   environment: ApiEnvironment,
+): void {
+   for (const conn of environment.connections || []) {
+      try {
+         validateConnectionSqlFields(conn);
+      } catch (error) {
+         throw new BadRequestError((error as Error).message);
+      }
+   }
+}
+
 function validateEnvironmentAzureUrls(environment: ApiEnvironment): void {
    for (const conn of environment.connections || []) {
       if (conn.type !== "duckdb") continue;
@@ -235,6 +250,13 @@ export function formatReadinessLine(counts: {
  */
 interface EnvironmentHooks {
    packageLoaded: ((environmentName: string, pkg: Package) => void) | null;
+   /**
+    * A package is about to be deleted or unloaded: its running builds are
+    * aborted before this returns, and it resolves once they have settled.
+    */
+   packageRetiring:
+      | ((environmentName: string, packageName: string) => Promise<void>)
+      | null;
    versionArchived:
       | ((
            environmentName: string,
@@ -288,6 +310,10 @@ const ATTACH_HOOK: {
       env.setPackageLoadedHook(
          hook && ((pkg) => hook(env.getEnvironmentName(), pkg)),
       ),
+   packageRetiring: (env, hook) =>
+      env.setPackageRetiringHook(
+         hook && ((pkg) => hook(env.getEnvironmentName(), pkg)),
+      ),
    versionArchived: (env, hook) =>
       env.setVersionArchivedHook(
          hook &&
@@ -306,6 +332,9 @@ const ATTACH_HOOK: {
             ((packageName, versionId) => hook(env, packageName, versionId)),
       ),
 };
+
+/** Handed to every Environment when it is created. */
+const PACKAGE_HOOKS = ["packageLoaded", "packageRetiring"] as const;
 
 /** Picked up when an Environment's version registry is bound. */
 const VERSION_HOOKS = [
@@ -376,6 +405,7 @@ export class EnvironmentStore
    private memoryGovernor: PackageMemoryGovernor | null = null;
    private hooks: EnvironmentHooks = {
       packageLoaded: null,
+      packageRetiring: null,
       versionArchived: null,
       versionDeleted: null,
       owedReclaim: null,
@@ -480,6 +510,17 @@ export class EnvironmentStore
    }
 
    /**
+    * Attach (or detach with `null`) the callback run before a package is
+    * deleted or unloaded, which aborts its running builds before it returns
+    * and resolves once they have settled.
+    */
+   public setPackageRetiringHook(
+      hook: EnvironmentHooks["packageRetiring"],
+   ): void {
+      this.setHook("packageRetiring", hook);
+   }
+
+   /**
     * Attach (or detach with `null`) the callback run when a version is
     * archived, which reclaims the tables that version alone owns.
     */
@@ -499,6 +540,24 @@ export class EnvironmentStore
    ): void {
       this.setHook("versionDeleted", hook);
    }
+
+   /**
+    * Awaited once the environments have loaded, before the store reports
+    * ready (markReady and PUBLISHER_READY). Handed the loaded environments,
+    * since a lookup through the store would wait for this very
+    * initialization. A throw fails initialization (PUBLISHER_INIT_FAILED,
+    * `initError`). Set before {@link start}; simulated materialization uses
+    * it to start watching before the server reads as ready.
+    */
+   public setReadyGate(
+      gate: (environments: ReadonlyMap<string, Environment>) => Promise<void>,
+   ): void {
+      this.readyGate = gate;
+   }
+
+   private readyGate:
+      | ((environments: ReadonlyMap<string, Environment>) => Promise<void>)
+      | null = null;
 
    /**
     * Attach (or detach with `null`) the callback a publish runs before it
@@ -556,13 +615,12 @@ export class EnvironmentStore
    }
 
    private async addConfiguredEnvironment(environment: ProcessedEnvironment) {
-      // With package versioning on, a configured package loads as a publish of
-      // its location, exactly as `POST .../packages` with that location
-      // publishes it: as the version its publisher.json declares, by the same
-      // checks. A watched environment mounts its packages' sources in place,
-      // which are no immutable versions, so it loads them as before.
-      const asVersions =
-         isVersioningEnabled() && !this.inPlaceEnvs.has(environment.name);
+      // A configured package loads as a publish of its location, exactly as
+      // `POST .../packages` with that location publishes it: as the version
+      // its publisher.json declares, by the same checks. A watched environment
+      // mounts its packages' sources in place, which are no immutable
+      // versions, so it loads them in place.
+      const asVersions = !this.inPlaceEnvs.has(environment.name);
       try {
          const added = await this.addEnvironment(
             {
@@ -860,7 +918,7 @@ export class EnvironmentStore
             environmentInstance.markStorageDestinationsUnknown();
          }
          environmentInstance.setMemoryGovernor(this.memoryGovernor);
-         this.attachHooks(environmentInstance, ["packageLoaded"]);
+         this.attachHooks(environmentInstance, PACKAGE_HOOKS);
          // Its version rules, with the storage-binding resolver every package
          // here restores its serve bindings through.
          await this.bindVersionRegistry(environmentInstance, dbEnvironment.id);
@@ -903,6 +961,15 @@ export class EnvironmentStore
             );
 
          await this.cleanupAndCreatePublisherPath();
+         if (reInit) {
+            await deleteUnconfiguredRetrievalRows(
+               this.storageManager.getDuckDbConnection(),
+               environmentManifest.environments.map((e) => ({
+                  environment: e.name,
+                  packages: e.packages.map((p) => p.name),
+               })),
+            );
+         }
 
          const repository = this.storageManager.getRepository();
 
@@ -935,6 +1002,9 @@ export class EnvironmentStore
             );
          }
 
+         // Before anything reports ready, so a gate that refuses the boot
+         // prints PUBLISHER_INIT_FAILED in place of PUBLISHER_READY.
+         await this.readyGate?.(this.environments);
          this.isInitialized = true;
          markReady();
          const initializationDuration = performance.now() - initialTime;
@@ -1003,6 +1073,9 @@ export class EnvironmentStore
     * moment as every other readiness signal and never for a failed boot.
     */
    private emitReadinessLine(): void {
+      // Check mode binds nothing, so there is no url to announce; its own
+      // PUBLISHER_CHECK_OK / PUBLISHER_CHECK_FAILED line takes this one's place.
+      if (settings.get("check")) return;
       let packages = 0;
       let loadErrors = this.failedEnvironments.size;
       for (const environment of this.environments.values()) {
@@ -1048,14 +1121,13 @@ export class EnvironmentStore
       // A version of a `scope: version` package reads only its own runs;
       // everything else reads the package's shared runs.
       environment.setStorageBindingResolver(
-         storageBindingResolverFor(
-            repository,
-            environmentId,
-            withRollupKeyRecords,
-         ),
+         storageBindingResolverFor(repository, environmentId),
       );
       environment.setKeptTablesResolver(
          keptTablesResolverFor(repository, environmentId),
+      );
+      environment.setRunStateResolver((packageName) =>
+         repository.hasPackageRunState(environmentId, packageName),
       );
       this.attachHooks(environment, VERSION_HOOKS);
       environment.bindVersions(repository, environmentId, {
@@ -1163,7 +1235,14 @@ export class EnvironmentStore
     */
    public async addEnvironmentToDatabase(
       environment: Environment,
-      { syncPath = "request" }: { syncPath?: EnvironmentSyncPath } = {},
+      {
+         syncPath = "request",
+         row,
+      }: {
+         syncPath?: EnvironmentSyncPath;
+         /** The row {@link bindEnvironmentRow} already wrote and bound. */
+         row?: { id: string };
+      } = {},
    ): Promise<void> {
       if (!environment) {
          logger.error("Cannot sync: environment is null or undefined");
@@ -1176,19 +1255,7 @@ export class EnvironmentStore
       }
 
       const repository = this.storageManager.getRepository();
-
-      const dbEnvironment = await this.addEnvironmentMetadata(
-         environment,
-         repository,
-      );
-      // Its version rules as soon as it has a row: the environment is already
-      // served, and a publish to it needs them. A sync below that fails must
-      // not leave it without them.
-      await this.bindVersionRegistry(
-         environment,
-         dbEnvironment.id,
-         dbEnvironment.created,
-      );
+      const dbEnvironment = row ?? (await this.bindEnvironmentRow(environment));
 
       const connectionFailures = await this.addConnections(
          environment,
@@ -1219,6 +1286,27 @@ export class EnvironmentStore
             message: error.message,
          },
       );
+   }
+
+   /**
+    * Write the environment's row and bind its version rules to it: what a
+    * publish to it needs. A sync after this that fails must not leave it
+    * without them, so they come first; a new environment is bound before it
+    * is served (see addEnvironment).
+    */
+   private async bindEnvironmentRow(
+      environment: Environment,
+   ): Promise<{ id: string }> {
+      const dbEnvironment = await this.addEnvironmentMetadata(
+         environment,
+         this.storageManager.getRepository(),
+      );
+      await this.bindVersionRegistry(
+         environment,
+         dbEnvironment.id,
+         dbEnvironment.created,
+      );
+      return dbEnvironment;
    }
 
    public async deleteEnvironmentFromDatabase(
@@ -1899,10 +1987,6 @@ export class EnvironmentStore
          operationalState,
          version: SERVER_VERSION,
       };
-      // Whether a publish from a location publishes versions, so an
-      // orchestrator mid-rollout can tell. A server from before versions sends
-      // no field, which means "off".
-      status.packageVersioning = isVersioningEnabled() ? "on" : "off";
       status.versionPromotion = getVersionPromotionMode();
       // The Console's model page. Absent, as from a server that predates the
       // setting, reads as "explorer".
@@ -1912,6 +1996,32 @@ export class EnvironmentStore
 
    /** Load errors, stale packages, and why the server is empty or failed. */
    private addStatusProblems(status: ServerStatusBody): void {
+      const loadErrors = this.getLoadProblems();
+      // Absent, not empty, when nothing failed.
+      if (loadErrors.length > 0) {
+         status.loadErrors = loadErrors;
+      }
+      // The one place a /status poller learns the server found no config.
+      if (this.unconfiguredNotice && status.environments.length === 0) {
+         status.emptyReason = this.unconfiguredNotice;
+      }
+      if (this.initError) {
+         status.initError = this.initError;
+      }
+   }
+
+   /** Why initialization failed, or null when it did not (or has not yet). */
+   public getInitError(): string | null {
+      return this.initError;
+   }
+
+   /**
+    * What `/status` reports under `loadErrors`, read from memory alone: every
+    * configured environment or package that did not load, and every serving
+    * package whose latest reload failed to compile (`stale: true`). Empty
+    * when nothing failed. The strict readiness probe and check mode read it.
+    */
+   public getLoadProblems(): LoadError[] {
       const loadErrors: LoadError[] = [];
       for (const [environmentName, message] of this.failedEnvironments) {
          loadErrors.push({ environment: environmentName, message });
@@ -1942,23 +2052,42 @@ export class EnvironmentStore
             });
          }
       }
-      // Absent, not empty, when nothing failed. A load error can quote a
-      // driver's text: never a storage URL in it (the server's own file
-      // paths, which name no bucket, stay).
-      if (loadErrors.length > 0) {
-         status.loadErrors = loadErrors.map((e) => ({
-            ...e,
-            ...(e.message !== undefined
-               ? { message: redactStorageUrls(e.message) }
-               : {}),
-         }));
+      // A load error can quote a driver's text: never a storage URL in it
+      // (the server's own file paths, which name no bucket, stay).
+      return loadErrors.map((e) => ({
+         ...e,
+         ...(e.message !== undefined
+            ? { message: redactStorageUrls(e.message) }
+            : {}),
+      }));
+   }
+
+   /**
+    * The local directory a configured package is published from, read from
+    * the config as it is now, or undefined when the package is not in it or
+    * its location is not a local path (git, GCS, S3, a zip URL). Check mode
+    * compiles a failed package from here to report every model's errors.
+    */
+   public async configuredLocalSource(
+      environmentName: string,
+      packageName: string,
+   ): Promise<string | undefined> {
+      let manifest: ProcessedPublisherConfig;
+      try {
+         manifest = await EnvironmentStore.reloadEnvironmentManifest(
+            this.serverRootPath,
+         );
+      } catch {
+         return undefined;
       }
-      // The one place a /status poller learns the server found no config.
-      if (this.unconfiguredNotice && status.environments.length === 0) {
-         status.emptyReason = this.unconfiguredNotice;
-      }
-      if (this.initError) {
-         status.initError = this.initError;
+      const location = manifest.environments
+         .find((environment) => environment.name === environmentName)
+         ?.packages.find((pkg) => pkg.name === packageName)?.location;
+      if (location === undefined || !isLocalPath(location)) return undefined;
+      try {
+         return this.resolveLocalPath(location);
+      } catch {
+         return undefined;
       }
    }
 
@@ -2084,6 +2213,7 @@ export class EnvironmentStore
       if (!skipInitialization && this.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }
+      validateEnvironmentConnectionSqlFields(environment);
       assertSafePackageName(environment.name);
       const environmentName = environment.name;
       for (const _package of environment.packages || []) {
@@ -2136,7 +2266,7 @@ export class EnvironmentStore
          environment.storageDestinations || [],
       );
       newEnvironment.setMemoryGovernor(this.memoryGovernor);
-      this.attachHooks(newEnvironment, ["packageLoaded"]);
+      this.attachHooks(newEnvironment, PACKAGE_HOOKS);
 
       if (!newEnvironment.metadata) newEnvironment.metadata = {};
       newEnvironment.metadata.location = absoluteEnvironmentPath;
@@ -2147,6 +2277,23 @@ export class EnvironmentStore
          newEnvironment.setPackageMountError(packageName, message);
       }
 
+      // Its row and version rules before it is served: an environment in the
+      // map with no version rules would take a publish from a location it
+      // could only refuse. A metadata write that fails leaves it unmapped,
+      // so a failed add registers nothing half-way.
+      let row: { id: string };
+      try {
+         row = await this.bindEnvironmentRow(newEnvironment);
+      } catch (error) {
+         // Never served: release its connections and DuckDB handle.
+         await newEnvironment.closeAllConnections().catch((closeError) =>
+            logger.warn("Could not close an environment whose add failed", {
+               environmentName,
+               error: closeError,
+            }),
+         );
+         throw error;
+      }
       this.environments.set(environmentName, newEnvironment);
       // It loaded, so any earlier failure for this name is stale.
       this.failedEnvironments.delete(environmentName);
@@ -2165,6 +2312,7 @@ export class EnvironmentStore
       }
       await this.addEnvironmentToDatabase(newEnvironment, {
          syncPath,
+         row,
       });
 
       return newEnvironment;
@@ -2176,6 +2324,7 @@ export class EnvironmentStore
          throw new FrozenConfigError();
       }
       validateEnvironmentAzureUrls(environment);
+      validateEnvironmentConnectionSqlFields(environment);
       assertSafePackageName(environment.name);
       const environmentName = environment.name;
       for (const _package of environment.packages || []) {
@@ -2200,6 +2349,9 @@ export class EnvironmentStore
       if (this.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }
+      // Its packages' rows go with it, and the reclaimer, which a simulating
+      // server skips, would own their tables.
+      refuseUnderSimulation("deleting an environment");
       assertSafePackageName(environmentName);
       const environment = this.environments.get(environmentName);
       if (!environment) {

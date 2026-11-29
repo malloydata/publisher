@@ -14,8 +14,8 @@
  * native memory and threads by the instance between collections: a sandbox
  * loop measured 2.7 GiB and about 700 threads within 30 s.
  *
- * The fix is `disconnectSync()` on that handle after `close()`, as build
- * sessions already do (createIsolatedBuildSession). db-duckdb cannot do it
+ * The fix is `disconnectSync()` on that handle after `close()`, which build
+ * sessions use too (createIsolatedBuildSession). db-duckdb cannot do it
  * unconditionally: upstream reverted it (PR #2793) because work still running
  * on the handle crashed (SIGSEGV, `bad_weak_ptr`). So this module disconnects
  * only a handle it can prove idle:
@@ -278,6 +278,19 @@ export function ownDuckDBConnection(
       ownedBy.set(owner, owned);
    }
    owned.add(connection);
+}
+
+/**
+ * Forget that `owner` owns `connection`: it was closed and hard-closed on its
+ * own (a DuckLake connection reopened without its catalog), so the owner's
+ * release has nothing left to do for it.
+ */
+export function disownDuckDBConnection(
+   owner: object,
+   connection: Connection,
+): void {
+   if (!(connection instanceof DuckDBConnection)) return;
+   ownedBy.get(owner)?.delete(connection);
 }
 
 /**

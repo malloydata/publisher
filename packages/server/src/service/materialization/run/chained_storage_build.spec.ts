@@ -11,7 +11,11 @@
  * at a seam; here it runs for real, over a plain-DuckDB file destination.
  */
 
-import { sourcesIn } from "../../../test_helpers/materialization_test_fixtures";
+import type { StringReads } from "../domain/string_reads";
+import {
+   materializePlansIn,
+   sourcesIn,
+} from "../../../test_helpers/materialization_test_fixtures";
 import { compiledTextReader } from "../../../utils";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -31,6 +35,7 @@ import {
    spyOn,
 } from "bun:test";
 import * as fs from "fs";
+import { overlayKey } from "../../overlay_key";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
@@ -38,6 +43,8 @@ import {
    ChainedShapeNotCarriedError,
    ChainedUpstreamMissingError,
    MaterializationEligibilityError,
+   SchemaIncompatibleError,
+   UpstreamContractUnreadError,
 } from "../../../errors";
 import { buildEnvironmentStub } from "../../../test_helpers/materialization_service_harness";
 import { installSettings } from "../../../test_helpers/settings_env";
@@ -49,10 +56,7 @@ import type { ManifestEntry } from "../domain/types";
 import { chainBuildText } from "../serve/served_copy_serve";
 import { servedCopyAlias } from "../serve/served_copy_config";
 import * as session from "./materialization_build_session";
-import {
-   chainedPlanFacts,
-   type ChainedPlanFacts,
-} from "./materialization_run_support";
+import { type ChainedPlanFacts, chainedPlanFacts } from "./build_upstreams";
 import { StorageBuildStrategy } from "./storage_build_strategy";
 
 const duckdb = new DuckDBConnection("duckdb", ":memory:");
@@ -91,13 +95,15 @@ interface Chain {
    dir: string;
    sources: Record<string, PersistSource>;
    facts: ChainedPlanFacts;
+   /** The plan's `#(materialize)` plans, by sourceID. */
+   plans: ReturnType<typeof materializePlansIn>;
    byName(name: string): { id: string; source: PersistSource };
 }
 
 let restore: () => void = () => {};
 let dirs: string[] = [];
 beforeEach(() => {
-   restore = installSettings({ env: { PERSIST_STORAGE_MODE: "on" } }).restore;
+   restore = installSettings({ env: {} }).restore;
 });
 afterEach(() => {
    restore();
@@ -124,28 +130,50 @@ async function planChain(
       fs.writeFileSync(path.join(dir, name), other);
    }
    const base = pathToFileURL(dir + "/");
-   const runtime = new Runtime({ urlReader: reader(), connections });
-   const materializer = runtime.loadModel(new URL("m.malloy", base), {
-      importBaseURL: base,
-   });
    const parts = emptyBuildPlanParts();
-   await collectModelBuildPlan(parts, {
-      modelPath: "m.malloy",
-      packagePath: dir,
-      materializer,
-      malloyModel: await materializer.getModel(),
-      runtime,
-      getRuntime: async () => ({ runtime, importBaseURL: base }),
-   });
+   // Every file a model, as a package load plans them: a source is planned
+   // in the file that declares it, whichever file imports it.
+   for (const modelPath of [
+      "m.malloy",
+      ...Object.keys(others).filter((n) => n.endsWith(".malloy")),
+   ]) {
+      const runtime = new Runtime({ urlReader: reader(), connections });
+      const materializer = runtime.loadModel(new URL(modelPath, base), {
+         importBaseURL: base,
+      });
+      await collectModelBuildPlan(parts, {
+         modelPath,
+         packagePath: dir,
+         materializer,
+         malloyModel: await materializer.getModel(),
+         runtime,
+         // A generated companion is served from its overlay, as a load serves it.
+         getRuntime: async (overlay) => ({
+            runtime: new Runtime({
+               urlReader: {
+                  readURL: async (url: URL) =>
+                     overlay.get(overlayKey(url)) ??
+                     fs.readFileSync(url, "utf8"),
+               },
+               connections,
+            }),
+            importBaseURL: base,
+         }),
+      });
+   }
    const facts = chainedPlanFacts(
       parts.tables,
       { duckdb: "digest" },
       undefined,
+      undefined,
    );
+   const plans = materializePlansIn(parts);
    return {
       dir,
       sources: sourcesIn(parts),
-      facts,
+      // As an instructed run carries them (instructed_build.ts).
+      facts: { ...facts, materializePlans: plans },
+      plans,
       byName(name) {
          const hit = Object.entries(sourcesIn(parts)).find(
             ([, s]) => s.name === name,
@@ -210,6 +238,11 @@ async function stack(
    chain: Chain,
    name: string,
    builtEntries: Record<string, ManifestEntry>,
+   /**
+    * The strings its plan recorded it compares: none by default, as for a
+    * DuckDB source with no collation; null records none.
+    */
+   stringReads: StringReads | null = { reads: [] },
 ): Promise<{
    result?: Awaited<
       ReturnType<StorageBuildStrategy["buildDownstreamViaParents"]>
@@ -240,7 +273,7 @@ async function stack(
                chainBuildText(request, {
                   modelPath: "m.malloy",
                   modelDef: source._model?._modelDef,
-                  context: [chain.dir, {} as never, {}],
+                  context: [chain.dir, {} as never, chain.plans],
                }) ?? { declined: "no model declares the downstream" },
          } as never,
          `${name}_t`,
@@ -250,6 +283,7 @@ async function stack(
             source._model?._modelDef,
             compiledTextReader(source._model?._modelDef),
          ),
+         stringReads ? { stringReads } : {},
       );
       return { result, models: transientModels(spy) };
    } catch (error) {
@@ -329,6 +363,32 @@ source: monthly is daily -> {
             readCost: null,
             upstreamReuse: "reused",
          });
+         expect(
+            await readLake(
+               chain.dir,
+               "SELECT CAST(m AS VARCHAR) AS m, total FROM monthly_t ORDER BY m",
+            ),
+         ).toEqual([
+            { m: "2026-01-01", total: 15 },
+            { m: "2026-02-01", total: 7 },
+         ]);
+      });
+
+      it("leaves out a source off its path with the block doc written on it", async () => {
+         const chain = await planChain(`${CHAIN}
+#|(doc)
+Off the downstream's path.
+|#
+source: other is raw extend {}
+`);
+         await writeLake(chain.dir, DAILY_ROWS);
+         const { result, error } = await stack(
+            chain,
+            "monthly",
+            parentEntry(chain, "daily"),
+         );
+         expect(error).toBeUndefined();
+         expect(result).toMatchObject({ rowCount: 2, upstreamReuse: "reused" });
          expect(
             await readLake(
                chain.dir,
@@ -505,7 +565,7 @@ source: by_raw is daily -> {
          ]);
          // The measure reading the left-out join is gone too, so a downstream
          // that reads it does not compile over the stored parent, and is a
-         // shape the build could not carry (the caller recomputes it), never a
+         // shape the build could not carry (the caller refuses it), never a
          // table built without it.
          const raw = await stack(chain, "by_raw", parentEntry(chain, "daily"));
          expect(raw.error).toBeInstanceOf(ChainedShapeNotCarriedError);
@@ -607,6 +667,142 @@ source: mixed is daily extend {
          expect(models).toEqual([]);
       });
 
+      it("does not stack a downstream whose strings its parent's contract records compared otherwise, nor one whose strings were not recorded", async () => {
+         const chain = await planChain(CHAIN);
+         await writeLake(chain.dir, DAILY_ROWS);
+         const entries = parentEntry(chain, "daily");
+         for (const entry of Object.values(entries)) {
+            entry.contract = {
+               v: 1,
+               dialect: "duckdb",
+               columns: [
+                  {
+                     name: "cat",
+                     nativeType: "VARCHAR",
+                     collation: "binary",
+                     compare: "none",
+                     gateExact: true,
+                  },
+               ],
+            };
+         }
+         const refused = await stack(chain, "monthly", entries, {
+            reads: [
+               {
+                  upstream: chain.byName("daily").id,
+                  names: ["cat"],
+                  need: "equality",
+               },
+            ],
+         });
+         // A shape no build over the parents gives live's rows for: refused
+         // as a shape it could not carry (refuseAfterStackFailure), never
+         // built from raw.
+         expect(refused.error).toBeInstanceOf(MaterializationEligibilityError);
+         expect((refused.error as Error).message).toBe(
+            "'monthly' compares a string over its stored upstreams ('daily') " +
+               "that the destination, byte-exact, would compare otherwise " +
+               "than its source does: it groups or compares 'cat', which its " +
+               "upstream's table records as compared unlike live",
+         );
+         expect(refused.models).toEqual([]);
+         // Nothing recorded at plan: it never stacks.
+         const unrecorded = await stack(chain, "monthly", entries, null);
+         expect(unrecorded.error).toBeInstanceOf(
+            MaterializationEligibilityError,
+         );
+         expect((unrecorded.error as Error).message).toEndWith(
+            "its string reads were not recorded",
+         );
+         expect(unrecorded.models).toEqual([]);
+      });
+
+      it("fails a downstream whose only fault is its parent's unread string verdict as retryable, naming the parent, and refuses one a read recorded", async () => {
+         const chain = await planChain(CHAIN);
+         await writeLake(chain.dir, DAILY_ROWS);
+         const withVerdict = (
+            column: Record<string, unknown>,
+            producer?: string,
+         ) => {
+            const entries = parentEntry(chain, "daily");
+            for (const entry of Object.values(entries)) {
+               entry.contract = {
+                  v: 1,
+                  dialect: "duckdb",
+                  ...(producer ? { producer } : {}),
+                  columns: [
+                     {
+                        name: "cat",
+                        nativeType: "VARCHAR",
+                        collation: "binary",
+                        compare: "none",
+                        gateExact: true,
+                        ...column,
+                     },
+                  ],
+               };
+            }
+            return entries;
+         };
+         const groupsCat: StringReads = {
+            reads: [
+               {
+                  upstream: chain.byName("daily").id,
+                  names: ["cat"],
+                  need: "equality",
+               },
+            ],
+         };
+         const address =
+            chain.facts.addressBySourceId[chain.byName("daily").id]!;
+         for (const entries of [
+            withVerdict({ compareFrom: "unread", unreadUpstreams: ["root"] }),
+            withVerdict({}, "0.18.4"),
+         ]) {
+            const unread = await stack(chain, "monthly", entries, groupsCat);
+            expect(unread.error).toBeInstanceOf(UpstreamContractUnreadError);
+            const err = unread.error as UpstreamContractUnreadError;
+            expect(err.code).toBe("upstream_contract_unread");
+            expect(err.message).toContain(
+               "'monthly' compares 'cat' over its stored upstreams, which the " +
+                  "table of 'daily' records as compared unlike live only " +
+                  "because the catalog read of its build did not complete",
+            );
+            expect(err.staleUpstreams[0]).toBe(address);
+            expect(unread.models).toEqual([]);
+         }
+         expect(
+            (
+               (
+                  await stack(
+                     chain,
+                     "monthly",
+                     withVerdict({
+                        compareFrom: "unread",
+                        unreadUpstreams: ["root"],
+                     }),
+                     groupsCat,
+                  )
+               ).error as UpstreamContractUnreadError
+            ).staleUpstreams,
+         ).toEqual([address, "root"]);
+         // A none a read recorded, and an old contract from 0.18.5 on, stay
+         // the refusal they are.
+         for (const entries of [
+            withVerdict({ compareFrom: "read" }),
+            withVerdict({}, "0.18.5"),
+         ]) {
+            const refused = await stack(chain, "monthly", entries, groupsCat);
+            expect(refused.error).toBeInstanceOf(
+               MaterializationEligibilityError,
+            );
+            expect((refused.error as Error).message).toEndWith(
+               "it groups or compares 'cat', which its upstream's table " +
+                  "records as compared unlike live",
+            );
+         }
+      });
+
       it("reports a downstream the destination cannot compile as a shape it could not carry", async () => {
          const chain = await planChain(`${RAW}
 #@ persist storage="lake"
@@ -641,6 +837,124 @@ source: weird is daily -> {
          );
          // Nothing in the parent can be left out, so it is compiled once.
          expect(models.length).toBe(1);
+      });
+
+      describe("a parent's timestamp truncations, read in a zone", () => {
+         // `a` truncates in the default zone; its table stores `d` and `m`,
+         // which its re-root restates (`d is d__stored.day`) and so truncates
+         // again in the zone the downstream reads in.
+         const zoned = (downstreamZone: string) => `##! experimental.persistence
+source: raw is duckdb.sql("""
+  SELECT * FROM (VALUES
+    (1, TIMESTAMP '2024-01-07 03:30:00'),
+    (2, TIMESTAMP '2024-01-01 02:00:00'),
+    (3, TIMESTAMP '2024-03-31 23:30:00')
+  ) AS t(id, ts)
+""")
+
+#@ persist storage="lake"
+source: a is raw -> { select: id, ts, d is ts.day, m is ts.month }
+
+#@ persist storage="lake"
+source: b is a -> {
+  ${downstreamZone}
+  group_by: id, dd is d, dm is d.month, mm is m, tday is ts.day
+}
+
+source: a_live is raw -> { select: id, ts, d is ts.day, m is ts.month }
+source: b_live is a_live -> {
+  ${downstreamZone}
+  group_by: id, dd is d, dm is d.month, mm is m, tday is ts.day
+}
+`;
+         /** What `a`'s build wrote: each truncation in the default zone. */
+         const A_ROWS =
+            'CREATE TABLE "daily_t" AS SELECT id, ts, ' +
+            "date_trunc('day', ts) AS d, date_trunc('month', ts) AS m " +
+            "FROM (VALUES (1, TIMESTAMP '2024-01-07 03:30:00'), " +
+            "(2, TIMESTAMP '2024-01-01 02:00:00'), " +
+            "(3, TIMESTAMP '2024-03-31 23:30:00')) AS t(id, ts)";
+         const A_SCHEMA = [
+            { name: "id", type: "INTEGER" },
+            { name: "ts", type: "TIMESTAMP" },
+            { name: "d", type: "TIMESTAMP" },
+            { name: "m", type: "TIMESTAMP" },
+         ];
+         const COLUMNS = ["dd", "dm", "mm", "tday"];
+
+         /** `b_live`'s rows, each value as text. */
+         async function live(chain: Chain): Promise<unknown[]> {
+            const base = pathToFileURL(chain.dir + "/");
+            const runtime = new Runtime({ urlReader: reader(), connections });
+            const result = await runtime
+               .loadModel(new URL("m.malloy", base), { importBaseURL: base })
+               .loadQuery(
+                  `run: b_live -> { select: id, ${COLUMNS.map(
+                     (c) => `${c} is ${c}::string`,
+                  ).join(", ")}; order_by: id }`,
+               )
+               .run();
+            return result.data
+               .toObject()
+               .map((row) =>
+                  Object.fromEntries(
+                     Object.entries(row).map(([k, v]) => [
+                        k,
+                        k === "id" ? Number(v) : String(v),
+                     ]),
+                  ),
+               );
+         }
+
+         /** `b`'s stored rows, each value as text. */
+         async function stored(chain: Chain): Promise<unknown[]> {
+            return (
+               (await readLake(
+                  chain.dir,
+                  `SELECT id, ${COLUMNS.map(
+                     (c) => `${c}::VARCHAR AS ${c}`,
+                  ).join(", ")} FROM "b_t" ORDER BY id`,
+               )) as Record<string, unknown>[]
+            ).map((row) => ({ ...row, id: Number(row.id) }));
+         }
+
+         it("declines a downstream that reads them in another zone, which a stored value truncated twice would answer wrong", async () => {
+            const chain = await planChain(
+               zoned("timezone: 'America/Los_Angeles'"),
+            );
+            await writeLake(chain.dir, A_ROWS);
+            const { error } = await stack(
+               chain,
+               "b",
+               parentEntry(chain, "a", { schema: A_SCHEMA, rowCount: 3 }),
+            );
+            if (error === undefined) {
+               // Stacked: what it stored must be live's, which it is not.
+               expect(await stored(chain)).toEqual(await live(chain));
+            }
+            expect(error).toBeInstanceOf(ChainedShapeNotCarriedError);
+            expect((error as Error).message).toContain(
+               "the downstream reads 'a' in another time zone than its table was built in",
+            );
+         });
+
+         for (const [label, zone] of [
+            ["sets no zone", ""],
+            ["sets the zone they were truncated in", "timezone: 'UTC'"],
+         ] as const) {
+            it(`stacks a downstream that ${label}, storing live's rows`, async () => {
+               const chain = await planChain(zoned(zone));
+               await writeLake(chain.dir, A_ROWS);
+               const { error, result } = await stack(
+                  chain,
+                  "b",
+                  parentEntry(chain, "a", { schema: A_SCHEMA, rowCount: 3 }),
+               );
+               expect(error).toBeUndefined();
+               expect(result).toMatchObject({ upstreamReuse: "reused" });
+               expect(await stored(chain)).toEqual(await live(chain));
+            });
+         }
       });
 
       it("keeps a gated parent's gates on its re-root, as the author wrote them", async () => {
@@ -776,5 +1090,97 @@ source: monthly is daily -> {
          }
          expect(answers[0]).toBe(answers[1]);
       });
+   },
+);
+
+/**
+ * A pair table (an inlined join_many) and a `storage=` `#@ persist` source
+ * stacked on it: the chained text re-roots the pair table with its join put
+ * back, which relies on the leaf key check its build recorded.
+ */
+const PAIR_CHAIN = `##! experimental.persistence
+source: items is duckdb.sql("""
+  SELECT * FROM (VALUES (100, 1, 3.0), (101, 1, 4.5), (102, 2, 6.0))
+    AS t(item_id, order_id, price)
+""") extend { primary_key: item_id }
+
+#(materialize) storage="lake" inline=["items"]
+source: orders is duckdb.sql("""
+  SELECT * FROM (VALUES (1, 'x'), (2, 'x'), (3, 'y')) AS t(id, cust)
+""") extend {
+  primary_key: id
+  join_many: items is items on items.order_id = id
+}
+
+#@ persist storage="lake"
+source: p is orders -> {
+  group_by: id
+  aggregate: n is count(), price_sum is items.price.sum()
+}
+`;
+
+describe.skipIf(process.platform === "win32")(
+   "a chained storage= build stacked on a pair table",
+   () => {
+      /** The pair table's entry, its contract's leaf key check as given. */
+      const pairEntry = (
+         chain: Chain,
+         keys: Record<string, unknown> | undefined,
+      ): Record<string, ManifestEntry> => {
+         const [id] = Object.entries(chain.plans).find(
+            ([, plan]) => plan.sourceName === "orders",
+         )!;
+         const address = chain.facts.addressBySourceId[id]!;
+         return {
+            [address]: {
+               sourceEntityId: address,
+               sourceName: chain.sources[id].name,
+               physicalTableName: "orders_pairs",
+               connectionName: "duckdb",
+               storageDestinationName: "lake",
+               realization: "COPY",
+               rowCount: 4,
+               schema: [
+                  { name: "id", type: "INTEGER" },
+                  { name: "cust", type: "VARCHAR" },
+                  { name: "__parent_row", type: "BOOLEAN" },
+                  { name: "items__item_id", type: "INTEGER" },
+                  { name: "items__order_id", type: "INTEGER" },
+                  { name: "items__price", type: "DECIMAL(2,1)" },
+               ],
+               ...(keys
+                  ? { contract: { v: 1, dialect: "duckdb", columns: [], keys } }
+                  : {}),
+            } as ManifestEntry,
+         };
+      };
+
+      for (const [label, keys, what] of [
+         [
+            "held more than once or NULL",
+            { "leaf:items.item_id": { unique: false, level: "leaf" } },
+            /found the key 'items\.item_id' held more than once or NULL/,
+         ],
+         [
+            "not recorded",
+            undefined,
+            /recorded no result for the key 'items\.item_id'/,
+         ],
+      ] as const) {
+         it(`is refused schema_incompatible when the leaf key check is ${label}, before any text is written`, async () => {
+            const chain = await planChain(PAIR_CHAIN);
+            const { error, models } = await stack(
+               chain,
+               "p",
+               pairEntry(chain, keys),
+            );
+            expect(error).toBeInstanceOf(SchemaIncompatibleError);
+            expect((error as Error).message).toMatch(
+               /'p' was not built over its upstream 'orders''s pair table/,
+            );
+            expect((error as Error).message).toMatch(what);
+            expect(models).toEqual([]);
+         });
+      }
    },
 );

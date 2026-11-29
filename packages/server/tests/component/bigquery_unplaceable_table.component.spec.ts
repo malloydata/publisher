@@ -44,6 +44,12 @@ function standInBigQuery(name: string, ran: string[]): Connection {
          return { rows: [], totalRows: 0 };
       },
    });
+   // The plan's container check reads the dataset's metadata through the
+   // client; answer it here (the dataset exists) rather than over the
+   // network, where a 404 for the stand-in project refuses every table.
+   Object.assign((connection as unknown as { bigQuery: object }).bigQuery, {
+      dataset: () => ({ getMetadata: async () => [{}] }),
+   });
    return connection;
 }
 
@@ -98,12 +104,7 @@ afterEach(() => {
 });
 
 async function load(conn: string, connections: Map<string, Connection>) {
-   restore = installSettings({
-      env: {
-         PUBLISHER_MATERIALIZE: "true",
-         PUBLISHER_PACKAGE_VERSIONING: "off",
-      },
-   }).restore;
+   restore = installSettings({ env: {} }).restore;
    work = fs.mkdtempSync(path.join(os.tmpdir(), "bq-unplaceable-"));
    const dir = path.join(work, "pkg");
    writePackageFiles(
@@ -176,8 +177,6 @@ describe("a database BigQuery table with no dataset is refused at plan", () => {
             "materialize-not-built",
             "persist-view-not-built",
             "rollup-not-built",
-            // Its 0.14 code, repeated beside it this release only.
-            "preaggregate-not-built",
          ]),
       );
       expect(warnings.every((w) => w[2] === "warn")).toBe(true);

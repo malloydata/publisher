@@ -32,8 +32,6 @@ instruction list. Absent, strict must refuse. Present, strict must be satisfied.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.sbh_orders
 
 | order_id:int | order_date:date | amount:num |
@@ -61,7 +59,7 @@ source: rollup is daily -> {
 }
 ```
 
-## Build (orchestrated, strict, pkg=sbh)
+## Build (orchestrated, pkg=sbh)
 
 Both sources in one strict instruction list, upstream first. `daily` is built
 here, so `rollup` must resolve it from this build rather than refusing — and

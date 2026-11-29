@@ -25,8 +25,6 @@ the missing upstream.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.snb_orders
 
 | order_id:int | order_date:date | amount:num |
@@ -57,7 +55,7 @@ source: rollup is daily_wide -> {
 }
 ```
 
-## Build refused (orchestrated, strict, pkg=snb)
+## Build refused (orchestrated, pkg=snb)
 
 `daily` is a persisted upstream of `rollup`, reached through `daily_wide`, and
 nothing in this build provides it. Strict refuses rather than recomputing it,

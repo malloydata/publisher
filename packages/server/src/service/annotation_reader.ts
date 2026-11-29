@@ -12,11 +12,11 @@
  * module is about routes.
  *
  * Materialization v2's routes (`#(materialize)`, `#(rollup)`) are in the
- * registry with their closed key sets, and are read only with the materialize
- * switch on (`PUBLISHER_MATERIALIZE`): see {@link MATERIALIZE_V2_ROUTES}.
+ * registry with their closed key sets: see {@link MATERIALIZE_V2_ROUTES}.
  */
 
 import {
+   FRESHNESS_WINDOW_PROBLEM,
    freshnessWindowSeconds,
    isFreshnessFallback,
 } from "./materialization/domain/freshness";
@@ -258,7 +258,8 @@ const FRESHNESS_KEYS: ReadonlySet<string> = new Set(["window", "fallback"]);
 
 /**
  * Why a `freshness` group's values cannot be read, or undefined: a window
- * that is not a whole number and a unit (`s`, `m`, `h`, `d`, `w`), or a
+ * that is not a whole number greater than zero and a unit (`s`, `m`, `h`,
+ * `d`, `w`), or a
  * fallback other than `live`, `stale_ok`, `fail`. The one grammar every
  * mechanism reads (materialization/domain/freshness.ts).
  */
@@ -272,7 +273,7 @@ export function freshnessValueProblem(group: {
          window === undefined ||
          freshnessWindowSeconds(window) === undefined
       ) {
-         return 'has a freshness.window= that is not a whole number and a unit (s, m, h, d or w), such as freshness.window="24h"';
+         return FRESHNESS_WINDOW_PROBLEM;
       }
    }
    if (group.has("fallback") && !isFreshnessFallback(group.text("fallback"))) {
@@ -340,10 +341,8 @@ const SCHEDULE_RETIRED =
    "set materialization.schedule in publisher.json; a source no longer sets its own schedule";
 
 /**
- * The materialization v2 routes. Each is read only with the materialize switch
- * on (`PUBLISHER_MATERIALIZE`); off, nothing reads them and the near-miss scan
- * treats them as it did before they were registered. A key outside a
- * route's set is malformed (`<route>-unknown-key`), on every route.
+ * The materialization v2 routes. A key outside a route's set is malformed
+ * (`<route>-unknown-key`), on every route.
  */
 export const MATERIALIZE_V2_ROUTES: ReadonlySet<string> = new Set([
    "materialize",
@@ -448,8 +447,6 @@ export const PERSIST_QUERY_UNPARSEABLE_CODE = "persist-query-unparseable";
 /** Two sources an author's `name=` puts on one table. */
 export const MATERIALIZATION_TABLE_COLLISION_CODE =
    "materialization-table-collision";
-/** A storage source the deployment's `PERSIST_STORAGE_MODE` does not honour. */
-export const MATERIALIZATION_STORAGE_MODE_CODE = "materialization-storage-mode";
 /** A misspelled materialization route or directive (`#(materialise)`). */
 export const MATERIALIZATION_NEAR_MISS_CODE = "materialization-near-miss";
 /** A valid `#@ persist` source Publisher refuses alone. */

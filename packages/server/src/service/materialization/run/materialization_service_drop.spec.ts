@@ -12,7 +12,7 @@ import {
    withQueryMetadataOn,
 } from "../../../test_helpers/materialization_service_harness";
 import { MaterializationService } from "./materialization_service";
-import { isReclaimableStorageTable } from "./materialization_run_support";
+import { isReclaimableStorageTable } from "./reclaimer";
 import { Reclaimer } from "./reclaimer";
 import { logger } from "../../../logger";
 import { resetMaterializationTelemetryForTesting } from "../../../materialization_metrics";
@@ -44,15 +44,6 @@ describe("deleteMaterialization", () => {
             connectionName: "wh",
             storageDestinationName: "lake",
             schema: [{ name: "a", type: "BIGINT" }],
-         },
-      };
-      // A database entry carries NO storageDestinationName.
-      const databaseEntry = {
-         ce1: {
-            sourceEntityId: "ce1",
-            sourceName: "daily",
-            physicalTableName: "daily__cabc",
-            connectionName: "wh",
          },
       };
 
@@ -95,9 +86,9 @@ describe("deleteMaterialization", () => {
          return { storageSpy, databaseSpy };
       }
 
-      it("re-derives storage bindings from the next-latest materialization (on)", async () => {
+      it("re-derives storage and database bindings from the next-latest materialization", async () => {
          const { restore } = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on" },
+            env: {},
          });
          try {
             const { storageSpy, databaseSpy } = setupEnv();
@@ -123,30 +114,9 @@ describe("deleteMaterialization", () => {
          }
       });
 
-      it("re-derives database bindings regardless of tier mode (off)", async () => {
-         // PERSIST_STORAGE_MODE unset ⇒ off. Database is the v0 path, not gated
-         // by the storage kill switch, so it is still re-derived; storage is not.
-         const { storageSpy, databaseSpy } = setupEnv();
-         ctx.repository.listMaterializations.resolves([
-            makeMaterialization({
-               id: "m-prev",
-               status: "MANIFEST_FILE_READY",
-               // eslint-disable-next-line @typescript-eslint/no-explicit-any
-               manifest: { entries: databaseEntry } as any,
-            }),
-         ]);
-
-         await ctx.service.deleteMaterialization("my-env", "pkg", "mat-1");
-
-         expect(databaseSpy.calledOnce).toBe(true);
-         expect(Object.keys(databaseSpy.firstCall.args[1])).toContain("ce1");
-         // Storage rebind is skipped when the tier is off.
-         expect(storageSpy.called).toBe(false);
-      });
-
       it("clears both tiers' bindings when no successful materialization remains (on)", async () => {
          const { restore } = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on" },
+            env: {},
          });
          try {
             const { storageSpy, databaseSpy } = setupEnv();
@@ -163,12 +133,12 @@ describe("deleteMaterialization", () => {
          }
       });
 
-      it("skips only the storage rebind when the tier is off (dark-ship)", async () => {
-         const { storageSpy, databaseSpy } = setupEnv(); // off
+      it("clears both tiers when no materialization remains", async () => {
+         const { storageSpy, databaseSpy } = setupEnv();
          ctx.repository.listMaterializations.resolves([]); // none remain
          await ctx.service.deleteMaterialization("my-env", "pkg", "mat-1");
-         // Storage is skipped when off; database still re-derives (to clear).
-         expect(storageSpy.called).toBe(false);
+         expect(storageSpy.calledOnce).toBe(true);
+         expect(storageSpy.firstCall.args[1]).toEqual({});
          expect(databaseSpy.calledOnce).toBe(true);
          expect(databaseSpy.firstCall.args[1]).toEqual({});
       });

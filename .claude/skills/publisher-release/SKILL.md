@@ -9,7 +9,7 @@ SPDX-License-Identifier: MIT
 
 # Releasing Publisher
 
-A release is one `workflow_dispatch` of `Release (NPM + Docker + PyPI)`
+A release is one `workflow_dispatch` of `Release (NPM + Docker)`
 (`.github/workflows/release.yml`), followed by one pull request: the
 `release/v<version>` branch the release published from, merged back into
 `main`. That branch already carries the version bump and the stamped release
@@ -87,7 +87,7 @@ from `main`, which still reads `[Unreleased]`.
 ## The versioning policy
 
 **`0.MINOR.PATCH` for every published package, while pre-1.0.** `sdk`/`app`/`server`
-have followed it since `0.2.0` (the Python client follows them, in lockstep), and
+have followed it since `0.2.0`, and
 `skills` has always been on `0.1.x`. `create-malloy-package` is the exception: it
 is still on its own `0.0.x` line, computed at release time.
 Nothing enforces the *shape* of
@@ -165,10 +165,9 @@ not a precaution.
 
 | Packages | Version | Decided by | Missing bump caught by |
 | --- | --- | --- | --- |
-| `sdk`, `app`, `server` | lockstep | `release.yml` itself, on a `release/v<v>` branch | n/a — the release sets it |
+| `sdk`, `app`, `server`, `cli` | lockstep | `release.yml` itself, on a `release/v<v>` branch | n/a — the release sets it |
 | `skills` | its own line, `package.json` carries a fixed `0.0.0-dev` placeholder | release time, from npm's own state (`scripts/independent-version.mjs`); you, for a minor | n/a — nothing is committed ahead of time to forget |
 | `create-malloy-package` | its own line, same placeholder | release time, the same way | n/a, same reason |
-| `malloy-publisher-sdk` (Python) | lockstep with sdk/app/server | `release.yml` itself, in `packages/python-client/pyproject.toml` on the release branch | n/a — the release sets it |
 
 **Skills and create-malloy-package no longer have a version to forget.** Nothing
 is bumped ahead of a release: both packages' `package.json` declare `0.0.0-dev`
@@ -204,23 +203,14 @@ hand dispatch with `-f version=`.** After a hand-dispatched skills minor,
 hand-dispatch the scaffolder too — it depends on skills' version — or wait for
 the next release, which republishes the scaffolder anyway.
 
-**It publishes from `release.yml` itself**, not from `publish-packages`:
-`prepare` stamps the release version into `pyproject.toml` with the three
-`package.json` files, `build-python-sdk` calls `python-sdk.yml` on the release
-branch (build and verify; the smoke test against a server is `build.yml`'s, on
-every PR, like the Docker image's), and `publish-python-sdk` uploads the
-verified wheel and sdist through PyPI trusted publishing once `publish-npm` and
-`publish-docker` have succeeded, so PyPI never holds a version whose server did
-not ship. It skips only a version already on PyPI, which in lockstep means a
-re-run, and both jobs skip a prerelease or `+build` version. The first upload
-was `0.10.5`, on 2026-10-31, and every release since has published there. The
-trusted publisher names project `malloy-publisher-sdk`, workflow `release.yml`,
-environment `pypi`; *Publishing to PyPI* in `.github/workflows/CONTEXT.md`
-explains why each of those is pinned, and what breaks if one moves.
+**Nothing publishes to PyPI.** The Python client was removed in 0.17.0, and the
+`malloy-publisher-sdk` versions already there stay as they are. The trusted
+publisher (project `malloy-publisher-sdk`, workflow `release.yml`, environment
+`pypi`) is kept for a future client; *PyPI: currently not published* in
+`.github/workflows/CONTEXT.md` records it and what a new upload job must match.
 
 `main`'s `packages/sdk/package.json` used to lag npm permanently. It no longer
-does: merging the release PR (step 6) brings those three files (and
-`packages/python-client/pyproject.toml`) to the version
+does: merging the release PR (step 6) brings those four files to the version
 that shipped, and CI's `Release sync` check fails while a shipped
 release's PR is unmerged. `prepare` still takes the max of npm and the file for
 its floor rather than trusting either. Ask npm when you want to know what is
@@ -263,9 +253,6 @@ npm view "@malloy-publisher/create-malloy-package@$(npm view @malloy-publisher/c
 `unchanged` means it skips. create-malloy-package publishes regardless, unless
 its `publisherServer` already equals the version this release is about to ship —
 that only happens on a re-run.
-
-The Python client needs no check: it releases in lockstep with sdk/app/server,
-so this release publishes it at this release's version.
 
 #### The scaffolder's server pin is derived now — do not set it by hand
 
@@ -334,6 +321,71 @@ If a section is present that should **not** ship yet, the work behind it is
 already on `main` and the note is telling the truth; the fix is a release, not
 an edit.
 
+#### Read the cross-platform and hammer nightlies before you dispatch
+
+Two nightly workflows already know things a dispatch would only tell you late.
+`release.yml` repeats the macOS and Windows legs, but only after you have
+committed to a dispatch, so a failure there costs 30 to 60 minutes and a
+re-dispatch. It never runs the hammer, so a release can ship with the hammer
+red, or never run on the commits it ships.
+
+**Cross-platform.** Find the latest completed run and how far `main` has moved
+past the commit it ran on:
+
+```bash
+git fetch origin
+gh run list --workflow cross-platform-nightly.yml --branch main --limit 3 \
+  --json databaseId,status,conclusion,headSha,createdAt,url
+git diff --stat <headSha> origin/main -- packages/ package.json bun.lock
+```
+
+A run still `in_progress` or `queued` has no conclusion: treat it as not yet run
+and wait for it. The result is good enough when it succeeded on the release
+commit, or on a commit whose diff to it touches no server code (docs, skills,
+workflow comments). Otherwise, including when the latest run failed, do not
+dispatch. Fix the failure, or run it on the current `main` and wait:
+
+```bash
+T=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+gh workflow run cross-platform-nightly.yml --ref main
+# wait for the run this dispatch created, not an older or PR-triggered one
+until ID=$(gh run list --workflow cross-platform-nightly.yml --event workflow_dispatch \
+  --branch main --limit 1 --json databaseId,createdAt \
+  --jq "map(select(.createdAt >= \"$T\"))[0].databaseId") && [ -n "$ID" ]; do sleep 5; done
+gh run watch "$ID" --exit-status
+```
+
+A fix on a PR is proven by the same suite: put the `cross-platform` label on
+the PR (it runs when the label is added and on every push while it stays).
+
+**Hammer.** Same lookup, but read the result against known failures, not for
+plain green. Wait for a completed run (`--log-failed` only works on one), and
+dispatch `gh workflow run hammer-nightly.yml --ref main` if none ran on or near
+the release commit, by the same test as above.
+
+```bash
+gh run list --workflow hammer-nightly.yml --branch main --limit 3 \
+  --json databaseId,status,conclusion,headSha,createdAt,url
+gh run view <run-id> --log-failed | sed 's/\x1b\[[0-9;]*m//g' | grep -oE '(FAIL|FIXED)  +[a-z0-9-]+ +[0-9]+/[0-9]+' | tr -s ' ' | sort -u
+```
+
+The pipeline prints one line per failing scenario: outcome, id, checks passed
+(`FAIL <scenario-id> n/m`). The raw log repeats each scenario once per matrix leg,
+with different timings, so the `grep -o` keeps only those three fields before
+`sort -u`. Three outcomes matter:
+
+- `FAIL` on a scenario that passed on the previous release is new and blocks.
+- `FAIL` on one that fails on the previous release too is pre-existing and does
+  not block; say so when you report. Check by running only those ids on the
+  last tag: `gh workflow run hammer-nightly.yml --ref v<version> -f
+  scenarios=<id>[,<id>]`. A scenario added since that tag cannot fail there: it
+  is new, so its failure blocks.
+- `FIXED` is a `known-red` scenario that now passes, and it fails the run
+  (`hammer/README.md`). A run red only because of `FIXED` is a stale tag, not a
+  regression: remove the `known-red` tag and do not hold the release for it.
+  `KRED` is a known-red scenario still failing as declared, and is not a
+  failure.
+
 ### 4. Dispatch
 
 `prepare` derives the version from npm's `latest` and fails closed if the registry
@@ -370,6 +422,7 @@ independently-versioned package as published or skipped and why.
 
 ```bash
 npm view @malloy-publisher/server version
+npm view @malloy-publisher/cli version                 # same number as server
 npm view @malloy-publisher/skills version
 gh release view "v<version>" --repo malloydata/publisher
 ```
@@ -378,9 +431,8 @@ gh release view "v<version>" --repo malloydata/publisher
 
 This is the one step the release cannot finish itself, and as the agent running
 this skill **you open the PR**. The branch already exists and already holds
-everything: `prepare` committed the three `packages/{sdk,app,server}/package.json`
-versions, the Python client's `packages/python-client/pyproject.toml` version,
-and the stamped `RELEASE_NOTES.md` headings to `release/v<version>` as one
+everything: `prepare` committed the four `packages/{sdk,app,server,cli}/package.json`
+versions and the stamped `RELEASE_NOTES.md` headings to `release/v<version>` as one
 commit. Do not create another branch and do not stamp anything by hand.
 
 Open it once the run has finished, for any release whose sdk reached npm
@@ -400,7 +452,7 @@ git fetch origin
 git ls-remote --exit-code --heads origin "release/v$V"
 # 2. one commit ahead of main, titled chore(release): $V
 git log --oneline "origin/main..origin/release/v$V"
-# 3. only the three manifests, python-client/pyproject.toml and RELEASE_NOTES.md
+# 3. only the four manifests and RELEASE_NOTES.md
 git diff --stat "origin/main...origin/release/v$V"
 # 4. the [$V] sections it stamped, which should match the release page
 NOTES="$(mktemp)" && git show "origin/release/v$V:RELEASE_NOTES.md" > "$NOTES"
@@ -427,7 +479,7 @@ Then open it against `main`:
 ```bash
 gh pr create --repo malloydata/publisher --base main --head "release/v$V" \
   --title "chore(release): $V" \
-  --body "Merges the v$V release branch back into main: sets sdk, app, server and the Python client to $V and stamps the RELEASE_NOTES.md sections v$V shipped.
+  --body "Merges the v$V release branch back into main: sets sdk, app, server and cli to $V and stamps the RELEASE_NOTES.md sections v$V shipped.
 
 Release: https://github.com/malloydata/publisher/releases/tag/v$V"
 ```
@@ -505,16 +557,19 @@ after the merge (the first command in step 3).
   anchor release (`packages/server/tests/perf/main-thread/anchor.json`), so
   main-thread growth above about 1.3x that is wanted still blocks the release.
   Move the anchor forward in a PR of its own, then dispatch again.
-- **Only `build-python-sdk` or `publish-python-sdk` is red** → npm and Docker are
-  unaffected; neither job is in `gh-release`'s `needs`. *Re-run failed jobs*:
-  the publish job skips a version PyPI already holds, and reuses the verified
-  artifact. **Do not re-run the release.** If `publish-npm` or `publish-docker`
-  is red instead, `publish-python-sdk` shows as skipped, not failed: it waits
-  for both, and *Re-run failed jobs* runs it once they pass.
-- **Only `publish-packages` is red** → the sdk/app/server release completed and
+- **A green release with a `CLI not published` warning** → sdk/app/server
+  shipped and the CLI did not, because `@malloy-publisher/cli` is not on npm
+  yet. Nothing to re-run: do the one-time setup in *The CLI rides the lockstep
+  train* (`.github/workflows/CONTEXT.md`); the next release publishes it.
+- **`publish-npm` is red at its last step, *Publish CLI package*** →
+  sdk, app and server are on npm, and `gh-release` and `publish-packages` did
+  not run. Do not re-run either the job or the release. Publish the CLI by hand
+  from the release branch, then the tag, page and children by hand, as
+  *The CLI rides the lockstep train* in `.github/workflows/CONTEXT.md` lays out.
+- **Only `publish-packages` is red** → the sdk/app/server/cli release completed and
   the tag exists; that job sits outside `gh-release`'s `needs`. Use *Re-run
   failed jobs*, which re-enters that job alone and skips whatever already landed.
-  **Do not re-run the release** — it walks the version forward and burns three
+  **Do not re-run the release** — it walks the version forward and burns four
   npm versions.
 
   Dispatching the children by hand also works, but it is *not* the same thing and

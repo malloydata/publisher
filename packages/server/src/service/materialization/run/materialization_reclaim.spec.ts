@@ -586,6 +586,62 @@ describe("reclaiming an archived version's tables", () => {
       expect(await answerOf("1.0.0")).toBe(101);
    });
 
+   it("a retired run's drop keeps a table a sibling version's committed run serves, and drops one only it wrote", async () => {
+      // 1.0.0 built the shared `summary`; a run of 2.0.0 that a retire
+      // aborted wrote `summary` again and a table of its own.
+      await publish("1.0.0", 1, "package");
+      expect((await build({})).status).toBe("MANIFEST_FILE_READY");
+      await publish("2.0.0", 2, "package");
+      const aborted = await repo.createMaterialization(
+         ENV_ID,
+         PKG,
+         "PENDING",
+         { scope: "package", mode: "auto" },
+         { version: "2.0.0", lockVersion: "2.0.0" },
+      );
+      const warehouse = await env.getMalloyConnection("warehouse");
+      await warehouse.runSQL("CREATE TABLE only_aborted AS SELECT 2 AS answer");
+      const retire = (runId: string) =>
+         service.reclaimer.reclaimRetiredRunTables({
+            environment: env,
+            environmentName: ENV,
+            environmentId: ENV_ID,
+            packageName: PKG,
+            runId,
+            targets: ["summary", "only_aborted"].map((physicalTableName) => ({
+               sourceEntityId: "aborted",
+               physicalTableName,
+               connectionName: "warehouse",
+            })),
+            connectionFor: async (name) => env.getMalloyConnection(name),
+         });
+
+      // Nothing at all once the run's record is gone: what other runs
+      // name can no longer be read.
+      const gone = "no-such-run";
+      await retire(gone);
+      expect(await tablesIn(env)).toEqual(["only_aborted", "summary"]);
+
+      // Another run is writing `only_aborted` now (its record says so):
+      // kept, as it may hold that run's rows by now.
+      const writing = await repo.createMaterialization(
+         ENV_ID,
+         PKG,
+         "PENDING",
+         { scope: "package", mode: "auto", writesTables: ["only_aborted"] },
+         { version: "1.0.0", lockVersion: "1.0.0" },
+      );
+      await retire(aborted.id);
+      expect(await tablesIn(env)).toEqual(["only_aborted", "summary"]);
+      await repo.deleteMaterialization(writing.id);
+
+      await retire(aborted.id);
+      expect(await tablesIn(env)).toEqual(["summary"]);
+      // 1.0.0 still serves the shared table its run built.
+      await tamper("summary", 101);
+      expect(await answerOf("1.0.0")).toBe(101);
+   });
+
    it("the startup sweep reclaims an archived version whose reclaim never ran, in every package, and leaves versions in service alone", async () => {
       await publish("1.0.0", 1, "version");
       await publish("2.0.0", 2, "version");
@@ -1204,7 +1260,7 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
       )?.status ?? null;
 
    beforeEach(() => {
-      env = { ...ALLOW_SETUP_SQL, PUBLISHER_PACKAGE_VERSIONING: "on" };
+      env = { ...ALLOW_SETUP_SQL };
       root = fs.realpathSync(
          fs.mkdtempSync(
             path.join(os.tmpdir(), "materialization-reclaim-wired-"),
@@ -1514,6 +1570,47 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
       }
    }
 
+   it("an unversioned package's delete still drops nothing and starts no cleanup, as before versions", async () => {
+      const server = await openServer();
+      await server.sweep;
+      await server.store.addEnvironment({
+         name: ENV,
+         connections: [WAREHOUSE],
+      } as never);
+      // Installed in place from a location, as an earlier release with
+      // versioning off left it; a publish today makes a version.
+      const location = writePackage(sourcesPath, PKG, "1.0.0", 1, "package");
+      const environment = await server.store.getEnvironment(
+         parseEnvironmentName(ENV),
+         false,
+      );
+      await environment.installPackage(
+         PKG,
+         (stagingPath) =>
+            fs.promises.cp(location, stagingPath, { recursive: true }),
+         undefined,
+         { update: { location } },
+      );
+      await server.store.addPackageToDatabase(ENV, PKG);
+      const created = await server.service.createMaterialization(ENV, PKG, {});
+      const run = await settledRun(
+         server.store.storageManager.getRepository(),
+         server.service,
+         created.id,
+      );
+      expect(run.status).toBe("MANIFEST_FILE_READY");
+      expect(await tables(server)).toEqual(["summary"]);
+
+      await new PackageController(
+         server.store,
+         testRetrieval(server.store),
+      ).deletePackage(ENV, PKG);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(server.calls).toEqual([]);
+      expect(await tables(server)).toEqual(["summary"]);
+      expect(await statusOf(server, run.id)).toBeNull();
+   });
+
    it("orchestrated, end to end: archive, delete and package delete in turn leave the tables a control plane built holding what it wrote", async () => {
       env.PUBLISHER_VERSION_PROMOTION = "explicit";
       const server = await openServer();
@@ -1569,34 +1666,6 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
       expect(kept.rows).toEqual([{ v1: 101, v2: 202 }]);
       // The package's run records went with it, as deleting a package does.
       expect(await statusOf(server, run2.id)).toBeNull();
-   });
-
-   it("an unversioned package's delete still drops nothing and starts no cleanup, as before versions", async () => {
-      env.PUBLISHER_PACKAGE_VERSIONING = "off";
-      const server = await openServer();
-      await server.sweep;
-      await server.store.addEnvironment({
-         name: ENV,
-         connections: [WAREHOUSE],
-      } as never);
-      await publish(server, "1.0.0", 1, "package");
-      const created = await server.service.createMaterialization(ENV, PKG, {});
-      const run = await settledRun(
-         server.store.storageManager.getRepository(),
-         server.service,
-         created.id,
-      );
-      expect(run.status).toBe("MANIFEST_FILE_READY");
-      expect(await tables(server)).toEqual(["summary"]);
-
-      await new PackageController(
-         server.store,
-         testRetrieval(server.store),
-      ).deletePackage(ENV, PKG);
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(server.calls).toEqual([]);
-      expect(await tables(server)).toEqual(["summary"]);
-      expect(await statusOf(server, run.id)).toBeNull();
    });
 
    // Skipped on Windows, where DuckDB keeps the OS handle on a file database

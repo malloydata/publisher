@@ -14,25 +14,23 @@ The user flow: author a persisted source `daily`, then `daily_with_avg` that ext
 to add a derived field, expecting `daily_with_avg` to READ `daily`'s materialized table
 rather than re-materialize.
 
-Malloy propagating `#@ persist` through `extend` is **by design**, and load-bearing:
-without it an extension of a persisted source could never be served from a table at all.
-`#@ -persist` is the documented opt-out (see `opt-out-persist-recomputes`).
+`daily_with_avg` has no `#@ persist` of its own. Under the persist flip (rule E1,
+`docs/persist-v2-native-design.md` §3.3, "An extension with no annotation of its own
+… leaves the plan"), an unannotated extension is not a build target at all: it is served
+through its base's table, with its own refinements (here, the query-time average) applied
+at read. It is not planned at an address of its own, so there is nothing to share and no
+second table to build. An extension with its OWN `#@ persist` is query-shaped and keeps its own
+table; that is `extend-persist-materializes-nothing-new`. `#@ -persist` opts a reader out
+of the base's table entirely (see `opt-out-persist-recomputes`).
 
-So the extension appearing in the build plan is correct and necessary — it is how the
-publisher knows the extension may read the table. What must never happen is a second
-**table**: `daily` and `daily_with_avg` compile to identical materialization SQL (an
-`extend` adds query-time fields and changes no SQL), so they share one content address,
-one manifest entry, and one physical table.
-
-This scenario pins that shape from three sides: both sources are in the plan, both resolve
-to ONE content address (the `entity` column), and both answer correctly. That the
-extension routes its READ to the base's table — rather than quietly recomputing live — is
-proven separately by `extend-routes-to-the-base-table`, which mutates the warehouse so a
-routed read is distinguishable from a live one.
+This scenario pins that shape from three sides: the plan holds ONE target, `daily`
+writing `esi_daily`; both sources answer correctly; and both answers report
+`servedFrom: storage`, so the extension is proven a second READER of the one table
+rather than a live recompute. `extend-routes-to-the-base-table` corroborates the routing
+from the other side, by mutating the warehouse so a routed read is distinguishable from a
+live one by its rows.
 
 ## Publisher
-
-- PERSIST_STORAGE_MODE: on
 
 ## Data orders_pg.esi_orders
 
@@ -74,6 +72,8 @@ Materialize the package. One table is built; both sources read it.
 run: daily -> { select: order_date, total_amount; order_by: order_date asc }
 ```
 
+servedFrom: storage
+
 Expect:
 
 | order_date | total_amount |
@@ -84,11 +84,14 @@ Expect:
 ## Query daily_with_avg
 
 `daily_with_avg` serves too — reading `daily`'s table and computing its average at
-query time (not a stored column).
+query time (not a stored column). The `servedFrom: storage` assertion is what proves
+it read the table, since a live recompute returns the same rows.
 
 ```malloy
 run: daily_with_avg -> { select: order_date, total_amount, avg_order_value; order_by: order_date asc }
 ```
+
+servedFrom: storage
 
 Expect:
 
@@ -99,22 +102,11 @@ Expect:
 
 ## Build targets
 
-Both sources are in the plan — the extension has to be, or nothing could bind its read —
-and both carry the inherited `name=`. The `entity` column is the assertion that matters:
-one content address (label `A`) across both, so one table.
+Only the base is a target. The extension has no annotation of its own, so it leaves the
+plan (E1) and builds nothing: one target, one table.
 
 Expect:
 
-| source         | writes    | entity |
-| -------------- | --------- | ------ |
-| daily          | esi_daily | A      |
-| daily_with_avg | esi_daily | A      |
-
-## Note (since=2026-08-31)
-
-> Residual, deliberately not asserted here: the wire build plan reports per-source rows, so
-> a host that mints a physical name per source has to group by `sourceEntityId` first or it
-> will ask for two tables for one address. The publisher cannot resolve that on the host's
-> behalf — declining one of the two instructions would leave the host holding an anchor for
-> a table nothing ever wrote — so it meters the condition instead, as
-> `publisher_materialization_shared_address_instructions_total`.
+| source | writes    |
+| ------ | --------- |
+| daily  | esi_daily |

@@ -90,17 +90,6 @@ export const server = [
       aliases: { env: ["PUBLISHER_CALLER_HEADER"] },
    }),
    setting({
-      key: "packageVersioning",
-      type: oneOf(["off", "on"]),
-      default: "on",
-      description:
-         "on publishes a package from a location as the version its publisher.json declares; off installs it in place. A transition setting #1381 removes.",
-      notes: "`on` or `off`: whether a publish from a location publishes an immutable [package version](package-versions.md) numbered by its `publisher.json` `version` (a missing or non-semver `version` is then a 400), or installs the package in place as before versions. A transition setting: a future release removes it and requires a `version` ([#1381](https://github.com/malloydata/publisher/issues/1381)). Versions published while it was on keep serving when it is off. Any other value fails startup.",
-      // The design gives a transition setting no flag.
-      noFlag: true,
-      aliases: { env: ["PUBLISHER_PACKAGE_VERSIONING"] },
-   }),
-   setting({
       key: "versionPromotion",
       type: oneOf(["on-publish", "explicit"]),
       default: "on-publish",
@@ -129,7 +118,7 @@ export const server = [
       default: "explorer",
       description:
          "The page the Console shows for a model, reported on /status as modelPage: explorer, or viewer, which builds no query and takes the Explorer out of the legacy notebook too.",
-      notes: "`explorer` or `viewer`: the page the Console shows for a model, reported on `/status` as `modelPage`. `explorer` is the [Explorer](explorer.md), which writes the queries it builds back to Malloy with string values unescaped (`escapeString` in `@malloydata/malloy-interfaces` is a TODO), so a drilled value holding a double quote rewrites its query; the server's restricted mode and `#(authorize)` still bound what that query can read. `viewer` shows the model viewer, which builds no query, and also takes the Explorer's \"Data sources\" dialog out of the legacy notebook; there a given's option list also quotes every name. The Console keeps both pages, and shows the viewer if `/status` cannot be read. Any other value fails startup.",
+      notes: "`explorer` or `viewer`: the page the Console shows for a model, reported on `/status` as `modelPage`. `explorer` is the [Explorer](explorer.md), which builds queries; the server's restricted mode and `#(authorize)` bound what those queries can read. `viewer` shows the model viewer, which builds no query, and also takes the Explorer's \"Data sources\" dialog out of the legacy notebook; there a given's option list also quotes every name. The Console keeps both pages, and shows the viewer if `/status` cannot be read. Any other value fails startup.",
       // The design gives modelPage no flag.
       noFlag: true,
       aliases: { env: ["PUBLISHER_MODEL_PAGE"] },

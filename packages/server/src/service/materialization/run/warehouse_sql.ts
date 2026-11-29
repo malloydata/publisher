@@ -3,11 +3,10 @@
 
 /**
  * The SQL text that differs by warehouse dialect, one family per section: the
- * string literal, the relation and view probes and the view drop, the
- * ownership probe and mark, the incremental refresh's probes and its
- * transaction around a delta, the database swap's transaction, the
- * leftover `name=` view's in-transaction replace, the native-type catalog
- * read, the read cost and the query tag.
+ * string literal, the relation probe, the ownership probe and mark, the
+ * incremental refresh's probes and its transaction around a delta, the
+ * database swap's transaction, the native-type catalog read, the read cost
+ * and the query tag.
  *
  * The other half of the dialect table: `domain/dialect.ts` says whether a
  * dialect can do something, this module says how it is spelled. Text that is
@@ -23,8 +22,22 @@
  * `dialect_statements.golden.json`.
  */
 
-import { sqlLiteral } from "../../db_utils";
+import { sqlLiteral } from "../../introspection_sql";
+import { fromSubselect } from "../subselect";
 import { quoteIdentifier, quotePathParts, quoteTablePath } from "../../quoting";
+import {
+   bigqueryColumnCollation,
+   type Collation,
+   DUCKDB_COLLATE_DEFINITIONS,
+   duckdbDefaultCollation,
+   duckdbTableCollations,
+   PG_COLLATION_COLUMNS,
+   PG_COLLATION_IDENTITY,
+   PG_DEFAULT_COLLATION_FROM,
+   postgresColumnCollation,
+   postgresJudged,
+   type TableCollations,
+} from "../domain/collation";
 import {
    capabilitiesOf,
    registeredDialect,
@@ -136,20 +149,11 @@ function field(row: Record<string, unknown>, key: string): unknown {
 }
 
 // ---------------------------------------------------------------------------
-// Relation and view probes, and the view drop.
+// The relation probe.
 // ---------------------------------------------------------------------------
 
 /** Thrown when a dialect or a name shape cannot be probed. */
 class RelationProbeUnsupportedError extends Error {}
-
-/**
- * Whether {@link relationProbeSql} can probe a dialect (Malloy `dialectName`):
- * its `relationProbe` capability. MySQL and Presto are probed by
- * {@link ownedTableProbeSql}'s own queries.
- */
-export function relationProbeSupported(dialect: string): boolean {
-   return capabilitiesOf(dialect).relationProbe;
-}
 
 function quotedPath(segments: string[], dialect: DialectName): string {
    return quoteTablePath(segments.join("."), dialect);
@@ -158,8 +162,12 @@ function quotedPath(segments: string[], dialect: DialectName): string {
 /**
  * A query answering what holds the name `segments` names: no row when
  * nothing does, otherwise one row per relation with `kind` (`VIEW` for a
- * view, anything else for a table) and `comment` (its comment, or null).
- * table_ownership.ts reads the answer. Refuses an unknown dialect.
+ * view, anything else for a table), `comment` (its comment, or null) and
+ * where the relation actually is, as the warehouse's own catalog spells it:
+ * `location_database` (absent on MySQL), `location_schema` and
+ * `location_name`, whatever schema search or default the name resolved
+ * through. table_ownership.ts reads the answer; an ownership mark names the
+ * location it was written at (relationLocationOf). Refuses an unknown dialect.
  */
 export function relationProbeSql(segments: string[], dialect: string): string {
    const lit = (v: string) => sqlString(v, dialect);
@@ -169,8 +177,10 @@ export function relationProbeSql(segments: string[], dialect: string): string {
       case "duckdb": {
          const match = (column: string) => duckdbNameMatch(segments, column);
          return (
-            `SELECT 'VIEW' AS kind, comment FROM duckdb_views() WHERE NOT internal AND ${match("view_name")} ` +
-            `UNION ALL SELECT 'TABLE' AS kind, comment FROM duckdb_tables() WHERE ${match("table_name")}`
+            `SELECT 'VIEW' AS kind, comment, database_name AS location_database, schema_name AS location_schema, view_name AS location_name ` +
+            `FROM duckdb_views() WHERE NOT internal AND ${match("view_name")} ` +
+            `UNION ALL SELECT 'TABLE' AS kind, comment, database_name AS location_database, schema_name AS location_schema, table_name AS location_name ` +
+            `FROM duckdb_tables() WHERE ${match("table_name")}`
          );
       }
       case "postgres":
@@ -181,7 +191,9 @@ export function relationProbeSql(segments: string[], dialect: string): string {
          return (
             `SELECT row_to_json(p) AS "row" FROM (` +
             `SELECT CASE c.relkind WHEN 'v' THEN 'VIEW' ELSE 'TABLE' END AS kind, ` +
-            `obj_description(c.oid, 'pg_class') AS comment FROM pg_class c ` +
+            `obj_description(c.oid, 'pg_class') AS comment, ` +
+            `current_database() AS location_database, n.nspname AS location_schema, c.relname AS location_name ` +
+            `FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace ` +
             `WHERE c.oid = to_regclass(${lit(quotedPath(segments, knownDialect))})) AS p`
          );
       case "standardsql": {
@@ -192,7 +204,8 @@ export function relationProbeSql(segments: string[], dialect: string): string {
          }
          const schema = `${quotedPath(segments.slice(0, -1), knownDialect)}.INFORMATION_SCHEMA`;
          return (
-            `SELECT t.table_type AS kind, o.option_value AS comment ` +
+            `SELECT t.table_type AS kind, o.option_value AS comment, ` +
+            `t.table_catalog AS location_database, t.table_schema AS location_schema, t.table_name AS location_name ` +
             `FROM ${schema}.TABLES t LEFT JOIN ${schema}.TABLE_OPTIONS o ` +
             `ON o.table_name = t.table_name AND o.option_name = 'description' ` +
             `WHERE t.table_name = ${lit(name)}`
@@ -209,7 +222,8 @@ export function relationProbeSql(segments: string[], dialect: string): string {
                ? "CURRENT_SCHEMA()"
                : lit(segments[segments.length - 2]);
          return (
-            `SELECT TABLE_TYPE AS "kind", COMMENT AS "comment" FROM ${from} ` +
+            `SELECT TABLE_TYPE AS "kind", COMMENT AS "comment", ` +
+            `TABLE_CATALOG AS "location_database", TABLE_SCHEMA AS "location_schema", TABLE_NAME AS "location_name" FROM ${from} ` +
             `WHERE TABLE_SCHEMA = ${schema} AND TABLE_NAME = ${lit(name)}`
          );
       }
@@ -229,12 +243,14 @@ export function relationProbeSql(segments: string[], dialect: string): string {
                  : "current_schema";
          if (knownDialect === "databricks") {
             return (
-               `SELECT table_type AS kind, comment FROM ${from} ` +
+               `SELECT table_type AS kind, comment, ` +
+               `table_catalog AS location_database, table_schema AS location_schema, table_name AS location_name FROM ${from} ` +
                `WHERE table_schema = ${schema} AND table_name = lower(${lit(name)})`
             );
          }
          return (
-            `SELECT t.table_type AS kind, c.comment AS comment FROM ${from} t ` +
+            `SELECT t.table_type AS kind, c.comment AS comment, ` +
+            `t.table_catalog AS location_database, t.table_schema AS location_schema, t.table_name AS location_name FROM ${from} t ` +
             `LEFT JOIN system.metadata.table_comments c ON c.catalog_name = t.table_catalog ` +
             `AND c.schema_name = t.table_schema AND c.table_name = t.table_name ` +
             `WHERE t.table_schema = ${schema} AND t.table_name = lower(${lit(name)})`
@@ -244,7 +260,8 @@ export function relationProbeSql(segments: string[], dialect: string): string {
          assertSqlServerShape(segments);
          return (
             `SELECT CASE o.type WHEN 'V' THEN 'VIEW' ELSE 'TABLE' END AS kind, ` +
-            `CAST(ep.value AS nvarchar(4000)) AS comment FROM sys.objects o ` +
+            `CAST(ep.value AS nvarchar(4000)) AS comment, ` +
+            `DB_NAME() AS location_database, SCHEMA_NAME(o.schema_id) AS location_schema, o.name AS location_name FROM sys.objects o ` +
             `LEFT JOIN sys.extended_properties ep ON ep.class = 1 AND ep.major_id = o.object_id ` +
             `AND ep.minor_id = 0 AND ep.name = N'MS_Description' ` +
             `WHERE o.object_id = OBJECT_ID(${lit(quotedPath(segments, knownDialect))})`
@@ -265,7 +282,7 @@ export function relationProbeSql(segments: string[], dialect: string): string {
  * `main` schema or a schema of the current catalog: both are matched, so
  * either holder is seen.
  */
-function duckdbNameMatch(segments: string[], column: string): string {
+export function duckdbNameMatch(segments: string[], column: string): string {
    const lit = (v: string) => sqlString(v, "duckdb");
    const n = `lower(${column}) = lower(${lit(segments[segments.length - 1])})`;
    if (segments.length === 1) {
@@ -284,188 +301,7 @@ function duckdbNameMatch(segments: string[], column: string): string {
    );
 }
 
-/** The session's current schema, in the dialects whose catalog reads it bare. */
-const CURRENT_SCHEMA_SQL: Readonly<Record<"databricks" | "trino", string>> = {
-   databricks: "current_schema()",
-   trino: "current_schema",
-};
-
-/**
- * A query answering the definition of the view `segments` names, as one row
- * with `definition` (no row when no view holds the name). Read with
- * `viewDefinitionReadsOnly` (table_mark_sql.ts). Refuses an unknown dialect.
- */
-function viewDefinitionSql(segments: string[], dialect: string): string {
-   const lit = (v: string) => sqlString(v, dialect);
-   const name = segments[segments.length - 1];
-   const knownDialect = registeredDialect(dialect);
-   switch (knownDialect) {
-      case "duckdb":
-         return (
-            `SELECT sql AS definition, schema_name AS view_schema FROM duckdb_views() ` +
-            `WHERE NOT internal AND ${duckdbNameMatch(segments, "view_name")}`
-         );
-      case "postgres": {
-         const path = lit(quotedPath(segments, knownDialect));
-         return (
-            `SELECT row_to_json(p) AS "row" FROM (` +
-            `SELECT pg_get_viewdef(c.oid) AS definition, ` +
-            `c.relnamespace::regnamespace::text AS view_schema FROM pg_class c ` +
-            `WHERE c.oid = to_regclass(${path}) AND c.relkind = 'v') AS p`
-         );
-      }
-      case "standardsql": {
-         if (segments.length < 2) {
-            throw new RelationProbeUnsupportedError(
-               `a BigQuery name needs a dataset-qualified name, not '${name}'`,
-            );
-         }
-         const schema = `${quotedPath(segments.slice(0, -1), knownDialect)}.INFORMATION_SCHEMA`;
-         return (
-            `SELECT view_definition AS definition, table_schema AS view_schema ` +
-            `FROM ${schema}.VIEWS ` +
-            `WHERE table_name = ${lit(name)}`
-         );
-      }
-      case "snowflake": {
-         const from =
-            segments.length === 3
-               ? `${quoteIdentifier(segments[0], dialect)}.INFORMATION_SCHEMA.VIEWS`
-               : "INFORMATION_SCHEMA.VIEWS";
-         const schema =
-            segments.length === 1
-               ? "CURRENT_SCHEMA()"
-               : lit(segments[segments.length - 2]);
-         return (
-            `SELECT VIEW_DEFINITION AS "definition", TABLE_SCHEMA AS "view_schema" ` +
-            `FROM ${from} ` +
-            `WHERE TABLE_SCHEMA = ${schema} AND TABLE_NAME = ${lit(name)}`
-         );
-      }
-      case "databricks":
-      case "trino": {
-         const from =
-            segments.length === 3
-               ? `${quoteIdentifier(segments[0], dialect)}.information_schema.views`
-               : "information_schema.views";
-         const schema =
-            segments.length > 1
-               ? `lower(${lit(segments[segments.length - 2])})`
-               : CURRENT_SCHEMA_SQL[knownDialect];
-         return (
-            `SELECT view_definition AS definition, table_schema AS view_schema ` +
-            `FROM ${from} ` +
-            `WHERE table_schema = ${schema} AND table_name = lower(${lit(name)})`
-         );
-      }
-      case "sqlserver":
-         assertSqlServerShape(segments);
-         return (
-            `SELECT OBJECT_DEFINITION(o.object_id) AS definition, ` +
-            `OBJECT_SCHEMA_NAME(o.object_id) AS view_schema FROM sys.objects o ` +
-            `WHERE o.type = 'V' AND o.object_id = OBJECT_ID(${lit(quotedPath(segments, knownDialect))})`
-         );
-      case "mysql":
-      case "presto":
-         throw unsupportedDialect(dialect);
-      default:
-         unregistered(knownDialect);
-         throw unsupportedDialect(dialect);
-   }
-}
-
-/**
- * Postgres: the view `viewOid` (an SQL expression for its oid) reads the
- * relation `targetOid` and no other. Its `_RETURN` rule depends on
- * `targetOid`, and on no other table, view, materialized view, partitioned or
- * foreign table besides the view itself: a join or a subquery over another
- * relation is not proven, nor is a view repointed off the target.
- */
-function postgresReadsOnlySql(viewOid: string, targetOid: string): string {
-   const deps =
-      `FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_rewrite r ON r.oid = d.objid ` +
-      `WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass ` +
-      `AND d.refclassid = 'pg_catalog.pg_class'::regclass ` +
-      `AND r.ev_class = ${viewOid}`;
-   return (
-      `(EXISTS (SELECT 1 ${deps} AND d.refobjid = ${targetOid}) ` +
-      `AND NOT EXISTS (SELECT 1 ${deps} AND d.refobjid <> ${targetOid} ` +
-      `AND d.refobjid <> ${viewOid} AND EXISTS (SELECT 1 FROM pg_catalog.pg_class rc ` +
-      `WHERE rc.oid = d.refobjid AND rc.relkind IN ('r', 'v', 'm', 'p', 'f'))))`
-   );
-}
-
-/**
- * How to ask whether the view `view` reads the table `table`, which a view's
- * comment cannot say: Postgres's `CREATE OR REPLACE VIEW` and SQL Server's
- * `ALTER VIEW` keep the comment of a view repointed at another table.
- * Postgres and SQL Server answer from their dependency catalogs, one row with
- * a true `reads` when the view reads the table and nothing else; every other
- * dialect hands back the view's definition and schema, which
- * `viewDefinitionReadsOnly` (table_mark_sql.ts) reads.
- */
-export function viewReadsSql(
-   view: string[],
-   table: string[],
-   dialect: string,
-): { sql: string; answer: "reads" | "definition" } {
-   const lit = (v: string) => sqlString(v, dialect);
-   const knownDialect = registeredDialect(dialect);
-   switch (knownDialect) {
-      case "postgres":
-         return {
-            answer: "reads",
-            sql: `SELECT row_to_json(p) AS "row" FROM (SELECT ${postgresReadsOnlySql(
-               `to_regclass(${lit(quotedPath(view, knownDialect))})`,
-               `to_regclass(${lit(quotedPath(table, knownDialect))})`,
-            )} AS reads) AS p`,
-         };
-      case "sqlserver":
-         assertSqlServerShape(view);
-         return {
-            answer: "reads",
-            sql: (() => {
-               const v = `OBJECT_ID(${lit(quotedPath(view, knownDialect))})`;
-               const t = `OBJECT_ID(${lit(quotedPath(table, knownDialect))})`;
-               const deps = `FROM sys.sql_expression_dependencies d WHERE d.referencing_id = ${v}`;
-               // Reads the target, and nothing it cannot resolve or that is
-               // not the target.
-               return (
-                  `SELECT CASE WHEN EXISTS (SELECT 1 ${deps} AND d.referenced_id = ${t}) ` +
-                  `AND NOT EXISTS (SELECT 1 ${deps} AND (d.referenced_id IS NULL ` +
-                  `OR d.referenced_id <> ${t})) THEN 1 ELSE 0 END AS reads`
-               );
-            })(),
-         };
-      case "duckdb":
-      case "standardsql":
-      case "snowflake":
-      case "databricks":
-      case "trino":
-      case "presto":
-      case "mysql":
-         return { answer: "definition", sql: viewDefinitionSql(view, dialect) };
-      default:
-         // Refused by viewDefinitionSql.
-         unregistered(knownDialect);
-         return { answer: "definition", sql: viewDefinitionSql(view, dialect) };
-   }
-}
-
-/**
- * `DROP VIEW IF EXISTS` for the view `segments` names. Never drops a table.
- * Refuses a dialect {@link relationProbeSupported} does not name.
- */
-export function dropViewSql(segments: string[], dialect: string): string {
-   const knownDialect = registeredDialect(dialect);
-   if (knownDialect === undefined || !relationProbeSupported(knownDialect)) {
-      throw unsupportedDialect(dialect);
-   }
-   if (knownDialect === "sqlserver") assertSqlServerShape(segments);
-   return `DROP VIEW IF EXISTS ${quotedPath(segments, knownDialect)}`;
-}
-
-/** SQL Server's CREATE VIEW takes a schema, never a database. */
+/** A SQL Server name takes at most a schema, never a database. */
 function assertSqlServerShape(segments: string[]): void {
    if (segments.length > 2) {
       throw new RelationProbeUnsupportedError(
@@ -504,7 +340,8 @@ export function ownedTableProbeSql(
             ? lit(segments[segments.length - 2])
             : "DATABASE()";
       return (
-         `SELECT TABLE_TYPE AS kind, TABLE_COMMENT AS comment FROM information_schema.TABLES ` +
+         `SELECT TABLE_TYPE AS kind, TABLE_COMMENT AS comment, ` +
+         `TABLE_SCHEMA AS location_schema, TABLE_NAME AS location_name FROM information_schema.TABLES ` +
          `WHERE TABLE_SCHEMA = ${schema} AND TABLE_NAME = ${lit(name)}`
       );
    }
@@ -518,7 +355,8 @@ export function ownedTableProbeSql(
             ? `${quoteTablePath(segments[0], dialect)}.information_schema.tables`
             : "information_schema.tables";
       return (
-         `SELECT table_type AS kind, CAST(NULL AS varchar) AS comment FROM ${from} ` +
+         `SELECT table_type AS kind, CAST(NULL AS varchar) AS comment, ` +
+         `table_catalog AS location_database, table_schema AS location_schema, table_name AS location_name FROM ${from} ` +
          `WHERE table_schema = ${schema} AND table_name = lower(${lit(name)})`
       );
    }
@@ -604,11 +442,41 @@ export function probeSelect(dialect: string, innerSelect: string): string {
 }
 
 /**
+ * The read of the server's version number as `version_num`, wrapped as a
+ * probe ({@link probeSelect}), for a dialect a version gates a statement on
+ * (`mergeGatedByServerVersion`: Postgres's MERGE, a syntax error before
+ * Postgres 15); undefined for any other.
+ */
+export function serverVersionSql(dialect: string): string | undefined {
+   const knownDialect = registeredDialect(dialect);
+   switch (knownDialect) {
+      case "postgres":
+         return probeSelect(
+            knownDialect,
+            `SELECT current_setting('server_version_num') AS version_num`,
+         );
+      case "duckdb":
+      case "standardsql":
+      case "snowflake":
+      case "databricks":
+      case "trino":
+      case "presto":
+      case "mysql":
+      case "sqlserver":
+         return undefined;
+      default:
+         unregistered(knownDialect);
+         return undefined;
+   }
+}
+
+/**
  * `sql` bounded to `timeoutMs` on the warehouse itself, for a read that may be
- * given up on (the late-row check): Postgres takes a `SET LOCAL
- * statement_timeout` in the same simple-protocol call, which holds for that
- * call's implicit transaction alone, because Malloy's Postgres connection
- * cannot cancel a statement in flight. Every other dialect takes `sql` as it
+ * given up on (the late-row check): Postgres takes a transaction-local
+ * `statement_timeout` (`set_config(…, true)`) in the same simple-protocol
+ * call, which holds for that call's implicit transaction alone, because
+ * Malloy's Postgres connection cannot cancel a statement in flight; a
+ * stricter timeout the session already has is kept. Every other dialect takes `sql` as it
  * is: BigQuery, Snowflake and DuckDB cancel through the run options' abort
  * signal.
  */
@@ -618,9 +486,18 @@ export function withStatementTimeout(
    timeoutMs: number,
 ): string {
    const knownDialect = registeredDialect(dialect);
+   const ms = Math.max(1, Math.round(timeoutMs));
    switch (knownDialect) {
       case "postgres":
-         return `SET LOCAL statement_timeout = ${Math.max(1, Math.round(timeoutMs))}; ${sql}`;
+         return (
+            // The smaller of this and the session's own timeout (a
+            // connection's statementTimeoutMilliseconds, set when the session
+            // opens): a stricter one the connection chose is kept.
+            `SELECT set_config('statement_timeout', (SELECT CASE WHEN ` +
+            `setting::bigint > 0 AND setting::bigint < ${ms} THEN setting ` +
+            `ELSE '${ms}' END FROM pg_settings WHERE name = ` +
+            `'statement_timeout'), true); ${sql}`
+         );
       case "duckdb":
       case "standardsql":
       case "snowflake":
@@ -699,6 +576,9 @@ export function targetColumnsProbeSql(
    segments: string[],
 ): string | undefined {
    const alias = quoteIdentifier("column_name", dialect);
+   // Each column's type as the catalog spells it, which a delta's own types
+   // are compared with (delta_type_widening.ts).
+   const typeAlias = quoteIdentifier("column_type", dialect);
    const knownDialect = registeredDialect(dialect);
    if (knownDialect === "duckdb") {
       // `duckdb_columns()`: an attached DuckLake catalog has no
@@ -713,7 +593,7 @@ export function targetColumnsProbeSql(
       // The catalog is the FIRST segment (the path is `<destination>.<name>`);
       // counting from the end would misread a longer name's container.
       const database = segments[0];
-      return `SELECT column_name AS ${alias}
+      return `SELECT column_name AS ${alias}, data_type AS ${typeAlias}
               FROM duckdb_columns()
               WHERE database_name = '${escapeSqlString(database, dialect)}'
                 AND schema_name = '${escapeSqlString(schema, dialect)}'
@@ -737,7 +617,7 @@ export function targetColumnsProbeSql(
             : "information_schema.columns";
       return probeSelect(
          dialect,
-         `SELECT column_name AS ${alias}
+         `SELECT column_name AS ${alias}, data_type AS ${typeAlias}
            FROM ${infoSchema}
            WHERE table_schema = ${schema}
              AND table_name = '${escapeSqlString(table, dialect)}'
@@ -752,10 +632,84 @@ export function targetColumnsProbeSql(
       .slice(0, -1)
       .map((s) => quoteIdentifier(s, dialect))
       .join(".");
-   return `SELECT column_name AS ${alias}
+   return `SELECT column_name AS ${alias}, data_type AS ${typeAlias}
               FROM ${container}.INFORMATION_SCHEMA.COLUMNS
               WHERE table_name = '${escapeSqlString(table, dialect)}'
               ORDER BY ordinal_position`;
+}
+
+/**
+ * The read of each of `columns` of `sql`'s rows with its type, without
+ * reading a row, spelled as targetColumnsProbeSql reads a stored column's,
+ * or undefined for a dialect it is not read on.
+ *
+ * Postgres: `pg_typeof` of each column of an empty read, joined to one row so
+ * there is a row to type; a domain reads as its base type. Its `regtype`
+ * text is `information_schema`'s `data_type` for every number type
+ * (`integer`, `bigint`, `real`, `double precision`, `numeric`).
+ *
+ * DuckDB (MotherDuck too): `DESCRIBE` of the query, which binds it and runs
+ * nothing, spelled as `duckdb_columns()` spells a stored column.
+ *
+ * Not read elsewhere. BigQuery has one integer and one float type, so
+ * neither widens; Snowflake's types are not read without running the query.
+ */
+export function deltaColumnTypesSql(
+   dialect: string,
+   sql: string,
+   columns: readonly string[],
+):
+   | {
+        sql: string;
+        typesOf(rows: Record<string, unknown>[]): Map<string, string>;
+     }
+   | undefined {
+   if (columns.length === 0) return undefined;
+   switch (registeredDialect(dialect)) {
+      case "postgres":
+         break;
+      case "duckdb":
+         return {
+            sql: `DESCRIBE (${sql})`,
+            typesOf: (rows) => {
+               const wanted = new Set(columns);
+               return new Map(
+                  rows.flatMap((r) =>
+                     typeof r["column_name"] === "string" &&
+                     typeof r["column_type"] === "string" &&
+                     wanted.has(r["column_name"])
+                        ? [[r["column_name"], r["column_type"]] as const]
+                        : [],
+                  ),
+               );
+            },
+         };
+      default:
+         return undefined;
+   }
+   const types = columns
+      .map(
+         (c, i) =>
+            `(SELECT coalesce(nullif(typbasetype, 0), oid)::regtype::text ` +
+            `FROM pg_type WHERE oid = pg_typeof(__q.${quoteIdentifier(c, dialect)})) AS t${i}`,
+      )
+      .join(", ");
+   return {
+      sql: probeSelect(
+         dialect,
+         `SELECT ${types} FROM (SELECT 1) AS __one LEFT JOIN ` +
+            `(SELECT * FROM (${sql}) AS __b LIMIT 0) AS __q ON true`,
+      ),
+      typesOf: (rows) => {
+         const row = rows[0] ?? {};
+         return new Map(
+            columns.flatMap((c, i) => {
+               const type = row[`t${i}`];
+               return typeof type === "string" ? [[c, type] as const] : [];
+            }),
+         );
+      },
+   };
 }
 
 /**
@@ -812,6 +766,39 @@ export function transactsInScriptingBlock(dialect: string): boolean {
 }
 
 /**
+ * A condition true for a row where `failing` is false or NULL, which fails
+ * the statement with `message` (plain text, no quote) where `failing` is
+ * true, or undefined on a dialect where that is not proven.
+ *
+ * DuckDB raises it with its `error()`, BigQuery with its `ERROR()`, both
+ * evaluated per row inside the CASE branch (BigQuery's documented runtime
+ * error). Postgres has none, so the message is cast to an integer, which
+ * fails quoting it; the cast is of a CASE over a row's value, never a
+ * constant, so the planner does not raise it while planning. Postgres and
+ * DuckDB are executed against the engine in incremental_dml_semantics.spec.ts
+ * and the component specs; BigQuery's text is pinned. Snowflake has no
+ * runtime error function, and a cast there might be folded while planning
+ * and fail every statement, so it gets no guard (see mergeKeyGuard).
+ */
+export function passesUnless(
+   dialect: string,
+   failing: string,
+   message: string,
+): string | undefined {
+   const text = `'${message}'`;
+   switch (registeredDialect(dialect)) {
+      case "duckdb":
+         return `(CASE WHEN ${failing} THEN error(${text}) END) IS NULL`;
+      case "standardsql":
+         return `(CASE WHEN ${failing} THEN ERROR(${text}) END) IS NULL`;
+      case "postgres":
+         return `CAST(CASE WHEN ${failing} THEN ${text} END AS INTEGER) IS NULL`;
+      default:
+         return undefined;
+   }
+}
+
+/**
  * A delta's statements as one transaction: a Snowflake Scripting block on
  * Snowflake (one statement per call, each possibly on a different pooled
  * session), otherwise the statements between {@link transactionKeywords}'
@@ -833,7 +820,6 @@ export function inOneTransaction(dialect: string, body: string[]): string[] {
  * The transactional swap of `staging` onto `physical` (quoted paths and the
  * rename target already spelled for the dialect), as ONE driver call's text,
  * and the rollback to send as its own call after a failure, if any.
- * `before` runs first, inside the transaction.
  *
  * - Postgres: no BEGIN/COMMIT in the text. The simple query protocol runs a
  *   multi-statement string as one implicit transaction, which a failure rolls
@@ -844,7 +830,6 @@ export function inOneTransaction(dialect: string, body: string[]): string[] {
 export function transactionalSwapSql(
    dialect: string,
    swap: {
-      before: string[];
       quotedPhysical: string;
       quotedStaging: string;
       renameTarget: string;
@@ -853,7 +838,6 @@ export function transactionalSwapSql(
    const knownDialect = registeredDialect(dialect);
    const explicit = knownDialect !== "postgres";
    const body = [
-      ...swap.before,
       `DROP TABLE IF EXISTS ${swap.quotedPhysical}`,
       `ALTER TABLE ${swap.quotedStaging} RENAME TO ${swap.renameTarget}`,
    ];
@@ -864,60 +848,6 @@ export function transactionalSwapSql(
       sql: statements.map((s) => `${s};`).join("\n"),
       rollback: explicit ? "ROLLBACK" : undefined,
    };
-}
-
-// ---------------------------------------------------------------------------
-// The leftover `name=` view's in-transaction replace.
-// ---------------------------------------------------------------------------
-
-/**
- * The statements that drop the view `segments` names inside a build's own
- * transaction: a guard that fails the transaction unless the name still
- * holds the view a probe proved, then the drop. On Postgres (the
- * `dependencyGuard` capability) the guard locks the view and reads its
- * dependencies; elsewhere it compares the view's DuckDB definition
- * (`definition`), and without one there is no guard and the answer is
- * undefined. Undefined, too, for a dialect without a transactional swap.
- */
-export function replaceViewStatements(
-   view: {
-      segments: string[];
-      targetSegments: string[];
-      comment: string;
-      definition?: string;
-   },
-   dialect: string,
-): string[] | undefined {
-   if (!capabilitiesOf(dialect).transactionalSwap) return undefined;
-   const { segments } = view;
-   const lit = (v: string) => sqlString(v, dialect);
-   const path = quoteTablePath(segments.join("."), dialect);
-   const drop = dropViewSql(segments, dialect);
-   if (capabilitiesOf(dialect).dependencyGuard) {
-      const viewPath = lit(path);
-      const targetPath = lit(
-         quoteTablePath(view.targetSegments.join("."), dialect),
-      );
-      return [
-         `DO $guard$ BEGIN IF to_regclass(${viewPath}) IS NOT NULL THEN ` +
-            `EXECUTE 'LOCK TABLE ' || ${viewPath} || ' IN ACCESS EXCLUSIVE MODE'; END IF; ` +
-            `IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c ` +
-            `WHERE c.oid = to_regclass(${viewPath}) AND c.relkind = 'v' ` +
-            `AND obj_description(c.oid, 'pg_class') = ${lit(view.comment)} ` +
-            `AND ${postgresReadsOnlySql("c.oid", `to_regclass(${targetPath})`)}) ` +
-            `THEN RAISE EXCEPTION 'the name= view % changed while the build checked it', ${viewPath}; ` +
-            `END IF; END $guard$`,
-         drop,
-      ];
-   }
-   if (view.definition === undefined) return undefined;
-   return [
-      `SELECT error(${lit(`the name= view ${path} changed while the build checked it`)}) ` +
-         `FROM (SELECT 1 FROM duckdb_views() WHERE NOT internal ` +
-         `AND ${duckdbNameMatch(segments, "view_name")} ` +
-         `AND sql = ${lit(view.definition)} HAVING count(*) = 0) g`,
-      drop,
-   ];
 }
 
 // ---------------------------------------------------------------------------
@@ -1098,6 +1028,25 @@ function informationSchemaCatalogRead(
             .map((k) => String(field(r, k)))
             .join("."),
    };
+}
+
+/**
+ * The statement that reads the columns, with their native types, of any
+ * relation a model names (a table, a DuckDB file or URL), as Malloy reads
+ * its schema: `DESCRIBE SELECT * FROM <path>`, its rows' `column_name` and
+ * `column_type`. `path` is the model's table path, canonical SQL. Undefined
+ * on a dialect whose catalog is read instead.
+ */
+export function relationDescribeSQL(
+   path: string,
+   dialect: string,
+): string | undefined {
+   switch (registeredDialect(dialect)) {
+      case "duckdb":
+         return `DESCRIBE SELECT * FROM ${path}`;
+      default:
+         return undefined;
+   }
 }
 
 /** One table a batched catalog read asks for: a caller's key and its path's parts. */
@@ -1440,4 +1389,789 @@ export function snowflakeSetQueryTagStatement(
    // The outer literal is parsed by DuckDB, which has no backslash escape, so
    // the passthrough's own quote-doubling is the correct level here.
    return `SELECT * FROM snowflake_query('${inner.replace(/'/g, "''")}', '${secretName.replace(/'/g, "''")}')`;
+}
+
+/**
+ * One catalog query that reads several tables' column collations
+ * ({@link collationCatalogBatches}): the tables it answers for, by key, and
+ * how to read each one's collations from its rows. A table the query found
+ * nothing for is absent from what `collationsOf` returns.
+ */
+interface CollationBatch {
+   sql: string;
+   keys: string[];
+   collationsOf(rows: Record<string, unknown>[]): Map<string, TableCollations>;
+}
+
+/**
+ * The catalog queries that read tables' column collations, where the
+ * engine's catalog says (`domain/collation.ts` for the identities): one for
+ * every Postgres table (`pg_attribute.attcollation`), one per BigQuery
+ * dataset (`INFORMATION_SCHEMA.COLUMNS.collation_name`), and DuckDB's table
+ * definition per table (`duckdb_tables().sql`, since its catalog lists no
+ * column collation). No other dialect's collations are read: a string
+ * column there records no collation, which compares `none`.
+ *
+ * The same reads at build (the column contract's capture) and at bind (the
+ * contract's check), so a table straight out of a build reads as it was
+ * recorded.
+ */
+export function collationCatalogBatches(
+   tables: readonly CatalogTable[],
+   dialect: string,
+): CollationBatch[] {
+   const lit = (v: string) => sqlString(v, dialect);
+   const tableOf = (t: CatalogTable) => t.parts[t.parts.length - 1];
+   switch (registeredDialect(dialect)) {
+      case "duckdb":
+         return tables.map((t) => {
+            // A two-part name is a catalog's table or a schema's, as DuckDB
+            // resolves it: either matches.
+            const [p0, p1] = t.parts;
+            const qualifier =
+               t.parts.length >= 3
+                  ? ` AND lower(database_name) = lower(${lit(p0)}) AND lower(schema_name) = lower(${lit(p1)})`
+                  : t.parts.length === 2
+                    ? ` AND (lower(schema_name) = lower(${lit(p0)}) OR lower(database_name) = lower(${lit(p0)}))`
+                    : "";
+            return {
+               sql:
+                  "SELECT sql, current_setting('default_collation') AS dc " +
+                  "FROM duckdb_tables() WHERE NOT internal " +
+                  `AND lower(table_name) = lower(${lit(tableOf(t))})` +
+                  qualifier,
+               keys: [t.key],
+               collationsOf: (rows) => {
+                  const defs = rows
+                     .map((r) => field(r, "sql"))
+                     .filter((d): d is string => typeof d === "string");
+                  // Not found, or found in more than one schema: unread.
+                  return defs.length === 1
+                     ? new Map([
+                          [
+                             t.key,
+                             {
+                                ...duckdbTableCollations(defs[0]),
+                                defaultCollation: duckdbDefaultCollation(
+                                   field(rows[0], "dc"),
+                                ),
+                             },
+                          ],
+                       ])
+                     : new Map();
+               },
+            };
+         });
+      case "postgres": {
+         const where =
+            "FROM pg_collation c, pg_database d WHERE c.oid = a.attcollation AND d.datname = current_database()";
+         return chunks(tables).map((batch) => ({
+            sql:
+               "SELECT row_to_json(x) AS row FROM (" +
+               "SELECT r.k AS key, a.attname AS name, " +
+               `CASE WHEN a.attcollation = 0 THEN NULL ELSE (SELECT ${PG_COLLATION_IDENTITY} ${where}) END AS id, ` +
+               `CASE WHEN a.attcollation = 0 THEN NULL ELSE (SELECT row_to_json(j) FROM (SELECT ${PG_COLLATION_COLUMNS} ${where}) j) END AS judged ` +
+               `FROM (VALUES ${batch
+                  .map(
+                     (t) =>
+                        `(${lit(t.key)}, to_regclass(${lit(quotePathParts(t.parts, dialect))}))`,
+                  )
+                  .join(", ")}) AS r(k, oid) ` +
+               "JOIN pg_attribute a ON a.attrelid = r.oid " +
+               "WHERE a.attnum > 0 AND NOT a.attisdropped) x",
+            keys: batch.map((t) => t.key),
+            collationsOf: (rows) => {
+               const byKey = new Map<string, Map<string, string | null>>();
+               for (const r of rows) {
+                  const key = String(field(r, "key"));
+                  const id = field(r, "id");
+                  const judged = field(r, "judged");
+                  const columns = byKey.get(key) ?? new Map();
+                  columns.set(
+                     String(field(r, "name")),
+                     typeof id === "string"
+                        ? postgresColumnCollation(
+                             id,
+                             postgresJudged(
+                                typeof judged === "object" && judged !== null
+                                   ? (judged as Record<string, unknown>)
+                                   : undefined,
+                             ),
+                          )
+                        : null,
+                  );
+                  byKey.set(key, columns);
+               }
+               return new Map(
+                  [...byKey].map(([key, byColumn]) => [
+                     key,
+                     { byColumn, otherwise: null },
+                  ]),
+               );
+            },
+         }));
+      }
+      case "standardsql":
+         return groupBy(
+            tables.filter((t) => t.parts.length >= 2),
+            (t) => JSON.stringify(t.parts.slice(0, -1)),
+         ).flatMap((group) =>
+            chunks(group).map((batch) => ({
+               sql:
+                  "SELECT table_name, column_name, collation_name FROM " +
+                  `${quotePathParts(batch[0].parts.slice(0, -1), dialect)}.INFORMATION_SCHEMA.COLUMNS ` +
+                  `WHERE table_name IN (${batch.map((t) => lit(tableOf(t))).join(", ")})`,
+               keys: batch.map((t) => t.key),
+               collationsOf: (rows) => {
+                  const out = new Map<string, TableCollations>();
+                  for (const t of batch) {
+                     const own = rows.filter(
+                        (r) => String(field(r, "table_name")) === tableOf(t),
+                     );
+                     if (own.length === 0) continue;
+                     out.set(t.key, {
+                        byColumn: new Map(
+                           own.map((r) => [
+                              String(field(r, "column_name")),
+                              bigqueryColumnCollation(
+                                 field(r, "collation_name"),
+                              ),
+                           ]),
+                        ),
+                        otherwise: null,
+                     });
+                  }
+                  return out;
+               },
+            })),
+         );
+      default:
+         return [];
+   }
+}
+
+/**
+ * The reads that judge how each of `columns` compares where live reads
+ * `sql` (a build's own warehouse SQL), without running it: on Postgres,
+ * `pg_collation_for` of each column under `WHERE false`, one statement; on
+ * DuckDB, the instance's `default_collation` and the definitions that name
+ * a `COLLATE`, instance-wide as the serve side reads a DuckDB source.
+ * Undefined for a dialect whose source collation is not read here: its
+ * strings compare unknown. `judge` takes each statement's rows, in order.
+ */
+export function liveCollationReads(
+   dialect: string,
+   sql: string,
+   columns: readonly string[],
+):
+   | {
+        statements: string[];
+        judge(rows: Record<string, unknown>[][]): Map<string, Collation>;
+     }
+   | undefined {
+   switch (registeredDialect(dialect)) {
+      case "postgres": {
+         const select = columns
+            .map(
+               (c, i) =>
+                  `(SELECT row_to_json(j) FROM (SELECT ${PG_COLLATION_COLUMNS} FROM pg_collation c, pg_database d ` +
+                  `WHERE c.oid = (pg_collation_for((SELECT b.${quoteIdentifier(c, dialect)} FROM (${sql}) b WHERE false)))::regcollation ` +
+                  `AND d.datname = current_database()) j) AS c${i}`,
+            )
+            .join(", ");
+         return {
+            statements: [
+               `SELECT row_to_json(x) AS row FROM (SELECT ${select}) x`,
+            ],
+            judge: ([rows]) => {
+               const row = rows?.[0];
+               return new Map(
+                  columns.map((c, i) => {
+                     const judged = row ? field(row, `c${i}`) : undefined;
+                     return [
+                        c,
+                        postgresJudged(
+                           typeof judged === "object" && judged !== null
+                              ? (judged as Record<string, unknown>)
+                              : undefined,
+                        ),
+                     ];
+                  }),
+               );
+            },
+         };
+      }
+      case "duckdb":
+         return {
+            statements: [
+               "SELECT current_setting('default_collation') AS c",
+               DUCKDB_COLLATE_DEFINITIONS,
+            ],
+            judge: ([setting, defs]) => {
+               const binary =
+                  !/\bcollate\b/i.test(sql) &&
+                  String(setting?.[0]?.c ?? "").trim() === "" &&
+                  Number(defs?.[0]?.n ?? 1) === 0;
+               const judged: Collation = binary ? "binary" : "unknown";
+               return new Map(columns.map((c) => [c, judged]));
+            },
+         };
+      default:
+         return undefined;
+   }
+}
+
+/**
+ * The collation identity each of `columns` of `sql` would hold in a table a
+ * `CREATE TABLE AS` of it wrote in the same database, read without running
+ * it (`WHERE false`): the identity a read of that table's catalog gives
+ * (`PG_COLLATION_IDENTITY`), since the statement keeps each column's
+ * collation. Null for a column with no collation. Undefined for a dialect
+ * whose table collations are not read off a statement this way (DuckDB's
+ * read from a table's definition, where a column with no `COLLATE` is
+ * binary).
+ */
+export function builtCollationIdentityReads(
+   dialect: string,
+   sql: string,
+   columns: readonly string[],
+):
+   | {
+        statement: string;
+        identities(
+           row: Record<string, unknown> | undefined,
+        ): Map<string, string | null>;
+     }
+   | undefined {
+   // Postgres's, the one engine whose collations are per column.
+   if (
+      capabilitiesOf(dialect).stringCollation !== "column" ||
+      columns.length === 0
+   ) {
+      return undefined;
+   }
+   const select = columns
+      .map(
+         (c, i) =>
+            `(SELECT ${PG_COLLATION_IDENTITY} FROM pg_collation c, pg_database d ` +
+            `WHERE c.oid = (pg_collation_for((SELECT b.${quoteIdentifier(c, dialect)} FROM (${sql}) b WHERE false)))::regcollation ` +
+            `AND d.datname = current_database()) AS c${i}`,
+      )
+      .join(", ");
+   return {
+      statement: `SELECT row_to_json(x) AS row FROM (SELECT ${select}) x`,
+      identities: (row) =>
+         new Map(
+            columns.map((c, i) => {
+               const id = row ? field(row, `c${i}`) : undefined;
+               return [c, typeof id === "string" ? id : null];
+            }),
+         ),
+   };
+}
+
+/**
+ * Whether {@link describedNativeTypeReads} reads a dialect's native types: a
+ * connector that describes without running (`describesWithoutRunning`) and
+ * whose statement for it is written here (the DuckDB and Postgres catalog
+ * families; BigQuery's dry run names Malloy's types only).
+ */
+export function readsDescribedNativeTypes(dialect: string): boolean {
+   const capabilities = capabilitiesOf(dialect);
+   return (
+      capabilities.describesWithoutRunning &&
+      (capabilities.containerCatalog === "duckdb_schemas" ||
+         capabilities.containerCatalog === "pg_namespace")
+   );
+}
+
+/**
+ * The native type of each of `columns` of `sql` as the warehouse types the
+ * statement's output, read without running it or creating anything: DuckDB
+ * describes the SELECT (`DESCRIBE`, planned, never executed); Postgres types
+ * each column of one all-NULL row joined to the SELECT under `WHERE false`
+ * (`pg_typeof`, which names a type without its modifier: `numeric`, never
+ * `numeric(10,2)`). Undefined elsewhere. What a simulated table's columns
+ * hold, with the precision Malloy's types lose (a decimal, a float4).
+ */
+export function describedNativeTypeReads(
+   dialect: string,
+   sql: string,
+   columns: readonly string[],
+):
+   | {
+        statement: string;
+        typesOf(rows: Record<string, unknown>[]): Map<string, string>;
+     }
+   | undefined {
+   if (!readsDescribedNativeTypes(dialect)) return undefined;
+   const catalog = capabilitiesOf(dialect).containerCatalog;
+   if (catalog === "duckdb_schemas") {
+      return {
+         statement: `DESCRIBE SELECT * ${fromSubselect(sql, "s")}`,
+         typesOf: (rows) =>
+            new Map(
+               rows.flatMap((r) => {
+                  const name = field(r, "column_name");
+                  const type = field(r, "column_type");
+                  return typeof name === "string" && typeof type === "string"
+                     ? [[name, type] as [string, string]]
+                     : [];
+               }),
+            ),
+      };
+   }
+   if (catalog !== "pg_namespace" || columns.length === 0) return undefined;
+   const select = columns
+      .map(
+         (c, i) => `pg_typeof(b.${quoteIdentifier(c, dialect)})::text AS c${i}`,
+      )
+      .join(", ");
+   return {
+      statement: probeSelect(
+         dialect,
+         `SELECT ${select} FROM (SELECT 1) AS one LEFT JOIN (SELECT * ${fromSubselect(sql, "s")} WHERE false) AS b ON true`,
+      ),
+      typesOf: ([row]) =>
+         new Map(
+            columns.flatMap((c, i) => {
+               const type = row ? field(row, `c${i}`) : undefined;
+               return typeof type === "string"
+                  ? [[c, type] as [string, string]]
+                  : [];
+            }),
+         ),
+   };
+}
+
+/** Whether {@link collationCatalogBatches} reads a dialect's collations at all. */
+export function readsCollations(dialect: string): boolean {
+   switch (registeredDialect(dialect)) {
+      case "duckdb":
+      case "postgres":
+      case "standardsql":
+         return true;
+      default:
+         return false;
+   }
+}
+
+// ---------------------------------------------------------------------------
+// The connection resource's table metadata: relation kind, default
+// collation and stats.
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether a dialect's table metadata is read (where it is not, the
+ * connection resource answers `unsupported`): Postgres, BigQuery, DuckDB
+ * (MotherDuck and DuckLake with it) and Snowflake.
+ */
+export function readsTableMetadata(dialect: string): boolean {
+   const knownDialect = registeredDialect(dialect);
+   switch (knownDialect) {
+      case "postgres":
+      case "standardsql":
+      case "duckdb":
+      case "snowflake":
+         return true;
+      case "databricks":
+      case "trino":
+      case "presto":
+      case "mysql":
+      case "sqlserver":
+         return false;
+      default:
+         unregistered(knownDialect);
+         return false;
+   }
+}
+
+/**
+ * Whether a dialect's connections run on DuckDB, whose locked instances
+ * refuse caller SQL that names an introspection relation, a DuckLake
+ * metadata catalog or an attached system schema: a metadata read's table is
+ * held to that same refusal before Publisher reads it as its own.
+ */
+export function readsThroughDuckDBGate(dialect: string): boolean {
+   switch (registeredDialect(dialect)) {
+      case "duckdb":
+         return true;
+      default:
+         return false;
+   }
+}
+
+/** What a relation is, as a metadata read judges it. */
+export type RelationKind =
+   | "table"
+   | "partitioned table"
+   | "materialized view"
+   | "view"
+   | "foreign table"
+   | "index"
+   | "partitioned index"
+   | "sequence"
+   | "TOAST table"
+   | "composite type"
+   | "relation";
+
+/** Postgres's `pg_class.relkind`, named. */
+const POSTGRES_RELKINDS: Readonly<Record<string, RelationKind>> = {
+   r: "table",
+   p: "partitioned table",
+   m: "materialized view",
+   v: "view",
+   f: "foreign table",
+   i: "index",
+   I: "partitioned index",
+   S: "sequence",
+   t: "TOAST table",
+   c: "composite type",
+};
+
+/**
+ * The statement that says what the relation `parts` names is, or undefined
+ * where the dialect's metadata reads judge it themselves. Postgres reads
+ * `pg_class.relkind`. DuckDB answers only for a table or view its catalog
+ * lists as its own (not internal), so a path no catalog lists, a file a
+ * replacement scan would read, or one of DuckDB's system relations, is not
+ * found rather than read.
+ */
+export function relationKindRead(
+   dialect: string,
+   parts: readonly string[],
+):
+   | {
+        sql: string;
+        read(
+           rows: Record<string, unknown>[],
+        ): RelationKind | "not_found" | "ambiguous";
+     }
+   | undefined {
+   switch (registeredDialect(dialect)) {
+      case "postgres":
+         return {
+            sql:
+               "SELECT row_to_json(x) AS row FROM (SELECT c.relkind::text AS kind " +
+               `FROM pg_class c WHERE c.oid = to_regclass(${sqlString(quotePathParts(parts, dialect), dialect)})) x`,
+            read: ([row]) => {
+               const kind = row ? field(row, "kind") : undefined;
+               if (typeof kind !== "string") return "not_found";
+               return Object.hasOwn(POSTGRES_RELKINDS, kind)
+                  ? POSTGRES_RELKINDS[kind]
+                  : "relation";
+            },
+         };
+      case "duckdb": {
+         const segments = [...parts];
+         return {
+            sql:
+               "SELECT " +
+               `(SELECT count(*) FROM duckdb_tables() WHERE NOT internal AND ${duckdbNameMatch(segments, "table_name")}) AS tables, ` +
+               `(SELECT count(*) FROM duckdb_views() WHERE NOT internal AND ${duckdbNameMatch(segments, "view_name")}) AS views`,
+            read: ([row]) => {
+               const tables = row ? catalogNumber(field(row, "tables")) : 0;
+               const views = row ? catalogNumber(field(row, "views")) : 0;
+               const total = (tables ?? 0) + (views ?? 0);
+               if (total === 0) return "not_found";
+               if (total > 1) return "ambiguous";
+               return tables === 1 ? "table" : "view";
+            },
+         };
+      }
+      default:
+         return undefined;
+   }
+}
+
+/**
+ * Where the default collation of the table `parts` names is read: from the
+ * table's own collation read (`fromCollations`, DuckDB's session setting,
+ * which {@link collationCatalogBatches} reads beside it), from a statement
+ * of its own, or undefined when it is not read. Postgres reads the
+ * database's default; BigQuery the table's `default_collation_name` (which
+ * it took from its dataset), from the dataset's own `INFORMATION_SCHEMA`,
+ * which an account scoped to that dataset may read; a table with none reads
+ * binary.
+ */
+export function defaultCollationRead(
+   dialect: string,
+   parts: readonly string[],
+):
+   | "fromCollations"
+   | { sql: string; judge(rows: Record<string, unknown>[]): string | null }
+   | undefined {
+   switch (registeredDialect(dialect)) {
+      case "duckdb":
+         return "fromCollations";
+      case "postgres":
+         return {
+            sql:
+               "SELECT row_to_json(x) AS row FROM (" +
+               `SELECT ${PG_COLLATION_IDENTITY} AS id, ${PG_COLLATION_COLUMNS} ${PG_DEFAULT_COLLATION_FROM}) x`,
+            judge: ([row]) => {
+               const id = row ? field(row, "id") : undefined;
+               return typeof id === "string"
+                  ? postgresColumnCollation(id, postgresJudged(row))
+                  : null;
+            },
+         };
+      case "standardsql": {
+         if (parts.length < 2) return undefined;
+         return {
+            sql:
+               `SELECT option_value FROM ${quotePathParts(parts.slice(0, -1), dialect)}.INFORMATION_SCHEMA.TABLE_OPTIONS ` +
+               `WHERE table_name = ${sqlString(parts[parts.length - 1], dialect)} ` +
+               "AND option_name = 'default_collation_name'",
+            // The option's value is a string literal, quotes and all.
+            judge: ([row]) => {
+               const value = row ? field(row, "option_value") : undefined;
+               return bigqueryColumnCollation(
+                  typeof value === "string"
+                     ? value.replace(/^"(.*)"$/, "$1")
+                     : undefined,
+               );
+            },
+         };
+      }
+      default:
+         return undefined;
+   }
+}
+
+/** The numbers a stats read finds, each null where the catalog keeps none. */
+export interface StatsNumbers {
+   rowCount: number | null;
+   /** Present only on an estimate: the spread of the catalog's estimates. */
+   rowCountBand?: { low: number; high: number };
+   bytes: number | null;
+   lastModified: string | null;
+}
+
+/**
+ * What a stats read finds: the numbers, no such table, a name that matched
+ * more than one, or a relation whose catalog keeps no size of its own (a
+ * view, an index, an external table), named.
+ */
+type StatsFound =
+   | StatsNumbers
+   | "not_found"
+   | "ambiguous"
+   | { notATable: string };
+
+/** One stats statement: its SQL, how it reads, and how its rows read. */
+interface StatsRead {
+   sql: string;
+   method: "catalog" | "counted";
+   read(rows: Record<string, unknown>[]): StatsFound;
+}
+
+/** A number from a catalog value, or null. */
+export function catalogNumber(value: unknown): number | null {
+   if (value === null || value === undefined || value === "") return null;
+   const n = Number(value);
+   return Number.isFinite(n) ? n : null;
+}
+
+/** An instant from a catalog value (a Date, a string, epoch milliseconds), or null. */
+export function catalogInstant(value: unknown): string | null {
+   if (value === null || value === undefined || value === "") return null;
+   const date =
+      value instanceof Date
+         ? value
+         : typeof value === "number" || /^\d+$/.test(String(value))
+           ? new Date(Number(value))
+           : new Date(String(value));
+   return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+/**
+ * The statement that reads the stats of the table `parts` names (its parts
+ * as the warehouse's catalog stores them), or undefined when its dialect's
+ * are not read or its name gives nothing to read (an unqualified BigQuery
+ * name). Each literal is escaped ({@link sqlString}) and each identifier
+ * quoted ({@link quotePathParts}). Every statement reads the catalog, but
+ * DuckDB's, which counts: its catalog keeps an estimate, not a count.
+ */
+export function tableStatsRead(
+   dialect: string,
+   parts: readonly string[],
+): StatsRead | undefined {
+   const quoted = quotePathParts(parts, dialect);
+   switch (registeredDialect(dialect)) {
+      case "postgres":
+         return postgresStatsRead(sqlString(quoted, dialect));
+      case "duckdb":
+         return {
+            sql: `SELECT count(*) AS n FROM ${quoted}`,
+            method: "counted",
+            read: ([row]) => ({
+               rowCount: row ? catalogNumber(field(row, "n")) : null,
+               bytes: null,
+               lastModified: null,
+            }),
+         };
+      case "standardsql":
+         return parts.length < 2
+            ? undefined
+            : bigqueryStatsRead(parts, dialect);
+      case "snowflake":
+         return snowflakeStatsRead(parts, dialect);
+      default:
+         return undefined;
+   }
+}
+
+/**
+ * Postgres, over a table's leaves (the table itself, or every leaf partition
+ * of a partitioned table, summed): `reltuples` (the planner's estimate, -1
+ * on a leaf never analyzed), that estimate scaled to the leaf's current
+ * pages as the planner scales it (only where `relpages` is positive), the
+ * statistics collector's live-row count, and the total relation size. The
+ * scaled estimate leads; the band is the spread of the three. A sum counts
+ * only when every leaf has its part; a table with pages and no estimate but
+ * an empty live count has no row count. Only a table, a partitioned table or
+ * a materialized view has stats.
+ */
+function postgresStatsRead(quotedLiteral: string): StatsRead {
+   const pages =
+      "(pg_relation_size(l.oid) / current_setting('block_size')::float8)";
+   return {
+      sql:
+         "SELECT row_to_json(x) AS row FROM (" +
+         "SELECT t.relkind::text AS kind, count(l.oid) AS leaves, " +
+         "count(l.oid) FILTER (WHERE l.reltuples >= 0) AS analyzed, " +
+         "sum(l.reltuples) FILTER (WHERE l.reltuples >= 0) AS reltuples, " +
+         `sum(CASE WHEN l.reltuples >= 0 AND l.relpages > 0 THEN l.reltuples / l.relpages * ${pages} ` +
+         "WHEN l.reltuples >= 0 THEN l.reltuples END) AS scaled, " +
+         "count(s.n_live_tup) AS counted, sum(s.n_live_tup)::float8 AS live, " +
+         "sum(pg_relation_size(l.oid))::float8 AS heap, " +
+         "sum(pg_total_relation_size(l.oid))::float8 AS bytes " +
+         "FROM pg_class t LEFT JOIN LATERAL (" +
+         "SELECT c.oid, c.reltuples::float8 AS reltuples, c.relpages::float8 AS relpages FROM pg_class c " +
+         "WHERE (t.relkind = 'p' AND c.oid IN (SELECT relid FROM pg_partition_tree(t.oid) WHERE isleaf)) " +
+         "OR (t.relkind IN ('r', 'm') AND c.oid = t.oid)) l ON true " +
+         "LEFT JOIN pg_stat_all_tables s ON s.relid = l.oid " +
+         `WHERE t.oid = to_regclass(${quotedLiteral}) GROUP BY t.relkind) x`,
+      method: "catalog",
+      read: ([row]) => {
+         if (!row) return "not_found";
+         const kind = String(field(row, "kind") ?? "");
+         if (!["r", "p", "m"].includes(kind)) {
+            return {
+               notATable: Object.hasOwn(POSTGRES_RELKINDS, kind)
+                  ? POSTGRES_RELKINDS[kind]
+                  : "relation",
+            };
+         }
+         return postgresStatsNumbers(row);
+      },
+   };
+}
+
+/** {@link postgresStatsRead}'s numbers, from its one row. */
+function postgresStatsNumbers(row: Record<string, unknown>): StatsNumbers {
+   const n = (k: string) => catalogNumber(field(row, k));
+   const leaves = n("leaves") ?? 0;
+   const every = (k: string) => (n(k) ?? 0) === leaves;
+   const tuples = every("analyzed") ? (n("reltuples") ?? 0) : undefined;
+   const scaled = every("analyzed") ? (n("scaled") ?? 0) : undefined;
+   const live = every("counted") ? (n("live") ?? 0) : undefined;
+   // Pages but no estimate and no live rows counted: nothing to say.
+   const silent =
+      tuples === undefined && (n("heap") ?? 0) > 0 && !live ? true : false;
+   const estimates = silent
+      ? []
+      : [tuples, scaled, live]
+           .filter((v): v is number => v !== undefined)
+           .map(Math.round);
+   const value = silent ? undefined : (scaled ?? tuples ?? live);
+   return {
+      rowCount: value === undefined ? null : Math.round(value),
+      ...(estimates.length > 0
+         ? {
+              rowCountBand: {
+                 low: Math.min(...estimates),
+                 high: Math.max(...estimates),
+              },
+           }
+         : {}),
+      bytes: n("bytes"),
+      lastModified: null,
+   };
+}
+
+/** BigQuery's `__TABLES__.type`: a table, a view, an external table. */
+const BIGQUERY_TABLE_TYPES: Readonly<Record<string, string>> = {
+   "1": "table",
+   "2": "view",
+   "3": "external table",
+};
+
+/**
+ * BigQuery: the dataset's own `__TABLES__`, which an account scoped to that
+ * dataset may read (the region-wide `TABLE_STORAGE` view refuses it).
+ * Exact: BigQuery keeps the counts, for a table; a view's or an external
+ * table's row count reads 0, so neither has stats.
+ */
+function bigqueryStatsRead(
+   parts: readonly string[],
+   dialect: string,
+): StatsRead {
+   const table = parts[parts.length - 1];
+   return {
+      sql:
+         "SELECT row_count, size_bytes, last_modified_time, type " +
+         `FROM ${quotePathParts(parts.slice(0, -1), dialect)}.__TABLES__ ` +
+         `WHERE table_id = ${sqlString(table, dialect)}`,
+      method: "catalog",
+      read: ([row]) => {
+         if (row === undefined) return "not_found";
+         const type = String(field(row, "type") ?? "1");
+         if (type !== "1") {
+            return { notATable: BIGQUERY_TABLE_TYPES[type] ?? "relation" };
+         }
+         return {
+            rowCount: catalogNumber(field(row, "row_count")),
+            bytes: catalogNumber(field(row, "size_bytes")),
+            lastModified: catalogInstant(field(row, "last_modified_time")),
+         };
+      },
+   };
+}
+
+/**
+ * Snowflake: `ROW_COUNT`, `BYTES` and `LAST_ALTERED` from the database's
+ * `INFORMATION_SCHEMA.TABLES`, its name and schema matched exactly as the
+ * catalog stores them (the path's parts arrive folded, as Snowflake folds an
+ * unquoted name), the database quoted the same way. Exact, for a base
+ * table; a view keeps none.
+ */
+function snowflakeStatsRead(
+   parts: readonly string[],
+   dialect: string,
+): StatsRead {
+   const table = parts[parts.length - 1];
+   const schema = parts.length > 1 ? parts[parts.length - 2] : undefined;
+   const catalog =
+      parts.length > 2 ? `${quotePathParts(parts.slice(0, -2), dialect)}.` : "";
+   return {
+      sql:
+         'SELECT row_count AS "row_count", bytes AS "bytes", last_altered AS "last_altered", table_type AS "table_type" ' +
+         `FROM ${catalog}information_schema.tables ` +
+         `WHERE table_name = ${sqlString(table, dialect)}` +
+         (schema ? ` AND table_schema = ${sqlString(schema, dialect)}` : ""),
+      method: "catalog",
+      read: (rows) => {
+         if (rows.length === 0) return "not_found";
+         if (rows.length > 1) return "ambiguous";
+         const type = String(field(rows[0], "table_type") ?? "BASE TABLE");
+         if (type !== "BASE TABLE") return { notATable: type.toLowerCase() };
+         return {
+            rowCount: catalogNumber(field(rows[0], "row_count")),
+            bytes: catalogNumber(field(rows[0], "bytes")),
+            lastModified: catalogInstant(field(rows[0], "last_altered")),
+         };
+      },
+   };
 }

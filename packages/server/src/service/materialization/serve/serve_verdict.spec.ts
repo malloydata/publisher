@@ -36,12 +36,12 @@ function facts(
 ): ServeVerdictFacts {
    return {
       plan: { graphs: [], sources: Object.fromEntries(sources) },
-      storageMode: "on",
       reachable: () => true,
       gated: () => false,
       keepsGate: () => false,
       boundEntityIds: new Set(),
       boundStorageNames: new Set(),
+      boundStorageIds: new Set(),
       servedStorageNames: new Set(),
       // The bind keeps every source, none is a #(materialize) source or a
       // persisted result, and every deployment fact is unknown.
@@ -131,28 +131,100 @@ describe("computeServeVerdicts", () => {
       expect(serves.verdict).toBe("serves");
    });
 
-   it("serves nothing from storage unless PERSIST_STORAGE_MODE is on", () => {
-      for (const storageMode of ["off", "write-only"]) {
-         const [verdict] = computeServeVerdicts(
-            facts([plan("orders", STORAGE)], {
-               storageMode,
+   // F-45: a host may place a source with no `storage=` in a storage
+   // destination, and queries read it from that storage binding
+   // (`storageLookupOf`). The verdict's tier is the binding's, as theirs is.
+   it("judges a source a host placed in storage by its storage binding, not its annotation", () => {
+      const sources = [
+         plan("orders"),
+         plan("orders_rollup_1", { origin: "rollup" }),
+         plan("ops__by_carrier__view"),
+      ];
+      const names = new Set(sources.map(([, s]) => s.name));
+      const asked: string[] = [];
+      const verdicts = computeServeVerdicts(
+         facts(sources, {
+            boundStorageNames: names,
+            boundStorageIds: new Set(sources.map(([id]) => id)),
+            servedStorageNames: names,
+            keepsGate: (_id, tier) => {
+               asked.push(tier);
+               return true;
+            },
+            refusedAtBind: (_id, _source, tier) => {
+               asked.push(tier);
+               return undefined;
+            },
+            gated: () => true,
+         }),
+      );
+      expect(verdicts.map((v) => [v.tier, v.verdict])).toEqual([
+         ["storage", "serves"],
+         ["storage", "serves"],
+         ["storage", "serves"],
+      ]);
+      // The gate and the bind are asked of the storage tier too.
+      expect(new Set(asked)).toEqual(new Set(["storage"]));
+      // With no storage binding, the annotation still decides.
+      const [unbound] = computeServeVerdicts(facts([plan("orders")]));
+      expect(unbound).toMatchObject({
+         tier: "database",
+         verdict: "awaiting_build",
+      });
+   });
+
+   it("takes the tier by sourceID: of two sources sharing a name, only the one a storage binding stores is judged on storage", () => {
+      const [placedID, placed] = plan("orders");
+      const twinID = "orders@file:///pkg/other.malloy";
+      const twin = { ...placed, sourceID: twinID, modelPath: "other.malloy" };
+      const verdicts = computeServeVerdicts(
+         facts(
+            [
+               [placedID, placed],
+               [twinID, { ...twin, sourceEntityId: "entity-twin" }],
+            ],
+            {
+               // The name is bound, as the binding is filed under it; only
+               // one sourceID is stored.
                boundStorageNames: new Set(["orders"]),
                servedStorageNames: new Set(["orders"]),
-            }),
-         );
-         expect(verdict).toMatchObject({
-            verdict: "live",
-            reason: "storage_mode",
-         });
-         expect(verdict.message).toContain(
-            storageMode === "off" ? "off" : storageMode,
-         );
-      }
-      // The mode says nothing about a database source.
-      const [database] = computeServeVerdicts(
-         facts([plan("orders")], { storageMode: "off" }),
+               boundStorageIds: new Set([placedID]),
+            },
+         ),
       );
-      expect(database.verdict).toBe("awaiting_build");
+      expect(verdicts.map((v) => [v.sourceID, v.tier, v.verdict])).toEqual([
+         [placedID, "storage", "serves"],
+         [twinID, "database", "awaiting_build"],
+      ]);
+   });
+
+   it("reads a served-copy source, and a rollup, from its fresh database table when its storage table is stale", () => {
+      const persisted = plan("orders");
+      const rollup = plan("orders_rollup_1", { origin: "rollup" });
+      const both = {
+         boundStorageNames: new Set(["orders", "orders_rollup_1"]),
+         servedStorageNames: new Set(["orders", "orders_rollup_1"]),
+         boundStorageIds: new Set([persisted[0], rollup[0]]),
+         freshStorageIds: new Set<string>(),
+         freshStorageNames: new Set<string>(),
+         boundEntityIds: new Set(["entity-orders", "entity-orders_rollup_1"]),
+         freshEntityIds: new Set(["entity-orders", "entity-orders_rollup_1"]),
+      };
+      const verdicts = computeServeVerdicts(facts([persisted, rollup], both));
+      expect(verdicts.map((v) => [v.sourceName, v.tier, v.verdict])).toEqual([
+         ["orders", "database", "serves"],
+         // A rollup's leg reads the fresh twin, as the served copy does.
+         ["orders_rollup_1", "database", "serves"],
+      ]);
+      // A fresh storage table is still the one read.
+      const [fresh] = computeServeVerdicts(
+         facts([persisted], {
+            ...both,
+            freshStorageIds: new Set([persisted[0]]),
+            freshStorageNames: new Set(["orders"]),
+         }),
+      );
+      expect([fresh.tier, fresh.verdict]).toEqual(["storage", "serves"]);
    });
 
    it("names a source no published query reaches, with the fix", () => {
@@ -467,26 +539,6 @@ describe("computeServeVerdicts", () => {
          expect(v.fixes?.join(" ")).toContain('named "lake"');
       });
 
-      it("names the missing destination ahead of write-only, whose build would fail on it", () => {
-         const [v] = computeServeVerdicts(
-            facts([plan("orders", STORAGE)], {
-               storageMode: "write-only",
-               destinationConfigured: () => false,
-            }),
-         );
-         expect(v.reason).toBe("destination_missing");
-      });
-
-      it("never reads a destination while PERSIST_STORAGE_MODE=off ignores storage=", () => {
-         const [v] = computeServeVerdicts(
-            facts([plan("orders", STORAGE)], {
-               storageMode: "off",
-               destinationConfigured: () => false,
-            }),
-         );
-         expect(v.reason).toBe("storage_mode");
-      });
-
       it("does not warn when the destination is configured, or the list is not known", () => {
          for (const answer of [true, undefined]) {
             const [v] = computeServeVerdicts(
@@ -571,6 +623,50 @@ describe("reachableSourceIDs", () => {
       ]);
    });
 
+   // A source no model's copy reads, as the facade's outcome reports it.
+   const NOT_READ = {
+      serves: false,
+      notServedIn: [
+         { model: "m.malloy", reasons: ["cross_connection_unbuilt"] },
+      ],
+   };
+
+   it("judges a #(materialize) and a #@ persist source alike when no copy reads its table", () => {
+      const judged = (materialize: "serves" | undefined) =>
+         computeServeVerdicts(
+            facts([plan("orders")], {
+               boundEntityIds: new Set(["entity-orders"]),
+               materialize: () => materialize,
+               servedCopyOutcome: () => NOT_READ,
+            }),
+         )[0];
+      const shape = (v: ReturnType<typeof judged>) => ({
+         verdict: v.verdict,
+         reason: v.reason,
+         notServedIn: v.notServedIn,
+      });
+      expect(shape(judged("serves"))).toEqual(shape(judged(undefined)));
+      expect(shape(judged(undefined))).toEqual({
+         verdict: "live",
+         reason: "served_copy",
+         notServedIn: NOT_READ.notServedIn,
+      });
+   });
+
+   it("keeps a source another model serves serves, naming the models that do not", () => {
+      const v = computeServeVerdicts(
+         facts([plan("orders")], {
+            boundEntityIds: new Set(["entity-orders"]),
+            materialize: () => undefined,
+            servedCopyOutcome: () => ({ ...NOT_READ, serves: true }),
+         }),
+      )[0];
+      expect(v).toMatchObject({
+         verdict: "serves",
+         notServedIn: NOT_READ.notServedIn,
+      });
+   });
+
    it("judges a #(materialize) source by the served copy, not the serve shape", () => {
       const bound = {
          boundStorageNames: new Set(["orders"]),
@@ -584,7 +680,9 @@ describe("reachableSourceIDs", () => {
          computeServeVerdicts(
             facts([plan("orders", extra)], {
                ...bound,
-               materialize: () => state,
+               materialize: () => (state === "not_served" ? "serves" : state),
+               servedCopyOutcome: () =>
+                  state === "not_served" ? NOT_READ : undefined,
             }),
          )[0];
       expect(verdictWith("serves")).toMatchObject({ verdict: "serves" });
@@ -608,7 +706,9 @@ describe("reachableSourceIDs", () => {
          computeServeVerdicts(
             facts([plan("orders")], {
                boundEntityIds: bound,
-               materialize: () => state,
+               materialize: () => (state === "not_served" ? "serves" : state),
+               servedCopyOutcome: () =>
+                  state === "not_served" ? NOT_READ : undefined,
             }),
          )[0];
       expect(databaseWith("serves")).toMatchObject({ verdict: "serves" });

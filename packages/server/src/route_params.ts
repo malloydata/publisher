@@ -15,8 +15,7 @@ import { LATEST_VERSION_ALIAS } from "./service/versions/version_service";
 /**
  * Read a boolean query param, keeping absent distinct from `false`, and throw
  * a {@link BadRequestError} for an unusable value. Only for params that need
- * the distinction, such as `bypass_filters`, whose Deprecation header fires on
- * `!== undefined`; otherwise use {@link booleanParam}.
+ * the distinction; otherwise use {@link booleanParam}.
  */
 export function optionalBooleanParam(
    req: Pick<Request, "query" | "path" | "method">,
@@ -117,12 +116,11 @@ export function assertListingTakesNoVersionId(versionId: unknown): void {
 }
 
 /**
- * The version a model query names: in the body, or in the URL as on every
- * other package route. Both may be given only if they agree.
+ * The version a request names in its body or its URL (`?versionId=`): the
+ * body's when it names one, else the URL's, else undefined. Both may be given
+ * only if they agree; an empty value names none.
  */
-export function queryVersionRefOf(
-   req: Pick<Request, "body" | "query">,
-): VersionRef {
+function bodyOrUrlVersionId(req: Pick<Request, "body" | "query">): unknown {
    const fromBody = req.body?.versionId;
    const fromUrl = req.query.versionId;
    const named = (value: unknown) =>
@@ -133,5 +131,59 @@ export function queryVersionRefOf(
          "The body and the URL name different versions; name one, or the same one.",
       );
    }
-   return VersionRef.parse(named(fromBody) ? fromBody : fromUrl);
+   if (named(fromBody)) return fromBody;
+   return named(fromUrl) ? fromUrl : undefined;
+}
+
+/**
+ * The version a model query names: in the body, or in the URL as on every
+ * other package route. Both may be given only if they agree.
+ */
+export function queryVersionRefOf(
+   req: Pick<Request, "body" | "query">,
+): VersionRef {
+   return VersionRef.parse(bodyOrUrlVersionId(req));
+}
+
+/**
+ * A materialization create's body, carrying the version its URL names when
+ * the body names none. Both may be given only if they agree, as on a model
+ * query; the controller checks the value itself.
+ */
+export function createBodyWithVersionId(
+   req: Pick<Request, "body" | "query">,
+): Record<string, unknown> {
+   const body = (req.body || {}) as Record<string, unknown>;
+   const versionId = bodyOrUrlVersionId(req);
+   return versionId === undefined ? body : { ...body, versionId };
+}
+
+/**
+ * Read a list-valued `include` query param (`include=a,b`): each part must be
+ * one of `allowed`, and the param must appear at most once. Anything else is
+ * a {@link BadRequestError} quoting the value, so a misspelled part never
+ * reads as an empty include. Absent is the empty set.
+ */
+export function includeParam<T extends string>(
+   req: Pick<Request, "query" | "path" | "method">,
+   allowed: readonly T[],
+   name = "include",
+): ReadonlySet<T> {
+   const raw = req.query[name];
+   if (raw === undefined) return new Set();
+   if (typeof raw !== "string") {
+      throw new BadRequestError(
+         `${req.method} ${req.path}: '${name}' may be given once, as a comma-separated list of ${allowed.join(", ")}.`,
+      );
+   }
+   const parts = raw.split(",").map((part) => part.trim());
+   const unknown = parts.filter(
+      (part) => !(allowed as readonly string[]).includes(part),
+   );
+   if (unknown.length > 0) {
+      throw new BadRequestError(
+         `${req.method} ${req.path}: '${name}=${raw}' names ${unknown.map((u) => `'${u}'`).join(", ")}; it takes ${allowed.join(", ")}.`,
+      );
+   }
+   return new Set(parts as T[]);
 }

@@ -24,8 +24,6 @@ is built from `daily`'s stored table.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.cfl_orders
 
 | order_id:int | order_date:date | amount:num |
@@ -85,7 +83,7 @@ Expect:
 | ------------ | --------------- | ---------- |
 | 99           | 2026-01-03      | 1000       |
 
-## Build (orchestrated, strict, pkg=cfl)
+## Build (orchestrated, pkg=cfl)
 
 - rollup -> cfl_rollup__g2 @ lake (reused)
   reference: daily

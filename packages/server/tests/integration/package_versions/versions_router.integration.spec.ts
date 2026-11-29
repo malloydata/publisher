@@ -323,18 +323,16 @@ describe("versions routes", () => {
       expect(unknown.status).toBe(404);
    });
 
-   it("lists every version on /status, with the versioning settings", async () => {
+   it("lists every version on /status, with the promotion setting", async () => {
       const status = (await (
          await fetch(`${baseUrl}/api/v0/status`)
       ).json()) as {
-         packageVersioning?: string;
          versionPromotion?: string;
          environments: {
             name: string;
             packages?: Record<string, unknown>[];
          }[];
       };
-      expect(status.packageVersioning).toBe("on");
       expect(status.versionPromotion).toBe("on-publish");
       const entries = (
          status.environments.find((e) => e.name === ENV_NAME)?.packages ?? []

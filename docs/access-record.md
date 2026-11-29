@@ -20,7 +20,6 @@ SPDX-License-Identifier: MIT
 Every route that runs a query emits one record per request, on success and on refusal alike:
 
 - the REST query route, `POST …/models/{path}/query`;
-- the legacy notebook cell route;
 - the `execute_query` MCP tool;
 - value lookups in the `get_context` MCP tool, one record per lookup;
 - raw SQL against a connection, recorded with `decision: "ungated"` because no gate runs on it.
@@ -86,8 +85,7 @@ The record is written through the server's logger at `info`, as JSON when the lo
 mode, under the message `Access record`, so it lands wherever the operator already ships logs.
 The same facts are set as attributes on the active span (`publisher.access.*`), so a trace shows
 the decision beside the query. Retention, integrity and tamper evidence are the log store's;
-Publisher writes and forgets, unless the opt-in [workload log store](#the-workload-log) is on, which
-keeps a bounded local copy for workload analysis and is not an audit store.
+Publisher writes and forgets.
 
 ## The workload log
 
@@ -107,28 +105,8 @@ out are one shape. `complete` is `false` when a field could not be placed as a d
 measure, and `nested` is `true` when the stage nests a query, inline or a named view; the nest is
 not in the shape, and a nested view is not counted as a dimension.
 
-The records go to the log either way. To keep them locally as well, set
-`PUBLISHER_WORKLOAD_LOG_STORE=on` ([configuration.md](configuration.md)): each record is written to
-the `workload_log` table of Publisher's own metadata database (`publisher.db`), with columns for
-what the workload is read by (time, environment, package, model, source, shape key, served-from,
-outcome, duration, rows, scanned bytes) and the whole record as JSON. The store keeps the record as
-logged with two exceptions. The values of `#(secure)` givens are dropped, and their names stay in
-`givenNames`: those values are the caller's verified attributes, which an audit line carries on
-purpose and a workload store has no use for. And the error text has every quoted string and number
-replaced by `?`, since a driver's error quotes the statement back, and a row filter built from a
-secure given is a literal in it. It keeps 30 days and at most a million rows by default
-(`PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS`, `PUBLISHER_WORKLOAD_LOG_MAX_ROWS`), pruning at most once a
-minute. Writes are buffered and flushed every two seconds, off the query path, in multi-row
-inserts; a failed write drops its batch, logs a warning and counts in
-`publisher_workload_log_dropped_total`, and never fails a query. At most 10,000 records are held
-waiting for a write, and past that the oldest are dropped and counted the same way. A graceful
-shutdown (SIGTERM) writes what is buffered; a process that dies loses at most the last interval's
-records. Like the rest of
-`publisher.db`, the table is wiped by `--init`.
-
-The store holds what the record holds: query shapes, field paths, caller identities and error
-text with its literals redacted. Treat `publisher.db` as you treat the log store it duplicates. Publisher still authenticates
-no one, so `caller` is only what the gateway in front of it set.
+The records go to the log and nowhere else: a workload analysis reads them from wherever the log is
+shipped. Publisher keeps no local copy of them.
 
 Materialization v2's path report (which stored variants the router considered for a query, and why
 each was skipped) will attach to the record as `path` when it lands; the store keeps whatever the

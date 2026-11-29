@@ -305,11 +305,22 @@ const BIND_HOST = "127.0.0.1";
  */
 export const SERVER_VERSION = "0.0.250";
 
+/**
+ * The workspace's own boot. `--materialize-simulate` beside `--watch-env` makes
+ * `npm start` an authoring server: every materialized source of the watched
+ * package is planned, its build simulated and bound, and its queries answered
+ * live, so an author sees each plan, verdict and path report before publishing,
+ * with no table written (docs/materialization.md#simulated-materialization).
+ * The server refuses simulation without a watched environment, which this
+ * command always carries. A pinned server older than the setting reads the
+ * flag as unknown, warns, and boots as before, so the flag is safe on every pin.
+ * `npm start -- --no-materialize-simulate` turns it off: the last flag wins.
+ */
 function startCommandFor(envName: string): string {
    return (
       `npx -y @malloy-publisher/server@${SERVER_VERSION} --server_root . ` +
       `--config ./publisher.config.json --host ${BIND_HOST} ` +
-      `--watch-env ${envName}`
+      `--watch-env ${envName} --materialize-simulate`
    );
 }
 
@@ -1308,8 +1319,12 @@ const GENERATED_FLAGS: Record<
    "--watch-env": (value, envName) => value === envName,
 };
 
-/** Flags that take no value in a generated boot. */
-const GENERATED_BOOLEAN_FLAGS = new Set(["--init"]);
+/**
+ * Flags that take no value in a generated boot. Neither is required:
+ * `--materialize-simulate` is absent from a workspace generated before it was
+ * written, which is still a boot this tool wrote.
+ */
+const GENERATED_BOOLEAN_FLAGS = new Set(["--init", "--materialize-simulate"]);
 
 /**
  * Whether the script is, token for token, a boot this tool could have written:
@@ -1586,8 +1601,9 @@ function isSingleServerInvocation(script: string): boolean {
 /**
  * The server flags that consume the following argv entry, mirroring
  * `flagsTakingAValue()` in `packages/server/src/settings/settings.ts`: every
- * setting's flag but a boolean's. `--init` and `--help` take no value and so
- * are deliberately absent.
+ * setting's flag but a boolean's, plus each retired flag that took a value
+ * (the server still consumes the argument after one). `--init` and `--help`
+ * take no value and so are deliberately absent.
  *
  * This is the in-tree server's list, so it also holds the derived names
  * (`--mcp-port`) that a SERVER_VERSION from before them does not read. That
@@ -1617,6 +1633,9 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--admin_port",
    "--admin-host",
    "--admin_host",
+   "--admin-request-timeout-ms",
+   "--admin-memory-limit",
+   "--admin-max-temp-directory-size",
    "--admin-storage-provider",
    "--admin-storage-key-id",
    "--admin-storage-region",
@@ -1639,9 +1658,7 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--duckdb-temp-directory",
    "--ducklake-row-group-size-bytes",
    "--ducklake-target-file-size-bytes",
-   "--persist-storage-mode",
    "--materialization-scheduler-interval-ms",
-   "--materialization-scheduler-max-fires-per-tick",
    "--allow-s3-credential-chain",
    "--logging-level",
    "--shutdown-drain-duration-seconds",
@@ -1666,9 +1683,12 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--retrieval-embedding-location",
    "--retrieval-embedding-query-prefix",
    "--retrieval-embedding-document-prefix",
-   "--retrieval-egress-preset",
    "--mcp-app-origin",
    "--duckdb-threads",
+   // Retired, but the server still takes the argument after each as its value.
+   "--persist-storage-mode",
+   "--materialization-scheduler-max-fires-per-tick",
+   "--retrieval-egress-preset",
    "--workload-log-store",
    "--workload-log-retention-days",
    "--workload-log-max-rows",

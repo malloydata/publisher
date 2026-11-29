@@ -14,9 +14,10 @@
  * table, v1 or `#(materialize)`, on the same conditions (a maintainer-approved
  * exception made ahead of the question-14 review, for consistency). A
  * `storage=` table of an ungated source reached only through a gated entry
- * point still answers live (`row_level_gate`), unless a source admitted past
- * its own gate stores into the same table (a v1 extension under its own
- * lock, `secure_persist_sto`, shares `persist_sto`'s). A wrong row lets a
+ * point still answers live (`row_level_gate`), unless the table holds only
+ * ungated rows (`persist_sto`, `mat_sto`). An entry point that only extends a
+ * `#@ persist` source (`secure_persist_*`) has no table of its own: it reads
+ * its base's, so it has no row here. A wrong row lets a
  * leg past a veto; `govern()`'s re-proof stays behind every row, and is
  * tested by the routed gate suites.
  *
@@ -46,7 +47,9 @@ import { Package } from "../package";
 import { variantsOf } from "../query_serving";
 import { type LegContext, makeLegs } from "./serve/leg";
 import { routeQuery } from "../query_router";
-import { EMPTY_SNAPSHOT, pin } from "./domain/binding";
+import { makeSnapshot, pin } from "./domain/binding";
+import { parseContract } from "./domain/column_contract";
+import { contractFor } from "../../test_helpers/contract_fixture";
 import { gateEnforcedAtRead } from "./plan/materialization_eligibility";
 import { recordConnectionsAsForTests } from "../connection_type";
 
@@ -160,12 +163,9 @@ const SHAPES: Record<"own" | "above", Record<string, string>> = {
    },
 };
 
-const SWITCHES = [
-   { materialize: true, gatedSources: true },
-   { materialize: true, gatedSources: false },
-   { materialize: false, gatedSources: true },
-   { materialize: false, gatedSources: false },
-] as const;
+// A deployment keeps gated sources off: the only switches a load, a plan or
+// a leg reads.
+const SWITCHES = [{ materialize: true, gatedSources: false }] as const;
 
 function switchLabel(s: { materialize: boolean; gatedSources: boolean }) {
    return `materialize ${s.materialize ? "on" : "off"}, gated sources ${s.gatedSources ? "on" : "off"}`;
@@ -180,17 +180,10 @@ type Row = string;
 
 async function loadRows(
    files: Record<string, string>,
-   s: { materialize: boolean; gatedSources: boolean },
 ): Promise<Record<string, Row>> {
-   const restore = installSettings({
-      env: {
-         PERSIST_STORAGE_MODE: "on",
-         PUBLISHER_MATERIALIZE: String(s.materialize),
-         PUBLISHER_MATERIALIZE_GATED_SOURCES: String(s.gatedSources),
-      },
-   }).restore;
+   const restore = installSettings({}).restore;
    // A load worker reads its settings once, at spawn, and the plan is
-   // computed there: one per row's switches, so the plan reads them too.
+   // computed there: a fresh pool per load, so it reads these.
    await __setPackageLoadPoolForTests(new PackageLoadPool(1));
    const { dir } = writeTempPackage(
       {},
@@ -252,23 +245,6 @@ afterAll(() => {
 
 /** Plan and serve verdict, per gate shape and switches: see the header. */
 const PLAN_AND_VERDICT: Record<string, Record<string, Row>> = {
-   "a gate on the declared source, materialize on, gated sources on": {
-      mat_col: "planned | database | awaiting_build",
-      mat_sto: "planned | storage | awaiting_build",
-      pair_col: "planned | database | awaiting_build",
-      pair_sto: "planned | storage | awaiting_build",
-      persist_col: "planned | database | awaiting_build",
-      persist_sto: "planned | storage | awaiting_build",
-      // P3/P4: a `storage=` rollup over its base's own gate, proven on its grain.
-      roll__rollup__category_region__b1b70c25:
-         "planned | storage | awaiting_build",
-      roll__rollup__category_region__7617040b:
-         "planned | database | awaiting_build",
-      roll_v1__rollup__region__b3ca2623: "planned | database | awaiting_build",
-      views__by_region_col__view: "planned | database | awaiting_build",
-      views__by_region_sto__view:
-         "refused access_filter | storage | live refused",
-   },
    "a gate on the declared source, materialize on, gated sources off": {
       mat_col: "planned | database | awaiting_build",
       mat_sto: "planned | storage | awaiting_build",
@@ -288,42 +264,6 @@ const PLAN_AND_VERDICT: Record<string, Record<string, Row>> = {
       views__by_region_sto__view:
          "refused access_filter | storage | live refused",
    },
-   "a gate on the declared source, materialize off, gated sources on": {
-      persist_col: "planned | database | awaiting_build",
-      persist_sto: "planned | storage | awaiting_build",
-      roll_v1__rollup__region__b3ca2623: "planned | database | awaiting_build",
-      views__by_region_col__view:
-         "refused materialization_off | database | live refused",
-      views__by_region_sto__view:
-         "refused materialization_off | storage | live refused",
-   },
-   "a gate on the declared source, materialize off, gated sources off": {
-      persist_col: "planned | database | awaiting_build",
-      persist_sto: "planned | storage | awaiting_build",
-      roll_v1__rollup__region__b3ca2623: "planned | database | awaiting_build",
-      views__by_region_col__view:
-         "refused materialization_off | database | live refused",
-      views__by_region_sto__view:
-         "refused materialization_off | storage | live refused",
-   },
-   "a gate above it, materialize on, gated sources on": {
-      mat_col: "planned | database | awaiting_build",
-      mat_sto: "planned | storage | awaiting_build",
-      pair_col: "planned | database | awaiting_build",
-      pair_sto: "planned | storage | awaiting_build",
-      persist_col: "planned | database | awaiting_build",
-      persist_sto: "planned | storage | awaiting_build",
-      roll__rollup__category_region__7617040b:
-         "planned | database | live row_level_gate",
-      roll__rollup__category_region__b1b70c25:
-         "planned | storage | live row_level_gate",
-      roll_v1__rollup__region__b3ca2623:
-         "planned | database | live row_level_gate",
-      secure_persist_col: "planned | database | awaiting_build",
-      secure_persist_sto: "planned | storage | awaiting_build",
-      views__by_region_col__view: "planned | database | awaiting_build",
-      views__by_region_sto__view: "planned | storage | awaiting_build",
-   },
    "a gate above it, materialize on, gated sources off": {
       mat_col: "planned | database | awaiting_build",
       // g-mixed (question 14): a `storage=` table that holds only ungated
@@ -339,34 +279,8 @@ const PLAN_AND_VERDICT: Record<string, Record<string, Row>> = {
          "planned | storage | live row_level_gate",
       roll_v1__rollup__region__b3ca2623:
          "planned | database | live row_level_gate",
-      secure_persist_col: "planned | database | awaiting_build",
-      secure_persist_sto: "planned | storage | awaiting_build",
       views__by_region_col__view: "planned | database | awaiting_build",
       views__by_region_sto__view: "planned | storage | live row_level_gate",
-   },
-   "a gate above it, materialize off, gated sources on": {
-      persist_col: "planned | database | awaiting_build",
-      persist_sto: "planned | storage | awaiting_build",
-      roll_v1__rollup__region__b3ca2623:
-         "planned | database | live row_level_gate",
-      secure_persist_col: "planned | database | awaiting_build",
-      secure_persist_sto: "planned | storage | awaiting_build",
-      views__by_region_col__view:
-         "refused materialization_off | database | live refused",
-      views__by_region_sto__view:
-         "refused materialization_off | storage | live refused",
-   },
-   "a gate above it, materialize off, gated sources off": {
-      persist_col: "planned | database | awaiting_build",
-      persist_sto: "planned | storage | awaiting_build",
-      roll_v1__rollup__region__b3ca2623:
-         "planned | database | live row_level_gate",
-      secure_persist_col: "planned | database | awaiting_build",
-      secure_persist_sto: "planned | storage | awaiting_build",
-      views__by_region_col__view:
-         "refused materialization_off | database | live refused",
-      views__by_region_sto__view:
-         "refused materialization_off | storage | live refused",
    },
 };
 
@@ -386,7 +300,7 @@ describe("gate keeping at plan and at the serve verdict, on a package load", () 
          it(
             label,
             async () => {
-               const rows = await loadRows(SHAPES[shape], s);
+               const rows = await loadRows(SHAPES[shape]);
                if (DUMP) dumped[`plan ${label}`] = rows;
                else expect(rows).toEqual(PLAN_AND_VERDICT[label]);
             },
@@ -398,23 +312,6 @@ describe("gate keeping at plan and at the serve verdict, on a package load", () 
 
 /** The plan's own predicates, per kind, tier, v1 or not, and switches. */
 const PLAN_PREDICATES: Record<string, Record<string, boolean>> = {
-   "materialize on, gated sources on": {
-      "persist (v1), database": false,
-      "persist (v1), storage": true,
-      "persist (v1), storage, an inherited row filter": false,
-      "persist (v1), storage, a gate not its own": false,
-      "materialize, database": true,
-      "materialize, database, an inherited row filter": false,
-      "materialize, database, a gate not row-level": false,
-      "materialize, database, a gate not its own": false,
-      "materialize, storage": true,
-      "materialize, storage, an inherited row filter": false,
-      "materialize, storage, a gate not row-level": false,
-      "rollup, database": true,
-      "rollup, storage": true,
-      "rollup, database, ungated base": false,
-      "rollup (v1), database": false,
-   },
    "materialize on, gated sources off": {
       "persist (v1), database": false,
       "persist (v1), storage": true,
@@ -425,40 +322,6 @@ const PLAN_PREDICATES: Record<string, Record<string, boolean>> = {
       "materialize, database, a gate not row-level": false,
       "materialize, database, a gate not its own": false,
       "materialize, storage": true,
-      "materialize, storage, an inherited row filter": false,
-      "materialize, storage, a gate not row-level": false,
-      "rollup, database": false,
-      "rollup, storage": false,
-      "rollup, database, ungated base": false,
-      "rollup (v1), database": false,
-   },
-   "materialize off, gated sources on": {
-      "persist (v1), database": false,
-      "persist (v1), storage": true,
-      "persist (v1), storage, an inherited row filter": false,
-      "persist (v1), storage, a gate not its own": false,
-      "materialize, database": false,
-      "materialize, database, an inherited row filter": false,
-      "materialize, database, a gate not row-level": false,
-      "materialize, database, a gate not its own": false,
-      "materialize, storage": false,
-      "materialize, storage, an inherited row filter": false,
-      "materialize, storage, a gate not row-level": false,
-      "rollup, database": true,
-      "rollup, storage": true,
-      "rollup, database, ungated base": false,
-      "rollup (v1), database": false,
-   },
-   "materialize off, gated sources off": {
-      "persist (v1), database": false,
-      "persist (v1), storage": true,
-      "persist (v1), storage, an inherited row filter": false,
-      "persist (v1), storage, a gate not its own": false,
-      "materialize, database": false,
-      "materialize, database, an inherited row filter": false,
-      "materialize, database, a gate not row-level": false,
-      "materialize, database, a gate not its own": false,
-      "materialize, storage": false,
       "materialize, storage, an inherited row filter": false,
       "materialize, storage, a gate not row-level": false,
       "rollup, database": false,
@@ -546,12 +409,7 @@ describe("gate keeping at plan, per kind and tier", () => {
       {
          const label = switchLabel(s);
          it(label, () => {
-            const restore = installSettings({
-               env: {
-                  PUBLISHER_MATERIALIZE: String(s.materialize),
-                  PUBLISHER_MATERIALIZE_GATED_SOURCES: String(s.gatedSources),
-               },
-            }).restore;
+            const restore = installSettings({}).restore;
             try {
                const rows = Object.fromEntries(
                   // A storage row is asked as stored, as the storage
@@ -573,77 +431,7 @@ describe("gate keeping at plan, per kind and tier", () => {
 
 /** The router under an entry-point veto, per leg, tier read, and switches. */
 const ROUTER: Record<string, Record<string, string>> = {
-   "materialize on, gated sources on, the database rule on (as every model passes it)":
-      {
-         "view, database tables": "used, past the gate",
-         "view, storage tables": "used, past the gate",
-         "view, database and storage tables": "used, past the gate",
-         "view, storage tables kept past their own gate": "used, past the gate",
-         "view, a kept and another storage table": "used, past the gate",
-         "view, no table": "used, past the gate",
-         "rollup, database tables": "used, past the gate",
-         "rollup, storage tables": "used, past the gate",
-         "rollup, database and storage tables": "used, past the gate",
-         "rollup, storage tables kept past their own gate":
-            "used, past the gate",
-         "rollup, a kept and another storage table": "used, past the gate",
-         "rollup, no table": "used, past the gate",
-         "served, database tables": "used, past the gate",
-         "served, storage tables": "used, past the gate",
-         "served, database and storage tables": "used, past the gate",
-         "served, storage tables kept past their own gate":
-            "used, past the gate",
-         "served, a kept and another storage table": "used, past the gate",
-         "served, no table": "used, past the gate",
-      },
    "materialize on, gated sources off, the database rule on (as every model passes it)":
-      {
-         "view, database tables": "skipped row_level_gate",
-         "view, storage tables": "skipped row_level_gate",
-         "view, database and storage tables": "skipped row_level_gate",
-         "view, storage tables kept past their own gate":
-            "skipped row_level_gate",
-         "view, a kept and another storage table": "skipped row_level_gate",
-         "view, no table": "skipped row_level_gate",
-         "rollup, database tables": "used, past the gate",
-         "rollup, storage tables": "skipped row_level_gate",
-         "rollup, database and storage tables": "used, past the gate",
-         "rollup, storage tables kept past their own gate":
-            "used, past the gate",
-         "rollup, a kept and another storage table": "used, past the gate",
-         "rollup, no table": "used, past the gate",
-         "served, database tables": "used, past the gate",
-         "served, storage tables": "skipped row_level_gate",
-         "served, database and storage tables": "skipped row_level_gate",
-         "served, storage tables kept past their own gate":
-            "used, past the gate",
-         "served, a kept and another storage table": "skipped row_level_gate",
-         "served, no table": "skipped row_level_gate",
-      },
-   "materialize off, gated sources on, the database rule on (as every model passes it)":
-      {
-         "view, database tables": "used, past the gate",
-         "view, storage tables": "used, past the gate",
-         "view, database and storage tables": "used, past the gate",
-         "view, storage tables kept past their own gate": "used, past the gate",
-         "view, a kept and another storage table": "used, past the gate",
-         "view, no table": "used, past the gate",
-         "rollup, database tables": "used, past the gate",
-         "rollup, storage tables": "used, past the gate",
-         "rollup, database and storage tables": "used, past the gate",
-         "rollup, storage tables kept past their own gate":
-            "used, past the gate",
-         "rollup, a kept and another storage table": "used, past the gate",
-         "rollup, no table": "used, past the gate",
-         "served, database tables": "used, past the gate",
-         "served, storage tables": "used, past the gate",
-         "served, database and storage tables": "used, past the gate",
-         "served, storage tables kept past their own gate":
-            "used, past the gate",
-         "served, a kept and another storage table": "used, past the gate",
-         "served, no table": "used, past the gate",
-      },
-   "materialize off, gated sources off, the database rule on (as every model passes it)":
       {
          "view, database tables": "skipped row_level_gate",
          "view, storage tables": "skipped row_level_gate",
@@ -677,6 +465,7 @@ describe("gate keeping at the router, under an entry-point veto", () => {
       tier: "database" | "storage";
       sourceName: string;
       tablePath: string;
+      virtualHandle: string;
       destinationName: string;
       schema: { name: string; type: string }[];
       ownGateKept?: boolean;
@@ -685,6 +474,7 @@ describe("gate keeping at the router, under an entry-point veto", () => {
       tier,
       sourceName: `t_${tier}`,
       tablePath: `t_${tier}`,
+      virtualHandle: `t_${tier}`,
       destinationName: "lake",
       schema: [{ name: "id", type: "BIGINT" }],
    });
@@ -699,7 +489,11 @@ describe("gate keeping at the router, under an entry-point veto", () => {
       ],
       "a kept and another storage table": [
          { ...table("storage"), ownGateKept: true },
-         { ...table("storage"), sourceName: "t_other" },
+         {
+            ...table("storage"),
+            sourceName: "t_other",
+            virtualHandle: "t_other",
+         },
       ],
       "no table": [],
    };
@@ -710,7 +504,7 @@ describe("gate keeping at the router, under an entry-point veto", () => {
    // is `gatesReadNoColumn`, in gate_policy.spec.ts).
    const authorRunnable = {
       getPreparedQuery: async () => ({
-         _query: { structRef: "s" },
+         _query: { structRef: "s", pipeline: [] },
          _modelDef: {
             name: "m",
             exports: [],
@@ -767,17 +561,28 @@ describe("gate keeping at the router, under an entry-point veto", () => {
    for (const s of SWITCHES) {
       const label = `${switchLabel(s)}, the database rule on (as every model passes it)`;
       it(label, async () => {
-         const restore = installSettings({
-            env: {
-               PUBLISHER_MATERIALIZE: String(s.materialize),
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: String(s.gatedSources),
-            },
-         }).restore;
+         const restore = installSettings({}).restore;
          try {
             const rows: Record<string, string> = {};
             for (const leg of ["view", "rollup", "served"] as const) {
                for (const [read, tables] of Object.entries(reads)) {
-                  const pinned = pin(EMPTY_SNAPSHOT, new Date(0));
+                  // Each table's contract, as its build records it: its
+                  // gate column exact.
+                  const pinned = pin(
+                     makeSnapshot(
+                        [],
+                        {},
+                        undefined,
+                        undefined,
+                        new Map(
+                           tables.map((t) => [
+                              t.virtualHandle,
+                              parseContract(contractFor(t.schema))!,
+                           ]),
+                        ),
+                     ),
+                     new Date(0),
+                  );
                   const legs = host(tables);
                   const candidates = variantsOf(
                      makeLegs(pinned, {

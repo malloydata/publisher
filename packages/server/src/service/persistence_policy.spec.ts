@@ -8,7 +8,6 @@ import * as path from "path";
 
 import { Environment } from "./environment";
 import type { Package } from "./package";
-import { installSettings } from "../test_helpers/settings_env";
 import { BadRequestError } from "../errors";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { parsePackageName } from "./identity";
@@ -202,6 +201,61 @@ source: f is duckdb.sql("SELECT 1 as x")
          });
          const joined = pkg.formatInvalidPersistencePolicy();
          expect(joined).toContain("mutually exclusive");
+         expect(joined).toContain(
+            "source 'f' in model.malloy declares freshness",
+         );
+         expect(joined).not.toContain("mutually exclusive in publisher.json");
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "rejects a schedule declared alongside a REFUSED source's freshness (R-06)",
+      async () => {
+         // Refused at plan (a persisted query that reads a given), so the
+         // source is absent from the plan's `sources`; its window still
+         // counts, as it would for a planned source.
+         const model = `##! experimental.persistence
+##! experimental.givens
+
+given: tenant :: string is 'acme'
+source: base is duckdb.sql("SELECT 1 AS x, 'acme' AS tenant")
+
+#@ persist name="p_table" freshness.window="1h"
+source: p is base -> { where: tenant = $tenant; aggregate: c is count() }
+`;
+         const pkg = await loadPackage(model, {
+            scope: "version",
+            materialization: { schedule: "0 6 * * *" },
+         });
+         const plan = pkg.getBuildPlan();
+         expect(
+            Object.values(plan?.sources ?? {}).some((s) => s.name === "p"),
+         ).toBe(false);
+         const refused = Object.values(plan?.refusedSources ?? {}).find(
+            (r) => r.name === "p",
+         );
+         expect(refused?.freshness).toEqual({ window: "1h" });
+         const joined = pkg.formatInvalidPersistencePolicy();
+         expect(joined).toContain("mutually exclusive");
+         // Names the source and its model file, not publisher.json.
+         expect(joined).toContain(
+            "source 'p' in model.malloy declares freshness",
+         );
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "accepts a schedule beside a refused source that declares no freshness",
+      async () => {
+         const pkg = await loadPackage(GIVEN_IN_QUERY_MODEL, {
+            scope: "version",
+            materialization: { schedule: "0 6 * * *" },
+         });
+         expect(pkg.formatInvalidPersistencePolicy() ?? "").not.toContain(
+            "mutually exclusive",
+         );
       },
       { timeout: 30000 },
    );
@@ -218,6 +272,20 @@ source: f is duckdb.sql("SELECT 1 as x")
          const joined = pkg.formatInvalidPersistencePolicy();
          expect(joined).toContain("valid");
          expect(joined).toContain("UNIX cron");
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "rejects an empty schedule, which would never fire (#917)",
+      async () => {
+         const pkg = await loadPackage(PLAIN_MODEL, {
+            scope: "version",
+            materialization: { schedule: "" },
+         });
+         const joined = pkg.formatInvalidPersistencePolicy();
+         expect(joined).toContain("UNIX cron");
+         expect(joined).toContain('""');
       },
       { timeout: 30000 },
    );
@@ -377,8 +445,7 @@ source: b is duckdb.sql("SELECT 2 as y")
          expect(message).toContain('"b"');
          expect(message).toContain('"dup"');
          expect(message).toContain("[materialization-table-collision]");
-         // Naming the operator's opt-out.
-         expect(message).toContain("PERSIST_COLLISION_ENFORCE=false");
+         expect(message).not.toContain("PERSIST_COLLISION_ENFORCE");
       },
       { timeout: 30000 },
    );
@@ -453,36 +520,6 @@ source: b is duckdb.sql("SELECT 2 as y")
          expect(pkg.materialization().persistenceCollisionWarnings()).toEqual(
             [],
          );
-      },
-      { timeout: 30000 },
-   );
-
-   it(
-      "with PERSIST_COLLISION_ENFORCE=false, loads and refuses the colliding sources alone, on the package's warnings",
-      async () => {
-         const { restore } = installSettings({
-            env: { PERSIST_COLLISION_ENFORCE: "false" },
-         });
-         try {
-            const pkg = await loadPackage(COLLIDING_MODEL);
-            expect(
-               pkg.materialization().persistenceCollisionWarnings(),
-            ).toHaveLength(1);
-            const collision = (pkg.getPackageMetadata().warnings ?? []).find(
-               (w) =>
-                  w.message?.includes("resolve to the same materialized table"),
-            );
-            expect(collision).toMatchObject({
-               code: "persist-not-built",
-               severity: "warn",
-            });
-            expect(collision!.message).toContain('"dup"');
-            expect(pkg.formatInvalidAnnotations()).toBe("");
-            // The manifest policy set never carries it.
-            expect(pkg.persistencePolicyWarnings()).toEqual([]);
-         } finally {
-            restore();
-         }
       },
       { timeout: 30000 },
    );

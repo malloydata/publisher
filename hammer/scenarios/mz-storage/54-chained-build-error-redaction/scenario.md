@@ -42,8 +42,6 @@ only this scenario.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.cbe_orders
 
 | order_id:int | order_date:date | amount:num |
@@ -82,7 +80,7 @@ expect binding: rollup -> cbelake
 
 Operator drops the isolated catalog DB out-of-band; the next build will fail.
 
-## Build refused (orchestrated, strict, pkg=cbe)
+## Build refused (orchestrated, pkg=cbe)
 
 Strict chained rebuild of `rollup` reusing `daily` — fails (reaching the chained
 error path), and its error must not carry the catalog password.

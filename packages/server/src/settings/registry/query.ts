@@ -11,9 +11,15 @@ import {
    DEFAULT_QUERY_TIMEOUT_MS,
 } from "../../constants";
 import { setting } from "../setting";
-import { boolean, integer, number } from "../types";
+import { boolean, integer, number, string } from "../types";
 
-/** The configuration design's `query`, `postgres`, `memory`, `packageLoad` table. */
+/**
+ * A Snowflake client application name: what snowflake-sdk accepts, which the
+ * ADBC driver shim checks too (adbc-shim/shim.c, `is_application_name`).
+ */
+export const SNOWFLAKE_APPLICATION_NAME = /^[A-Za-z][A-Za-z0-9._-]{1,50}$/;
+
+/** The configuration design's `query`, `postgres`, `snowflake`, `memory`, `packageLoad` table. */
 export const query = [
    setting({
       key: "query.maxRows",
@@ -21,7 +27,7 @@ export const query = [
       default: DEFAULT_MAX_QUERY_ROWS,
       description:
          "Row cap on ad-hoc connection SQL; 0 leaves only the byte cap.",
-      notes: "Maximum rows returned per query on every query surface (`/connections/.../sqlQuery`, model query, notebook cell, MCP `executeQuery`). Forwarded to the connector / Malloy `runnable.run` as the effective row limit; queries that exceed the cap fail with HTTP 413. Set to `0` to disable. A caller-supplied `rowLimit` smaller than the cap is preserved.",
+      notes: "Maximum rows returned per query on every query surface (`/connections/.../sqlQuery`, model query, MCP `executeQuery`). Forwarded to the connector / Malloy `runnable.run` as the effective row limit; queries that exceed the cap fail with HTTP 413. Set to `0` to disable. A caller-supplied `rowLimit` smaller than the cap is preserved.",
       aliases: { env: ["PUBLISHER_MAX_QUERY_ROWS"] },
    }),
    setting({
@@ -30,7 +36,7 @@ export const query = [
       default: DEFAULT_MAX_RESPONSE_BYTES,
       description:
          "Byte cap on ad-hoc connection SQL responses; 0 leaves only the row cap.",
-      notes: "Maximum JSON-serialized response size, for ad-hoc SQL, model queries and notebook cells. Streaming-capable connections (Postgres, DuckDB) enforce mid-stream and abort the driver immediately; non-streaming connections enforce post-buffer. Exceeding the cap fails with HTTP 413. Set to `0` to disable. See the note below the table.",
+      notes: "Maximum JSON-serialized response size, for ad-hoc SQL and model queries. Streaming-capable connections (Postgres, DuckDB) enforce mid-stream and abort the driver immediately; non-streaming connections enforce post-buffer. Exceeding the cap fails with HTTP 413. Set to `0` to disable. See the note below the table.",
       defaultText: "`50000000` (50 MB)",
       aliases: { env: ["PUBLISHER_MAX_RESPONSE_BYTES"] },
    }),
@@ -79,6 +85,30 @@ export const query = [
       aliases: { env: ["PUBLISHER_POSTGRES_POOL_MAX"] },
    }),
    setting({
+      key: "snowflake.applicationName",
+      // snowflake-sdk's rule (`connection_config.js`, APPLICATION_PATTERN):
+      // it refuses to create a connection with any other name. Untrimmed, so
+      // the server sees what the shim's getenv sees: a padded value (a
+      // trailing newline from a secret file) fails startup rather than being
+      // trimmed here and refused by the shim.
+      type: string({
+         trim: false,
+         pattern: SNOWFLAKE_APPLICATION_NAME,
+         expected:
+            'a letter, then 1 to 50 letters, digits, ".", "-" or "_" (Snowflake\'s rule), like "Acme_Publisher"',
+      }),
+      // A variable and nothing else. The ADBC driver behind DuckDB's
+      // `snowflake` extension reads it from the process environment
+      // (adbc-shim/shim.c), where neither a flag nor the file ever lands, so
+      // either would tag live queries and not builds. fileForbidden drops the
+      // file key (a value there is reported and ignored), noFlag the flag.
+      fileForbidden: true,
+      noFlag: true,
+      description:
+         "Client application name every Snowflake session reports (a Snowflake partner's connection identifier).",
+      notes: "The name every Snowflake session Publisher opens reports to Snowflake as its client application (`CLIENT_ENVIRONMENT:APPLICATION` in `SNOWFLAKE.ACCOUNT_USAGE.SESSIONS`). A Snowflake technology partner sets it to the connection string identifier it registered with the Snowflake Partner Network, so Snowflake can attribute the sessions to it. Unset, Publisher sets none and each driver reports its own default. Applied on both Snowflake paths: the snowflake-sdk connection behind live queries and connection tests (`application`), and, in the Docker image, the ADBC driver behind DuckDB-attached Snowflake and `storage=` build passthrough (`adbc.snowflake.sql.client_option.app_name`, set by the driver shim in `packages/server/adbc-shim/`). The ADBC driver puts its own `[ADBC][Go-<version>]` prefix in front of the name, so those sessions report `[ADBC][Go-<driver version>]<name>`. Must start with a letter, followed by 1 to 50 letters, digits, `.`, `-` or `_`, which is snowflake-sdk's rule; anything else fails startup, and the value is not trimmed, so a trailing newline from a secret file fails it too (the shim reads the variable as it is). An environment variable only, with no flag or config-file key: the ADBC driver sees only the process environment, so any other source would tag one path and not the other.",
+   }),
+   setting({
       key: "memory.maxBytes",
       type: integer({ min: 0 }),
       default: 0,
@@ -119,8 +149,8 @@ export const query = [
       type: boolean(),
       default: true,
       description:
-         "Refuse loads above the high-water mark; off only samples and reports.",
-      notes: "Set to `false` to disable the 503 behavior while keeping RSS monitoring \u2014 useful for a metrics-only rollout before enabling enforcement.",
+         "The memory governor's 503 refusals above the high-water mark; off keeps its sampling and reporting.",
+      notes: "Set to `false` to turn off the memory governor's 503 refusals while it keeps sampling RSS and reporting it. For an operator who needs the refusals off, for example while a workload's memory profile is investigated, without a code change.",
       aliases: { env: ["PUBLISHER_MEMORY_BACKPRESSURE"] },
    }),
    setting({
@@ -146,7 +176,7 @@ export const query = [
       default: DEFAULT_PACKAGE_LOAD_SCHEMA_CACHE_BYTES,
       description:
          "Serialized schema each package-load worker caches across loads, in bytes; 0 turns it off.",
-      notes: "Serialized size of the table and SQL schemas each package-load worker keeps across loads, so a model's repeated and later requests for the same table skip the round trip to the main thread. Least recently used entries go first. Scoped per environment and per connection instance, so editing a connection drops its entries; a request that asks to refresh a schema is fetched again, and the result replaces the entry. Heap use is a few times the serialized size. `0` disables it; empty takes the default, and a value that is not a byte count stops the server from starting.",
+      notes: "Serialized size of the table and SQL schemas each package-load worker keeps across loads, so a model's repeated and later requests for the same table skip the round trip to the main thread. Least recently used entries go first. Scoped per environment and per connection instance, so editing a connection drops its entries. An explicit refresh (a reload with `?reload=true` or `reload_package`, a publish, or a `PATCH` that reinstalls) fetches every table and SQL schema the package reads again, in the connection's own cache too, and every worker drops its old entry; a watch-mode recompile and a boot read the cached schemas. Heap use is a few times the serialized size. `0` disables it; empty takes the default, and a value that is not a byte count stops the server from starting.",
       defaultText: "`16777216` (16 MiB)",
       aliases: { env: ["PACKAGE_LOAD_SCHEMA_CACHE_BYTES"] },
    }),

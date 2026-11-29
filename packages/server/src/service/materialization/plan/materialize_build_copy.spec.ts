@@ -9,7 +9,7 @@ import {
 import { describe, expect, it } from "bun:test";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
 import { accessLiftEdits, applyEdits } from "../text/declaration_text";
-import { addressSQL, buildSQLOf, deriveBuildPlanOutcome } from "./build_plan";
+import { addressSQL, buildSQLOf, derivePackagePlan } from "./build_plan";
 import { compilePackageBuildPlan } from "./build_plan_compile";
 import { type MaterializePlan } from "../domain/table_plans";
 import {
@@ -285,7 +285,7 @@ source: orders is raw_p -> { select: id, org_id } extend {
    // G3 on the storage tier, a maintainer-approved exception made ahead of the
    // question-14 review: a source's own row-level gate is kept at read on
    // either tier, so its hidden columns land in the destination either way.
-   describe("a gated source's hidden columns land in the destination under its own row-level gate, switch on or off (G3)", () => {
+   describe("a gated source's hidden columns land in the destination under its own row-level gate (G3)", () => {
       const GATED = `##! experimental { access_modifiers givens }
 given: GROUPS :: string[]
 source: raw is duckdb.sql("select 1 as id, 'acme' as org_id, 2.5 as amount")
@@ -295,36 +295,31 @@ source: raw is duckdb.sql("select 1 as id, 'acme' as org_id, 2.5 as amount")
 source: orders is raw include { internal: org_id; private: id; public: * }
 `;
 
-      for (const on of [true, false]) {
-         it(
-            `gated serving ${on ? "on" : "off"}: planned with its hidden columns`,
-            async () => {
-               settings({
-                  PERSIST_STORAGE_MODE: "on",
-                  PUBLISHER_MATERIALIZE_GATED_SOURCES: String(on),
-               });
-               const { c, plans } = await planOf(GATED);
-               expect(stored(plans[0])).toEqual([
-                  "id:private",
-                  "org_id:internal",
-                  "amount",
-               ]);
-               const outcome = deriveBuildPlanOutcome(c, null);
-               const [sourceID] = Object.keys(materializePlansIn(c) ?? {});
-               expect(outcome.sourceEligibility.eligible).toEqual([sourceID]);
-               expect(outcome.sourceEligibility.gateKept).toEqual([sourceID]);
-               expect(outcome.plan?.refusedSources?.[sourceID]).toBeUndefined();
-            },
-            { timeout: 30000 },
-         );
-      }
+      it(
+         "planned with its hidden columns",
+         async () => {
+            settings({});
+            const { c, plans } = await planOf(GATED);
+            expect(stored(plans[0])).toEqual([
+               "id:private",
+               "org_id:internal",
+               "amount",
+            ]);
+            const outcome = derivePackagePlan(c, null);
+            const [sourceID] = Object.keys(materializePlansIn(c) ?? {});
+            expect(outcome.sourceEligibility.eligible).toEqual([sourceID]);
+            expect(outcome.sourceEligibility.gateKept).toEqual([sourceID]);
+            expect(outcome.plan?.refusedSources?.[sourceID]).toBeUndefined();
+         },
+         { timeout: 30000 },
+      );
    });
 
    describe("an inlined join that is not public", () => {
       it(
          "plans a private or internal join_one, each joined column carrying the join's modifier, and builds it through the lifted copy",
          async () => {
-            settings({ PERSIST_STORAGE_MODE: "on" });
+            settings({});
             const { c, plans } =
                await planOf(`##! experimental { access_modifiers }
 source: orders0 is duckdb.sql("select 1 as id, 'east' as region, 2.0 as amount")
@@ -400,7 +395,7 @@ source: private_join is orders0 extend {
       it(
          "plans a private or internal join_many's pair table, each joined column carrying the join's modifier, and builds it through the lifted copy",
          async () => {
-            settings({ PERSIST_STORAGE_MODE: "on" });
+            settings({});
             const { c, plans } =
                await planOf(`##! experimental { access_modifiers }
 source: orders0 is duckdb.sql("select 1 as id, 'east' as region, 2.0 as amount") extend {
@@ -468,7 +463,7 @@ source: private_many is orders0 extend {
       it(
          "refuses a path through a join its joined source hides, alone, so the model's other sources still build",
          async () => {
-            settings({ PERSIST_STORAGE_MODE: "on" });
+            settings({});
             const { c, plans } =
                await planOf(`##! experimental { access_modifiers }
 source: orders0 is duckdb.sql("select 1 as id, 2.0 as amount") extend {
@@ -895,6 +890,7 @@ source: child is parent extend {
          sourceID: parent.sourceID,
          sourceName: "parent",
          declaration: parentDecl,
+         mode: { tier: "same" },
          path: [],
          crossFile: {
             modelFile: "/p/a.malloy",

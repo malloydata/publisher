@@ -3,8 +3,7 @@
 
 /**
  * The query pipeline: one query against one model, served or live, with its
- * report. `Model.runQuery` and `Model.executeNotebookCell` hand their request
- * here; the model supplies what it owns through {@link ModelServingHost}.
+ * report. `Model.runQuery` hands its request here; the model supplies what it owns through {@link ModelServingHost}.
  *
  * A query runs in six stages, each a method below:
  *
@@ -20,19 +19,15 @@
  *    answer names, retried live when a stored read fails and every binding
  *    it read allows it;
  * 6. **report**: the caps, the metrics, the access record and the path report.
- *
- * A notebook cell is not routed: {@link ModelServing.runNotebookCell} governs
- * and runs the cell's own compile with the model's pinned manifest.
  */
 
+import { DUCKLAKE_CATALOG_UNAVAILABLE } from "./ducklake_catalog_unavailable";
 import {
    EMPTY_BUILD_MANIFEST,
-   Annotations,
    type GivenValue,
    MalloyError,
    type ModelDef,
    type ModelMaterializer,
-   type NamedQueryDef,
    type QueryData,
    type QueryMaterializer,
 } from "@malloydata/malloy";
@@ -52,7 +47,7 @@ import { getMaxQueryRows, getMaxResponseBytes } from "../config";
 import {
    AccessDeniedError,
    BadRequestError,
-   ConnectionError,
+   IndexSourceUnbuiltError,
    InvalidQueryRequestError,
    ModelCompilationError,
    PayloadTooLargeError,
@@ -64,8 +59,13 @@ import {
    type QueryAudit,
 } from "./access_record";
 import {
+   manifestUnderCompilerKey,
+   readsUnderCompilerKeys,
+   underCompilerKeys,
+   EMPTY_SNAPSHOT,
    pin,
    type Pinned,
+   readsByAddress,
    type Snapshot,
 } from "./materialization/domain/binding";
 import type { BuildManifest } from "./materialization/domain/types";
@@ -73,6 +73,8 @@ import {
    answeredWith,
    type Answer,
    canDegradeToLive,
+   isDestinationCatalogUnavailableError,
+   isStoredSchemaError,
    isStoredDecimalArithmeticError,
    liveFallbackAnswer,
    type Leg,
@@ -85,6 +87,19 @@ import {
    type ResultRows,
    roundBigIntegersAsLive,
 } from "./materialization/domain/live_big_integers";
+import {
+   type Float4Shape,
+   float4ColumnsByHandle,
+   float4OutputShape,
+   liveWritesFloat4AsPostgres,
+   type ResultRows as Float4ResultRows,
+   roundFloat4AsLive,
+} from "./materialization/domain/live_float4";
+import type { Binding } from "./materialization/domain/binding";
+import {
+   readPreparedQuery,
+   resolveStructRef,
+} from "./governance/ir/prepared_query";
 import type { ServedCopyServe } from "./materialization/serve/served_copy_serve";
 import type { ApiQueryPath } from "./materialization/serve/query_path";
 import {
@@ -98,22 +113,18 @@ import {
    FilterValidationError,
    injectFilterRefinement,
    type FilterDefinition,
-   type FilterParams,
 } from "./filter";
-import { modelAnnotations } from "./annotations";
-import { routeHasKey } from "./motly";
-import {
-   assertWithinModelRowLimit,
-   type QueryRowLimitSource,
-} from "./model_limits";
+import { type QueryRowLimitSource } from "./model_limits";
 import {
    isGivenBindingFailure,
    mapRunError,
    prepareAndRun,
+   preparedSQL,
    serializeWithinCaps,
    type PreparedRun,
+   type StatementUsageHook,
 } from "./query_execution";
-import { extractRunTargetSourceName } from "./query_text";
+import { responseBytes } from "./statement_usage";
 import { type CallerRegion } from "./caller_joins";
 import type { ModelQueryMetadataInput, QueryMetadata } from "./query_metadata";
 import type { GovernRequest, QueryGovernor } from "./governance/query_governor";
@@ -126,11 +137,6 @@ import {
    recordRowLevelGateDecision,
    type AuthorizeGuardField,
 } from "../authorize_metrics";
-import type {
-   CellDeclaredGivens,
-   NotebookCellRunResult,
-   RunnableNotebookCell,
-} from "./model_notebook_cell";
 import {
    compileErrorOf,
    multipleRunStatementsError,
@@ -138,6 +144,8 @@ import {
    runStatementCount,
 } from "./model_query_compile";
 import { quotedIdentifier } from "./malloy_text";
+import { simulationActive } from "./simulation";
+import { unbuiltIndexSource } from "./index_query_guard";
 import type { QueryPrivileges, QueryRequest } from "./model_query_request";
 
 type ApiSource = components["schemas"]["Source"];
@@ -226,6 +234,8 @@ export interface ModelServingHost {
    givens(): ApiGiven[] | undefined;
    /** Every table the model serves now; pinned once per query. */
    snapshot(): Snapshot;
+   /** See ModelPolicy.reportIncompatible. */
+   reportIncompatible(handles: readonly string[]): void;
    /** The model's served copy now (captured once per query). */
    servedCopy(): ServedCopyServe;
    /** The legs for one pin (`makeLegs`), around `servedCopy`. */
@@ -260,20 +270,6 @@ export interface ModelServingHost {
       connectionName: string | undefined,
       sourceName?: string,
    ): QueryMetadata | undefined;
-   // A notebook's cells.
-   notebookReaderError(): ModelCompilationError | undefined;
-   runnableNotebookCells(): RunnableNotebookCell[] | undefined;
-   assertNotebookCellOnSurface(
-      cellIndex: number,
-      runnable: { getPreparedQuery(): Promise<unknown> },
-   ): Promise<void>;
-   notebookCellDeclaredGivens(
-      cellIndex: number,
-   ): CellDeclaredGivens | undefined;
-   serializeNewSources(
-      newSources: Malloy.SourceInfo[] | undefined,
-      cellIndex: number,
-   ): string[] | undefined;
 }
 
 /** What admission settled before anything compiled. */
@@ -312,6 +308,21 @@ interface Ran {
    /** The caps the run was held to, which the result is held to too. */
    readonly maxRows: number;
    readonly maxBytes: number;
+   /**
+    * A routed answer's: what its rows, latency and cost were measured on,
+    * the table that answered or live (a simulated table, a fallback).
+    */
+   readonly measuredOn?: "table" | "live";
+   /** A routed answer's: the SQL that reads its table (`path.servedBy.tableSql`). */
+   readonly tableSql?: string;
+}
+
+/** What a routed answer's run reads, as the run stage resolved it. */
+interface RoutedRead {
+   readonly effectiveBuildManifest: BuildManifest | undefined;
+   readonly runManifest: BuildManifest | undefined;
+   readonly keyedTable: Parameters<typeof readsByAddress>[1];
+   readonly compilerKeys: Snapshot["compilerKeys"];
 }
 
 /** The query's request fields and privileges, read once. */
@@ -320,12 +331,15 @@ interface QueryContext {
    readonly request: QueryRequest;
    readonly privileges: QueryPrivileges;
    readonly startTime: number;
+   /**
+    * How the pinned tables came to be (`Snapshot.mode`), once pinned: on
+    * every metric, so a simulated table's answer is never counted as a
+    * stored one.
+    */
+   mode?: Snapshot["mode"];
 }
 
 export class ModelServing {
-   /** {@link manifestIfPersistent}'s answer for each model it was read from. */
-   private readonly persistenceFlagMemo = new WeakMap<ModelDef, boolean>();
-
    constructor(private readonly host: ModelServingHost) {}
 
    /** Run one query: pin, prepare, route, govern, run, report. */
@@ -352,6 +366,10 @@ export class ModelServing {
       )
          throw new BadRequestError("Model has no queryable entities.");
       const pinned = this.pin();
+      // Under simulation nothing real is bound anywhere on the server, so a
+      // table any query routes to is a simulated one, whatever its snapshot
+      // says: its routed SQL must never run.
+      ctx.mode = simulationActive() ? "simulated" : pinned.snapshot.mode;
       // Without rollup entries, for the persisted-view leg's variant.
       const viewManifest = this.host.withoutPreaggregateEntries(
          pinnedManifest(pinned),
@@ -367,6 +385,13 @@ export class ModelServing {
          throw this.preparationError(ctx, error);
       }
       const governed = await this.govern(ctx, admitted, prepared, answer);
+      await this.refuseUnbuiltIndexSource(ctx, {
+         pinned,
+         prepared,
+         answer,
+         governed,
+         servedCopy,
+      });
       const ran = await this.execute(ctx, {
          pinned,
          viewManifest,
@@ -375,7 +400,20 @@ export class ModelServing {
          answer,
          governed,
       });
-      return this.report(ctx, { pinned, prepared, governed, ran, servedCopy });
+      try {
+         return await this.report(ctx, {
+            pinned,
+            prepared,
+            governed,
+            ran,
+            servedCopy,
+         });
+      } finally {
+         // Emitted with the response's size in report(); here only when report
+         // threw first (a cap refused the result), so the statement still has
+         // its record.
+         ran.run.usage?.emit();
+      }
    }
 
    // ---- Stage 1: pin ----------------------------------------------------
@@ -454,8 +492,8 @@ export class ModelServing {
 
       // Restricted mode keeps untrusted text inside the model's surface: it
       // rejects `import`, raw `connection.table(...)`/`.sql(...)`, raw-SQL
-      // functions, and `##!` flags. Only author notebook cells use the
-      // unrestricted `loadQuery`.
+      // functions, and `##!` flags. Only author text, never a caller's, uses
+      // the unrestricted `loadQuery`.
       const materializer = this.host.modelMaterializer()!;
       await this.host.ensureSharedQueryModel(materializer);
       const runnable = materializer.loadRestrictedQuery(queryString);
@@ -746,6 +784,7 @@ export class ModelServing {
                sourceName,
                status: "error",
                servedFrom: servedFromOf(answer),
+               mode: ctx.mode,
             }),
          );
          // An unsupplied row-level gate given denies at prepare; the count must
@@ -795,28 +834,123 @@ export class ModelServing {
    ): Promise<void> {
       const { sourceName, queryName, query } = ctx.request;
       if (!sourceName && !queryName && query && answer.leg === "live") {
-         const compileError = await compileErrorOf(prepared.liveRunnable);
-         if (compileError && !isGivenBindingFailure(compileError)) {
-            if (admitted.boundary === "deferred") {
-               const refusal = this.host.unqueryableTextRefusal(
-                  query,
-                  compileError,
-               );
-               if (refusal) throw refusal;
-            }
-            queryExecutionHistogram().record(
-               performance.now() - ctx.startTime,
-               this.queryMetricAttributes({
-                  environment: ctx.request.queryMetadataInput?.environment,
-                  queryName,
-                  sourceName,
-                  status: "error",
-                  servedFrom: servedFromOf(answer),
-               }),
-            );
-            throw queryCompileError(compileError, query);
-         }
+         const settled = await settledCompileError(
+            prepared.liveRunnable,
+            query,
+            admitted.boundary,
+            (text, compileError) =>
+               this.host.unqueryableTextRefusal(text, compileError),
+         );
+         if (!settled) return;
+         if (settled.offSurface) throw settled.refusal;
+         queryExecutionHistogram().record(
+            performance.now() - ctx.startTime,
+            this.queryMetricAttributes({
+               environment: ctx.request.queryMetadataInput?.environment,
+               queryName,
+               sourceName,
+               status: "error",
+               servedFrom: servedFromOf(answer),
+               mode: ctx.mode,
+            }),
+         );
+         throw settled.refusal;
       }
+   }
+
+   /**
+    * An index query (`queryClass: index`) the router sent live, on a source
+    * that declares a stored table of its own with none ready, is refused
+    * (409 `INDEX_SOURCE_UNBUILT`) rather than run against the warehouse: an
+    * index query reads every distinct value of the source, a full scan of
+    * a large table (`index_query_guard.ts`).
+    *
+    * AFTER govern, so curation's and the boundary's 404s, every gate's 403
+    * and the inherited-filter guard decide first, exactly as for any other
+    * query: a caller who may not query the source never learns it has a
+    * table. The governed runnable is then prepared, which runs no SQL, so a
+    * gate given the caller did not supply denies here as the run would
+    * (`failQuery`), not after the refusal.
+    *
+    * Not refused (answered as before): a stored answer (a); a source with
+    * no declaration of its own, or any other class (d). HELD (b): a ready
+    * table IS bound and the served copy declined it (a gate it cannot keep,
+    * a column left out, past its freshness window), or a stored run failed
+    * and degraded to live; each is still answered live, pinned by
+    * `index_source_unbuilt.component.spec.ts`.
+    */
+   private async refuseUnbuiltIndexSource(
+      ctx: QueryContext,
+      args: {
+         pinned: Pinned;
+         prepared: Prepared;
+         answer: Answer;
+         governed: Governed;
+         servedCopy: ServedCopyServe;
+      },
+   ): Promise<void> {
+      const { request } = ctx;
+      if (request.queryMetadataInput?.queryClass !== "index") return;
+      const { prepared, answer, governed } = args;
+      // A simulated table does not exist: under simulation every table is
+      // unbuilt, so an index query is refused as it would be with nothing
+      // bound, whether or not it routes to one.
+      const simulated = ctx.mode === "simulated";
+      if (answer.leg !== "live" && !simulated) return;
+      const catalog = this.host
+         .servingHost(args.servedCopy)
+         .materializedTables();
+      const unbuilt = await unbuiltIndexSource({
+         runnable: prepared.liveRunnable,
+         modelDef: this.host.modelDef(),
+         pinned: simulated
+            ? pin(EMPTY_SNAPSHOT, args.pinned.asOf)
+            : args.pinned,
+         plan: catalog && {
+            plannedEntityId: (id) => catalog.planned.get(id)?.sourceEntityId,
+            refused: (id) => catalog.refused?.has(id) ?? false,
+         },
+      });
+      if (!unbuilt) return;
+      try {
+         // Binds the givens, a grafted gate's among them; no SQL runs. A
+         // routed runnable (a simulated table's) reads its tables through
+         // the answer's map and the pinned manifest.
+         await governed.runnable.getPreparedResult({
+            givens: prepared.surfaceGivens,
+            buildManifest:
+               answer.leg === "live"
+                  ? EMPTY_BUILD_MANIFEST
+                  : (pinnedManifest(args.pinned) ?? EMPTY_BUILD_MANIFEST),
+            ...(answer.leg !== "live" && answer.answer.virtualMap
+               ? { virtualMap: answer.answer.virtualMap }
+               : {}),
+         });
+      } catch (error) {
+         this.failQuery(ctx, governed, answer, error);
+      }
+      queryExecutionHistogram().record(
+         performance.now() - ctx.startTime,
+         this.queryMetricAttributes({
+            environment: request.queryMetadataInput?.environment,
+            queryName: request.queryName,
+            sourceName: request.sourceName,
+            status: "rejected",
+         }),
+      );
+      logger.info(
+         "Index query refused: its source's stored table is not ready",
+         {
+            packageName: this.host.packageName,
+            modelPath: this.host.modelPath,
+            source: unbuilt.sourceName,
+            unbuiltReason: unbuilt.unbuiltReason,
+         },
+      );
+      throw new IndexSourceUnbuiltError(
+         unbuilt.sourceName,
+         unbuilt.unbuiltReason,
+      );
    }
 
    // ---- Stage 5: run ----------------------------------------------------
@@ -845,7 +979,7 @@ export class ModelServing {
       const { prepared, governed, admitted } = args;
       let answer = args.answer;
       const buildManifest = pinnedManifest(args.pinned);
-      const effectiveBuildManifest = runManifestOf(answer, {
+      const runManifest = runManifestOf(answer, {
          pinned: buildManifest,
          withoutRollups: args.viewManifest,
          // The live compile reads no table at all: an explicit empty
@@ -854,10 +988,27 @@ export class ModelServing {
          // filters and no path report names.
          live: EMPTY_BUILD_MANIFEST,
       });
+      // A stored answer's table that Malloy files under a key not its address
+      // is read under that key, as the leg compiled it; a read of the key is
+      // a read of that table.
+      const keyed =
+         answer.leg !== "live" && !answer.runFailed
+            ? answer.answer.keyedTable
+            : undefined;
+      const keyedTable =
+         keyed && runManifest?.entries[keyed.tableId] ? keyed : undefined;
+      // As Malloy reads it: each entry also under its compiler key, and the
+      // answer's own table under its key over any sibling's.
+      const compilerKeys = args.pinned.snapshot.compilerKeys;
+      const effectiveBuildManifest = manifestUnderCompilerKey(
+         underCompilerKeys(runManifest, compilerKeys),
+         keyedTable,
+      );
       const maxRows = getMaxQueryRows();
       const maxBytes = getMaxResponseBytes();
       let executionTime = 0;
       let run: PreparedRun;
+      let tableSql: string | undefined;
       // The manifest entries the run that answers reads (recordingManifest).
       const runRead = new Set<string>();
       // Prepare yields the connection name, so its metadata layer resolves
@@ -876,6 +1027,23 @@ export class ModelServing {
                governed.compiledSource ?? admitted.earlySource,
             ),
       };
+      // A simulated table does not exist: the routed SQL never runs.
+      if (answer.leg !== "live" && ctx.mode === "simulated") {
+         return this.answerSimulated(ctx, {
+            governed,
+            prepared,
+            answer,
+            read: {
+               effectiveBuildManifest,
+               runManifest,
+               keyedTable,
+               compilerKeys,
+            },
+            runOptions,
+            maxRows,
+            maxBytes,
+         });
+      }
       try {
          // Passed whether or not the query routes. A served answer reads this
          // model's given surface, and the givens MUST be passed: a stored
@@ -896,20 +1064,40 @@ export class ModelServing {
          );
          // AFTER run(), so it includes the warehouse round trip.
          executionTime = performance.now() - ctx.startTime;
-         answer = answeredWith(answer, runRead);
+         if (answer.leg !== "live") tableSql = run.result.sql;
+         answer = answeredWith(
+            answer,
+            readsUnderCompilerKeys(
+               readsByAddress(runRead, keyedTable),
+               runManifest,
+               compilerKeys,
+            ),
+         );
       } catch (error) {
          // `freshnessFallback=live` marks the tier as an optimisation, not a
          // dependency, so a store failing UNDER a routed query degrades to
          // live. Deliberately narrow:
-         //  - only when the query actually routed to storage;
+         //  - only when the query read a stored table (a virtual map, or a
+         //    database rollup through the build manifest);
          //  - only per `bindingsAllowDegradeToLive` over the bindings that
          //    produced THIS shape (a sibling source must not decide);
          //  - or for DECIMAL arithmetic past 38 digits, whatever the policy
          //    (`isStoredDecimalArithmeticError`): the table is right;
+         //  - or for a destination catalog the worker lost, whatever the
+         //    policy (`isDestinationCatalogUnavailableError`);
          //  - never for a client error (bad given) or an abort;
          //  - the retry re-supplies the REAL givens, or the live source could
          //    serve unfiltered rows.
          const failed = answer;
+         // A stored table that no longer holds what the query reads: fail it
+         // closed, and have its package read and bind its tables again
+         // (the drift handler's failed-read trigger).
+         if (answer.leg !== "live" && isStoredSchemaError(error)) {
+            this.host.reportIncompatible([
+               ...(answer.answer.tablesRead ?? []).map((b) => b.virtualHandle),
+               ...answer.databaseRead,
+            ]);
+         }
          if (
             !canDegradeToLive(failed, error, {
                hasLiveRunnable: !!prepared.liveRunnable,
@@ -921,9 +1109,14 @@ export class ModelServing {
          logger.warn(
             isStoredDecimalArithmeticError(error)
                ? "Storage-served query's DECIMAL arithmetic exceeded 38 digits; falling back to live"
-               : "Storage-served query failed at run time; falling back to live (freshnessFallback=live)",
+               : isDestinationCatalogUnavailableError(error)
+                 ? "Storage-served query found its destination catalog unavailable; falling back to live"
+                 : "Storage-served query failed at run time; falling back to live (freshnessFallback=live)",
             {
                modelPath: this.host.modelPath,
+               ...(isDestinationCatalogUnavailableError(error)
+                  ? { code: DUCKLAKE_CATALOG_UNAVAILABLE }
+                  : {}),
                error: error instanceof Error ? error.message : String(error),
             },
          );
@@ -946,9 +1139,98 @@ export class ModelServing {
          executionTime = performance.now() - ctx.startTime;
       }
       if (answer.leg !== "live" && !answer.runFailed) {
-         await roundStoredAnswerAsLive(run.result, prepared.liveRunnable);
+         try {
+            await roundStoredAnswerAsLive(run.result, prepared.liveRunnable, {
+               runnable: governed.runnable,
+               bindings: answer.answer.shapeBindings,
+            });
+         } catch (error) {
+            // The statement ran: its record goes out, without a response.
+            run.usage?.emit();
+            throw error;
+         }
       }
-      return { run, answer, executionTime, maxRows, maxBytes };
+      return {
+         run,
+         answer,
+         executionTime,
+         maxRows,
+         maxBytes,
+         ...(answer.leg !== "live"
+            ? { measuredOn: answer.runFailed ? "live" : "table" }
+            : {}),
+         ...(answer.leg !== "live" && !answer.runFailed && tableSql
+            ? { tableSql }
+            : {}),
+      };
+   }
+
+   /**
+    * A query routed to a simulated table (simulated materialization): the
+    * table was never created, so the routed SQL is prepared, never run, for
+    * the path report's `tableSql` and for which tables it reads, and the
+    * rows come from {@link retryLive}, re-governed on the author's scope as
+    * live is. Not a failure: no drift report, no warning, no failure metric,
+    * and the answer stays the routed one, so `servedFrom` and the path
+    * report name the table that would have answered, with `measuredOn:
+    * live`. The rows are live rows, so they are not rounded as a stored
+    * answer's are.
+    */
+   private async answerSimulated(
+      ctx: QueryContext,
+      args: {
+         governed: Governed;
+         prepared: Prepared;
+         answer: Exclude<Answer, { leg: "live" }>;
+         read: RoutedRead;
+         runOptions: Parameters<typeof prepareAndRun>[2];
+         maxRows: number;
+         maxBytes: number;
+      },
+   ): Promise<Ran> {
+      const { governed, prepared, read } = args;
+      const runRead = new Set<string>();
+      let tableSql: string | undefined;
+      try {
+         tableSql = await preparedSQL(governed.runnable, {
+            givens: prepared.surfaceGivens,
+            buildManifest: recordingManifest(
+               read.effectiveBuildManifest,
+               runRead,
+            ),
+            virtualMap: args.answer.answer.virtualMap,
+         });
+      } catch (error) {
+         // The rows come from live either way, governed there.
+         logger.debug("A simulated table's SQL could not be prepared", {
+            modelPath: this.host.modelPath,
+            error: error instanceof Error ? error.message : String(error),
+         });
+      }
+      const answer = answeredWith(
+         args.answer,
+         readsUnderCompilerKeys(
+            readsByAddress(runRead, read.keyedTable),
+            read.runManifest,
+            read.compilerKeys,
+         ),
+      );
+      const retried = await this.retryLive(
+         ctx,
+         governed,
+         prepared,
+         answer,
+         args.runOptions,
+      );
+      return {
+         run: retried.run,
+         answer,
+         executionTime: performance.now() - ctx.startTime,
+         maxRows: args.maxRows,
+         maxBytes: args.maxBytes,
+         measuredOn: "live",
+         ...(tableSql ? { tableSql } : {}),
+      };
    }
 
    /**
@@ -1029,6 +1311,7 @@ export class ModelServing {
             sourceName,
             status: "error",
             servedFrom: servedFromOf(answer),
+            mode: ctx.mode,
          }),
       );
 
@@ -1046,9 +1329,7 @@ export class ModelServing {
          modelPath: this.host.modelPath,
          failurePrefix: "Query execution failed",
          subject: governed.compiledSource ?? sourceName ?? undefined,
-         // A connection-classified failure (exhausted pool) keeps its own
-         // status rather than reading as a bad query.
-         passThrough: [ConnectionError],
+         passThrough: [],
          logFailure: (errorMessage) =>
             logger.error("Query execution error", {
                error: err,
@@ -1106,13 +1387,25 @@ export class ModelServing {
       // 413), not OOM prevention; the row cap is. Known gap: MCP's own
       // envelope (mcp/query_envelope.ts) re-stringifies the compact rows
       // unguarded.
-      const { wrapped: wrappedResult, serialized: serializedResult } =
-         serializeWithinCaps(queryResults, {
+      // A wrap failure is mapped as a run failure is (error metric, status);
+      // a cap's 413 keeps its own answer.
+      let serializedWithinCaps: ReturnType<typeof serializeWithinCaps>;
+      try {
+         serializedWithinCaps = serializeWithinCaps(queryResults, {
             maxRows: ran.maxRows,
             maxBytes: ran.maxBytes,
             source: "model_query",
             compact: (request.responseShape ?? "full") === "compact",
          });
+      } catch (err) {
+         if (err instanceof PayloadTooLargeError) throw err;
+         return this.failQuery(ctx, governed, answer, err);
+      }
+      const { wrapped: wrappedResult, serialized: serializedResult } =
+         serializedWithinCaps;
+      // Emitted with this size just before report() returns, once nothing left
+      // can fail the answer; runQuery's finally covers every earlier throw.
+      const servedBytes = responseBytes(serializedResult);
       const metricAttributes = this.queryMetricAttributes({
          environment: queryMetadataInput?.environment,
          queryName,
@@ -1120,6 +1413,8 @@ export class ModelServing {
          status: "success",
          connection: queryResults.connectionName,
          servedFrom: servedFromOf(answer),
+         mode: ctx.mode,
+         measuredOn: ran.measuredOn,
       });
       queryExecutionHistogram().record(executionTime, metricAttributes);
       // Only when reported, so the counter is absent rather than a false zero.
@@ -1172,8 +1467,10 @@ export class ModelServing {
                : {}),
          },
       );
+      if (path) path.servedBy = this.servedByWithMode(path.servedBy, ctx, ran);
       const servedFrom = servedFromOf(answer);
       audit.servedFrom = servedFrom ?? null;
+      if (servedFrom && ctx.mode === "simulated") audit.mode = "simulated";
       audit.executionTimeMs = Math.round(executionTime);
       if (queryCostBytes !== undefined) audit.scannedBytes = queryCostBytes;
       const recordedPath = path ? accessPathOf(path) : undefined;
@@ -1181,6 +1478,7 @@ export class ModelServing {
       // No report at all (it could not be assembled), as against a report
       // that says live with nothing considered, which records no `path`.
       if (!path) audit.pathUnavailable = true;
+      ran.run.usage?.emit(servedBytes);
       return {
          result: wrappedResult,
          serializedResult,
@@ -1205,6 +1503,26 @@ export class ModelServing {
       };
    }
 
+   /**
+    * `servedBy` with how the table that answered came to be (`mode`), what
+    * the answer was measured on, and the SQL that reads the table: absent
+    * for a live answer.
+    */
+   private servedByWithMode(
+      servedBy: ApiQueryPath["servedBy"],
+      ctx: QueryContext,
+      ran: Ran,
+   ): ApiQueryPath["servedBy"] {
+      if (servedBy.kind === "live") return servedBy;
+      const mode = ctx.mode;
+      return {
+         ...servedBy,
+         ...(mode ? { mode } : {}),
+         ...(ran.measuredOn ? { measuredOn: ran.measuredOn } : {}),
+         ...(ran.tableSql ? { tableSql: ran.tableSql } : {}),
+      };
+   }
+
    private queryMetricAttributes(args: {
       environment?: string;
       queryName?: string;
@@ -1213,6 +1531,10 @@ export class ModelServing {
       status: "success" | "error" | "rejected";
       connection?: string;
       servedFrom?: ServedFrom;
+      /** How the package's tables came to be, once pinned. */
+      mode?: Snapshot["mode"];
+      /** A routed answer's: what it was measured on. */
+      measuredOn?: Ran["measuredOn"];
    }): Record<string, string | number | undefined> {
       return {
          "malloy.model.path": this.host.modelPath,
@@ -1226,8 +1548,18 @@ export class ModelServing {
          ...(args.connection
             ? { "malloy.model.query.connection": args.connection }
             : {}),
-         ...(args.servedFrom
+         // A simulated table's answer is never a stored hit: its rows came
+         // from live, so it carries no `served_from`, only its mode.
+         ...(args.servedFrom && args.mode !== "simulated"
             ? { "malloy.model.query.served_from": args.servedFrom }
+            : {}),
+         // Only beside a stored answer: a simulated table's is never a
+         // stored hit.
+         ...(args.servedFrom && args.mode
+            ? { "malloy.materialization.mode": args.mode }
+            : {}),
+         ...(args.servedFrom && args.measuredOn
+            ? { "malloy.model.query.measured_on": args.measuredOn }
             : {}),
       };
    }
@@ -1240,7 +1572,6 @@ export class ModelServing {
     * in environment.ts). But a grafted gate's givens bind in the same
     * prepare, before any SQL runs, and Malloy's message names the missing
     * one, which `docs/authorize.md` promises a denied caller never sees.
-    * Shared by the query path and a notebook cell.
     */
    private unboundGateGivenDenial(
       err: unknown,
@@ -1265,425 +1596,47 @@ export class ModelServing {
       }
       return denial;
    }
-
-   // ---- A notebook cell -------------------------------------------------
-
-   /** Run one notebook cell: governed and run on its own compile, not routed. */
-   async runNotebookCell(
-      audit: QueryAudit,
-      cellIndex: number,
-      filterParams: FilterParams | undefined,
-      bypassFilters: boolean | undefined,
-      givens: Record<string, GivenValue> | undefined,
-      abortSignal: AbortSignal | undefined,
-      queryMetadataInput: ModelQueryMetadataInput | undefined,
-   ): Promise<NotebookCellRunResult> {
-      const compilationError = this.host.compilationError();
-      if (compilationError) {
-         throw compilationError;
-      }
-      const readerError = this.host.notebookReaderError();
-      if (readerError) throw readerError;
-
-      const cells = this.host.runnableNotebookCells();
-      if (!cells) {
-         throw new BadRequestError("No notebook cells available");
-      }
-
-      if (cellIndex < 0 || cellIndex >= cells.length) {
-         throw new BadRequestError(
-            `Cell index ${cellIndex} out of range (0-${cells.length - 1})`,
-         );
-      }
-
-      const cell = cells[cellIndex];
-
-      if (cell.type === "markdown") {
-         return {
-            type: cell.type,
-            kind: cell.kind,
-            text: cell.text,
-         };
-      }
-
-      let ran: { queryName: string | undefined; result: string | undefined } = {
-         queryName: undefined,
-         result: undefined,
-      };
-
-      if (cell.runnable) {
-         // The package surface first (a hidden gated source must 404, not 403)
-         // and outside the try (whose catch would turn the 404 into a 400).
-         await this.host.assertNotebookCellOnSurface(cellIndex, cell.runnable);
-         try {
-            ran = await this.runCellQuery(
-               audit,
-               cell,
-               cell.runnable,
-               cellIndex,
-               {
-                  filterParams,
-                  bypassFilters,
-                  givens,
-                  abortSignal,
-                  queryMetadataInput,
-               },
-            );
-         } catch (error) {
-            // The gate runs inside this try; keep its 403 from becoming a 400.
-            if (error instanceof AccessDeniedError) {
-               throw error;
-            }
-            if (error instanceof FilterValidationError) {
-               throw new BadRequestError(error.message);
-            }
-            // Same error mapping as runQuery.
-            mapRunError(error, {
-               packageName: this.host.packageName,
-               modelPath: this.host.modelPath,
-               failurePrefix: "Cell execution failed",
-               // Keep the 413.
-               passThrough: [PayloadTooLargeError],
-               benignMessage: "Model has no queries.",
-               logFailure: (errorMessage) =>
-                  logger.error("Error message: ", errorMessage),
-            });
-            return {
-               type: "code",
-               kind: cell.kind,
-               text: cell.text,
-               markdown: cell.markdown,
-               proseLines: cell.proseLines,
-               codeLine: cell.codeLine,
-               caption: cell.caption,
-            };
-         }
-      }
-
-      return {
-         type: cell.type,
-         kind: cell.kind,
-         text: cell.text,
-         markdown: cell.markdown,
-         proseLines: cell.proseLines,
-         codeLine: cell.codeLine,
-         caption: cell.caption,
-         queryName: ran.queryName,
-         result: ran.result,
-         newSources: this.host.serializeNewSources(cell.newSources, cellIndex),
-      };
-   }
-
-   /** A code cell's query: refined, governed, run, recorded and capped. */
-   private async runCellQuery(
-      audit: QueryAudit,
-      cell: RunnableNotebookCell,
-      cellQuery: QueryMaterializer,
-      cellIndex: number,
-      opts: {
-         filterParams: FilterParams | undefined;
-         bypassFilters: boolean | undefined;
-         givens: Record<string, GivenValue> | undefined;
-         abortSignal: AbortSignal | undefined;
-         queryMetadataInput: ModelQueryMetadataInput | undefined;
-      },
-   ): Promise<{ queryName: string | undefined; result: string | undefined }> {
-      const { givens } = opts;
-      const governor = this.host.governor;
-      const {
-         runnable: cellGoverned,
-         decision: cellDecision,
-         readGivenNames: cellReadGivenNames,
-      } = await this.governCell(audit, cell, cellQuery, cellIndex, opts);
-      const runnableToExecute = cellGoverned;
-      // After the gate, as on the query path; before prepare.
-      this.host.assertFilterGivens(givens);
-
-      const cellMaxRows = getMaxQueryRows();
-      const cellMaxBytes = getMaxResponseBytes();
-      // The freshness-filtered manifest minus rollups (a notebook has no
-      // companion), and none for a cell whose model lacks the
-      // persistence flag (see manifestIfPersistent).
-      const buildManifest = this.manifestIfPersistent(
-         this.host.withoutPreaggregateEntries(pinnedManifest(this.pin())),
-         cell.modelDef ?? this.host.modelDef(),
-      );
-      // See filterGivensToModelSurface.
-      const cellSurfaceGivens = governor.filterGivensToModelSurface(
-         givens,
-         cellReadGivenNames,
-         this.host.notebookCellDeclaredGivens(cellIndex),
-      );
-      const cellRunnable = cellGoverned;
-      const { result } = await prepareAndRun(
-         cellRunnable,
-         { givens: cellSurfaceGivens, buildManifest },
-         {
-            abortSignal: opts.abortSignal,
-            maxRows: cellMaxRows,
-            usage: statementUsage(
-               opts.queryMetadataInput,
-               this.host.packageName,
-            ),
-            queryMetadata: async (connectionName) => {
-               // The compiled run target, as in runQuery.
-               const cellCompiledSource =
-                  await governor.resolveAuthorizeSourceFromRunnable(
-                     cellRunnable,
-                  );
-               return this.host.resolveQueryMetadata(
-                  opts.queryMetadataInput,
-                  connectionName,
-                  cellCompiledSource ?? extractRunTargetSourceName(cell.text),
-               );
-            },
-         },
-      ).catch(async (err: unknown) => {
-         // As on the query path: an unsupplied gate given fails the prepare,
-         // before any SQL runs, and answers the opaque 403.
-         if (!isGivenBindingFailure(err)) throw err;
-         const label =
-            (await governor
-               .resolveAuthorizeSourceFromRunnable(cellRunnable)
-               .catch(() => undefined)) ??
-            extractRunTargetSourceName(cell.text) ??
-            "unknown";
-         throw (
-            this.unboundGateGivenDenial(err, cellRunnable, givens, label) ?? err
-         );
-      });
-      const query = (await runnableToExecute.getPreparedQuery())._query;
-      const queryName = (query as NamedQueryDef).as || query.name;
-      try {
-         audit.summary = await summarizeQueryAccess({
-            runnable: cellRunnable,
-            modelDef: this.host.modelDef(),
-            enforced: cellDecision.enforced,
-            apiSources: this.host.sources(),
-            modelGivens: this.host.givens(),
-            source:
-               (await governor.resolveAuthorizeSourceFromRunnable(
-                  cellRunnable,
-               )) ?? extractRunTargetSourceName(cell.text),
-            givens,
-            bypassAuthorize: false,
-            grafts: cellDecision.grafts,
-            rowCount: result?.totalRows ?? 0,
-         });
-      } catch (err) {
-         logger.debug("Access summary unavailable", {
-            modelPath: this.host.modelPath,
-            error: (err as Error).message,
-         });
-      }
-      // As in runQuery: only when reported, absent is not zero.
-      const cellScannedBytes = result?.runStats?.queryCostBytes;
-      if (cellScannedBytes !== undefined) {
-         audit.scannedBytes = cellScannedBytes;
-      }
-      // As in runQuery.
-      if (
-         result?._queryResult &&
-         result.totalRows === 0 &&
-         cellDecision.grafts.length > 0
-      ) {
-         recordRowLevelGateDecision("empty_after_filter");
-      }
-      // Same caps and ordering as runQuery.
-      let queryResult: string | undefined = undefined;
-      if (result?._queryResult) {
-         if (this.host.modelInfo()) {
-            queryResult = serializeWithinCaps(result, {
-               maxRows: cellMaxRows,
-               maxBytes: cellMaxBytes,
-               source: "notebook_cell",
-            }).serialized;
-         } else {
-            assertWithinModelRowLimit(
-               result.totalRows,
-               cellMaxRows,
-               "notebook_cell",
-            );
-         }
-      }
-      return { queryName, result: queryResult };
-   }
-
-   /**
-    * A code cell refined by its `#(filter)`s and governed. The AUTHORITATIVE
-    * governance runs on the runnable that actually executes (after
-    * refinement, so the graft composes with the `#(filter)` refinement
-    * instead of dropping it). Cells are author-curated, so the recompile uses
-    * `loadQuery`, not `loadRestrictedQuery`. The boundary was settled before
-    * (`assertNotebookCellOnSurface`), and a cell has no caller text. What
-    * governance returns is the only thing this cell may run.
-    */
-   private async governCell(
-      audit: QueryAudit,
-      cell: RunnableNotebookCell,
-      cellQuery: QueryMaterializer,
-      cellIndex: number,
-      opts: {
-         filterParams: FilterParams | undefined;
-         bypassFilters: boolean | undefined;
-         givens: Record<string, GivenValue> | undefined;
-      },
-   ): Promise<{
-      runnable: GovernedRunnable;
-      decision: Awaited<ReturnType<QueryGovernor["govern"]>>["decision"];
-      readGivenNames: Awaited<
-         ReturnType<QueryGovernor["givenNamesReadByQuery"]>
-      >;
-   }> {
-      const { filterParams, bypassFilters, givens } = opts;
-      const governor = this.host.governor;
-      let runnableToExecute = cellQuery;
-      // The text the executing runnable was built from, updated if a
-      // `#(filter)` refinement rebuilds it.
-      let textToExecute = cell.text;
-
-      // See `resolveNotebookCellGraftScope`.
-      const { graftScope, usesOwnScope } =
-         await governor.resolveNotebookCellGraftScope(cellIndex, cellQuery);
-      if (!graftScope) {
-         // Lets an operator tell "nowhere to attach a graft" from "the
-         // gate's condition failed" behind the same 403.
-         logger.debug(
-            "Notebook cell has no graft scope to attach a row-level gate against (no earlier code cell, and this cell has no compiled model of its own)",
-            { modelPath: this.host.modelPath, cellIndex },
-         );
-      }
-
-      // Whether a `#(filter)` refinement will rebuild the runnable,
-      // computed up front (no compile) to decide the pre-refinement gate.
-      const effectiveSource =
-         !bypassFilters && cell.modelMaterializer
-            ? extractRunTargetSourceName(cell.text)
-            : undefined;
-      const cellFilters = effectiveSource
-         ? this.host.getFilters(effectiveSource)
-         : [];
-
-      // Pre-refinement gate on the UNREFINED runnable, so a denied
-      // caller gets the 403 rather than a 400 from a broken refinement
-      // or bad `filterParams` (`buildFilterClause` throws, so this runs
-      // before it). Row-level gates are deferred to the authoritative
-      // bind below. Skipped with no refinement: the bind would see the
-      // same runnable.
-      if (cell.modelMaterializer && cellFilters.length > 0) {
-         await governor.oracle.beforeCellRefinement(
-            cellQuery,
-            givens ?? {},
-            graftScope,
-         );
-      }
-
-      const filterClause =
-         cellFilters.length > 0
-            ? buildFilterClause(cellFilters, filterParams ?? {})
-            : undefined;
-
-      if (filterClause && cell.modelMaterializer) {
-         textToExecute = injectFilterRefinement(cell.text, filterClause);
-         runnableToExecute = cell.modelMaterializer.loadQuery(textToExecute);
-         // The same fail-closed `#(filter)` bind check as
-         // `runQuery`, over the injected filters only.
-         const injectedCellFilters = cellFilters.filter((f) =>
-            filterHasValue(f, filterParams ?? {}),
-         );
-         if (injectedCellFilters.length > 0 && effectiveSource) {
-            // Prepare first so a compile failure surfaces as itself,
-            // not as the bind check's fail-closed 403.
-            await runnableToExecute.getPreparedQuery();
-            await governor.assertFilterAnnotationsBindToDeclaringSource(
-               runnableToExecute,
-               effectiveSource,
-               injectedCellFilters,
-            );
-         }
-      }
-
-      // Read before the bind below grafts gates onto the runnable.
-      const cellReadGivenNames = await governor.givenNamesReadByQuery(
-         runnableToExecute,
-         givens,
-      );
-
-      const textForRecompile = textToExecute;
-      // Own scope: graft the compiled queryDef (read off
-      // `runnableToExecute`, so the refinement survives) with its
-      // paired proof; see `ownScopeQueryDefBinder`.
-      const ownScopeBinder =
-         cell.modelMaterializer && usesOwnScope
-            ? governor.ownScopeQueryDefBinder(
-                 (
-                    (await runnableToExecute.getPreparedQuery()) as {
-                       _query: unknown;
-                    }
-                 )._query,
-                 graftScope!,
-              )
-            : undefined;
-      const { runnable, decision } = await governor.govern(
-         governRequestOf({
-            givens,
-            ceiling: {
-               audit,
-               source: async (governed) =>
-                  (await governor.resolveAuthorizeSourceFromRunnable(
-                     governed,
-                  )) ?? extractRunTargetSourceName(cell.text),
-            },
-            // No materializer to recompile against: a row-level gate denies.
-            graft: cell.modelMaterializer
-               ? {
-                    recompile: ownScopeBinder
-                       ? ownScopeBinder.recompile
-                       : (mm: ModelMaterializer) =>
-                            mm.loadQuery(textForRecompile),
-                    proveGraft: ownScopeBinder?.prove,
-                    graftScope,
-                 }
-               : undefined,
-         }),
-         { runnable: runnableToExecute },
-      );
-      return { runnable, decision, readGivenNames: cellReadGivenNames };
-   }
-
-   /**
-    * `manifest`, or nothing when `modelDef` lacks `##! experimental.persistence`.
-    * For a legacy `.malloynb` cell, the one run left that compiles the
-    * author's own model with the build manifest: each cell's imports decide
-    * its flag, and Malloy refuses a non-empty manifest on a model without it,
-    * so a table bound for another model would fail every such cell. A model
-    * without the flag has no persisted source for Malloy to substitute, so
-    * nothing it reads is lost. Presence only, decided as Malloy decides it.
-    * (The query path's form of this, guard 2, retired with 6g: its live
-    * compile takes no manifest.)
-    */
-   private manifestIfPersistent(
-      manifest: BuildManifest | undefined,
-      modelDef: ModelDef | undefined,
-   ): BuildManifest | undefined {
-      if (!manifest || !modelDef) return undefined;
-      let persistent = this.persistenceFlagMemo.get(modelDef);
-      if (persistent === undefined) {
-         persistent = routeHasKey(
-            new Annotations(modelAnnotations(modelDef)),
-            "!",
-            "experimental",
-            "persistence",
-         );
-         this.persistenceFlagMemo.set(modelDef, persistent);
-      }
-      return persistent ? manifest : undefined;
-   }
 }
 
 /** The pinned build manifest, or undefined when nothing database is bound. */
 function pinnedManifest(pinned: Pinned): BuildManifest | undefined {
    return pinned.hasEntries ? pinned.compilerManifest : undefined;
+}
+
+/**
+ * How ad-hoc caller `query`, compiled as `runnable`, is answered when it does
+ * not compile: the boundary's 404 when the boundary deferred and a source the
+ * text names is not queryable (`offSurface`), otherwise the compiler's
+ * problems as a 400. Undefined when it compiles, or when the failure is an
+ * unbound given, which the run path answers. The query route's settling
+ * (`ModelServing.settleCompileError`), shared with the load-time `.malloynb`
+ * cell check (`Model.consoleCellRefusal`) so the two cannot settle apart.
+ */
+export async function settledCompileError(
+   runnable: { getPreparedQuery(): Promise<unknown> },
+   query: string,
+   boundary: "cleared" | "deferred",
+   unqueryableTextRefusal: (
+      query: string,
+      compileError: MalloyError,
+   ) => Error | undefined,
+): Promise<
+   | { refusal: Error; compileError: MalloyError; offSurface: boolean }
+   | undefined
+> {
+   const compileError = await compileErrorOf(runnable);
+   if (!compileError || isGivenBindingFailure(compileError)) return undefined;
+   const unqueryable =
+      boundary === "deferred"
+         ? unqueryableTextRefusal(query, compileError)
+         : undefined;
+   return unqueryable
+      ? { refusal: unqueryable, compileError, offSurface: true }
+      : {
+           refusal: queryCompileError(compileError, query),
+           compileError,
+           offSurface: false,
+        };
 }
 
 /**
@@ -1720,34 +1673,24 @@ function assertNoCallerAnnotations(request: QueryRequest): void {
 function statementUsage(
    input: ModelQueryMetadataInput | undefined,
    packageName: string,
-):
-   | {
-        metered: (connectionName: string) => boolean;
-        environment: string;
-        package: string;
-     }
-   | undefined {
-   if (!input?.meteredConnection || !input.environment) return undefined;
+): StatementUsageHook | undefined {
+   if (!input?.meteredSource || !input.environment) return undefined;
    return {
-      metered: input.meteredConnection,
+      source: input.meteredSource,
       environment: input.environment,
       package: packageName,
    };
 }
 
 /**
- * The one request `govern()` judges, for a routed query and a notebook cell
- * alike: the caller's givens, the ceiling over the audit, and how a graft
- * recompiles on the scope it lands on. A subject with nothing to recompile
- * gives up the bypass, so a row-level gate denies; a query adds its boundary,
+ * The one request `govern()` judges: the caller's givens, the ceiling over the audit, and how a graft
+ * recompiles on the scope it lands on; a query adds its boundary,
  * its caller's text and region, and whether it was routed past a gate.
  */
 function governRequestOf(r: {
    givens: GovernRequest["givens"];
    ceiling: NonNullable<GovernRequest["ceiling"]>;
-   graft:
-      | Pick<GovernRequest, "recompile" | "proveGraft" | "graftScope">
-      | undefined;
+   graft: Pick<GovernRequest, "recompile" | "graftScope">;
    query?: Pick<
       GovernRequest,
       | "bypassAuthorize"
@@ -1761,21 +1704,28 @@ function governRequestOf(r: {
    return {
       givens: r.givens,
       ...r.query,
-      // Last, so nothing a query passes can lift the fail-closed default.
-      ...(r.graft ?? { bypassAuthorize: false }),
+      // Last, so nothing a query passes can replace how the graft recompiles.
+      ...r.graft,
       ceiling: r.ceiling,
    };
 }
 
 /**
- * A stored answer's big integers rounded as live rounds them, when the
- * query's live dialect is Postgres, the one whose rounding is measured
- * (`liveRoundsBigIntegersAsPostgres`). A live compile that cannot say its
- * dialect leaves the answer as it ran.
+ * A stored answer's values written as live writes them, when the query's
+ * live dialect is Postgres: its big integers rounded as live rounds them
+ * (`liveRoundsBigIntegersAsPostgres`), and the float4 values a `storage=`
+ * table holds written as live's JSON stage writes a float4
+ * (`liveWritesFloat4AsPostgres`). A live compile that cannot say its dialect
+ * leaves the answer as it ran, and so does a served compile whose IR cannot
+ * be read.
  */
 async function roundStoredAnswerAsLive(
    result: PreparedRun["result"],
    liveRunnable: QueryMaterializer,
+   served: {
+      runnable: QueryMaterializer;
+      bindings: readonly Binding[];
+   },
 ): Promise<void> {
    let dialect: string;
    try {
@@ -1783,6 +1733,26 @@ async function roundStoredAnswerAsLive(
    } catch {
       return;
    }
-   if (!liveRoundsBigIntegersAsPostgres(dialect)) return;
-   roundBigIntegersAsLive(result as unknown as ResultRows);
+   if (liveRoundsBigIntegersAsPostgres(dialect)) {
+      roundBigIntegersAsLive(result as unknown as ResultRows);
+   }
+   if (!liveWritesFloat4AsPostgres(dialect)) return;
+   const float4 = float4ColumnsByHandle(served.bindings);
+   if (float4.size === 0) return;
+   let shape: Float4Shape;
+   try {
+      const view = await readPreparedQuery(served.runnable);
+      const live = await readPreparedQuery(liveRunnable);
+      shape = float4OutputShape(
+         {
+            query: view.query,
+            root: resolveStructRef(view.structRef, view.modelDef),
+            liveQuery: live.query,
+         },
+         float4,
+      );
+   } catch {
+      return;
+   }
+   roundFloat4AsLive(result as unknown as Float4ResultRows, shape);
 }

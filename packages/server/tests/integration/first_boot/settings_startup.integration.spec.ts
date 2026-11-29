@@ -49,8 +49,7 @@ describe("settings at startup", () => {
 
    it("binds the ports the flags name, over their variables", async () => {
       const flagPort = await getFreePort();
-      let flagMcpPort = await getFreePort();
-      while (flagMcpPort === flagPort) flagMcpPort = await getFreePort();
+      const flagMcpPort = await getFreePort();
       server = await spawnServer({
          args: ["--port", String(flagPort), "--mcp_port", String(flagMcpPort)],
          // "Settings given" is info, whatever LOG_LEVEL the shell exports.
@@ -130,6 +129,45 @@ describe("settings at startup", () => {
          'rateLimit from PUBLISHER_RATE_LIMIT: expected an integer of at least 0, got "abc"',
       );
       expect(stderr).not.toContain("SettingError:");
+   });
+
+   it("refuses simulated materialization with no watched environment, one that does not load, or frozen, never reporting ready", async () => {
+      for (const [env, why] of [
+         [
+            { PUBLISHER_MATERIALIZE_SIMULATE: "true" },
+            "no environment is watched",
+         ],
+         [
+            {
+               PUBLISHER_MATERIALIZE_SIMULATE: "true",
+               PUBLISHER_WATCH_ENVIRONMENTS: "examples",
+               PUBLISHER_FROZEN_CONFIG: "true",
+            },
+            "frozenConfig is true",
+         ],
+         [
+            {
+               PUBLISHER_MATERIALIZE_SIMULATE: "true",
+               PUBLISHER_WATCH_ENVIRONMENTS: "no_such_environment",
+            },
+            "did not load",
+         ],
+      ] as const) {
+         server = await spawnServer({ env });
+         expect(await server.waitForExit()).not.toBe(0);
+         expect(
+            await pollUntil(
+               () => server!.stderr().includes("PUBLISHER_INIT_FAILED"),
+               10_000,
+            ),
+         ).toBe(true);
+         const stderr = server.stderr();
+         expect(stderr).toContain(why);
+         expect(stderr).toContain("--no-materialize-simulate");
+         expect(stderr).not.toContain("PUBLISHER_READY");
+         await server.stop();
+         server = undefined;
+      }
    });
 });
 

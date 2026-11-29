@@ -18,6 +18,7 @@ import {
    DROP_OCCASIONS,
    KEY_CHECK_KINDS,
    KEY_CHECK_OUTCOMES,
+   recordQueryWalk,
    recordAnnotationFindings,
    recordAttributionSkipped,
    recordAutoLoadOutcome,
@@ -28,28 +29,31 @@ import {
    recordBuildReadBytes,
    recordDuplicateTargetSkipped,
    recordIncrementalStep,
+   recordContractCapture,
+   recordIncompatibleDetected,
    recordKeyCheck,
+   recordBindRenamedEntries,
    recordManifestBindDegraded,
    recordQueryRoute,
    recordQueryRouteDuration,
    recordScheduledFire,
    recordSharedAddressInstructions,
-   recordStaleUpstreamEntry,
+   recordUpstreamReadUnchecked,
    recordStoredColumnTypeMismatch,
    recordTableCollision,
+   recordNotRerooted,
    recordStorageTableRetained,
    recordChainedStorageBuild,
    recordConnectionDigestSkipped,
    recordDropTables,
    recordEligibilityRefused,
    recordMaterializationRun,
-   recordStoredTypeFallback,
+   recordBuildColumnsLeftOut,
    recordManifestBind,
    recordSourceBound,
    recordServedCopyOutcome,
    recordSourceDeclined,
    ROUTE_LEGS,
-   routeLegOf,
    ROUTE_OUTCOMES,
    ROUTE_REASONS,
    BIND_SCOPES,
@@ -237,7 +241,7 @@ describe("materialization_metrics", () => {
          "failed",
          "cancelled",
       ]);
-      expect(INCREMENTAL_STEP_REASONS).toHaveLength(14);
+      expect(INCREMENTAL_STEP_REASONS).toHaveLength(19);
 
       // build_total: failure_class is none for the four other outcomes, and
       // one of the four failure classes when failed: 6 x 2 x (4 + 4) = 96.
@@ -302,7 +306,7 @@ describe("materialization_metrics", () => {
             { outcome: "success", tier: "storage", occasion: "delete" },
          ),
       ).toBe(1);
-      expect(DROP_OCCASIONS).toEqual(["delete", "reclaim"]);
+      expect(DROP_OCCASIONS).toEqual(["delete", "reclaim", "caller"]);
       expect(
          await harness.collectCounter(
             "publisher_materialization_connection_digest_skipped_total",
@@ -368,8 +372,6 @@ describe("materialization_metrics", () => {
    it("counts chained storage builds labeled by outcome", async () => {
       recordChainedStorageBuild("parent_reuse");
       recordChainedStorageBuild("parent_reuse");
-      recordChainedStorageBuild("inline_fallback");
-      recordChainedStorageBuild("strict_shape_fallback");
       recordChainedStorageBuild("strict_refused");
 
       expect(
@@ -379,25 +381,15 @@ describe("materialization_metrics", () => {
       ).toBe(2);
       expect(
          await harness.collectCounter("publisher_storage_chained_build_total", {
-            outcome: "inline_fallback",
-         }),
-      ).toBe(1);
-      expect(
-         await harness.collectCounter("publisher_storage_chained_build_total", {
-            outcome: "strict_shape_fallback",
-         }),
-      ).toBe(1);
-      expect(
-         await harness.collectCounter("publisher_storage_chained_build_total", {
             outcome: "strict_refused",
          }),
       ).toBe(1);
    });
 
-   it("counts eligibility refusals and type fallbacks", async () => {
+   it("counts eligibility refusals and columns a build left out", async () => {
       recordEligibilityRefused("given");
       recordEligibilityRefused("free_parameter");
-      recordStoredTypeFallback("array");
+      recordBuildColumnsLeftOut("array");
 
       expect(
          await harness.collectCounter(
@@ -407,7 +399,7 @@ describe("materialization_metrics", () => {
       ).toBe(1);
       expect(
          await harness.collectCounter(
-            "publisher_storage_serve_shape_type_fallback_total",
+            "publisher_storage_build_columns_left_out_total",
             { kind: "array" },
          ),
       ).toBe(1);
@@ -420,6 +412,7 @@ describe("materialization_metrics", () => {
  * instrument names, so an instrument added without a case here fails.
  */
 const EMISSIONS: Record<string, () => void> = {
+   publisher_query_walks_total: () => recordQueryWalk("scope"),
    publisher_materialization_runs_total: () =>
       recordMaterializationRun("auto", "success", 1),
    publisher_materialization_run_duration_ms: () =>
@@ -451,12 +444,16 @@ const EMISSIONS: Record<string, () => void> = {
    publisher_served_copy_bind_total: () => recordSourceBound(),
    publisher_materialization_manifest_bind_degraded_total: () =>
       recordManifestBindDegraded(),
+   publisher_materialization_bind_renamed_entries_total: () =>
+      recordBindRenamedEntries(1),
    publisher_materialization_duplicate_target_skipped_total: () =>
       recordDuplicateTargetSkipped(),
    publisher_materialization_shared_address_instructions_total: () =>
       recordSharedAddressInstructions(),
    publisher_materialization_table_collision_total: () =>
       recordTableCollision(),
+   publisher_materialization_not_rerooted_total: () =>
+      recordNotRerooted("storage"),
    publisher_materialization_drop_tables_total: () =>
       recordDropTables("success", "database", "reclaim"),
    publisher_materialization_scheduled_fires_total: () =>
@@ -466,19 +463,23 @@ const EMISSIONS: Record<string, () => void> = {
    publisher_query_route_duration_ms: () => recordQueryRouteDuration(1, "live"),
    publisher_materialization_key_check_total: () =>
       recordKeyCheck("parent", "not_unique"),
+   publisher_materialization_incompatible_detected_total: () =>
+      recordIncompatibleDetected("bind", "column_retyped"),
+   publisher_materialization_contract_capture_total: () =>
+      recordContractCapture("storage", "unread"),
    publisher_storage_tables_retained_total: () => recordStorageTableRetained(),
    publisher_storage_build_attribution_skipped_total: () =>
       recordAttributionSkipped("tag_failed"),
    publisher_materialization_eligibility_refused_total: () =>
       recordEligibilityRefused("authorize"),
-   publisher_storage_serve_shape_type_fallback_total: () =>
-      recordStoredTypeFallback("unrecognized"),
+   publisher_storage_build_columns_left_out_total: () =>
+      recordBuildColumnsLeftOut("unrecognized"),
    publisher_storage_column_type_mismatch_total: () =>
       recordStoredColumnTypeMismatch("serve", "number"),
    publisher_storage_chained_build_total: () =>
       recordChainedStorageBuild("parent_reuse"),
-   publisher_materialization_stale_upstream_entry_total: () =>
-      recordStaleUpstreamEntry("storage"),
+   publisher_materialization_upstream_read_unchecked_total: () =>
+      recordUpstreamReadUnchecked("chained"),
 };
 
 /** Every instrument name `materialization_metrics.ts` passes to a lazy constructor. */
@@ -538,11 +539,11 @@ describe("every materialization instrument", () => {
    });
 
    it("times a route by the leg that answered", async () => {
-      recordQueryRouteDuration(4, "materialized");
-      recordQueryRouteDuration(6, "materialized");
+      recordQueryRouteDuration(4, "served");
+      recordQueryRouteDuration(6, "served");
       expect(
          await harness.collectHistogram("publisher_query_route_duration_ms", {
-            leg: "materialized",
+            leg: "served",
          }),
       ).toMatchObject({ count: 2, sum: 10 });
    });
@@ -556,7 +557,7 @@ describe("the routing and bind label vocabularies", () => {
          "view",
          "query",
          "rollup",
-         "materialized",
+         "served",
          "live",
       ]);
       expect([...ROUTE_OUTCOMES]).toEqual(["used", "skipped", "fallback"]);
@@ -572,18 +573,10 @@ describe("the routing and bind label vocabularies", () => {
          "TIME_ZONE",
          "CROSS_CONNECTION",
          "COUNT_SEMANTICS",
+         "COMPARISON_SEMANTICS",
          "STALE",
          "READ_FAILED",
-         "WARNED",
-         "CONTRACT",
-         "RUN_FAILED",
       ]);
-   });
-
-   it("names the served copy's leg `materialized`, as the path report names its answer", () => {
-      expect(routeLegOf("served")).toBe("materialized");
-      expect(routeLegOf("rollup")).toBe("rollup");
-      expect(routeLegOf("live")).toBe("live");
    });
 
    it("names exactly the bind counter's scopes, outcomes and reasons", () => {
@@ -615,6 +608,8 @@ describe("the routing and bind label vocabularies", () => {
          "inline_join_kept",
          "reroot_not_compiled",
          "classification_not_kept",
+         "sql_embed_cross_connection",
+         "sql_embed_bare",
       ]);
    });
 });

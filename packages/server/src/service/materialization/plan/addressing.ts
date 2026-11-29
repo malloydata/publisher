@@ -17,10 +17,7 @@ import type {
    UnbuildableSource,
 } from "@malloydata/malloy";
 import { makeDigest } from "@malloydata/malloy";
-import {
-   getPersistAddressIncludesDestination,
-   getPersistStorageMode,
-} from "../../../config";
+import { getPersistAddressIncludesDestination } from "../../../config";
 import { tableNamesFoldCase } from "../domain/storage_table_path";
 import { tableNamesMeet } from "../domain/table_name";
 import {
@@ -28,8 +25,15 @@ import {
    deriveAnnotationFields,
 } from "./persist_source_fields";
 import type { SourceBuild } from "../domain/compiled_build_plan";
-import { notesDeclarePersist } from "./declaration";
+import { tableOwnerOf } from "./declaration";
 import { reachableSourceIDs } from "../text/source_map";
+import { sourceReads } from "../../governance/ir/source_reads";
+import {
+   type UpstreamSchemaReadings,
+   type UpstreamTableSchema,
+   upstreamSchemaFold,
+   upstreamSchemasOf,
+} from "../domain/upstream_schemas";
 import {
    plannedModelDefOf,
    sourceDefOf,
@@ -161,6 +165,29 @@ export function isUnkeyable(source: PersistSource): boolean {
 }
 
 /**
+ * Give `source`, a source the planner reads in its own model's compile, the
+ * build target a generated companion's build source for it came back with,
+ * or the reason that compile could not key it: as {@link plannedSources}
+ * registers the sources Malloy's own walk returns, so {@link buildTargetOf}
+ * and {@link isUnkeyable} answer for it. Its address is computed from the
+ * target's SQL, so it is the address the build source would have.
+ */
+export function attachBuildTarget(
+   source: PersistSource,
+   attached: { target: BuildTarget } | { unkeyable: string },
+): void {
+   const forced = forcedUnkeyable?.(source);
+   const built = forced !== undefined ? { unkeyable: forced } : attached;
+   if ("target" in built) {
+      buildTargets.set(source, built.target);
+      unkeyable.delete(source);
+   } else {
+      unkeyable.set(source, built.unkeyable);
+      buildTargets.delete(source);
+   }
+}
+
+/**
  * Test doubles' chosen addresses, keyed by their TARGET. A fake target names
  * the address its fixture asserts, where a real one is hashed; a source with a
  * destination folded into its address still folds it over the chosen one (see
@@ -168,6 +195,29 @@ export function isUnkeyable(source: PersistSource): boolean {
  * `test_helpers/materialization_test_fixtures`, never on a real target.
  */
 const testAddresses = new WeakMap<BuildTarget, string>();
+
+/**
+ * A test seam: a source this names is attached as one Malloy could not key,
+ * with the problem it returns, wherever its build target is attached, so a
+ * spec can prove that one unkeyable source of a shape nobody has found yet
+ * never fails a whole run. Undefined (the default) forces nothing.
+ *
+ * It forces the run's compile only, not the plan's. So a forced source whose
+ * SQL is identical to a sibling's makes the plan and the run address that
+ * sibling differently (the {@link foldDistinctTableNames} fold drops), which
+ * yields an orphan table and a NOT_BUILT sibling that production cannot produce.
+ * Give a forced source SQL of its own.
+ */
+let forcedUnkeyable:
+   | ((source: PersistSource) => string | undefined)
+   | undefined;
+
+/** See {@link forcedUnkeyable}. For tests only; pass undefined to clear it. */
+export function forceUnkeyableForTests(
+   force: ((source: PersistSource) => string | undefined) | undefined,
+): void {
+   forcedUnkeyable = force;
+}
 
 /** See {@link testAddresses}. For test fixtures only. */
 export function setTestAddressForTarget(
@@ -250,7 +300,20 @@ export function presentAs(
    if (target !== undefined) buildTargets.set(presented, target);
    const problem = unkeyable.get(source);
    if (problem !== undefined) unkeyable.set(presented, problem);
+   presentedSourceIDs.set(presented, source.sourceID);
    return presented;
+}
+
+/** Each presented source's own sourceID ({@link presentAs}). */
+const presentedSourceIDs = new WeakMap<PersistSource, string>();
+
+/**
+ * The sourceID `source` was compiled under, when {@link presentAs} presents
+ * it under another (a `#(materialize)` build source's `<src>__mat@…`, which
+ * a downstream compiled over its table names), else undefined.
+ */
+export function compiledSourceIDOf(source: PersistSource): string | undefined {
+   return presentedSourceIDs.get(source);
 }
 
 /** `build` with each sourceID `rename` maps replaced, everywhere it appears. */
@@ -269,6 +332,68 @@ export function renameBuildSourceIDs(
          ]),
       ),
    };
+}
+
+/**
+ * `builds` with an edge from each downstream, a persisted view's or named
+ * query's build source or a rollup (`kind` `view` or `rollup`), to every
+ * planned table its definition reaches ({@link reachedBy}), and to each upstream
+ * table its build reads over (`overStoredBase`). Their companions
+ * are compiled over the author's files with the source-level `#@` lines
+ * blanked, so Malloy's own targets name no upstream for them; the edges say
+ * what their rows are computed from, which a run orders by
+ * (`sourcesInDependencyOrder`) and a host walks for a rerun's upstream
+ * closure. An upstream is a table of another kind: nothing reads a view's or
+ * a rollup's table. A definition that cannot be read adds no edge.
+ */
+export function withDownstreamEdges(
+   builds: readonly SourceBuild[],
+   tables: Readonly<
+      Record<
+         string,
+         | {
+              kind: string;
+              source: PersistSource;
+              overStoredBase?: { upstreamSourceIDs?: readonly string[] };
+           }
+         | undefined
+      >
+   >,
+): SourceBuild[] {
+   const upstreamIDs = new Set(
+      Object.entries(tables).flatMap(([id, table]) =>
+         table && table.kind !== "view" && table.kind !== "rollup" ? [id] : [],
+      ),
+   );
+   const edges = new Map<string, string[]>();
+   const edgesOf = (sourceID: string): string[] => {
+      let found = edges.get(sourceID);
+      if (found !== undefined) return found;
+      const table = tables[sourceID];
+      const reached =
+         table && (table.kind === "view" || table.kind === "rollup")
+            ? reachedBy(table.source)
+            : undefined;
+      // The upstreams its build reads over: an extension that only
+      // inherits `#@ persist` has no table, so its definition reaches no
+      // planned source for it, and the upstream is the one it is a chain over.
+      const over = table?.overStoredBase?.upstreamSourceIDs ?? [];
+      found = [...new Set([...(reached ?? []), ...over])]
+         .filter((id) => id !== sourceID && upstreamIDs.has(id))
+         .sort();
+      edges.set(sourceID, found);
+      return found;
+   };
+   return builds.map((build) => {
+      let changed = false;
+      const dependsOn: Record<string, string[]> = {};
+      for (const [sourceID, reads] of Object.entries(build.dependsOn)) {
+         const added = edgesOf(sourceID).filter((id) => !reads.includes(id));
+         if (added.length > 0) changed = true;
+         dependsOn[sourceID] = added.length > 0 ? [...reads, ...added] : reads;
+      }
+      return changed ? { ...build, dependsOn } : build;
+   });
 }
 
 /** `build` without the sourceIDs `drop` names, wherever they appear. */
@@ -309,6 +434,13 @@ export function computeSourceEntityId(
    target?: BuildTarget,
    /** The plan's {@link TableFolds}; absent, nothing is folded. */
    tableFolds?: TableFolds,
+   /**
+    * The plan's readings of the tables its sources read
+    * (`CompiledBuildPlan.upstreamSchemas`); absent, none is folded. Pass it
+    * wherever a plan's source is addressed, so a retyped upstream moves the
+    * address everywhere at once.
+    */
+   upstreamSchemas?: UpstreamSchemaReadings,
 ): string {
    // The target's `sql` is load-bearing: this address keys the covered_through
    // ledger (incremental_build.ts), so it must describe WHAT the source
@@ -323,17 +455,67 @@ export function computeSourceEntityId(
    // (build_targets_address_equality pins that); otherwise the two differ and
    // `manifestForCompiler` carries an entry under both. The digest stays the
    // caller's, so the same SQL on another connection is another table.
+   //
+   // The upstream fold names each table the build reads with its columns'
+   // native types (domain/upstream_schemas.ts), so a column retyped upstream,
+   // which leaves the SQL as it was, still re-addresses the table.
    const resolved = buildTargetOf(source, target);
    const fold = tableFolds?.[source.sourceID];
+   const upstream = upstreamFoldOf(source, upstreamSchemas, resolved.sql);
    const chosen = testAddresses.get(resolved);
    if (chosen !== undefined) {
-      const layout = addressText(source, "", fold);
+      const layout = addressText(source, "", fold, upstream);
       return layout === "" ? chosen : makeDigest(chosen, layout);
    }
    return makeDigest(
       connectionDigests[source.connectionName],
-      addressText(source, resolved.sql, fold),
+      addressText(source, resolved.sql, fold, upstream),
    );
+}
+
+/**
+ * What `source`'s address folds in from `readings`: its `reads` with each
+ * table's reading. Undefined when its tables cannot be known, which keeps
+ * the address its SQL gives it.
+ */
+function upstreamFoldOf(
+   source: PersistSource,
+   readings: UpstreamSchemaReadings | undefined,
+   /** The target's SQL: the columns it names are the ones folded. */
+   sql: string,
+): string | undefined {
+   if (!readings) return undefined;
+   return upstreamSchemaFold(upstreamTablesOf(source), readings, sql);
+}
+
+/** Each source's `reads`, walked once: a compiled source never changes. */
+const readsBySource = new WeakMap<
+   PersistSource,
+   { reads: ReturnType<typeof sourceReads> }
+>();
+
+/** {@link sourceReads} of `source`, memoized. */
+export function upstreamTablesOf(
+   source: PersistSource,
+): ReturnType<typeof sourceReads> {
+   let known = readsBySource.get(source);
+   if (!known) {
+      known = { reads: sourceReads(source) };
+      readsBySource.set(source, known);
+   }
+   return known.reads;
+}
+
+/**
+ * The tables `source`'s build reads with their readings, as its manifest
+ * entry records them; undefined when its address folded none.
+ */
+export function upstreamSchemasOfSource(
+   source: PersistSource,
+   readings: UpstreamSchemaReadings | undefined,
+): UpstreamTableSchema[] | undefined {
+   if (!readings) return undefined;
+   return upstreamSchemasOf(upstreamTablesOf(source), readings);
 }
 
 /**
@@ -360,14 +542,11 @@ export function compilerBuildId(
 /**
  * The storage destination folded into `source`'s address, or undefined: the
  * destination it declares with `storage=`, when
- * `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` is on and
- * `PERSIST_STORAGE_MODE` is not `off` (off, `storage=` is inert and the source
- * builds in the database tier). Undefined for every database source, so turning the
- * switch on moves no database address (P12).
+ * `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` is on. Undefined for every database source, so turning the
+ * switch on moves no database address.
  */
 export function addressDestination(source: PersistSource): string | undefined {
    if (!getPersistAddressIncludesDestination()) return undefined;
-   if (getPersistStorageMode() === "off") return undefined;
    try {
       return declaredStorage(source);
    } catch {
@@ -378,7 +557,7 @@ export function addressDestination(source: PersistSource): string | undefined {
 
 /**
  * Fold what the target's `sql` cannot carry into the text a source's address
- * is computed from: (P12, behind a switch) the storage destination it builds
+ * is computed from: (behind a switch) the storage destination it builds
  * into, and the author's `name=` (or stored projection) where another source
  * of the same build names (or stores) another table
  * ({@link foldDistinctTableNames}). The target's `sql` carries no annotation
@@ -397,11 +576,14 @@ export function addressText(
    sql: string,
    /** The source's entry in its plan's {@link TableFolds}. */
    tableFold?: string,
+   /** What its upstream tables' readings fold in (upstreamSchemaFold). */
+   upstream?: string,
 ): string {
    let text = sql;
    const destination = addressDestination(source);
    if (destination !== undefined) text += `\n-- stored in: ${destination}`;
    if (tableFold) text += `\n-- table: ${tableFold}`;
+   if (upstream) text += `\n-- upstream schemas: ${upstream}`;
    return text;
 }
 
@@ -423,20 +605,33 @@ function declarationOf(source: PersistSource): string {
 }
 
 /**
- * Whether `source` writes its own `#@ persist` declaration, rather than
- * inheriting its base's (an extension). A source whose annotation cannot be
- * read counts as declaring.
+ * Whether `source` writes its own `#@` declaration rather than only
+ * inheriting its base's (an extension), by the one ownership rule
+ * (`tableOwnerOf`): own on either shape. A source whose notes cannot be read
+ * or attributed does not declare.
  */
 export function declaresOwnPersist(source: PersistSource): boolean {
    try {
-      const own = source.annotation;
-      if (!own) return true;
-      return notesDeclarePersist([
-         ...(own.blockNotes ?? []),
-         ...(own.notes ?? []),
-      ]);
+      const def = sourceDefOf(source as unknown as { _sourceDef: unknown });
+      if (!def || typeof def !== "object") return false;
+      const modelDef = plannedModelDefOf(
+         source as { _model?: { _modelDef?: unknown } },
+      ) as { contents?: unknown } | undefined;
+      const contents =
+         modelDef?.contents && typeof modelDef.contents === "object"
+            ? (modelDef.contents as Record<string, unknown>)
+            : {};
+      const owner = tableOwnerOf(
+         def as Parameters<typeof tableOwnerOf>[0],
+         contents,
+      );
+      return (
+         owner === "persist" ||
+         owner === "not_materializable" ||
+         owner === "both"
+      );
    } catch {
-      return true;
+      return false;
    }
 }
 
@@ -484,6 +679,7 @@ export function planAddresses(plan: {
    >;
    connectionDigests: Record<string, string>;
    tableFolds?: TableFolds;
+   upstreamSchemas?: UpstreamSchemaReadings;
 }): PlanAddresses {
    const addresses: Record<string, string | { unaddressable: string }> = {};
    for (const [sourceID, { source, target }] of Object.entries(plan.tables)) {
@@ -493,6 +689,7 @@ export function planAddresses(plan: {
             plan.connectionDigests,
             target,
             plan.tableFolds,
+            plan.upstreamSchemas,
          );
       } catch (err) {
          addresses[sourceID] = {
@@ -699,12 +896,9 @@ export function foldDistinctTableNames(
 
 /**
  * The storage destination a source builds into, "" for its own warehouse:
- * its `storage=`, unless `PERSIST_STORAGE_MODE` is `off`, where a `storage=`
- * source is not built at all (it is skipped and served live), so it is no
- * twin of anything. An unreadable annotation reads as database.
+ * its `storage=`. An unreadable annotation reads as database.
  */
 function storedTierOf(source: PersistSource): string {
-   if (getPersistStorageMode() === "off") return "";
    try {
       return declaredStorage(source)?.trim() ?? "";
    } catch {

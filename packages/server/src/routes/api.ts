@@ -8,6 +8,7 @@
  * overlap (the `models/*?` routes), so keep it.
  */
 
+import { TABLE_INCLUDES } from "../controller/connection.controller";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import type { GivenValue } from "@malloydata/malloy";
 import type express from "express";
@@ -24,18 +25,21 @@ import {
 } from "../query_param_utils";
 import { timeReportRead } from "../report_metrics";
 import {
+   includeParam,
    assertListingTakesNoVersionId,
    booleanParam,
    optionalBooleanParam,
+   createBodyWithVersionId,
    queryVersionRefOf,
    assertNoCollectionReload,
    assertNoDropTables,
    versionRefOf,
 } from "../route_params";
 import { processStorageDestinationsOrThrow } from "../service/connection_config";
-import { registerDeprecatedRoutes } from "./deprecated";
+import { refuseListedDestinationSchema } from "../service/destination_overlap";
 import {
    apiRoute,
+   disconnectSignal,
    legacyErrorBody,
    logRefusal,
    recordGateRefusal,
@@ -249,7 +253,14 @@ function registerEnvironmentRoutes(
          // Strict here, where the author is waiting (`addEnvironment` is
          // lenient for boot and restore): a destination this body fails to
          // describe must not come back as a 200 that quietly omits it.
-         processStorageDestinationsOrThrow(req.body?.storageDestinations ?? []);
+         const destinations = processStorageDestinationsOrThrow(
+            req.body?.storageDestinations ?? [],
+         );
+         // Before the store does any disk work for an environment this refuses.
+         refuseListedDestinationSchema(
+            Array.isArray(req.body?.connections) ? req.body.connections : [],
+            destinations,
+         );
          const environment = await environmentStore.addEnvironment(req.body);
          return environment.serialize();
       }),
@@ -402,6 +413,30 @@ function registerConnectionRoutes(
                req.params.tablePath,
                packageName(req),
                versionId(req),
+               { include: includeParam(req, TABLE_INCLUDES) },
+            ),
+         ),
+      );
+      // Metadata only, never a row; a stats read may count, and every one
+      // loads a catalog, so it holds a query slot like a query, taken in the
+      // controller once the connection is known.
+      app.get(
+         `${prefix}/schemas/:schemaName/tables/:tablePath/stats`,
+         apiRoute((req, res) =>
+            connectionController.getTableStats(
+               req.params.environmentName,
+               req.params.connectionName,
+               req.params.schemaName,
+               req.params.tablePath,
+               packageName(req),
+               versionId(req),
+               {
+                  identity: accessIdentityOf(req.headers),
+                  signal: disconnectSignal(res),
+                  // Held for the read, from the shared pool.
+                  admit: () =>
+                     querySlots.tryAcquire(req.route?.path ?? req.path),
+               },
             ),
          ),
       );
@@ -762,8 +797,6 @@ function registerPackageRoutes(
          ),
       ),
    );
-
-   registerDeprecatedRoutes(app, apiPrefix, environmentStore, querySlots);
 }
 
 function registerQueryRoutes(
@@ -910,7 +943,7 @@ function registerMaterializationRoutes(
             materializationController.createMaterialization(
                req.params.environmentName,
                req.params.packageName,
-               req.body || {},
+               createBodyWithVersionId(req),
             ),
          { status: 201 },
       ),
@@ -955,6 +988,39 @@ function registerMaterializationRoutes(
             req.params.materializationId,
             versionRefOf(req),
          );
+      }),
+   );
+   // A guarded drop of one table a run of the package built on one of its
+   // connections; MaterializationService.dropMaterializedTable decides it.
+   // On the package's connections, not under a run: the run's record may be
+   // gone already. No legacy /projects alias.
+   app.delete(
+      `${pkg}/connections/:connectionName/materializedTables/:tableName`,
+      apiRoute(async (req, res) => {
+         const materializationId = req.query.materializationId;
+         if (
+            materializationId !== undefined &&
+            (typeof materializationId !== "string" || materializationId === "")
+         ) {
+            throw new BadRequestError(
+               `Invalid materializationId ${JSON.stringify(materializationId)}: ` +
+                  `expected one run id. Fix: ${req.method} ${req.path}` +
+                  `?materializationId=<id>, or omit it.`,
+            );
+         }
+         await materializationController.dropMaterializedTable(
+            req.params.environmentName,
+            req.params.packageName,
+            req.params.connectionName,
+            req.params.tableName,
+            {
+               ...(materializationId !== undefined
+                  ? { materializationId }
+                  : {}),
+               versionId: versionRefOf(req),
+            },
+         );
+         res.status(204).send();
       }),
    );
    app.delete(

@@ -25,9 +25,9 @@
  * caller.
  */
 
+import { isUnkeyable } from "./addressing";
 import { sourceDefOf } from "../../governance/ir/compiled_model";
 import type { PersistSource } from "@malloydata/malloy";
-import { gateSwitches } from "../../../config";
 import { tableKeepsGates } from "../domain/gate_policy";
 import {
    gateRefusalReason,
@@ -41,6 +41,10 @@ import {
    declaresEmptyStorage,
    deriveAnnotationFields,
    deriveColumns,
+   boundInvocationReason,
+   readsBoundArgument,
+   unboundParameterNamesOf,
+   unboundParameterReason,
 } from "./persist_source_fields";
 import {
    isPersistedResultSourceID,
@@ -55,12 +59,15 @@ import {
    readTimeDynamicTerms,
 } from "./persist_dynamic_terms";
 import { routeReadsEnv } from "../../motly";
+import { EVERY_SOURCE } from "../domain/compiled_build_plan";
 import { EMPTY_STORAGE_REASON } from "./declaration";
 import { rollupGateEnforcedAtRead } from "./rollup_plan";
 import {
    storageBuildReadsConnectionType,
+   catalogAuthorSqlMessage,
    unreadableSourceConnectionMessage,
 } from "../domain/source_connection_type";
+import { authorSqlCause } from "../domain/same_catalog_build";
 
 /**
  * What an eligible source carries into the build. Returned by the gate rather
@@ -86,8 +93,9 @@ import {
  *     them. Fails closed. The one exception is `gateEnforcedAtRead` (see
  *     {@link gateEnforcedAtRead}): a source's own row-level gate, kept by the
  *     served copy, which re-roots the author's text, gates included, and has
- *     them grafted and re-proven on every query (R3, and G3 for a `storage=`
- *     table as for a database one). Every other check here still applies.
+ *     them grafted and re-proven on every query (and own-gate keeping for a
+ *     `storage=` table as for a database one). Every other check here still
+ *     applies.
  *
  *     Join reach is PARTIAL: the deep walk finds a gate on a plainly-joined
  *     source and under `annotations.inherits`, but NOT through an ANNOTATED
@@ -122,34 +130,7 @@ export function assertMaterializationEligible(
 
    assertStorageBuildReadsConnection(persistSource, options.connectionTypes);
 
-   // Fail closed: an unreadable parameter surface is a refusal.
-   let unbound: string[];
-   try {
-      unbound = unboundParameterNames(persistSource);
-   } catch (err) {
-      throw new MaterializationEligibilityError({
-         reason: "free_parameter",
-         message:
-            `Source '${sourceName}' cannot be materialized into a storage ` +
-            `destination: its parameter surface could not be determined ` +
-            `(${err instanceof Error ? err.message : String(err)}), so the ` +
-            `publisher cannot prove the source has no free parameters. This is ` +
-            `refused for safety. Drop 'storage=' to serve it live from the ` +
-            `source warehouse.`,
-      });
-   }
-   if (unbound.length > 0) {
-      throw new MaterializationEligibilityError({
-         reason: "free_parameter",
-         message:
-            `Source '${sourceName}' cannot be materialized into a storage ` +
-            `destination: it has unbound parameter(s) ` +
-            `${unbound.map((p) => `'${p}'`).join(", ")}. A source with a free ` +
-            `parameter is a template instantiated per query, so there is no ` +
-            `single relation to materialize. Bind the parameter to a constant, ` +
-            `or drop 'storage=' to serve it live from the source warehouse.`,
-      });
-   }
+   assertNoUnboundParameter(persistSource);
 
    const classified = admitGivenPositions(persistSource);
    if (!classified.ok) {
@@ -202,10 +183,46 @@ function assertStorageBuildReadsConnection(
    connectionTypes: TierGateInputs["connectionTypes"],
 ): void {
    const type = connectionTypes?.[persistSource.connectionName];
-   if (type === undefined || storageBuildReadsConnectionType(type)) return;
+   if (type === undefined) return;
+   if (!storageBuildReadsConnectionType(type)) {
+      throw new MaterializationEligibilityError({
+         reason: "storage_source_unsupported",
+         message: unreadableSourceConnectionMessage(persistSource, type),
+      });
+   }
+   // A DuckLake source builds into its own catalog only, on a read-write
+   // session that runs only SQL Malloy generated (the build session's
+   // same-catalog rule), so one carrying author SQL can never build.
+   const cause =
+      type === "ducklake"
+         ? authorSqlCause(sourceDefOf(persistSource))
+         : undefined;
+   if (cause !== undefined) {
+      throw new MaterializationEligibilityError({
+         reason: "storage_source_unsupported",
+         message: catalogAuthorSqlMessage(persistSource, cause),
+      });
+   }
+}
+
+/**
+ * Refuse a source on a connection configured `managed` that carries author
+ * SQL. A managed catalog's tables are built inside the catalog, on a
+ * read-write session that runs only SQL Malloy generated (the build session's
+ * same-catalog rule), whatever the source declares: a host places a database
+ * table there as a build into the catalog itself. So such a source can never
+ * build, and is refused here rather than failing its build.
+ */
+function assertManagedBuildRunsMalloySql(
+   source: PersistSource,
+   plan: TierGateInputs | undefined,
+): void {
+   if (!plan?.managedConnections?.includes(source.connectionName)) return;
+   const cause = authorSqlCause(sourceDefOf(source));
+   if (cause === undefined) return;
    throw new MaterializationEligibilityError({
       reason: "storage_source_unsupported",
-      message: unreadableSourceConnectionMessage(persistSource, type),
+      message: catalogAuthorSqlMessage(source, cause, { managed: true }),
    });
 }
 
@@ -306,9 +323,7 @@ function assertNoInheritedGivenWhere(
  * else with a gate fails closed, since this pass cannot prove the artifact
  * matches what a live query enforces.
  *
- * This gate is also the ONLY authorize check on pre-aggregation: rollups are
- * synthesized as database `#@ persist` sources and no `preaggregation_*`
- * module is authorize-aware. A rollup groups across the gated column, so the
+ * A rollup groups across the gated column, so the
  * relaxation never applies to `origin === "rollup"` (pinned by the
  * rollup-shaped test in this module's spec). Do not narrow this gate without
  * accounting for that.
@@ -331,7 +346,7 @@ export function assertDatabasePersistNotAuthorizeGated(
    options: {
       /**
        * From {@link gateEnforcedAtRead}, for a `#(rollup)` rollup whose
-       * base gate is grafted and proven on its variant at read (R3): skip
+       * base gate is grafted and proven on its variant at read: skip
        * only the gate refusal.
        */
       gateEnforcedAtRead?: boolean;
@@ -438,25 +453,22 @@ export function assertDatabasePersistNotAuthorizeGated(
          message: inheritedRowFilterRefusal(sourceName, "database"),
       });
    }
-   // G3, the gate policy's: the entry point's own gate compiles to a row
-   // filter and nothing else is reachable beneath it, so database serving
-   // grafts exactly what a live query would.
+   // Own-gate keeping, the gate policy's: the entry point's own gate compiles
+   // to a row filter and nothing else is reachable beneath it, so database
+   // serving grafts exactly what a live query would.
    if (
       origin === "persist" &&
-      tableKeepsGates(
-         {
-            kind: "persist",
-            tier: "database",
-            v1: true,
-            gate: {
-               rowLevel: gateOutcome?.classification === "row_level",
-               attributed: gateOutcome?.attributed === true,
-               // Refused above, with its own message.
-               inheritedRowFilter: false,
-            },
+      tableKeepsGates({
+         kind: "persist",
+         tier: "database",
+         declaredByPersist: true,
+         gate: {
+            rowLevel: gateOutcome?.classification === "row_level",
+            attributed: gateOutcome?.attributed === true,
+            // Refused above, with its own message.
+            inheritedRowFilter: false,
          },
-         gateSwitches(),
-      )
+      })
    ) {
       return;
    }
@@ -552,41 +564,6 @@ function assertDatabaseTablePlaceable(
    });
 }
 
-/**
- * Names of the source's declared parameters with no bound value (`value` null).
- * Fail-closed: a parameter is unbound unless demonstrably bound, and an
- * unexpected shape throws (the caller refuses). A missing `parameters` field is
- * normal, so a renamed field is the one drift this misses; the real-compiler
- * eligibility spec pins that shape.
- */
-function unboundParameterNames(persistSource: PersistSource): string[] {
-   const def = sourceDefOf(persistSource) as unknown;
-   if (def === null || typeof def !== "object") {
-      throw new Error("compiled source definition is not readable");
-   }
-   const parameters = (def as { parameters?: unknown }).parameters;
-   if (parameters === undefined || parameters === null) return [];
-   if (typeof parameters !== "object" || Array.isArray(parameters)) {
-      throw new Error(
-         `compiled source 'parameters' has an unexpected shape (${
-            Array.isArray(parameters) ? "array" : typeof parameters
-         })`,
-      );
-   }
-   const unbound: string[] = [];
-   for (const [name, param] of Object.entries(
-      parameters as Record<string, unknown>,
-   )) {
-      const bound =
-         param !== null &&
-         typeof param === "object" &&
-         (param as { value?: unknown }).value !== null &&
-         (param as { value?: unknown }).value !== undefined;
-      if (!bound) unbound.push(name);
-   }
-   return unbound;
-}
-
 /** Max IR depth to walk; deep enough for real sources, a hang backstop. */
 const MAX_AUTHORIZE_WALK_DEPTH = 200;
 
@@ -604,6 +581,19 @@ const MAX_AUTHORIZE_WALK_DEPTH = 200;
 function referencesAuthorize(persistSource: PersistSource): boolean {
    try {
       return walkForAuthorize(sourceDefOf(persistSource), new WeakSet(), 0);
+   } catch {
+      return true;
+   }
+}
+
+/**
+ * {@link referencesAuthorize} over a slice of compiled IR: a source or query
+ * definition of a model's contents. Fails closed: a walk that cannot finish
+ * reads as gated.
+ */
+export function irCarriesAGate(def: unknown): boolean {
+   try {
+      return walkForAuthorize(def, new WeakSet(), 0);
    } catch {
       return true;
    }
@@ -818,22 +808,22 @@ function walkForAuthorizeNotes(
 
 /**
  * Whether a gated source may be built because its gate is enforced when the
- * table is read (R3, contracts at read; G3). True only
+ * table is read (contracts at read; own-gate keeping). True only
  * when all hold:
  *
- * - the source is a `#(materialize)` source (a `materialize` table) with
- *   `materialize.enabled` on, database or `storage=`, or a v1 `#@ persist`
+ * - the source is a `#(materialize)` source (a `materialize` table),
+ *   database or `storage=`, or a `#@ persist`
  *   source asked about as `storage=` (a database one is decided by
  *   {@link assertDatabasePersistNotAuthorizeGated}); never a persisted
- *   view's or query's build, whose leg passes a gate only with
- *   `materialize.gatedSources`. Its table is read past a gate only through
+ *   view's or query's build, whose leg passes no gate while gated
+ *   sources stay off. Its table is read past a gate only through
  *   the served copy, which keeps the author's gates; the router keeps every
  *   other stored shape away from a gated entry point;
  * - its gate is the entry point's own and classifies `row_level` against the
  *   author's model (the table's `gate`), an attributed row filter or lock
  *   with no row filter inherited from a source it extends: the bar the
- *   database tier sets. Under G3 this holds on both tiers with
- *   `materialize.gatedSources` off, by maintainer decision ahead of the
+ *   database tier sets. Under own-gate keeping this holds on both tiers with
+ *   gated sources off, by maintainer decision ahead of the
  *   question-14 review; the managed tier then holds the gated source's
  *   columns, every caller's rows.
  *
@@ -852,7 +842,7 @@ export function gateEnforcedAtRead(
 ): boolean {
    const table = plan?.tables?.[sourceID];
    // A rollup asks its own question: its base gates are grafted and proven on
-   // its variant (R3 for rollups), for a `#(rollup)` rollup and a v1
+   // its variant (for rollups), for a `#(rollup)` rollup and a v1
    // `#@ preaggregate` line read as one alike.
    if (table?.rollup !== undefined) {
       return rollupGateEnforcedAtRead(table.rollup);
@@ -872,32 +862,32 @@ export function gateEnforcedAtRead(
       // A v1 `#@ persist` source, asked only as `storage=`. A persisted
       // view's or query's build (its companion file) is not one.
       if (!storage || isPersistedResultSourceID(sourceID)) return false;
-      return tableKeepsGates(
-         { kind: "persist", tier: "storage", v1: true, gate },
-         gateSwitches(),
-      );
-   }
-   return tableKeepsGates(
-      {
-         kind: "materialize",
-         // Database only when neither the caller nor the plan says storage:
-         // G3 admits a database table alone, so a doubt reads as storage.
-         tier:
-            !storage && materialized.persist?.storage === undefined
-               ? "database"
-               : "storage",
-         v1: false,
+      return tableKeepsGates({
+         kind: "persist",
+         tier: "storage",
+         declaredByPersist: true,
          gate,
-      },
-      gateSwitches(),
-   );
+      });
+   }
+   return tableKeepsGates({
+      kind: "materialize",
+      // Database only when neither the caller nor the plan says storage:
+      // Own-gate keeping admits a database table alone, so a doubt reads as
+      // storage.
+      tier:
+         !storage && materialized.persist?.storage === undefined
+            ? "database"
+            : "storage",
+      declaredByPersist: false,
+      gate,
+   });
 }
 
 /**
  * Whether a source's `storage=` table is read past its own row-level gate
- * under G3: it is gated, and {@link gateEnforcedAtRead} admits it as stored.
- * Its bindings carry `ownGateKept`, so a served answer reading it may pass
- * that gate as one reading a database table may.
+ * under own-gate keeping: it is gated, and {@link gateEnforcedAtRead} admits it
+ * as stored. Its bindings carry `ownGateKept`, so a served answer reading it
+ * may pass that gate as one reading a database table may.
  */
 export function storageKeepsOwnGate(
    source: PersistSource,
@@ -916,7 +906,7 @@ export function storageKeepsOwnGate(
  * ({@link referencesAuthorize}'s walk, the one that refuses a gated build).
  * A walk that fails reads as gated (fail closed). A gated entry point over
  * such a table is served from it on every tier: its gate is grafted and
- * proven on the answer, as on a database table (g-mixed).
+ * proven on the answer, as on a database table (the ungated-rows rule).
  */
 export function holdsOnlyUngatedRows(source: PersistSource): boolean {
    return !referencesAuthorize(source);
@@ -943,13 +933,61 @@ function inheritedRowFilterRefusal(
    );
 }
 
+/**
+ * Refuse a `storage=` table admitted at read but for a row filter it
+ * inherits: say so, rather than the generic gate refusal. The build's storage
+ * gate ({@link assertTierEligible}) runs it.
+ *
+ * Not for a rollup. A rollup's table always derives from its base, so its own
+ * gate outcome reads the base's gate as inherited whatever the base declares;
+ * its admission is decided at the base instead ({@link gateEnforcedAtRead}
+ * asks `rollupGateEnforcedAtRead`, from the base's proven gates), and
+ * `govern()` grafts and re-proves the base's gates on the rollup variant at
+ * read. Applying this check to one refused every gated base's `storage=`
+ * rollup at build while the plan listed it.
+ */
+function assertStorageRowFilterNotInherited(
+   source: PersistSource,
+   plan: TierGateInputs | undefined,
+): void {
+   const table = plan?.tables?.[source.sourceID];
+   const outcome = table?.gate;
+   if (
+      table &&
+      table.rollup === undefined &&
+      outcome?.inheritedRowFilter &&
+      gateEnforcedAtRead(
+         source.sourceID,
+         {
+            tables: {
+               ...plan?.tables,
+               [source.sourceID]: {
+                  ...table,
+                  gate: { ...outcome, inheritedRowFilter: false },
+               },
+            },
+         },
+         true,
+      )
+   ) {
+      throw new MaterializationEligibilityError({
+         // An inherited row filter is a row filter.
+         reason: "access_filter",
+         message: inheritedRowFilterRefusal(source.name, "storage"),
+      });
+   }
+}
+
 /** What {@link assertTierEligible} reads from a compiled plan. */
 export interface TierGateInputs {
    /** The planned tables, by sourceID: each one's kind, plans and gate. */
    tables?: Readonly<
       Record<
          string,
-         Pick<TablePlan, "kind" | "materialize" | "rollup" | "gate">
+         Pick<TablePlan, "kind" | "materialize" | "rollup" | "gate"> & {
+            /** The planned source, which the access-input rule reads. */
+            source?: PersistSource;
+         }
       >
    >;
    /**
@@ -958,6 +996,99 @@ export interface TierGateInputs {
     * build can read a source.
     */
    connectionTypes?: Readonly<Record<string, string>>;
+   /**
+    * The connections configured `managed`, by name
+    * (`CompiledBuildPlan.managedConnections`): every table built on one is
+    * built inside its catalog by SQL Malloy generates.
+    */
+   managedConnections?: readonly string[];
+   /**
+    * Every sourceID an access decision of the package reads
+    * (`CompiledBuildPlan.accessReads`); unknown refuses every relation that
+    * reads the current time.
+    */
+   accessReads?: readonly string[];
+}
+
+/**
+ * The refusal of `source` alone when Malloy could not key its build
+ * (`isUnkeyable`) and computing its address threw `err`, so one source that
+ * cannot be keyed never fails a whole run, whatever shape made it so: named
+ * `bound_invocation_unkeyable` for an extension of a bound invocation
+ * (readsBoundArgument), else `address_unresolved`. Undefined for any other failure,
+ * which the caller rethrows.
+ */
+export function unkeyableRefusal(
+   source: PersistSource,
+   err: unknown,
+): MaterializationEligibilityError | undefined {
+   if (!isUnkeyable(source)) return undefined;
+   let bound = false;
+   try {
+      bound = readsBoundArgument(sourceDefOf(source));
+   } catch {
+      bound = false;
+   }
+   return new MaterializationEligibilityError({
+      reason: bound ? "bound_invocation_unkeyable" : "address_unresolved",
+      message:
+         `'${source.name}' cannot be materialized: ` +
+         (bound
+            ? boundInvocationReason(source.name)
+            : `its build cannot be keyed as a stored relation (${err instanceof Error ? err.message : String(err)})`) +
+         ". It is not built and serves live; the package's other sources are built.",
+   });
+}
+
+/**
+ * Refuse a source Malloy could not key (`isUnkeyable`) alone, by name
+ * ({@link unkeyableRefusal}): a host's instruction for it is refused as a
+ * self-instructed run's is, so neither run fails for it.
+ *
+ * @throws {MaterializationEligibilityError} when the source is refused.
+ */
+export function assertKeyable(source: PersistSource): void {
+   const refusal = unkeyableRefusal(
+      source,
+      new Error("Malloy could not key its build"),
+   );
+   if (refusal) throw refusal;
+}
+
+/**
+ * Refuse a source with an unbound parameter (`free_parameter`), on every
+ * tier, whether or not its rows read it: such a source is never stored. A
+ * source whose parameters are all bound is unaffected. Fail closed: a
+ * parameter surface that cannot be read is a refusal.
+ *
+ * Not part of {@link assertTierEligible}, on purpose, as
+ * {@link assertPlacementNamed} is not: that gate is also read for every
+ * other source on a database table's address (the sibling rule), and an
+ * unbound parameter is one source's own: it refuses that source alone, and a
+ * bound sibling with the same SQL still builds and serves. Called beside
+ * assertPlacementNamed wherever a source is judged for its own build.
+ *
+ * @throws {MaterializationEligibilityError} when the source is refused.
+ */
+export function assertNoUnboundParameter(source: PersistSource): void {
+   let unbound: string[];
+   try {
+      unbound = unboundParameterNamesOf(sourceDefOf(source));
+   } catch (err) {
+      throw new MaterializationEligibilityError({
+         reason: "free_parameter",
+         message:
+            `'${source.name}' cannot be materialized: its parameter surface ` +
+            `could not be determined (${err instanceof Error ? err.message : String(err)}), ` +
+            `so it cannot be proven to have no unbound parameter. It serves live.`,
+      });
+   }
+   if (unbound.length > 0) {
+      throw new MaterializationEligibilityError({
+         reason: "free_parameter",
+         message: `'${source.name}' cannot be materialized: ${unboundParameterReason(source.name, unbound)}. It serves live.`,
+      });
+   }
 }
 
 /**
@@ -1015,33 +1146,7 @@ export function assertTierEligible(
       });
    }
    if (storage) {
-      // Admitted at read but for a row filter it inherits: say so, rather
-      // than the generic gate refusal.
-      const table = plan?.tables?.[source.sourceID];
-      const outcome = table?.gate;
-      if (
-         table &&
-         outcome?.inheritedRowFilter &&
-         gateEnforcedAtRead(
-            source.sourceID,
-            {
-               tables: {
-                  ...plan?.tables,
-                  [source.sourceID]: {
-                     ...table,
-                     gate: { ...outcome, inheritedRowFilter: false },
-                  },
-               },
-            },
-            true,
-         )
-      ) {
-         throw new MaterializationEligibilityError({
-            // An inherited row filter is a row filter.
-            reason: "access_filter",
-            message: inheritedRowFilterRefusal(source.name, "storage"),
-         });
-      }
+      assertStorageRowFilterNotInherited(source, plan);
       assertMaterializationEligible(source, annotationFields, {
          gateEnforcedAtRead: gateEnforcedAtRead(source.sourceID, plan, true),
          connectionTypes: plan?.connectionTypes,
@@ -1049,6 +1154,7 @@ export function assertTierEligible(
       assertBuildReadsNoCurrentTime(source, plan);
       return;
    }
+   assertManagedBuildRunsMalloySql(source, plan);
    const table = plan?.tables?.[source.sourceID];
    const rollup = table?.rollup;
    assertDatabasePersistNotAuthorizeGated(
@@ -1061,11 +1167,10 @@ export function assertTierEligible(
    );
    // A database `#(materialize)` table is read only through the served copy
    // (never Malloy's compiler manifest), which keeps the entry point's own
-   // row-level gate under G3 as v1 database does: the gate policy admits it
-   // with `materialize.enabled`, and the gated-sources switch is not needed.
-   // Every other gate is refused above (a joined, inherited or not row-level
-   // one), so this refuses a gated one only when the policy does not keep it,
-   // and a table is never built that cannot be served.
+   // row-level gate under own-gate keeping as v1 database does: the gate policy
+   // admits it, and the gated-sources switch is not needed. Every other gate is refused above (a joined, inherited or not
+   // row-level one), so this refuses a gated one only when the policy does not
+   // keep it, and a table is never built that cannot be served.
    if (
       table?.materialize &&
       referencesAuthorize(source) &&
@@ -1078,20 +1183,16 @@ export function assertTierEligible(
             `'#(materialize)'): it is protected by an #(authorize) or ` +
             `#(access_filter) gate, and its table is read only through the ` +
             `served copy, which keeps only the entry point's own row-level ` +
-            `gate, and only with PUBLISHER_MATERIALIZE on. The source serves ` +
-            `live. Turn that setting on, or use '#@ persist', whose database ` +
-            `table the served copy reads past the source's own row-level ` +
-            `gate under the same rule with that setting off.`,
+            `gate. The source serves live.`,
       });
    }
    // A persisted view's or query's table over a gated source is read past
-   // the gate only by its own leg, which passes a gate only with
-   // PUBLISHER_MATERIALIZE_GATED_SOURCES on (the view leg; the query leg
-   // never). Off, the table would be built and never read past the gate, so
-   // it is refused, on this tier as on `storage=`; on, it is built as before.
+   // the gate only by its own leg, which never passes a gate (the view leg,
+   // `legMayPassGate`; the query leg has no row). The table would be built
+   // and never read past the gate, so it is refused, on this tier as on
+   // `storage=`.
    if (
       isPersistedResultSourceID(source.sourceID) &&
-      !gateSwitches().gatedSources &&
       referencesAuthorize(source)
    ) {
       throw new MaterializationEligibilityError({
@@ -1100,23 +1201,30 @@ export function assertTierEligible(
             `'${source.name}' cannot be materialized (database): the ` +
             `source it reads is protected by an #(authorize) or ` +
             `#(access_filter) gate, and a persisted view's or query's table ` +
-            `is read past a gate only with ` +
-            `PUBLISHER_MATERIALIZE_GATED_SOURCES on, so it would be built and ` +
-            `never read. It is not built, and its queries are answered live, ` +
-            `as on 'storage='.`,
+            `is not read past a gate, so it would be built and never read. ` +
+            `It is not built, and its queries are answered live, as on ` +
+            `'storage='.`,
       });
    }
    assertBuildReadsNoCurrentTime(source, plan);
 }
 
 /**
- * Refuse a v1 `#@ persist` source whose build reads the current time
- * ({@link buildReadsCurrentTime}): its table would hold the rows as of the
- * build and serve them until the next rebuild, while a live query reads `now`
- * again every time. Not built, and answered live. `now` in the source's own
- * extend block is re-applied at every read, so it is admitted. A rollup
- * (rollup_plan.ts, `rollup-not-built`, reason `current_time`) and a `#(materialize)` source
- * (materialize_plan.ts) are judged by their own planners.
+ * Refuse a v1 `#@ persist` source, persisted view or persisted query whose
+ * build reads the current time ({@link buildReadsCurrentTime}: `now`, or a
+ * relative time filter string) where a table as of its build is unsafe:
+ *
+ * - it is gated (`#(authorize)` or `#(access_filter)` beneath it): the rows a
+ *   caller may see would be decided by a clock frozen at the build;
+ * - it is an access input ({@link currentTimeAccessInput}): the rows it
+ *   holds decide what a caller may see, so a frozen clock is a stale grant;
+ * - it refreshes incrementally: a delta reads only rows past its watermark,
+ *   so a window over the clock would never drop the rows it has passed.
+ *
+ * Every other such source builds, and is served as of its build and rebuilt
+ * on every run (see {@link storedAsOfBuild}). A rollup (rollup_plan.ts) and
+ * a `#(materialize)` source (materialize_plan.ts) are judged by their own
+ * planners.
  */
 export function assertBuildReadsNoCurrentTime(
    source: PersistSource,
@@ -1125,18 +1233,71 @@ export function assertBuildReadsNoCurrentTime(
    const table = plan?.tables?.[source.sourceID];
    if (table?.rollup || table?.materialize) return;
    if (!buildReadsCurrentTime(source)) return;
+   const why = currentTimeRefusalCause(source, plan);
+   if (why === undefined) return;
    throw new MaterializationEligibilityError({
       reason: "current_time",
       message:
          `Source '${source.name}' cannot be materialized: the relation it ` +
-         `persists reads the current time (\`now\`), in its query, a view ` +
-         `it runs, the \`where:\`, a field or a join of the source that ` +
-         `query reads, or the query of a query-shaped source it is built ` +
-         `from or joins. Its table would hold the rows as of the build and ` +
-         `serve them until the next rebuild, while a live query reads \`now\` ` +
-         `again every time, so it is not built and is answered live. To serve ` +
-         `it from a table, move the \`now\` into the persisted source's own ` +
-         `extend block (a \`where:\`, dimension or measure there is applied ` +
-         `at every read), or stop persisting this source.`,
+         `persists reads the current time (\`now\`, or a relative time ` +
+         `filter such as \`f'last 7 days'\`), so its table would hold the ` +
+         `rows as of its build, and ${why}. It is not built and is answered ` +
+         `live. To serve it from a table, move the \`now\` or the filter into ` +
+         `the persisted source's own extend block (a \`where:\`, dimension or ` +
+         `measure there is applied at every read).`,
    });
+}
+
+/**
+ * Why a source whose build reads the current time must not be stored as of
+ * its build, or undefined when it may be ({@link assertBuildReadsNoCurrentTime}).
+ */
+function currentTimeRefusalCause(
+   source: PersistSource,
+   plan: TierGateInputs | undefined,
+): string | undefined {
+   if (referencesAuthorize(source)) {
+      return (
+         "it is protected by an #(authorize) or #(access_filter) gate, whose " +
+         "decision a table as of its build would freeze"
+      );
+   }
+   if (deriveAnnotationFields(source).refresh === "incremental") {
+      return (
+         "it refreshes incrementally, and a delta never re-reads the rows " +
+         "its window has passed"
+      );
+   }
+   if (currentTimeAccessInput(source, plan)) {
+      return (
+         "its rows feed an access decision (it is scoped by a given, joins " +
+         "a source scoped by one, or a source that carries a gate or reads " +
+         "a given extends, derives from, joins or composes it), so a table " +
+         "as of its build would keep a grant past its time"
+      );
+   }
+   return undefined;
+}
+
+/**
+ * Whether a source's rows feed an access decision: its own read-time terms
+ * or joins read a given (a caller-scoped source, or one that joins a grant
+ * table, {@link admitGivenPositions}), or a definition of the package that
+ * carries a gate or reads a given depends on it, at any depth: extends it,
+ * derives from it with `->`, joins it, composes it, or builds a stored
+ * relation over it (`accessReads`). Fails closed: an unknown closure, or a
+ * classification that cannot be read, counts.
+ */
+function currentTimeAccessInput(
+   source: PersistSource,
+   plan: TierGateInputs | undefined,
+): boolean {
+   const admitted = admitGivenPositions(source);
+   if (!admitted.ok) return true;
+   if (admitted.terms.length > 0 || (admitted.joinedTerms ?? []).length > 0) {
+      return true;
+   }
+   const reads = plan?.accessReads;
+   if (reads === undefined) return true;
+   return reads.includes(source.sourceID) || reads.includes(EVERY_SOURCE);
 }

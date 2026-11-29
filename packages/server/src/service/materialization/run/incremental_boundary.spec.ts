@@ -35,8 +35,9 @@ import {
 } from "./incremental_apply";
 import { durationSeconds } from "../domain/freshness";
 import type { BuildPlan } from "../domain/types";
-import { lateRowWarnings } from "../package_warnings";
+import { lateRowWarnings, incrementalCheckWarnings } from "../package_warnings";
 import { sessionRunner } from "./incremental_storage";
+import { createIsolatedBuildSession } from "./materialization_build_session";
 import { watermarkTextSql, withStatementTimeout } from "./warehouse_sql";
 
 const ts = (value: string): WatermarkBound => ({
@@ -284,8 +285,12 @@ describe("probeStoredWatermark, on DuckDB", () => {
       expect(watermarkTextSql("postgres", "timestamp", "MAX(x)")).toBe(
          "to_char(MAX(x), 'YYYY-MM-DD HH24:MI:SSOF')",
       );
+      // Transaction-local, and never looser than the session's own.
       expect(withStatementTimeout("postgres", "SELECT 1", 60_000)).toBe(
-         "SET LOCAL statement_timeout = 60000; SELECT 1",
+         "SELECT set_config('statement_timeout', (SELECT CASE WHEN " +
+            "setting::bigint > 0 AND setting::bigint < 60000 THEN setting " +
+            "ELSE '60000' END FROM pg_settings WHERE name = " +
+            "'statement_timeout'), true); SELECT 1",
       );
       expect(withStatementTimeout("standardsql", "SELECT 1", 60_000)).toBe(
          "SELECT 1",
@@ -484,31 +489,40 @@ describe("the late-row check, on DuckDB", () => {
    it("frees a storage= session when it times out: the statement is interrupted", async () => {
       // A DuckDB session behind the storage runner, reading a window slow
       // enough to outlast the timeout many times over.
-      const slow: DeltaTarget = {
-         ...warehouseDeltaTarget({
-            dialect: "duckdb",
-            runner: sessionRunner(duckdb),
-            quotedTablePath: TBL,
+      const { session, dispose } = createIsolatedBuildSession("boundary-spec");
+      try {
+         await session.runSQL(`CREATE TABLE ${SRC} AS SELECT * FROM (VALUES
+            (1, 'a', TIMESTAMP '2026-11-18 08:00:00')
+         ) AS t(id, region, loaded_at)`);
+         await session.runSQL(`CREATE TABLE ${TBL} AS SELECT * FROM ${SRC}`);
+         const slow: DeltaTarget = {
+            ...warehouseDeltaTarget({
+               dialect: "duckdb",
+               runner: sessionRunner(session),
+               quotedTablePath: TBL,
+               lineage: lineage(["id"]),
+               sourceSQL:
+                  `SELECT s.id, s.region, s.loaded_at FROM ${SRC} AS s, ` +
+                  `range(400000000) AS r(n) WHERE r.n % 7 = 0`,
+            }),
+         };
+         const started = Date.now();
+         const found = await countLateRows({
+            target: slow,
             lineage: lineage(["id"]),
-            sourceSQL:
-               `SELECT s.id, s.region, s.loaded_at FROM ${SRC} AS s, ` +
-               `range(400000000) AS r(n) WHERE r.n % 7 = 0`,
-         }),
-      };
-      const started = Date.now();
-      const found = await countLateRows({
-         target: slow,
-         lineage: lineage(["id"]),
-         start: ts("2026-11-18 10:00:00"),
-         end: ts("2026-11-18T12:00:00"),
-         timeoutMs: 200,
-      });
-      expect(found.error).toContain("longer than 200 ms");
-      expect(Date.now() - started).toBeLessThan(5_000);
-      // The session is free at once for the build's next statement.
-      const next = Date.now();
-      await duckdb.runSQL("SELECT 1 AS one");
-      expect(Date.now() - next).toBeLessThan(1_000);
+            start: ts("2026-11-18 10:00:00"),
+            end: ts("2026-11-18T12:00:00"),
+            timeoutMs: 200,
+         });
+         expect(found.error).toContain("longer than 200 ms");
+         expect(Date.now() - started).toBeLessThan(5_000);
+         // The session is free at once for the build's next statement.
+         const next = Date.now();
+         await session.runSQL("SELECT 1 AS one");
+         expect(Date.now() - next).toBeLessThan(1_000);
+      } finally {
+         await dispose();
+      }
    });
 
    it("joins on the watermark's equality, which BigQuery requires of an outer join", () => {
@@ -751,5 +765,70 @@ describe("the late-row warning", () => {
       );
       expect(w.message).toContain('widen its lookback= (now "1 hour")');
       expect(w.message).toContain("#(materialize)");
+   });
+
+   it("names a merge key found not unique, and only that source", () => {
+      const [w, ...rest] = incrementalCheckWarnings(
+         plan("persist", { refresh: "incremental", merge_key: "id" }),
+         new Map([
+            [
+               "sid",
+               { merge_key: { check: "merge_key", outcome: "not_unique" } },
+            ],
+         ]),
+      );
+      expect(rest).toEqual([]);
+      expect(w).toMatchObject({
+         code: "persist-incremental-merge-key-not-unique",
+         subject: "events",
+         model: "m.malloy",
+         severity: "warn",
+      });
+      expect(w.message).toContain('merge_key="id" is not unique');
+      expect(w.message).toContain("merge_key_not_unique");
+      expect(
+         incrementalCheckWarnings(
+            plan("persist", { merge_key: "id" }),
+            new Map([
+               [
+                  "other",
+                  { merge_key: { check: "merge_key", outcome: "not_unique" } },
+               ],
+            ]),
+         ),
+      ).toEqual([]);
+   });
+
+   it("names a check that keeps failing, by its error's code, so a rebuild every run is seen", () => {
+      const warned = incrementalCheckWarnings(
+         plan("persist", { refresh: "incremental", merge_key: "payload" }),
+         new Map([
+            [
+               "sid",
+               {
+                  merge_key: {
+                     check: "merge_key",
+                     outcome: "failed",
+                     errorCode: "42883",
+                  },
+                  delta_types: {
+                     check: "delta_types",
+                     outcome: "failed",
+                     errorCode: "42501",
+                  },
+               },
+            ],
+         ]),
+      );
+      expect(warned.map((w) => [w.code, w.subject])).toEqual([
+         ["persist-incremental-check-failed", "events"],
+         ["persist-incremental-check-failed", "events"],
+      ]);
+      expect(warned[0].message).toContain(
+         "holds each merge_key= value once (42883)",
+      );
+      expect(warned[0].message).toContain("rebuilt in full on every refresh");
+      expect(warned[1].message).toContain("column types of its delta");
+      expect(warned[1].message).toContain("(42501)");
    });
 });

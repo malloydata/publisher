@@ -8,6 +8,7 @@
  */
 
 import { refusalKey, tierOf } from "./refusal_key";
+import { errorCodeOf } from "../../../error_code";
 import { components } from "../../../api";
 import { MaterializationEligibilityError } from "../../../errors";
 import { tableNamesFoldCase } from "../domain/storage_table_path";
@@ -28,6 +29,7 @@ import {
    assertBuildReadsNoCurrentTime,
    assertDatabasePersistNotAuthorizeGated,
    assertMaterializationEligible,
+   assertNoUnboundParameter,
    assertPlacementNamed,
    assertTierEligible,
    gateEnforcedAtRead,
@@ -45,6 +47,10 @@ import {
 } from "../../annotation_reader";
 import { MATERIALIZE_ROUTE } from "./build_file_generator";
 import type { SourceBuild } from "../domain/compiled_build_plan";
+import type {
+   DatabaseSourceEligibility,
+   SourceEligibility,
+} from "../domain/package_plan";
 import { materializeRefusalFinding } from "./materialize_plan";
 import {
    isPersistedResultSourceID,
@@ -68,6 +74,10 @@ interface EligibilityPlan {
    addresses: PlanAddresses;
    /** See `CompiledBuildPlan.connectionTypes`. */
    connectionTypes?: Record<string, string>;
+   /** See `CompiledBuildPlan.managedConnections`. */
+   managedConnections?: readonly string[];
+   /** See `CompiledBuildPlan.accessReads`. */
+   accessReads?: readonly string[];
    /** See `CompiledBuildPlan.versionScoped` ({@link persistTableTarget}). */
    versionScoped?: boolean;
 }
@@ -282,9 +292,8 @@ export function describeMembers(
  * Neither may be served from that table: it holds whichever build ran last,
  * so serving it hands one source's readers the other's rows. Both are still
  * planned and built; a query on either is answered live until each
- * has a `name=` of its own. Serving is refused whatever
- * `PERSIST_COLLISION_ENFORCE` says: that flag (on by default) decides whether
- * a publish is refused, and a wrong answer is never the alternative.
+ * has a `name=` of its own. Serving is refused as well as the publish and
+ * the load: a wrong answer is never the alternative.
  */
 export function sharedTables(
    compiled: EligibilityPlan,
@@ -308,15 +317,13 @@ export function sharedTables(
  * The compiled plan less every `#(materialize)` source whose table is also
  * another source's table (same destination, same physical name, a different
  * content address), each reported as `materialization-table-collision`
- * naming the others, which fails the load (under
- * `PERSIST_COLLISION_ENFORCE=false`, a `materialize-not-built` refusal). Refused outright, not built, whether its name is the default (the
+ * naming the others, which fails the load. Refused outright, not built, whether its name is the default (the
  * source's own, with no `name=`) or a `name=` the author chose:
  * `#(materialize)` has no packages to stay compatible with, and a build over
  * another source's table would hand one source's readers the other's rows.
  * The same source reached through two models is one address, and is no
  * collision. What still shares a table afterwards (v1 sources only) is
- * {@link sharedTables}', served live, and a load failure under
- * `PERSIST_COLLISION_ENFORCE`.
+ * {@link sharedTables}', served live, and a load failure.
  */
 export function refuseCollidingMaterialize<
    T extends EligibilityPlan & {
@@ -349,10 +356,8 @@ export function refuseCollidingMaterialize<
                ? undefined
                : destination,
          );
-         // An author's names collide: invalid, unless the deployment opts
-         // out (PERSIST_COLLISION_ENFORCE=false, applied where the package
-         // loads), which refuses each source alone. A `#@ persist` partner is
-         // refused with it, so neither side is built.
+         // An author's names collide: invalid, which fails the load. A
+         // `#@ persist` partner is refused with it, so neither side is built.
          refused.set(
             member.sourceID,
             plan
@@ -402,7 +407,7 @@ export function refuseCollidingMaterialize<
  * author wrote it, lowercased, and one the name would otherwise change (a
  * space, punctuation, a leading digit, `__`) is refused rather than changed
  * without notice, as a rollup's `name=` leaf is in any package
- * (preaggregation_namespace.ts). Elsewhere a `name=` is the table's exact
+ * (rollup_container.ts). Elsewhere a `name=` is the table's exact
  * name and is not rewritten.
  */
 export function refuseRewrittenNames<
@@ -416,7 +421,7 @@ export function refuseRewrittenNames<
    const drop = new Set<string>();
    for (const [sourceID, table] of Object.entries(compiled.tables)) {
       // A rollup's `name=` leaf is checked where it is read
-      // (preaggregation_namespace.ts); a pair table's `name=` is its
+      // (rollup_container.ts); a pair table's `name=` is its
       // `#(materialize)`'s, so it is checked here.
       if (table.kind === "rollup") continue;
       if (table.materialize?.nameDefaulted) continue;
@@ -524,49 +529,18 @@ export function withoutSources<
 
 /** A compiled plan as the tier gate reads it. */
 export function tierGateInputs(
-   compiled: Pick<EligibilityPlan, "tables" | "connectionTypes">,
+   compiled: Pick<
+      EligibilityPlan,
+      "tables" | "connectionTypes" | "managedConnections" | "accessReads"
+   >,
 ): TierGateInputs {
    return {
       tables: compiled.tables,
       connectionTypes: compiled.connectionTypes,
+      managedConnections: compiled.managedConnections,
+      accessReads: compiled.accessReads,
    };
 }
-
-/**
- * Which sources may be served from a materialized table, decided here where the
- * compiled sources exist: binding a host's manifest skips the recompile, so the
- * serve side cannot re-derive this.
- *
- * Carries the ELIGIBLE names so the serve side requires a positive result.
- * Absence is not eligibility: a `#@ persist` filtered pass-through (the
- * row-level-access shape) never reaches this record, and a refusal-only view
- * would read that silence as consent. Keyed by source NAME, as serve bindings are.
- *
- * Keyed by `sourceID`, never by name (the source map's keying rule): two models
- * may declare same-named sources, and a synthesized rollup is recorded under
- * its own `sourceID` rather than passing on its generated name.
- */
-export type SourceEligibility = {
-   /** sourceIDs compiled, examined, and found eligible. */
-   eligible: string[];
-   /** sourceID -> why it was refused; for the operator-facing log. */
-   refused: Record<string, string>;
-   /**
-    * The eligible sourceIDs admitted past their own row-level gate under G3
-    * (`gateEnforcedAtRead`), whose bindings the router lets a served answer
-    * read past that gate. Absent, as in a record made before it: none.
-    */
-   gateKept?: string[];
-   /**
-    * The eligible sourceIDs whose tables hold only ungated rows: no gate
-    * anywhere beneath the source, its joins and the sources it derives from
-    * included (`holdsOnlyUngatedRows`). A `storage=` table every source on
-    * whose address is listed here is read past a gated entry point's gate,
-    * as a database table is (g-mixed). Absent, as in a record made before
-    * it: none.
-    */
-   ungated?: string[];
-};
 
 export function collectSourceEligibility(
    compiled: EligibilityPlan,
@@ -588,25 +562,6 @@ export function collectSourceEligibility(
    }
    return { eligible, refused, gateKept, ungated };
 }
-
-/**
- * Which sources may be served from a DATABASE materialized table, decided here
- * for the same reason as {@link SourceEligibility}.
- *
- * Keyed by `sourceEntityId`, not name: a database binding carries only the id,
- * and two models may declare same-named sources, so a name key would let one's
- * eligibility authorize the other.
- *
- * Two DIFFERENT sources can share an id (identical SQL, different gates, since
- * the build SQL excludes annotations). Refusal therefore dominates: one refusal
- * retracts the id for good, regardless of iteration order.
- */
-export type DatabaseSourceEligibility = {
-   /** sourceEntityId of database sources examined and found eligible. */
-   eligibleEntityIds: Set<string>;
-   /** sourceEntityId -> why it was refused; for the operator-facing log. */
-   refused: Record<string, string>;
-};
 
 export function collectDatabaseSourceEligibility(
    compiled: EligibilityPlan,
@@ -633,8 +588,8 @@ export function collectDatabaseSourceEligibility(
                {
                   sourceID,
                   sourceName: source.name,
-                  refusal: errMessage(err),
-                  error: errMessage(idErr),
+                  reason: errorCodeOf(err),
+                  code: errorCodeOf(idErr),
                },
             );
             continue;
@@ -652,7 +607,7 @@ export function collectDatabaseSourceEligibility(
       } catch (err) {
          logger.warn(
             "Dropping an eligible database source: its content address could not be computed",
-            { sourceID, sourceName: source.name, error: errMessage(err) },
+            { sourceID, sourceName: source.name, code: errorCodeOf(err) },
          );
          continue;
       }
@@ -729,6 +684,7 @@ function eligibilityOf(
    if (!rollup) {
       const err = refusalOf(() => {
          assertPlacementNamed(source);
+         assertNoUnboundParameter(source);
          if (declaresStorage) {
             assertTierEligible(source, true, ctx.gateInputs, annotationFields);
          } else if (ctx.database !== undefined) {

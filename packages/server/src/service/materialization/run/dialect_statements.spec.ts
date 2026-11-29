@@ -4,10 +4,10 @@
 /**
  * Every statement whose text depends on the warehouse dialect, per dialect,
  * frozen in `dialect_statements.golden.json`: the ownership probe and mark,
- * the relation and view probes and the view drop, the incremental refresh's
+ * the relation probe, the incremental refresh's
  * probes, bounds, range replace, merge and pair delta, the late-row check, the database swap
  * and drop, the native-type catalog read, the read-cost and query-tag
- * statements, and the leftover `name=` view's in-transaction drop. A statement a dialect
+ * statements. A statement a dialect
  * refuses is recorded as the refusal's message.
  *
  * It pins the text so that moving these emitters behind one dialect table
@@ -21,43 +21,36 @@ import { describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import {
-   bigQueryQueryLabelValue,
    snowflakeSessionCheckSQL,
    snowflakeSessionParitySQL,
    snowflakeSetQueryTagSQL,
-} from "./build_query_tag";
+} from "./passthrough/snowflake";
+import { bigQueryQueryLabelValue } from "./passthrough/bigquery";
 import { DatabaseTier, swapIntoPlace } from "./database_build_strategy";
 import { capturedNativeSchema } from "./database_native_types";
-import { describeDialects } from "../domain/dialect";
+import { describeDialects, dialectsWith } from "../domain/dialect";
 import {
    decodeTablePathSegments,
    deltaScript,
    deltaSelect,
    deltaStatements,
-   INCREMENTAL_SOURCE_RANGE_DIALECTS,
-   INCREMENTAL_TARGET_DML_DIALECTS,
-   MERGE_CAPABLE_DIALECTS,
    pairDeltaStatements,
    lateRowsSql,
    probeMaxWatermark,
-   probePostgresVersion,
+   probeServerVersion,
    probeStoredWatermark,
    probeTargetColumns,
    renderSqlBound,
    type WatermarkBound,
 } from "./incremental_apply";
-import { replaceOwnViewStatements } from "./leftover_name_views";
 import {
    BIGQUERY_COST_COLUMNS,
-   dropViewSql,
    ownedTableProbeSql,
    probeSelect,
    relationProbeSql,
-   relationProbeSupported,
    snowflakeCostSQL,
    snowflakeScriptingBlock,
    sqlString,
-   viewReadsSql,
 } from "./warehouse_sql";
 import { ownedTableMarkSql } from "./table_ownership";
 
@@ -151,8 +144,7 @@ const BOUNDS: Record<string, WatermarkBound> = {
 async function statements(): Promise<Record<string, unknown>> {
    const out: Record<string, unknown> = {};
 
-   // The relation, ownership and view probes, the mark and the view drop.
-   out.relationProbeSupported = perDialect((d) => relationProbeSupported(d));
+   // The relation and ownership probes, and the mark.
    out.sqlString = perDialect((d) => sqlString("it's \\ here", d));
    out["sqlString.lineBreaks"] = perDialect((d) => sqlString("a\nb\rc", d));
    for (const [shape, segments] of Object.entries(PATHS)) {
@@ -165,28 +157,13 @@ async function statements(): Promise<Record<string, unknown>> {
       out[`ownedTableMarkSql.${shape}`] = perDialect((d) =>
          ownedTableMarkSql(segments, "env/pkg's", d),
       );
-      out[`viewReadsSql.${shape}`] = perDialect((d) =>
-         viewReadsSql(segments, [...segments.slice(0, -1), "target"], d),
-      );
-      out[`dropViewSql.${shape}`] = perDialect((d) => dropViewSql(segments, d));
    }
-   out.replaceOwnViewStatements = perDialect((d) =>
-      replaceOwnViewStatements(
-         {
-            name: "v",
-            target: "t__m1",
-            comment: "malloy-publisher:name-view owner=env%2Fpkg",
-            definition: "CREATE VIEW v AS SELECT * FROM t__m1;",
-         },
-         { dialect: d, segments: (name) => ["sch", name] },
-      ),
-   );
 
    // The incremental refresh: dialect sets, paths, probes, bounds and DML.
    out.incrementalDialects = {
-      sourceRange: describeDialects(INCREMENTAL_SOURCE_RANGE_DIALECTS),
-      targetDml: describeDialects(INCREMENTAL_TARGET_DML_DIALECTS),
-      merge: describeDialects(MERGE_CAPABLE_DIALECTS),
+      sourceRange: describeDialects(dialectsWith("incrementalSourceRange")),
+      targetDml: describeDialects(dialectsWith("incrementalTargetDml")),
+      merge: describeDialects(dialectsWith("merge")),
    };
    out.decodeTablePathSegments = perDialect((d) => ({
       bare: decodeTablePathSegments(d, "Cat.Sch.Orders") ?? null,
@@ -239,7 +216,7 @@ async function statements(): Promise<Record<string, unknown>> {
    });
    {
       const r = recorder();
-      await probePostgresVersion(r.run);
+      await probeServerVersion(r.run, "postgres");
       out.probePostgresVersion = r.statements;
    }
    out.renderSqlBound = perDialect((d) =>
@@ -334,21 +311,6 @@ async function statements(): Promise<Record<string, unknown>> {
       });
       return r.statements;
    });
-   out.swapIntoPlaceReplacingAView = await perDialectAsync(async (d) => {
-      const r = recorder();
-      await swapIntoPlace({
-         connection: { runSQL: r.run } as never,
-         runOptions: {},
-         dialect: d,
-         physicalTableName: "sch.orders",
-         stagingTableName: "sch.orders__staging",
-         backupTableName: "sch.orders__backup",
-         connectionName: "wh",
-         replacesView: ["DROP VIEW IF EXISTS sch.orders"],
-      });
-      return r.statements;
-   });
-
    // The swap's failure paths: the statement at `failAt` (1-based) fails
    // once, as a warehouse error that is not a missing table, and every
    // statement sent is recorded with the refusal the swap answers with.

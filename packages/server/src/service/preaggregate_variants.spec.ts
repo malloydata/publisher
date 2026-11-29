@@ -5,7 +5,6 @@
 // plan lists each rollup once however many models import its base (review bug
 // 8), a malformed declaration is refused at publish, a rollup over a stored
 // base is planned (#6293), and with the switch off nothing of it runs.
-import { rollupPlansIn } from "../test_helpers/materialization_test_fixtures";
 import {
    afterAll,
    afterEach,
@@ -25,13 +24,9 @@ import { Environment } from "./environment";
 import type { Package } from "./package";
 import { parsePackageName } from "./identity";
 import { writePackageFiles } from "../test_helpers/temp_package";
-import {
-   installSettings,
-   useMaterializationOn,
-} from "../test_helpers/settings_env";
+import { installSettings } from "../test_helpers/settings_env";
 import { tempBuildPlanPackages } from "../test_helpers/incremental_test_harness";
 import { usePackageLoadPool } from "../test_helpers/temp_package";
-import { compilePackageBuildPlan } from "./materialization/plan/build_plan_compile";
 import { recordConnectionsAsForTests } from "./connection_type";
 
 // The package sandbox stands in for a warehouse in these fixtures: a
@@ -47,7 +42,6 @@ const buildPlanPackages = tempBuildPlanPackages();
 
 // The switch is on for the whole file, set before this file's load worker
 // starts: a worker keeps the settings it started with.
-useMaterializationOn();
 
 let rootDir: string;
 let envPath: string;
@@ -66,12 +60,9 @@ afterEach(async () => {
    await fs.rm(rootDir, { recursive: true, force: true }).catch(() => {});
 });
 
-function switchOn(on: boolean): void {
+function switchOn(_on: boolean): void {
    restore = installSettings({
-      env: {
-         PUBLISHER_MATERIALIZE: on ? "true" : "false",
-         PERSIST_STORAGE_MODE: "on",
-      },
+      env: {},
    }).restore;
 }
 
@@ -201,24 +192,6 @@ source: orders is duckdb.sql("SELECT 10 AS amount, 'A' AS category, 'A' AS carri
             ),
          ).toEqual(["join_not_in_grain"]);
          expect(formatPublishRejections(pkg)).toBeUndefined();
-      },
-      { timeout: 60000 },
-   );
-
-   it(
-      "does nothing with the switch off, and says #(rollup) is not read",
-      async () => {
-         switchOn(false);
-         // Compiled on this thread: a load worker already running keeps the
-         // settings it started with.
-         const plan = await compilePackageBuildPlan(
-            await buildPlanPackages.create({ "orders.malloy": ORDERS }),
-         );
-         expect(Object.keys(rollupPlansIn(plan) ?? {})).toEqual([]);
-         const pkg = await loadPackage({ "orders.malloy": ORDERS });
-         expect(pkg.annotationFindingWarnings().map((w) => w.code)).toContain(
-            "annotation-near-miss",
-         );
       },
       { timeout: 60000 },
    );

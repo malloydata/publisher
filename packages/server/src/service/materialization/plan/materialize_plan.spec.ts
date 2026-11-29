@@ -16,7 +16,7 @@ import {
 import {
    addressSQL,
    computeSourceEntityId,
-   deriveBuildPlanOutcome,
+   derivePackagePlan,
 } from "./build_plan";
 import { compilePackageBuildPlan } from "./build_plan_compile";
 import {
@@ -39,13 +39,11 @@ import {
  * source is planned and under what name, what it stores, the parent an
  * extension builds over, and every refusal and package warning, read through
  * the companion compiled into the build plan or from `planModelMaterialize`
- * directly. With PUBLISHER_MATERIALIZE off nothing is planned. The generated
+ * directly. The generated
  * text is `build_file_generator.spec.ts`'s.
  */
 
 const packages = planPackages({}, { keepIncrementalUnbuildable: true });
-const enable = (on: boolean) =>
-   packages.settings({ PUBLISHER_MATERIALIZE: on ? "true" : "false" });
 
 const compiled = async (files: ModelFiles) => (await packages.plan(files)).c;
 
@@ -112,7 +110,7 @@ source: orders is orders_raw extend {
    );
 
    it(
-      "builds an extension in another destination than its parent and an incremental one over the raw chain, and one in another file over its parent's build source",
+      "chains an extension in another destination than its parent, an incremental one in its parent's destination, and one in another file over its parent's build source",
       async () => {
          const c = await compiled({
             "m.malloy": `${BASE}
@@ -133,9 +131,26 @@ source: other_ext is orders extend { dimension: n is 1 }
          for (const p of generatedPlans(c)) {
             expect([p.sourceName, p.buildsOver?.sourceName]).toEqual([
                p.sourceName,
-               p.sourceName === "other_ext" ? "orders" : undefined,
+               p.sourceName === "orders" ? undefined : "orders",
             ]);
          }
+         // Read with the parent's destination attached beside its own.
+         expect(
+            generatedPlans(c).find((p) => p.sourceName === "stored_ext")
+               ?.buildsOver?.mode,
+         ).toEqual({ tier: "across_destinations", parentDestination: "lake" });
+         // An incremental extension of a full parent deltas over its table.
+         expect(
+            generatedPlans(c).find((p) => p.sourceName === "inc_ext")
+               ?.buildsOver?.mode,
+         ).toEqual({ tier: "same", incremental: { coordinate: "delta" } });
+         // Never over the raw chain: nothing here is refused.
+         expect(
+            (c.annotationFindings ?? [])
+               .filter((f) => f.code === "materialize-not-built")
+               .map((f) => [f.subject, f.refused?.reason])
+               .sort(),
+         ).toEqual([]);
          // Across files (P10): imported from a copy of `m.malloy` with the
          // parent re-rooted on its build source.
          const other = generatedPlans(c).find(
@@ -556,40 +571,6 @@ source: orders is orders_raw extend {
    );
 
    it(
-      "with PUBLISHER_MATERIALIZE off, plans nothing for #(materialize) and leaves #@ persist sources as they were",
-      async () => {
-         const files = `##! experimental.persistence
-${BASE}
-#(materialize) storage="lake"
-source: orders is orders_raw
-
-#@ persist name="by_region"
-source: by_region is orders_raw -> { group_by: region; aggregate: n is count() }
-`;
-         const on = await compiled(files);
-         enable(false);
-         const off = await compiled(files);
-         expect(materializePlansIn(off)).toEqual({});
-         expect(Object.values(sourcesIn(off)).map((s) => s.name)).toEqual([
-            "by_region",
-         ]);
-         const address = (c: typeof on) => {
-            const [id, s] = Object.entries(sourcesIn(c)).find(
-               ([, x]) => x.name === "by_region",
-            )!;
-            return computeSourceEntityId(
-               s,
-               c.connectionDigests,
-               targetsIn(c)?.[id],
-            );
-         };
-         // The authored persist source keeps its address either way.
-         expect(address(on)).toBe(address(off));
-      },
-      { timeout: 30000 },
-   );
-
-   it(
       "names a storage= table after the author's source when name= is absent",
       async () => {
          const c = await compiled(`${BASE}
@@ -604,7 +585,7 @@ source: orders is orders_raw
    );
 
    it(
-      "chains a database extension over its database parent, and builds a storage= extension of a database parent over the raw chain (P10, phase 3 pull request 6)",
+      "chains a database extension over its database parent, and a storage= extension of a database parent over its table in the warehouse (P10, phase 3 pull request 6)",
       async () => {
          const c = await compiled(`${BASE}
 #(materialize)
@@ -624,11 +605,17 @@ source: stored_ext is orders extend { dimension: east is region = 'east' }
             ]),
          ).toEqual([
             ["orders", undefined, true],
-            ["stored_ext", undefined, true],
             // Database: its build reads the parent's build source in the
             // warehouse, so nothing is compiled over a stored table.
             ["orders_ext", "orders", true],
+            // Built in the warehouse over the parent's table too, then copied
+            // into its destination.
+            ["stored_ext", "orders", true],
          ]);
+         expect(
+            generatedPlans(c).find((p) => p.sourceName === "stored_ext")
+               ?.buildsOver?.mode,
+         ).toEqual({ tier: "storage_over_database" });
          expect(
             (c.annotationFindings ?? []).filter(
                (f) => f.code === "materialize-not-built",
@@ -780,15 +767,14 @@ ${BASE}
 source: orders is orders_raw -> { select: * }
 `);
          expect(generatedPlans(c)).toEqual([]);
-         // One source of that name: the author's own #@ persist, not a second
-         // presented as the same name.
-         expect(Object.values(sourcesIn(c)).map((s) => s.name)).toEqual([
-            "orders",
-         ]);
-         const wire = deriveBuildPlanOutcome(c, null).plan;
-         expect(Object.values(wire?.sources ?? {}).map((s) => s.name)).toEqual([
-            "orders",
-         ]);
+         // Neither leg owns a source that declares both (one leg per
+         // sourceID): nothing is planned under its name, and the invalid
+         // declaration fails the load.
+         expect(Object.values(sourcesIn(c)).map((s) => s.name)).toEqual([]);
+         const wire = derivePackagePlan(c, null).plan;
+         expect(Object.values(wire?.sources ?? {}).map((s) => s.name)).toEqual(
+            [],
+         );
          expect(
             c.annotationFindings?.find((f) => f.code === "materialize-invalid")
                ?.message,
@@ -1055,16 +1041,21 @@ source:
                .map((p) => [p.sourceName, p.buildSourceName])
                .sort(),
          ).toEqual([
-            ["first_copy", "first_copy__mat"],
             ["orders", "orders__mat"],
-            ["second_copy", "second_copy__mat"],
             ["west_orders", "west_orders__mat"],
          ]);
+         // Both copies are read as declaring it; each is a database
+         // extension of a storage= parent, whose table a database build
+         // cannot read, so each is refused rather than built from raw.
          expect(
-            (c.annotationFindings ?? []).filter(
-               (f) => f.code === "materialize-not-built",
-            ),
-         ).toEqual([]);
+            (c.annotationFindings ?? [])
+               .filter((f) => f.code === "materialize-not-built")
+               .map((f) => [f.subject, f.refused?.reason])
+               .sort(),
+         ).toEqual([
+            ["first_copy", "upstream_table_unusable"],
+            ["second_copy", "upstream_table_unusable"],
+         ]);
       },
       { timeout: 30000 },
    );
@@ -1135,20 +1126,17 @@ ${BASE}
 source: orders is orders_raw
 `;
 
-   async function outcome(gatedSources: boolean, text = GATED) {
-      packages.settings({
-         PERSIST_STORAGE_MODE: "on",
-         PUBLISHER_MATERIALIZE_GATED_SOURCES: String(gatedSources),
-      });
+   async function outcome(text = GATED) {
+      packages.settings({});
       const c = await compiled(text);
       const [sourceID] = Object.keys(materializePlansIn(c) ?? {});
-      return { c, sourceID, outcome: deriveBuildPlanOutcome(c, null) };
+      return { c, sourceID, outcome: derivePackagePlan(c, null) };
    }
 
    it(
       "classifies the gate against the author's model, where its givens are declared",
       async () => {
-         const { c, sourceID } = await outcome(true);
+         const { c, sourceID } = await outcome();
          expect(gatesIn(c)?.[sourceID]).toEqual({
             classification: "row_level",
             attributed: true,
@@ -1158,38 +1146,33 @@ source: orders is orders_raw
    );
 
    it(
-      "is built and served from storage with materialize.gatedSources on or off (G3, its own gate)",
+      "is built and served from storage (G3, its own gate)",
       async () => {
-         for (const gatedSources of [true, false]) {
-            const o = await outcome(gatedSources);
-            expect(o.outcome.plan?.refusedSources ?? {}).toEqual({});
-            expect(o.outcome.sourceEligibility.eligible).toEqual([o.sourceID]);
-            expect(o.outcome.sourceEligibility.gateKept).toEqual([o.sourceID]);
-         }
+         const o = await outcome();
+         expect(o.outcome.plan?.refusedSources ?? {}).toEqual({});
+         expect(o.outcome.sourceEligibility.eligible).toEqual([o.sourceID]);
+         expect(o.outcome.sourceEligibility.gateKept).toEqual([o.sourceID]);
       },
       { timeout: 30000 },
    );
 
    it(
-      "builds a gated #@ persist storage= source under its own gate, switch on or off (G3), as a database one",
+      "builds a gated #@ persist storage= source under its own gate (G3), as a database one",
       async () => {
-         for (const gatedSources of [true, false]) {
-            const { outcome: o } = await outcome(
-               gatedSources,
-               `##! experimental { persistence givens }
+         const { outcome: o } = await outcome(
+            `##! experimental { persistence givens }
 given: GROUPS :: string[]
 ${BASE}
 #(access_filter) region in $GROUPS
 #@ persist storage="lake" name="o_all"
 source: orders is orders_raw -> { select: * }
 `,
-            );
-            expect(o.plan?.refusedSources ?? {}).toEqual({});
-            expect(o.sourceEligibility.eligible).toHaveLength(1);
-            expect(o.sourceEligibility.gateKept).toEqual(
-               o.sourceEligibility.eligible,
-            );
-         }
+         );
+         expect(o.plan?.refusedSources ?? {}).toEqual({});
+         expect(o.sourceEligibility.eligible).toHaveLength(1);
+         expect(o.sourceEligibility.gateKept).toEqual(
+            o.sourceEligibility.eligible,
+         );
       },
       { timeout: 30000 },
    );

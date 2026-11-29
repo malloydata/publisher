@@ -55,7 +55,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "own@<pkg>/m.malloy": "materialize"
     },

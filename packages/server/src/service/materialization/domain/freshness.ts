@@ -54,6 +54,22 @@ export function freshnessOf(facts: FreshnessFacts, at: Date): Freshness {
    return facts.freshnessFallback === "stale_ok" ? "stale_ok" : "stale";
 }
 
+/**
+ * The instant, in epoch milliseconds, a table with `facts` stops being read
+ * ({@link freshnessOf} turns `stale`): the first moment its age exceeds its
+ * window. Undefined when it never does (no window, no anchor, or a
+ * `stale_ok` fallback, which keeps it read).
+ */
+export function stopsReadAt(facts: FreshnessFacts): number | undefined {
+   if (facts.freshnessWindowSeconds == null || facts.dataAsOf == null) {
+      return undefined;
+   }
+   if (facts.freshnessFallback === "stale_ok") return undefined;
+   const dataAsOfMs = Date.parse(facts.dataAsOf);
+   if (Number.isNaN(dataAsOfMs)) return undefined;
+   return dataAsOfMs + facts.freshnessWindowSeconds * 1000 + 1;
+}
+
 /** The `fallback` values a declaration may give. */
 export const FRESHNESS_FALLBACKS = ["live", "stale_ok", "fail"] as const;
 type FreshnessFallback = (typeof FRESHNESS_FALLBACKS)[number];
@@ -89,6 +105,16 @@ export function freshnessWindowSeconds(window: string): number | undefined {
    if (!Number.isSafeInteger(count) || count <= 0) return undefined;
    return count * WINDOW_UNITS[match[2]];
 }
+
+/**
+ * Why a `freshness.window=` value is refused, as a declaration's message
+ * says it after the route's name: the window must be a positive duration,
+ * a whole number greater than zero and one unit, so `0h`, `-1h` and `1.5h`
+ * are each refused with the same rule.
+ */
+export const FRESHNESS_WINDOW_PROBLEM =
+   "has a freshness.window= that is not a positive duration: write a whole " +
+   'number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"';
 
 /**
  * Seconds per unit of a duration a `#@ persist` key takes (`lookback=`): the
@@ -144,8 +170,11 @@ export interface DeclaredFreshnessFacts {
  * undefined when none declares a window or a fallback. Several sources can
  * share one table (one content address): the narrowest window wins, so no
  * source's table is served past its own window, and `stale_ok` holds only
- * when every source that declares a fallback says so (`live` before `fail`
- * otherwise). A window that does not read as a duration stamps none.
+ * when every source on the table says so (`live` before `fail` otherwise). A
+ * source that declares no fallback (a declaration without one, or none at
+ * all) votes as no fallback means, stale answers live: beside a `stale_ok`
+ * it stamps `live`, so a table's sharers can only tighten one another,
+ * never loosen it. A window that does not read as a duration stamps none.
  */
 export function declaredFreshnessFacts(
    declarations: readonly (DeclaredFreshness | null | undefined)[],
@@ -153,7 +182,10 @@ export function declaredFreshnessFacts(
    let window: number | undefined;
    const fallbacks = new Set<FreshnessFallback>();
    let declared = false;
+   // A source with no fallback of its own: stale, it answers live.
+   let silent = false;
    for (const d of declarations) {
+      if (d?.fallback === undefined) silent = true;
       if (!d) continue;
       if (d.window !== undefined) {
          declared = true;
@@ -168,6 +200,7 @@ export function declaredFreshnessFacts(
       }
    }
    if (!declared) return undefined;
+   if (silent && fallbacks.has("stale_ok")) fallbacks.add("live");
    const fallback: FreshnessFallback | undefined = fallbacks.has("live")
       ? "live"
       : fallbacks.has("fail")
@@ -178,5 +211,39 @@ export function declaredFreshnessFacts(
    return {
       ...(window !== undefined ? { freshnessWindowSeconds: window } : {}),
       ...(fallback !== undefined ? { freshnessFallback: fallback } : {}),
+   };
+}
+
+/**
+ * The one declaration that stamps what `declarations` stamp together
+ * ({@link declaredFreshnessFacts}): the narrowest window that reads as a
+ * duration (else the first window written), and the fallback that rule
+ * picks. Null when none declares anything. A table's sources fold into it,
+ * so a reader of one declaration per table stamps what the rule stamps for
+ * all of them.
+ */
+export function narrowestFreshness(
+   declarations: readonly (DeclaredFreshness | null | undefined)[],
+): DeclaredFreshness | null {
+   let window: { text: string; seconds?: number } | undefined;
+   for (const d of declarations) {
+      if (d?.window === undefined) continue;
+      const seconds = freshnessWindowSeconds(d.window);
+      if (
+         window === undefined ||
+         (seconds !== undefined &&
+            (window.seconds === undefined || seconds < window.seconds))
+      ) {
+         window = {
+            text: d.window,
+            ...(seconds !== undefined ? { seconds } : {}),
+         };
+      }
+   }
+   const fallback = declaredFreshnessFacts(declarations)?.freshnessFallback;
+   if (window === undefined && fallback === undefined) return null;
+   return {
+      ...(window !== undefined ? { window: window.text } : {}),
+      ...(fallback !== undefined ? { fallback } : {}),
    };
 }

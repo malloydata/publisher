@@ -15,37 +15,55 @@ FROM public.cxd_orders as base
 GROUP BY 1
 ORDER BY 1 desc NULLS LAST
 
--- ==== source rollup
--- sourceID: rollup@<hammer>/cxd/cxd.malloy
--- connection: orders_pg
--- reads: daily@<hammer>/cxd/cxd.malloy
--- sourceEntityId: 61d6958657f3c907c2e3332b7ad43d1aacf947575ed5394fef14a85fd1ae3ffa
--- compiler key: 61d6958657f3c907c2e3332b7ad43d1aacf947575ed5394fef14a85fd1ae3ffa (the sourceEntityId)
--- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."order_date" as "order_date",
-     COALESCE(SUM(base."amount"),0) as "total_amount"
-  FROM public.cxd_orders as base
-  GROUP BY 1
-  ORDER BY 1 desc NULLS LAST
-)
-, __stage1 AS (
-  SELECT 
-     base."order_date" as "order_date",
-     base."total_amount" as "total_amount"
-  FROM __stage0 as base
-)
-SELECT 
-   COALESCE(SUM(base."total_amount"),0) as "grand_total"
-FROM __stage1 as base
--- build SQL with every other planned source built:
-WITH __stage0 AS (
-  SELECT 
-     base."order_date" as "order_date",
-     base."total_amount" as "total_amount"
-  FROM built.daily as base
-)
-SELECT 
-   COALESCE(SUM(base."total_amount"),0) as "grand_total"
-FROM __stage0 as base
+-- generated files
+
+-- ==== <hammer>/cxd/cxd.malloy (text 1 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.cxd_orders')
+
+                                        
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+}
+
+source: daily_wide is daily -> { select: * } extend {
+  dimension: big_day is total_amount > 100
+}
+
+                                        
+source: rollup is daily_wide -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+#@ persist name="cxd_daily" storage=lake
+source: daily__persist is daily
+
+#@ persist name="cxd_rollup" storage=far
+source: rollup__persist is rollup
+
+-- ==== <hammer>/cxd/cxd.malloy (text 2 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.cxd_orders')
+
+#@ persist name="cxd_daily" storage=lake
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+}
+
+source: daily_wide is daily -> { select: * } extend {
+  dimension: big_day is total_amount > 100
+}
+
+                                        
+source: rollup is daily_wide -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+#@ persist name="cxd_rollup" storage=far
+source: rollup__persist is rollup

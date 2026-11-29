@@ -25,6 +25,7 @@ import * as os from "os";
 import * as path from "path";
 import { unrecordedAudit } from "../../../src/service/access_record";
 import * as connection from "../../../src/service/connection";
+import * as dialects from "../../../src/service/dialects";
 import { recordConnectionsAsForTests } from "../../../src/service/connection_type";
 import { Environment } from "../../../src/service/environment";
 import { parsePackageName } from "../../../src/service/identity";
@@ -97,8 +98,6 @@ function asR4(model: string): string {
 }
 
 const SETTINGS = {
-   PERSIST_STORAGE_MODE: "on",
-   PUBLISHER_MATERIALIZE: "true",
    PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
 };
 
@@ -486,15 +485,14 @@ describe.skipIf(process.platform === "win32")(
                await attachFileLake(session as never, dbName, true);
                return true;
             }),
-            spyOn(
-               connection,
-               "federateSourceForPassthrough",
-            ).mockImplementation(async (session, sourceType) => {
-               await session.runSQL(
-                  "CREATE OR REPLACE TEMP MACRO postgres_query(alias, q) AS TABLE SELECT * FROM query(q)",
-               );
-               return { handle: "warehouse", sourceType };
-            }),
+            spyOn(dialects, "federateSourceForPassthrough").mockImplementation(
+               async (session, sourceType) => {
+                  await session.runSQL(
+                     "CREATE OR REPLACE TEMP MACRO postgres_query(alias, q) AS TABLE SELECT * FROM query(q)",
+                  );
+                  return { handle: "warehouse", sourceType };
+               },
+            ),
             // The plan reads the warehouse's recorded type, so it is reported
             // as Postgres there too, or its storage= source is refused.
             {

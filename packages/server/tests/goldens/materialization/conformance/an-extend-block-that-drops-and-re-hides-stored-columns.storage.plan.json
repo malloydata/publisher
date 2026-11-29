@@ -14,7 +14,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "dropped@<pkg>/m.malloy": "persist",
       "rehidden@<pkg>/m.malloy": "persist"

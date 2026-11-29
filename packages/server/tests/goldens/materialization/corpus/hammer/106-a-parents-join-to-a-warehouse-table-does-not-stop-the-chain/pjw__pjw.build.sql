@@ -42,38 +42,67 @@ SELECT
 FROM built.daily as base
 WHERE base."total">60
 
--- ==== source by_name
--- sourceID: by_name@<hammer>/pjw/pjw.malloy
--- connection: orders_pg
--- reads: daily@<hammer>/pjw/pjw.malloy
--- sourceEntityId: 836b355aa6de60d51d0a748ae7491a845b9b6d41a908a1c64449f4497ad563d4
--- compiler key: 836b355aa6de60d51d0a748ae7491a845b9b6d41a908a1c64449f4497ad563d4 (the sourceEntityId)
--- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."order_date" as "order_date",
-     base."region_id" as "region_id",
-     COALESCE(SUM(base."amount"),0) as "total"
-  FROM public.pjw_orders as base
-  GROUP BY 1,2
-  ORDER BY 1 desc NULLS LAST
-)
-SELECT 
-   r_0."name" as "region_name",
-   COALESCE(SUM(base."total"),0) as "grand"
-FROM __stage0 as base
- LEFT JOIN public.pjw_regions AS r_0
-  ON base."region_id"=r_0."id"
-WHERE base."total">60
-GROUP BY 1
-ORDER BY 2 desc NULLS LAST
--- build SQL with every other planned source built:
-SELECT 
-   r_0."name" as "region_name",
-   COALESCE(SUM(base."total"),0) as "grand"
-FROM built.daily as base
- LEFT JOIN public.pjw_regions AS r_0
-  ON base."region_id"=r_0."id"
-WHERE base."total">60
-GROUP BY 1
-ORDER BY 2 desc NULLS LAST
+-- generated files
+
+-- ==== <hammer>/pjw/pjw.malloy (text 1 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.pjw_orders')
+source: regions is orders_pg.table('public.pjw_regions')
+
+                                        
+source: daily is orders -> {
+  group_by: order_date, region_id
+  aggregate: total is amount.sum()
+} extend {
+  where: total > 60
+  join_one: r is regions on region_id = r.id
+  dimension: region_name is r.name
+  view: by_region is { group_by: region_name; aggregate: total.sum() }
+}
+
+                                         
+source: rollup is daily -> { aggregate: grand is total.sum() }
+
+                                          
+source: by_name is daily -> { group_by: region_name; aggregate: grand is total.sum() }
+
+#@ persist name="pjw_by_name" storage=lake
+source: by_name__persist is by_name
+
+#@ persist name="pjw_daily" storage=lake
+source: daily__persist is daily
+
+#@ persist name="pjw_rollup" storage=lake
+source: rollup__persist is rollup
+
+-- ==== <hammer>/pjw/pjw.malloy (text 2 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.pjw_orders')
+source: regions is orders_pg.table('public.pjw_regions')
+
+#@ persist name="pjw_daily" storage=lake
+source: daily is orders -> {
+  group_by: order_date, region_id
+  aggregate: total is amount.sum()
+} extend {
+  where: total > 60
+  join_one: r is regions on region_id = r.id
+  dimension: region_name is r.name
+  view: by_region is { group_by: region_name; aggregate: total.sum() }
+}
+
+                                         
+source: rollup is daily -> { aggregate: grand is total.sum() }
+
+                                          
+source: by_name is daily -> { group_by: region_name; aggregate: grand is total.sum() }
+
+#@ persist name="pjw_by_name" storage=lake
+source: by_name__persist is by_name
+
+#@ persist name="pjw_rollup" storage=lake
+source: rollup__persist is rollup

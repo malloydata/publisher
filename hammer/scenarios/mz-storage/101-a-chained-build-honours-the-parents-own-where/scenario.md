@@ -25,8 +25,6 @@ stored answer is wrong in a way nothing reports. The right answer is 350:
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.pow_orders
 
 | order_id:int | order_date:date | amount:num |
@@ -116,7 +114,7 @@ Expect:
 | ------------ | --------------- | ---------- |
 | 99           | 2026-01-03      | 1000       |
 
-## Build (orchestrated, strict, pkg=pow)
+## Build (orchestrated, pkg=pow)
 
 Both rollups alone, over the stored `daily`.
 

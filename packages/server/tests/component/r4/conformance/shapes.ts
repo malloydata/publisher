@@ -189,15 +189,6 @@ const LIVE_ACROSS_CONNECTIONS: Partial<Record<Variant, Expect>> = {
    materialize: "live",
 };
 
-/**
- * Two sources an author's `name=` puts on one table in one destination
- * (#6644's class). By default the package fails to load
- * (`materialization-table-collision`); under the operator's opt-out
- * (`PERSIST_COLLISION_ENFORCE=false`) both are refused rather than
- * mis-served, so each answers live.
- */
-const SHARED_TABLE_LIVE: Expect = "live";
-
 /** Today's serve shape answers a v1 `storage=` rollup without its measures' annotations. */
 const V1_STORAGE_ROLLUP_ANNOTATIONS: Gap = {
    kind: "metadata",
@@ -208,8 +199,7 @@ const V1_STORAGE_ROLLUP_ANNOTATIONS: Gap = {
 /** A `#@ persist` view is planned and read only with the materialize switch on. */
 const PERSISTED_VIEW_OFF: Gap = {
    kind: "live",
-   reason:
-      "a #@ persist view is planned and served only with PUBLISHER_MATERIALIZE on (phase 4's view leg)",
+   reason: "a #@ persist view is planned and served (the view leg)",
 };
 
 /** Guard 1: a v1 `#@ persist` in a file without the flag is not planned before the cutover. */
@@ -661,7 +651,7 @@ source: nested is orders_raw -> {
    },
    {
       name: "reserved-word names",
-      about: "A source and its fields named by reserved words, quoted in backticks, persisted under a reserved table name",
+      about: "A source and its fields named by reserved words, quoted in backticks, persisted under a reserved table name; stored output columns named month and group (campaign P2-44)",
       files: {
          "m.malloy": `${HEADER}
 import "raw.malloy"
@@ -673,6 +663,12 @@ source: \`order\` is orders_raw -> {
 } extend {
   measure: \`group\` is amt.sum()
 }
+
+@PERSIST(month)
+source: \`month\` is orders_raw -> {
+  group_by: \`month\` is month(order_date), \`group\` is region
+  aggregate: total is amount.sum()
+}
 `,
       },
       queries: [
@@ -680,6 +676,16 @@ source: \`order\` is orders_raw -> {
             name: "reserved-word fields",
             malloy:
                "run: `order` -> { group_by: `select`, `order`; aggregate: c is `count`.sum(), `group` }",
+         },
+         {
+            name: "stored columns named month and group",
+            malloy:
+               "run: `month` -> { group_by: `month`, `group`; aggregate: t is total.sum(); order_by: `month`, `group` }",
+         },
+         {
+            name: "a filter on the stored month and group columns",
+            malloy:
+               "run: `month` -> { where: `month` > 0 and `group` != 'none'; group_by: `group`; aggregate: t is total.sum() }",
          },
       ],
    },
@@ -800,55 +806,6 @@ source: summary is orders_raw -> {
             model: "b.malloy",
             malloy:
                "run: summary -> { group_by: region; aggregate: t is total.sum() }",
-         },
-      ],
-   },
-   {
-      name: "two models' sources at one name=",
-      issue: "#6644",
-      about: 'Two models each persisting a source at name="summary": one table for two sources, refused alone under the collision opt-out (by default the load fails)',
-      // The default, a load failure, is covered by
-      // materialization_load_policy.spec.ts and coverage_refusals; this
-      // holds the serve path to the opt-out.
-      env: { PERSIST_COLLISION_ENFORCE: "false" },
-      // `#(materialize)` renders no `name=`, so only the v1 forms collide.
-      variants: ["storage", "database"],
-      files: {
-         "a.malloy": `${HEADER}
-import "raw.malloy"
-
-@PERSIST(summary)
-source: summary is orders_raw -> {
-  where: status = 'placed'
-  group_by: region
-  aggregate: total is amount.sum()
-}
-`,
-         "b.malloy": `${HEADER}
-import "raw.malloy"
-
-@PERSIST(summary)
-source: summary is orders_raw -> {
-  where: status = 'shipped'
-  group_by: region
-  aggregate: total is amount.sum()
-}
-`,
-      },
-      queries: [
-         {
-            name: "summary in a.malloy",
-            model: "a.malloy",
-            malloy:
-               "run: summary -> { group_by: region; aggregate: t is total.sum() }",
-            expect: SHARED_TABLE_LIVE,
-         },
-         {
-            name: "summary in b.malloy",
-            model: "b.malloy",
-            malloy:
-               "run: summary -> { group_by: region; aggregate: t is total.sum() }",
-            expect: SHARED_TABLE_LIVE,
          },
       ],
    },
@@ -1613,7 +1570,7 @@ source: orders is orders_raw extend {
    },
    {
       name: "persisted view",
-      about: "#@ persist on a view, served only to a query that calls the view exactly (phase 4's view leg, behind PUBLISHER_MATERIALIZE)",
+      about: "#@ persist on a view, served only to a query that calls the view exactly (the view leg)",
       variants: ["storage", "database"],
       files: {
          "m.malloy": `${HEADER}

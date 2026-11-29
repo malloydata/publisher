@@ -11,9 +11,13 @@ import {
    AgentNotFoundError,
    BadRequestError,
    BuildPlanRefreshingError,
+   VersionRegistryUnboundError,
    BuildPlanUnavailableError,
    ChainedShapeNotCarriedError,
-   WarehouseRecomputeRefusedError,
+   ContractCaptureFailedError,
+   SchemaIncompatibleError,
+   UpstreamContractInsufficientError,
+   UpstreamContractUnreadError,
    ChainedUpstreamMissingError,
    CompileRefusedError,
    ConflictError,
@@ -23,18 +27,25 @@ import {
    ConnectionNotFoundError,
    ConnectionPoolExhaustedError,
    ConnectionSaveError,
+   ResultShapeError,
+   ResultTruncatedError,
    DashboardNotFoundError,
    DestinationNotFoundError,
+   ContainerNotFoundError,
+   DatabaseBusyError,
    DryRunCapacityError,
    EnvironmentNotFoundError,
    FrozenConfigError,
+   SimulationActiveError,
    internalErrorToHttpError,
    InvalidArgumentError,
    InvalidModelPathError,
    InvalidQueryRequestError,
    InvalidStateTransitionError,
    MaterializationConflictError,
+   IndexSourceUnbuiltError,
    MaterializationEligibilityError,
+   MaterializedTableDropRefusedError,
    TableOwnershipError,
    BuildInstructionsInvalidError,
    MaterializationNotFoundError,
@@ -69,6 +80,7 @@ import {
    InstalledFromLocationError,
    WriteRollbackFailedError,
    WriteRolledBackError,
+   ManifestBindFailedError,
    WriteVerifyError,
 } from "./errors";
 import { logger } from "./logger";
@@ -157,6 +169,10 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "BuildPlanRefreshingError",
       () => new BuildPlanRefreshingError("build plan is being re-derived"),
+   ],
+   [
+      "VersionRegistryUnboundError",
+      () => new VersionRegistryUnboundError("acme"),
    ],
    [
       "NotImplementedError",
@@ -293,9 +309,15 @@ const CASES: Array<[string, () => unknown]> = [
       "ConnectionPoolExhaustedError",
       () => new ConnectionPoolExhaustedError("The connection pool is full."),
    ],
+   ["ResultTruncatedError", () => new ResultTruncatedError(50000, 99000)],
+   ["ResultShapeError", () => new ResultShapeError()],
    [
       "DestinationNotFoundError",
       () => new DestinationNotFoundError("No destination named warehouse"),
+   ],
+   [
+      "ContainerNotFoundError",
+      () => new ContainerNotFoundError("No dataset named analytics"),
    ],
    [
       "StorageDestinationNotFoundError",
@@ -354,12 +376,34 @@ const CASES: Array<[string, () => unknown]> = [
       () => new ChainedShapeNotCarriedError("shape not carried"),
    ],
    [
-      "WarehouseRecomputeRefusedError",
+      "ContractCaptureFailedError",
       () =>
-         new WarehouseRecomputeRefusedError(
-            "rollup",
-            "lake",
-            "'rollup' reads the source warehouse (regions) through 'via'",
+         new ContractCaptureFailedError(
+            "lake.orders_t",
+            "its collations did not read",
+         ),
+   ],
+   [
+      "SchemaIncompatibleError",
+      () =>
+         new SchemaIncompatibleError(
+            "'v' was not built over its upstream 'a''s table a_t in 'lake'",
+         ),
+   ],
+   [
+      "UpstreamContractInsufficientError",
+      () =>
+         new UpstreamContractInsufficientError(
+            "'web_sessions' compares strings over its stored upstreams, and the table of 'ga4_events' records none",
+            ["abc123"],
+         ),
+   ],
+   [
+      "UpstreamContractUnreadError",
+      () =>
+         new UpstreamContractUnreadError(
+            "'web_sessions' compares 'permission', which the table of 'ga4_events' records as compared unlike live only because its build's catalog read did not complete",
+            ["abc123"],
          ),
    ],
    [
@@ -375,6 +419,10 @@ const CASES: Array<[string, () => unknown]> = [
       () => new ServerConfigurationError("credentials path is a directory"),
    ],
    ["FrozenConfigError", () => new FrozenConfigError()],
+   [
+      "SimulationActiveError",
+      () => new SimulationActiveError("creating a materialization"),
+   ],
    ["AccessDeniedError", () => new AccessDeniedError("access refused")],
    [
       "AccessDeniedError row filter",
@@ -448,6 +496,38 @@ const CASES: Array<[string, () => unknown]> = [
       "MaterializationConflictError",
       () => new MaterializationConflictError("a build is running"),
    ],
+   [
+      "IndexSourceUnbuiltError unbuilt",
+      () => new IndexSourceUnbuiltError("orders", "unbuilt"),
+   ],
+   [
+      "IndexSourceUnbuiltError refused",
+      () => new IndexSourceUnbuiltError("orders", "refused"),
+   ],
+   [
+      "MaterializedTableDropRefusedError in use",
+      () =>
+         new MaterializedTableDropRefusedError(
+            "TABLE_IN_USE",
+            "a committed run names analytics.orders",
+         ),
+   ],
+   [
+      "MaterializedTableDropRefusedError owned elsewhere",
+      () =>
+         new MaterializedTableDropRefusedError(
+            "TABLE_OWNED_ELSEWHERE",
+            "another package marked analytics.orders",
+         ),
+   ],
+   [
+      "MaterializedTableDropRefusedError unverified",
+      () =>
+         new MaterializedTableDropRefusedError(
+            "TABLE_OWNERSHIP_UNVERIFIED",
+            "nothing proves analytics.orders is this package's",
+         ),
+   ],
    ["WriteConflictError", () => new WriteConflictError("file changed")],
    [
       "WriteConflictError (FILE_EXISTS)",
@@ -466,6 +546,35 @@ const CASES: Array<[string, () => unknown]> = [
          new WriteRolledBackError("the reload failed; restored", {
             cause: new Error("compile failed"),
          }),
+   ],
+   [
+      "ManifestBindFailedError",
+      () =>
+         new ManifestBindFailedError(
+            "s3://bucket/manifest.json",
+            new Error("fetch failed"),
+            false,
+         ),
+   ],
+   [
+      "ManifestBindFailedError (not found)",
+      () =>
+         new ManifestBindFailedError(
+            "s3://bucket/manifest.json",
+            new Error("No build manifest at s3://bucket/manifest.json"),
+            false,
+            "not_found",
+         ),
+   ],
+   [
+      "ManifestBindFailedError (invalid)",
+      () =>
+         new ManifestBindFailedError(
+            "s3://bucket/manifest.json",
+            new Error("not a JSON object"),
+            false,
+            "invalid",
+         ),
    ],
    [
       "WriteRollbackFailedError",
@@ -491,6 +600,14 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "PackageAdmissionRefusedError",
       () => new PackageAdmissionRefusedError("package load refused"),
+   ],
+   [
+      "DatabaseBusyError",
+      () =>
+         new DatabaseBusyError(
+            "pg",
+            "Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
+         ),
    ],
    [
       "DryRunCapacityError",

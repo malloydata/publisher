@@ -12,6 +12,7 @@
  * recorded scheduler fire. Logs and counts each fire.
  */
 
+import { errorCodeOf } from "../../../error_code";
 import type { MaterializationSchedulerConfig } from "../../../config";
 import { MaterializationConflictError } from "../../../errors";
 import { logger } from "../../../logger";
@@ -38,6 +39,12 @@ interface ScheduleState {
 }
 
 /**
+ * Most packages one tick fires, a stampede guard: a burst of due packages
+ * fires over several ticks, and a capped package fires on a later one.
+ */
+const MAX_FIRES_PER_TICK = 10;
+
+/**
  * Standalone materialization scheduler: fires a loaded package's
  * `materialization.schedule` cron so a publisher with no control plane can
  * rebuild on a cadence.
@@ -60,7 +67,7 @@ interface ScheduleState {
  * loads (through the memory governor) only when its cron comes due. Archiving a
  * version takes it out of the sweep; unarchiving arms it again. Only packages
  * whose persistence policy is valid fire (the publish rule). Arming state is in
- * memory, re-anchored after a restart from the newest recorded `SCHEDULER` fire
+ * memory, re-anchored after a restart from the newest recorded `scheduler` fire
  * (see {@link arm}).
  */
 export class MaterializationScheduler {
@@ -69,6 +76,7 @@ export class MaterializationScheduler {
    private readonly state = new Map<string, ScheduleState>();
    /** Versions whose unreadable publisher.json was already warned about. */
    private readonly unreadableVersions = new Set<string>();
+   private readonly maxFiresPerTick: number;
 
    constructor(
       private readonly host: Pick<MaterializationHost, "getLoadedEnvironments">,
@@ -77,6 +85,7 @@ export class MaterializationScheduler {
       cron?: CronEvaluator,
    ) {
       this.cron = cron ?? new CronEvaluator();
+      this.maxFiresPerTick = config.maxFiresPerTick ?? MAX_FIRES_PER_TICK;
    }
 
    /** Begin the periodic sweep. Idempotent; the interval is `unref`'d. */
@@ -89,7 +98,7 @@ export class MaterializationScheduler {
          this.timer as ReturnType<typeof setInterval> & { unref?: () => void }
       ).unref?.();
       logger.info(
-         `MaterializationScheduler started (interval=${this.config.tickIntervalMs}ms, maxFiresPerTick=${this.config.maxFiresPerTick})`,
+         `MaterializationScheduler started (interval=${this.config.tickIntervalMs}ms, maxFiresPerTick=${this.maxFiresPerTick})`,
       );
    }
 
@@ -130,7 +139,7 @@ export class MaterializationScheduler {
          } catch (err) {
             logger.warn("MaterializationScheduler: could not list versions", {
                environmentName,
-               error: err instanceof Error ? err.message : String(err),
+               code: errorCodeOf(err),
             });
             continue;
          }
@@ -194,7 +203,7 @@ export class MaterializationScheduler {
          );
          if (nowMs < armed.nextFireAtMs) return; // not due yet
 
-         if (sweep.fired >= this.config.maxFiresPerTick) {
+         if (sweep.fired >= this.maxFiresPerTick) {
             // Stampede guard: leave it due; it fires on a later tick.
             return;
          }
@@ -211,7 +220,7 @@ export class MaterializationScheduler {
             environmentName,
             packageName,
             versionId,
-            error: err instanceof Error ? err.message : String(err),
+            code: errorCodeOf(err),
          });
       }
    }
@@ -357,7 +366,7 @@ export class MaterializationScheduler {
 
    /**
     * The instant to compute the first `nextFireAt` from after a (re)start: the
-    * newest recorded `SCHEDULER` fire if any, else `now`. Any lookup failure
+    * newest recorded `scheduler` fire if any, else `now`. Any lookup failure
     * degrades to `now` (no catch-up) so arming always succeeds.
     */
    private async recoveryAnchor(
@@ -381,7 +390,7 @@ export class MaterializationScheduler {
             {
                environmentName,
                packageName,
-               error: err instanceof Error ? err.message : String(err),
+               code: errorCodeOf(err),
             },
          );
          return new Date(nowMs);
@@ -437,7 +446,7 @@ export class MaterializationScheduler {
             environmentName,
             packageName,
             versionId,
-            error: err instanceof Error ? err.message : String(err),
+            code: errorCodeOf(err),
          });
       }
    }

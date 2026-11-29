@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { readTargetContainers, readUpstreamSchemas } from "./materialization";
 import type {
    GivenValue,
    LogMessage,
@@ -18,6 +19,7 @@ import {
    AccessDeniedError,
    BadRequestError,
    CompileRefusedError,
+   DatabaseBusyError,
    ModelCompilationError,
    NotQueryableError,
    PackageManifestError,
@@ -65,14 +67,15 @@ import {
    type MalloyGiven,
 } from "./given";
 import { VersionRef } from "./identity";
-import { Model } from "./model";
+import { Model, RENDER_TAG_CODE } from "./model";
 import { ModelPolicy } from "./model_policy";
 import { notebookLintProblems, reportedByDashboardLint } from "./notebook_lint";
 import {
    loadVerdictOfPlan,
+   type MaterializationSummary,
    type PackageMaterialization,
 } from "./materialization";
-import { getPersistCollisionEnforce } from "../config";
+
 import { Package } from "./package";
 import {
    carriesArtifactTag,
@@ -80,6 +83,10 @@ import {
    notebookReaderProblem,
 } from "./report";
 import { translatorMalloyError } from "./translator_error";
+import {
+   PARAMETER_DEFAULT_NOT_LITERAL_CODE,
+   undescribableParameterDefaults,
+} from "./model_info";
 import { overlayKey, overlayKeyOfPath } from "./overlay_key";
 import {
    overlayByUrl,
@@ -193,6 +200,8 @@ export type CompileSourceResult = {
    problems: TaggedLogMessage[];
    sql?: string;
    document?: CompiledDocument;
+   /** Scope `package`: each materialized item the dry run plans. */
+   materializationSummary?: MaterializationSummary;
 };
 
 type ModelMaterializer = ReturnType<Runtime["loadModel"]>;
@@ -516,7 +525,10 @@ async function openCompileContext(
    // past its window that execution no longer reads. The package dry-run
    // keeps the bound entries, as the reload it mirrors does.
    const boundManifestEntries = pkg.materialization().getBuildManifestEntries();
-   const freshManifestEntries = pkg.materialization().getFreshBuildManifest();
+   // As Malloy reads them: each also under its compiler key.
+   const freshManifestEntries = pkg
+      .materialization()
+      .getFreshCompilerManifest();
    const runtime = new Runtime({
       urlReader: interceptingReader,
       config: pkg.getMalloyConfig(),
@@ -610,6 +622,9 @@ async function appendToSavedModel(
       // 0-based: the appended text starts on the line after the model's.
       fromLine: modelContent ? modelContent.split("\n").length : 0,
       text: source ?? "",
+      ...(modelContent
+         ? { savedUrl: pathToFileURL(modelPath).toString() }
+         : {}),
    };
    return { fullSource, callerRegion };
 }
@@ -824,19 +839,15 @@ function loadVerdictProblems(
            ];
    }
    if (!workerPlan.ok) return [materializationCheckSkipped(workerPlan.error)];
-   const plan = workerPlan.outcome;
+   const plan = workerPlan.packagePlan;
    const { refusals, warnings } = loadVerdictOfPlan(
       withNearMiss
          ? plan
          : {
               ...plan,
-              modelGateLines: {
-                 preaggregate: plan.modelGateLines.preaggregate,
-                 nearMiss: [],
-              },
+              modelGateLines: { ...plan.modelGateLines, nearMiss: [] },
            },
       {
-         enforceCollisions: getPersistCollisionEnforce(),
          versionScoped:
             ctx.pkg.getPackageMetadata().scope === "version" &&
             ctx.pkg.getVersionId() !== undefined,
@@ -1195,12 +1206,22 @@ async function compileVirtualFile(
       // already in `model.problems`.
       const nearMissProblems: LogMessage[] =
          scope === "append" ? [] : nearMissLogMessages(model._modelDef);
+      // A parameter default publish refuses (a 424 on load), reported as the
+      // compile error it is, at every scope: a saved model with one never
+      // loaded, so at "append" it is the caller's new text's.
+      const parameterDefaultProblems: LogMessage[] =
+         undescribableParameterDefaults(model._modelDef).map((d) => ({
+            severity: "error",
+            code: PARAMETER_DEFAULT_NOT_LITERAL_CODE,
+            message: d.message,
+         })) as LogMessage[];
       return {
          problems: tagProblems([
             ...model.problems,
             ...(readerProblem ? [readerProblem] : []),
             ...lintProblems,
             ...nearMissProblems,
+            ...parameterDefaultProblems,
          ]),
          sql,
       };
@@ -1325,7 +1346,10 @@ async function compilePackageDryRun(
       }
    }
    for (const warning of renderTagWarnings) {
-      collect([warningAsProblem(warning, "render-tag")], warning.model);
+      collect(
+         [warningAsProblem(warning, warning.code ?? RENDER_TAG_CODE)],
+         warning.model,
+      );
    }
    for (const warning of reportWarnings) {
       collect(
@@ -1341,6 +1365,7 @@ async function compilePackageDryRun(
    })) {
       collect([problem], (problem as { model?: string }).model);
    }
+   const materializationSummary = dryRunSummary(ctx, outcome);
    if (source !== undefined && outcome.replacementMatchedExisting === false) {
       collect(
          [
@@ -1355,7 +1380,28 @@ async function compilePackageDryRun(
          modelName,
       );
    }
-   return { problems };
+   return {
+      problems,
+      ...(materializationSummary && { materializationSummary }),
+   };
+}
+
+/**
+ * The dry run's plan as the materialization summary rows, judged against
+ * the tables the served package has bound; none when the plan was not
+ * derived (a model did not compile, or the compile ran out of time).
+ */
+function dryRunSummary(
+   ctx: CompileContext,
+   outcome: Awaited<ReturnType<typeof loadPackageInWorker>>,
+): MaterializationSummary | undefined {
+   const workerPlan = outcome.buildPlan;
+   if (!workerPlan?.ok) return undefined;
+   const { plan, persistedViews, refusedRollups } = workerPlan.packagePlan;
+   // Mapped as every surface maps it: package-relative, no server paths.
+   return ctx.pkg
+      .materialization()
+      .materializationSummary({ plan, persistedViews, refusedRollups });
 }
 
 /**
@@ -1398,6 +1444,8 @@ async function loadPackageInWorker(ctx: CompileContext) {
    const { source, modelName } = ctx;
    try {
       return await getPackageLoadPool().loadPackage({
+         upstreamSchemas: readUpstreamSchemas,
+         targetContainers: readTargetContainers,
          packagePath: ctx.packagePath,
          packageName: ctx.packageName,
          environmentName: ctx.environmentName,
@@ -1426,11 +1474,13 @@ async function loadPackageInWorker(ctx: CompileContext) {
    } catch (error) {
       // Same split as Package.loadViaWorker: compile errors and an
       // unusable publisher.json keep their 4xx mapping, and only an
-      // infrastructure failure reads as a worker outage.
+      // infrastructure failure reads as a worker outage. A busy database
+      // keeps its own 503 kind, which names the connection.
       if (
          error instanceof MalloyError ||
          error instanceof ModelCompilationError ||
-         error instanceof PackageManifestError
+         error instanceof PackageManifestError ||
+         error instanceof DatabaseBusyError
       ) {
          throw error;
       }

@@ -29,8 +29,6 @@ no SQL its author wrote runs on a read-write lake session. So a persist over
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Operator lake
 
 The table a file load would have put in the store.
@@ -103,4 +101,4 @@ Expect:
 
 ## Build refused scbsql
 
-cites: carries SQL its author wrote
+cites: no SQL an author wrote

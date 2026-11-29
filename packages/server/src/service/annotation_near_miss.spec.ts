@@ -19,7 +19,7 @@ import { MATERIALIZATION_NEAR_MISS_CODE } from "./annotation_reader";
 import { nearMissLogMessages } from "./compile_source";
 import { withSettings } from "../test_helpers/settings_env";
 
-const MATERIALIZE_ON = { env: { PUBLISHER_MATERIALIZE: "true" } };
+const MATERIALIZE_ON = { env: {} };
 
 function scan(text: string) {
    return annotationNearMisses([{ text }]);
@@ -151,21 +151,6 @@ describe("annotationNearMisses", () => {
          expect(scan('#(rollup) grain=["a"]')).toEqual([]);
          // The deprecated spelling is read, not a near miss.
          expect(scan('#(preaggregate) grain=["a"]')).toEqual([]);
-      });
-   });
-
-   it("with the materialize switch off, reads the v2 spellings as before they were registered", () => {
-      withSettings({ env: { PUBLISHER_MATERIALIZE: "false" } }, () => {
-         // `#(rollup)` does nothing off; `#@ preaggregate` works.
-         for (const spelling of ["#(rollup)", "#(preaggregate)"]) {
-            const [finding] = scan(`${spelling} grain=["a"]`);
-            expect(finding?.message).toContain(
-               "did you mean `#@ preaggregate`?",
-            );
-         }
-         expect(scan('#(materialize) name="t"')).toEqual([]);
-         expect(scan('#(materialise) name="t"')).toEqual([]);
-         expect(scan('#(preaggregates) grain=["a"]')).toEqual([]);
       });
    });
 

@@ -24,8 +24,6 @@ the 50 is never counted.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.pvd_orders
 
 | order_id:int | order_date:date | region_id:int | amount:num |
@@ -92,7 +90,7 @@ Expect:
 | ------------ | --------------- | ------------- | ---------- |
 | 99           | 2026-01-03      | 10            | 1000       |
 
-## Build (orchestrated, strict, pkg=pvd)
+## Build (orchestrated, pkg=pvd)
 
 - rollup -> pvd_rollup__g2 @ lake (reused)
   reference: daily

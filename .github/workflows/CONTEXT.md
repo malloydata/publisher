@@ -13,9 +13,8 @@ workflow owns what, and the publishing rules that bite.
 `build.yml` is the entry point (pushes and PRs). It does not run the test suites itself: it holds
 `lint` (typecheck), `lint_format` (prettier, eslint, and the DuckDB/pg version-consistency guards),
 `runtime_test` (starts the built server bin under both `npx` with the Node shebang and a direct
-`bun run` on the bundle), `docker_smoke_test`, `python_sdk_build` (calls `python-sdk.yml`),
-`python_sdk_smoke_test` (drives a server built from the PR through the built Python SDK wheel; see
-*Publishing to PyPI*), and `cross_platform_test`, which calls `cross-platform-tests.yml`.
+`bun run` on the bundle), `docker_smoke_test`, and `cross_platform_test`, which calls
+`cross-platform-tests.yml`.
 
 `cross-platform-tests.yml` is `workflow_call`-only and is where the tests actually run: the SDK and
 Console suites (plus the SDK's two time-zone runs), the server unit, component and integration
@@ -70,8 +69,8 @@ published, because a PR run proves nothing about the ref a dispatch actually tar
 not repeat is the server suites and the Linux-only e2e suite.
 
 `app-playwright.yml` runs the browser suite on every PR, whatever its base (a PR stacked on another
-PR's branch included), against a server with package versioning on (playwright.config.ts starts it
-with `PUBLISHER_PACKAGE_VERSIONING=on`). The model viewer's specs get a pass of their own, against a server started
+PR's branch included), against a server where every package outside the authoring environments is a
+published version. The model viewer's specs get a pass of their own, against a server started
 with `PUBLISHER_MODEL_PAGE=viewer` (`EXPECT_MODEL_PAGE=viewer`),
 because the suite's server shows the default model page, the Explorer.
 
@@ -88,11 +87,6 @@ that name. Chromium's headless shell is cached under `PLAYWRIGHT_BROWSERS_PATH`,
 `@playwright/test` version. Credible's image has Chromium's system packages, so apt runs there only
 if the browser is missing a library. GitHub's image does not have them all, so it takes `--with-deps`.
 
-`python-sdk.yml` is `workflow_call`-only (plus a
-manual dispatch): it builds and verifies the Python client, for `build.yml` on every PR and for
-`release.yml`, which publishes it to PyPI from a job of its own. It has published there since
-0.10.5 (2026-10-31); *Publishing to PyPI* below covers how.
-
 **Not every publish workflow is purely a publish workflow, so a red check on a PR that touches one
 package can come from its own file rather than from `build.yml`.** Know which job:
 
@@ -102,21 +96,23 @@ package can come from its own file rather than from `build.yml`.** Know which jo
   time* below).
 - `create-malloy-package-npm.yml` is genuinely dispatch-only: `workflow_dispatch` is its only
   trigger. Its `pull_request` trigger and `check_version` job are both gone.
-- `python-sdk.yml` has no PR trigger and no version check: the Python SDK releases in lockstep
-  with sdk/app/server, so `prepare` sets its version and there is nothing for a PR to bump.
 
 `hammer-nightly.yml` runs the hammer scenario suite (`hammer/README.md`) against a real server,
 a throwaway Postgres in the runner's Docker and a local DuckLake, nightly and on
-`workflow_dispatch`. It is not a pull-request check and nothing depends on it. Two legs, one with
-`PUBLISHER_MATERIALIZE=true` and one with `false`, each upload their logs as an artifact.
+`workflow_dispatch`. It is not a pull-request check and nothing depends on it. It runs as one
+job and uploads its logs as an artifact.
 
 `nightly.yml` holds the nightly checks of issue #1897 other than the hammer, one job each, on a
 schedule (06:41 UTC) and `workflow_dispatch`. Its `upgrade` job runs `hammer/upgrade/run.ts`: the
 latest released server builds a fixture package's materializations, then `main`'s build must serve
-them unchanged from the same server root and data. Neither it nor `hammer-nightly.yml` holds a
-secret or is a pull-request check. Each job writes its job summary from a JSON report
-(`hammer-report.json`, `upgrade-report.json`) that is uploaded with the logs (the hammer's on every
-run, the upgrade's when it fails); post a nightly result from that report, never from raw logs.
+them unchanged from the same server root and data. Its `mixed-version` job runs
+`hammer/mixed-version/run.ts`, the rolling-deploy direction: `main`'s build writes a manifest and the
+latest released server, bound to it, must serve every stored table from it (its in-process
+counterpart, a frozen copy of the release's manifest loader, runs on every pull request in
+`test:component`). Neither it nor `hammer-nightly.yml` holds a secret or is a pull-request check.
+Each job writes its job summary from a JSON report (`hammer-report.json`, `upgrade-report.json`,
+`mixed-version-report.json`) that is uploaded with the logs (the hammer's on every run, the others'
+when they fail); post a nightly result from that report, never from raw logs.
 
 `main-thread-regression.yml` is the main-thread regression check
 (`packages/server/tests/perf/main-thread/README.md`): a storm-lite A/B of two server builds on
@@ -162,8 +158,7 @@ timeout-minutes: 30
 The organization variable `CREDIBLE_RUNNERS` is the kill switch: set it to `false` and every such job
 goes back to GitHub's runners with no PR. On them: `build.yml`'s jobs, every Linux job of
 `cross-platform-tests.yml` (seven test jobs and the gate per PR), `app-playwright.yml`, the Trivy jobs in `security-scan.yml` and
-`image-scan.yml` (amd64 build only), `python-sdk.yml` when `build.yml` calls it (not when
-`release.yml` does), `release-sync.yml`, `skills-npm.yml`'s tarball check (not its publish job), and
+`image-scan.yml` (amd64 build only), `release-sync.yml`, `skills-npm.yml`'s tarball check (not its publish job), and
 `hammer-nightly.yml`. `docker_smoke_test` reads a registry layer cache there and writes it only from
 `main`, through the `layer-cache-writer` identity bound to `main`'s OIDC subject.
 
@@ -174,7 +169,10 @@ Actions cache (setup-bun's `no-cache: true`): any `main` job, here or on GitHub'
 `main`'s cache entries. Every job moved there needs a `timeout-minutes`. `credible-ubuntu-24.04` is spot
 (a reclaimed job fails "The operation was canceled." and a rerun covers it);
 `credible-ubuntu-24.04-ondemand` is the label for a job that must not be interrupted. Package
-installs go through pull-through caches whose credentials last an hour from job start.
+installs go through pull-through caches whose credentials last an hour from job start. Jobs there
+restore no Bun install cache: its steps run only where `runner.environment == 'github-hosted'`, since on
+Credible's runners that cache downloads through the farm's NAT while `bun install` reads the npm mirror
+inside GCP.
 
 **Every `bun install` runs through `scripts/ci-install-with-retry.sh`**, in the composite action and
 in each workflow that installs on its own. The npm mirror intermittently answers a tarball GET with
@@ -189,15 +187,14 @@ A new install step should use the script too.
 
 ## Publishing
 
-There are three npm trains and one PyPI train. The PyPI train shares sdk/app/server's version;
-the other two npm trains each have their own.
+There are three npm trains. sdk/app/server/cli share one version; the other two each have their own.
+Nothing publishes to PyPI (see *PyPI: currently not published*).
 
 | Packages | Registry | Version | Published by | Missing bump caught by |
 |---|---|---|---|---|
-| `@malloy-publisher/sdk`, `app`, `server` | npm | Lockstep, set by `release.yml` | `npm-sdk.yml`, called from `release.yml` | n/a — the release sets it |
+| `@malloy-publisher/sdk`, `app`, `server`, `cli` | npm | Lockstep, set by `release.yml` | `npm-sdk.yml`, called from `release.yml` | n/a — the release sets it |
 | `@malloy-publisher/skills` | npm | Decided at release time by `scripts/independent-version.mjs`; `package.json` carries a fixed `0.0.0-dev` placeholder | `skills-npm.yml` | n/a — nothing to forget, the decision reads npm itself |
 | `@malloy-publisher/create-malloy-package` | npm | Decided at release time the same way; `package.json` also carries `0.0.0-dev` | `create-malloy-package-npm.yml` | n/a, same reason |
-| `malloy-publisher-sdk` | PyPI | Lockstep with sdk/app/server, set by `release.yml` in `pyproject.toml` | `release.yml`'s `publish-python-sdk`, built by `python-sdk.yml` | n/a — the release sets it |
 
 ### The versioning policy
 
@@ -210,8 +207,7 @@ trains sharing a minor invites reading one for the other. The move needed
 `-f version=0.2.0`, because a minor bump computed from a `0.0.x` floor lands on
 `0.1.0`; on the `0.x` line an ordinary `bump=minor` gives the policy's number
 (`0.11.0` was a `bump=minor` off `0.10.7`). `skills` has always been on `0.1.x` and
-so already follows the policy, and `malloy-publisher-sdk` (Python) follows
-sdk/app/server's number.
+so already follows the policy.
 
 `create-malloy-package` does not: it is still on `0.0.x`, so `^` pins it exactly,
 the same trap the policy exists to close. Nothing moves it on its own, because the
@@ -221,7 +217,7 @@ never the shape of the number; moving it is a hand dispatch with `-f version=` (
 scaffolder has no dependents.
 
 `bun.lock` is a fourth reader of these numbers and is deliberately left alone. It
-records an older version for the three workspace packages (`0.9.16` when 0.11.0
+records an older version for the lockstep workspace packages (`0.9.16` when 0.11.0
 shipped), so once a release PR merges
 `main` disagrees with the manifests it locked. That is benign — the entries
 are workspace links, not registry resolutions, and `bun install --frozen-lockfile`
@@ -340,16 +336,10 @@ and the root `package.json` are in the skills diff's watched paths directly (the
 they were outside `skills-npm.yml`'s `paths:` trigger and a lockfile-only PR never reached the
 check at all. A lockfile-only change now counts as "changed" and triggers a publish on its own.
 
-The Python SDK had a PR-time bump check of the same kind (`check_version` in `python-sdk.yml`),
-and it is gone for a different reason: the SDK no longer has a version of its own. `prepare`
-stamps the release version into `packages/python-client/pyproject.toml` with the three
-`package.json` files, so a PR has nothing to bump and a release always has a new number to upload.
-
 `release.yml` is `workflow_dispatch`-only and is the single place a release starts. Its `prepare` job
-bumps sdk/app/server and the Python SDK, stamps the release notes, commits both to a fresh `release/v<version>`
+bumps sdk/app/server/cli, stamps the release notes, commits both to a fresh `release/v<version>`
 branch cut from `main`, and pushes it; `npm-sdk.yml` and `docker-image.yml` are then called with that
-ref. `build-python-sdk` calls `python-sdk.yml` with it too, and `publish-python-sdk` uploads what that
-built (see *Publishing to PyPI*). `publish-packages` triggers the two other npm trains (see below).
+ref. `publish-packages` triggers the two other npm trains (see below).
 `gh-release` cuts the tag, and
 only after npm and Docker have both succeeded.
 
@@ -362,16 +352,17 @@ main-thread check adds about ten minutes; the macOS and Windows legs run alongsi
 result because `main` usually moves between the nightly and a dispatch, so a green nightly on the
 release commit is rarely there to find. They restore no Actions cache (`restore_cache: false`), the
 rule for anything in front of a publish, and have no skip input: a release that cannot pass them
-waits for the fix. A release that must
+waits for the fix. Because they run only after a dispatch, and the hammer not at all, the
+release skill has you read the latest `cross-platform-nightly.yml` and `hammer-nightly.yml` runs first
+(`.claude/skills/publisher-release/SKILL.md`, step 3). A release that must
 ship while the check itself is known to be wrong is dispatched with
 `skip_main_thread_check=true`: the job still runs and passes with a warning, rather than being
 skipped, because a skipped job would also skip every job downstream of `prepare`.
 
 **The release branch is also the post-release PR.** `prepare` rewrites every `## [Unreleased]`
 heading in `RELEASE_NOTES.md` as `## [<version>]` (`scripts/release-notes.mjs stamp`) in the same
-commit that sets the three `packages/{sdk,app,server}/package.json` versions and
-`packages/python-client/pyproject.toml`'s (`scripts/set-version.mjs`, which sets a pyproject's
-`[project]` version). `gh-release` then puts the sections headed `[<version>]` on the release
+commit that sets the four `packages/{sdk,app,server,cli}/package.json` versions
+(`scripts/set-version.mjs`). `gh-release` then puts the sections headed `[<version>]` on the release
 page (`release-notes.mjs extract <version>`) and prints a compare link. A person opens
 `release/v<version>` into `main` as a PR, titled `chore(release): <version>`, and merges it; that
 one PR is the whole post-release step. It does **not** touch `packages/skills/package.json` or
@@ -381,7 +372,7 @@ create-malloy-package version at release time* above). Both halves used to be ma
 steps and were reliably skipped: 0.0.243 through 0.0.247 shipped with none of their narrative.
 
 **The release page has a length limit, and the job fits the body to it.** GitHub refuses a release
-body over 125,000 characters with a 422, and `gh-release` runs after npm, Docker and PyPI have
+body over 125,000 characters with a 422, and `gh-release` runs after npm and Docker have
 published, so 0.13.0 (75 sections, about 136k characters) failed there and its page was made by hand.
 `gh-release` now fetches the generated PR list itself (`gh api …/releases/generate-notes`, the list
 `--generate-notes` would append) and has `release-notes.mjs fit` compose the whole body under a
@@ -454,7 +445,7 @@ the commit, `version_taken` checks the tag as well as the branch, and the releas
 exceeds its limit however small. The notes spec also smoke-runs `extract` against the real
 `RELEASE_NOTES.md`, so a heading it cannot read a title from fails the PR that wrote it rather than the
 release that would silently drop the narrative; the version spec does the equivalent, asserting the
-replace still finds the `"version"` field in all three real manifests at their real paths, so a
+replace still finds the `"version"` field in all four real manifests at their real paths, so a
 rename or a reformat that moved it out of reach fails a PR rather than a release. The release path
 itself is dispatch-only and cannot be exercised in CI, so the shell in the changed steps was verified
 out of band instead: each `run:` body extracted from the YAML and executed against a scratch repo with
@@ -464,13 +455,14 @@ is **not** in this repo — it is worth rebuilding rather than trusting, because
 those bodies has nothing automated behind it.
 
 Merging the release PR cannot collide with `publish-packages`: it changes only
-`packages/{sdk,app,server}/package.json` and `RELEASE_NOTES.md`, neither of which
+`packages/{sdk,app,server,cli}/package.json` and `RELEASE_NOTES.md`, neither of which
 `publish_indep_pkg`'s "main moved" guard watches for skills or create-malloy-package. The reason to
 wait for the run to finish before touching the PR is the release branch itself (above), not this
 guard.
 
-npm and PyPI publishing both use **GitHub Actions OIDC trusted publishing**, not a stored token.
-There is no `NPM_TOKEN` or `PYPI_TOKEN` in this repo and neither should be added back. Only the
+npm publishing uses **GitHub Actions OIDC trusted publishing**, not a stored token, as PyPI's did
+(see *PyPI: currently not published*). There is no `NPM_TOKEN` or `PYPI_TOKEN` in this repo and
+neither should be added back. Only the
 Docker path uses a secret (`DOCKERHUB_TOKEN`).
 
 ### Docker image signing
@@ -497,6 +489,12 @@ obvious from the YAML:
   but unsigned, and `gh-release` does not run. Re-run the failed jobs: `imagetools create` re-pushes
   the same list from the same platform digests and the signing steps run again. A Sigstore outage
   (Fulcio or Rekor) shows up here the same way.
+- **The verify retries "no signatures found", and only that.** Docker Hub can take a moment to
+  serve a signature it just accepted (0.15.0 and 0.16.0 both failed verify two seconds after the
+  push, and passed on a re-run), so the verify step retries that one error with backoff, 6 attempts
+  over about 2.5 minutes, logging each retry. Any other error, an identity or issuer mismatch
+  included, fails at once, and the step never re-signs: a second `cosign sign` adds a second
+  signature rather than repairing the first.
 - **The `@refs/heads/main` in the identity is what makes a branch dispatch distinguishable.**
   `release.yml` has no ref guard (see *Hardening that is not in place yet*), so a release dispatched
   from a branch is signed with that branch's ref. The in-workflow verify accepts any ref and prints
@@ -517,8 +515,8 @@ everything in this file that follows from them changes with it.
   [trusted publishing docs](https://docs.npmjs.com/trusted-publishers) describe this as a mismatch
   hazard, and `malloydata/malloy`'s `CONTEXT.md` states the same rule verbatim ("Matching is on the
   top-level caller workflow filename, not a reusable workflow it calls"), independently arrived at.
-  This is why `@malloy-publisher/sdk`, `app`, and
-  `server` have entries naming `release.yml` even though the `npm publish` calls live in
+  This is why `@malloy-publisher/sdk`, `app`, `server` and
+  `cli` have entries naming `release.yml` even though the `npm publish` calls live in
   `npm-sdk.yml`.
 - **`release.yml` dispatches the two independently-versioned npm packages, it does not call them.**
   `publish-packages` triggers `skills-npm.yml` and `create-malloy-package-npm.yml` through the
@@ -527,9 +525,8 @@ everything in this file that follows from them changes with it.
   `release.yml` and would immediately break its manual dispatch. That is a one-way door, because
   there is only one entry per package.
 - **PyPI's matching rule is the opposite of npm's.** PyPI matches the file that defines the
-  uploading job, and refuses a reusable workflow outright, so the Python SDK is not dispatched from
-  `publish-packages` but uploaded by `release.yml`'s own `publish-python-sdk` job. See *Publishing
-  to PyPI*.
+  uploading job, and refuses a reusable workflow outright, so a future PyPI upload cannot be
+  dispatched from `publish-packages`. See *PyPI: currently not published*.
 - **`timeout-minutes` on `publish-packages` tracks the package count.** It is two poll budgets plus
   margin now. Keep it above N x `POLL_BUDGET_SECONDS`, or the LAST package timing out gets killed by
   the job cap before it can print which package failed — the one diagnostic that says whether a
@@ -545,7 +542,7 @@ everything in this file that follows from them changes with it.
 - **OIDC auto-enables provenance, which requires `repository.url`** in each published `package.json`.
   A package missing it fails to publish with a `422 ... provenance` error. This is the likely failure
   when adding a new package.
-- **`main` carries the released sdk/app/server version only once that release's PR merges.** Before
+- **`main` carries the released sdk/app/server/cli version only once that release's PR merges.** Before
   release branches were merged back, `main` sat 41 patches behind npm. `release-sync.yml`
   reports when it lags, but nothing stops a dispatch, so `prepare`'s floor is
   still `max(npm latest, main declared)` and fails closed when the registry will not answer. **Do
@@ -561,195 +558,117 @@ everything in this file that follows from them changes with it.
   scripts-disabled would ship no `dist/` at all rather than an old pin, which is why this is a footnote
   and not a check.
 
-### Publishing to PyPI
+### PyPI: currently not published
 
-`malloy-publisher-sdk` is published by two jobs in `release.yml`, at the same level as `publish-npm`
-and `publish-docker`, and not by `publish-packages`:
+Nothing in this repository publishes to PyPI. The generated Python client (`packages/python-client`),
+its build workflow (`python-sdk.yml`) and `release.yml`'s `build-python-sdk` and `publish-python-sdk`
+jobs were removed in 0.17.0. The versions of `malloy-publisher-sdk` already on PyPI (0.10.5 through
+0.16.x) stay there as published: none was yanked, and no deprecation release was made. The name is
+kept for a future client, so the setup on PyPI's side is left in place and recorded here, to be
+switched back on rather than rebuilt.
 
-- **`build-python-sdk`** calls `python-sdk.yml` on the release branch, which carries the version
-  `prepare` stamped into `pyproject.toml`. Its `build` job generates the client, runs the tests,
-  builds the wheel and sdist, verifies them and uploads `dist/` as the `python-client-dist`
-  artifact. It holds no publishing credential.
-- **`publish-python-sdk`** is a plain job in `release.yml`, with `environment: pypi` and
-  `permissions: id-token: write` and nothing else. It downloads the artifact, reads the name and
-  version from the wheel's own `METADATA`, refuses a version that is not this release's (a stamp
-  that did not reach the wheel), skips one already on PyPI (a re-run after the upload landed), and
-  otherwise uploads with `pypa/gh-action-pypi-publish`, pinned by SHA. It runs no repository code
-  and installs nothing.
-
-Both skip a prerelease or a `+build` version of sdk/app/server, by the same `[-+]` test `prepare`
-uses for the release-notes stamp; `publish-python-sdk` admits only a plain major.minor.patch.
-Neither is in `gh-release`'s `needs`, for the same reason `publish-packages` is not.
-
-**The upload waits for `publish-npm` and `publish-docker`; the build does not.** A PyPI filename
-can never be reused, so a release abandoned after a failed npm or Docker publish, in favour of the
-next version, would otherwise leave `malloy-publisher-sdk==X` on PyPI for a server `X` that never
-shipped. With the wait, PyPI only ever holds versions whose server published. The build runs beside
-npm and Docker, so the wait costs only the upload itself.
-
-**The smoke test is `build.yml`'s, on every PR, not the release's**, the same split as the Docker
-image (`build.yml`'s `docker_smoke_test` on every PR; `docker-image.yml` only builds and pushes).
-`python_sdk_build` calls `python-sdk.yml`, the same build the release runs, then
-`python_sdk_smoke_test` installs that wheel into a clean venv for every Python the package declares,
-starts a server built from the PR, and drives it through the SDK
-(`packages/python-client/scripts/smoke-test-wheel.py`): status, environments, packages, every
-model, the compiled models and a query, each answer parsed into the generated models. Every PR,
-not only SDK ones, because a server change can break the SDK's wire format without touching
-`api-doc.yaml`. So a green `main` has built, verified and exercised the same kind of artifact a
-release uploads, and the release does not wait on a server build to upload it.
-
-**Trusted publishing (OIDC), not a token.** There is no `PYPI_TOKEN`, and one should not be added
-back. The trusted publisher on PyPI is: project `malloy-publisher-sdk`, owner `malloydata`,
-repository `publisher`, workflow **`release.yml`**, environment **`pypi`**. Three things about it are
-not guessable:
-
-- **PyPI matches the file that defines the uploading job, not the top-level workflow.** Warehouse
-  looks the publisher up by the token's `job_workflow_ref` claim (`lookup_by_claims` in
-  `warehouse/oidc/models/github.py`). That is the opposite of npm's rule (see *Rules that bite*
-  below), which is why the npm entries for sdk/app/server name `release.yml` while the `npm publish`
-  runs in `npm-sdk.yml`. For PyPI, the entry names `release.yml` because the upload job is written in
-  `release.yml`. Moving `publish-python-sdk` into another file breaks publishing until the PyPI entry
-  is changed to match.
-- **The upload cannot live in a reusable workflow.** PyPI does not support trusted publishing from
-  one, which is why this is two jobs where `publish-npm` and `publish-docker` are one `uses:` each.
-  It is also why the upload is not a job in `python-sdk.yml` called from here.
-- **The split is the security model, not tidiness.** `id-token: write` lets any step in a job mint
-  an upload token. `build` runs uv, the generator, black, ruff, pyright, pytest and the wheel's
-  runtime dependencies; in a job holding id-token a compromise of any of them could upload anything
-  under the project's name. PyPI's own guidance is this shape: build in one job, publish the artifact
-  from another that does nothing else.
-
-**The environment is the boundary.** `release.yml` has no ref guard (see *Hardening that is not in
-place yet*), and PyPI does not check the ref. It does refuse a token whose `environment` claim is
-not `pypi` (case-insensitively), so a branch copy of `release.yml` that drops `environment:` cannot
-publish. Restrict the `pypi` environment's deployment branches to `main`, with no required
-reviewers, and a release dispatched from any other branch never starts the job either. GitHub
-creates the environment on first use if it does not exist, with no restrictions at all, so **create
-it, restricted, before registering the pending publisher**. In the other order, anyone with write
-access could dispatch `release.yml` from a branch, have GitHub create `pypi` unrestricted on the
-spot, and publish without review on `main`. An admin creates it with:
+**The trusted publisher (OIDC, no token).** Project `malloy-publisher-sdk`, owner `malloydata`,
+repository `publisher`, workflow **`release.yml`**, environment **`pypi`**. There is no
+`PYPI_TOKEN`, and one should not be added. The `pypi` environment exists, with its deployment
+branches restricted to `main` by a custom policy (created 2026-10-29). To check it:
 
 ```bash
-gh api -X PUT repos/malloydata/publisher/environments/pypi \
-  -F 'deployment_branch_policy[protected_branches]=false' \
-  -F 'deployment_branch_policy[custom_branch_policies]=true'
-gh api -X POST repos/malloydata/publisher/environments/pypi/deployment-branch-policies \
-  -f name=main -f type=branch
 # Expect one policy, `main`:
 gh api repos/malloydata/publisher/environments/pypi/deployment-branch-policies \
   --jq '.branch_policies[].name'
 ```
 
-A custom policy naming `main`, not "protected branches": that option admits every branch with a
-protection rule, which is wider than `main`.
+**What a new client has to match, because none of it is guessable:**
 
-#### What the first publish needed, and why it took this long
+- **PyPI matches the file that defines the uploading job, not the top-level workflow.** Warehouse
+  looks the publisher up by the token's `job_workflow_ref` claim. That is the opposite of npm's
+  rule (see *Rules that bite* above), so the upload has to be a job written in `release.yml` itself,
+  or the PyPI entry has to be changed to name the file that holds it.
+- **The upload cannot live in a reusable workflow.** PyPI does not support trusted publishing from
+  one, so the shape is two jobs: a build job (it may call a reusable workflow) that uploads `dist/`
+  as an artifact and holds no `id-token`, and a plain publish job in `release.yml` with
+  `environment: pypi` and `permissions: id-token: write` and nothing else, which downloads the
+  artifact and hands it to `pypa/gh-action-pypi-publish` pinned by SHA. Keeping the build out of the
+  job that can mint a token is the security model, not tidiness.
+- **The environment is the boundary.** `release.yml` has no ref guard (see *Hardening that is not
+  in place yet*), and PyPI does not check the ref, but it refuses a token whose `environment` claim
+  is not `pypi`. Keep `environment: pypi` on the publish job and the environment restricted to
+  `main`. If the environment is ever deleted, recreate it, restricted, **before** anything on PyPI
+  names it: GitHub creates a missing environment on first use with no restrictions.
+- **Check the wheel's project name before uploading.** A token minted for the entry uploads only to
+  `malloy-publisher-sdk`; anything else fails with "Non-user identities cannot create new projects".
+- **Upload after `publish-npm` and `publish-docker`, outside `gh-release`'s `needs`.** A PyPI
+  filename can never be reused, so an upload that ran before a failed npm or Docker publish would
+  leave a client version for a server that never shipped; and a failed upload must not block the
+  tag, for the reason `publish-packages` is outside it.
+- **Skip a version already on PyPI**, so "Re-run failed jobs" after an upload that landed is a no-op.
 
-The first three attempts (September 2026, under the old dispatched `python-sdk.yml` publish job)
-failed with `403 Forbidden from https://upload.pypi.org/legacy/`. #1257 paused the publish and
-listed token scope as the likely cause. The log says otherwise: the step's environment shows
-`TWINE_PASSWORD:` **empty**, where a set secret prints as `***`, and the repository has no
-`PYPI_TOKEN` secret at all. twine sent an empty password. Trusted publishing removes the secret
-entirely.
+The removed jobs, with their guards, are in the history of `release.yml` and of
+`.github/workflows/python-sdk.yml` (`git log -- .github/workflows/python-sdk.yml`).
 
-The first upload landed with 0.10.5 on 2026-10-31, so every precondition below is met and the list
-is kept as history. It matters again only if the project or its trusted publisher is ever recreated.
+### The CLI rides the lockstep train
 
-Preconditions CI could not check, for the release that carried the first upload, in this order:
+**`@malloy-publisher/cli` (the `malloy-pub` binary) is versioned and published with sdk/app/server.**
+It was `@malloydata/publisher-cli` at `0.0.1`, never published; decision D6 renamed it into the
+`@malloy-publisher` scope and put `packages/cli/package.json` in `prepare`'s `PKGS`, so a release sets
+it to the same number as the other three. `npm-sdk.yml` checks and builds it before anything is
+published, and publishes it last, after the server. Its `build` is a single bundle (dependencies inlined) whose `prebuild` regenerates the API
+client from `api-doc.yaml`, so the client in the tarball always matches the server released beside
+it, and the tarball needs Node only, no Bun. `prepublishOnly` refuses to publish without
+`dist/index.js`, since `files` is `dist` alone and a missing build would otherwise ship an empty
+package and exit 0.
 
-- **The `pypi` environment, restricted to `main`**, created as above before anything on PyPI
-  names it.
-- **A pending publisher whose project name matches exactly**: `malloy-publisher-sdk`, `malloydata`,
-  `publisher`, `release.yml`, `pypi`, with the environment named rather than left as "(Any)", which
-  would make the restriction above irrelevant. A pending publisher creates the
-  project on first upload, under the name it was registered with. A pending publisher registered as
-  `malloy-publisher` mints a token without complaint and the upload then fails with "Non-user
-  identities cannot create new projects". `publish-python-sdk` checks the wheel's name before
-  uploading for that reason.
-- **The name is not reserved by the pending publisher.** PyPI: a pending publisher "does not create
-  a project or reserve a project's name until it is actually used to publish". Until 0.10.5 landed,
-  `malloy-publisher-sdk` 404'd and anyone could have taken it.
-- **The first upload is the release's version**, because `prepare` stamps it into
-  `pyproject.toml` (lockstep with sdk/app/server). `main` declares the last released version, as
-  the three `package.json` files do, and the release PR merges each new one back. `Release sync`
-  (`release-sync.yml`) fails a PR whose `pyproject.toml` version differs from
-  `packages/sdk/package.json`'s, so the two cannot drift apart on `main` the way they did when
-  #1496 moved sdk/app/server to 0.10.3 while this file still said 0.10.2.
+**One-time setup, outside the repo.** npm takes a trusted-publisher entry only for a package that
+already exists, so the first version cannot come from CI:
 
-#### Packaging traps the guards exist for
+1. Publish it by hand with an npm login that can publish to the `@malloy-publisher` scope:
+   `cd packages/cli && bun run build && npm publish --access public`. Any version at or below the
+   next release's works; the one `main` declares is the natural choice.
+2. Register its trusted publisher on npmjs.com: repository `malloydata/publisher`, workflow
+   **`release.yml`**, like sdk/app/server, for the reason under *Rules that bite* (`npm-sdk.yml` is
+   the reusable workflow, not the caller npm matches). No environment, the same as the other three.
 
-**The publish path did not build a usable package, and that was invisible because it could never
-run.** Two independent reasons, both fixed, both worth knowing because either one alone ships a
-wheel that installs cleanly and cannot be imported:
+**Everything but the publish happens before anything ships.** `npm-sdk.yml`'s *Check and build CLI
+package* step runs after the sdk and app builds and before the first `npm publish`. It asks npm about
+the package, builds it (`prebuild` fetches the OpenAPI generator and generates the client from
+`api-doc.yaml`), and sets `cli_action`. A registry error, a failed generator fetch or a broken
+`api-doc.yaml` therefore fails the job with nothing published. The only CLI work after sdk/app/server
+ship is the final *Publish CLI package* step, which runs only when `cli_action` is `publish`.
 
-- The old job did `pip install build && python -m build` on a checkout. Almost none of this package
-  is in git — `packages/python-client/.gitignore` is `malloy_publisher_sdk/*` with
-  `!malloy_publisher_sdk/__init__.py` — so a checkout holds exactly one tracked python file, and that
-  file's line 6 imports `.client`, which is generated from `api-doc.yaml` and never committed.
-  `build` runs `scripts/build-python-sdk.sh` with `BUILD_PACKAGE=true`, which is the one script that
-  knows how to produce this package.
-- **Running the generator is still not enough**, which is the part that is easy to miss. The build
-  backend is hatchling, and hatchling's default file selection *consults `.gitignore`* — so the
-  generated client was excluded from the artifacts even when sitting on disk. Measured: a build with
-  `client.py` and `api/` present shipped a wheel containing exactly `__init__.py`. `pyproject.toml`
-  sets `[tool.hatch.build] ignore-vcs = true`, plus explicit `packages`/`include` for the wheel and
-  sdist targets so that switching the ignore rules off does not start packing `.venv/`, `dist/` and
-  `__pycache__`. An explicit `packages` **alone does not fix it** — the ignore rules still apply.
+`cli_action` is one of three values:
 
-Two more, found by the smoke test the first time it ran:
+- **`skip_missing`.** `npm view @malloy-publisher/cli version` answers E404, so the package does not
+  exist yet. The step emits a `CLI not published` warning naming the setup above and the job stays
+  green, so a release that lands before the setup still publishes sdk/app/server, cuts its tag and
+  runs `publish-packages`. Read the run's annotations: a green release with that warning shipped no
+  CLI.
+- **`skip_published`.** `npm view @malloy-publisher/cli@<version> version` returns that version, so it
+  is already on npm. The step emits a notice and the publish is skipped.
+- **`publish`.** The package exists and this version does not. Current npm answers E404 for a missing
+  version and older npm answers empty, and both count.
 
-- **`requires-python` said `>=3.9`, and the wheel cannot be imported on 3.9.** The generated client
-  annotates with PEP 604 unions (`Error | list[Package] | None`) and no
-  `from __future__ import annotations`, so 3.9 raises `TypeError: unsupported operand type(s) for |`
-  on the first import, after pip installed it without complaint. Every job here ran 3.11. The floor
-  is now 3.10, and the smoke test runs the floor plus every `Programming Language :: Python :: 3.N`
-  classifier, read from `pyproject.toml`, so the metadata cannot claim a version nothing ran.
-- **`__version__` was never set.** `build-python-sdk.sh` step 5 was a sed replacing an existing
-  `__version__ = "..."` line in the generated `__init__.py`, which has none; sed matched nothing and
-  exited 0. It now appends the line and asserts it, and the smoke script checks `__version__` against
-  the installed distribution's metadata.
+Any other `npm view` failure (a registry outage, auth) fails the check step, because it cannot tell a
+missing package from an unreachable registry. The version bump does not depend on any of this:
+`prepare` sets `packages/cli/package.json` regardless, so the release branch and `main` stay lockstep
+even for a release that skipped the CLI.
 
-**More tools read `.gitignore` here, and it is worth knowing before you trust a green build.**
-`build-python-sdk.sh` runs `black`, `ruff` and `pyright` over the generated client at steps 6 and 7,
-and **two of the three silently skip all of it** inside a git checkout, because both honour
-`.gitignore`:
+**A failed final CLI publish leaves sdk, app and server on npm, and re-running the job does NOT
+recover it.** That failure is real once the package exists: a missing or mis-named trusted-publisher
+entry, or a registry error during the publish itself. It fails `publish-npm`, so `gh-release` and
+`publish-packages` do not run. A re-run of the job gets past the CLI check, which would skip a CLI
+that had landed, but then stops at the sdk publish: the *Publish to NPM* and server steps have no
+already-published guard, and npm refuses to publish over an existing version. So `skip_published`
+makes the CLI half of a re-run idempotent, not the whole job. Re-running the release burns a version.
+Recover by hand instead:
 
-- **ruff.** Measured on one tree with one ruff (0.16.4): **929 errors outside a git repo, `All checks
-  passed!` inside one**, nothing else changed.
-- **black.** Its own line in any green run of this workflow is `7 files left unchanged` — which is
-  exactly the tracked set (`malloy_publisher_sdk/__init__.py` plus the six files under `tests/`) and
-  **zero** files from the generated tree.
-- **pyright is the exception**: it resolves into the generated code regardless, and reports against
-  its types (`list[Connection] | Unset`) from `tests/`. Note step 7 ends in `|| true`, so those
-  findings never fail the build either — a green run here has four outstanding pyright errors.
+1. Publish the missing CLI from the release branch as in step 1 (OIDC works only inside Actions).
+2. Create the tag and release page from that branch (`gh release create v<version> --target
+   release/v<version>`, with the notes `release-notes.mjs extract <version>` prints).
+3. Dispatch `skills-npm.yml`, then `create-malloy-package-npm.yml`, on `main`.
 
-CI is a checkout, so it reports the clean numbers and the release is not at risk; but "lint and format
-ran" does not mean the generated client was linted or formatted. Left as-is deliberately — turning it
-on surfaces ~929 findings and is a separate decision — and recorded because it is the same trap as the
-packaging bug above, one directory that is deliberately gitignored while being the package's entire
-content, and now three independent tools quietly deciding what that means.
-
-The guards against all of this run in `python-sdk.yml`'s `build` and `build.yml`'s smoke test, before
-the artifact can reach
-`publish-python-sdk`: `Verify the wheel is importable before uploading it` installs the built wheel
-into a throwaway venv and imports it from `/tmp`, and checks the sdist contains the generated client;
-the smoke test, on every PR, uses it against a real server on every declared Python. They assert the
-artifact rather than the intent, because "we remembered to regenerate" is what failed, and they run
-before the upload — a check afterwards would only name the version you had burned.
-
-**Running `build-python-sdk.sh` locally edits tracked files.** It regenerates
-`malloy_publisher_sdk/__init__.py` without its license header, black and ruff may reformat `tests/`
-with a different local version, and step 9's `rm -rf build/` deletes the tracked
-`build/lib/mcp_client.py`. Restore those before committing (`git checkout --` on the three paths).
-
-### One package that looks publishable and is not
-
-**`@malloydata/publisher-cli` at `0.0.1` is unpublished but not `private`.** It is in a different npm
-scope (`@malloydata`, not `@malloy-publisher`) and no workflow publishes it, so it looks shippable
-while nothing ships it. Decide separately whether to mark it `private: true` or bring it into
-`publish-packages` — and if the latter, it needs the whole *Adding a published package* dance below,
-plus a version-decision path like skills and create-malloy-package's, or a place in `prepare`'s
-lockstep stamp like `malloy-publisher-sdk`'s.
+Giving the sdk, app and server publishes the same exact-version skip would make "re-run failed jobs"
+the whole recovery for any transient failure in this job, including the server's own build, which
+also runs after sdk and app ship.
 
 For completeness: `api-doc.yaml`'s `info.version: v0` is the REST API version behind the `/api/v0`
 path prefix, not a package version. It is unrelated to any of this and should not be bumped with a
@@ -763,11 +682,6 @@ workflow file, and wire it into `release.yml`'s `publish-packages` so a release 
 
 ### Recovering a failed release
 
-**A red `build-python-sdk` or `publish-python-sdk` is retried with "Re-run failed jobs"**, never by
-re-running the release. The publish job asks PyPI first and skips a version that is already there,
-so a retry after an upload that did land is a no-op; a retry of the publish job alone reuses the
-verified artifact (`python-client-dist`, kept 7 days).
-
 The two independently-versioned npm packages are safe to retry **through `publish-packages`**: that job
 asks the registry first and skips a version that is already published, so re-running it republishes
 nothing. The skip lives in that job, not in the children — each child's "Verify this version is not
@@ -775,7 +689,7 @@ already published" step `exit 1`s on a version npm already holds, so a hand-disp
 already published fails rather than no-opping.
 
 **If `publish-packages` is the only red job, do not re-run the release.** It sits outside
-`gh-release`'s `needs`, so it neither blocked nor undid the tag: the sdk/app/server release completed
+`gh-release`'s `needs`, so it neither blocked nor undid the tag: the sdk/app/server/cli release completed
 and only the two dispatches are outstanding. Use "Re-run failed jobs", which re-enters that job alone
 against a now-settled `main` and skips whatever already landed. Dispatching `skills-npm.yml` and then
 `create-malloy-package-npm.yml` on `main` by hand also works, in that order, but ask npm which of the
@@ -890,24 +804,24 @@ equals the version that file declares, and fails with `malloy-publisher: not fou
 0.5.1 and 0.7.0 scaffolder publishes. In 0.7.0 it was also the only thing that stopped a scaffolder
 pinned to the previous server from shipping.
 
-sdk/app/server are not re-runnable at the same version today. `prepare` walks the version forward
+sdk/app/server/cli are not re-runnable at the same version today. `prepare` walks the version forward
 whenever a release branch or tag exists, so a release that fails after `npm-sdk.yml` has published
-cannot be resumed and the retry burns three new versions. npm versions are immutable, so there is no
+cannot be resumed and the retry burns four new versions. npm versions are immutable, so there is no
 repair beyond moving forward.
 
 ### Hardening that is not in place yet
 
-There are **three** npm trusted-publisher entries, not two: `release.yml` (for sdk, app, and server),
+There are **three** npm trusted-publisher workflows, not two: `release.yml` (for sdk, app, server and cli),
 `skills-npm.yml`, and `create-malloy-package-npm.yml`. Any hardening has to cover all three.
-PyPI's one entry (`release.yml`, for `malloy-publisher-sdk`) is bound to the `pypi` environment,
-and that environment's deployment branches are restricted to `main` (created 2026-10-29, ahead of
-the PyPI pending publisher; see *Publishing to PyPI* for why that order matters).
+PyPI's one entry (`release.yml`, for `malloy-publisher-sdk`) is unused while nothing publishes
+there, and stays bound to the `pypi` environment, whose deployment branches are restricted to `main`
+(see *PyPI: currently not published*).
 
 The `github.ref == 'refs/heads/main'` guards on the two child publish jobs are a guardrail, not a
 boundary: npm matches repo plus filename and never a ref, so anyone who can dispatch can push a
 branch whose copy of the workflow drops the line. **`release.yml` carries no ref guard at all**, and
 its `prepare` job branches from whatever ref it was dispatched on and passes that branch to
-`npm-sdk.yml`, so a branch dispatch publishes that branch's sdk/app/server under the real names. That
+`npm-sdk.yml`, so a branch dispatch publishes that branch's sdk/app/server/cli under the real names. That
 is the largest of the three surfaces, so it matters most there.
 
 The control that survives all of it is binding each trusted-publisher entry to a GitHub Environment

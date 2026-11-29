@@ -114,17 +114,22 @@ export class GeneratedFiles {
 
    /**
     * Load the package's own model (the `modelPath` of `packageFiles`)
-    * over `overlay`. Throws for a compiler over a host's factory, which
-    * names no model of its own.
+    * over `overlay`, with `virtualMap` resolving the `virtual()` sources a
+    * `.sql()` source's `%{}` reads when its schema is fetched. Throws for a
+    * compiler over a host's factory, which names no model of its own.
     */
    async loadModel(
       overlay: ReadonlyMap<string, string> = new Map(),
+      options: { virtualMap?: Map<string, Map<string, string>> } = {},
    ): Promise<LoadedFiles> {
       const { runtime, importBaseURL, modelURL } = await this.runtimeFor(
          keyedOverlay(overlay),
       );
       if (!modelURL) throw new Error("no package model to load");
-      const materializer = runtime.loadModel(modelURL, { importBaseURL });
+      const materializer = runtime.loadModel(modelURL, {
+         importBaseURL,
+         ...(options.virtualMap ? { virtualMap: options.virtualMap } : {}),
+      });
       return { runtime, importBaseURL, materializer };
    }
 
@@ -231,13 +236,32 @@ export async function compileInMemory(
    return { runtime, model };
 }
 
+/**
+ * A generated companion that failed to plan or compile: a publisher bug (the
+ * text is generated), which costs its model that companion's tables and
+ * nothing else. Returned, never logged here: the plan's caller reports it.
+ */
+export interface CompanionFailure {
+   kind: CompanionKind;
+   /** What failed, which the caller logs by its code, never its text. */
+   error: unknown;
+}
+
+/** {@link CompanionFailure} of `error`. */
+export function companionFailure(
+   kind: CompanionKind,
+   error: unknown,
+): CompanionFailure {
+   return { kind, error };
+}
+
 /** The kinds of generated companion a plan compiles. */
 type CompanionKind =
    | "rollup"
    | "rollup_blanking"
    | "materialize"
    | "persisted_view"
-   | "v1_build";
+   | "persist";
 
 /** The omission reason a failed companion of each kind is reported with. */
 const COMPANION_FAILED = {
@@ -245,7 +269,7 @@ const COMPANION_FAILED = {
    rollup_blanking: "rollup_companion_blanking_failed",
    materialize: "materialize_companion_failed",
    persisted_view: "persisted_view_companion_failed",
-   v1_build: "v1_build_companion_failed",
+   persist: "persist_companion_failed",
 } as const satisfies Record<CompanionKind, OmittedSourceReason>;
 
 /**

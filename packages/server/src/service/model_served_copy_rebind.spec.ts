@@ -24,6 +24,7 @@ import {
    describe,
    expect,
    it,
+   setSystemTime,
    spyOn,
 } from "bun:test";
 import { logger } from "../logger";
@@ -38,10 +39,8 @@ import {
 } from "../package_load/package_load_pool";
 import { SourceMap } from "./materialization/text/source_map";
 import { answerKeepsGates } from "./materialization/domain/gate_policy";
-import {
-   compileInputOf,
-   type ServedCopyServe,
-} from "./materialization/serve/served_copy_serve";
+import { compileInputOf } from "./materialization/serve/served_copy_lanes";
+import type { ServedCopyServe } from "./materialization/serve/served_copy_serve";
 import { unrecordedAudit } from "./access_record";
 import { Model } from "./model";
 import { QueryPrivileges } from "./model_query_request";
@@ -118,7 +117,7 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       ).length;
    beforeEach(() => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on" },
+         env: {},
       }).restore;
       compiles = spyOn(GeneratedFiles.prototype, "loadModel");
       offThread = spyOn(PackageLoadPool.prototype, "compileServedCopy");
@@ -260,11 +259,6 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       const copy = (model as unknown as { servedCopy: ServedCopyServe })
          .servedCopy;
       const query = "run: X -> { aggregate: t is total.sum() }";
-      const switches = {
-         materialize: true,
-         gatedSources: false,
-      };
-      const g3 = { databaseReadsKeepGates: true };
       // As the router judges them: each storage table with its gate columns'
       // stored types listed (this source's gate reads none).
       const listed = (tables: readonly Binding[]) =>
@@ -274,9 +268,9 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       await model.prepareServedCopy();
       const first = await copy.loadQuery(query);
       expect(first.gateTablesRead[0]).toBe(kept);
-      expect(
-         answerKeepsGates("served", listed(first.gateTablesRead), switches, g3),
-      ).toBe(true);
+      expect(answerKeepsGates("served", listed(first.gateTablesRead))).toBe(
+         true,
+      );
       const seen = compileCount();
 
       // The bind no longer admits the table past its own gate: the same
@@ -288,14 +282,9 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       expect(compileCount()).toBe(seen);
       expect(second.gateTablesRead[0]).toBe(notKept);
       expect(second.tablesRead[0]).toBe(notKept);
-      expect(
-         answerKeepsGates(
-            "served",
-            listed(second.gateTablesRead),
-            switches,
-            g3,
-         ),
-      ).toBe(false);
+      expect(answerKeepsGates("served", listed(second.gateTablesRead))).toBe(
+         false,
+      );
    });
 
    it("recompiles for every binding field the compile reads", async () => {
@@ -351,16 +340,41 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       ).not.toBe(compileInputOf(BINDING));
    });
 
+   it("leaves a table past its window out of what the copy reports served, before any commit recompiles it", async () => {
+      const { model } = await buildModel(PLAIN, STORED);
+      const id = SourceMap.of(
+         (model as unknown as { modelDef: unknown }).modelDef,
+      ).sourceIDOf("X")!;
+      const start = Date.now();
+      try {
+         model.setServeBindings([
+            {
+               ...BINDING,
+               sourceIDs: [id],
+               freshAsOf: new Date(start - 50_000).toISOString(),
+               freshnessWindowSeconds: 60,
+               freshnessFallback: "live",
+            },
+         ]);
+         await model.prepareServedCopy();
+         expect(model.servedCopySourceIDs()).toEqual(new Set([id]));
+         const seen = compileCount();
+         // Past the edge, with no commit at it yet: the kept copy still
+         // re-roots the table, but what it reports leaves it out.
+         setSystemTime(new Date(start + 20_000));
+         expect(model.servedCopySourceIDs()).toEqual(new Set());
+         expect(model.servedCopyDatabaseOnlyIDs()).toEqual(new Set());
+         expect(compileCount()).toBe(seen);
+         // A query pinned now compiles its own copy without the table.
+         expect(await total(model)).toBe(0);
+      } finally {
+         setSystemTime();
+      }
+   });
+
    it("compiles nothing for a model with no bindings", async () => {
       const { model } = await buildModel(PLAIN, STORED);
       model.setServeBindings([]);
-      await model.prepareServedCopy();
-      // A storage binding the tier cannot serve (storage mode off) is none.
-      restore?.();
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "off" },
-      }).restore;
-      model.setServeBindings([BINDING]);
       await model.prepareServedCopy();
       expect(compileCount()).toBe(0);
       expect(model.servedCopySourceIDs()).toEqual(new Set());
@@ -500,7 +514,7 @@ describe("a served copy whose pass on the load worker fails as a job", () => {
    let previous: PackageLoadPool | null;
    beforeEach(() => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on" },
+         env: {},
       }).restore;
       previous = currentPackageLoadPool();
    });

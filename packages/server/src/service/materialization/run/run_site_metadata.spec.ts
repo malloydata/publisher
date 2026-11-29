@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A run's own statements at a table's site (the ownership probe and mark, a
- * leftover view's drop) carry the run's query metadata, as its builds do, so
+ * A run's own statements at a table's site (the ownership probe and mark)
+ * carry the run's query metadata, as its builds do, so
  * they group with the run in query history.
  */
 

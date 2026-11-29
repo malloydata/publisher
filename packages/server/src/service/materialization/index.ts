@@ -8,22 +8,39 @@
  * The package facade (`PackageMaterialization`), the run's services
  * (`MaterializationService`, `Reclaimer`, `MaterializationScheduler`) and the
  * host port's types. Callers outside the module still reach past it into the
- * layers; each is listed in the import-direction allowlist (R10) with the
+ * layers; each is listed in the import-direction allowlist with the
  * step that moves it here, and the list only shrinks.
  *
  * Re-exports only.
  */
 
 export { PackageMaterialization } from "./package_materialization";
-export { nearMissGateLines } from "./plan/load_gate_text";
+export { withNameProblems } from "./plan/load_gate_text";
 export { loadVerdictOfPlan } from "./package_warnings";
 export {
-   withoutRetainedAliases,
-   withRetainedAliases,
-} from "./package_warnings";
+   materializationSummary,
+   type MaterializationSummary,
+} from "./materialization_summary";
+export { removeStaleBuildDirs } from "./run/materialization_build_session";
 export { MaterializationService } from "./run/materialization_service";
 export { keptTablesResolverFor, Reclaimer } from "./run/reclaimer";
 export { isUsableTableName } from "./run/manifest_loader";
 export { MaterializationScheduler } from "./run/materialization_scheduler";
+export { readUpstreamSchemas } from "./run/upstream_schema_read";
+export { readTargetContainers } from "./run/target_container_read";
 export type * from "./host";
 export type { SynthesizedRuntimeFactory } from "./text/generated_files";
+export {
+   chainBuildStringReads,
+   planChainBuildText,
+} from "./serve/served_copy_serve";
+export { destinationOfAlias } from "./serve/served_copy_config";
+export { bigqueryBuildCompareBinary } from "./serve/collation/bigquery_build";
+export { SimulationCache, simulateBuild } from "./simulated_build";
+export {
+   readColumnCollations,
+   readTableStats,
+   statsCountRows,
+   type ColumnCollations,
+   type TableStats,
+} from "./run/table_metadata_read";

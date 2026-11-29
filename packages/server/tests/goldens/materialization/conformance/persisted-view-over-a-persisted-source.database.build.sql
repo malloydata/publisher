@@ -5,6 +5,7 @@
 -- ==== source pv_base__by_region__view
 -- sourceID: pv_base__by_region__view@<pkg>/m.malloy.persist-view.malloy
 -- connection: duckdb
+-- reads: pv_base@<pkg>/m.malloy
 -- sourceEntityId: a634b528cb34b67c79aaa476de57cdfa5f64b1c47abd877843a927606a776a4b
 -- compiler key: a634b528cb34b67c79aaa476de57cdfa5f64b1c47abd877843a927606a776a4b (the sourceEntityId)
 -- build SQL:
@@ -54,7 +55,7 @@ FROM (
 
 -- generated files
 
--- ==== <pkg>/m.malloy
+-- ==== <pkg>/m.malloy (text 1 of 2)
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -66,6 +67,23 @@ source: pv_base is orders_raw -> {
   #@ persist name="pv_base_by_region"
   view: by_region is { group_by: region; aggregate: total }
 }
+
+-- ==== <pkg>/m.malloy (text 2 of 2)
+##! experimental.persistence
+##! experimental { persistence }
+import "raw.malloy"
+
+                         
+source: pv_base is orders_raw -> {
+  select: id, region, status, amount
+} extend {
+  measure: total is amount.sum()
+  #@ persist name="pv_base_by_region"
+  view: by_region is { group_by: region; aggregate: total }
+}
+
+#@ persist name="pv_base"
+source: pv_base__persist is pv_base
 
 -- ==== <pkg>/m.malloy.persist-view.malloy
 ##! experimental.persistence

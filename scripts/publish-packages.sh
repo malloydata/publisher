@@ -133,10 +133,9 @@ validate_content_paths "@malloy-publisher/create-malloy-package" "${SCAFFOLDER_C
 
 # How a manifest is read and how the registry is asked are the two
 # registry-specific steps, so they are the two functions parameterised on
-# a registry kind. npm is the only kind since the Python SDK moved to
-# release.yml's own build-python-sdk/publish-python-sdk jobs; the kind
-# stays a parameter so that a registry-specific step stays visibly one,
-# and an unrecognised kind still fails closed (see registry_has).
+# a registry kind. npm is the only kind; the kind stays a parameter so
+# that a registry-specific step stays visibly one, and an unrecognised
+# kind still fails closed (see registry_has).
 #
 # Prints "<name> <version> <slug>" on success, nothing on failure.
 # The slug is what goes in a URL; for npm it is unused and echoes the
@@ -206,7 +205,7 @@ wait_for_server_latest() {
   # A failure here returns 1 to the top-level publish_indep_pkg call,
   # and `set -e` ends the job there. Re-running the job covers it:
   # skills is skipped as already published, and this wait runs again.
-  local SERVER_LATEST_RECOVERY="Once \`npm view @malloy-publisher/server dist-tags.latest\` reads ${NEW_VERSION}, re-run THIS JOB (Re-run failed jobs). Do not re-run the whole release: that bumps and republishes sdk/app/server."
+  local SERVER_LATEST_RECOVERY="Once \`npm view @malloy-publisher/server dist-tags.latest\` reads ${NEW_VERSION}, re-run THIS JOB (Re-run failed jobs). Do not re-run the whole release: that bumps and republishes sdk/app/server/cli."
   deadline=$((SECONDS + SERVER_LATEST_BUDGET_SECONDS))
   while :; do
     if answer="$(npm view @malloy-publisher/server dist-tags.latest --prefer-online 2>&1)" \
@@ -846,7 +845,7 @@ publish_resolved() {
       # Deliberately does not claim nothing was published: on the second
       # package, the first may already have been dispatched and confirmed.
       # The job summary records what actually shipped.
-      echo "::error title=${name}::main moved from ${CHECKOUT_SHA} to ${live_sha} during this release and touched files ${spec} is built from, so ${wf} would not publish what this job verified. It was NOT dispatched; see the job summary for what already shipped. Re-run THIS JOB (Re-run failed jobs), or dispatch ${wf} on main directly. Do not re-run the whole release: that bumps and republishes sdk/app/server."
+      echo "::error title=${name}::main moved from ${CHECKOUT_SHA} to ${live_sha} during this release and touched files ${spec} is built from, so ${wf} would not publish what this job verified. It was NOT dispatched; see the job summary for what already shipped. Re-run THIS JOB (Re-run failed jobs), or dispatch ${wf} on main directly. Do not re-run the whole release: that bumps and republishes sdk/app/server/cli."
       printf '%s\n' "$relevant" | sed 's/^/[changed] /'
       echo "- \`${spec}\` NOT dispatched: main moved under its own paths" >> "$GITHUB_STEP_SUMMARY"
       return 1
@@ -929,7 +928,7 @@ publish_resolved() {
     esac
   done
 
-  echo "::error title=${name}::${spec} did not appear on ${reg} within $((POLL_BUDGET_SECONDS / 60))m. Check ${runs_url}. If that run failed, fix it and dispatch ${wf} on main; do not re-run the whole release, which bumps and republishes sdk/app/server."
+  echo "::error title=${name}::${spec} did not appear on ${reg} within $((POLL_BUDGET_SECONDS / 60))m. Check ${runs_url}. If that run failed, fix it and dispatch ${wf} on main; do not re-run the whole release, which bumps and republishes sdk/app/server/cli."
   echo "- \`${spec}\` dispatched but did not appear on ${reg}, see ${runs_url}" >> "$GITHUB_STEP_SUMMARY"
   return 1
 }
@@ -940,9 +939,5 @@ publish_resolved() {
 # skills has to be decided and, if publishing, confirmed on npm before the
 # scaffolder is dispatched. Dispatching both at once races and fails the
 # scaffolder.
-#
-# The Python SDK is not dispatched from here: it is release.yml's
-# build-python-sdk and publish-python-sdk jobs, because PyPI's trusted
-# publisher has to name the file that defines the uploading job.
 publish_indep_pkg skills skills-npm.yml
 publish_indep_pkg create-malloy-package create-malloy-package-npm.yml

@@ -6,6 +6,7 @@
 // source an `index.malloy` re-exports, an inherited `#@ preaggregate`, serving
 // after a connection edit, and the verdicts, path report, preview and package
 // warnings agreeing about one package.
+import { contractFor } from "../../src/test_helpers/contract_fixture";
 import {
    castToDeclaredTypes,
    wideIntegerColumns,
@@ -32,7 +33,6 @@ let restoreSettings: () => void;
 beforeEach(async () => {
    restoreSettings = installSettings({
       env: {
-         PERSIST_STORAGE_MODE: "on",
          PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
       },
    }).restore;
@@ -112,9 +112,14 @@ async function buildRollups(pkg: Package): Promise<string> {
    await connection.runSQL(
       `CREATE OR REPLACE TABLE built_rollup AS ${rollup.sql}`,
    );
-   pkg.materialization().bind({
+   // As every server bind commits, with what read admission looks up.
+   await pkg.materialization().bindCompiled({
       database: {
-         [ids[0]]: { tableName: "built_rollup", connectionName: "duckdb" },
+         [ids[0]]: {
+            tableName: "built_rollup",
+            connectionName: "duckdb",
+            contract: contractFor(),
+         },
       } as never,
    });
    return ids[0];
@@ -144,6 +149,9 @@ describe("a rollup on a source an index.malloy re-exports", () => {
             origin: "rollup",
             tier: "database",
             tableId: rollupId,
+            mode: "local",
+            measuredOn: "table",
+            tableSql: expect.any(String),
          });
          expect(result.path?.considered).toEqual([
             {
@@ -182,13 +190,7 @@ describe("a #@ preaggregate measure reused in a persisted query", () => {
          "model.malloy": INHERITED_MODEL,
          "index.malloy": 'import "model.malloy"\nexport { orders, daily }\n',
       });
-      expect(pkg.getModel("model.malloy")?.preaggregateViolations()).toEqual(
-         [],
-      );
-      expect(pkg.getModel("index.malloy")?.preaggregateViolations()).toEqual(
-         [],
-      );
-      expect(pkg.materialization().formatInvalidPreaggregatePolicy()).toBe("");
+      // It loaded: the gate refused nothing.
       expect(planEntry(pkg, "daily").origin).not.toBe("rollup");
    });
 
@@ -206,9 +208,14 @@ source: misplaced is orders extend {
          (error: unknown) =>
             error instanceof Error ? error.message : String(error),
       );
-      expect(refusal).toContain("model.malloy: `big` on `misplaced`");
+      // D8: the line is read as #(rollup), so the refusal is #(rollup)'s
+      // (`rollup-not-a-measure`), naming the spelling the author wrote.
+      expect(refusal).toContain(
+         'model.malloy: #@ preaggregate is on "big" of source "misplaced", which is not a measure',
+      );
+      expect(refusal).toContain("[rollup-not-a-measure]");
       expect(refusal).not.toContain("index.malloy:");
-      expect(refusal?.match(/carries `#@ preaggregate`/g)).toHaveLength(1);
+      expect(refusal?.match(/which is not a measure/g)).toHaveLength(1);
    });
 });
 
@@ -231,7 +238,11 @@ async function buildDaily(pkg: Package, table: string): Promise<string> {
    await connection.runSQL(`CREATE OR REPLACE TABLE ${table} AS ${entry.sql}`);
    pkg.materialization().bind({
       database: {
-         [entry.sourceEntityId]: { tableName: table, connectionName: "duck" },
+         [entry.sourceEntityId]: {
+            tableName: table,
+            connectionName: "duck",
+            contract: contractFor(),
+         },
       } as never,
    });
    return entry.sourceEntityId;
@@ -275,6 +286,9 @@ describe("serving after a connection edit and a rebuild", () => {
          tier: "database",
          tableId: after,
          via: "served_copy",
+         mode: "local",
+         measuredOn: "table",
+         tableSql: expect.stringContaining("built_after"),
       });
       expect(
          pkg
@@ -394,6 +408,7 @@ async function buildAll(pkg: Package, lake: DuckDBConnection): Promise<void> {
             sourceEntityId: entry.sourceEntityId,
             sourceName: entry.name,
             physicalTableName: table,
+            contract: contractFor(),
             storageDestinationName: storage,
             ...(entry.origin === "rollup" ? { origin: "rollup" } : {}),
             schema: (
@@ -406,6 +421,7 @@ async function buildAll(pkg: Package, lake: DuckDBConnection): Promise<void> {
          );
          database[entry.sourceEntityId] = {
             tableName: table,
+            contract: contractFor(),
             connectionName: "duckdb",
          };
       }
@@ -475,16 +491,21 @@ describe("the verdicts, path report, preview and warnings agree on one package",
       expect(r.path?.servedBy.kind).toBe("rollup");
 
       // The locked extension shares its base's table and is read past its
-      // own lock, from storage, as a database one is (G3).
-      expect(verdictOf("daily_s_locked")).toMatchObject({
-         verdict: "serves",
-         tier: "storage",
-      });
+      // own lock, from storage, as a database one is (G3). E1: it only
+      // inherits #@ persist, so it has no verdict of its own and is served
+      // through daily_s's table.
+      expect(verdicts.filter((v) => v.sourceName === "daily_s_locked")).toEqual(
+         [],
+      );
       const locked = await query(
          "run: daily_s_locked -> { group_by: r2; aggregate: x is t.sum() }",
          { ROLES: ["admin"] },
       );
       expect(locked.servedFrom).toBe("storage");
+      expect(locked.path?.servedBy).toMatchObject({
+         kind: "materialized",
+         tableId: planEntry(pkg, "daily_s").sourceEntityId,
+      });
 
       // A source that inherits a row filter is refused on every tier. Its
       // verdict says live because the gate refused it, and no table of it
@@ -511,5 +532,258 @@ describe("the verdicts, path report, preview and warnings agree on one package",
       expect(tOk.servedFrom).toBe("storage");
       const tLive = await query("run: txt_s -> { group_by: amount_num }");
       expect(tLive.servedFrom).not.toBe("storage");
+   });
+});
+
+const HOST_PLACED_MODEL = `##! experimental { persistence composite_sources }
+source: orders is duckdb.sql("""
+  SELECT * FROM (VALUES (1, 'east', 10), (2, 'west', 20), (3, 'east', 5))
+    AS t(id, region, amount)
+""")
+
+#@ persist name="daily_h"
+source: daily_h is orders -> { group_by: region; aggregate: t is amount.sum() }
+`;
+
+// F-45: a source with no `storage=` that a host's build instructions placed in
+// a storage destination is bound as a storage table, and queries read it from
+// there (`storageLookupOf`). The verdict judged it by its annotation and said
+// `awaiting_build` while queries were served from storage.
+describe("a database-origin source a host placed in a storage destination", () => {
+   let restoreTypes: () => void;
+   beforeEach(() => {
+      restoreTypes = recordConnectionsAsForTests({ duckdb: "postgres" });
+   });
+   afterEach(() => restoreTypes());
+
+   it("reads serves, from storage, as the path report says it was served", async () => {
+      const { pkg } = await loadPackage({
+         "model.malloy": HOST_PLACED_MODEL,
+         "index.malloy": 'import "model.malloy"\nexport { daily_h }\n',
+      });
+      const { lake, config } = lakeDestination(rootDir);
+      pkg.materialization().setServeDestinationConfig(() => config);
+      const entry = planEntry(pkg, "daily_h");
+      expect(entry.annotationFields?.storage).toBeUndefined();
+
+      // The host's run wrote the table into `lake` (its sum as an exact
+      // integer, as a real build stores one), and its manifest binds it as a
+      // storage table.
+      await lake.runSQL(
+         `CREATE OR REPLACE TABLE host_daily_h AS ` +
+            `SELECT region, CAST(t AS BIGINT) AS t FROM (${entry.sql})`,
+      );
+      const described = await lake.runSQL("DESCRIBE host_daily_h");
+      pkg.materialization().bind({
+         storage: {
+            [entry.sourceEntityId]: {
+               sourceEntityId: entry.sourceEntityId,
+               sourceName: entry.name,
+               physicalTableName: "host_daily_h",
+               contract: contractFor(),
+               storageDestinationName: "lake",
+               schema: (
+                  described.rows as {
+                     column_name: string;
+                     column_type: string;
+                  }[]
+               ).map((r) => ({ name: r.column_name, type: r.column_type })),
+            },
+         } as never,
+      });
+
+      const verdicts = pkg
+         .materialization()
+         .serveVerdicts()
+         .filter((v) => v.sourceName === "daily_h");
+      expect(verdicts).toHaveLength(1);
+      expect(verdicts[0]).toMatchObject({
+         tier: "storage",
+         verdict: "serves",
+      });
+
+      const result = await run(
+         pkg,
+         "index.malloy",
+         "run: daily_h -> { group_by: region; aggregate: x is t.sum() }",
+      );
+      expect(result.servedFrom).toBe("storage");
+      expect(result.path?.servedBy.kind).toBe("materialized");
+   });
+});
+
+/** Store a plan entry's table in `lake` as a build does, and its binding entry. */
+async function storeInLake(
+   lake: DuckDBConnection,
+   entry: {
+      sourceEntityId: string;
+      name: string;
+      sql: string;
+      origin?: string | null;
+   },
+   extra: Record<string, unknown> = {},
+): Promise<Record<string, unknown>> {
+   const table = `t_${entry.sourceEntityId.slice(0, 12)}`;
+   const computed = await lake.runSQL(`DESCRIBE (${entry.sql})`);
+   const select = castToDeclaredTypes(entry.sql, [], {
+      exactIntegers: wideIntegerColumns(
+         (computed.rows as { column_name: string; column_type: string }[]).map(
+            (r) => ({ name: r.column_name, type: r.column_type }),
+         ),
+      ),
+   });
+   await lake.runSQL(`CREATE OR REPLACE TABLE ${table} AS ${select}`);
+   const described = await lake.runSQL(`DESCRIBE ${table}`);
+   return {
+      sourceEntityId: entry.sourceEntityId,
+      sourceName: entry.name,
+      physicalTableName: table,
+      contract: contractFor(),
+      storageDestinationName: "lake",
+      ...(entry.origin === "rollup" ? { origin: "rollup" } : {}),
+      schema: (
+         described.rows as { column_name: string; column_type: string }[]
+      ).map((r) => ({ name: r.column_name, type: r.column_type })),
+      ...extra,
+   };
+}
+
+const INEXACT_GATE_MODEL = `##! experimental { persistence composite_sources givens }
+given:
+  W :: number
+
+source: orders is duckdb.sql("""
+  SELECT * FROM (VALUES (1, 10, 0.5::DOUBLE), (2, 20, 0.25::DOUBLE), (3, 5, 0.5::DOUBLE))
+    AS t(id, amount, w)
+""") extend {
+  primary_key: id
+}
+
+#(access_filter) w = $W
+source: wbase is orders extend {
+  #@ preaggregate grain="w"
+  measure: wtotal is amount.sum()
+}
+
+#(access_filter) w = $W
+source: wbase_s is orders extend {
+  #@ preaggregate grain="w" storage="lake"
+  measure: wstotal is amount.sum()
+}
+`;
+
+// A rollup's verdict asks the gate policy of the rollup's own table, as the
+// router does: a gate column (`w`) stored as a DOUBLE keeps no gate, on a
+// `storage=` rollup and on one a host placed in storage alike.
+describe("a gated storage rollup whose gate column is stored inexactly", () => {
+   let restoreTypes: () => void;
+   beforeEach(() => {
+      restoreTypes = recordConnectionsAsForTests({ duckdb: "postgres" });
+   });
+   afterEach(() => restoreTypes());
+
+   it("reads live (row_level_gate), as its query is answered live", async () => {
+      const { pkg } = await loadPackage({
+         "model.malloy": INEXACT_GATE_MODEL,
+         "index.malloy": 'import "model.malloy"\nexport { wbase, wbase_s }\n',
+      });
+      const { lake, config } = lakeDestination(rootDir);
+      pkg.materialization().setServeDestinationConfig(() => config);
+      const rollups = Object.values(pkg.getBuildPlan()?.sources ?? {}).filter(
+         (s) => s.origin === "rollup",
+      );
+      expect(rollups).toHaveLength(2);
+      const stored: Record<string, unknown> = {};
+      for (const entry of rollups) {
+         // The one with no storage= is placed in `lake` by the host.
+         stored[entry.sourceEntityId] = await storeInLake(lake, entry);
+      }
+      pkg.materialization().bind({ storage: stored as never });
+
+      const verdicts = pkg.materialization().serveVerdicts();
+      for (const [base, measure] of [
+         ["wbase", "wtotal"],
+         ["wbase_s", "wstotal"],
+      ]) {
+         const verdict = verdicts.find(
+            (v) =>
+               v.origin === "rollup" &&
+               rollups.find((r) => r.sourceID === v.sourceID)?.preaggregate
+                  ?.baseSourceName === base,
+         );
+         expect(verdict).toMatchObject({
+            tier: "storage",
+            verdict: "live",
+            reason: "row_level_gate",
+         });
+         const result = await run(
+            pkg,
+            "index.malloy",
+            `run: ${base} -> { group_by: w; aggregate: ${measure} }`,
+            { givens: { W: 0.5 } },
+         );
+         expect(result.path?.servedBy.kind).toBe("live");
+         expect(result.servedFrom).not.toBe("storage");
+      }
+   });
+});
+
+// A source bound in both tiers, its storage table stale and its database
+// table fresh: the served copy reads the fresh one, and so does the verdict.
+describe("a host-placed source whose storage table is stale and database table fresh", () => {
+   let restoreTypes: () => void;
+   beforeEach(() => {
+      restoreTypes = recordConnectionsAsForTests({ duckdb: "postgres" });
+   });
+   afterEach(() => restoreTypes());
+
+   it("reads serves on the database tier, as its query is served there", async () => {
+      const { pkg } = await loadPackage({
+         "model.malloy": HOST_PLACED_MODEL,
+         "index.malloy": 'import "model.malloy"\nexport { daily_h }\n',
+      });
+      const { lake, config } = lakeDestination(rootDir);
+      pkg.materialization().setServeDestinationConfig(() => config);
+      const entry = planEntry(pkg, "daily_h");
+      const warehouse = (await pkg.getMalloyConnection(
+         "duckdb",
+      )) as DuckDBConnection;
+      await warehouse.runSQL(
+         `CREATE OR REPLACE TABLE db_daily_h AS ${entry.sql}`,
+      );
+      pkg.materialization().bind({
+         database: {
+            [entry.sourceEntityId]: {
+               tableName: "db_daily_h",
+               contract: contractFor(),
+               connectionName: "duckdb",
+            },
+         } as never,
+      });
+      pkg.materialization().bind({
+         storage: {
+            [entry.sourceEntityId]: await storeInLake(lake, entry, {
+               dataAsOf: "2020-01-01T00:00:00Z",
+               freshnessWindowSeconds: 60,
+               freshnessFallback: "live",
+            }),
+         } as never,
+      });
+
+      const [verdict] = pkg
+         .materialization()
+         .serveVerdicts()
+         .filter((v) => v.sourceName === "daily_h");
+      expect(verdict).toMatchObject({ tier: "database", verdict: "serves" });
+      const result = await run(
+         pkg,
+         "index.malloy",
+         "run: daily_h -> { group_by: region; aggregate: x is t.sum() }",
+      );
+      expect(result.servedFrom).toBe("database");
+      expect(result.path?.servedBy).toMatchObject({
+         kind: "materialized",
+         tier: "database",
+      });
    });
 });

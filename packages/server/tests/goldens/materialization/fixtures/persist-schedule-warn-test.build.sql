@@ -5,8 +5,8 @@
 -- ==== source order_summary
 -- sourceID: order_summary@<pkg>/persist_warn_test.malloy
 -- connection: duckdb
--- sourceEntityId: 218fa4ffa546f2a111269e08a2004f00e5f76922c05e984890204e4a53107cb9
--- compiler key: 218fa4ffa546f2a111269e08a2004f00e5f76922c05e984890204e4a53107cb9 (the sourceEntityId)
+-- sourceEntityId: 4ab942004fa34a997237fa2e6b732c6b53cf7454f079c4345dea24a95d653bc6
+-- compiler key: 218fa4ffa546f2a111269e08a2004f00e5f76922c05e984890204e4a53107cb9
 -- build SQL:
 SELECT 
    base."category" as "category",
@@ -15,3 +15,22 @@ SELECT
 FROM 'data/orders.csv' as base
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
+
+-- generated files
+
+-- ==== <pkg>/persist_warn_test.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+source: raw_orders is duckdb.table('data/orders.csv')
+
+                               
+source: order_summary is raw_orders -> {
+  group_by: category
+  aggregate:
+    total_orders is count()
+    total_revenue is amount.sum()
+}
+
+#@ persist name="order_summary"
+source: order_summary__persist is order_summary

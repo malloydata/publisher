@@ -9,6 +9,7 @@
 
 import { sourcesIn } from "../../../test_helpers/materialization_test_fixtures";
 import { describe, expect, it } from "bun:test";
+import { derivePackagePlan } from "./build_plan";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
 import {
    FixedConnectionMap,
@@ -27,16 +28,7 @@ const TABLE = `duckdb.sql("""
   ) as t(id, carrier, tenant, d, ts)
 """)`;
 
-const packages = planPackages({
-   PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-});
-
-function enable(on: boolean, gated = false) {
-   packages.settings({
-      PUBLISHER_MATERIALIZE: on ? "true" : "false",
-      PUBLISHER_MATERIALIZE_GATED_SOURCES: gated ? "true" : "false",
-   });
-}
+const packages = planPackages({});
 
 const compiled = async (text: string) =>
    (await packages.plan({ "m.malloy": text })).c;
@@ -130,40 +122,7 @@ source: ops_ext is ops extend { where: carrier = 'aa' }
       expect(viewFindings(c)).toEqual([]);
    });
 
-   it("plans nothing with PUBLISHER_MATERIALIZE off, and warns that the view is not built", async () => {
-      enable(false);
-      const c = await compiled(model);
-      expect(viewSources(c)).toEqual([]);
-      expect(viewFindings(c)).toEqual([
-         '#@ persist on view "by_carrier" of source "ops" is not built, so the view is served live: persisted views are built only with PUBLISHER_MATERIALIZE on.',
-      ]);
-      const [finding] = (c.annotationFindings ?? []).filter(
-         (f) => f.code === PERSIST_VIEW_NOT_BUILT,
-      );
-      expect(finding?.refused?.reason).toBe("materialization_off");
-      expect(invalidFindings(c)).toEqual([]);
-   });
-
-   it("with PUBLISHER_MATERIALIZE off, an invalid line still fails the load", async () => {
-      enable(false);
-      const c = await compiled(`##! experimental.persistence
-source: ops is ${TABLE} extend {
-  measure: n is count()
-  #@ persist name="by_carrier" watermark=dep
-  view: by_carrier is { group_by: carrier; aggregate: n }
-  #@ persist nmae="typo"
-  view: by_two is { group_by: carrier; aggregate: n }
-}
-`);
-      expect(
-         invalidFindings(c)
-            .map(([code]) => code)
-            .sort(),
-      ).toEqual(["persist-unknown-key", "persist-view-invalid"]);
-      expect(viewFindings(c)).toEqual([]);
-   });
-
-   it("warns about and leaves out a caller-dependent view", async () => {
+   it("warns about and leaves out a caller-dependent view, and plans one that reads now as of its build", async () => {
       const c = await compiled(`##! experimental { persistence givens }
 given: CARRIER :: string is "aa"
 source: ops is ${TABLE} extend {
@@ -174,13 +133,16 @@ source: ops is ${TABLE} extend {
   view: recent is { where: ts > now - 1 day; group_by: carrier; aggregate: n }
 }
 `);
-      expect(viewSources(c)).toEqual([]);
+      expect(viewSources(c)).toEqual(["ops__recent__view"]);
       const findings = viewFindings(c);
       expect(findings.some((m) => m.includes("reads a given"))).toBe(true);
-      expect(findings.some((m) => m.includes("current time"))).toBe(true);
+      expect(findings.some((m) => m.includes("current time"))).toBe(false);
+      expect(Object.keys(derivePackagePlan(c, null).asOfBuild ?? {})).toEqual([
+         expect.stringContaining("ops__recent__view"),
+      ]);
    });
 
-   it("leaves out a view whose select: * reads a current-time dimension, and keeps its twin", async () => {
+   it("plans a view whose select: * reads a current-time dimension as of its build, beside its twin", async () => {
       const c = await compiled(`##! experimental.persistence
 source: ops is ${TABLE} extend {
   dimension: past is ts < now
@@ -193,10 +155,14 @@ source: ops2 is ${TABLE} extend {
   view: star2 is { select: * }
 }
 `);
-      expect(viewSources(c)).toEqual(["ops2__star2__view"]);
-      expect(viewFindings(c).some((m) => m.includes("current time"))).toBe(
-         true,
-      );
+      expect(viewSources(c).sort()).toEqual([
+         "ops2__star2__view",
+         "ops__star__view",
+      ]);
+      expect(viewFindings(c)).toEqual([]);
+      expect(Object.keys(derivePackagePlan(c, null).asOfBuild ?? {})).toEqual([
+         expect.stringContaining("ops__star__view"),
+      ]);
    });
 
    it("plans a view whose later stage names a field like a current-time dimension", async () => {
@@ -211,13 +177,27 @@ source: ops is ${TABLE} extend {
       expect(viewFindings(c)).toEqual([]);
    });
 
-   it("leaves out a view on a query-shaped source whose query reads now", async () => {
+   it("plans a view on a query-shaped source whose query reads now, as of its build", async () => {
       const c = await compiled(`##! experimental.persistence
 source: qb is ${TABLE} -> { where: ts < now; select: * }
 source: ops is qb extend {
   measure: n is count()
   #@ persist name="by_carrier"
   view: by_carrier is { group_by: carrier; aggregate: n }
+}
+`);
+      expect(viewSources(c)).toEqual(["ops__by_carrier__view"]);
+      expect(viewFindings(c)).toEqual([]);
+   });
+
+   it("leaves out a view that reads now over a gated source, as current_time", async () => {
+      const c = await compiled(`##! experimental { persistence givens }
+given: CARRIER :: string is "aa"
+#(access_filter) carrier = $CARRIER
+source: ops is ${TABLE} extend {
+  measure: n is count()
+  #@ persist name="recent"
+  view: recent is { where: ts > now - 1 day; group_by: carrier; aggregate: n }
 }
 `);
       expect(viewSources(c)).toEqual([]);

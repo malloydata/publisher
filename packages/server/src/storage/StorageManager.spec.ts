@@ -11,6 +11,7 @@ import {
    type MetricsHarness,
    startMetricsHarness,
 } from "../test_helpers/metrics_harness";
+import { installSettings } from "../test_helpers/settings_env";
 import { DuckDBConnection } from "./duckdb/DuckDBConnection";
 import { MaterializationRepository } from "./duckdb/MaterializationRepository";
 import { StorageManager } from "./StorageManager";
@@ -99,5 +100,61 @@ describe("StorageManager.initialize when the interrupted-run sweep throws", () =
       await expect(manager.initialize()).rejects.toThrow("schema broken");
       expect(manager.isInitialized()).toBe(false);
       expect(close).toHaveBeenCalledTimes(1);
+   });
+});
+
+/**
+ * Simulated materialization makes no materialization write, so the boot
+ * sweep leaves an earlier server's unsettled run as it was.
+ */
+describe("StorageManager.initialize under simulated materialization", () => {
+   let dir: string;
+   let restore: (() => void) | undefined;
+
+   beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "storage-manager-sim-"));
+   });
+
+   afterEach(() => {
+      restore?.();
+      restore = undefined;
+      fs.rmSync(dir, { recursive: true, force: true });
+   });
+
+   async function boot(env: Record<string, string>): Promise<StorageManager> {
+      restore?.();
+      restore = installSettings({ env }).restore;
+      const manager = new StorageManager({
+         type: "duckdb",
+         duckdb: { path: path.join(dir, "publisher.db") },
+      });
+      await manager.initialize();
+      return manager;
+   }
+
+   it("leaves an interrupted run unsettled, which a boot without it settles", async () => {
+      let manager = await boot({});
+      const environment = await manager.getRepository().createEnvironment({
+         name: "env",
+         path: "/tmp/env",
+      } as never);
+      const run = await manager
+         .getRepository()
+         .createMaterialization(environment.id, "pkg", "PENDING", {
+            mode: "auto",
+         });
+      await manager.close();
+
+      manager = await boot({ PUBLISHER_MATERIALIZE_SIMULATE: "true" });
+      expect(
+         (await manager.getRepository().getMaterializationById(run.id))?.status,
+      ).toBe("PENDING");
+      await manager.close();
+
+      manager = await boot({});
+      expect(
+         (await manager.getRepository().getMaterializationById(run.id))?.status,
+      ).toBe("FAILED");
+      await manager.close();
    });
 });

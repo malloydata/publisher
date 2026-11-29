@@ -1,6 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   chainBuildStringReads,
+   planChainBuildText,
+} from "../service/materialization";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -27,6 +31,9 @@ import {
  */
 
 const ROOT = "file:///spec/";
+
+/** The URL {@link loadTestRuntime} serves its one model at. */
+export const TEST_MODEL_URL = `${ROOT}m.malloy`;
 
 /** One in-memory DuckDB plus the FixedConnectionMap the Runtime needs. */
 export function duckdbTestConnections(): {
@@ -137,6 +144,8 @@ export function tempBuildPlanPackages(): {
             getMaterializationConfig: () => null,
             getPackageMetadata: () => ({}),
             getVersionId: () => undefined,
+            planChainBuildText: planChainBuildText(dir, malloyConfig),
+            planChainStringReads: chainBuildStringReads,
             ...overrides,
          };
       },

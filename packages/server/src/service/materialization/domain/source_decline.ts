@@ -39,10 +39,38 @@ const SOURCE_DECLINES = {
    inline_join_kept: { stage: "served_copy", servesInPart: true },
    reroot_not_compiled: { stage: "served_copy" },
    classification_not_kept: { stage: "served_copy" },
+   // A `.sql()` source reads it through `%{}` on another connection than its
+   // table is read on (a storage destination, a managed catalog's).
+   sql_embed_cross_connection: { stage: "served_copy" },
+   // A `.sql()` source embeds it bare (`%{ x }`), which Malloy allows only of
+   // a persistable source, and its re-root is not one.
+   sql_embed_bare: { stage: "served_copy" },
 } as const satisfies Record<
    string,
    { stage: "bind" | "served_copy"; servesInPart?: true }
 >;
+
+/**
+ * How to serve a source a `.sql()` source's `%{}` reads where the `%{}`
+ * cannot reach its table (`sql_embed_cross_connection`), and one it embeds
+ * bare (`sql_embed_bare`): said by the warning and the serve verdict
+ * alike. Each way is one the component spec serves.
+ */
+export const SQL_EMBED_FIX: Readonly<
+   Record<"sql_embed_cross_connection" | "sql_embed_bare", string>
+> = {
+   sql_embed_cross_connection:
+      "To serve it, persist the `.sql()` source itself with the same `storage=` as the sources " +
+      "its `%{}` reads: the copy then reads the `.sql()` source's own table, and theirs serve too. " +
+      "Or drop `storage=` from the sources it reads, so they are built in their own database, where " +
+      "its `%{}` reads their tables. On a DuckLake or managed connection, which builds no author SQL " +
+      "and places every table itself, build what it reads into a warehouse table and read that with " +
+      "`.table()`.",
+   sql_embed_bare:
+      "To serve it, embed it as a query, `%{ <source> -> { select: * } }` (whose columns are the " +
+      "source's fields, not its SQL's): in the source's own database the copy then reads its table, " +
+      "and in a storage destination the fix for `sql_embed_cross_connection` applies.",
+};
 
 /** Why a source entry is not served. */
 type SourceDeclineReason = keyof typeof SOURCE_DECLINES;
@@ -58,6 +86,44 @@ export type BindDeclineReason = DeclinedAt<"bind">;
 
 /** The served copy's reasons (`ServedCopyProblem`'s). */
 export type ServedCopyProblemReason = DeclinedAt<"served_copy">;
+
+/**
+ * The served copy's reasons, most actionable first: what an author changes
+ * in the model (a join across connections, a filter, inherited fields, a
+ * column's type) before what only a Publisher fix or a rebuild changes.
+ */
+const ACTIONABLE_ORDER: readonly string[] = [
+   "cross_connection_join",
+   "cross_connection_unbuilt",
+   "sql_embed_cross_connection",
+   "sql_embed_bare",
+   "inline_join_kept",
+   "read_terms_not_kept",
+   "fields_not_carried",
+   "column_types",
+   "classification_not_kept",
+   "pair_join_not_found",
+   "pair_not_compiled",
+   "definition_not_parsed",
+   "compile_failed",
+   "no_declaration",
+   "reroot_not_compiled",
+] satisfies readonly ServedCopyProblemReason[];
+
+/**
+ * `reasons` without repeats, most actionable first; a reason the order does
+ * not know goes last, in the order given.
+ */
+export function byActionability(reasons: readonly string[]): string[] {
+   const rank = (r: string) => {
+      const at = ACTIONABLE_ORDER.indexOf(r);
+      return at < 0 ? ACTIONABLE_ORDER.length : at;
+   };
+   return [...new Set(reasons)]
+      .map((r, i) => ({ r, i }))
+      .sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i)
+      .map((x) => x.r);
+}
 
 /** Every reason, in the table's order. */
 export const SOURCE_DECLINE_REASONS = Object.keys(

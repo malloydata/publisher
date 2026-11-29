@@ -1,0 +1,21 @@
+{
+  "rollups": [],
+  "refused": [
+    "orders: upstream_table_unusable"
+  ],
+  "gate": [],
+  "findings": [
+    {
+      "code": "deprecated-rollup-namespace",
+      "subject": "orders.total",
+      "tier": "deprecated",
+      "message": "Measure \"total\" of source \"orders\" places its rollup with namespace=\"ns_a\": namespace= is deprecated: write name=\"ns_a.<table>\" instead (its schema or dataset places the table, and <table> starts the table's name)."
+    },
+    {
+      "code": "rollup-not-built",
+      "subject": "orders",
+      "tier": "unservable",
+      "message": "#(rollup) rollup of source \"orders\" at (category) is not built, so its measures are served live: its upstream 'orders' is stored in the storage= destination 'lake', whose table a build in the warehouse cannot read, and a downstream is never built by recomputing its upstream from raw; it is answered live."
+    }
+  ]
+}
