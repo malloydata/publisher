@@ -16,6 +16,21 @@ type RouteHandler = (
 ) => Promise<unknown> | unknown;
 
 /**
+ * A signal aborted when the client goes away before `res` is finished, so
+ * the work a request started (a query, a count) is cancelled rather than left
+ * running past the slot `close` releases.
+ */
+export function disconnectSignal(res: express.Response): AbortSignal {
+   const disconnected = new AbortController();
+   res.on("close", () => {
+      if (!res.writableFinished) {
+         disconnected.abort(new Error("client disconnected"));
+      }
+   });
+   return disconnected.signal;
+}
+
+/**
  * A route answered with JSON: the handler's value is the body, sent with
  * `status` (200 by default), and a throw is mapped to its status by
  * {@link internalErrorToHttpError}. A handler that answers by itself (a 400 for

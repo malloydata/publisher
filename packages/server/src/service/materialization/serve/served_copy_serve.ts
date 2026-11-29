@@ -56,10 +56,19 @@ import {
    liftProbeFilterCondition,
 } from "../../authorize";
 import { keyedOverlay } from "../../overlay_key";
+import {
+   conflictingSqlEmbeds,
+   ownSqlEmbedReach,
+   sqlEmbedReads,
+} from "./sql_embed_reads";
 import { createEventLoopYielder } from "../../event_loop_yield";
 import type { ModelConnectionInput } from "../../model_runtime";
 import { packageFiles } from "../text/package_files";
-import { SourceMap } from "../text/source_map";
+import {
+   detachedNode,
+   reachableSourceIDs,
+   SourceMap,
+} from "../text/source_map";
 import {
    chainBuildFileSet,
    rollupBuildFileSet,
@@ -220,6 +229,21 @@ function servedConnectionOf(b: Binding): string {
       : servedCopyAlias(b.destinationName);
 }
 
+/** Every file `modelDef` imports, directly or not, by URL. */
+function importedFileURLs(modelDef: unknown): string[] {
+   const urls = new Set<string>();
+   const walk = (tree: unknown, depth: number): void => {
+      if (depth > 64 || typeof tree !== "object" || tree === null) return;
+      for (const [url, below] of Object.entries(tree)) {
+         if (urls.has(url)) continue;
+         urls.add(url);
+         walk(below, depth + 1);
+      }
+   };
+   walk((modelDef as { dependencies?: unknown } | undefined)?.dependencies, 0);
+   return [...urls];
+}
+
 /** Nothing bound, pinned: what a copy reads with no host tables. */
 const NOTHING_PINNED = pin(EMPTY_SNAPSHOT, new Date(0));
 
@@ -350,6 +374,13 @@ interface ServedCopyHost {
    modelPath(): string;
    modelDef(): unknown;
    /**
+    * The package's own compile of the model file at `url` (a `file://` URL),
+    * when the package holds one: a file this model imports compiles whole in
+    * its copy, `.sql()` sources it does not import included. Absent, or
+    * undefined, only this model's own `.sql()` sources are read.
+    */
+   siblingModelDef?(url: string): unknown;
+   /**
     * The managed scope check of a `.table()` path (`managedTablePathRefusal`),
     * which a same-catalog read holds every moved path to. Injected because it
     * parses with DuckDB, which nothing this module imports may load (the
@@ -430,6 +461,8 @@ interface ServedCopyHost {
       config: MalloyConfig;
       /** The pass's files, by overlay key. */
       files: ReadonlyMap<string, string>;
+      /** The pass's `virtualMap`, which a `.sql()` source's `%{}` reads. */
+      virtualMap: VirtualMap;
    }): Promise<Awaited<ReturnType<CopyLoad>> | undefined>;
 }
 
@@ -441,6 +474,12 @@ interface ServedCopyHost {
 type AuthorReroot = Reroot & {
    sourceID: string;
    authorDef: unknown;
+   /**
+    * Reached only as the declared base of a source this model names, in a
+    * file it does not import ({@link ServedCopyServe.authorNode}):
+    * the model holds no node for it, yet these named sources read it.
+    */
+   declaredAncestor?: readonly string[];
    /**
     * For a `#(materialize)` re-root: its rows depend on the zone it was built
     * in, which the probe compiler did not clear: a `where:` term or base
@@ -785,6 +824,7 @@ export class ServedCopyServe {
          !gateDeclaringSourceResolves(
             copyStruct as never,
             compiled.modelDef as never,
+            (url) => this.host.siblingModelDef?.(url) as ModelDef | undefined,
          )
       );
    }
@@ -1479,9 +1519,7 @@ export class ServedCopyServe {
            [map.sourceIDOf(binding.sourceName)].filter(
               (id): id is string => id !== undefined,
            ));
-      const node =
-         authorIDs.map((id) => map.node(id)).find((n) => n !== undefined) ??
-         this.joinedDeclaration(authorIDs, map);
+      const { node, declared } = this.authorNode(authorIDs, map);
       // Another model's source: not this served copy's to re-root.
       if (!node) return undefined;
       const sourceName = plan?.sourceName ?? binding.sourceName;
@@ -1650,6 +1688,7 @@ export class ServedCopyServe {
             : {}),
          sourceID: node.sourceID,
          authorDef: node.def,
+         ...(declared ? { declaredAncestor: declared } : {}),
       } as AuthorReroot;
    }
 
@@ -1774,6 +1813,82 @@ export class ServedCopyServe {
     * sources joins it. Re-rooting it in its declaring file is what lets the
     * joining source's re-root keep its join on the destination.
     */
+   /**
+    * The author's declaration a binding re-roots, as this model reaches it:
+    * a node it holds, one it reaches only as a join, or a declared ancestor
+    * (`declared`, the named sources built on it): a source this model
+    * reaches only as the declared base of one it names, across a file it
+    * does not import (Malloy imports are not transitive, and record no edge
+    * for an extension of a table-backed source, so this model's compile
+    * holds no node for it). Its declaration, as the package model holding it
+    * compiled it, read by the declared-base walk
+    * ({@link keptAncestorChainOrDeclared}). Re-rooting it in its own file is
+    * what serves the sources this model names over it from its table.
+    */
+   private authorNode(
+      authorIDs: readonly string[],
+      map: SourceMap,
+   ): {
+      node: { sourceID: string; def: unknown } | undefined;
+      declared?: readonly string[];
+   } {
+      const held =
+         authorIDs.map((id) => map.node(id)).find((n) => n !== undefined) ??
+         this.joinedDeclaration(authorIDs, map);
+      if (held) return { node: held };
+      if (!this.declarationOf) return { node: undefined };
+      const reach = this.declaredAncestorReach(map);
+      const id = authorIDs.find((a) => reach.has(a));
+      const node = id ? detachedNode(this.declarationOf(id)) : undefined;
+      // Not one that filters its rows (its own `where:` or one it inherits):
+      // the inherited-filter guard proves a filter against its declaring
+      // source in this compile, which holds no node for it, and would deny
+      // every query; left as written, it answers live as before.
+      const filters = (node?.def as { filterList?: unknown[] } | undefined)
+         ?.filterList;
+      return node && id && !filters?.length
+         ? { node, declared: reach.get(id) ?? [] }
+         : { node: undefined };
+   }
+
+   private declaredReachMemo = new WeakMap<SourceMap, Map<string, string[]>>();
+
+   /**
+    * The declared ancestors this model holds no node for, of every source it
+    * names, across files: each with the named sources built on it.
+    */
+   declaredAncestorReach(map: SourceMap): Map<string, string[]> {
+      const memo = this.declaredReachMemo.get(map);
+      if (memo) return memo;
+      const reach = new Map<string, string[]>();
+      const lift = authorModelLiftContext(
+         map.model(),
+         compiledTextReader(map.model(), this.packagePath),
+      );
+      for (const node of map.nodes()) {
+         if (node.name === undefined) continue;
+         const url = (node.def as { location?: { url?: unknown } }).location
+            ?.url;
+         if (typeof url !== "string") continue;
+         for (const a of keptAncestorChainOrDeclared(
+            map,
+            node.sourceID,
+            url,
+            (u) => lift.fileText(u),
+            this.declarationOf,
+         )) {
+            if (!map.node(a.sourceID)) {
+               reach.set(a.sourceID, [
+                  ...(reach.get(a.sourceID) ?? []),
+                  node.sourceID,
+               ]);
+            }
+         }
+      }
+      this.declaredReachMemo.set(map, reach);
+      return reach;
+   }
+
    private joinedDeclaration(
       authorIDs: readonly string[],
       map: SourceMap,
@@ -1809,7 +1924,7 @@ export class ServedCopyServe {
       reroot: Reroot & { sourceID: string },
       map: SourceMap,
       fileText: (url: string) => string | undefined,
-   ): string | undefined {
+   ): { blocks: string; imports: string[] } | undefined {
       const plan = this.materializePlans[reroot.sourceID];
       if (!plan) return undefined;
       // Across files: an extension in a file that imports its base's file
@@ -1840,10 +1955,13 @@ export class ServedCopyServe {
             ),
          );
       if (!needed) return undefined;
-      return confirmed
-         .flatMap((a) => (a.runText ? [a.runText] : []))
-         .reverse()
-         .join(" ");
+      return {
+         blocks: confirmed
+            .flatMap((a) => (a.runText ? [a.runText] : []))
+            .reverse()
+            .join(" "),
+         imports: [...new Set(confirmed.flatMap((a) => a.imports ?? []))],
+      };
    }
 
    /**
@@ -2044,6 +2162,72 @@ export class ServedCopyServe {
     * ancestors' kept blocks. Shared by the served copy's compile and the
     * chained build's text, so both re-root one way.
     */
+   /**
+    * `candidates` without each one whose re-root a `.sql()` source's `%{}`
+    * cannot read (sql_embed_reads.ts): a bare `%{ x }` of it, or a
+    * `%{ x -> { … } }` on another connection than its re-root. Each is left
+    * as written, alone, with its reason, so the rest of the copy still
+    * compiles. Read over every file the copy compiles: the model and each
+    * file it imports, which compiles whole, whatever the import names. A
+    * storage table so left out falls back to its database twin, if it has
+    * one, which the next compile re-roots.
+    */
+   /**
+    * The `sourceID`s the queried source's own `%{}` embeds read, for the
+    * path report (sql_embed_reads.ts). Here so the query path reads it
+    * through the served copy it already holds, not by importing the module.
+    */
+   ownSqlEmbedReach(struct: unknown, modelDef: unknown): ReadonlySet<string> {
+      return ownSqlEmbedReach(struct, modelDef);
+   }
+
+   private withoutConflictingSqlEmbeds<
+      C extends { binding: Binding; reroot: AuthorReroot },
+   >(candidates: C[], map: SourceMap, problems: ServedCopyProblem[]): C[] {
+      const modelDef = this.host.modelDef();
+      const reads = sqlEmbedReads([
+         modelDef,
+         ...importedFileURLs(modelDef).map((url) =>
+            this.host.siblingModelDef?.(url),
+         ),
+      ]);
+      if (reads.length === 0) return candidates;
+      const rerootedIDs = new Set(candidates.map((c) => c.reroot.sourceID));
+      // A `.sql()` source re-rooted itself, or built on one that is, is
+      // replaced by a table in the copy: its text is not compiled.
+      const rerooted = (sqlSourceID: string): boolean => {
+         const node = map.node(sqlSourceID);
+         const chain = node ? map.chainOf(node.def) : [sqlSourceID];
+         return chain.some((id) => rerootedIDs.has(id));
+      };
+      return candidates.filter((c) => {
+         const conflicts = conflictingSqlEmbeds(
+            reads,
+            c.reroot.sourceID,
+            servedConnectionOf(c.binding),
+            rerooted,
+         );
+         if (conflicts.length === 0) return true;
+         const whole = conflicts.some((x) => x.conflict === "bare");
+         problems.push({
+            sourceName: c.reroot.sourceName,
+            sourceID: c.reroot.sourceID,
+            reason: whole ? "sql_embed_bare" : "sql_embed_cross_connection",
+            detail: [
+               ...new Set(
+                  conflicts
+                     .filter((x) => !whole || x.conflict === "bare")
+                     .map(
+                        ({ read }) =>
+                           `\`${read.via}\` on \`${read.connection}\``,
+                     ),
+               ),
+            ].join(", "),
+         });
+         return false;
+      });
+   }
+
    private rerootCandidates(
       bindings: readonly Binding[],
       map: SourceMap,
@@ -2110,6 +2294,7 @@ export class ServedCopyServe {
             .map((o) => o.binding.tier);
          return servedCopyReadsTier(c.binding.tier, tiers);
       });
+      candidates = this.withoutConflictingSqlEmbeds(candidates, map, problems);
       // An extension of a re-rooted source reads it by name already, and
       // re-rooting the extension too would replace the base it inherits its
       // parent's fields from. Leave it as written, unless it is an extension
@@ -2171,7 +2356,16 @@ export class ServedCopyServe {
          );
          const reads = readsRerootedBase(c);
          if (kept === undefined) return reads ? [] : [c];
-         const extension = { ...c, reroot: { ...c.reroot, keptBlocks: kept } };
+         const extension = {
+            ...c,
+            reroot: {
+               ...c.reroot,
+               keptBlocks: kept.blocks,
+               ...(kept.imports.length > 0
+                  ? { keptImports: kept.imports }
+                  : {}),
+            },
+         };
          withoutKept.set(extension, reads ? undefined : c);
          return [extension];
       });
@@ -2410,7 +2604,7 @@ export class ServedCopyServe {
                   .map((b) => b.destinationName),
             ),
          );
-         const load = this.passLoader(packagePath, config);
+         const load = this.passLoader(packagePath, config, aliased);
          const underAlias = this.underAliasLoader(
             packagePath,
             packageConfig,
@@ -2494,6 +2688,10 @@ export class ServedCopyServe {
       destinations: () => MalloyConfig,
       rerooted: readonly Binding[],
    ): SameCatalogLoad {
+      const aliased = rerooted.map((b) => ({
+         ...b,
+         destinationName: servedConnectionOf(b),
+      }));
       return (names) => {
          const config = servedCopyConfig(
             packageConfig,
@@ -2505,7 +2703,10 @@ export class ServedCopyServe {
             ),
             names,
          );
-         return { config, load: this.passLoader(packagePath, config) };
+         return {
+            config,
+            load: this.passLoader(packagePath, config, aliased),
+         };
       };
    }
 
@@ -2513,9 +2714,19 @@ export class ServedCopyServe {
     * How a pass's files are compiled into a model: on the host's other
     * thread when it takes them ({@link ServedCopyHost.compileElsewhere}),
     * else here, as `packagePath`'s model over them with `config`'s
-    * connections.
+    * connections and the copy's `virtualMap`, which a `.sql()` source's
+    * `%{}` of a re-rooted source reads when its schema is fetched.
     */
-   private passLoader(packagePath: string, config: MalloyConfig): CopyLoad {
+   private passLoader(
+      packagePath: string,
+      config: MalloyConfig,
+      /** The pass's re-roots, each under its served connection. */
+      aliased: Binding[],
+   ): CopyLoad {
+      // A `.sql()` source's `%{ x -> … }` is expanded when the copy compiles
+      // (its schema is fetched then), and a re-rooted `x` is a `virtual()`
+      // source: its handle must resolve at compile time too.
+      const virtualMap = buildVirtualMap(aliased);
       const modelPath = this.host.modelPath();
       const compiler = packageFiles(packagePath, modelPath, config);
       return async (files) => {
@@ -2524,9 +2735,12 @@ export class ServedCopyServe {
             modelPath,
             config,
             files: keyedOverlay(files),
+            virtualMap,
          });
          if (elsewhere) return elsewhere;
-         const { runtime, materializer } = await compiler.loadModel(files);
+         const { runtime, materializer } = await compiler.loadModel(files, {
+            virtualMap,
+         });
          const model = await materializer.getModel();
          return {
             materializer,
@@ -2900,32 +3114,15 @@ export class ServedCopyServe {
             optOutIDs.add(node.sourceID);
          }
       }
-      // The sources stored at all: a binding the copy was compiled over.
-      const storedNames = new Set(over.map((b) => b.sourceName));
-      for (const l of leftOut) {
-         if (!l.crossConnection) continue;
-         const sourceName = l.declaration ?? l.name;
-         // The stored side is this source unless the whole source is left
-         // out for its join, whose advice is about the joined source.
-         const sourceID =
-            l.join === undefined
-               ? candidates.find(
-                    (c) =>
-                       c.reroot.sourceName === sourceName &&
-                       c.reroot.url === l.url,
-                 )?.reroot.sourceID
-               : undefined;
-         problems.push({
-            ...(sourceID !== undefined ? { storedSourceID: sourceID } : {}),
-            sourceName,
-            reason: "cross_connection_join",
-            join: l.join ?? l.name,
-            ...(l.join !== undefined ? { leftOutWhole: true as const } : {}),
-            ...(storedNames.has(sourceName)
-               ? {}
-               : { declarerNotStored: true as const }),
-         });
-      }
+      problems.push(
+         ...crossConnectionProblems(
+            leftOut,
+            candidates,
+            over,
+            modelDef,
+            servedDef,
+         ),
+      );
       const unsafeIDs = classificationCeiling(
          this.host.modelPath(),
          modelDef,
@@ -3393,16 +3590,36 @@ function rerootsLosing(
             .filter((n): n is string => n !== undefined),
       );
       chain.add(c.reroot.sourceName);
+      const excused = new Set([
+         ...leftOut
+            .filter((l) => chain.has(l.declaration ?? l.name))
+            .map((l) => l.name),
+         ...(c.reroot.columnsLeftOut ?? []),
+      ]);
+      // A declared ancestor this model holds no node for, in its served
+      // compile either: what a caller here reads of it is what the named
+      // sources built on it read, so each of them is proven instead.
+      if (c.reroot.declaredAncestor) {
+         const descendants = c.reroot.declaredAncestor;
+         if (descendants.length === 0) return "fields" as const;
+         for (const d of descendants) {
+            const loss = proveReroot({
+               author: map.node(d)?.def,
+               served: servedDefOf(servedMap, d),
+               servedHasOwnNode: hasOwnNode(servedMap, d),
+               excused,
+               termsKeptAsWritten: keptAsWritten(c),
+               givenTerms: givenReadingFilterTerms,
+            });
+            if (loss !== undefined) return loss;
+         }
+         return undefined;
+      }
       return proveReroot({
          author: c.reroot.authorDef,
          served: servedDefOf(servedMap, c.reroot.sourceID),
          servedHasOwnNode: hasOwnNode(servedMap, c.reroot.sourceID),
-         excused: new Set([
-            ...leftOut
-               .filter((l) => chain.has(l.declaration ?? l.name))
-               .map((l) => l.name),
-            ...(c.reroot.columnsLeftOut ?? []),
-         ]),
+         excused,
          termsKeptAsWritten: keptAsWritten(c),
          givenTerms: givenReadingFilterTerms,
       });
@@ -3415,6 +3632,7 @@ function rerootsLosing(
    // a caller can read here.
    const unreached = state.candidates.filter(
       (c) =>
+         c.reroot.declaredAncestor === undefined &&
          map.node(c.reroot.sourceID)?.name === undefined &&
          servedMap.node(c.reroot.sourceID) === undefined &&
          servedDefOf(servedMap, c.reroot.sourceID) === undefined,
@@ -5581,4 +5799,88 @@ function zonedTruncations(
       leftOut: truncated,
       restated: [],
    };
+}
+
+/**
+ * The `cross_connection_join` problems for the joins the served compile left
+ * out across connections: one per join, its stored side named when it is a
+ * candidate's.
+ */
+function crossConnectionProblems(
+   leftOut: readonly LeftOutDefinition[],
+   candidates: CopyPassState["candidates"],
+   over: readonly Binding[],
+   authorDef: unknown,
+   servedDef: unknown,
+): ServedCopyProblem[] {
+   const problems: ServedCopyProblem[] = [];
+   // The sources stored at all: a binding the copy was compiled over.
+   const storedNames = new Set(over.map((b) => b.sourceName));
+   const contents = (def: unknown) =>
+      Object.values(
+         (def as { contents?: Record<string, unknown> } | undefined)
+            ?.contents ?? {},
+      );
+   // What a caller can reach in this model: each source it names (the
+   // author's names: a declaration the served compile left out whole is
+   // still one), and what those reach as served (a re-rooted source reads
+   // its table, not its base).
+   const reached = reachableSourceIDs(contents(servedDef), servedDef);
+   const served = new Set(
+      Object.keys(
+         (servedDef as { contents?: Record<string, unknown> } | undefined)
+            ?.contents ?? {},
+      ),
+   );
+   // A name the served compile left out whole (a source or named query that
+   // reads a left-out join) answers live: it reaches what the author's
+   // definition reaches.
+   const leftOutWhole = Object.entries(
+      (authorDef as { contents?: Record<string, unknown> } | undefined)
+         ?.contents ?? {},
+   )
+      .filter(([name]) => !served.has(name))
+      .map(([, def]) => def);
+   for (const id of reachableSourceIDs(leftOutWhole, authorDef)) {
+      reached.add(id);
+   }
+   for (const def of contents(authorDef)) {
+      const id = (def as { sourceID?: unknown } | undefined)?.sourceID;
+      if (typeof id === "string") reached.add(id);
+   }
+   for (const l of leftOut) {
+      if (!l.crossConnection) continue;
+      const sourceName = l.declaration ?? l.name;
+      // An unstored declarer no name here reaches (an import of an import,
+      // or a base a selective import leaves out, under a source served
+      // from its table): its join is moot in this model, and the model
+      // that names it is warned. As the unreached rule for candidates.
+      if (
+         !storedNames.has(sourceName) &&
+         !reached.has(`${sourceName}@${l.url}`)
+      ) {
+         continue;
+      }
+      // The stored side is this source unless the whole source is left
+      // out for its join, whose advice is about the joined source.
+      const sourceID =
+         l.join === undefined
+            ? candidates.find(
+                 (c) =>
+                    c.reroot.sourceName === sourceName &&
+                    c.reroot.url === l.url,
+              )?.reroot.sourceID
+            : undefined;
+      problems.push({
+         ...(sourceID !== undefined ? { storedSourceID: sourceID } : {}),
+         sourceName,
+         reason: "cross_connection_join",
+         join: l.join ?? l.name,
+         ...(l.join !== undefined ? { leftOutWhole: true as const } : {}),
+         ...(storedNames.has(sourceName)
+            ? {}
+            : { declarerNotStored: true as const }),
+      });
+   }
+   return problems;
 }

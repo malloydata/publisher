@@ -14,6 +14,7 @@ import {
    type Collation,
    PG_COLLATION_COLUMNS,
    PG_COLLATION_IDENTITY,
+   PG_DEFAULT_COLLATION_FROM,
    postgresJudged,
 } from "../../domain/collation";
 import type { CollationReader, CatalogIO } from "./catalog_io";
@@ -84,7 +85,7 @@ async function postgresDefaultIdentity(
 ): Promise<string | undefined> {
    const [row] = await pgRows(
       io,
-      `SELECT ${PG_COLLATION_IDENTITY} AS id FROM pg_collation c, pg_database d WHERE c.collname = 'default' AND c.collnamespace = 'pg_catalog'::regnamespace AND d.datname = current_database()`,
+      `SELECT ${PG_COLLATION_IDENTITY} AS id ${PG_DEFAULT_COLLATION_FROM}`,
    );
    return typeof row?.id === "string" ? row.id : undefined;
 }

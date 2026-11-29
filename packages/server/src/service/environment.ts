@@ -5,7 +5,6 @@ import { managedScopeOf } from "./dialects/ducklake_catalog";
 import { isUnderStorageLocation } from "../driver_errors";
 import type { GivenValue } from "@malloydata/malloy";
 import { recordAnnotationFindings } from "../materialization_metrics";
-import { type CompiledDocument } from "./compile_document";
 import { isUnderPublicDir, reportWritePathProblem } from "./report";
 import {
    lazyCounter,
@@ -44,6 +43,7 @@ import {
 } from "../errors";
 import { getPersistStorageMode, isPackageInlineFieldsEnabled } from "../config";
 import { logger } from "../logger";
+import { errorCodeOf } from "../error_code";
 import {
    withoutAbsolutePaths,
    withPackageRelativeErrors,
@@ -98,7 +98,7 @@ import {
    refuseListedDestinationSchema,
 } from "./destination_overlap";
 import type { PackageMaterialization } from "./materialization";
-import { Package } from "./package";
+import { Package, upstreamWithdrawalSentences } from "./package";
 import { canonicalJson } from "./package_revision";
 import { applyLoadGates } from "./package_load_gates";
 import { resolvePatchedSettings } from "./package_patch";
@@ -115,7 +115,7 @@ import type { PackageMemoryGovernor } from "./package_memory_governor";
 import {
    compileSource,
    type CompileScope,
-   type TaggedLogMessage,
+   type CompileSourceResult,
 } from "./compile_source";
 import { type OverlayFile } from "./request_overlay";
 import { destinationSchemaOf } from "./materialization/domain/storage_table_path";
@@ -805,11 +805,7 @@ export class Environment {
       scope: CompileScope = "append",
       versionId: VersionRef = VersionRef.LATEST,
       overlay?: readonly OverlayFile[],
-   ): Promise<{
-      problems: TaggedLogMessage[];
-      sql?: string;
-      document?: CompiledDocument;
-   }> {
+   ): Promise<CompileSourceResult> {
       return compileSource(
          {
             environmentName: this.environmentName,
@@ -1617,6 +1613,7 @@ export class Environment {
             manifestBindingStatus: binding.manifestBindingStatus,
             boundManifestUri: binding.boundManifestUri,
          }),
+         ...materializationDigestOf(loaded),
       };
    }
 
@@ -2969,6 +2966,7 @@ export class Environment {
             ...operational,
             // Absent when nothing is bound from storage, so set either way.
             storageServeBindings: operational.storageServeBindings,
+            ...materializationDigestOf(pkg),
          };
       } catch (error) {
          logger.error("Could not describe a package for /status", {
@@ -3816,22 +3814,26 @@ export class Environment {
                // staleness to /status; cleared on the next successful load.
                // An explicit refresh that found an upstream table changed
                // stops serving the stored tables built from it: the kept
-               // model would answer from them as if nothing moved.
+               // model would answer from them as if nothing moved. One it
+               // could not read is not known to be unchanged, so it stops
+               // them too (withdrawChangedUpstreams fails closed).
                const withdrawn = refreshSchemas
-                  ? await existingPackage
-                       .withdrawChangedUpstreams()
-                       .catch(() => ({ sources: [], tables: [] }))
-                  : { sources: [], tables: [] };
+                  ? await existingPackage.withdrawChangedUpstreams({
+                       hold: true,
+                    })
+                  : undefined;
                const message = redactPgSecrets(
                   error instanceof Error ? error.message : String(error),
                );
                this.transition(packageName, {
                   type: "reloadFailed",
                   stale: {
-                     message:
-                        withdrawn.sources.length > 0
-                           ? `${message} Upstream table ${withdrawn.tables.join(", ")} changed since the last build, so ${withdrawn.sources.join(", ")} answer live until a reload compiles and a run rebuilds them.`
-                           : message,
+                     message: [
+                        message,
+                        ...(withdrawn
+                           ? upstreamWithdrawalSentences(withdrawn)
+                           : []),
+                     ].join(" "),
                      failedAt: new Date().toISOString(),
                   },
                });
@@ -4308,9 +4310,10 @@ export class Environment {
                oldPackage !== undefined &&
                this.packages.get(packageName) === oldPackage
             ) {
-               const withdrawn = await oldPackage
-                  .withdrawChangedUpstreams()
-                  .catch(() => ({ sources: [], tables: [] }));
+               // One it could not read stops serving too, as unread.
+               const withdrawn = await oldPackage.withdrawChangedUpstreams({
+                  hold: true,
+               });
                if (withdrawn.sources.length > 0) {
                   logger.warn(
                      "A failed publish found upstream tables changed; their stored tables answer live",
@@ -4318,6 +4321,16 @@ export class Environment {
                         environmentName: this.environmentName,
                         packageName,
                         sources: withdrawn.sources,
+                     },
+                  );
+               }
+               if (withdrawn.unread.sources.length > 0) {
+                  logger.warn(
+                     "A failed publish could not read upstream tables; their stored tables answer live until a read succeeds",
+                     {
+                        environmentName: this.environmentName,
+                        packageName,
+                        sources: withdrawn.unread.sources,
                      },
                   );
                }
@@ -4779,6 +4792,10 @@ export class Environment {
             (await pkg.reloadAllModels(tableNameManifest, {
                ifChanged: recompile === "if-changed",
             }));
+         // No recompile, so read again here what a rebind reads again: the
+         // upstream of a stored table withdrawn while it was unread.
+         if (!(hasDatabase || hadDatabase))
+            await pkg.rereadWithdrawnUpstreams();
 
          if (hasStorage || hadStorage) {
             await pkg.materialization().bindCompiled({
@@ -5346,6 +5363,44 @@ export class Environment {
     */
    public getServingPackageCount(): number {
       return this.lifecycle.servingCount();
+   }
+
+   /**
+    * Each package copy held in memory that materializes anything, with its
+    * materialization summary: the unversioned packages, then each loaded
+    * version. Loads nothing.
+    */
+   public materializationSummaries(): {
+      packageName: string;
+      versionId?: string;
+      summary: NonNullable<
+         ReturnType<PackageMaterialization["materializationSummary"]>
+      >;
+   }[] {
+      const copies: [string, string | undefined, Package][] = [
+         ...[...this.packages.entries()].map(
+            ([name, pkg]) =>
+               [name, undefined, pkg] as [string, undefined, Package],
+         ),
+         ...(this.versionService
+            ? [...this.versionService.cache.entries()].map(
+                 ([name, versionId, pkg]) =>
+                    [name, versionId, pkg] as [string, string, Package],
+              )
+            : []),
+      ];
+      return copies.flatMap(([packageName, versionId, pkg]) => {
+         const summary = pkg.materialization().materializationSummary();
+         return summary
+            ? [
+                 {
+                    packageName,
+                    ...(versionId !== undefined && { versionId }),
+                    summary,
+                 },
+              ]
+            : [];
+      });
    }
 
    /**
@@ -5972,6 +6027,27 @@ export function extractPreambleFromSource(content: string): string {
    }
 
    return preambleLines.join("\n").trimEnd();
+}
+
+/**
+ * A loaded copy's materialization digest, for its `/status` entry; nothing
+ * when it is not loaded or materializes nothing. Reporting only: one that
+ * cannot be computed is logged, never fails the poll.
+ */
+function materializationDigestOf(pkg: Package | undefined): {
+   materializationDigest?: ApiPackageStatusEntry["materializationDigest"];
+} {
+   if (!pkg) return {};
+   try {
+      const digest = pkg.materialization().materializationDigest();
+      return digest ? { materializationDigest: digest } : {};
+   } catch (error) {
+      logger.warn("Could not compute the materialization digest", {
+         packageName: pkg.getPackageName(),
+         code: errorCodeOf(error),
+      });
+      return {};
+   }
 }
 
 /**

@@ -431,6 +431,89 @@ describe("gateReads: compares no string", () => {
       expect(gate(byAmount)).toBe(true);
    });
 
+   it("lists a string-comparing join's keys as entry paths when a read goes through it", () => {
+      const joined = (on: unknown) => ({
+         ...ORDERS,
+         fields: [
+            ...ORDERS.fields,
+            { ...ORDERS, name: "o", join: "one", onExpression: on },
+         ],
+      });
+      const byRegion = {
+         node: "=",
+         kids: { left: field(["region"]), right: field(["o", "region"]) },
+      };
+      const byAmount = {
+         node: "=",
+         kids: { left: field(["amount"]), right: field(["o", "amount"]) },
+      };
+      const where = (on: unknown) =>
+         gateReads(
+            {
+               ...joined(on),
+               filterList: [
+                  { e: { node: "is-null", e: field(["o", "amount"]) } },
+               ],
+            },
+            [],
+            MODEL,
+         );
+      // Which rows are joined follows the on:, so its string keys are
+      // compared as the read is: a probe judges each one's collation.
+      expect(where(byRegion).entryPaths).toEqual(
+         expect.arrayContaining([["region"], ["o", "region"]]),
+      );
+      expect(where(byRegion).equalityOnly).toBe(true);
+      // An on: comparing no string adds nothing to judge.
+      expect(where(byAmount).entryPaths).not.toContainEqual(["region"]);
+      // A composite key's number half is byte-exact: only its string half
+      // is judged, so the number column does not refuse the whole scope.
+      const both = { node: "and", kids: { left: byRegion, right: byAmount } };
+      expect(where(both).entryPaths).toEqual(
+         expect.arrayContaining([["region"], ["o", "region"]]),
+      );
+      expect(where(both).entryPaths).not.toContainEqual(["amount"]);
+   });
+
+   it("still lists a number join key that a query stage computes when the table is read", () => {
+      const byBoth = {
+         node: "and",
+         kids: {
+            left: {
+               node: "=",
+               kids: { left: field(["region"]), right: field(["o", "region"]) },
+            },
+            right: {
+               node: "=",
+               kids: { left: field(["amount"]), right: field(["o", "amount"]) },
+            },
+         },
+      };
+      const reads = gateReads(
+         {
+            ...ORDERS,
+            fields: [
+               ...ORDERS.fields,
+               {
+                  ...ORDERS,
+                  name: "o",
+                  join: "one",
+                  query: { structRef: "orders", pipeline: [] },
+                  onExpression: byBoth,
+               },
+            ],
+            filterList: [{ e: { node: "is-null", e: field(["o", "region"]) } }],
+         },
+         [],
+         MODEL,
+      );
+      // Not stored: its stage output may be computed from strings, so it
+      // stays a path the collation check fails closed on.
+      expect(reads.entryPaths).toContainEqual(["o", "amount"]);
+      // The table-backed side's number column is byte-exact.
+      expect(reads.entryPaths).not.toContainEqual(["amount"]);
+   });
+
    it("does not hold for a gate over a dimension computed from a string", () => {
       for (const name of ["late", "is_m", "late_n"]) {
          expect(

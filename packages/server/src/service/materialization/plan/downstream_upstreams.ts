@@ -89,6 +89,13 @@ export function reachedUpstreams(
    root: unknown,
    modelDef: unknown,
    map: SourceMap,
+   /**
+    * Count a persisted SQL source (`conn.sql(…)`, which stores the SQL's
+    * result) as an upstream too, as a chained build stacks on it. Only the
+    * chained string reads ask it today; every other caller keeps the
+    * query-only rule until the planner adopts one shape test for every leg.
+    */
+   options: { persistedSql?: boolean } = {},
 ): ReachedUpstream[] {
    const ids = reachedSourceIDsOf(root, modelDef, map);
    const out: ReachedUpstream[] = [];
@@ -107,10 +114,12 @@ export function reachedUpstreams(
       if (!persisted && materialize.length === 0) continue;
       // A `#@ persist` on a source that is not a query builds no table
       // (`persist-not-materializable`): nothing stored to read.
+      const type = (node?.def as { type?: unknown } | undefined)?.type;
       if (
          persisted &&
          materialize.length === 0 &&
-         (node?.def as { type?: unknown } | undefined)?.type !== "query_source"
+         type !== "query_source" &&
+         !(options.persistedSql && type === "sql_select")
       ) {
          continue;
       }
@@ -171,8 +180,7 @@ export function storedElsewhereReason(
       ? `its upstream '${stored.name}' is stored in the storage= destination ` +
            `'${stored.storage}', whose table a build in the warehouse cannot ` +
            `read, and a downstream is never built by recomputing its upstream ` +
-           `from raw; it is ` +
-           `answered live, over '${stored.name}''s table`
+           `from raw; it is answered live`
       : undefined;
 }
 
@@ -221,7 +229,6 @@ export function placementReason(
       `its upstream '${upstream.name}' is stored in the storage= destination ` +
       `'${upstream.storage}', and it is built into the storage= destination ` +
       `'${downstream}', which cannot read that table; a downstream is never ` +
-      `built by recomputing its upstream from raw, so it is answered live, ` +
-      `over '${upstream.name}''s table`
+      `built by recomputing its upstream from raw, so it is answered live`
    );
 }

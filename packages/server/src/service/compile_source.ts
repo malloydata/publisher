@@ -66,11 +66,12 @@ import {
    type MalloyGiven,
 } from "./given";
 import { VersionRef } from "./identity";
-import { Model } from "./model";
+import { Model, RENDER_TAG_CODE } from "./model";
 import { ModelPolicy } from "./model_policy";
 import { notebookLintProblems, reportedByDashboardLint } from "./notebook_lint";
 import {
    loadVerdictOfPlan,
+   type MaterializationSummary,
    type PackageMaterialization,
 } from "./materialization";
 import { getPersistCollisionEnforce } from "../config";
@@ -194,6 +195,8 @@ export type CompileSourceResult = {
    problems: TaggedLogMessage[];
    sql?: string;
    document?: CompiledDocument;
+   /** Scope `package`: each materialized item the dry run plans. */
+   materializationSummary?: MaterializationSummary;
 };
 
 type ModelMaterializer = ReturnType<Runtime["loadModel"]>;
@@ -614,6 +617,9 @@ async function appendToSavedModel(
       // 0-based: the appended text starts on the line after the model's.
       fromLine: modelContent ? modelContent.split("\n").length : 0,
       text: source ?? "",
+      ...(modelContent
+         ? { savedUrl: pathToFileURL(modelPath).toString() }
+         : {}),
    };
    return { fullSource, callerRegion };
 }
@@ -1326,7 +1332,10 @@ async function compilePackageDryRun(
       }
    }
    for (const warning of renderTagWarnings) {
-      collect([warningAsProblem(warning, "render-tag")], warning.model);
+      collect(
+         [warningAsProblem(warning, warning.code ?? RENDER_TAG_CODE)],
+         warning.model,
+      );
    }
    for (const warning of reportWarnings) {
       collect(
@@ -1342,6 +1351,7 @@ async function compilePackageDryRun(
    })) {
       collect([problem], (problem as { model?: string }).model);
    }
+   const materializationSummary = dryRunSummary(ctx, outcome);
    if (source !== undefined && outcome.replacementMatchedExisting === false) {
       collect(
          [
@@ -1356,7 +1366,28 @@ async function compilePackageDryRun(
          modelName,
       );
    }
-   return { problems };
+   return {
+      problems,
+      ...(materializationSummary && { materializationSummary }),
+   };
+}
+
+/**
+ * The dry run's plan as the materialization summary rows, judged against
+ * the tables the served package has bound; none when the plan was not
+ * derived (a model did not compile, or the compile ran out of time).
+ */
+function dryRunSummary(
+   ctx: CompileContext,
+   outcome: Awaited<ReturnType<typeof loadPackageInWorker>>,
+): MaterializationSummary | undefined {
+   const workerPlan = outcome.buildPlan;
+   if (!workerPlan?.ok) return undefined;
+   const { plan, persistedViews, refusedRollups } = workerPlan.packagePlan;
+   // Mapped as every surface maps it: package-relative, no server paths.
+   return ctx.pkg
+      .materialization()
+      .materializationSummary({ plan, persistedViews, refusedRollups });
 }
 
 /**
