@@ -222,12 +222,12 @@ describe("classifyBuildError", () => {
          ).toBe(false);
       });
 
-      it("leaves a missing table or column, and a missing privilege, unclassified, as before", () => {
+      it("leaves a missing table or column unclassified, and a Snowflake missing privilege, as before", () => {
          expect(classifyBuildError(pg("42P01"))).toBeUndefined();
          expect(classifyBuildError(pg("42703"))).toBeUndefined();
          expect(classifyBuildError(snowflake("42S02"))).toBeUndefined();
          expect(classifyBuildError(snowflake("42S22"))).toBeUndefined();
-         expect(classifyBuildError(pg("42501"))).toBeUndefined();
+         expect(classifyBuildError(snowflake("42501"))).toBeUndefined();
          expect(
             classifyBuildError(
                bigquery("invalidQuery", "Unrecognized name: amount at [1:8]"),
@@ -238,6 +238,39 @@ describe("classifyBuildError", () => {
                bigquery("notFound", "Not found: Table p:d.t was not found"),
             ),
          ).toBeUndefined();
+      });
+
+      it("reads a Postgres missing privilege (42501) as deterministic, by its code alone", () => {
+         expect(classifyBuildError(pg("42501"))).toBe(false);
+         expect(
+            classifyBuildError(
+               pg("42501", "permission denied for table orders"),
+            ),
+         ).toBe(false);
+      });
+
+      it("lets a SQLSTATE decide over a message that echoes deterministic words", () => {
+         // A transient code whose message quotes SQL that mentions them.
+         for (const message of [
+            "could not serialize access: SELECT 'syntax error'",
+            "deadlock detected near 'access denied'",
+            "permission denied? no: lock timeout",
+         ]) {
+            for (const code of ["40001", "55P03"]) {
+               // The code on the error itself, or on a cause of it.
+               const own = Object.assign(new Error(message), { code });
+               const caused = new Error(message, {
+                  cause: Object.assign(new Error("driver"), { code }),
+               });
+               expect(classifyBuildError(own)).not.toBe(false);
+               expect(classifyBuildError(caused)).not.toBe(false);
+            }
+         }
+         // With no SQLSTATE, the words still decide.
+         expect(classifyBuildError(new Error("syntax error at end"))).toBe(
+            false,
+         );
+         expect(classifyBuildError(new Error("access denied"))).toBe(false);
       });
 
       it("never reads a transient code as deterministic", () => {

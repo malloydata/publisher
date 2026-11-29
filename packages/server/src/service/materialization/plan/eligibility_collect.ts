@@ -291,9 +291,8 @@ export function describeMembers(
  * Neither may be served from that table: it holds whichever build ran last,
  * so serving it hands one source's readers the other's rows. Both are still
  * planned and built; a query on either is answered live until each
- * has a `name=` of its own. Serving is refused whatever
- * `PERSIST_COLLISION_ENFORCE` says: that flag (on by default) decides whether
- * a publish is refused, and a wrong answer is never the alternative.
+ * has a `name=` of its own. Serving is refused as well as the publish and
+ * the load: a wrong answer is never the alternative.
  */
 export function sharedTables(
    compiled: EligibilityPlan,
@@ -317,15 +316,13 @@ export function sharedTables(
  * The compiled plan less every `#(materialize)` source whose table is also
  * another source's table (same destination, same physical name, a different
  * content address), each reported as `materialization-table-collision`
- * naming the others, which fails the load (under
- * `PERSIST_COLLISION_ENFORCE=false`, a `materialize-not-built` refusal). Refused outright, not built, whether its name is the default (the
+ * naming the others, which fails the load. Refused outright, not built, whether its name is the default (the
  * source's own, with no `name=`) or a `name=` the author chose:
  * `#(materialize)` has no packages to stay compatible with, and a build over
  * another source's table would hand one source's readers the other's rows.
  * The same source reached through two models is one address, and is no
  * collision. What still shares a table afterwards (v1 sources only) is
- * {@link sharedTables}', served live, and a load failure under
- * `PERSIST_COLLISION_ENFORCE`.
+ * {@link sharedTables}', served live, and a load failure.
  */
 export function refuseCollidingMaterialize<
    T extends EligibilityPlan & {
@@ -358,10 +355,8 @@ export function refuseCollidingMaterialize<
                ? undefined
                : destination,
          );
-         // An author's names collide: invalid, unless the deployment opts
-         // out (PERSIST_COLLISION_ENFORCE=false, applied where the package
-         // loads), which refuses each source alone. A `#@ persist` partner is
-         // refused with it, so neither side is built.
+         // An author's names collide: invalid, which fails the load. A
+         // `#@ persist` partner is refused with it, so neither side is built.
          refused.set(
             member.sourceID,
             plan
@@ -411,7 +406,7 @@ export function refuseCollidingMaterialize<
  * author wrote it, lowercased, and one the name would otherwise change (a
  * space, punctuation, a leading digit, `__`) is refused rather than changed
  * without notice, as a rollup's `name=` leaf is in any package
- * (preaggregation_namespace.ts). Elsewhere a `name=` is the table's exact
+ * (rollup_container.ts). Elsewhere a `name=` is the table's exact
  * name and is not rewritten.
  */
 export function refuseRewrittenNames<
@@ -425,7 +420,7 @@ export function refuseRewrittenNames<
    const drop = new Set<string>();
    for (const [sourceID, table] of Object.entries(compiled.tables)) {
       // A rollup's `name=` leaf is checked where it is read
-      // (preaggregation_namespace.ts); a pair table's `name=` is its
+      // (rollup_container.ts); a pair table's `name=` is its
       // `#(materialize)`'s, so it is checked here.
       if (table.kind === "rollup") continue;
       if (table.materialize?.nameDefaulted) continue;

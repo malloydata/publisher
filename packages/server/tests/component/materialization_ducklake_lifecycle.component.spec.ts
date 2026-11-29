@@ -265,7 +265,6 @@ describe.skipIf(process.platform === "win32")(
       beforeAll(async () => {
          restore = installSettings({
             env: {
-               PERSIST_STORAGE_MODE: "on",
                // The `warehouse` DuckDB connection needs a setupSQL or an
                // attached database to be valid; a no-op setupSQL is enough.
                PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
@@ -891,7 +890,6 @@ class LakeFixture {
    async setUp(): Promise<void> {
       this.restore = installSettings({
          env: {
-            PERSIST_STORAGE_MODE: "on",
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
             ...this.settings,
          },
@@ -2294,12 +2292,9 @@ source: child is parent extend {
 describe.skipIf(process.platform === "win32")(
    "a persisted view, a pair table and a chained extension table in a DuckLake destination",
    () => {
-      // Pair tables are a gated source kind.
-      const lake = new LakeFixture(
-         "shapes",
-         () => ({ "m.malloy": SHAPES_MODEL }),
-         { PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" },
-      );
+      const lake = new LakeFixture("shapes", () => ({
+         "m.malloy": SHAPES_MODEL,
+      }));
       beforeAll(() => lake.setUp());
       afterAll(() => lake.tearDown());
 
@@ -2486,7 +2481,7 @@ source: sb_sales is sb_raw extend {
 }
 `,
          }),
-         { PUBLISHER_MATERIALIZE: "true" },
+         {},
       );
       beforeAll(() => lake.setUp());
       afterAll(() => lake.tearDown());

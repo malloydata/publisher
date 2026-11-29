@@ -9,6 +9,37 @@
  */
 
 /**
+ * Lower-cased substrings of a message that mark a failure as deterministic: a
+ * defect in the statement or the model, or a grant the connection lacks. Read
+ * before any transient or busy marker, so a defect whose message quotes a name
+ * or echoes SQL containing one (a `timeout` column, a relation named after an
+ * error) is still read as the defect it is.
+ */
+const DETERMINISTIC_MARKERS: readonly string[] = [
+   // Malloy and SQL compile defects.
+   "failed to compile",
+   "compilation error",
+   "syntax error",
+   "parser error",
+   // Postgres data exceptions (SQLSTATE class 22) by their own wording, for
+   // a build that carries the message without the code (a DuckDB passthrough
+   // of a Postgres query).
+   "invalid input syntax for type",
+   "division by zero",
+   "numeric field overflow",
+   "value too long for type",
+   // A grant the connection lacks; no retry acquires it.
+   "permission denied",
+   "access denied",
+];
+
+/** Whether `message` says the failure is deterministic ({@link DETERMINISTIC_MARKERS}). */
+export function hasDeterministicMarker(message: string): boolean {
+   const lower = message.toLowerCase();
+   return DETERMINISTIC_MARKERS.some((m) => lower.includes(m));
+}
+
+/**
  * Node's codes for a socket that could not connect or was cut. Postgres,
  * MySQL and Snowflake all surface these, on the error itself or on its `cause`.
  *

@@ -31,8 +31,6 @@ Contrast with `cross-worker-reference-isolation`, which refuses a build whose
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.su_orders
 
 | order_id:int | order_date:date | amount:num |

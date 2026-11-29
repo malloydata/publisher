@@ -54,6 +54,7 @@ import {
    BadRequestError,
    ConnectionNotFoundError,
    ConnectionPoolExhaustedError,
+   noFreeDatabaseSessionMessage,
    TableNotFoundError,
    UnconfiguredConnectionError,
 } from "../errors";
@@ -97,8 +98,10 @@ import {
    isManagedConnection,
    managedSchemas,
    managedSchemasOf,
+   proxyRemoteTypeOf,
    recordConnectionType,
 } from "./connection_type";
+import { PUBLISHER } from "./dialects/publisher";
 import {
    managedCatalogMessage,
    managedCatalogRefusal,
@@ -1268,7 +1271,7 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
                   "fewer concurrent queries on this connection, or raise PUBLISHER_POSTGRES_POOL_MAX",
             });
             throw new ConnectionPoolExhaustedError(
-               `Connection '${this.name}' has no free database session: this server opens at most ${max} at a time for it, and none came free within ${waitSeconds} s. Retry once fewer queries are running on this connection.`,
+               noFreeDatabaseSessionMessage(this.name, max, waitSeconds),
             );
          }
          throw err;
@@ -1452,6 +1455,23 @@ const managedSearchPathSet = new WeakSet<Connection>();
 
 /** Environment config builds so far, numbering each one's generation. */
 let environmentConfigGenerations = 0;
+
+/**
+ * A `publisher` proxy's remote connection type, as `recordConnectionType`
+ * takes it; nothing for any other connection. Recorded for the proxies under
+ * `connections` only: a destination proxy (the lake entry simulation accepts)
+ * is never in a config this builds, since rebuildDestinationMalloyConfig
+ * passes only the named destinations, so reading its type is the simulation
+ * core's job.
+ */
+function proxyRemoteType(
+   connection: object,
+   type: string | undefined,
+): { remoteType?: string } {
+   return type === PUBLISHER.type
+      ? { remoteType: proxyRemoteTypeOf(connection) }
+      : {};
+}
 
 /**
  * @param isUpdateConnectionRequest Forces a DuckLake re-ATTACH even when the
@@ -2037,6 +2057,7 @@ export function buildEnvironmentMalloyConfig(
                         ?.readableSchemas,
                   ),
                   config: metadata?.apiConnection,
+                  ...proxyRemoteType(connection, metadata?.apiConnection.type),
                });
                return applyConnectionFingerprint(connection, metadata);
             },

@@ -49,6 +49,7 @@ import { parseEnvironmentName, parsePackageName } from "../../identity";
 import type { ApiConnection } from "../../model";
 import type { QueryMetadata } from "../../query_metadata";
 import { resolveEnvironmentId } from "../../resolve_environment";
+import { refuseUnderSimulation, simulationActive } from "../../simulation";
 import {
    isVersionOwnedRun,
    newestServingEntries,
@@ -1163,6 +1164,7 @@ export class Reclaimer {
       physicalTableName: string;
       materializationId?: string;
    }): Promise<"dropped" | "absent"> {
+      refuseUnderSimulation("dropping a materialized table");
       const { environment, environmentId, packageName, physicalTableName } =
          request;
       const withRunLock =
@@ -2118,6 +2120,19 @@ export class Reclaimer {
    }
 
    /**
+    * Whether simulated materialization is on, which skips every reclaim: a
+    * simulating server makes no materialization write. Logged, so a skipped
+    * reclaim is visible. `occasion` names what would have started it.
+    */
+   private skippedUnderSimulation(occasion: string): boolean {
+      if (!simulationActive()) return false;
+      logger.info("Reclaim skipped: simulated materialization is on", {
+         occasion,
+      });
+      return true;
+   }
+
+   /**
     * Reclaim what an archived or deleted version alone owns: the tables its
     * auto-runs built under `scope: version` (named for it, see
     * versionTableSuffix). Started by the archive or the delete, off the
@@ -2147,6 +2162,7 @@ export class Reclaimer {
       packageName: string,
       versionId: string,
    ): Promise<void> {
+      if (this.skippedUnderSimulation("version_archived")) return;
       try {
          const environment = await this.deps.host.getEnvironment(
             parseEnvironmentName(environmentName),
@@ -2200,6 +2216,7 @@ export class Reclaimer {
       packageName: string,
       versionId: string,
    ): Promise<void> {
+      if (this.skippedUnderSimulation("owed")) return;
       const environmentName = environment.getEnvironmentName();
       try {
          const environmentId = await this.resolveEnvironmentId(environmentName);
@@ -2232,6 +2249,7 @@ export class Reclaimer {
       packageName: string,
       versionId: string,
    ): Promise<void> {
+      if (this.skippedUnderSimulation("version_deleted")) return;
       try {
          await this.stopVersionRuns(environmentName, packageName, versionId);
       } catch (err) {
@@ -2361,6 +2379,7 @@ export class Reclaimer {
     * time.
     */
    async reclaimArchivedVersions(): Promise<void> {
+      if (this.skippedUnderSimulation("startup")) return;
       for (const environment of this.deps.host.getLoadedEnvironments()) {
          const environmentName = environment.getEnvironmentName();
          try {

@@ -22,7 +22,6 @@ read off the answer.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
 - PUBLISHER_PACKAGE_VERSIONING: on
 
 ## Model anchor/anchor.malloy

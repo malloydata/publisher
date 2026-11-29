@@ -19,7 +19,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -109,7 +108,6 @@ async function expectEachCallerLive(
 }
 
 describe("R4: a given-reading where: is applied per caller in the served copy", () => {
-   useMaterializationOn();
    afterAll(async () => {
       await disposeScenarios();
    });

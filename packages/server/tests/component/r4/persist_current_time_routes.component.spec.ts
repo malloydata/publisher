@@ -21,7 +21,6 @@ import {
 } from "../../../src/service/materialization/serve/leg";
 import { ReadAdmission } from "../../../src/service/materialization/serve/read_admission";
 import type { PersistedViewServe } from "../../../src/service/materialization/serve/view_variants";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    freshLoadPool,
    loadFixture,
@@ -104,7 +103,6 @@ function exactRows(outcome: Outcome): string[] {
 describe("stored relations that read the current time, by route", () => {
    let fixture: LoadedFixture;
    const live = new Map<string, Outcome>();
-   useMaterializationOn();
    beforeAll(async () => {
       await freshLoadPool();
       const loader = await loadFixture({

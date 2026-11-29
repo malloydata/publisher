@@ -13,7 +13,6 @@
  */
 
 import type { BigQueryBuildUnread } from "../domain/collation";
-import { declaredDestination, storageWritable } from "../domain/placement";
 import { underCompilerKeys } from "../domain/binding";
 import { readsTable } from "../domain/table_name";
 import {
@@ -32,11 +31,11 @@ import { Manifest } from "@malloydata/malloy";
 import { ChainedShapeNotCarriedError } from "../../../errors";
 import { logger } from "../../../logger";
 import { ManifestEntry, RefusedSource, SourceFailure } from "../domain/types";
-import { getPersistStorageMode } from "../../../config";
 import { groupAliasesByName, planSourceIds } from "../domain/source_aliases";
 import type { ApiConnection } from "../../model";
 import { packageRelativeText } from "../../../package_relative_text";
 import type { UpstreamSchemaReadings } from "../domain/upstream_schemas";
+import { splitSourceID } from "../domain/table_plans";
 
 /**
  * What a build needs from the plan about stored tables: which reached sources
@@ -75,8 +74,7 @@ export interface ChainedPlanFacts {
    sourceIDsFor?: (sourceName: string, sourceEntityId: string) => string[];
    /**
     * Where the plan's sources at each content address live NOW: a storage
-    * destination's name, or null for the source's own warehouse (a `storage=`
-    * source counts as null while `PERSIST_STORAGE_MODE` is off). Read from the
+    * destination's name, or null for the source's own warehouse. Read from the
     * run's instruction for the source when there is one (a host can imply a
     * destination the annotation does not declare), else from `storage=`. A
     * destination that is the source's own connection counts as null: the same
@@ -412,7 +410,7 @@ export function compilerMissingUpstream(
       const name =
          sourceNameById.get(sourceID) ??
          (sourceID
-            ? sourceID.split("@")[0]
+            ? (splitSourceID(sourceID)?.name ?? sourceID)
             : "a persisted source the SQL reads");
       return [{ name, sourceID }];
    }
@@ -455,7 +453,6 @@ export function chainedPlanFacts(
    const compilerKeyBySourceId: Record<string, string | undefined> = {};
    const declaredTiersByAddress: Record<string, (string | null)[]> = {};
    const namesByAddress: Record<string, string[]> = {};
-   const storageOn = storageWritable(getPersistStorageMode());
    for (const [sourceID, { source }] of Object.entries(tables)) {
       let sourceEntityId: string | undefined;
       try {
@@ -486,19 +483,17 @@ export function chainedPlanFacts(
       }
       if (sourceEntityId !== undefined) {
          let tier: string | null = null;
-         if (storageOn) {
-            const instructed = instructionFor?.(sourceID, sourceEntityId);
-            if (instructed) {
-               tier = instructed.destination ?? null;
-            } else {
-               try {
-                  tier = declaredStorage(source) ?? null;
-               } catch {
-                  // Unreadable annotations: the database reading, as the build does.
-               }
+         const instructed = instructionFor?.(sourceID, sourceEntityId);
+         if (instructed) {
+            tier = instructed.destination ?? null;
+         } else {
+            try {
+               tier = declaredStorage(source) ?? null;
+            } catch {
+               // Unreadable annotations: the database reading, as the build does.
             }
-            tier = normalizedTier(tier, source.connectionName);
          }
+         tier = normalizedTier(tier, source.connectionName);
          const tiers = (declaredTiersByAddress[sourceEntityId] ??= []);
          if (!tiers.includes(tier)) tiers.push(tier);
          (namesByAddress[sourceEntityId] ??= []).push(source.name);
@@ -665,6 +660,15 @@ export interface BuildEnvironment {
    getApiConnection(connectionName: string): ApiConnection;
    getStorageDestination(destinationName: string): ApiConnection;
    getEnvironmentPath(): string;
+   /**
+    * The scope managed connection `connectionName`'s storage secret was built
+    * with when it attached (`managedScopeOf`), attaching it first; undefined
+    * when none is recorded. A same-catalog build holds the files it reads to
+    * it. Absent in test doubles: such a build is refused.
+    */
+   managedStorageScope?(
+      connectionName: string,
+   ): Promise<readonly string[] | undefined>;
    /** For the usage record a metered build emits. */
    getEnvironmentName(): string;
    /**
@@ -790,29 +794,14 @@ export function manifestExcludingStorage(
 }
 
 /**
- * The `storage=` destination a source DECLARES, or undefined. Independent of
- * `PERSIST_STORAGE_MODE`, so a `storage=` source is recognizable even when the
- * tier is off.
- */
-
-/**
- * The EFFECTIVE `storage=` destination name for a build, or undefined for the
+ * The `storage=` destination name for a build, or undefined for the
  * database path. Managed-tier aliases are resolved by the host and arrive on
  * the wire instruction's `destination`, never here.
- *
- * `PERSIST_STORAGE_MODE=off` returns undefined regardless, a kill switch that
- * never fails a package (the ignored `storage=` is a package warning).
- * Undefined does NOT mean "build in the database tier" for a source that declared
- * `storage=`: `deriveSelfInstructions` skips it so it serves live; see
- * {@link declaredStorage}.
  */
 export function resolveStorageDestination(
    persistSource: PersistSource,
 ): string | undefined {
-   return declaredDestination(
-      declaredStorage(persistSource),
-      getPersistStorageMode(),
-   );
+   return declaredStorage(persistSource);
 }
 
 /**

@@ -26,8 +26,6 @@ the same grain and only adds fields, does not.)
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.xpn_orders
 
 | order_id:int | order_date:date | amount:num |
@@ -120,11 +118,11 @@ WHERE table_name IN ('daily_tbl','daily_with_avg_tbl')
 ## Note (since=2026-11-15)
 
 > The distinct-names question this scenario raised is decided: a `name=` is part of
-> what identifies a table, so the two names now get two tables (they used to
-> collapse to one, named by build order). Still open: whether a source should carry `#@ persist` on an `extend` at all — malloy
-> PR 3012 stops an *inherited* persist from making the reader a build target; an
-> *own* persist on an extend (this scenario) is still accepted but is redundant
-> (identical relation to the base). See also the publisher's
-> `detectDroppedPersistSources` hard-refuse, which will need to switch from the
-> folded annotation to the own declaration when PR 3012 is adopted (otherwise it
-> hard-errors on every extend-of-a-persist).
+> what identifies a table, so the two names get two tables (they used to collapse to
+> one, named by build order). An *inherited* persist no longer makes an extension a
+> build target: since the persist flip (rule E1, `docs/persist-v2-native-design.md`
+> §3.3) an extension with no annotation of its own leaves the plan and reads its
+> base's table (see `extended-source-inherits-persist`). Still open: whether an *own*
+> `#@ persist` on an `extend` of a query-shaped source (this scenario) should be
+> accepted at all. It is query-shaped, so it plans and builds its own table, but that
+> table holds the same relation as the base's.

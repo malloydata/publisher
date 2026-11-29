@@ -38,3 +38,34 @@ FROM (
          CAST(signup_date AS DATE) AS signup_date
   FROM read_csv('data/customers.csv', header=true, all_varchar=true)
 ) as base
+
+-- generated files
+
+-- ==== <pkg>/m.malloy
+##! experimental.persistence
+##! experimental { persistence access_modifiers }
+import "raw.malloy"
+
+                         
+source: dropped is orders_raw -> {
+  select: id, region, status, amount
+} extend {
+  except: status
+  measure: total is amount.sum()
+}
+
+                          
+source: rehidden is customers_raw -> {
+  select: id, segment, home_region
+} extend {
+  rename: region_raw is home_region
+} include { internal: region_raw; public: * } extend {
+  measure: n is count()
+  measure: west_n is count() { where: region_raw = 'west' }
+}
+
+#@ persist name="dropped"
+source: dropped__persist is dropped
+
+#@ persist name="rehidden"
+source: rehidden__persist is rehidden

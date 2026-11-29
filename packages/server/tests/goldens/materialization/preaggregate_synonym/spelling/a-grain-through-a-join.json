@@ -1,0 +1,21 @@
+{
+  "rollups": [
+    {
+      "sourceID": "orders__rollup__customers_segment__ad927b28@<root>/pa/m.malloy.preaggregate.malloy",
+      "name": "orders__rollup__customers_segment__ad927b28",
+      "base": "orders",
+      "grain": [
+        "customers.segment"
+      ],
+      "measures": [
+        "total"
+      ],
+      "address": "eed606f2438167b4ec886b7d267fff3e000b8b30bfd9a5f698edfbe7084dcb91",
+      "key": "eed606f2438167b4ec886b7d267fff3e000b8b30bfd9a5f698edfbe7084dcb91",
+      "table": "pa__m__orders_by_customers_segment__p4f689540"
+    }
+  ],
+  "refused": [],
+  "gate": [],
+  "findings": []
+}

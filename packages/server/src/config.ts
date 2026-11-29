@@ -1,7 +1,6 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { StorageMode } from "./service/materialization/domain/switches";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -897,29 +896,6 @@ export const getS3CredentialChainPolicy = (): S3CredentialChainPolicy =>
    settings.get("allow.s3CredentialChain");
 
 /**
- * The three `#@ persist storage=<conn>` deployment modes, read from
- * `PERSIST_STORAGE_MODE`. A runtime kill switch: flipping DOWN must never fail
- * an already-loaded package, only change how `storage=` is honored.
- *
- *  - `off` (default): `storage=` is inert; sources build and serve in their own
- *    warehouse, and a source declaring it is served live with a package warning.
- *  - `write-only`: builds materialize into the destination, but serving stays
- *    live.
- *  - `on`: build into storage AND serve from it, falling back to live per query
- *    for anything the transform cannot serve.
- *
- * No mode hard-fails a package on `storage=`; a stricter policy is the caller's.
- */
-export type PersistStorageMode = StorageMode;
-
-/**
- * The `storage=` deployment mode from `PERSIST_STORAGE_MODE` (default `off`).
- * Case-insensitive; throws on an unrecognized value.
- */
-export const getPersistStorageMode = (): PersistStorageMode =>
-   settings.get("persist.storageMode");
-
-/**
  * Whether a `storage=` source's destination is folded into its content
  * address (materialization v2's P12), from
  * `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` (default `false`). Turning
@@ -929,43 +905,23 @@ export const getPersistAddressIncludesDestination = (): boolean =>
    settings.get("persist.addressIncludesDestination");
 
 /**
- * Whether materialization v2 is on: `#(materialize)` and `#(rollup)` read,
- * built and served, from `PUBLISHER_MATERIALIZE` (default `true`). `false`
- * opts out, and the build plan is exactly what it was without it. The setting
- * is removed one release after this default ships.
- */
-export const getMaterializeEnabled = (): boolean =>
-   settings.get("materialize.enabled");
-
-/**
- * Whether the served copy may answer a query through a row-level gate, with
- * the gate grafted on it (materialization v2's R3), from
- * `PUBLISHER_MATERIALIZE_GATED_SOURCES` (default `false`). The served copy
- * reads every v1 table (the v1 cutover), so this switch alone decides.
- */
-export const getMaterializeGatedSources = (): boolean =>
-   settings.get("materialize.gatedSources");
-
-/**
- * The switches gate keeping reads, read once at a shell and passed to the
- * policy (`materialization/domain/gate_policy.ts`).
+ * The switches gate keeping reads, passed to the policy
+ * (`materialization/domain/gate_policy.ts`).
  */
 export const gateSwitches = (): GateSwitches => ({
-   materialize: getMaterializeEnabled(),
-   gatedSources: getMaterializeGatedSources(),
+   // Materialization v2 is always on: its switch has no off position, and
+   // the policy's frozen rows keep their `mz=0` half only as history.
+   materialize: true,
+   // Off, and not a setting. The on path is not safe to re-enable as it
+   // stands: a security review found rollups and persisted views over a
+   // source with an inherited row filter skip that filter's bind proof.
+   // Re-enabling needs that fixed first, and the review's other
+   // preconditions met: the view leg refuses a gate field computed through
+   // a join, such a table requires a freshness window with live fallback, a
+   // destination overlapping a connection fails the load, and CI runs with
+   // this forced on.
+   gatedSources: false,
 });
-
-/**
- * Whether a within-package persist-target COLLISION (two distinct persist
- * sources resolving to the same physical table in the same destination) fails
- * the publish and the load (and refuses a build), from
- * `PERSIST_COLLISION_ENFORCE` (default `true`). `false` opts out of both, for
- * a deployment whose existing packages carry a latent collision it cannot fix
- * yet: the colliding sources are then refused alone, and still never served
- * from the shared table (`sharedTables`).
- */
-export const getPersistCollisionEnforce = (): boolean =>
-   settings.get("persist.collisionEnforcementEnabled");
 
 /**
  * Which origins may read a cross-origin response from the MCP endpoint, from

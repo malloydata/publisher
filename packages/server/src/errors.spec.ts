@@ -13,6 +13,8 @@ import {
    ConnectionError,
    ConnectionFailedError,
    ConnectionPoolExhaustedError,
+   databaseBusyMarker,
+   noFreeDatabaseSessionMessage,
    InvalidArgumentError,
    MaterializationEligibilityError,
    TableOwnershipError,
@@ -938,6 +940,73 @@ describe("statementRejection", () => {
          "a thrown string",
       ]) {
          expect(statementRejection(error)).toBeUndefined();
+      }
+   });
+});
+
+describe("databaseBusyMarker", () => {
+   it("names a database that had no room for a read, in each form a driver reports it", () => {
+      for (const message of [
+         "Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
+         "out of shared memory",
+         "canceling statement due to statement timeout",
+         "sorry, too many clients already",
+         "remaining connection slots are reserved for non-replication superuser connections",
+         "Too many connections",
+      ]) {
+         expect(databaseBusyMarker(message)).toBeDefined();
+      }
+   });
+
+   it("leaves a fault the package or the connection must fix to fail the load as before", () => {
+      for (const message of [
+         'relation "etl.persons" does not exist',
+         'password authentication failed for user "reader"',
+         'syntax error at or near "selec"',
+         "Not found: Table proj:dataset.table was not found in location US",
+         undefined,
+         "",
+      ]) {
+         expect(databaseBusyMarker(message)).toBeUndefined();
+      }
+   });
+
+   it("reads a busy database inside the wrappers a schema read puts around the driver's message", () => {
+      for (const message of [
+         // Postgres's table read returns its error under this prefix.
+         "Error fetching schema for etl.persons: out of shared memory",
+         // A .sql() source's read, as a Postgres role at its connection limit answers it.
+         'Invalid SQL, too many connections for role "reader"',
+         'too many connections for role "reader"',
+         'too many connections for database "warehouse"',
+         "the database system is starting up",
+         "the database system is in recovery mode",
+         "Error fetching schema for etl.persons: no more connections allowed (max_client_conn)",
+         "User 'reader'@'%' already has more than 'max_user_connections' active connections",
+         // Postgres's other 57P03 texts: shutting down, and a hot standby
+         // that has not reached consistency yet.
+         "the database system is shutting down",
+         "the database system is not yet accepting connections",
+         "the database system is not accepting connections",
+         // MySQL 1226: a user at its max_user_connections resource limit
+         // (the GRANT … WITH MAX_USER_CONNECTIONS form).
+         "User 'reader' has exceeded the 'max_user_connections' resource (current value: 10)",
+         // This server's session cap, built by the code the connection uses.
+         `Error fetching schema for etl.persons: ${noFreeDatabaseSessionMessage("pg", 10, 30)}`,
+      ]) {
+         expect(databaseBusyMarker(message)).toBeDefined();
+      }
+   });
+
+   it("does not read a busy database into a name or SQL a deterministic error quotes", () => {
+      for (const message of [
+         'relation "out of shared memory" does not exist',
+         'column "sorry, too many clients already" does not exist',
+         'syntax error at or near "Too many connections"',
+         "You have an error in your SQL syntax; check the manual near 'Too many connections' at line 1",
+         'Error fetching schema for "out of shared memory".t: relation does not exist',
+      ]) {
+         expect(databaseBusyMarker(message)).toBeUndefined();
       }
    });
 });

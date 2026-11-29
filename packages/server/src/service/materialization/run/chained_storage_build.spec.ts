@@ -32,6 +32,7 @@ import {
    spyOn,
 } from "bun:test";
 import * as fs from "fs";
+import { overlayKey } from "../../overlay_key";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
@@ -39,6 +40,7 @@ import {
    ChainedShapeNotCarriedError,
    ChainedUpstreamMissingError,
    MaterializationEligibilityError,
+   UpstreamContractUnreadError,
 } from "../../../errors";
 import { buildEnvironmentStub } from "../../../test_helpers/materialization_service_harness";
 import { installSettings } from "../../../test_helpers/settings_env";
@@ -95,7 +97,7 @@ interface Chain {
 let restore: () => void = () => {};
 let dirs: string[] = [];
 beforeEach(() => {
-   restore = installSettings({ env: { PERSIST_STORAGE_MODE: "on" } }).restore;
+   restore = installSettings({ env: {} }).restore;
 });
 afterEach(() => {
    restore();
@@ -122,19 +124,37 @@ async function planChain(
       fs.writeFileSync(path.join(dir, name), other);
    }
    const base = pathToFileURL(dir + "/");
-   const runtime = new Runtime({ urlReader: reader(), connections });
-   const materializer = runtime.loadModel(new URL("m.malloy", base), {
-      importBaseURL: base,
-   });
    const parts = emptyBuildPlanParts();
-   await collectModelBuildPlan(parts, {
-      modelPath: "m.malloy",
-      packagePath: dir,
-      materializer,
-      malloyModel: await materializer.getModel(),
-      runtime,
-      getRuntime: async () => ({ runtime, importBaseURL: base }),
-   });
+   // Every file a model, as a package load plans them: a source is planned
+   // in the file that declares it, whichever file imports it.
+   for (const modelPath of [
+      "m.malloy",
+      ...Object.keys(others).filter((n) => n.endsWith(".malloy")),
+   ]) {
+      const runtime = new Runtime({ urlReader: reader(), connections });
+      const materializer = runtime.loadModel(new URL(modelPath, base), {
+         importBaseURL: base,
+      });
+      await collectModelBuildPlan(parts, {
+         modelPath,
+         packagePath: dir,
+         materializer,
+         malloyModel: await materializer.getModel(),
+         runtime,
+         // A generated companion is served from its overlay, as a load serves it.
+         getRuntime: async (overlay) => ({
+            runtime: new Runtime({
+               urlReader: {
+                  readURL: async (url: URL) =>
+                     overlay.get(overlayKey(url)) ??
+                     fs.readFileSync(url, "utf8"),
+               },
+               connections,
+            }),
+            importBaseURL: base,
+         }),
+      });
+   }
    const facts = chainedPlanFacts(
       parts.tables,
       { duckdb: "digest" },
@@ -686,6 +706,92 @@ source: mixed is daily extend {
             "its string reads were not recorded",
          );
          expect(unrecorded.models).toEqual([]);
+      });
+
+      it("fails a downstream whose only fault is its parent's unread string verdict as retryable, naming the parent, and refuses one a read recorded", async () => {
+         const chain = await planChain(CHAIN);
+         await writeLake(chain.dir, DAILY_ROWS);
+         const withVerdict = (
+            column: Record<string, unknown>,
+            producer?: string,
+         ) => {
+            const entries = parentEntry(chain, "daily");
+            for (const entry of Object.values(entries)) {
+               entry.contract = {
+                  v: 1,
+                  dialect: "duckdb",
+                  ...(producer ? { producer } : {}),
+                  columns: [
+                     {
+                        name: "cat",
+                        nativeType: "VARCHAR",
+                        collation: "binary",
+                        compare: "none",
+                        gateExact: true,
+                        ...column,
+                     },
+                  ],
+               };
+            }
+            return entries;
+         };
+         const groupsCat: StringReads = {
+            reads: [
+               {
+                  upstream: chain.byName("daily").id,
+                  names: ["cat"],
+                  need: "equality",
+               },
+            ],
+         };
+         const address =
+            chain.facts.addressBySourceId[chain.byName("daily").id]!;
+         for (const entries of [
+            withVerdict({ compareFrom: "unread", unreadUpstreams: ["root"] }),
+            withVerdict({}, "0.18.4"),
+         ]) {
+            const unread = await stack(chain, "monthly", entries, groupsCat);
+            expect(unread.error).toBeInstanceOf(UpstreamContractUnreadError);
+            const err = unread.error as UpstreamContractUnreadError;
+            expect(err.code).toBe("upstream_contract_unread");
+            expect(err.message).toContain(
+               "'monthly' compares 'cat' over its stored upstreams, which the " +
+                  "table of 'daily' records as compared unlike live only " +
+                  "because the catalog read of its build did not complete",
+            );
+            expect(err.staleUpstreams[0]).toBe(address);
+            expect(unread.models).toEqual([]);
+         }
+         expect(
+            (
+               (
+                  await stack(
+                     chain,
+                     "monthly",
+                     withVerdict({
+                        compareFrom: "unread",
+                        unreadUpstreams: ["root"],
+                     }),
+                     groupsCat,
+                  )
+               ).error as UpstreamContractUnreadError
+            ).staleUpstreams,
+         ).toEqual([address, "root"]);
+         // A none a read recorded, and an old contract from 0.18.5 on, stay
+         // the refusal they are.
+         for (const entries of [
+            withVerdict({ compareFrom: "read" }),
+            withVerdict({}, "0.18.5"),
+         ]) {
+            const refused = await stack(chain, "monthly", entries, groupsCat);
+            expect(refused.error).toBeInstanceOf(
+               MaterializationEligibilityError,
+            );
+            expect((refused.error as Error).message).toEndWith(
+               "it groups or compares 'cat', which its upstream's table " +
+                  "records as compared unlike live",
+            );
+         }
       });
 
       it("reports a downstream the destination cannot compile as a shape it could not carry", async () => {

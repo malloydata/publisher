@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -13,7 +12,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "orders__rollup__category_qty__f372ae9d@<hammer>/pu/pu.malloy.preaggregate.malloy": "rollup"
     },

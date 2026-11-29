@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The gate policy, frozen. Gated sources stay behind
- * `PUBLISHER_MATERIALIZE_GATED_SOURCES` until the security review (plan
+ * The gate policy, frozen. Gated sources stay off until the security
+ * review (plan
  * question 14): no new leg, tier or kind may keep its gates without it.
  *
  * Every input the policy reads is enumerated, and the inputs it answers

@@ -105,7 +105,7 @@ describe("a rolling-window scope over a storage= table (DuckDB)", () => {
 
    beforeAll(async () => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+         env: {},
       }).restore;
       await freshLoadPool();
       loader = await loadFixture({ "m.malloy": MODEL("duckdb", LAKE) });
@@ -198,9 +198,7 @@ describe.skipIf(!url)(
 
       beforeAll(async () => {
          restore = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-            },
+            env: {},
          }).restore;
          await freshLoadPool();
          let envPath: string;

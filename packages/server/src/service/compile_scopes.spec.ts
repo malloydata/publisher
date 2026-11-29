@@ -226,6 +226,63 @@ source: tracks is base_source extend {
 
    // -- scope "package": the dry-run --------------------------------------
 
+   it("reports a parameter default the load refuses (424) at file and package scope, and at append", async () => {
+      const withDefault = (def: string, flag = true) =>
+         `${flag ? "##! experimental { parameters givens }\n" : ""}given: REG :: string is 'east'
+${BASE_MODEL}
+source: q(p::number is ${def}) is base_source -> { group_by: id }
+`;
+      for (const [def, words] of [
+         ["1 + 1", "has a computed default"],
+         ["-1", "has the default -1, a negated number"],
+      ] as const) {
+         const file = await compile("base.malloy", withDefault(def), "file");
+         const pkgScope = await compile(
+            "base.malloy",
+            withDefault(def),
+            "package",
+         );
+         for (const [scope, { problems }] of [
+            ["file", file],
+            ["package", pkgScope],
+         ] as const) {
+            const hit = problems.filter(
+               (p) =>
+                  p.severity === "error" &&
+                  p.message.includes(`Parameter 'p' of source 'q' ${words}`),
+            );
+            expect(hit.length, `${scope} ${def}`).toBeGreaterThan(0);
+         }
+         expect(
+            file.problems.some(
+               (p) => p.code === "parameter-default-not-literal",
+            ),
+         ).toBe(true);
+      }
+      // Append text may set no `##!` flag, so a parameter there compiles only
+      // in a model that already turns parameters on; there, it is reported
+      // the same way.
+      await fs.writeFile(
+         path.join(rootDir, "env", "pkg", "flagged.malloy"),
+         `##! experimental { parameters }\n${BASE_MODEL.replace("base_source", "flagged_source")}\n`,
+      );
+      const appended = await compile(
+         "flagged.malloy",
+         "source: q2(p::number is -2) is flagged_source -> { group_by: id }",
+         "append",
+      );
+      expect(
+         appended.problems.filter(
+            (p) => p.code === "parameter-default-not-literal",
+         ),
+      ).toHaveLength(1);
+      // A literal default is not reported.
+      const literal = await compile("base.malloy", withDefault("2"), "file");
+      expect(literal.problems.filter((p) => p.severity === "error")).toEqual(
+         [],
+      );
+   });
+
    it("package: catches cross-file breakage that file scope cannot see", async () => {
       // Rename base_source in the edit. The edited file is self-consistent, so
       // file scope is clean — but tracks.malloy imports the OLD name, so the
@@ -276,6 +333,47 @@ source: events is ev -> { select: id, loaded_at }
             (p) => p.severity === "error" && p.message.includes("lookback"),
          ),
       ).toEqual([]);
+   });
+
+   it("package: lists each materialized item the draft plans, judging no serving", async () => {
+      const persisted = `##! experimental.persistence
+${BASE_MODEL}
+#@ persist name="evs_t"
+source: events is duckdb.sql("select 1 as id") -> { select: id }
+`;
+      const { materializationSummary } = await compile(
+         "base.malloy",
+         persisted,
+         "package",
+      );
+      expect(materializationSummary).toMatchObject({
+         mode: "local",
+         counts: {
+            built: 0,
+            awaiting_build: 1,
+            not_buildable: 0,
+            refused: 0,
+            failed: 0,
+         },
+      });
+      expect(materializationSummary?.items).toEqual([
+         {
+            name: "events",
+            kind: "persist",
+            // Package-relative, as every compile answer names a file.
+            sourceID: "events@base.malloy",
+            modelPath: "base.malloy",
+            tier: "database",
+            destination: "duckdb",
+            mode: "local",
+            state: "awaiting_build",
+            serves: "not_judged",
+            queries: ["events"],
+         },
+      ]);
+      // A package that materializes nothing carries no summary.
+      const clean = await compile("base.malloy", undefined, "package");
+      expect(clean.materializationSummary).toBeUndefined();
    });
 
    it("package: with no source, validates the files as saved", async () => {
@@ -566,6 +664,24 @@ query: x is sales -> by_n
          "s -> two",
       ]);
       await expectSameAsReload(result.problems);
+   });
+
+   it("reload: each render-tag finding is a package warning with code render-tag", async () => {
+      await writeDashboard(
+         `source: s is duckdb.sql("select 1 as x") extend {\n` +
+            `  measure: c is count()\n` +
+            `  # big_value { value=missing }\n` +
+            `  view: v is { aggregate: c }\n` +
+            `}\n`,
+      );
+      const reloaded = await env.getPackage(parsePackageName("pkg"), true);
+      const findings = (reloaded.getPackageMetadata().warnings ?? []).filter(
+         (w) => w.model === "dashboards/x.malloy",
+      );
+      expect(findings.length).toBeGreaterThan(0);
+      expect(findings.map((w) => w.code)).toEqual(
+         findings.map(() => "render-tag"),
+      );
    });
 
    it("package: a file that does not compile is reported, not logged as a reload", async () => {

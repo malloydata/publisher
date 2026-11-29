@@ -49,7 +49,7 @@
  * either tier (the view leg cannot rebuild a nest's rows exactly), and a
  * gated source whose gate the view's result cannot keep.
  *
- * Behind `PUBLISHER_MATERIALIZE`. Every name in the generated text goes
+ * Every name in the generated text goes
  * through `malloy_text`; the author's own `#@` line is copied verbatim.
  *
  * `#@ persist` on a top-level `query:` (read in `persisted_query.ts`) is
@@ -569,7 +569,7 @@ export function persistedQueryRefusalFinding(
 }
 
 /** {@link resultRefusalKey} for the named query `queryName`. */
-export function persistedQueryRefusalKey(
+function persistedQueryRefusalKey(
    queryName: string,
    declaringURL: string,
    reason: RefusedReason,

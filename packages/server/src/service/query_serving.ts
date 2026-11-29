@@ -20,7 +20,7 @@
  */
 
 import type { ModelDef, QueryMaterializer } from "@malloydata/malloy";
-import { gateSwitches, getPersistStorageMode } from "../config";
+import { gateSwitches } from "../config";
 import {
    type CollationLookup,
    observeAdmission,
@@ -61,7 +61,6 @@ import {
    LIVE_ANSWER,
    type QueryFacts,
 } from "./materialization/serve/leg";
-import { storageServes } from "./materialization/domain/placement";
 import { originOfTable } from "./materialization/domain/table_plans";
 import {
    readPreparedQuery,
@@ -395,11 +394,9 @@ export async function queryPathFor(
             ].map(toTable),
          },
          rollups: variantRollups.map((r) => ({ ...r, variant: true })),
-         // Every `storage=` source carries a package warning when the tier
-         // is off or write-only (see storageWarnings).
-         storageWarned: !storageServes(getPersistStorageMode()),
          considered: answer.considered,
          storageTablesRead: routed?.tablesRead?.map(toTable),
+         sqlEmbedReach: host.servedCopy.ownSqlEmbedReach(struct, modelDef),
          ...(answer.leg === "rollup"
             ? {
                  rollupTablesRead: answer.answer.shapeBindings

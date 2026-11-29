@@ -78,7 +78,6 @@ describe("an upstream table whose catalog read fails", () => {
       restoreSettings = installSettings({
          env: {
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
-            PUBLISHER_MATERIALIZE: "true",
          },
       }).restore;
       await __setPackageLoadPoolForTests(null);

@@ -12,7 +12,12 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { fieldNameReads, sourceBaseEdge, sourceDelta } from "./source_graph";
+import {
+   columnComputedThroughJoin,
+   fieldNameReads,
+   sourceBaseEdge,
+   sourceDelta,
+} from "./source_graph";
 
 // File-backed: db-duckdb's in-memory database is shared across spec files.
 const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), "source-graph-spec-"));
@@ -244,5 +249,44 @@ source: renamed is base extend { rename: bee is b }
             },
          }),
       ).toEqual(["a"]);
+   });
+});
+
+describe("columnComputedThroughJoin", () => {
+   /** `f`'s dimensions a diamond `n` levels deep, and `s` selecting its top through a query. */
+   const diamond = (n: number, join = false) => {
+      const dims: string[] = [];
+      for (let i = 1; i <= n; i++) {
+         dims.push(`a${i} is concat(a${i - 1}, b${i - 1})`);
+         dims.push(`b${i} is concat(b${i - 1}, a${i - 1})`);
+      }
+      const bottom = join
+         ? "join_one: g is duckdb.table('ev') on id = g.id\n  dimension: a0 is g.region"
+         : "dimension: a0 is region";
+      return `source: f is duckdb.table('ev') extend {
+  ${bottom}
+  dimension: b0 is region
+  dimension: ${dims.join(",\n    ")}
+}
+source: s is f -> { select: id, z is a${n} }
+`;
+   };
+   const judge = (model: ModelDef) =>
+      columnComputedThroughJoin(model.contents["s"], "z", model);
+
+   it("walks a diamond of dimensions once per field, not once per path", async () => {
+      const model = await compile({ "m.malloy": diamond(40) }, "m.malloy");
+      const started = performance.now();
+      expect(judge(model)).toBe(false);
+      // Unmemoized, 20 levels took a second and each level doubled it.
+      expect(performance.now() - started).toBeLessThan(500);
+   });
+
+   it("finds the join at the bottom of the diamond", async () => {
+      const model = await compile(
+         { "m.malloy": diamond(40, true) },
+         "m.malloy",
+      );
+      expect(judge(model)).toBe(true);
    });
 });

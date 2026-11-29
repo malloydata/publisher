@@ -80,3 +80,75 @@ SELECT
 FROM __stage0 as base
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/iie/iie.malloy (text 1 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.iie_orders')
+source: regions is orders_pg.table('public.iie_regions')
+
+                                        
+source: daily is orders -> {
+  group_by: region_id
+  aggregate: total is amount.sum()
+}
+
+                                          
+source: regions_kept is regions -> { select: * }
+
+source: hits is (daily extend {
+  join_one: r is regions_kept on region_id = r.region_id
+}) -> {
+  group_by: region is r.region
+  aggregate: total is total.sum()
+}
+
+                                         
+source: rollup is hits -> {
+  group_by: region
+  aggregate: grand_total is total.sum()
+}
+
+#@ persist name="iie_daily" storage=lake
+source: daily__persist is daily
+
+#@ persist name="iie_regions" storage=lake
+source: regions_kept__persist is regions_kept
+
+#@ persist name="iie_rollup" storage=lake
+source: rollup__persist is rollup
+
+-- ==== <hammer>/iie/iie.malloy (text 2 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.iie_orders')
+source: regions is orders_pg.table('public.iie_regions')
+
+#@ persist name="iie_daily" storage=lake
+source: daily is orders -> {
+  group_by: region_id
+  aggregate: total is amount.sum()
+}
+
+#@ persist name="iie_regions" storage=lake
+source: regions_kept is regions -> { select: * }
+
+source: hits is (daily extend {
+  join_one: r is regions_kept on region_id = r.region_id
+}) -> {
+  group_by: region is r.region
+  aggregate: total is total.sum()
+}
+
+                                         
+source: rollup is hits -> {
+  group_by: region
+  aggregate: grand_total is total.sum()
+}
+
+#@ persist name="iie_rollup" storage=lake
+source: rollup__persist is rollup

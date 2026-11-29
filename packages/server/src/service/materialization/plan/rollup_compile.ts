@@ -43,7 +43,6 @@ import type {
 import { rollupLabel } from "../domain/rollup_measures";
 import { errorCodeOf } from "../../../error_code";
 import * as path from "path";
-import { getMaterializeEnabled } from "../../../config";
 import { pathToFileURL } from "url";
 import { logger } from "../../../logger";
 import { queryGivenUsageIds } from "../../governance/ir/prepared_query";
@@ -58,6 +57,7 @@ import {
 import {
    measureRefusalKey,
    planModelRollups,
+   grainJoinKeyCheckQuery,
    parentKeyCheckQuery,
    readsAsJoinMany,
    rollupKeyCheckQuery,
@@ -82,21 +82,30 @@ import {
    type NotePosition,
 } from "../../annotations";
 import { routeOfNote } from "../../annotation_reader";
+import { declaredNotes } from "../../governance/ir/declared_notes";
+import {
+   ACCESS_FILTER_ROUTE,
+   AUTHORIZE_ROUTE,
+   canonicalAuthorizeRoute,
+} from "../../authorize_routes";
 import {
    notesDeclarePersist,
    placementOf,
    readNotesIfAny,
 } from "./declaration";
 import { noteSpanKey } from "../text/persist_blanking";
+import { persistOwnerAlongChain } from "./persist_plan";
 import { plannedSources } from "./addressing";
 import { SourceMap } from "../text/source_map";
 import type { Omission } from "../domain/omitted_sources";
 import {
    splitSourceID,
+   type GrainJoinKeyCheck,
    type OverStoredBase,
    type ParentKeyCheck,
    type RollupVariantPlan,
 } from "../domain/table_plans";
+import type { SourceJoin } from "../../governance/ir/source_graph";
 import {
    storedBaseCopies,
    storedMaterializeUpstream,
@@ -146,6 +155,12 @@ interface GeneratedRollups {
  */
 interface StoredBaseBuild {
    baseSourceID: string;
+   /**
+    * The planned source whose table the base reads, when not the base: the
+    * `#@ persist` source an extension that only inherits it is a chain over,
+    * whose table is the base's (it has no plan entry of its own).
+    */
+   tableSourceID?: string;
    companion: { url: string; text: string };
 }
 
@@ -162,6 +177,7 @@ interface StoredBaseBuild {
  */
 function storedBaseBuildsOf(
    map: SourceMap,
+   modelDef: unknown,
    plans: readonly RollupVariantPlan[],
    companionHref: string,
    modelFileName: string,
@@ -178,21 +194,63 @@ function storedBaseBuildsOf(
          | undefined;
       const notes = ownLevelNotes(def?.annotations);
       const own = notes.filter((n) => routeOfNote(n.text) === "@");
-      // A `#@ persist` on a source that is not a query builds no table.
-      const stored = notesDeclarePersist(own)
-         ? def?.type === "query_source"
-            ? persistStoredIn(own)
-            : undefined
-         : materializeStoredIn(notes, plan.baseSourceID, materialized);
+      // The persisted source whose table the base reads, if any: a `#@
+      // persist` on a source that is not query-shaped builds no table.
+      const owner = persistOwnerAlongChain(modelDef, plan.baseSourceID);
+      if (gatedInheritingExtension(owner, plan.baseSourceID, def, modelDef)) {
+         continue;
+      }
+      const ownerNotes = owner
+         ? ownLevelNotes(
+              (map.node(owner)?.def as { annotations?: AnnotationsDef })
+                 ?.annotations,
+           ).filter((n) => routeOfNote(n.text) === "@")
+         : [];
+      const stored = owner
+         ? persistStoredIn(ownerNotes)
+         : notesDeclarePersist(own)
+           ? undefined
+           : materializeStoredIn(notes, plan.baseSourceID, materialized);
       if (stored === undefined || stored !== plan.storage) continue;
       const text = generateRollupBuildFile([plan], modelFileName);
       if (text === undefined) continue;
       out.set(`${plan.rollupSourceName}@${companionHref}`, {
          baseSourceID: plan.baseSourceID,
+         ...(owner !== undefined && owner !== plan.baseSourceID
+            ? { tableSourceID: owner }
+            : {}),
          companion: { url: companionHref, text },
       });
    }
    return out;
+}
+
+/**
+ * Whether a rollup's base is an extension that only inherits `#@ persist`
+ * (its table is `owner`'s) and declares a row-level gate of its own
+ * (`#(access_filter)` or `#(authorize)`). No build over the owner's table is
+ * offered such a rollup: the extension has no table plan of its own, so a
+ * build cannot attribute its gate, and the rollup is refused at plan
+ * (`upstream_table_unusable`), as it was when the extension was planned at
+ * its base's address.
+ */
+function gatedInheritingExtension(
+   owner: string | undefined,
+   baseSourceID: string,
+   baseDef: unknown,
+   modelDef: unknown,
+): boolean {
+   if (owner === undefined || owner === baseSourceID || !baseDef) return false;
+   // Its own statement's notes, not the ones it inherits from its base.
+   const own = declaredNotes(
+      baseDef as Parameters<typeof declaredNotes>[0],
+      ((modelDef as { contents?: Record<string, unknown> })?.contents ??
+         {}) as Parameters<typeof declaredNotes>[1],
+   );
+   return own.some((n) => {
+      const route = canonicalAuthorizeRoute(routeOfNote(n.text));
+      return route === ACCESS_FILTER_ROUTE || route === AUTHORIZE_ROUTE;
+   });
 }
 
 /** The destination a base's own `#@ persist` notes store it in, if any. */
@@ -253,11 +311,14 @@ function overStoredBaseNotes(
    keep: Set<string>;
    rollups: Set<string>;
    stored: Map<string, StoredMaterializeBase>;
+   persistOwners: Map<string, string>;
 } {
    const keep = new Set<string>();
    // By the sourceID the companion declares each rollup under.
    const rollups = new Set<string>();
    const stored = new Map<string, StoredMaterializeBase>();
+   // The `#@ persist` source whose table each rollup reads, by rollup.
+   const persistOwners = new Map<string, string>();
    for (const plan of plans) {
       // A base read from its build copy is never its stored table. A
       // `storage=` rollup's build runs in the warehouse too, so it reads a
@@ -265,9 +326,21 @@ function overStoredBaseNotes(
       if (readsBuildCopy(plan)) continue;
       const node = map.node(plan.baseSourceID);
       const def = node?.def as { annotations?: AnnotationsDef } | undefined;
-      const notes = ownLevelNotes(def?.annotations);
+      // The source whose table the base reads: itself, or the persisted
+      // source an extension that only inherits `#@ persist` is a chain over.
+      const owner = persistOwnerAlongChain(modelDef, plan.baseSourceID);
+      if (gatedInheritingExtension(owner, plan.baseSourceID, def, modelDef)) {
+         continue;
+      }
+      const ownerDef = owner
+         ? (map.node(owner)?.def as
+              | { annotations?: AnnotationsDef }
+              | undefined)
+         : def;
+      const notes = ownLevelNotes(ownerDef?.annotations);
       const own = notes.filter((n) => routeOfNote(n.text) === "@");
-      if (!notesDeclarePersist(own)) {
+      if (owner === undefined && notesDeclarePersist(own)) continue;
+      if (owner === undefined) {
          // The base's own `#(materialize)`, or the one source it extends
          // that declares one, in this model.
          const base = storedMaterializeUpstream(
@@ -293,8 +366,9 @@ function overStoredBaseNotes(
       if (spans.length !== own.length) continue;
       for (const span of spans) keep.add(span);
       rollups.add(`${plan.rollupSourceName}@${companionHref}`);
+      persistOwners.set(`${plan.rollupSourceName}@${companionHref}`, owner);
    }
-   return { keep, rollups, stored };
+   return { keep, rollups, stored, persistOwners };
 }
 
 /**
@@ -474,8 +548,6 @@ export async function tryCompileRollupCompanion(args: {
          {
             packageRelativeSourceID: (id) =>
                packageRelativeSourceID(args.packagePath, id),
-            // v1 lines are always planned; `#(rollup)` only with its switch.
-            readsRollupDeclarations: getMaterializeEnabled(),
          },
          declaredInModel(modelFile, true),
       );
@@ -567,6 +639,7 @@ export async function tryCompileRollupCompanion(args: {
             overStoredCandidates: overStored.rollups,
             storedBaseBuilds: storedBaseBuildsOf(
                SourceMap.of(args.modelDef),
+               args.modelDef,
                planned.plans,
                url.href,
                path.basename(args.modelPath),
@@ -738,7 +811,10 @@ async function compileOverStoredBases(args: {
          if (!overStored.stored.has(base)) {
             out.set(source.sourceID, {
                source,
-               upstreamSourceIDs: [baseIDOf.get(source.sourceID) as string],
+               upstreamSourceIDs: [
+                  overStored.persistOwners.get(source.sourceID) ??
+                     (baseIDOf.get(source.sourceID) as string),
+               ],
             });
             continue;
          }
@@ -891,6 +967,111 @@ export async function compileParentKeyChecks(
       }
       if (checks.length > 0) plan.parentKeyChecks = checks;
       else delete plan.parentKeyChecks;
+   }
+}
+
+/** A joined source a grain join key check can read by name (see {@link compileGrainJoinKeyChecks}). */
+export interface GrainJoinKeySource {
+   /** Its name in the model `compile` compiles against. */
+   name: string;
+   connectionName: string | undefined;
+   /** Every sourceID it reads (`reachableSourceIDs`), itself included. */
+   reads(): Iterable<string>;
+   compile: (text: string) => Promise<string>;
+}
+
+/**
+ * Attach to each rollup in `plans` the key check of each join_one its grain
+ * reads (`RollupVariantPlan.joinOneGrain`, `grainJoinKeyChecks`), compiled
+ * once per joined source and key by its `compile` (the author's model that
+ * names the source), so it reads the joined source as a query of it does,
+ * its own `where:` included. No check, and a query that reads none of the
+ * join's fields answers live, for a join that is:
+ *
+ *  - `uncovered` (`joinOneGrain`): the build joins past it for the grain,
+ *    through another join no check of this one covers;
+ *  - keyed on anything but one column of the joined source, or on a source
+ *    no model names (an inline `extend`), which a query by name would not
+ *    read as the join does;
+ *  - over a source that reads a table the run stores (`stored`), whose rows
+ *    the build may have joined at another time than the check reads;
+ *  - one whose check does not compile, or reads a given (the compiler
+ *    refuses it), logged.
+ */
+export async function compileGrainJoinKeyChecks(
+   plans: Iterable<RollupVariantPlan>,
+   joinsOf: (baseSourceID: string) => readonly SourceJoin[],
+   sourceOf: (sourceID: string) => GrainJoinKeySource | undefined,
+   stored: ReadonlySet<string>,
+): Promise<void> {
+   const compiled = new Map<string, Promise<string | undefined>>();
+   for (const plan of plans) {
+      if (plan.variant !== true) continue;
+      const checks: GrainJoinKeyCheck[] = [];
+      for (const { join, uncovered } of plan.joinOneGrain ?? []) {
+         if (uncovered) {
+            logger.info(
+               "A #(rollup) rollup's grain join key is not checked; queries that read nothing through the join are answered live",
+               {
+                  rollup: plan.rollupSourceName,
+                  join,
+                  reason: "the build joins past it, through another join",
+               },
+            );
+            continue;
+         }
+         const j = joinsOf(plan.baseSourceID).find(
+            (x) => x.name === join && x.relationship === "one",
+         );
+         const source = j?.sourceID ? sourceOf(j.sourceID) : undefined;
+         const why =
+            j?.sourceID === undefined || j.keyColumn === undefined
+               ? "its join is not keyed on one column of a declared source"
+               : source === undefined
+                 ? "no model names the joined source"
+                 : [...source.reads()].some((id) => stored.has(id))
+                   ? "the joined source reads a table the run stores"
+                   : undefined;
+         if (why !== undefined || !j?.sourceID || !j.keyColumn || !source) {
+            logger.info(
+               "A #(rollup) rollup's grain join key is not checked; queries that read nothing through the join are answered live",
+               { rollup: plan.rollupSourceName, join, reason: why },
+            );
+            continue;
+         }
+         const { sourceID, keyColumn } = j;
+         const key = `${sourceID}\u0000${keyColumn}`;
+         let sql = compiled.get(key);
+         if (sql === undefined) {
+            sql = source
+               .compile(grainJoinKeyCheckQuery(source.name, keyColumn))
+               .catch((error) => {
+                  logger.warn(
+                     "A #(rollup) rollup's grain join key check did not compile; queries that read nothing through the join are answered live",
+                     {
+                        rollup: plan.rollupSourceName,
+                        join,
+                        source: source.name,
+                        keyColumn,
+                        code: errorCodeOf(error),
+                     },
+                  );
+                  return undefined;
+               });
+            compiled.set(key, sql);
+         }
+         const text = await sql;
+         if (text === undefined) continue;
+         checks.push({
+            join,
+            sourceID,
+            keyColumn,
+            connectionName: source.connectionName,
+            sql: text,
+         });
+      }
+      if (checks.length > 0) plan.grainJoinKeyChecks = checks;
+      else delete plan.grainJoinKeyChecks;
    }
 }
 

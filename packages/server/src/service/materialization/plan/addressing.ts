@@ -9,7 +9,6 @@
  * hashed with. The one place an address is computed.
  */
 
-import { storageWritable } from "../domain/placement";
 import type {
    BuildManifest,
    BuildTarget,
@@ -18,10 +17,7 @@ import type {
    UnbuildableSource,
 } from "@malloydata/malloy";
 import { makeDigest } from "@malloydata/malloy";
-import {
-   getPersistAddressIncludesDestination,
-   getPersistStorageMode,
-} from "../../../config";
+import { getPersistAddressIncludesDestination } from "../../../config";
 import { tableNamesFoldCase } from "../domain/storage_table_path";
 import { tableNamesMeet } from "../domain/table_name";
 import {
@@ -29,7 +25,7 @@ import {
    deriveAnnotationFields,
 } from "./persist_source_fields";
 import type { SourceBuild } from "../domain/compiled_build_plan";
-import { notesDeclarePersist } from "./declaration";
+import { tableOwnerOf } from "./declaration";
 import { reachableSourceIDs } from "../text/source_map";
 import { sourceReads } from "../../governance/ir/source_reads";
 import {
@@ -169,6 +165,27 @@ export function isUnkeyable(source: PersistSource): boolean {
 }
 
 /**
+ * Give `source`, a source the planner reads in its own model's compile, the
+ * build target a generated companion's build source for it came back with,
+ * or the reason that compile could not key it: as {@link plannedSources}
+ * registers the sources Malloy's own walk returns, so {@link buildTargetOf}
+ * and {@link isUnkeyable} answer for it. Its address is computed from the
+ * target's SQL, so it is the address the build source would have.
+ */
+export function attachBuildTarget(
+   source: PersistSource,
+   built: { target: BuildTarget } | { unkeyable: string },
+): void {
+   if ("target" in built) {
+      buildTargets.set(source, built.target);
+      unkeyable.delete(source);
+   } else {
+      unkeyable.set(source, built.unkeyable);
+      buildTargets.delete(source);
+   }
+}
+
+/**
  * Test doubles' chosen addresses, keyed by their TARGET. A fake target names
  * the address its fixture asserts, where a real one is hashed; a source with a
  * destination folded into its address still folds it over the chosen one (see
@@ -295,7 +312,8 @@ export function renameBuildSourceIDs(
 /**
  * `builds` with an edge from each downstream, a persisted view's or named
  * query's build source or a rollup (`kind` `view` or `rollup`), to every
- * planned table its definition reaches ({@link reachedBy}). Their companions
+ * planned table its definition reaches ({@link reachedBy}), and to each upstream
+ * table its build reads over (`overStoredBase`). Their companions
  * are compiled over the author's files with the source-level `#@` lines
  * blanked, so Malloy's own targets name no upstream for them; the edges say
  * what their rows are computed from, which a run orders by
@@ -306,7 +324,15 @@ export function renameBuildSourceIDs(
 export function withDownstreamEdges(
    builds: readonly SourceBuild[],
    tables: Readonly<
-      Record<string, { kind: string; source: PersistSource } | undefined>
+      Record<
+         string,
+         | {
+              kind: string;
+              source: PersistSource;
+              overStoredBase?: { upstreamSourceIDs?: readonly string[] };
+           }
+         | undefined
+      >
    >,
 ): SourceBuild[] {
    const upstreamIDs = new Set(
@@ -323,7 +349,11 @@ export function withDownstreamEdges(
          table && (table.kind === "view" || table.kind === "rollup")
             ? reachedBy(table.source)
             : undefined;
-      found = [...(reached ?? [])]
+      // The upstreams its build reads over: an extension that only
+      // inherits `#@ persist` has no table, so its definition reaches no
+      // planned source for it, and the upstream is the one it is a chain over.
+      const over = table?.overStoredBase?.upstreamSourceIDs ?? [];
+      found = [...new Set([...(reached ?? []), ...over])]
          .filter((id) => id !== sourceID && upstreamIDs.has(id))
          .sort();
       edges.set(sourceID, found);
@@ -487,14 +517,11 @@ export function compilerBuildId(
 /**
  * The storage destination folded into `source`'s address, or undefined: the
  * destination it declares with `storage=`, when
- * `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` is on and
- * `PERSIST_STORAGE_MODE` is not `off` (off, `storage=` is inert and the source
- * builds in the database tier). Undefined for every database source, so turning the
+ * `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` is on. Undefined for every database source, so turning the
  * switch on moves no database address.
  */
 export function addressDestination(source: PersistSource): string | undefined {
    if (!getPersistAddressIncludesDestination()) return undefined;
-   if (!storageWritable(getPersistStorageMode())) return undefined;
    try {
       return declaredStorage(source);
    } catch {
@@ -553,20 +580,33 @@ function declarationOf(source: PersistSource): string {
 }
 
 /**
- * Whether `source` writes its own `#@ persist` declaration, rather than
- * inheriting its base's (an extension). A source whose annotation cannot be
- * read counts as declaring.
+ * Whether `source` writes its own `#@` declaration rather than only
+ * inheriting its base's (an extension), by the one ownership rule
+ * (`tableOwnerOf`): own on either shape. A source whose notes cannot be read
+ * or attributed does not declare.
  */
 export function declaresOwnPersist(source: PersistSource): boolean {
    try {
-      const own = source.annotation;
-      if (!own) return true;
-      return notesDeclarePersist([
-         ...(own.blockNotes ?? []),
-         ...(own.notes ?? []),
-      ]);
+      const def = sourceDefOf(source as unknown as { _sourceDef: unknown });
+      if (!def || typeof def !== "object") return false;
+      const modelDef = plannedModelDefOf(
+         source as { _model?: { _modelDef?: unknown } },
+      ) as { contents?: unknown } | undefined;
+      const contents =
+         modelDef?.contents && typeof modelDef.contents === "object"
+            ? (modelDef.contents as Record<string, unknown>)
+            : {};
+      const owner = tableOwnerOf(
+         def as Parameters<typeof tableOwnerOf>[0],
+         contents,
+      );
+      return (
+         owner === "persist" ||
+         owner === "not_materializable" ||
+         owner === "both"
+      );
    } catch {
-      return true;
+      return false;
    }
 }
 
@@ -831,12 +871,9 @@ export function foldDistinctTableNames(
 
 /**
  * The storage destination a source builds into, "" for its own warehouse:
- * its `storage=`, unless `PERSIST_STORAGE_MODE` is `off`, where a `storage=`
- * source is not built at all (it is skipped and served live), so it is no
- * twin of anything. An unreadable annotation reads as database.
+ * its `storage=`. An unreadable annotation reads as database.
  */
 function storedTierOf(source: PersistSource): string {
-   if (!storageWritable(getPersistStorageMode())) return "";
    try {
       return declaredStorage(source)?.trim() ?? "";
    } catch {

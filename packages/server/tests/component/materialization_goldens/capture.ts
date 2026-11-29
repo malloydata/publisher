@@ -16,27 +16,26 @@
  *    findings.
  */
 
-import { makeDigest, type PersistSource } from "@malloydata/malloy";
 import { spyOn } from "bun:test";
 import { PackageLoadPool } from "../../../src/package_load/package_load_pool";
 import * as fs from "fs";
 import { fileURLToPath } from "url";
-import {
-   buildSQLOf,
-   compilerBuildId,
-   computeSourceEntityId,
-} from "../../../src/service/materialization/plan/addressing";
 import {
    materializePlansOf,
    type CompiledBuildPlan,
 } from "../../../src/service/materialization/plan/build_plan";
 import * as modelRuntime from "../../../src/service/model_runtime";
 import type { Normalizer } from "./normalize";
+import {
+   fixedDigest,
+   type SourceAddressing,
+} from "../../../src/test_helpers/corpus_plan";
 
-/** The digest every golden address is computed with, per connection. */
-export function fixedDigest(connectionName: string): string {
-   return `golden-digest:${connectionName}`;
-}
+export {
+   addressesOf,
+   fixedDigest,
+   type SourceAddressing,
+} from "../../../src/test_helpers/corpus_plan";
 
 /**
  * Generated files by URL, each URL's distinct texts in the order first seen.
@@ -135,124 +134,6 @@ export async function recordingOverlays<T>(
    }
 }
 
-/** One planned source's addressing, as the build would compute it. */
-export interface SourceAddressing {
-   sourceID: string;
-   name: string;
-   connectionName: string;
-   /** The sourceIDs on the tables it reads (the plan's build edges). */
-   reads: string[];
-   /** Why it cannot be keyed, when it cannot (no address, no SQL). */
-   unkeyable?: string;
-   /** The real address and compiler key, mapped to the fixed-digest ones. */
-   realAddress?: string;
-   address?: string;
-   realKey?: string;
-   key?: string;
-   /** The compiler key is not `makeDigest(digest, sql)`: unexpected. */
-   keyIsNotSqlDigest?: true;
-   addressSQL?: string;
-   buildSQL?: string;
-   /** The build SQL with every other planned source built (a chained read). */
-   chainedBuildSQL?: string;
-}
-
-/** Each planned source's addressing, in build order, each source once. */
-export function addressesOf(compiled: CompiledBuildPlan): SourceAddressing[] {
-   const digests = compiled.connectionDigests;
-   const fixed: Record<string, string> = {};
-   const seen = new Set<string>();
-   const ordered: { source: PersistSource; reads: string[] }[] = [];
-   for (const build of compiled.builds) {
-      for (const sourceID of build.order) {
-         const source = compiled.tables[sourceID]?.source;
-         if (!source || seen.has(sourceID)) continue;
-         seen.add(sourceID);
-         fixed[source.connectionName] = fixedDigest(source.connectionName);
-         ordered.push({ source, reads: build.dependsOn[sourceID] ?? [] });
-      }
-   }
-   // Keys first, so each source's chained build SQL can read the others.
-   const keys = new Map<string, string>();
-   for (const { source } of ordered) {
-      try {
-         keys.set(
-            source.sourceID,
-            compilerBuildId(source, compiled.tables[source.sourceID]?.target),
-         );
-      } catch {
-         // Unkeyable: reported below.
-      }
-   }
-   return ordered.map(({ source, reads }) => {
-      const base = {
-         sourceID: source.sourceID,
-         name: source.name,
-         connectionName: source.connectionName,
-         reads,
-      };
-      const target = compiled.tables[source.sourceID]?.target;
-      try {
-         const folds = compiled.tableFolds;
-         // The upstream readings are folded on both sides: only the
-         // digest is fixed.
-         const realAddress = computeSourceEntityId(
-            source,
-            digests,
-            target,
-            folds,
-            compiled.upstreamSchemas,
-         );
-         const address = computeSourceEntityId(
-            source,
-            fixed,
-            target,
-            folds,
-            compiled.upstreamSchemas,
-         );
-         const addressSQL = target
-            ? target.sql
-            : buildSQLOf(source, { entries: {} });
-         const realKey = keys.get(source.sourceID);
-         const digest = digests[source.connectionName];
-         const keyIsSqlDigest =
-            realKey !== undefined &&
-            digest !== undefined &&
-            realKey === makeDigest(digest, addressSQL);
-         const buildSQL = buildSQLOf(source, { entries: {} }, target);
-         const others: Record<string, { tableName: string }> = {};
-         for (const other of ordered) {
-            const key = keys.get(other.source.sourceID);
-            if (other.source === source || key === undefined) continue;
-            others[key] = { tableName: `built.${other.source.name}` };
-         }
-         const chainedBuildSQL = buildSQLOf(
-            source,
-            { entries: others },
-            target,
-         );
-         return {
-            ...base,
-            realAddress,
-            address,
-            realKey,
-            key: keyIsSqlDigest
-               ? makeDigest(fixed[source.connectionName], addressSQL)
-               : undefined,
-            ...(keyIsSqlDigest ? {} : { keyIsNotSqlDigest: true as const }),
-            addressSQL,
-            buildSQL,
-            chainedBuildSQL,
-         };
-      } catch (error) {
-         return {
-            ...base,
-            unkeyable: error instanceof Error ? error.message : String(error),
-         };
-      }
-   });
-}
-
 /**
  * Teach `normalizer` each real address and compiler key, so any output that
  * carries one (the wire plan, a path report, a table id) reads the fixed one.
@@ -341,7 +222,6 @@ export function internalPlans(compiled: CompiledBuildPlan): unknown {
       materializePlans: materializePlansOf(compiled.tables),
       rollupPlans: each((table) => table.rollup),
       sourceGateOutcomes: each((table) => table.gate),
-      droppedPersistSources: compiled.droppedPersistSources ?? [],
       annotationFindings: compiled.annotationFindings ?? [],
       sourceModelPaths: each((table) => table.modelPath),
       builds: compiled.builds,

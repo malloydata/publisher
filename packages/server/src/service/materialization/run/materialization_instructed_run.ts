@@ -15,7 +15,6 @@
  * The checks throw before any table is touched.
  */
 
-import { instructsUnwritableDestination } from "../domain/placement";
 import type { Manifest, PersistSource } from "@malloydata/malloy";
 import {
    BadRequestError,
@@ -23,6 +22,8 @@ import {
    TableOwnershipError,
    ContractCaptureFailedError,
    SchemaIncompatibleError,
+   UpstreamContractInsufficientError,
+   UpstreamContractUnreadError,
 } from "../../../errors";
 import { logger } from "../../../logger";
 import type {
@@ -42,10 +43,6 @@ import type {
    SourceFailure,
 } from "../domain/types";
 import { errMessage } from "../../../utils";
-import {
-   getPersistCollisionEnforce,
-   getPersistStorageMode,
-} from "../../../config";
 import { redactPgSecrets, redactStorageUrls } from "../../../pg_helpers";
 import {
    addressSQL,
@@ -436,10 +433,8 @@ export function planRefusalOf(
  * replaced, and nothing restores it: the failure path reclaims storage tables
  * only, and even a reclaimed one cannot restore the rows it overwrote.
  *
- * Not host-only: collisions are always warn-only at load whatever
- * PERSIST_COLLISION_ENFORCE says (see loadPackage), so a package with a
- * model-declared collision can still reach this build. Refused unless that
- * setting is `false` (it is on by default).
+ * Not host-only: a host's instructions can put two definitions on one table
+ * that the model does not, so this build refuses them itself.
  */
 export function assertNoTableCollisions(
    builds: RunPlan["builds"],
@@ -539,7 +534,7 @@ export function assertNoTableCollisions(
          sourceNames: [c.first, c.second],
       });
    }
-   if (collisions.length > 0 && getPersistCollisionEnforce()) {
+   if (collisions.length > 0) {
       const detail = collisions
          .map(
             (c) =>
@@ -571,16 +566,6 @@ export function assertInstructedDestinationWritable(
    instruction: BuildInstruction,
    compiled: RunPlan,
 ): void {
-   if (instructsUnwritableDestination(instruction, getPersistStorageMode())) {
-      throw new BadRequestError(
-         `Source '${persistSource.name}' was instructed to build into ` +
-            `storage destination '${instruction.destination}', but ` +
-            `PERSIST_STORAGE_MODE is off, so no destination can be ` +
-            `written. Refusing rather than building the table into the ` +
-            `source warehouse instead.`,
-      );
-   }
-
    // The source DECLARES `storage=` but the instruction carries no
    // destination (org not enabled, resolution failed, field omitted).
    // Unchecked, `isStorageBuild` is false in buildOneSource and the source is
@@ -773,8 +758,14 @@ export function recordInstructedBuildFailure(
       // A bounded code beside the prose, for a refusal a client branches on.
       ...(buildErr instanceof TableOwnershipError ||
       buildErr instanceof ContractCaptureFailedError ||
-      buildErr instanceof SchemaIncompatibleError
+      buildErr instanceof SchemaIncompatibleError ||
+      buildErr instanceof UpstreamContractInsufficientError ||
+      buildErr instanceof UpstreamContractUnreadError
          ? { code: buildErr.code }
+         : {}),
+      ...(buildErr instanceof UpstreamContractInsufficientError ||
+      buildErr instanceof UpstreamContractUnreadError
+         ? { staleUpstreams: [...buildErr.staleUpstreams] }
          : {}),
    };
    // Deprecated mirror into `entries` for consumers that read the failure

@@ -30,10 +30,13 @@ ORDER BY 2 desc NULLS LAST
 ##! experimental.persistence
 import "raw.malloy"
 
-#@ persist name="daily_nf"
+                          
 source: daily_nf is orders_raw -> {
   group_by: region, order_date
   aggregate: total is amount.sum()
 } extend {
   measure: grand is total.sum()
 }
+
+#@ persist name="daily_nf"
+source: daily_nf__persist is daily_nf

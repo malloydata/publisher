@@ -23,8 +23,6 @@ names, and it holds with or without `strictUpstreams`.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.dcr_orders
 
 | order_id:int | order_date:date | amount:num |

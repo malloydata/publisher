@@ -9,12 +9,11 @@
           "order@<pkg>/m.malloy": []
         },
         "order": [
-          "order@<pkg>/m.malloy",
-          "month@<pkg>/m.malloy"
+          "month@<pkg>/m.malloy",
+          "order@<pkg>/m.malloy"
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "month@<pkg>/m.malloy": "persist",
       "order@<pkg>/m.malloy": "persist"
@@ -45,11 +44,11 @@
           [
             {
               "dependsOn": [],
-              "sourceID": "order@<pkg>/m.malloy"
+              "sourceID": "month@<pkg>/m.malloy"
             },
             {
               "dependsOn": [],
-              "sourceID": "month@<pkg>/m.malloy"
+              "sourceID": "order@<pkg>/m.malloy"
             }
           ]
         ]

@@ -3,18 +3,8 @@
 
 /**
  * A table bound on both tiers: built into the source's own database, and
- * placed by a host in a storage destination as well. Under
- * `PERSIST_STORAGE_MODE=on` the storage table answers, as it did. Under
- * `write-only` and `off` no storage table is read, so each leg answers as
- * `on`'s rules would with the storage tier removed: from its fresh database
- * table. The path report names that table as used, and the rollup, view and
- * query legs name the storage twin skipped `NOT_SERVED` with the serve
- * verdict's `storage_mode`.
- *
- * Before the fix the rollup, persisted-view and persisted-query legs found
- * the storage binding, declined it, and answered live under `write-only` and
- * `off` (the view and query legs naming their table `STALE`), though a fresh
- * database table was bound; the served copy already read its database twin.
+ * placed by a host in a storage destination as well. The storage table
+ * answers each leg, and the path report skips nothing.
  */
 
 import { contractFor } from "../../../src/test_helpers/contract_fixture";
@@ -80,103 +70,86 @@ interface Answer {
    skipped: string[];
 }
 
-for (const mode of ["on", "write-only", "off"] as const) {
-   describe(`PERSIST_STORAGE_MODE=${mode}, a database table and a storage table bound for each leg`, () => {
-      let restore: (() => void) | undefined;
-      let dispose: (() => Promise<void>) | undefined;
-      const live = new Map<string, Answer>();
-      const served = new Map<string, Answer>();
-      beforeAll(async () => {
-         restore = withSwitch("on", { PERSIST_STORAGE_MODE: mode });
-         await freshLoadPool();
-         const fixture = await loadFixture({ "m.malloy": MODEL });
-         dispose = fixture.dispose;
-         const run = async (query: string): Promise<Answer> => {
-            const r = await fixture.pkg
-               .getModel("m.malloy")!
-               .runQuery(
-                  unrecordedAudit(),
-                  { query } as never,
-                  QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-               );
-            const by = r.path?.servedBy;
-            return {
-               rows: r.compactResult,
-               servedBy: by?.kind ?? "live",
-               ...(by?.tier ? { tier: by.tier } : {}),
-               skipped: (r.path?.considered ?? [])
-                  .filter((c) => c.outcome === "skipped")
-                  .map((c) =>
-                     c.code ? `${c.reason}:${c.code}` : `${c.reason}`,
-                  ),
-            };
+describe("a database table and a storage table bound for each leg", () => {
+   let restore: (() => void) | undefined;
+   let dispose: (() => Promise<void>) | undefined;
+   const live = new Map<string, Answer>();
+   const served = new Map<string, Answer>();
+   beforeAll(async () => {
+      restore = withSwitch("on");
+      await freshLoadPool();
+      const fixture = await loadFixture({ "m.malloy": MODEL });
+      dispose = fixture.dispose;
+      const run = async (query: string): Promise<Answer> => {
+         const r = await fixture.pkg
+            .getModel("m.malloy")!
+            .runQuery(
+               unrecordedAudit(),
+               { query } as never,
+               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+            );
+         const by = r.path?.servedBy;
+         return {
+            rows: r.compactResult,
+            servedBy: by?.kind ?? "live",
+            ...(by?.tier ? { tier: by.tier } : {}),
+            skipped: (r.path?.considered ?? [])
+               .filter((c) => c.outcome === "skipped")
+               .map((c) => (c.code ? `${c.reason}:${c.code}` : `${c.reason}`)),
          };
-         for (const l of LEGS) live.set(l.leg, await run(l.query));
+      };
+      for (const l of LEGS) live.set(l.leg, await run(l.query));
 
-         // Every table built into the source's own database and bound there.
-         const bound = await fixture.bind({ includeRollups: true });
-         expect(bound.buildErrors).toEqual({});
-         expect(bound.built.every((b) => b.tier === "database")).toBe(true);
-         // And each placed by a host in the lake as well.
-         const stored: Record<string, unknown> = {};
-         for (const entry of Object.values(
-            fixture.pkg.getBuildPlan()!.sources,
-         )) {
-            const table = `h_${entry.sourceEntityId.slice(0, 12)}`;
-            const computed = await fixture.lake.runSQL(
-               `DESCRIBE (${entry.sql})`,
+      // Every table built into the source's own database and bound there.
+      const bound = await fixture.bind({ includeRollups: true });
+      expect(bound.buildErrors).toEqual({});
+      expect(bound.built.every((b) => b.tier === "database")).toBe(true);
+      // And each placed by a host in the lake as well.
+      const stored: Record<string, unknown> = {};
+      for (const entry of Object.values(fixture.pkg.getBuildPlan()!.sources)) {
+         const table = `h_${entry.sourceEntityId.slice(0, 12)}`;
+         const computed = await fixture.lake.runSQL(`DESCRIBE (${entry.sql})`);
+         const columns = (rows: unknown) =>
+            (rows as { column_name: string; column_type: string }[]).map(
+               (r) => ({ name: r.column_name, type: r.column_type }),
             );
-            const columns = (rows: unknown) =>
-               (rows as { column_name: string; column_type: string }[]).map(
-                  (r) => ({ name: r.column_name, type: r.column_type }),
-               );
-            await fixture.lake.runSQL(
-               `CREATE OR REPLACE TABLE ${table} AS ${castToDeclaredTypes(
-                  entry.sql,
-                  [],
-                  { exactIntegers: wideIntegerColumns(columns(computed.rows)) },
-               )}`,
-            );
-            const described = await fixture.lake.runSQL(`DESCRIBE ${table}`);
-            stored[entry.sourceEntityId] = {
-               sourceEntityId: entry.sourceEntityId,
-               sourceName: entry.name,
-               physicalTableName: table,
-               contract: contractFor(),
-               storageDestinationName: "lake",
-               ...(entry.origin === "rollup" ? { origin: "rollup" } : {}),
-               schema: columns(described.rows),
-            };
-         }
-         fixture.pkg.materialization().bind({ storage: stored as never });
-         await fixture.pkg.getModel("m.malloy")!.prepareServedCopy();
-         for (const l of LEGS) served.set(l.leg, await run(l.query));
-      });
-      afterAll(async () => {
-         await dispose?.();
-         restore?.();
-         await freshLoadPool();
-      });
-
-      for (const l of LEGS) {
-         const tier = mode === "on" ? "storage" : "database";
-         it(`the ${l.leg} leg: answered from its ${tier} table, equal to live`, () => {
-            const before = live.get(l.leg)!;
-            const after = served.get(l.leg)!;
-            expect(before.servedBy).toBe("live");
-            expect(after.rows).toEqual(before.rows);
-            expect(after.servedBy).toBe(l.kind);
-            expect(after.tier).toBe(tier);
-            if (mode === "on") {
-               expect(after.skipped).toEqual([]);
-            } else {
-               // The storage twin, as the storage mode leaves it. The served
-               // copy's path report names only the table it read.
-               expect(after.skipped).toEqual(
-                  l.kind === "materialized" ? [] : ["NOT_SERVED:storage_mode"],
-               );
-            }
-         });
+         await fixture.lake.runSQL(
+            `CREATE OR REPLACE TABLE ${table} AS ${castToDeclaredTypes(
+               entry.sql,
+               [],
+               { exactIntegers: wideIntegerColumns(columns(computed.rows)) },
+            )}`,
+         );
+         const described = await fixture.lake.runSQL(`DESCRIBE ${table}`);
+         stored[entry.sourceEntityId] = {
+            sourceEntityId: entry.sourceEntityId,
+            sourceName: entry.name,
+            physicalTableName: table,
+            contract: contractFor(),
+            storageDestinationName: "lake",
+            ...(entry.origin === "rollup" ? { origin: "rollup" } : {}),
+            schema: columns(described.rows),
+         };
       }
+      fixture.pkg.materialization().bind({ storage: stored as never });
+      await fixture.pkg.getModel("m.malloy")!.prepareServedCopy();
+      for (const l of LEGS) served.set(l.leg, await run(l.query));
    });
-}
+   afterAll(async () => {
+      await dispose?.();
+      restore?.();
+      await freshLoadPool();
+   });
+
+   for (const l of LEGS) {
+      it(`the ${l.leg} leg: answered from its storage table, equal to live`, () => {
+         const before = live.get(l.leg)!;
+         const after = served.get(l.leg)!;
+         expect(before.servedBy).toBe("live");
+         expect(after.rows).toEqual(before.rows);
+         expect(after.servedBy).toBe(l.kind);
+         expect(after.tier).toBe("storage");
+         expect(after.skipped).toEqual([]);
+      });
+   }
+});

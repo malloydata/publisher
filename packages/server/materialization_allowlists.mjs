@@ -53,7 +53,7 @@ export const MATERIALIZATION_IMPORT_ALLOWLIST = {
       "2n",
    "service/model.ts -> service/materialization/plan/build_plan": "2n",
    "service/model.ts -> service/materialization/plan/persisted_view": "2n",
-   "service/model.ts -> service/materialization/plan/preaggregation_validation":
+   "service/model.ts -> service/materialization/plan/preaggregate_synonym":
       "2n",
    "service/model.ts -> service/materialization/plan/rollup_plan": "2n",
    "service/model.ts -> service/materialization/serve/rollup_variants": "2n",
@@ -100,10 +100,8 @@ export const MATERIALIZATION_IMPORT_ALLOWLIST = {
    // H6: plan/, serve/, domain/ and text/ read no setting; the shell reads
    // the switches once and passes them down (2q, the domain model's switches).
    "service/materialization/plan/addressing.ts -> config": "2q",
-   "service/materialization/plan/build_plan.ts -> config": "2q",
    "service/materialization/plan/materialization_eligibility.ts -> config":
       "2q",
-   "service/materialization/plan/rollup_compile.ts -> config": "2q",
    "service/materialization/plan/rollup_plan.ts -> config": "2q",
    "service/materialization/serve/rollup_variants.ts -> config": "2q",
    "service/materialization/plan/materialize_compile.ts -> logger": "2o",
@@ -290,30 +288,14 @@ export const RATCHET_CONNECTION_TYPE_LITERALS = {
 export const RATCHET_LONG_FUNCTIONS = {};
 /** Switch reads outside config.ts, the facade and the query pipeline, per file. */
 export const RATCHET_SWITCH_READS = {
-   "service/environment.ts": { count: 2, step: "2q" },
-   "service/materialization/plan/addressing.ts": { count: 3, step: "2q" },
-   "service/materialization/plan/build_plan.ts": { count: 2, step: "2q" },
+   "service/materialization/plan/addressing.ts": { count: 1, step: "2q" },
    "service/materialization/plan/materialization_eligibility.ts": {
       count: 4,
       step: "2q",
    },
-   "service/materialization/plan/rollup_compile.ts": { count: 1, step: "2q" },
    "service/materialization/plan/rollup_plan.ts": { count: 2, step: "2q" },
-   "service/materialization/run/build_upstreams.ts": { count: 2, step: "2q" },
-   "service/materialization/run/instructed_build.ts": { count: 1, step: "2q" },
-   "service/materialization/run/manifest_committer.ts": {
-      count: 1,
-      step: "2q",
-   },
-   "service/materialization/run/materialization_instructed_run.ts": {
-      count: 1,
-      step: "2q",
-   },
-   "service/materialization/run/run_instructions.ts": { count: 1, step: "2q" },
-   "service/materialization/run/run_telemetry.ts": { count: 1, step: "2q" },
-   "service/materialization/run/source_build.ts": { count: 1, step: "2q" },
-   "service/materialization/serve/rollup_variants.ts": { count: 2, step: "2q" },
-   "service/materialization/serve_verdicts.ts": { count: 3, step: "2q" },
+   "service/materialization/serve/rollup_variants.ts": { count: 1, step: "2q" },
+   "service/materialization/serve_verdicts.ts": { count: 1, step: "2q" },
 };
 /**
  * Tier decisions outside domain/placement.ts, per file: a tier read off a
@@ -340,7 +322,6 @@ export const RATCHET_TIER_DECISIONS = {
    "service/materialization/serve/leg.ts": { count: 4, step: "2q" },
    "service/materialization/serve/query_path.ts": { count: 3, step: "2q" },
    "service/materialization/serve/serve_verdict.ts": { count: 1, step: "2q" },
-   "service/model.ts": { count: 1, step: "2q" },
 };
 /** Table-name comparisons outside domain/physical_table.ts, per file. */
 export const RATCHET_TABLE_IDENTITY = {

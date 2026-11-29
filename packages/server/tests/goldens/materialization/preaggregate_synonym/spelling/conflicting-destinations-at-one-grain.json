@@ -1,0 +1,37 @@
+{
+  "rollups": [
+    {
+      "sourceID": "orders__rollup__category__2cda9e9e@<root>/pa/m.malloy.preaggregate.malloy",
+      "name": "orders__rollup__category__2cda9e9e",
+      "base": "orders",
+      "grain": [
+        "category"
+      ],
+      "measures": [
+        "total"
+      ],
+      "storage": "lake",
+      "address": "a1a4e991365d08ea13d02c8d599833b8c060bdde831f77227a823f930941d81e",
+      "key": "a1a4e991365d08ea13d02c8d599833b8c060bdde831f77227a823f930941d81e",
+      "table": "pa__m__orders_by_category__pd1e44407"
+    },
+    {
+      "sourceID": "orders__rollup__category__825331db@<root>/pa/m.malloy.preaggregate.malloy",
+      "name": "orders__rollup__category__825331db",
+      "base": "orders",
+      "grain": [
+        "category"
+      ],
+      "measures": [
+        "n"
+      ],
+      "storage": "other",
+      "address": "dd947d221f937598c1a8e3ae829cd4ccb9204ba56b6a257c6c4d76c6b3f0fed9",
+      "key": "dd947d221f937598c1a8e3ae829cd4ccb9204ba56b6a257c6c4d76c6b3f0fed9",
+      "table": "pa__m__orders_by_category__pe6148972"
+    }
+  ],
+  "refused": [],
+  "gate": [],
+  "findings": []
+}

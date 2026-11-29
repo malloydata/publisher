@@ -257,7 +257,8 @@ is owner } ` compiles — there is once again a field named `org_id` for the gat
 > like this one, a plain author `where:`, or a join's own filter) still binds to the same field the
 > declaring source named, not merely to a field with the same name. A rename that swaps in a
 > different column under the gated name fails that check and is refused with the same 403 the gate
-> itself uses, rather than served filtered on the wrong values.
+> itself uses, rather than served filtered on the wrong values. The check holds whatever
+> `#(authorize)` lock the source declares or inherits.
 
 > **Know this: a time-based gate is evaluated in the query's time zone.** In
 > `#(access_filter) dday = $ON_DAY`, where `dday is ts.day`, Malloy computes `ts.day` and the grafted
@@ -289,9 +290,9 @@ its rows are read FROM; the gate itself keeps running live, on every query, exac
 above — a materialized entry point is not served frozen with respect to who may see what. What can go
 stale between rebuilds is the row DATA the gate filters on: a row whose access decision changed (say,
 it changed owner) keeps serving to its former owner until the source rebuilds. See
-[materialization.md](materialization.md#the-freshness-contract-for-a-gated-database-persist-source)
-for the full contract and how to bound that staleness. The same bar admits the source on every tier,
-with `PUBLISHER_MATERIALIZE_GATED_SOURCES` off: a `#@ persist` or a `#(materialize)`, database or
+[materialization.md](materialization.md#the-freshness-contract-for-a-gated-database-table)
+for the full contract and how to bound that staleness. The same bar admits the source on every tier:
+a `#@ persist` or a `#(materialize)`, database or
 `storage=`, whose own gate is a row filter, an `#(authorize)` lock (its own or one it inherits from a
 source it derives from or extends), or both. Its table holds every caller's rows, and the gate is grafted and proven
 on each read through Publisher, exactly as on live. A database table stays in the author's warehouse;
@@ -302,9 +303,9 @@ through a join, and a gate over a source whose build would substitute a given st
 tier. A v1 `#@ preaggregate` rollup over a gated source is never read past a gate, and a `storage=`
 rollup over one waits for that review.
 
-**Database `#(rollup)` rollups.** With `PUBLISHER_MATERIALIZE` (on by default) and
-`PUBLISHER_MATERIALIZE_GATED_SOURCES` on, a materialization v2 `#(rollup)` rollup over a gated
-source is built in the source's own warehouse and read past the gate, the same way: the queried source
+**Database `#(rollup)` rollups.** A materialization v2 `#(rollup)` rollup over a source whose every
+gate is its own (or a lock that reads no row field) is built in the source's own warehouse and read
+past the gate, the same way: the queried source
 is redeclared over the rollup with its own gates and keeps its identity, so this section's rules hold
 on it unchanged — the gate is grafted onto it per request, proven bound to the source's own field, and
 a gate that cannot be grafted denies. It is built only when every field the gate reads is one of the
@@ -313,7 +314,7 @@ read only when the gates on the rollup equal the live entry point's; otherwise t
 or the query is answered live. One table holds every caller's groups, filtered per caller at read, so the
 staleness contract above applies to it as to any database table. A rollup in a `storage=` destination
 is built and read on the same terms, when every column the gate reads is stored exactly and compared
-as its source compares it; a v1 `#@ preaggregate` rollup is never read past a gate. See [preaggregation.md](preaggregation.md#rollup-materialization-v2-behind-publisher_materialize).
+as its source compares it; a v1 `#@ preaggregate` rollup is never read past a gate. See [preaggregation.md](preaggregation.md#rollup-materialization-v2).
 
 Declare the gate the same way as on any other source — directly above the `source:` line, whether or
 not that line is also tagged `#@ persist`:
@@ -664,6 +665,7 @@ Validation covers only the entry points in the model being loaded. `compileMallo
 ### Error contract & redaction
 
 - **Runtime 403** names only the source — `{"code":403,"message":"Access denied for source \"orders\"."}` — never the gate expression. Gate logic is not leaked to (potentially untrusted) query callers.
+- **An inherited `where:` that cannot be verified is a different 403.** When the request-time binding check cannot show that a `where:` a source inherits still reads the fields it was written against (a field it reads is defined again on the way, by `rename:`, `except:` or a new definition, or the check cannot follow it), the answer is a 403 with `reason: INHERITED_FILTER_UNVERIFIED`, not `ACCESS_DENIED`. The same holds for an inherited `#(access_filter)` whose condition the model's own `rename:`, `except:` or redefinition moved, once the caller has supplied every given it reads (the message then says "a row-level access filter", and the info line is `Inherited access filter could not be verified; denying`); a caller missing a given, a lock that refuses the caller, and a rebind in the caller's own query text still answer `ACCESS_DENIED`. Its message names the queried source and a reason class (`redefined_field`, `unrecorded_join`, `unresolved_declaration`, `resolution_bound`, or `check_failed` when the check itself failed unexpectedly), and says it is not a permission rule. It never names the filter or the file. The server logs one info line, `Inherited where: could not be verified; denying`, naming the model, source, filter text, declaring source and file, and `publisher_inherited_filter_unverified_total{reason}` counts it.
 - **Model-load 424** _keeps_ the gate's expression text in its message — it is author-facing at package load and you need it to fix a malformed gate.
 - **Each reported list is the author's expression, whether declared on the source itself or carried in from elsewhere** — a base it extends, a query-source base, a composite member. It is not one element per source: gates are flattened into a single array, so a query source over a composite reports the same authored gate twice (once from its base, once from the resolved member). Elements from different declaring sources are AND-ed at enforcement time even though the array does not show that. Use the field to decide _that_ a source is gated; do not recompute the access decision from it.
 - **Introspection is not redacted, and shows inherited gates too.** A source's `authorize` and `accessFilter` lists in the API report the expressions gating it, including ones it inherits from a base in another file that is not itself listed. That is deliberate — a list that omitted the inherited case would report a locked source as unrestricted, which is the more dangerous error — but it means gate logic is readable by anyone who can list sources. Same trust assumption as the rest of this page: keep the API behind the trusted tier.

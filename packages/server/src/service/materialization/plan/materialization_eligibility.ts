@@ -41,6 +41,7 @@ import {
    declaresEmptyStorage,
    deriveAnnotationFields,
    deriveColumns,
+   unboundParameterNamesOf,
 } from "./persist_source_fields";
 import {
    isPersistedResultSourceID,
@@ -129,7 +130,7 @@ export function assertMaterializationEligible(
    // Fail closed: an unreadable parameter surface is a refusal.
    let unbound: string[];
    try {
-      unbound = unboundParameterNames(persistSource);
+      unbound = unboundParameterNamesOf(sourceDefOf(persistSource));
    } catch (err) {
       throw new MaterializationEligibilityError({
          reason: "free_parameter",
@@ -346,9 +347,7 @@ function assertNoInheritedGivenWhere(
  * else with a gate fails closed, since this pass cannot prove the artifact
  * matches what a live query enforces.
  *
- * This gate is also the ONLY authorize check on pre-aggregation: rollups are
- * synthesized as database `#@ persist` sources and no `preaggregation_*`
- * module is authorize-aware. A rollup groups across the gated column, so the
+ * A rollup groups across the gated column, so the
  * relaxation never applies to `origin === "rollup"` (pinned by the
  * rollup-shaped test in this module's spec). Do not narrow this gate without
  * accounting for that.
@@ -590,41 +589,6 @@ function assertDatabaseTablePlaceable(
               `dataset-qualified name= (\`dataset.table\`), or build it ` +
               `into a storage destination with storage=.`,
    });
-}
-
-/**
- * Names of the source's declared parameters with no bound value (`value` null).
- * Fail-closed: a parameter is unbound unless demonstrably bound, and an
- * unexpected shape throws (the caller refuses). A missing `parameters` field is
- * normal, so a renamed field is the one drift this misses; the real-compiler
- * eligibility spec pins that shape.
- */
-function unboundParameterNames(persistSource: PersistSource): string[] {
-   const def = sourceDefOf(persistSource) as unknown;
-   if (def === null || typeof def !== "object") {
-      throw new Error("compiled source definition is not readable");
-   }
-   const parameters = (def as { parameters?: unknown }).parameters;
-   if (parameters === undefined || parameters === null) return [];
-   if (typeof parameters !== "object" || Array.isArray(parameters)) {
-      throw new Error(
-         `compiled source 'parameters' has an unexpected shape (${
-            Array.isArray(parameters) ? "array" : typeof parameters
-         })`,
-      );
-   }
-   const unbound: string[] = [];
-   for (const [name, param] of Object.entries(
-      parameters as Record<string, unknown>,
-   )) {
-      const bound =
-         param !== null &&
-         typeof param === "object" &&
-         (param as { value?: unknown }).value !== null &&
-         (param as { value?: unknown }).value !== undefined;
-      if (!bound) unbound.push(name);
-   }
-   return unbound;
 }
 
 /** Max IR depth to walk; deep enough for real sources, a hang backstop. */
@@ -874,19 +838,19 @@ function walkForAuthorizeNotes(
  * table is read (contracts at read; own-gate keeping). True only
  * when all hold:
  *
- * - the source is a `#(materialize)` source (a `materialize` table) with
- *   `materialize.enabled` on, database or `storage=`, or a v1 `#@ persist`
+ * - the source is a `#(materialize)` source (a `materialize` table),
+ *   database or `storage=`, or a `#@ persist`
  *   source asked about as `storage=` (a database one is decided by
  *   {@link assertDatabasePersistNotAuthorizeGated}); never a persisted
- *   view's or query's build, whose leg passes a gate only with
- *   `materialize.gatedSources`. Its table is read past a gate only through
+ *   view's or query's build, whose leg passes no gate while gated
+ *   sources stay off. Its table is read past a gate only through
  *   the served copy, which keeps the author's gates; the router keeps every
  *   other stored shape away from a gated entry point;
  * - its gate is the entry point's own and classifies `row_level` against the
  *   author's model (the table's `gate`), an attributed row filter or lock
  *   with no row filter inherited from a source it extends: the bar the
  *   database tier sets. Under own-gate keeping this holds on both tiers with
- *   `materialize.gatedSources` off, by maintainer decision ahead of the
+ *   gated sources off, by maintainer decision ahead of the
  *   question-14 review; the managed tier then holds the gated source's
  *   columns, every caller's rows.
  *
@@ -997,6 +961,51 @@ function inheritedRowFilterRefusal(
    );
 }
 
+/**
+ * Refuse a `storage=` table admitted at read but for a row filter it
+ * inherits: say so, rather than the generic gate refusal. The build's storage
+ * gate ({@link assertTierEligible}) runs it.
+ *
+ * Not for a rollup. A rollup's table always derives from its base, so its own
+ * gate outcome reads the base's gate as inherited whatever the base declares;
+ * its admission is decided at the base instead ({@link gateEnforcedAtRead}
+ * asks `rollupGateEnforcedAtRead`, from the base's proven gates), and
+ * `govern()` grafts and re-proves the base's gates on the rollup variant at
+ * read. Applying this check to one refused every gated base's `storage=`
+ * rollup at build while the plan listed it.
+ */
+function assertStorageRowFilterNotInherited(
+   source: PersistSource,
+   plan: TierGateInputs | undefined,
+): void {
+   const table = plan?.tables?.[source.sourceID];
+   const outcome = table?.gate;
+   if (
+      table &&
+      table.rollup === undefined &&
+      outcome?.inheritedRowFilter &&
+      gateEnforcedAtRead(
+         source.sourceID,
+         {
+            tables: {
+               ...plan?.tables,
+               [source.sourceID]: {
+                  ...table,
+                  gate: { ...outcome, inheritedRowFilter: false },
+               },
+            },
+         },
+         true,
+      )
+   ) {
+      throw new MaterializationEligibilityError({
+         // An inherited row filter is a row filter.
+         reason: "access_filter",
+         message: inheritedRowFilterRefusal(source.name, "storage"),
+      });
+   }
+}
+
 /** What {@link assertTierEligible} reads from a compiled plan. */
 export interface TierGateInputs {
    /** The planned tables, by sourceID: each one's kind, plans and gate. */
@@ -1084,33 +1093,7 @@ export function assertTierEligible(
       });
    }
    if (storage) {
-      // Admitted at read but for a row filter it inherits: say so, rather
-      // than the generic gate refusal.
-      const table = plan?.tables?.[source.sourceID];
-      const outcome = table?.gate;
-      if (
-         table &&
-         outcome?.inheritedRowFilter &&
-         gateEnforcedAtRead(
-            source.sourceID,
-            {
-               tables: {
-                  ...plan?.tables,
-                  [source.sourceID]: {
-                     ...table,
-                     gate: { ...outcome, inheritedRowFilter: false },
-                  },
-               },
-            },
-            true,
-         )
-      ) {
-         throw new MaterializationEligibilityError({
-            // An inherited row filter is a row filter.
-            reason: "access_filter",
-            message: inheritedRowFilterRefusal(source.name, "storage"),
-         });
-      }
+      assertStorageRowFilterNotInherited(source, plan);
       assertMaterializationEligible(source, annotationFields, {
          gateEnforcedAtRead: gateEnforcedAtRead(source.sourceID, plan, true),
          connectionTypes: plan?.connectionTypes,
@@ -1132,8 +1115,7 @@ export function assertTierEligible(
    // A database `#(materialize)` table is read only through the served copy
    // (never Malloy's compiler manifest), which keeps the entry point's own
    // row-level gate under own-gate keeping as v1 database does: the gate policy
-   // admits it with `materialize.enabled`, and the gated-sources switch is not
-   // needed. Every other gate is refused above (a joined, inherited or not
+   // admits it, and the gated-sources switch is not needed. Every other gate is refused above (a joined, inherited or not
    // row-level one), so this refuses a gated one only when the policy does not
    // keep it, and a table is never built that cannot be served.
    if (
@@ -1148,17 +1130,14 @@ export function assertTierEligible(
             `'#(materialize)'): it is protected by an #(authorize) or ` +
             `#(access_filter) gate, and its table is read only through the ` +
             `served copy, which keeps only the entry point's own row-level ` +
-            `gate, and only with PUBLISHER_MATERIALIZE on. The source serves ` +
-            `live. Turn that setting on, or use '#@ persist', whose database ` +
-            `table the served copy reads past the source's own row-level ` +
-            `gate under the same rule with that setting off.`,
+            `gate. The source serves live.`,
       });
    }
    // A persisted view's or query's table over a gated source is read past
-   // the gate only by its own leg, which passes a gate only with
-   // PUBLISHER_MATERIALIZE_GATED_SOURCES on (the view leg; the query leg
-   // never). Off, the table would be built and never read past the gate, so
-   // it is refused, on this tier as on `storage=`; on, it is built as before.
+   // the gate only by its own leg, which passes a gate only with gated
+   // sources on (the view leg; the query leg never), and they are off until
+   // a security review. Off, the table would be built and never read past
+   // the gate, so it is refused, on this tier as on `storage=`.
    if (
       isPersistedResultSourceID(source.sourceID) &&
       !gateSwitches().gatedSources &&
@@ -1170,10 +1149,9 @@ export function assertTierEligible(
             `'${source.name}' cannot be materialized (database): the ` +
             `source it reads is protected by an #(authorize) or ` +
             `#(access_filter) gate, and a persisted view's or query's table ` +
-            `is read past a gate only with ` +
-            `PUBLISHER_MATERIALIZE_GATED_SOURCES on, so it would be built and ` +
-            `never read. It is not built, and its queries are answered live, ` +
-            `as on 'storage='.`,
+            `is not read past a gate, so it would be built and never read. ` +
+            `It is not built, and its queries are answered live, as on ` +
+            `'storage='.`,
       });
    }
    assertBuildReadsNoCurrentTime(source, plan);
