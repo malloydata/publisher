@@ -2518,25 +2518,6 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value("d: "),
       },
    ],
-   // Retired: a set preset is accepted and ignored, never in force.
-   "retrieval.egress.preset": [
-      { name: "unset", expect: value(false) },
-      {
-         name: "the file",
-         file: { retrieval: { egress: { preset: "full" } } },
-         expect: value(true),
-      },
-      {
-         name: "PUBLISHER_RETRIEVAL_EGRESS_PRESET",
-         env: { PUBLISHER_RETRIEVAL_EGRESS_PRESET: "full" },
-         expect: value(true),
-      },
-      {
-         name: "not a preset",
-         env: { PUBLISHER_RETRIEVAL_EGRESS_PRESET: "all" },
-         expect: fails("PUBLISHER_RETRIEVAL_EGRESS_PRESET"),
-      },
-   ],
    "retrieval.dimensionValues.enabled": [
       { name: "unset", expect: value(true) },
       {

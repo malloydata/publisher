@@ -145,7 +145,6 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
       "PUBLISHER_RETRIEVAL_EMBEDDING_QUERY_PREFIX",
    "retrieval.embedding.documentPrefix":
       "PUBLISHER_RETRIEVAL_EMBEDDING_DOCUMENT_PREFIX",
-   "retrieval.egress.preset": "PUBLISHER_RETRIEVAL_EGRESS_PRESET",
    "retrieval.dimensionValues.enabled":
       "PUBLISHER_RETRIEVAL_DIMENSION_VALUES_ENABLED",
 };
@@ -467,6 +466,50 @@ describe("flags", () => {
             `"persist.collisionEnforcementEnabled" in ${path.join(dir, "publisher.config.json")} is ignored: persist.collisionEnforcementEnabled was removed, and two persist sources resolving to the same table always fail the publish and the load (see the release notes).`,
             "--materialize-gated-sources is ignored: materialize.gatedSources was removed, and it stays off until a security review: a stored table answers past a row-level gate only under its source's own gate (see the release notes).",
          ]);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("warns about the retired retrieval.egress.preset and retrieval.indexing.maxEntities, and not about a null leaf", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      const file = path.join(dir, "publisher.config.json");
+      try {
+         fs.writeFileSync(
+            file,
+            JSON.stringify({
+               retrieval: {
+                  egress: { preset: "full" },
+                  indexing: { maxEntities: 20000 },
+               },
+            }),
+         );
+         const warnings = Settings.load({
+            argv: ["--retrieval-egress-preset", "full"],
+            env: { PUBLISHER_RETRIEVAL_EGRESS_PRESET: "default" },
+            cwd: dir,
+         }).warnings.map((warning) => warning.message);
+         const egress =
+            "is ignored: retrieval.egress.preset was removed, and the #(index) tag alone decides whether a dimension's values reach the configured embedding provider and LLM; to keep them on this machine, set retrieval.dimensionValues.enabled to false (see the release notes).";
+         expect(warnings).toEqual([
+            `PUBLISHER_RETRIEVAL_EGRESS_PRESET ${egress}`,
+            `--retrieval-egress-preset ${egress}`,
+            `"retrieval.egress.preset" in ${file} ${egress}`,
+            `"retrieval.indexing.maxEntities" in ${file} is ignored: retrieval.indexing.maxEntities was removed, and the search index has no entity cap (see the release notes).`,
+         ]);
+         // The example config's unset leaves, as an older copy carries them.
+         fs.writeFileSync(
+            file,
+            JSON.stringify({
+               retrieval: {
+                  egress: { preset: null },
+                  indexing: { maxEntities: null },
+               },
+            }),
+         );
+         expect(
+            Settings.load({ argv: [], env: {}, cwd: dir }).warnings,
+         ).toEqual([]);
       } finally {
          fs.rmSync(dir, { recursive: true, force: true });
       }

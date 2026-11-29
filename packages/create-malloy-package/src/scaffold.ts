@@ -1668,7 +1668,6 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--retrieval-embedding-location",
    "--retrieval-embedding-query-prefix",
    "--retrieval-embedding-document-prefix",
-   "--retrieval-egress-preset",
    "--mcp-app-origin",
    "--duckdb-threads",
    "--workload-log-store",

@@ -241,9 +241,6 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       getRetrievalConfig(context.serverRoot)?.embedding?.queryPrefix ?? "",
    "retrieval.embedding.documentPrefix": (context) =>
       getRetrievalConfig(context.serverRoot)?.embedding?.documentPrefix ?? "",
-   // Retired: the one effect left is that a set preset is ignored, with a warning.
-   "retrieval.egress.preset": (context) =>
-      inForce(context, () => loadedRetrievalConfig()?.egressIgnored === true),
    "retrieval.dimensionValues.enabled": (context) =>
       inForce(context, () => getDimensionValueSettings().enabled),
    "retrieval.dimensionValues.givens": (context) =>

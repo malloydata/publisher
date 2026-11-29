@@ -316,11 +316,6 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
             `Fix: set LLM_API_KEY in the server's environment.`,
       );
    }
-   if (retrievalConfig?.indexing?.maxEntities !== undefined) {
-      logger.warn(
-         "retrieval.indexing.maxEntities in publisher.config.json no longer does anything: the search index has no entity cap. Fix: remove the key.",
-      );
-   }
    const memoryGovernorConfig = getMemoryGovernorConfig();
    const memoryGovernor = memoryGovernorConfig
       ? new PackageMemoryGovernor(memoryGovernorConfig)

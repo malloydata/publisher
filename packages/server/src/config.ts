@@ -29,7 +29,6 @@ import type {
    ProviderName,
 } from "./retrieval/llm/types";
 import {
-   DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES,
    loadedRetrievalConfig,
    parseRetrievalConfig,
    type RetrievalConfig,
@@ -40,7 +39,6 @@ import {
 // Re-exported: callers import these from here.
 export {
    DEFAULT_EMBEDDING_MIN_SIMILARITY,
-   DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES,
    parseRetrievalConfig,
    type RetrievalConfig,
 };
@@ -1206,33 +1204,6 @@ export const getModelPageMode = (): ModelPageMode => settings.get("modelPage");
  */
 export const getVersionPromotionMode = (): VersionPromotionMode =>
    settings.get("versionPromotion");
-
-/**
- * The entity cap for the semantic index: `retrieval.indexing.maxEntities`
- * from publisher.config.json, or {@link DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES}.
- * Read once at startup. Throws, with the fix, on an invalid value; a config
- * file that cannot be read or parsed gives the default.
- */
-export const getSemanticIndexMaxEntities = (serverRoot: string): number => {
-   try {
-      return (
-         getPublisherConfig(serverRoot).retrieval?.indexing?.maxEntities ??
-         DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES
-      );
-   } catch (error) {
-      // An unparseable file is reported where the config is used (/status
-      // names it). This runs at module load, before /status exists, so
-      // throwing would kill the process unexplained. An invalid `retrieval`
-      // value still throws.
-      if (
-         error instanceof Error &&
-         error.message.startsWith("Failed to parse ")
-      ) {
-         return DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES;
-      }
-      throw error;
-   }
-};
 
 /** The `retrieval` block's leaves that the block's parser reads; not its secrets. */
 const RETRIEVAL_LEAVES = REGISTRY.filter(

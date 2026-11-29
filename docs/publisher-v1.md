@@ -1208,7 +1208,7 @@ Malloy still parses each of these, and without the refusal the package would loa
 
 ### The configuration
 
-Every deprecated variable and flag name the registry lists as an alias (the mapping in [Appendix C](#appendix-c-the-configuration-registry-and-mapping): `MCP_PORT`, `SERVER_ROOT`, `LOG_LEVEL`, the `EMBEDDING_*` and `LLM_*` variables, `--mcp_port`, `PUBLISHER_WATCH`, `INITIALIZE_STORAGE`, `DISABLE_RESPONSE_LOGGING`, `--no-mcp-config`, and the rest), `frozenConfig` for `resources.readOnly`, the inert `retrieval.indexing.maxEntities`, and the `environments` block of `publisher.config.json`. From 1.0.0 a setting has exactly one key, one variable and one flag, beside the short flags the design keeps (`--init`, `--watch-env`), and the release notes carry the mapping table once more. An old flag or file key then fails startup as an unknown one; an old variable is ignored, with a startup warning naming its replacement ([D3](#d3-the-aliases-go-100)).
+Every deprecated variable and flag name the registry lists as an alias (the mapping in [Appendix C](#appendix-c-the-configuration-registry-and-mapping): `MCP_PORT`, `SERVER_ROOT`, `LOG_LEVEL`, the `EMBEDDING_*` and `LLM_*` variables, `--mcp_port`, `PUBLISHER_WATCH`, `INITIALIZE_STORAGE`, `DISABLE_RESPONSE_LOGGING`, `--no-mcp-config`, and the rest), `frozenConfig` for `resources.readOnly`, and the `environments` block of `publisher.config.json`. From 1.0.0 a setting has exactly one key, one variable and one flag, beside the short flags the design keeps (`--init`, `--watch-env`), and the release notes carry the mapping table once more. An old flag or file key then fails startup as an unknown one; an old variable is ignored, with a startup warning naming its replacement ([D3](#d3-the-aliases-go-100)).
 
 ## 6. Decisions
 
@@ -1916,8 +1916,11 @@ The block keeps its shape. Its scalar leaves gain a variable and a flag, and the
 | `LLM_API_KEY` | `retrieval.llm.apiKey` (secret) | `PUBLISHER_RETRIEVAL_LLM_API_KEY` |
 
 The other `retrieval` keys (`llm.provider`, `llm.model`, …, `dimensionValues.enabled`)
-keep their file paths and gain derived variables and flags. `egress.preset` keeps its names but is
-no longer read: setting it logs a startup warning. `indexing.maxEntities` gets no derived name: it does nothing since [#1469](https://github.com/malloydata/publisher/pull/1469) (the search index has no entity cap; the server warns when it is set), so it goes with the other deprecated keys at 1.0.0.
+keep their file paths and gain derived variables and flags. `egress.preset` (unread since
+[#1908](https://github.com/malloydata/publisher/pull/1908)) and `indexing.maxEntities` (unread since
+[#1469](https://github.com/malloydata/publisher/pull/1469): the search index has no entity cap) are
+removed settings: each name a deployment may still set is listed in `settings/registry/retired.ts`,
+and setting one logs a startup warning rather than failing.
 
 #### Settings added since the design was written
 

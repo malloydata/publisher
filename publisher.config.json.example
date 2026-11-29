@@ -126,9 +126,6 @@
       "minSimilarity": null,
       "connectionSchemaIndexingEnabled": null
     },
-    "egress": {
-      "preset": null
-    },
     "dimensionValues": {
       "enabled": null,
       "givens": null

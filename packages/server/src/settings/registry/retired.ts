@@ -59,6 +59,22 @@ export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
       file: "materialize.gatedSources",
       now: "it stays off until a security review: a stored table answers past a row-level gate only under its source's own gate",
    },
+   {
+      key: "retrieval.egress.preset",
+      env: ["PUBLISHER_RETRIEVAL_EGRESS_PRESET"],
+      flags: ["--retrieval-egress-preset"],
+      takesValue: true,
+      file: "retrieval.egress.preset",
+      now: "the #(index) tag alone decides whether a dimension's values reach the configured embedding provider and LLM; to keep them on this machine, set retrieval.dimensionValues.enabled to false",
+   },
+   {
+      // Never had a variable or a flag.
+      key: "retrieval.indexing.maxEntities",
+      env: [],
+      flags: [],
+      file: "retrieval.indexing.maxEntities",
+      now: "the search index has no entity cap",
+   },
 ];
 
 /** The warning for one name of a retired setting that is still set. */

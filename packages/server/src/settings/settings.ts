@@ -507,7 +507,8 @@ class Loader {
             }
             node = (node as Record<string, unknown>)[part];
          }
-         return true;
+         // Null in the file is unset, as for every setting.
+         return node !== null;
       };
       for (const retired of RETIRED_SETTINGS) {
          const names = [

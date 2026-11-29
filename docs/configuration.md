@@ -185,7 +185,6 @@ and this table is generated from it. The names are today's; the configuration de
 | `retrieval.embedding.location` | `PUBLISHER_RETRIEVAL_EMBEDDING_LOCATION` | `--retrieval-embedding-location <value>` |  | _unset_ | Google Cloud region of a vertex embedding model. |
 | `retrieval.embedding.queryPrefix` | `PUBLISHER_RETRIEVAL_EMBEDDING_QUERY_PREFIX` | `--retrieval-embedding-query-prefix <value>` |  | empty | Text put before a search query, as written (spaces included). |
 | `retrieval.embedding.documentPrefix` | `PUBLISHER_RETRIEVAL_EMBEDDING_DOCUMENT_PREFIX` | `--retrieval-embedding-document-prefix <value>` |  | empty | Text put before indexed text, as written; a change re-embeds every package. |
-| `retrieval.egress.preset` | `PUBLISHER_RETRIEVAL_EGRESS_PRESET` | `--retrieval-egress-preset <value>` |  | _ignored_ | Retired. An earlier release sent `#(index)` values to the embedding provider and the LLM only under `full`. Now the `#(index)` tag decides, as it does on a hosted index. To keep values on the machine, leave `EMBEDDING_API_KEY` unset, set `retrieval.fcj.valueEmbeddings` to `false` in the package's `publisher.json`, or set `retrieval.dimensionValues.enabled` to `false`. Access predicates (`#(access_filter)`, `#(authorize)`) never leave. |
 | `retrieval.dimensionValues.enabled` | `PUBLISHER_RETRIEVAL_DIMENSION_VALUES_ENABLED` | `--retrieval-dimension-values-enabled`, `--no-retrieval-dimension-values-enabled` |  | `true` | Value search: off reads no #(index) value and answers a dimensional_value target with "No index". |
 | `retrieval.embedding.apiKey` | `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY` |  | `EMBEDDING_API_KEY` | _unset_ | Turns on embedding closeness in `get_context`'s search, and embedding ranking in `search_database_schema` (see below). Sent as a bearer token to the embedding endpoint. Unset: `get_context` ranks by keyword and stored values only. Must be set explicitly; an ambient `OPENAI_API_KEY` is deliberately not read. See "How get_context searches" below. |
 | `retrieval.embedding.model` | `PUBLISHER_RETRIEVAL_EMBEDDING_MODEL` | `--retrieval-embedding-model <value>` | `EMBEDDING_MODEL` | `text-embedding-3-small` for OpenAI | Embedding model name sent to the endpoint. Precedence is the same as for every setting: a flag, then a variable, then `retrieval.embedding.model` in `publisher.config.json`. |
@@ -368,8 +367,8 @@ What to know before turning it on:
   are `0`: the engine keeps no per-entity index to count. Poll until `ready` before measuring retrieval
   quality. After a restart every package reads `indexing` until its turn in the queue has checked its
   stored vectors, which is quick when nothing changed.
-- What was removed with the earlier search: `retrieval.indexing.maxEntities` no longer does anything (the
-  server logs a warning if it is set), `EMBEDDING_MIN_SIMILARITY` now applies to `search_database_schema`
+- What was removed with the earlier search: `retrieval.indexing.maxEntities` was removed (the server
+  logs a warning if it is still set, and starts), `EMBEDDING_MIN_SIMILARITY` now applies to `search_database_schema`
   only, and a response no longer carries `below_cutoff_count` or `total_entities`. The engine has no
   similarity floor: it returns the best candidates and lets the judge decide, and a target nothing
   answers is named in `unresolved_targets`.
@@ -447,8 +446,9 @@ answers without the judge, the index-time questions and the source summaries.
 was expected and a fix, for example `Invalid retrieval.llm.provider: expected one of openai,
 openai-compatible, ollama, anthropic, google, vertex, got "cohere". Fix: ...`. Inside `llm`,
 `embedding` and `dimensionValues`, and at the top of the `retrieval` block, an unknown key is an
-error that lists the valid ones, so a typo stops the server instead of being ignored. The one exception is
-`egress`, which an earlier release read: it loads, does nothing, and logs a warning at startup.
+error that lists the valid ones, so a typo stops the server instead of being ignored. The exceptions are
+`indexing` and `egress`, whose only settings (`indexing.maxEntities`, `egress.preset`) were removed: either
+block loads, is not read, and a key still set in it logs a warning at startup.
 
 **Providers.** Each provider is called directly over HTTPS, with no vendor SDK. Failed calls retry
 the same way for every provider: a 429, 408, 5xx or timeout is retried up to five times with
