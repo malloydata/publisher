@@ -1099,8 +1099,10 @@ None is treated as breaking.
 9. For one release window, the bind accepts a manifest entry whose named source is absent from the
    plan when a persist-leg source holds the entry's address (D4). This is a temporary relaxation of
    #1713's same-name check, deleted once every cell has replanned.
-10. `#@ preaggregate` is a deprecated synonym of `#(rollup)`: it is read by the rollup leg, plans
-    the same rollups, and does not fail the load. It warns with `deprecated-preaggregate-annotation`
+10. `#@ preaggregate` is a deprecated synonym of `#(rollup)`: it is read by the rollup leg, and
+    plans, refuses and loads exactly as the `#(rollup)` line it rewrites to, keeping none of the
+    four rules v1 applied to the spelling alone (decided 2026-11-28; plan-diff class
+    `E11_preaggregate_judged_as_rollup`). It warns with `deprecated-preaggregate-annotation`
     and the signed-off message text (D8, revised). `#(preaggregate)` stays a synonym under the same
     code, with its "one release" wording replaced (signed off).
 11. `materialize.enabled` loses its off position (D9).

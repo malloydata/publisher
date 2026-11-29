@@ -576,16 +576,18 @@ Each `#@ preaggregate` line is read as the `#(rollup)` line it means (`grain="a,
 `grain=["a", "b"]`, and `#@ -preaggregate` clearing the lines above it on that measure), by
 `#(rollup)`'s own reader, so the two share one key set, one set of grain and measure rules, and
 one set of codes and messages; moving a line to `#(rollup)` plans the same rollup and builds the
-same table. Four rules stay with the `#@ preaggregate` spelling, which `#(rollup)` relaxes:
+same table. No rule is kept for the `#@ preaggregate` spelling alone: a line plans, refuses and
+fails the load exactly as its `#(rollup)` line does. Four rules releases before this one applied
+to `#@ preaggregate` only are gone, so a package that hit one may now load or build differently:
 
-- a grain that reaches through a join (`grain="customer.region"`) fails the load
-  (`rollup-unknown-grain`); a `#(rollup)` grain may name a one-hop join path;
-- measures at one grain that place it in different destinations or containers fail the load
-  (`rollup-invalid`); `#(rollup)` builds one table per placement;
-- a `storage=` destination with a quote or backslash fails the load (`rollup-invalid`);
-- a source with a fan-out join (`join_many`, `join_cross`) has its `#@ preaggregate` rollups
-  refused alone (`rollup-not-built`, reason `join_not_in_grain`), and their measures answered
-  live; `#(rollup)` refuses only a measure that aggregates through the fan-out join.
+- a grain that reaches through a join (`grain="customer.region"`) no longer fails the load: like
+  a `#(rollup)` grain, it may name a one-hop join path;
+- measures at one grain that place it in different destinations or containers no longer fail the
+  load: each placement is its own table, as under `#(rollup)`;
+- a `storage=` destination with a quote or backslash no longer fails the load;
+- a source with a fan-out join (`join_many`, `join_cross`) no longer has every `#@ preaggregate`
+  rollup refused: only a measure that aggregates through the fan-out join is, as under
+  `#(rollup)`, and the rest are built.
 
 [preaggregation.md](preaggregation.md#rollup-materialization-v2)
 has the full list.
