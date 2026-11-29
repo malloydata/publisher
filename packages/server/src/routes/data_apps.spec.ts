@@ -80,7 +80,8 @@ describe("stripNonTagText", () => {
          it(`is fast on ${name}`, () => {
             const started = performance.now();
             stripNonTagText(html);
-            expect(performance.now() - started).toBeLessThan(50);
+            // A bound a slow or loaded runner cannot trip; a quadratic scan takes minutes.
+            expect(performance.now() - started).toBeLessThan(1000);
          });
       }
    });

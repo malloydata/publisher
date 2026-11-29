@@ -26,7 +26,11 @@ import { pathToFileURL } from "url";
 import type { PackageLookup } from "../service/environment_ports";
 import { versionRefOf } from "../route_params";
 import { LATEST_VERSION_ALIAS } from "../service/versions/version_service";
-import { injectAfterDoctype, MAX_INJECTABLE_HTML_BYTES } from "./html_inject";
+import {
+   injectionOffset,
+   MAX_INJECTABLE_HTML_BYTES,
+   openTagEnd,
+} from "./html_inject";
 import { apiRoute } from "./json_route";
 import {
    PAGE_CONTEXT_HEADER,
@@ -49,11 +53,14 @@ export const DATA_APPS_ROUTE =
 // prefix and never falls through to the SPA, which would mask 404s.
 //
 // The short URL and `/versions/latest/public/<file>` serve the latest version
-// directly, never redirected, and revalidate on every load (`Cache-Control:
-// no-cache`), so a bookmark keeps following latest. HTML is served with a page
-// context spliced in (see page_context.ts) whose `versionId` names the version
-// served, which pins the page's queries; every other file is sent as it is. Only
-// an explicit `?versionId=` on the short URL is redirected, to
+// directly, never redirected, so a bookmark keeps following latest. Every
+// response, versioned or not, is `Cache-Control: private, no-cache` with a
+// validator: a deleted version's id can be published again with other content,
+// so nothing may be reused without revalidating. HTML loaded as a document or
+// frame is served with a page context spliced in (see page_context.ts) whose
+// `versionId` names the version served, which pins the page's queries; every
+// other file, and HTML fetched by script, is sent as it is. Only an explicit
+// `?versionId=` on the short URL is redirected, to
 // `/environments/<env>/packages/<pkg>/versions/<id>/public/<file>`, so the
 // page's relative asset URLs resolve to that version too.
 //
@@ -92,7 +99,19 @@ function sendNotFound(res: express.Response): void {
 }
 
 // Bump when what an HTML response is built from changes, so a cached 304 never outlives the old rules.
-const ETAG_FORMAT = 1;
+const ETAG_FORMAT = 2;
+
+// `Sec-Fetch-Dest` says what a page is for: a document or frame gets the page context, anything else
+// (`fetch("./card.html")` says `empty`) is a file read and is sent as it is. Absent is treated as a document.
+const FETCH_DEST_HEADER = "Sec-Fetch-Dest";
+const PAGE_DESTINATIONS = new Set(["document", "iframe", "frame"]);
+
+const NO_CACHE = "private, no-cache";
+
+function isPageDestination(req: express.Request): boolean {
+   const dest = req.get(FETCH_DEST_HEADER);
+   return dest === undefined || PAGE_DESTINATIONS.has(dest);
+}
 
 const isHtmlFile = (file: string) => /\.html?$/i.test(file);
 
@@ -118,13 +137,14 @@ function containedSubPath(raw: string): string {
 
 /** The versioned static URL of `subPath` (from `containedSubPath`) under `public/`. */
 function versionedPublicUrl(
-   req: express.Request,
+   environmentName: string,
+   packageName: string,
    versionId: string,
    subPath: string,
 ): string {
    return (
-      `/environments/${encodeURIComponent(req.params.environmentName)}` +
-      `/packages/${encodeURIComponent(req.params.packageName)}` +
+      `/environments/${encodeURIComponent(environmentName)}` +
+      `/packages/${encodeURIComponent(packageName)}` +
       `/versions/${encodeURIComponent(versionId)}/public/` +
       subPath.split("/").map(encodeURIComponent).join("/")
    );
@@ -227,8 +247,6 @@ async function serveFromPackage(
       // The framing policy comes from `frameAncestorsMiddleware`, not here.
       res.setHeader("X-Content-Type-Options", "nosniff");
       const versionId = pkg.getVersionId() ?? null;
-      const floating =
-         versionInPath === undefined || versionInPath === LATEST_VERSION_ALIAS;
       if (isHtmlFile(realFullPath)) {
          const stat = await fsp.stat(realFullPath).catch(() => undefined);
          // A dotfile is not served, as `sendFile` does for any other type.
@@ -241,13 +259,19 @@ async function serveFromPackage(
                302,
                withRequestQuery(
                   req,
-                  versionedPublicUrl(req, staticVersionId, subPath),
+                  versionedPublicUrl(
+                     req.params.environmentName,
+                     req.params.packageName,
+                     staticVersionId,
+                     subPath,
+                  ),
                   "versionId",
                ),
             );
             return;
          }
-         if (stat.size <= MAX_INJECTABLE_HTML_BYTES) {
+         res.vary(FETCH_DEST_HEADER);
+         if (stat.size <= MAX_INJECTABLE_HTML_BYTES && isPageDestination(req)) {
             await sendHtmlWithContext(
                deps,
                req,
@@ -259,8 +283,8 @@ async function serveFromPackage(
             return;
          }
       }
-      // `sendFile` leaves a header already set, so a floating URL never gets a cacheable default.
-      if (floating) res.setHeader("Cache-Control", "no-cache");
+      // `sendFile` leaves a header already set, so it never gets its cacheable default.
+      res.setHeader("Cache-Control", NO_CACHE);
       res.sendFile(realFullPath, (err) => {
          if (err) sendNotFound(res);
       });
@@ -276,13 +300,14 @@ async function serveFromPackage(
 }
 
 /**
- * An HTML page with its context spliced in. Sent with `res.send` so Express
- * answers HEAD itself; a range request gets the whole page, because byte
- * offsets into a rewritten body would mean nothing. The ETag is weak because a
- * gzip proxy strips strong ones, and is derived from the file's stat and the
- * context alone, so a conditional request that matches costs one `stat`: no
- * read, no scan. The page is revalidated every time because the context it
- * carries can differ per request under `trustPageContextHeader`.
+ * An HTML page with its context spliced in, written as the file's head, the
+ * snippet and its tail, so the page is never copied into one buffer. A range
+ * request gets the whole page, because byte offsets into a rewritten body would
+ * mean nothing. The ETag is weak because a gzip proxy strips strong ones, and is
+ * derived from the file's stat and the context alone, so a conditional request
+ * that matches costs one `stat`: no read, no scan. The page is revalidated every
+ * time because the context it carries can differ per request under
+ * `trustPageContextHeader`.
  */
 async function sendHtmlWithContext(
    deps: StaticFileDeps,
@@ -320,7 +345,7 @@ async function sendHtmlWithContext(
          .update(`${ETAG_FORMAT}:${stat.size}:${stat.mtimeMs}:${snippet}`)
          .digest("hex")}"`,
    );
-   res.setHeader("Cache-Control", "no-cache");
+   res.setHeader("Cache-Control", NO_CACHE);
    res.type(path.extname(file));
    if (req.fresh) {
       res.status(304).end();
@@ -331,7 +356,17 @@ async function sendHtmlWithContext(
       res.removeHeader("ETag");
       return sendNotFound(res);
    }
-   res.send(injectAfterDoctype(bytes, snippet) ?? bytes);
+   const at = injectionOffset(bytes);
+   if (at === undefined) {
+      res.send(bytes);
+      return;
+   }
+   const snippetBytes = Buffer.from(snippet, "latin1");
+   res.setHeader("Content-Length", bytes.length + snippetBytes.length);
+   // Node drops the body of a HEAD response, so the writes need no method check.
+   res.write(bytes.subarray(0, at));
+   res.write(snippetBytes);
+   res.end(bytes.subarray(at));
 }
 
 /**
@@ -433,7 +468,12 @@ export function registerDataAppStaticRoutes(
          308,
          withRequestQuery(
             req,
-            versionedPublicUrl(req, req.params.versionId, ""),
+            versionedPublicUrl(
+               req.params.environmentName,
+               req.params.packageName,
+               req.params.versionId,
+               "",
+            ),
          ),
       );
    });
@@ -513,9 +553,6 @@ const RAW_TEXT_CLOSE = new Map(
    ]),
 );
 
-/** How far an open tag is followed to its closing `>`, quoted attribute values included. */
-const MAX_TAG_BYTES = 2048;
-
 /**
  * Where the text that is not markup, starting at the `<` at `at`, ends: an HTML
  * comment, or a script, style, title, textarea, noscript, noembed, noframes,
@@ -537,33 +574,6 @@ function nonTagTextEnd(text: string, at: number): number | undefined {
    closer.lastIndex = at + open[0].length;
    const close = closer.exec(text);
    return close ? close.index + close[0].length : text.length;
-}
-
-/**
- * Where the open tag at the `<` at `at` ends, with quoted attribute values
- * honored (one opens only right after `=`), so a `>` or `<` inside one is not
- * taken for markup. Undefined when `at` starts no tag. `closed` is false when
- * the scan gave up (no `>` or an unpaired quote within the bound): `end` is
- * then where it stopped, which a caller resumes from, so a run of such tags is
- * scanned once, not once per `<`.
- */
-function openTagEnd(
-   text: string,
-   at: number,
-): { end: number; closed: boolean } | undefined {
-   if (!/[a-z]/i.test(text[at + 1] ?? "")) return undefined;
-   const limit = Math.min(text.length, at + MAX_TAG_BYTES);
-   const span = text.slice(at + 1, limit);
-   // HTML whitespace only; `\s` would also take \v and \xA0.
-   const stop = /=[\t\n\f\r ]*(["'])|>/g;
-   // lastIndex only moves forward within the capped span, so this stays linear in it.
-   for (let m = stop.exec(span); m; m = stop.exec(span)) {
-      if (m[0] === ">") return { end: at + 1 + m.index + 1, closed: true };
-      const close = span.indexOf(m[1], stop.lastIndex);
-      if (close === -1) break;
-      stop.lastIndex = close + 1;
-   }
-   return { end: limit, closed: false };
 }
 
 // `input` without the comments and raw-text elements, where a "<meta ...>" literal is not a live tag.
@@ -711,13 +721,16 @@ async function listPackageDataApps(
                // The relative path stays the title.
             }
             out.push({
-               // A published version's page keeps opening that version after
-               // `latest` moves: the static route reads the version from the URL.
-               resource:
-                  `/environments/${environmentName}/packages/${packageName}/${rel}` +
-                  (versionId
-                     ? `?versionId=${encodeURIComponent(versionId)}`
-                     : ""),
+               // A published version's page keeps opening that version after `latest` moves, and
+               // its relative asset URLs stay inside it, because the path names the version.
+               resource: versionId
+                  ? versionedPublicUrl(
+                       environmentName,
+                       packageName,
+                       versionId,
+                       rel,
+                    )
+                  : `/environments/${environmentName}/packages/${packageName}/${rel}`,
                packageName,
                ...(versionId ? { versionId } : {}),
                path: rel,

@@ -42,6 +42,9 @@ let trustedUrl = "";
 const PAGE_HEAD = (n: number) =>
    `<!doctype html><html><head><meta charset="utf-8"><title>App v${n}</title></head>`;
 
+const pageOf = (n: number, text: string) =>
+   `${PAGE_HEAD(n)}<body>${text} v${n}<script src="app.js"></script></body></html>`;
+
 /** One package tree whose pages and assets name `n`. */
 function writePackage(
    dir: string,
@@ -50,13 +53,19 @@ function writePackage(
 ): string {
    fs.mkdirSync(path.join(dir, "public", "sub"), { recursive: true });
    fs.writeFileSync(path.join(dir, "publisher.json"), JSON.stringify(manifest));
-   const page = (text: string) =>
-      `${PAGE_HEAD(n)}<body>${text} v${n}<script src="app.js"></script></body></html>`;
+   const page = (text: string) => pageOf(n, text);
    const pub = (file: string, content: string | Buffer) =>
       fs.writeFileSync(path.join(dir, "public", file), content);
    pub("index.html", page("home"));
    pub("sub/page.html", page("sub"));
    pub("my page.html", page("spaced"));
+   pub("legacy.htm", page("htm"));
+   pub("UPPER.HTML", page("upper"));
+   // An authored head with attributes, which a script placed before it would make the parser drop.
+   pub(
+      "head-lang.html",
+      '<!doctype html>\n<html lang="en">\n<head lang="x"><title>t</title></head><body>b</body></html>',
+   );
    pub("app.js", `/* js v${n} */`);
    pub("data.txt", `text v${n}`);
    // A latin1 page: the declared charset is not UTF-8 and a byte is not ASCII.
@@ -207,7 +216,7 @@ describe("data-app page context and versioned static URLs", () => {
       const res = await fetch(versioned("1.0.0", "index.html"));
       expect(res.status).toBe(200);
       expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
-      expect(res.headers.get("cache-control")).toBe("no-cache");
+      expect(res.headers.get("cache-control")).toBe("private, no-cache");
       expect(res.headers.get("x-content-type-options")).toBe("nosniff");
       expect(res.headers.get("content-security-policy")).toBe(
          "frame-ancestors 'self'",
@@ -215,7 +224,7 @@ describe("data-app page context and versioned static URLs", () => {
       const body = await res.text();
       expect(body).toContain("home v1");
       expect(body).toContain(
-         '<!doctype html><script type="application/json" id="publisher-context">',
+         '<!doctype html><html><head><script type="application/json" id="publisher-context">',
       );
       expect(contextOf(body)).toEqual({
          v: 1,
@@ -250,10 +259,12 @@ describe("data-app page context and versioned static URLs", () => {
       );
    });
 
-   it("sends a non-HTML file as it is, with no injection and no revalidation header", async () => {
+   it("sends a non-HTML file as it is, with no injection, revalidated like a page", async () => {
       const res = await fetch(versioned("1.0.0", "data.txt"));
       expect(await res.text()).toBe("text v1");
-      expect(res.headers.get("cache-control")).not.toBe("no-cache");
+      // A deleted version's id can be published again with other content, so nothing is immutable.
+      expect(res.headers.get("cache-control")).toBe("private, no-cache");
+      expect(res.headers.get("etag")).toBeTruthy();
    });
 
    it("lets the path win over ?versionId=", async () => {
@@ -265,6 +276,109 @@ describe("data-app page context and versioned static URLs", () => {
          versioned("1.0.0", "index.html?versionId=9.9.9"),
       );
       expect(unknown.status).toBe(200);
+   });
+
+   it("injects .htm and .HTML pages as it does .html", async () => {
+      for (const [file, text] of [
+         ["legacy.htm", "htm v1"],
+         ["UPPER.HTML", "upper v1"],
+      ]) {
+         const res = await fetch(versioned("1.0.0", file));
+         expect(res.headers.get("content-type")).toBe(
+            "text/html; charset=utf-8",
+         );
+         const body = await res.text();
+         expect(body).toContain(text);
+         expect(contextOf(body).versionId).toBe("1.0.0");
+      }
+   });
+
+   it("keeps an authored <head>'s attributes, with the context inside the head", async () => {
+      const body = await (
+         await fetch(versioned("1.0.0", "head-lang.html"))
+      ).text();
+      expect(body).toStartWith(
+         '<!doctype html>\n<html lang="en">\n<head lang="x"><script type="application/json" id="publisher-context">',
+      );
+   });
+
+   describe("by Sec-Fetch-Dest", () => {
+      const original = pageOf(1, "home");
+      const page = (dest?: string) =>
+         fetch(versioned("1.0.0", "index.html"), {
+            headers: dest === undefined ? {} : { "sec-fetch-dest": dest },
+         });
+
+      it("injects for a document, iframe or frame, and when the header is absent", async () => {
+         for (const dest of [undefined, "document", "iframe", "frame"]) {
+            const res = await page(dest);
+            const body = await res.text();
+            expect([dest, body.includes("publisher-context")]).toEqual([
+               dest,
+               true,
+            ]);
+         }
+      });
+
+      it("serves the file byte for byte for any other destination", async () => {
+         for (const dest of ["empty", "script", "image", "embed", "object"]) {
+            const res = await page(dest);
+            expect(res.status).toBe(200);
+            expect(res.headers.get("content-type")).toMatch(
+               /^text\/html; charset=utf-8$/i,
+            );
+            expect(await res.text()).toBe(original);
+         }
+         const bytes = Buffer.from(await (await page("empty")).arrayBuffer());
+         expect(bytes.equals(Buffer.from(original))).toBe(true);
+      });
+
+      it("says the response varies on it, and keeps the two variants' validators apart", async () => {
+         const doc = await page("document");
+         const raw = await page("empty");
+         await doc.text();
+         await raw.text();
+         for (const res of [doc, raw]) {
+            expect(res.headers.get("vary") ?? "").toContain("Sec-Fetch-Dest");
+            expect(res.headers.get("cache-control")).toBe("private, no-cache");
+         }
+         const [docTag, rawTag] = [
+            doc.headers.get("etag"),
+            raw.headers.get("etag"),
+         ];
+         expect(docTag).toBeTruthy();
+         expect(rawTag).toBeTruthy();
+         expect(docTag).not.toBe(rawTag);
+
+         // A tag from one variant never validates the other.
+         const crossed = await fetch(versioned("1.0.0", "index.html"), {
+            headers: {
+               "sec-fetch-dest": "empty",
+               "if-none-match": docTag ?? "",
+            },
+         });
+         expect(crossed.status).toBe(200);
+         expect(await crossed.text()).toBe(original);
+         const same = await fetch(versioned("1.0.0", "index.html"), {
+            headers: {
+               "sec-fetch-dest": "empty",
+               "if-none-match": rawTag ?? "",
+            },
+         });
+         expect(same.status).toBe(304);
+         expect(same.headers.get("vary") ?? "").toContain("Sec-Fetch-Dest");
+      });
+
+      it("varies the page's 304 as well", async () => {
+         const first = await page("document");
+         const etag = first.headers.get("etag") ?? "";
+         await first.text();
+         const again = await fetch(versioned("1.0.0", "index.html"), {
+            headers: { "sec-fetch-dest": "iframe", "if-none-match": etag },
+         });
+         expect(again.status).toBe(304);
+         expect(again.headers.get("vary") ?? "").toContain("Sec-Fetch-Dest");
+      });
    });
 
    it("answers a conditional request with a weak ETag and 304", async () => {
@@ -377,6 +491,11 @@ describe("data-app page context and versioned static URLs", () => {
       expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
       expect(res.headers.get("etag")).toMatch(/^W\/"/);
       expect(await res.text()).toBe("");
+      // The length is written by hand, since the page goes out in three pieces.
+      const full = await fetch(versioned("1.0.0", "index.html"));
+      expect(res.headers.get("content-length")).toBe(
+         String((await full.arrayBuffer()).byteLength),
+      );
    });
 
    it("splices into the bytes, so a page in another charset is not re-encoded", async () => {
@@ -384,7 +503,7 @@ describe("data-app page context and versioned static URLs", () => {
       const bytes = Buffer.from(await res.arrayBuffer());
       const text = bytes.toString("latin1");
       expect(text).toContain(
-         '<!doctype html><script type="application/json" id="publisher-context">',
+         '<!doctype html><html><head><script type="application/json" id="publisher-context">',
       );
       expect(bytes.includes(Buffer.from([0xe9]))).toBe(true);
       expect(bytes.toString("latin1").endsWith("café</body></html>")).toBe(
@@ -492,7 +611,7 @@ describe("data-app page context and versioned static URLs", () => {
       );
       expect(res.status).toBe(200);
       expect(res.headers.get("location")).toBeNull();
-      expect(res.headers.get("cache-control")).toBe("no-cache");
+      expect(res.headers.get("cache-control")).toBe("private, no-cache");
       const body = await res.text();
       expect(body).toContain("sub v2");
       expect(contextOf(body).versionId).toBe("2.0.0");
@@ -503,7 +622,7 @@ describe("data-app page context and versioned static URLs", () => {
       const asset = await noFollow(versioned("latest", "app.js"));
       expect(asset.status).toBe(200);
       expect(await asset.text()).toBe("/* js v2 */");
-      expect(asset.headers.get("cache-control")).toBe("no-cache");
+      expect(asset.headers.get("cache-control")).toBe("private, no-cache");
    });
 
    it("308s the slashless root to its slash form, keeping the query", async () => {
@@ -535,6 +654,13 @@ describe("data-app page context and versioned static URLs", () => {
          expect(((await res.json()) as { reason?: string }).reason).toBe(
             "VERSION_ARCHIVED",
          );
+         // The short URL's ?versionId= is refused the same way, not redirected to the dead version.
+         const shortRes = await noFollow(short("index.html?versionId=0.5.0"));
+         expect(shortRes.status).toBe(410);
+         expect(shortRes.headers.get("location")).toBeNull();
+         expect(((await shortRes.json()) as { reason?: string }).reason).toBe(
+            "VERSION_ARCHIVED",
+         );
       } finally {
          expect((await lifecycle("unarchive")).status).toBe(200);
       }
@@ -547,7 +673,7 @@ describe("data-app page context and versioned static URLs", () => {
       expect(res.status).toBe(200);
       expect(res.headers.get("location")).toBeNull();
       const cacheControl = res.headers.get("cache-control");
-      expect(cacheControl).toBe("no-cache");
+      expect(cacheControl).toBe("private, no-cache");
       expect(cacheControl).not.toContain("immutable");
       expect(res.headers.get("etag")).toStartWith('W/"');
       // The version it resolved pins the page's queries.
@@ -600,7 +726,7 @@ describe("data-app page context and versioned static URLs", () => {
       const res = await noFollow(short("app.js"));
       expect(res.status).toBe(200);
       expect(await res.text()).toBe("/* js v2 */");
-      expect(res.headers.get("cache-control")).toBe("no-cache");
+      expect(res.headers.get("cache-control")).toBe("private, no-cache");
       const pinned = await noFollow(short("app.js?versionId=1.0.0"));
       expect(await pinned.text()).toBe("/* js v1 */");
    });

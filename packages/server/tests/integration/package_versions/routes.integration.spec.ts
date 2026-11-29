@@ -421,7 +421,7 @@ describe("package-scoped routes of a versioned package", () => {
       ).json()) as Record<string, unknown>[];
       expect(apps[0]).toMatchObject({
          versionId: "1.0.0",
-         resource: `/environments/${ENV_NAME}/packages/${PKG}/index.html?versionId=1.0.0`,
+         resource: `/environments/${ENV_NAME}/packages/${PKG}/versions/1.0.0/public/index.html`,
       });
       const plainApps = (await (
          await fetch(api(`${PLAIN}/data-apps`))
