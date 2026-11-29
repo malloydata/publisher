@@ -1268,11 +1268,16 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
     * destroys the session, as `maxUses: 1` would. The read runs the
     * connection's setup SQL again on the pooled session, which already ran
     * it: harmless, as the setup only sets session settings.
+    *
+    * Any member besides `connect` and `end` is the held session's, so a
+    * later db-postgres that calls more of the client (`on`, say) reaches a
+    * real one instead of a stub. This override goes away once db-postgres's
+    * `PooledPostgresConnection` reads a `.sql()` schema through its own pool.
     */
    protected async getClient(): Promise<Client> {
       const pool = await this.getPool();
       let held: PoolClient | undefined;
-      const client = {
+      const own: Record<PropertyKey, unknown> = {
          connect: async () => {
             held = await pool.connect();
             // pg-pool drops its own listener while a session is checked out;
@@ -1280,17 +1285,21 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
             // two of the read's queries) would end the process.
             held.on("error", () => undefined);
          },
-         query: (...args: unknown[]) =>
-            (held as unknown as { query(...a: unknown[]): unknown }).query(
-               ...args,
-            ),
          end: async () => {
             held?.release(true);
             held = undefined;
          },
-         on: () => client,
       };
-      return client as unknown as Client;
+      return new Proxy(own, {
+         get: (target, prop) => {
+            if (prop in target) return target[prop];
+            // Before connect there is no session: undefined, so a call fails
+            // loudly, and `await` does not take this for a promise.
+            if (held === undefined) return undefined;
+            const value = Reflect.get(held, prop) as unknown;
+            return typeof value === "function" ? value.bind(held) : value;
+         },
+      }) as unknown as Client;
    }
 
    // The base class runs every pool checkout through withTlsHint, so this is

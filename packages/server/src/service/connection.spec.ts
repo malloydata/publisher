@@ -2387,6 +2387,9 @@ describe("connection integration tests", () => {
                   protected poolLimits() {
                      return { max: 1, connectionTimeoutMillis: 200 };
                   }
+                  schemaReadClient() {
+                     return this.getClient();
+                  }
                }
                const connection = new OneSessionShortWait({
                   name: "pg_sql_schema",
@@ -2417,6 +2420,20 @@ describe("connection integration tests", () => {
                         read.structDef as { fields: { name: string }[] }
                      ).fields.map((f) => f.name),
                   ).toEqual(["a", "b"]);
+                  expect(pool.totalCount).toBe(0);
+                  // Any other member of the read's client is the pooled
+                  // session's own, not a stub.
+                  const client = await connection.schemaReadClient();
+                  await client.connect();
+                  expect(
+                     typeof (client as unknown as { processID?: unknown })
+                        .processID,
+                  ).toBe("number");
+                  expect(client.listenerCount("error")).toBeGreaterThan(0);
+                  expect((await client.query("SELECT 1 AS one")).rows).toEqual([
+                     { one: 1 },
+                  ]);
+                  await client.end();
                   expect(pool.totalCount).toBe(0);
                   // Its one session taken: the read waits for it, and gives up
                   // as any pooled query does, rather than opening one more.
