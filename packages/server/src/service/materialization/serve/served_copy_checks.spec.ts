@@ -49,6 +49,11 @@ source: gated is duckdb.sql("""
   dimension: dday is ts.day
 }
 
+#(access_filter) region = $REGION and ts >= @2000-01-01
+source: gated_two is duckdb.sql("""
+  SELECT 'a' AS region, 1 AS id, TIMESTAMP '2026-01-01 10:00:00' AS ts
+""")
+
 source: plain is duckdb.sql("""
   SELECT 'a' AS region, 1 AS id, TIMESTAMP '2026-01-01 10:00:00' AS ts
 """)
@@ -217,7 +222,7 @@ describe("checkGateColumnsKept", () => {
       });
    });
 
-   it("declines served_copy_not_served when only some gate columns left out are zoned", async () => {
+   it("declines served_copy_not_served when a zoned column left out is one the gate does not read", async () => {
       // The gate reads only `region`; `other` is not read, so the zoned
       // `other` does not make the read all-zoned.
       const compiled = compiledWith({
@@ -231,6 +236,41 @@ describe("checkGateColumnsKept", () => {
          ),
       );
       expect(d?.code).toBe("served_copy_not_served");
+   });
+
+   it("declines served_copy_not_served when only some gate columns left out are zoned", async () => {
+      // The gate reads `region` and `ts`, both left out; only `ts` is a zoned
+      // truncation, so the read is not all-zoned.
+      const compiled = compiledWith({
+         leftOutColumns: new Map([[idOf("gated_two"), ["region", "ts"]]]),
+         zonedLeftOut: new Map([[idOf("gated_two"), new Set(["ts"])]]),
+      } as Partial<Compiled>);
+      const d = await declineOf(() =>
+         checkGateColumnsKept(
+            attemptFor(compiled, "run: gated_two -> { select: id }"),
+            [binding("gated_two")],
+         ),
+      );
+      expect({ reason: d?.reason, code: d?.code }).toEqual({
+         reason: GATE_LEFT_OUT,
+         code: "served_copy_not_served",
+      });
+   });
+
+   it("declines served_copy_time_zone when both gate columns left out are zoned", async () => {
+      const compiled = compiledWith({
+         leftOutColumns: new Map([[idOf("gated_two"), ["region", "ts"]]]),
+         zonedLeftOut: new Map([
+            [idOf("gated_two"), new Set(["region", "ts"])],
+         ]),
+      } as Partial<Compiled>);
+      const d = await declineOf(() =>
+         checkGateColumnsKept(
+            attemptFor(compiled, "run: gated_two -> { select: id }"),
+            [binding("gated_two")],
+         ),
+      );
+      expect(d?.code).toBe("served_copy_time_zone");
    });
 
    it("passes when the left-out columns are ones the gate does not read", async () => {

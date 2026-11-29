@@ -432,6 +432,8 @@ describe("bindStorageEntries", () => {
             detail: "it reads a given",
          },
       ]);
+      // Every entry names a source the plan carries: none is renamed.
+      expect(bound.renamed).toBe(0);
    });
 
    it("declines everything when the plan's eligibility is unknown", () => {

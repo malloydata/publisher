@@ -176,6 +176,11 @@ source: gated_ext is plain extend {}
       for (const [name, q, g] of CASES) {
          // Interleave: run each case twice, around the others.
          it(`${name}: as live`, async () => {
+            // The source over a gated base answers its west caller live, so
+            // the comparison below is between two answers, not two errors.
+            if (name === "over gated base, caller 2") {
+               expect("error" in live.get(name)!).toBe(false);
+            }
             for (let i = 0; i < 2; i++) {
                const out = await fixture.run("m.malloy", q, g);
                const l = live.get(name)!;
