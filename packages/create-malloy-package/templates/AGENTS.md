@@ -44,8 +44,14 @@ source is planned and its build simulated, so `/status`, the materialization sum
 and each query's path report show what publishing would build and serve
 (`mode: "simulated"`), while every row comes back live and no table is written. To run
 without it, add `--no-materialize-simulate` at the end of the command, after npm's `--`
-separator where the command is an npm script; the last flag wins. A server older than
-the setting warns that the flag is unknown and starts as before.
+separator where the command is an npm script; the last flag wins. While simulation is
+on, every materialization write (a `malloy-pub materialize`, or creating or dropping a
+materialization over REST) answers 409 `SIMULATION_ACTIVE`; to build a real local
+table, start without it as above. Simulation still runs small, bounded reads on the
+package's connection on each save that compiles (a describe of the build SQL, a
+collation read, one aggregate per key check; 15 seconds each, 2 minutes per package),
+which matters once the package points at a warehouse. A server older than the setting
+warns that the flag is unknown and starts as before.
 
 The server settles all of it on boot, printing
 `Publisher server listening at http://<address>:<port>` and a

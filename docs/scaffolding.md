@@ -28,8 +28,12 @@ agent can read. `npm start` runs the server version the scaffolder pinned, again
 watch mode, with [simulated materialization](materialization.md#simulated-materialization) on: each
 `#(materialize)` source is planned and its build simulated, so the status and each query's path
 report show what publishing would build and serve, while rows come back live and no table is
-written. To start without it, run `npm start -- --no-materialize-simulate`; the last flag wins. The
-`reset` script carries the same flag.
+written. It still runs small, bounded reads on the package's connection on each save that compiles
+(a describe of the build SQL, a collation read, one aggregate per key check; 15 seconds each, 2
+minutes per package), which matters once the package points at a warehouse. While it is on, every
+materialization write, such as `malloy-pub materialize`, answers 409 `SIMULATION_ACTIVE`. To start
+without it, for instance to build a real local table, run `npm start -- --no-materialize-simulate`;
+the last flag wins. The `reset` script carries the same flag.
 
 ## Sample data, or your own
 
