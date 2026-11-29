@@ -85,7 +85,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"pkg__m__pv_base__p5aab6287\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:00541249c99c816a",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -161,7 +161,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2",
-          "tableSql": "SELECT \n   base.\"status\" as \"status\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"pkg__m__pv_base__p5aab6287\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:fe0e64c305465a8a",
           "tier": "storage",
           "via": "served_copy"
         },

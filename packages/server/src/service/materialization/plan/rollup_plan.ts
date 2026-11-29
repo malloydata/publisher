@@ -83,7 +83,7 @@ import {
    timezoneOf,
 } from "../../governance/ir/compiled_model";
 import type { ModelDef, SourceDef } from "@malloydata/malloy";
-import { DEPLOYED_GATE_SWITCHES, tableKeepsGates } from "../domain/gate_policy";
+import { tableKeepsGates } from "../domain/gate_policy";
 import {
    gateRefusalReason,
    type GateRefusalReason,
@@ -235,16 +235,13 @@ function rollupsServeGatedBases(
    own: boolean,
    lockOnly: boolean,
 ): boolean {
-   return tableKeepsGates(
-      {
-         kind: "rollup",
-         tier: placement.storage === undefined ? "database" : "storage",
-         declaredByPersist: false,
-         baseGateProven: true,
-         gate: baseGateOf(own, lockOnly),
-      },
-      DEPLOYED_GATE_SWITCHES,
-   );
+   return tableKeepsGates({
+      kind: "rollup",
+      tier: placement.storage === undefined ? "database" : "storage",
+      declaredByPersist: false,
+      baseGateProven: true,
+      gate: baseGateOf(own, lockOnly),
+   });
 }
 
 /**
@@ -297,22 +294,19 @@ function isRollupVariantPlan(plan: unknown): plan is RollupVariantPlan {
 export function rollupGateEnforcedAtRead(plan: unknown): boolean {
    if (typeof plan !== "object" || plan === null) return false;
    const variant = isRollupVariantPlan(plan);
-   return tableKeepsGates(
-      {
-         kind: "rollup",
-         tier:
-            (plan as { storage?: unknown }).storage === undefined
-               ? "database"
-               : "storage",
-         declaredByPersist: !variant,
-         baseGateProven: variant && plan.baseGated === true,
-         gate: baseGateOf(
-            variant && plan.baseGateOwn === true,
-            variant && plan.baseGateLocksOnly === true,
-         ),
-      },
-      DEPLOYED_GATE_SWITCHES,
-   );
+   return tableKeepsGates({
+      kind: "rollup",
+      tier:
+         (plan as { storage?: unknown }).storage === undefined
+            ? "database"
+            : "storage",
+      declaredByPersist: !variant,
+      baseGateProven: variant && plan.baseGated === true,
+      gate: baseGateOf(
+         variant && plan.baseGateOwn === true,
+         variant && plan.baseGateLocksOnly === true,
+      ),
+   });
 }
 
 /**

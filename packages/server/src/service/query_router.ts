@@ -37,7 +37,6 @@ import {
 import {
    recordQueryRoute,
    recordQueryRouteDuration,
-   routeLegOf,
    type RouteReason,
 } from "../materialization_metrics";
 
@@ -189,7 +188,7 @@ export async function routeQuery<Extra>(
    if (variants.some((v) => v.applicable)) {
       recordQueryRouteDuration(
          performance.now() - startedAt,
-         routeLegOf(decision.served === "variant" ? decision.kind : "live"),
+         decision.served === "variant" ? decision.kind : "live",
       );
    }
    if (recordMetrics) recordVariantRouting(decision.considered);
@@ -211,10 +210,10 @@ export function recordVariantRouting(
    for (const c of considered) {
       if (c.outcome === "used") {
          if (runFailed) {
-            recordQueryRoute(routeLegOf(c.kind), "fallback", "READ_FAILED");
-         } else recordQueryRoute(routeLegOf(c.kind), "used", "NONE");
+            recordQueryRoute(c.kind, "fallback", "READ_FAILED");
+         } else recordQueryRoute(c.kind, "used", "NONE");
       } else if (c.reason !== "not_applicable") {
-         recordQueryRoute(routeLegOf(c.kind), "skipped", routeReasonOf(c));
+         recordQueryRoute(c.kind, "skipped", routeReasonOf(c));
       }
    }
    const counted = considered.some((c) => c.reason !== "not_applicable");

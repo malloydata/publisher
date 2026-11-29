@@ -123,7 +123,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "31a18323a69306c9fbffb933cc967780fa76d52875d8acf21548991c45f31816",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"lines\"),0) as \"c\",\n   max(base.\"avg_qty\") as \"a\",\n   COALESCE(SUM(base.\"n\"),0) as \"nn\"\nFROM \"lake\".\"pkg__m__line_totals__pb096649b\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:4f54efda3a956e4b",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -216,7 +216,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "b23aac1dbb6d26baf32516b16ab8c3292dc0d6095ffb4bdb354ebf614eb8e206",
-          "tableSql": "SELECT \n   base.\"segment\" as \"segment\",\n   COALESCE(SUM(base.\"t\"),0) as \"tt\"\nFROM \"lake\".\"pkg__m__segment_totals__p0196fe74\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:8db4ecb5e4cd2830",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -309,7 +309,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "4fdc1f71fde2e75f144819b490bd3b432a0253f77143d86000817fe0bcaeab0e",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"pkg__m__with_lines__p86bfc7bd\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:66dc7dd3634a9d5c",
           "tier": "storage",
           "via": "served_copy"
         },

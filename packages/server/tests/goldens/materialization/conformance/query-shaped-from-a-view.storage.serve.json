@@ -78,7 +78,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "4250ea814a3dff950753ae0c1d232c25465baaa30ddfe31fc97e7db31327e426",
-          "tableSql": "SELECT \n   base.\"status\" as \"status\",\n   COALESCE(SUM(base.\"n\"),0) as \"n2\"\nFROM \"lake\".\"from_view\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:fd68fad92efc3dc9",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -154,7 +154,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "4250ea814a3dff950753ae0c1d232c25465baaa30ddfe31fc97e7db31327e426",
-          "tableSql": "WITH __stage0 AS (\n  SELECT \n     base.\"status\" as \"status\",\n     COALESCE(SUM(base.\"total\"),0) as \"total2\"\n  FROM \"lake\".\"from_view\" as base\n  GROUP BY 1\n  ORDER BY 2 desc NULLS LAST\n)\nSELECT \n   base.\"status\" as \"status\",\n   COALESCE(SUM(base.\"total2\"),0) as \"t\"\nFROM __stage0 as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:280154d8ec6b2969",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -230,7 +230,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "4250ea814a3dff950753ae0c1d232c25465baaa30ddfe31fc97e7db31327e426",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"lake\".\"from_view\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\nLIMIT 2\n",
+          "tableSql": "sha256:0874f6339d385da5",
           "tier": "storage",
           "via": "served_copy"
         },

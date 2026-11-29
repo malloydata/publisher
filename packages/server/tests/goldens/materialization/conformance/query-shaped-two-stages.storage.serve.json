@@ -84,7 +84,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "921510abab0f740ae898b326a5a3b03a271691c3a156ffd02ece7916f74c78f0",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"customers\"),0) as \"c\",\n   COALESCE(SUM(base.\"t2\"),0) as \"t\"\nFROM \"lake\".\"two_stage\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:b3351082b7be856f",
           "tier": "storage",
           "via": "served_copy"
         },

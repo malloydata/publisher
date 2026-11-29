@@ -172,7 +172,6 @@ async function reclaim(
          entries,
          _ref,
          _conn,
-         _views,
          skipped,
       ) => {
          expect(occasion).toBe("reclaim");

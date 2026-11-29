@@ -78,7 +78,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "e3515d44e6a5a2414323ff7eac03f531a4226ef892dce76fea0ee087c30a2a88",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\"\nFROM \"lake\".\"pkg__m__daily_nf__p9307ac20\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:d168543a7aaef942",
           "tier": "storage",
           "via": "served_copy"
         },

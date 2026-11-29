@@ -108,8 +108,11 @@ type Note = (note: SimulationNote) => void;
 export const TIMED_OUT = "timed_out";
 
 /**
- * A bounded read's answer, or that it ran out of time: `started` false when
- * the budget was spent before it began, so nothing reached the warehouse.
+ * A bounded read's answer, or that it ran out of time: `started` true only
+ * when the read had its full per-read time and still ran out, so asking again
+ * would run out again. It is false when the budget was spent before it began
+ * (nothing reached the warehouse), or when the budget's remainder cut it
+ * short of its per-read time (it might finish when given the whole of it).
  */
 type Bounded<T> = { value: T } | { timedOut: true; started: boolean };
 
@@ -120,10 +123,11 @@ type Bounded<T> = { value: T } | { timedOut: true; started: boolean };
  * read past its time is aborted where its driver takes a signal (abandoned,
  * still running, where it does not), and answers `timedOut`, never an error.
  *
- * What its caller keeps: a read that started and ran out of time is kept as
- * unread until an explicit reload, since asking again on every save would
- * issue the same too-slow scan each time (and stack them where the driver
- * ignores the signal); a read that never started, or failed, is asked again.
+ * What its caller keeps: a read that had its full per-read time and ran out
+ * is kept as unread until an explicit reload, since asking again on every
+ * save would issue the same too-slow scan each time (and stack them where the
+ * driver ignores the signal); a read that never started, was cut short by the
+ * budget's remainder, or failed, is asked again.
  */
 export class ReadBudget {
    private readonly deadline: number;
@@ -138,14 +142,18 @@ export class ReadBudget {
    async run<T>(
       read: (signal: AbortSignal) => Promise<T>,
    ): Promise<Bounded<T>> {
-      const left = Math.min(this.perReadMs, this.deadline - Date.now());
-      if (left <= 0) return { timedOut: true, started: false };
+      const remaining = this.deadline - Date.now();
+      if (remaining <= 0) return { timedOut: true, started: false };
+      const left = Math.min(this.perReadMs, remaining);
+      // Cut short by the budget's remainder, a timeout says nothing about the
+      // read itself: it counts as not started, so the next save asks again.
+      const started = remaining >= this.perReadMs;
       const abort = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<Bounded<T>>((resolve) => {
          timer = setTimeout(() => {
             abort.abort();
-            resolve({ timedOut: true, started: true });
+            resolve({ timedOut: true, started });
          }, left);
          (timer as { unref?: () => void }).unref?.();
       });
