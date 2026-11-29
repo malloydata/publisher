@@ -193,17 +193,21 @@ follow the same rule ([the served copy](#the-served-copy-materialization-v2), un
   attribution is not traced), an inherited gate the compiler cannot attribute cleanly, or a gate that
   does not classify as a row filter at all. Drop `#@ persist` from the source, or restructure it so the
   condition is the entry point's own proven row-level gate.
-- **`#@ preaggregate`** over a gated source is built, and answers a gated query per caller with
-  live's rows, only when all of these hold: `PUBLISHER_MATERIALIZE_GATED_SOURCES` is on, the rollup
-  is in the database tier (no `storage=`), and every field each gate reads is a grain dimension the source
-  reads through no join. The query is then redeclared over the rollup with its gates, and each gate
-  is grafted and proven there as on live. Otherwise the rollup is not built (a
-  `rollup-not-built` warning, reason `access_filter`, or `authorize` for a lock) and its queries are answered live: with the switch off, in
-  a `storage=` destination, when a gate reads a field the grain drops, or when a gate reads through
-  a join or the source joins a gated source, or the source inherits a row filter through a `->`
-  derivation (which filters the derivation's base, not the rows the rollup holds). A caller's own
-  join into a gated source keeps the query off every rollup too. [preaggregation.md](preaggregation.md#rollup-materialization-v2)
-  has the full rule, which v1 and v2 rollups share.
+- **A rollup** (`#(rollup)`, or `#@ preaggregate` read as one) over a gated source is built, in
+  the database or in a `storage=` destination, and answers a gated query per caller with live's
+  rows, when every field each gate reads is a grain dimension the source reads through no join,
+  and either every gate is the source's own (or a lock reading no row field), or
+  `PUBLISHER_MATERIALIZE_GATED_SOURCES` is on. The query is then redeclared over the rollup with
+  its gates, and each gate is grafted and proven there as on live; a lock an extension adds over
+  the base's row filter is decided on the live entry point the same way. A `storage=` rollup is
+  also held to the column conditions below. Otherwise the rollup is not built (a
+  `rollup-not-built` warning, reason `access_filter`, or `authorize` for a lock) and its queries
+  are answered live: when a gate reads a field the grain drops, an inherited gate with the switch
+  off, a gate that reads through a join or a source that joins a gated source, or a row filter
+  inherited through a `->` derivation (which filters the derivation's base, not the rows the
+  rollup holds). A caller's own join into a gated source keeps the query off every rollup too.
+  [preaggregation.md](preaggregation.md#rollup-materialization-v2) has the full rule, which v1
+  and v2 rollups share.
 - **Two more conditions hold under every switch**, so that a gate filters the stored rows exactly
   as it filters live's. Each covers every field the gate reads, every field any `where:` reads
   that scopes the rows (gated or not: the source's own, one it extends, a composite member's, a
@@ -217,6 +221,21 @@ follow the same rule ([the served copy](#the-served-copy-materialization-v2), un
   The type is read from the table's manifest entry (`upstreamSchemas`); a column the build
   computed, a copy of BigQuery's `FLOAT64` (whose comparisons with NaN are false, DuckDB's true),
   of a 4-byte float, of an exact number, or of a table whose types were not recorded, answers live.
+  - A `storage=` table whose gate or row scope reads an exact number column (a `numeric`/`DECIMAL`,
+    an integer) answers live when a value it compares is not an integer within a signed 64-bit
+    range: a caller's value of a given the gate compares, or a literal written in the gate or a
+    `where:` (`rnum = 0.1`). Such a value is not compared the same way by every engine (a fraction
+    or an exponent may be compared as a binary double, a wider integer read as another type), so
+    the stored comparison could differ from the warehouse's. A 64-bit integer value is compared
+    exactly and served.
+  - A `storage=` copy of a fixed-width character column (`char(n)`, `character(n)`) is never
+    read past a gate: the warehouse pads its values and compares them ignoring trailing blanks,
+    which the stored strings are not, so its comparisons and its group labels would differ.
+  - A row filter a source inherits is never kept by a rollup, a persisted view or any other stored
+    answer when the source's `extend` chain redefines a field the filter reads (`except:` and a new
+    definition, or `rename:` away and a new definition): live refuses such a query
+    (`redefined_field`), and so does every stored answer. Such a rollup is not built, and the router
+    re-proves every grafted filter on the live entry point before it answers from any table.
   - A query that sets its own `timezone:` (or reads a table built in another zone) answers live
     when the gate reads a time value the table stored in its build's zone: a truncation computed
     in a query stage, or a rollup's time grain. The path report says `served_copy_time_zone` or

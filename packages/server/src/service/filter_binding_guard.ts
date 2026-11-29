@@ -891,6 +891,20 @@ function namesakeWriter(
    const same = ownLevelNotes(twin.annotations).filter(
       (own) => own.text === note.text,
    );
+   if (same.length === 0) {
+      // The rewrite wrote on its source a note the namesake only inherits
+      // (a rollup variant writes every entry-point gate on the source it
+      // redeclares): its writer is the source the namesake inherits it from,
+      // in that file's compile, as live resolves it.
+      const inherited = allAnnotationNotes(twin.annotations).filter(
+         (n) => n.text === note.text,
+      );
+      const at = inherited.length === 1 ? inherited[0].at : undefined;
+      if (!at) return undefined;
+      return earliestSource(fileModelDef, canonicalUrl(at.url), (value) =>
+         ownLevelNotes(value.annotations).includes(inherited[0]),
+      );
+   }
    // Two notes of the same text on one source cannot be told apart.
    if (same.length !== 1) return undefined;
    const writer = earliestSource(fileModelDef, url, (value) =>
@@ -1230,6 +1244,37 @@ export function graftedGateRebindByModel(
       return refusal.reason === "redefined_field" ? refusal : undefined;
    }
    return undefined;
+}
+
+/**
+ * The names among `names` that `struct` defines otherwise than the source
+ * that declared its row filter does: the fields an inherited `#(access_filter)`
+ * would read differently on `struct` (an `extend` that redefines, renames
+ * away, or excepts and re-adds one), which live refuses as
+ * `redefined_field`. A name neither defines is not reported. Undefined when
+ * the declaring source cannot be resolved in `modelDef`. A planner asks it
+ * by name before a gate's compiled condition exists, so it refuses what the
+ * governor's proof would deny live.
+ */
+export function rowFilterFieldsRedefined(
+   struct: SourceDef,
+   modelDef: ModelDef,
+   names: readonly string[],
+   resolveSibling?: SiblingModelDefResolver,
+): string[] | undefined {
+   const declaring = findAnnotationDeclaringSource(
+      struct,
+      modelDef,
+      resolveSibling,
+   );
+   if (!declaring) return undefined;
+   if (declaring === struct) return [];
+   return names.filter((name) => {
+      const inDeclaring = declaring.fields?.some((f) => activeName(f) === name);
+      const inStruct = struct.fields?.some((f) => activeName(f) === name);
+      if (!inDeclaring && !inStruct) return false;
+      return !fieldPathIdentical(declaring, struct, [name]);
+   });
 }
 
 /** Duck-typed `DocumentLocation`. */
