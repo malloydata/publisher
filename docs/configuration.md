@@ -89,8 +89,10 @@ connection reference (BigQuery, Snowflake, Postgres, DuckDB, and more), see
 ## Environment variables & CLI flags
 
 Every setting below is one entry in the settings registry (`packages/server/src/settings/registry`),
-and this table is generated from it. The names are today's; the configuration design
-([#1474](https://github.com/malloydata/publisher/pull/1474)) gives each one a derived name in a later step.
+and this table is generated from it. Each setting's variable, flag and file key are derived from its
+key, as the configuration design ([#1474](https://github.com/malloydata/publisher/pull/1474)) set out;
+a name that shipped before that is listed under "Deprecated names", still read, with a startup
+warning.
 
 <!-- settings-reference:start (generated from src/settings/registry; run `bun run generate-settings-reference`) -->
 
@@ -980,7 +982,7 @@ config, beside `environments`:
 | `versionPromotion`  | `on-publish` | What publishing a [package version](package-versions.md) does to the package's `latest`: `on-publish` or `explicit`. `PUBLISHER_VERSION_PROMOTION` wins over it. Reported on `GET /status`.                                   |
 | `theme`             | _none_       | The server's default theme ([theming.md](theming.md)).                                                                                                                                                                        |
 | `mcp`               | _none_       | MCP settings ([below](#mcp-settings-mcp)).                                                                                                                                                                                    |
-| `retrieval`         | _none_       | Retrieval settings for `get_context` ([above](#semantic-retrieval-for-get_context)).                                                                                                                                          |
+| `retrieval`         | _none_       | Retrieval settings for `get_context` ([above](#providers-and-the-retrieval-settings)).                                                                                                                                          |
 | `environments`      | `[]`         | The environments to serve.                                                                                                                                                                                                    |
 
 `servingApiEnabled` and `adminApiEnabled` can also be given as `PUBLISHER_SERVING_API_ENABLED` and
@@ -993,7 +995,10 @@ startup, and so does both `false`. A server that serves other people's environme
 
 ## MCP settings (`mcp`)
 
-The `mcp` block of `publisher.config.json` holds settings for the MCP server. It has one key:
+The `mcp` block of `publisher.config.json` holds settings for the MCP server: `port`, `host`,
+`corsOrigins`, `configFileEnabled`, `includeHiddenFilesAndSources`, `appOrigin` and `trace`, each
+the `mcp.*` setting of that name in [the table above](#environment-variables--cli-flags), where a
+variable or a flag can also set it. The one with more to say is `includeHiddenFilesAndSources`:
 
 ```json
 { "mcp": { "includeHiddenFilesAndSources": true } }
