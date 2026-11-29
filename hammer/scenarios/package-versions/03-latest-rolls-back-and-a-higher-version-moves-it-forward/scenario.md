@@ -19,7 +19,6 @@ has.
 
 ## Publisher
 
-- PUBLISHER_PACKAGE_VERSIONING: on
 
 ## Model anchor/anchor.malloy
 

@@ -12,7 +12,6 @@ import {
    DEFAULT_LLM_MAX_CALLS_PER_SYNC,
    DEFAULT_LLM_TIMEOUT_MS,
    DIMENSION_VALUE_DEFAULTS,
-   EGRESS_PRESETS,
 } from "../../retrieval/defaults";
 import { setting } from "../setting";
 import { boolean, integer, number, oneOf, string, structured } from "../types";
@@ -24,7 +23,6 @@ import { boolean, integer, number, oneOf, string, structured } from "../types";
  * since `provider` decides which other fields apply. So a leaf has no default
  * here where the block's validation supplies one (an `llm` block needs a
  * provider before its limits mean anything); its `defaultText` says what it is.
- * `indexing.maxEntities` does nothing since #1469 and gets no variable.
  */
 export const retrieval = [
    setting({
@@ -136,15 +134,6 @@ export const retrieval = [
          "Text put before indexed text, as written; a change re-embeds every package.",
       defaultText: "empty",
       aliases: { file: ["retrieval.embedding.documentPrefix"] },
-   }),
-   setting({
-      key: "retrieval.egress.preset",
-      type: oneOf(EGRESS_PRESETS),
-      description:
-         "No longer read: #(index) alone decides whether a dimension's values reach the embedding provider and LLM. Setting it logs a startup warning.",
-      notes: "Retired. An earlier release sent `#(index)` values to the embedding provider and the LLM only under `full`. Now the `#(index)` tag decides, as it does on a hosted index. To keep values on the machine, leave `EMBEDDING_API_KEY` unset, set `retrieval.fcj.valueEmbeddings` to `false` in the package's `publisher.json`, or set `retrieval.dimensionValues.enabled` to `false`. Access predicates (`#(access_filter)`, `#(authorize)`) never leave.",
-      defaultText: "_ignored_",
-      aliases: { file: ["retrieval.egress.preset"] },
    }),
    setting({
       key: "retrieval.dimensionValues.enabled",

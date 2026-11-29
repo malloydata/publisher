@@ -311,7 +311,7 @@ class RetrievalGate(unittest.TestCase):
     def test_an_error_result_is_refused_not_retried(self):
         # Each reason names itself and its remedy, and the second reply in the
         # script is never read: a retry would raise StopIteration.
-        remedy = {"too-many-entities": "retrieval.indexing.maxEntities",
+        remedy = {"too-many-entities": "Upgrade Publisher",
                   "cooldown": "Wait, then re-run",
                   "provider-error": "provider settings",
                   "unavailable": "Publisher log"}
@@ -326,7 +326,7 @@ class RetrievalGate(unittest.TestCase):
         ready, said = self.gate([("indexing", "1/10"),
                                  ("error", "too-many-entities")])
         self.assertFalse(ready)
-        self.assertIn("maxEntities", said)
+        self.assertIn("Upgrade Publisher", said)
 
     def test_an_unknown_retrieval_value_is_refused(self):
         # An old server that still answered "lexical" with a provider
@@ -450,7 +450,7 @@ class TheRetrievalGateIsWired(unittest.TestCase):
                 rb.run_retrieval_gate(self.ns(probe_payload={
                     "retrieval": "error",
                     "retrieval_reason": "too-many-entities"}))
-        self.assertIn("retrieval.indexing.maxEntities", str(cm.exception))
+        self.assertIn("Upgrade Publisher", str(cm.exception))
 
 
 class RetrievalOf(unittest.TestCase):

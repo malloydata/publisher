@@ -1797,7 +1797,7 @@ See [configuration.md](configuration.md) for the env vars. Fire semantics:
 - **Arms to the next occurrence.** On first sight it computes the next cron time (strictly future), so a freshly-scheduled package does **not** fire on the arming tick.
 - **Recovers one missed occurrence across a restart.** On first arm after a (re)start it re-anchors from the newest recorded scheduler run: if an occurrence came due while the process was down, it fires exactly one catch-up and then jumps forward, rather than skipping it. (A schedule set while the scheduler was _disabled_ has no prior run to anchor from, so it is not caught up on first enable.)
 - **Skips what it must not fire:** a control-plane-driven package (one with a `manifestLocation`), a package whose policy is invalid, or one with an unparseable cron.
-- **Caps fires per tick** (`…_MAX_FIRES_PER_TICK`) so a burst of due packages doesn't stampede; a capped package fires on a later tick.
+- **Caps fires per tick** at 10 so a burst of due packages doesn't stampede; a capped package fires on a later tick. (The cap was once a setting, `materialization.schedulerMaxFiresPerTick`; setting it now only logs a startup warning.)
 - **Coalesces** when a build is already active for the package (the in-flight build covers the occurrence).
 
 A package or version bound to a host manifest (one with a `manifestLocation`) refuses a local on-demand run with 409 before anything is built, since it serves the host's tables and never this server's (a run that passes `buildInstructions` is still accepted), and the scheduler skips it. So does a version a host has bound or built before, now cleared: a host owns a version once a manifest it named has bound, or a run it instructed has run, even one whose commit failed, and that version serves the host's manifest or live, never this server's own runs ([package versions](package-versions.md#bind-a-version-to-a-build-manifest)).
@@ -2093,7 +2093,6 @@ report. `servedFrom` stays the routed answer's, so it names the tier that would 
 | The path report | `path.servedBy.mode: "simulated"`, `measuredOn: "live"`, and, in the full response only, `tableSql`, the SQL that would have read the table |
 | The materialization summary, `/status` digest and status entry | `mode: "simulated"`; each item's `table` and `builtAt` facts are `predicted` |
 | The access record | `mode: "simulated"` and `path.servedBy.mode`/`measuredOn` (never the SQL) |
-| The workload log | the record as above; its `served_from` column is null, so a simulated answer is never counted as a stored hit |
 | Query metrics | `malloy.materialization.mode: simulated` and `malloy.model.query.measured_on: live`, with no `served_from`, so a dashboard of stored hits never counts one |
 
 `path.servedBy.tableSql` and `measuredOn` are given in every mode, `tableSql` only in the full

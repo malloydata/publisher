@@ -15,7 +15,8 @@ import {
    Settings,
    type SettingKey,
 } from ".";
-import { namesOf } from "./settings";
+import { RETIRED_SETTINGS } from "./registry/retired";
+import { flagsTakingAValue, namesOf } from "./settings";
 import {
    BooleanType,
    EnumType,
@@ -45,7 +46,6 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    callerHeader: "PUBLISHER_CALLER_HEADER",
    packageInlineFields: "PUBLISHER_PACKAGE_INLINE_FIELDS",
    modelPage: "PUBLISHER_MODEL_PAGE",
-   packageVersioning: "PUBLISHER_PACKAGE_VERSIONING",
    versionPromotion: "PUBLISHER_VERSION_PROMOTION",
    root: "PUBLISHER_ROOT",
    config: "PUBLISHER_CONFIG",
@@ -101,8 +101,6 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
       "PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED",
    "materialization.schedulerIntervalMs":
       "PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS",
-   "materialization.schedulerMaxFiresPerTick":
-      "PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK",
    "allow.proxyConnections": "PUBLISHER_ALLOW_PROXY_CONNECTIONS",
    "allow.duckdbSetupSql": "PUBLISHER_ALLOW_DUCKDB_SETUP_SQL",
    "allow.unverifiedSshHostKey": "PUBLISHER_ALLOW_UNVERIFIED_SSH_HOST_KEY",
@@ -113,9 +111,6 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "shutdown.drainDurationSeconds": "PUBLISHER_SHUTDOWN_DRAIN_DURATION_SECONDS",
    "shutdown.gracefulCloseTimeoutSeconds":
       "PUBLISHER_SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS",
-   "workloadLog.store": "PUBLISHER_WORKLOAD_LOG_STORE",
-   "workloadLog.retentionDays": "PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS",
-   "workloadLog.maxRows": "PUBLISHER_WORKLOAD_LOG_MAX_ROWS",
    "retrieval.embedding.apiKey": "PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY",
    "retrieval.embedding.model": "PUBLISHER_RETRIEVAL_EMBEDDING_MODEL",
    "retrieval.embedding.baseUrl": "PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL",
@@ -145,7 +140,6 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
       "PUBLISHER_RETRIEVAL_EMBEDDING_QUERY_PREFIX",
    "retrieval.embedding.documentPrefix":
       "PUBLISHER_RETRIEVAL_EMBEDDING_DOCUMENT_PREFIX",
-   "retrieval.egress.preset": "PUBLISHER_RETRIEVAL_EGRESS_PRESET",
    "retrieval.dimensionValues.enabled":
       "PUBLISHER_RETRIEVAL_DIMENSION_VALUES_ENABLED",
 };
@@ -264,8 +258,7 @@ describe("the registry", () => {
          );
       // The baseline is this process's own variables without today's names,
       // so the comparison isolates them: a derived name the runner sets for
-      // every suite (bunfig.toml preloads PUBLISHER_PACKAGE_VERSIONING=on) is
-      // in both loads.
+      // every suite is in both loads.
       const previous = install(
          Object.fromEntries(
             Object.entries(process.env).filter(
@@ -469,6 +462,214 @@ describe("flags", () => {
          ]);
       } finally {
          fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("warns once about a retired retrieval.egress or retrieval.indexing block that holds anything, and never about an unset one", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      const file = path.join(dir, "publisher.config.json");
+      const egress =
+         "is ignored: retrieval.egress.preset was removed, and the #(index) tag alone decides whether a dimension's values reach the configured embedding provider and LLM; to keep them on this machine, set retrieval.dimensionValues.enabled to false (see the release notes).";
+      const indexing = `"retrieval.indexing" in ${file} is ignored: retrieval.indexing.maxEntities was removed, and the search index has no entity cap (see the release notes).`;
+      const load = (retrieval: unknown, env: Record<string, string> = {}) => {
+         fs.writeFileSync(file, JSON.stringify({ retrieval }));
+         return Settings.load({ argv: [], env, cwd: dir }).warnings.map(
+            (warning) => warning.message,
+         );
+      };
+      try {
+         fs.writeFileSync(
+            file,
+            JSON.stringify({
+               retrieval: {
+                  egress: { preset: "full" },
+                  indexing: { maxEntities: 20000 },
+               },
+            }),
+         );
+         expect(
+            Settings.load({
+               argv: ["--retrieval-egress-preset", "full"],
+               env: { PUBLISHER_RETRIEVAL_EGRESS_PRESET: "default" },
+               cwd: dir,
+            }).warnings.map((warning) => warning.message),
+         ).toEqual([
+            `PUBLISHER_RETRIEVAL_EGRESS_PRESET ${egress}`,
+            `--retrieval-egress-preset ${egress}`,
+            `"retrieval.egress" in ${file} ${egress}`,
+            indexing,
+         ]);
+         // Whatever a block holds, one warning for it.
+         for (const held of [{ code: true }, "full", { preset: "wide" }]) {
+            expect(load({ egress: held })).toEqual([
+               `"retrieval.egress" in ${file} ${egress}`,
+            ]);
+         }
+         expect(load({ indexing: 5 })).toEqual([indexing]);
+         // Unset, as for every setting: null, blank, an empty block, and the
+         // example config's null leaves as an older copy carries them.
+         for (const unset of [
+            { egress: { preset: null }, indexing: { maxEntities: null } },
+            { egress: {}, indexing: {} },
+            { egress: null, indexing: { maxEntities: " " } },
+         ]) {
+            expect(load(unset)).toEqual([]);
+         }
+         expect(load({}, { PUBLISHER_RETRIEVAL_EGRESS_PRESET: "" })).toEqual(
+            [],
+         );
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("reads a retired name as unset where a live one is: an empty list, and a blank flag value", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      const file = path.join(dir, "publisher.config.json");
+      const messages = (argv: string[], retrieval?: unknown) => {
+         fs.writeFileSync(
+            file,
+            JSON.stringify(retrieval === undefined ? {} : { retrieval }),
+         );
+         return Settings.load({ argv, env: {}, cwd: dir }).warnings.map(
+            (warning) => warning.message,
+         );
+      };
+      const ignored = (name: string) =>
+         `${name} is ignored: retrieval.egress.preset was removed`;
+      try {
+         // A list is set when anything in it is, as a block is.
+         expect(messages([], { egress: [] })).toEqual([]);
+         expect(messages([], { egress: [null, " "] })).toEqual([]);
+         expect(messages([], { egress: ["full"] })[0]).toStartWith(
+            ignored(`"retrieval.egress" in ${file}`),
+         );
+         // A blank value, joined or after the flag, is unset, as a blank
+         // variable is; the one after it is not consumed, by the rule every
+         // value flag follows, so the flag has no value.
+         expect(messages(["--retrieval-egress-preset="])).toEqual([]);
+         expect(messages(["--retrieval-egress-preset= "])).toEqual([]);
+         expect(messages(["--retrieval-egress-preset", ""])).toEqual([
+            "--retrieval-egress-preset has no value after it, so it is ignored.",
+         ]);
+         expect(messages(["--retrieval-egress-preset", " "])).toEqual([]);
+         expect(messages(["--retrieval-egress-preset=full"])[0]).toStartWith(
+            ignored("--retrieval-egress-preset=full"),
+         );
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("warns when a value flag, live or retired, takes a flag's name as its value, and parses it the same", () => {
+      const loaded = Settings.load({
+         argv: [
+            "--retrieval-egress-preset",
+            "--host",
+            "127.0.0.1",
+            "--config",
+            "--port",
+            "5000",
+         ],
+         env: {},
+         cwd: "/nonexistent",
+      });
+      const messages = loaded.warnings.map((warning) => warning.message);
+      expect(messages).toContain(
+         "--retrieval-egress-preset took '--host' as its value, so --host is not read as a flag. If --retrieval-egress-preset was meant to have a value of its own, write it after --retrieval-egress-preset.",
+      );
+      expect(messages).toContain(
+         "--config took '--port' as its value, so --port is not read as a flag. If --config was meant to have a value of its own, write it after --config.",
+      );
+      // Parsing is unchanged: neither --host nor --port was read.
+      Settings.install(loaded);
+      try {
+         expect(settings.source("host").kind).toBe("default");
+         expect(settings.source("port").kind).toBe("default");
+      } finally {
+         Settings.install(undefined);
+      }
+   });
+
+   it("warns that the workload log store's settings are ignored, by each name, without failing", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      const file = path.join(dir, "publisher.config.json");
+      try {
+         fs.writeFileSync(
+            file,
+            JSON.stringify({
+               workloadLog: { retentionDays: 7, maxRows: null },
+            }),
+         );
+         const loaded = Settings.load({
+            argv: ["--workload-log-max-rows", "5"],
+            env: { PUBLISHER_WORKLOAD_LOG_STORE: "on" },
+            cwd: dir,
+         });
+         const why = (key: string) =>
+            `is ignored: ${key} was removed, and Publisher keeps no local copy of the access records; they go to the log only (see the release notes).`;
+         expect(loaded.warnings.map((warning) => warning.message)).toEqual([
+            `PUBLISHER_WORKLOAD_LOG_STORE ${why("workloadLog.store")}`,
+            `"workloadLog.retentionDays" in ${file} ${why("workloadLog.retentionDays")}`,
+            `--workload-log-max-rows ${why("workloadLog.maxRows")}`,
+         ]);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("warns that packageVersioning is ignored, by each name, without failing", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      const file = path.join(dir, "publisher.config.json");
+      try {
+         fs.writeFileSync(file, JSON.stringify({ packageVersioning: "off" }));
+         const loaded = Settings.load({
+            argv: [],
+            // Not a value it ever took: a retired name is not validated.
+            env: { PUBLISHER_PACKAGE_VERSIONING: "true" },
+            cwd: dir,
+         });
+         const why =
+            "is ignored: packageVersioning was removed, and a publish from a location always publishes the immutable version its publisher.json declares, and a missing or non-semver version is refused (400) (see the release notes).";
+         expect(loaded.warnings.map((warning) => warning.message)).toEqual([
+            `PUBLISHER_PACKAGE_VERSIONING ${why}`,
+            `"packageVersioning" in ${file} ${why}`,
+         ]);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("warns that materialization.schedulerMaxFiresPerTick is ignored, by each name", () => {
+      const why =
+         "is ignored: materialization.schedulerMaxFiresPerTick was removed, and the scheduler fires at most 10 packages per sweep, and a capped package fires on a later one (see the release notes).";
+      expect(
+         Settings.load({
+            argv: ["--materialization-scheduler-max-fires-per-tick", "3"],
+            env: {
+               PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK: "3",
+            },
+            cwd: "/nonexistent",
+         }).warnings.map((warning) => warning.message),
+      ).toEqual([
+         `PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK ${why}`,
+         `--materialization-scheduler-max-fires-per-tick ${why}`,
+      ]);
+   });
+
+   it("lets a retired flag that took a value consume the next argument, and lists it among the value flags", () => {
+      withSettings(
+         { argv: ["--retrieval-egress-preset", "--host", "127.0.0.1"] },
+         () => {
+            // --host was the retired flag's value, so no host was given.
+            expect(settings.source("host").kind).toBe("default");
+         },
+      );
+      const valueFlags = flagsTakingAValue();
+      for (const retired of RETIRED_SETTINGS) {
+         for (const flag of retired.flags) {
+            expect(valueFlags.includes(flag)).toBe(retired.takesValue === true);
+         }
       }
    });
 
@@ -871,7 +1072,6 @@ describe("step 2: the derived names", () => {
       // No secrets, but the design gives them no flag: the flag their key
       // would derive is unknown, and the setting keeps its default.
       const noFlag: Array<[SettingKey, string, string, string]> = [
-         ["packageVersioning", "--package-versioning", "off", "on"],
          ["packageInlineFields", "--package-inline-fields", "off", "on"],
          ["modelPage", "--model-page", "viewer", "explorer"],
       ];

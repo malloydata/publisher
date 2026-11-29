@@ -144,7 +144,7 @@ async function bindWithoutNativeSchema(
    nativeSchema?: { name: string; type: string }[],
 ) {
    restore = installSettings({
-      env: { PUBLISHER_PACKAGE_VERSIONING: "off" },
+      env: {},
    }).restore;
    work = fs.mkdtempSync(path.join(os.tmpdir(), "database-bq-int-"));
    const dir = path.join(work, "pkg");

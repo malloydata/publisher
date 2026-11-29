@@ -1208,7 +1208,7 @@ Malloy still parses each of these, and without the refusal the package would loa
 
 ### The configuration
 
-Every deprecated variable and flag name the registry lists as an alias (the mapping in [Appendix C](#appendix-c-the-configuration-registry-and-mapping): `MCP_PORT`, `SERVER_ROOT`, `LOG_LEVEL`, the `EMBEDDING_*` and `LLM_*` variables, `--mcp_port`, `PUBLISHER_WATCH`, `INITIALIZE_STORAGE`, `DISABLE_RESPONSE_LOGGING`, `--no-mcp-config`, and the rest), `frozenConfig` for `resources.readOnly`, the inert `retrieval.indexing.maxEntities`, and the `environments` block of `publisher.config.json`. From 1.0.0 a setting has exactly one key, one variable and one flag, beside the short flags the design keeps (`--init`, `--watch-env`), and the release notes carry the mapping table once more. An old flag or file key then fails startup as an unknown one; an old variable is ignored, with a startup warning naming its replacement ([D3](#d3-the-aliases-go-100)).
+Every deprecated variable and flag name the registry lists as an alias (the mapping in [Appendix C](#appendix-c-the-configuration-registry-and-mapping): `MCP_PORT`, `SERVER_ROOT`, `LOG_LEVEL`, the `EMBEDDING_*` and `LLM_*` variables, `--mcp_port`, `PUBLISHER_WATCH`, `INITIALIZE_STORAGE`, `DISABLE_RESPONSE_LOGGING`, `--no-mcp-config`, and the rest), `frozenConfig` for `resources.readOnly`, and the `environments` block of `publisher.config.json`. From 1.0.0 a setting has exactly one key, one variable and one flag, beside the short flags the design keeps (`--init`, `--watch-env`), and the release notes carry the mapping table once more. An old flag or file key then fails startup as an unknown one; an old variable is ignored, with a startup warning naming its replacement ([D3](#d3-the-aliases-go-100)).
 
 ## 6. Decisions
 
@@ -1882,7 +1882,7 @@ the alias keeps reading.
 | `PERSIST_COLLISION_ENFORCE` | `persist.collisionEnforcementEnabled`, **removed**: a collision always fails the publish and the load | none; each old name is on the retired list and warns that it is ignored |
 | `PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER` | `materialization.schedulerEnabled` | `PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED` |
 | `PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS` | `materialization.schedulerIntervalMs` | unchanged |
-| `PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK` | `materialization.schedulerMaxFiresPerTick` | unchanged |
+| `PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK` | `materialization.schedulerMaxFiresPerTick` | removed: the cap is a constant of 10, and the name is retired with a warning |
 
 #### `allow`, `authorize`, `logging`, `shutdown`
 
@@ -1916,15 +1916,18 @@ The block keeps its shape. Its scalar leaves gain a variable and a flag, and the
 | `LLM_API_KEY` | `retrieval.llm.apiKey` (secret) | `PUBLISHER_RETRIEVAL_LLM_API_KEY` |
 
 The other `retrieval` keys (`llm.provider`, `llm.model`, …, `dimensionValues.enabled`)
-keep their file paths and gain derived variables and flags. `egress.preset` keeps its names but is
-no longer read: setting it logs a startup warning. `indexing.maxEntities` gets no derived name: it does nothing since [#1469](https://github.com/malloydata/publisher/pull/1469) (the search index has no entity cap; the server warns when it is set), so it goes with the other deprecated keys at 1.0.0.
+keep their file paths and gain derived variables and flags. `egress.preset` (unread since
+[#1908](https://github.com/malloydata/publisher/pull/1908)) and `indexing.maxEntities` (unread since
+[#1469](https://github.com/malloydata/publisher/pull/1469): the search index has no entity cap) are
+removed settings: each name a deployment may still set is listed in `settings/registry/retired.ts`,
+and setting one logs a startup warning rather than failing.
 
 #### Settings added since the design was written
 
 | Today | Key | Variable | Flag | Notes |
 |---|---|---|---|---|
 | `versionPromotion` (file), `PUBLISHER_VERSION_PROMOTION` (native versions) | `versionPromotion` (enum: `on-publish`, `explicit`) | unchanged | `--version-promotion` | the key and variable already follow this design; the flag is new |
-| `PUBLISHER_PACKAGE_VERSIONING` (native versions) | `packageVersioning` (enum: `on`, `off`) | unchanged | — | a transition setting that [#1381](https://github.com/malloydata/publisher/issues/1381) removes, so it keeps its name and is exempt from the `Enabled` rule |
+| `PUBLISHER_PACKAGE_VERSIONING` (native versions) | `packageVersioning` (enum: `on`, `off`) | removed | — | the transition setting [#1381](https://github.com/malloydata/publisher/issues/1381) removed: versions are always on, and the name is retired with a warning |
 | `PUBLISHER_MODEL_PAGE` (the model viewer) | `modelPage` (enum: `explorer`, `viewer`) | unchanged | — | a lasting choice between two pages, both kept |
 | `PUBLISHER_PACKAGE_INLINE_FIELDS` (#1532) | `packageInlineFields` (enum: `on`, `off`) | unchanged | — | a transition setting that a later release turns off and the one after removes with the fields, so, like `packageVersioning`, it keeps its name and has no flag |
 | _new_ (#1882) | `admin.requestTimeoutMs` | `PUBLISHER_ADMIN_REQUEST_TIMEOUT_MS` | `--admin-request-timeout-ms` | added after the design was written, so it took its derived names from the start |

@@ -34,8 +34,9 @@
 //   ## Preview [<pkg>]                   + `- <source>[.<view>]: serves|live|awaiting_build` lines ->
 //                                        POST /packages?dryRun=true on the package's own tree,
 //                                        asserting each source's serve verdict, or one view's
-//   ## Republish [refused] [<pkg>]       [body: `cites: <substring>`]  -> POST /packages (the
-//                                        author-in-the-loop publish gate); `refused` asserts a 4xx
+//   ## Republish [refused] [<pkg>]       [body: `cites: <substring>`]  -> POST /packages with the
+//                                        package's own tree as its location (the author-in-the-loop
+//                                        publish gate); `refused` asserts a 4xx
 //   ## Bind [<pkg>] [(empty|clear|bad|lost|from=<publisher>)]  -> orchestrator manifestLocation PATCH;
 //                                        `bad` asserts the PATCH is refused (400 MANIFEST_NOT_FOUND)
 //                                        and applied nothing; `lost` deletes the bound manifest file
@@ -3267,11 +3268,21 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                break;
             }
             case "republish": {
-               // POST /packages to re-publish through the author-in-the-loop gate
-               // (addPackage), which — unlike startup/reload — is strict: a
-               // colliding package is rejected here.
+               // POST /packages with the package's own tree as its location, to
+               // publish through the author-in-the-loop gate (addPackage),
+               // which, unlike startup/reload, is strict: a colliding package
+               // is rejected here. The same tree again is a placement.
                const rest = await serverFor(step.pub, step.env);
-               const res = await rest.addPackage(step.pkg);
+               const published = await rest.publishFrom(
+                  step.pkg,
+                  ctx.packageDir(step.pkg, step.env),
+               );
+               const res = published.ok
+                  ? { ok: true as const }
+                  : {
+                       ok: false as const,
+                       error: JSON.stringify(published.body),
+                    };
                if (step.refused) {
                   assert.ok(
                      `republish ${step.pkg}: refused`,

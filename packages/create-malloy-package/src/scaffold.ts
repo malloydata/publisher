@@ -1601,8 +1601,9 @@ function isSingleServerInvocation(script: string): boolean {
 /**
  * The server flags that consume the following argv entry, mirroring
  * `flagsTakingAValue()` in `packages/server/src/settings/settings.ts`: every
- * setting's flag but a boolean's. `--init` and `--help` take no value and so
- * are deliberately absent.
+ * setting's flag but a boolean's, plus each retired flag that took a value
+ * (the server still consumes the argument after one). `--init` and `--help`
+ * take no value and so are deliberately absent.
  *
  * This is the in-tree server's list, so it also holds the derived names
  * (`--mcp-port`) that a SERVER_VERSION from before them does not read. That
@@ -1658,7 +1659,6 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--ducklake-row-group-size-bytes",
    "--ducklake-target-file-size-bytes",
    "--materialization-scheduler-interval-ms",
-   "--materialization-scheduler-max-fires-per-tick",
    "--allow-s3-credential-chain",
    "--logging-level",
    "--shutdown-drain-duration-seconds",
@@ -1683,9 +1683,12 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--retrieval-embedding-location",
    "--retrieval-embedding-query-prefix",
    "--retrieval-embedding-document-prefix",
-   "--retrieval-egress-preset",
    "--mcp-app-origin",
    "--duckdb-threads",
+   // Retired, but the server still takes the argument after each as its value.
+   "--persist-storage-mode",
+   "--materialization-scheduler-max-fires-per-tick",
+   "--retrieval-egress-preset",
    "--workload-log-store",
    "--workload-log-retention-days",
    "--workload-log-max-rows",
