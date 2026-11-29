@@ -3,4 +3,4 @@
 # default core.autocrlf would hand a Windows checkout CRLF here, so no
 # `-- sourceID:` line would parse and every SQL compare would differ by its
 # carriage returns.
-* text eol=lf
+* text=auto eol=lf

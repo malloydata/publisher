@@ -200,7 +200,9 @@ export async function runCase(c: GoldenCase): Promise<CaseGoldens> {
          verdicts: fixture.verdicts,
          warnings: fixture.warnings,
       },
-      queries: run.served.flatMap((p) => p.results),
+      queries: run.served
+         .flatMap((p) => p.results)
+         .map((q) => fingerprintTableSql(normalizer, q)),
    };
    return {
       "plan.json": normalizer.json(plan),
@@ -215,6 +217,28 @@ export async function runCase(c: GoldenCase): Promise<CaseGoldens> {
          normalizer,
          `${c.title}: files generated while serving`,
       ),
+   };
+}
+
+/**
+ * A served query with its path's `servedBy.tableSql` as a fingerprint, as the
+ * plan golden keeps its SQL: the build SQL's text is the build golden's, so a
+ * change in how the compiler formats SQL does not churn every serve golden.
+ */
+function fingerprintTableSql(normalizer: Normalizer, query: unknown): unknown {
+   const path = (query as { path?: unknown } | undefined)?.path as
+      | { servedBy?: { tableSql?: unknown } & Record<string, unknown> }
+      | undefined;
+   if (path?.servedBy?.tableSql === undefined) return query;
+   return {
+      ...(query as Record<string, unknown>),
+      path: {
+         ...path,
+         servedBy: {
+            ...path.servedBy,
+            tableSql: sqlFingerprint(normalizer, path.servedBy.tableSql),
+         },
+      },
    };
 }
 

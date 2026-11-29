@@ -84,7 +84,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\"\nFROM \"lake\".\"pkg__m__base_daily__pcc9f97af\" as base\nWHERE COALESCE(base.\"status\"!='returned',true)\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:d621b82f3b54a1f6",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -160,7 +160,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f",
-          "tableSql": "SELECT \n   ((DATE_TRUNC('month', base.\"order_date\")>=DATE '2025-01-01') and (DATE_TRUNC('month', base.\"order_date\")<DATE '2025-02-01')) or ((DATE_TRUNC('month', base.\"order_date\")>=DATE '2024-12-01') and (DATE_TRUNC('month', base.\"order_date\")<DATE '2025-01-01')) as \"winter\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\"\nFROM \"lake\".\"pkg__m__base_daily__pcc9f97af\" as base\nWHERE COALESCE(base.\"status\"!='returned',true)\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:7a93b53ba7ad39de",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -236,7 +236,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f",
-          "tableSql": "WITH __stage0 AS (\n  SELECT \n     base.\"region\" as \"region\",\n     ((DATE_TRUNC('month', base.\"order_date\")>=DATE '2025-01-01') and (DATE_TRUNC('month', base.\"order_date\")<DATE '2025-02-01')) or ((DATE_TRUNC('month', base.\"order_date\")>=DATE '2024-12-01') and (DATE_TRUNC('month', base.\"order_date\")<DATE '2025-01-01')) as \"winter\",\n     (COALESCE(SUM(base.\"total\"),0)) as \"g\"\n  FROM \"lake\".\"pkg__m__base_daily__pcc9f97af\" as base\n  WHERE COALESCE(base.\"status\"!='returned',true)\n  GROUP BY 1,2\n  ORDER BY 3 desc NULLS LAST\n)\nSELECT \n   base.\"winter\" as \"winter\",\n   COALESCE(SUM(base.\"g\"),0) as \"t\"\nFROM __stage0 as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:ee8c5a2f22de30f4",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -318,7 +318,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f",
-          "tableSql": "SELECT \n   base.\"status\" as \"status\",\n   COALESCE(SUM(base.\"n\"),0) as \"orders\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\"\nFROM \"lake\".\"pkg__m__base_daily__pcc9f97af\" as base\nWHERE COALESCE(base.\"status\"!='returned',true)\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:6755c144d1583780",
           "tier": "storage",
           "via": "served_copy"
         },

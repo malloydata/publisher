@@ -83,7 +83,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee",
-          "tableSql": "SELECT \n   c_0.\"segment\" as \"segment\",\n   COALESCE(SUM(base.\"amount\"),0) as \"t\"\nFROM \"order_facts\" as base\n LEFT JOIN \"customer_dim\" AS c_0\n  ON (CAST(base.\"customer_id\" AS BIGINT))=(CAST(c_0.\"id\" AS BIGINT))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:5150537d9b2de0c4",
           "tier": "database",
           "via": "served_copy"
         },
@@ -159,7 +159,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee",
-          "tableSql": "SELECT \n   c_0.\"segment\" as \"segment\",\n   COALESCE(SUM(base.\"amount\"),0) as \"t\"\nFROM \"order_facts\" as base\n LEFT JOIN \"customer_dim\" AS c_0\n  ON (CAST(base.\"customer_id\" AS BIGINT))=(CAST(c_0.\"id\" AS BIGINT))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:5150537d9b2de0c4",
           "tier": "database",
           "via": "served_copy"
         },
@@ -229,7 +229,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e",
-          "tableSql": "SELECT \n   base.\"segment\" as \"segment\",\n   COUNT(1) as \"n\"\nFROM \"customer_dim\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:7fe346db10d5afd1",
           "tier": "database",
           "via": "served_copy"
         },
@@ -305,7 +305,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e",
-          "tableSql": "SELECT \n   c_0.\"segment\" as \"segment\",\n   COALESCE(SUM(base.\"amount\"),0) as \"t\"\nFROM (\n  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,\n         region, status,\n         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,\n         CAST(order_date AS DATE) AS order_date,\n         CAST(created_at AS TIMESTAMP) AS created_at,\n         CAST(\"order\" AS BIGINT) AS \"order\"\n  FROM read_csv('data/orders.csv', header=true, all_varchar=true)\n) as base\n LEFT JOIN \"customer_dim\" AS c_0\n  ON base.\"customer_id\"=(CAST(c_0.\"id\" AS BIGINT))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:37782d16aebb4fa3",
           "tier": "database",
           "via": "served_copy"
         },

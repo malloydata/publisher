@@ -82,7 +82,7 @@
           "mode": "local",
           "origin": "rollup",
           "tableId": "d670287e216cd08c509b60bdc2522c5aca3f578822c264f6556c51d147200323",
-          "tableSql": "SELECT \n   base.\"地域\" as \"地域\",\n   COALESCE(SUM(base.\"summe__partial\"),0) as \"summe\",\n   COALESCE(SUM(base.\"件数__partial\"),0) as \"件数\"\nFROM \"lake\".\"bestellungen__rollup______278821ac\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:16b19d3c89bab135",
           "tier": "storage"
         },
         "warnings": []

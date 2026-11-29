@@ -78,7 +78,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "820d6af004bafcff7762f225f8837cdf222b2d7dfa966299a5f66b074f48d280",
-          "tableSql": "SELECT \n   base.\"segment\" as \"segment\",\n   COUNT(1) as \"n\"\nFROM \"lake\".\"cust_b\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:9ae897be8b66f3fe",
           "tier": "storage",
           "via": "served_copy"
         },
