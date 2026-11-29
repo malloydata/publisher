@@ -506,10 +506,15 @@ class Loader {
     * than dropped in silence.
     */
    private warnAboutRetired(): void {
-      // Unset as for every setting: null, or a blank string.
+      // Unset as for every setting: null, or a blank string. A block is set
+      // when anything in it is, so the example config's block of null leaves
+      // is not.
       const isSet = (value: unknown): boolean => {
          if (value === undefined || value === null) return false;
          if (typeof value === "string") return value.trim() !== "";
+         if (typeof value === "object" && !Array.isArray(value)) {
+            return Object.values(value).some(isSet);
+         }
          return true;
       };
       const fileHas = (key: string): boolean => {

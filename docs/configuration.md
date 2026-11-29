@@ -448,7 +448,8 @@ openai-compatible, ollama, anthropic, google, vertex, got "cohere". Fix: ...`. I
 `embedding` and `dimensionValues`, and at the top of the `retrieval` block, an unknown key is an
 error that lists the valid ones, so a typo stops the server instead of being ignored. The exceptions are
 `indexing` and `egress`, whose only settings (`indexing.maxEntities`, `egress.preset`) were removed: either
-block loads, is not read, and a key still set in it logs a warning at startup.
+block loads and is not read, and a block that holds anything (a value that is not `null` or blank) logs
+one warning at startup.
 
 **Providers.** Each provider is called directly over HTTPS, with no vendor SDK. Failed calls retry
 the same way for every provider: a 429, 408, 5xx or timeout is retried up to five times with

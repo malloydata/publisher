@@ -112,8 +112,8 @@ export const MAX_GIVEN_COMBINATIONS = 50;
 /**
  * Blocks whose only setting was removed (`indexing.maxEntities`,
  * `egress.preset`). Whatever they hold is accepted and not read, so a config
- * that still carries one starts; the settings layer warns about the retired
- * key (settings/registry/retired.ts).
+ * that still carries one starts; the settings layer warns once about a block
+ * that holds anything (settings/registry/retired.ts).
  */
 const RETIRED_BLOCKS = ["indexing", "egress"] as const;
 

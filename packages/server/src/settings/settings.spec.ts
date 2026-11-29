@@ -472,9 +472,18 @@ describe("flags", () => {
       }
    });
 
-   it("warns about the retired retrieval.egress.preset and retrieval.indexing.maxEntities, and not about a null leaf", () => {
+   it("warns once about a retired retrieval.egress or retrieval.indexing block that holds anything, and never about an unset one", () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
       const file = path.join(dir, "publisher.config.json");
+      const egress =
+         "is ignored: retrieval.egress.preset was removed, and the #(index) tag alone decides whether a dimension's values reach the configured embedding provider and LLM; to keep them on this machine, set retrieval.dimensionValues.enabled to false (see the release notes).";
+      const indexing = `"retrieval.indexing" in ${file} is ignored: retrieval.indexing.maxEntities was removed, and the search index has no entity cap (see the release notes).`;
+      const load = (retrieval: unknown, env: Record<string, string> = {}) => {
+         fs.writeFileSync(file, JSON.stringify({ retrieval }));
+         return Settings.load({ argv: [], env, cwd: dir }).warnings.map(
+            (warning) => warning.message,
+         );
+      };
       try {
          fs.writeFileSync(
             file,
@@ -485,44 +494,37 @@ describe("flags", () => {
                },
             }),
          );
-         const warnings = Settings.load({
-            argv: ["--retrieval-egress-preset", "full"],
-            env: { PUBLISHER_RETRIEVAL_EGRESS_PRESET: "default" },
-            cwd: dir,
-         }).warnings.map((warning) => warning.message);
-         const egress =
-            "is ignored: retrieval.egress.preset was removed, and the #(index) tag alone decides whether a dimension's values reach the configured embedding provider and LLM; to keep them on this machine, set retrieval.dimensionValues.enabled to false (see the release notes).";
-         expect(warnings).toEqual([
-            `PUBLISHER_RETRIEVAL_EGRESS_PRESET ${egress}`,
-            `--retrieval-egress-preset ${egress}`,
-            `"retrieval.egress.preset" in ${file} ${egress}`,
-            `"retrieval.indexing.maxEntities" in ${file} is ignored: retrieval.indexing.maxEntities was removed, and the search index has no entity cap (see the release notes).`,
-         ]);
-         // The example config's unset leaves, as an older copy carries them.
-         fs.writeFileSync(
-            file,
-            JSON.stringify({
-               retrieval: {
-                  egress: { preset: null },
-                  indexing: { maxEntities: null },
-               },
-            }),
-         );
-         expect(
-            Settings.load({ argv: [], env: {}, cwd: dir }).warnings,
-         ).toEqual([]);
-         // Blank is unset too, in the file and in a variable.
-         fs.writeFileSync(
-            file,
-            JSON.stringify({ retrieval: { egress: { preset: " " } } }),
-         );
          expect(
             Settings.load({
-               argv: [],
-               env: { PUBLISHER_RETRIEVAL_EGRESS_PRESET: "" },
+               argv: ["--retrieval-egress-preset", "full"],
+               env: { PUBLISHER_RETRIEVAL_EGRESS_PRESET: "default" },
                cwd: dir,
-            }).warnings,
-         ).toEqual([]);
+            }).warnings.map((warning) => warning.message),
+         ).toEqual([
+            `PUBLISHER_RETRIEVAL_EGRESS_PRESET ${egress}`,
+            `--retrieval-egress-preset ${egress}`,
+            `"retrieval.egress" in ${file} ${egress}`,
+            indexing,
+         ]);
+         // Whatever a block holds, one warning for it.
+         for (const held of [{ code: true }, "full", { preset: "wide" }]) {
+            expect(load({ egress: held })).toEqual([
+               `"retrieval.egress" in ${file} ${egress}`,
+            ]);
+         }
+         expect(load({ indexing: 5 })).toEqual([indexing]);
+         // Unset, as for every setting: null, blank, an empty block, and the
+         // example config's null leaves as an older copy carries them.
+         for (const unset of [
+            { egress: { preset: null }, indexing: { maxEntities: null } },
+            { egress: {}, indexing: {} },
+            { egress: null, indexing: { maxEntities: " " } },
+         ]) {
+            expect(load(unset)).toEqual([]);
+         }
+         expect(load({}, { PUBLISHER_RETRIEVAL_EGRESS_PRESET: "" })).toEqual(
+            [],
+         );
       } finally {
          fs.rmSync(dir, { recursive: true, force: true });
       }

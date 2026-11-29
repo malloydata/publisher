@@ -17,7 +17,10 @@ export interface RetiredSetting {
    flags: readonly string[];
    /** Whether its flag took a value (`--name <value>`), not a switch. */
    takesValue?: boolean;
-   /** Its path in `publisher.config.json`. */
+   /**
+    * Its path in `publisher.config.json`; for a setting that was its block's
+    * only key, the block, so whatever the block still holds is warned about.
+    */
    file: string;
    /** What happens now instead, for the warning. */
    now: string;
@@ -64,7 +67,7 @@ export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
       env: ["PUBLISHER_RETRIEVAL_EGRESS_PRESET"],
       flags: ["--retrieval-egress-preset"],
       takesValue: true,
-      file: "retrieval.egress.preset",
+      file: "retrieval.egress",
       now: "the #(index) tag alone decides whether a dimension's values reach the configured embedding provider and LLM; to keep them on this machine, set retrieval.dimensionValues.enabled to false",
    },
    {
@@ -72,7 +75,7 @@ export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
       key: "retrieval.indexing.maxEntities",
       env: [],
       flags: [],
-      file: "retrieval.indexing.maxEntities",
+      file: "retrieval.indexing",
       now: "the search index has no entity cap",
    },
 ];
