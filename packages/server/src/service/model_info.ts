@@ -3,6 +3,7 @@
 
 import { modelDefToModelInfo, type ModelDef } from "@malloydata/malloy";
 import type * as Malloy from "@malloydata/malloy-interfaces";
+import { ModelCompilationError } from "../errors";
 
 type Givens = NonNullable<ModelDef["givens"]>;
 
@@ -16,6 +17,22 @@ export function modelInfoOf(modelDef: ModelDef): Malloy.ModelInfo {
    try {
       return modelDefToModelInfo(modelDef);
    } catch (err) {
+      // Malloy compiles a computed parameter default but cannot describe
+      // one, and throws a bare error that would answer 500: a compile error
+      // naming the parameter instead.
+      const computed =
+         (err as Error)?.message === "Invalid parameter default value"
+            ? computedParameterDefault(modelDef)
+            : undefined;
+      if (computed) {
+         throw new ModelCompilationError({
+            message:
+               `Parameter '${computed.parameter}' of source '${computed.source}' ` +
+               `has a computed default, not a literal one; a parameter's ` +
+               `default must be a literal value (a string, number, boolean, ` +
+               `date, timestamp or filter literal), so write the value itself.`,
+         });
+      }
       if (!isUnboundGiven(err) || !modelDef.givens) throw err;
       try {
          return modelDefToModelInfo({
@@ -49,4 +66,39 @@ function withPlaceholderDefaults(givens: Givens): Givens {
       };
    }
    return out;
+}
+
+/** The default kinds Malloy describes a parameter by (its `to_stable`). */
+const LITERAL_DEFAULTS = new Set([
+   "numberLiteral",
+   "stringLiteral",
+   "filterLiteral",
+   "dateLiteral",
+   "timestampLiteral",
+   "timestamptzLiteral",
+   "true",
+   "false",
+   "null",
+]);
+
+/**
+ * The first parameter, among the model's sources, whose default is computed
+ * (`concat('a', 'b')`, `$GIVEN`) rather than a literal: Malloy compiles it,
+ * but cannot describe it, and describing the model would throw a bare error
+ * that answers 500. Undefined when every default is a literal.
+ */
+function computedParameterDefault(
+   modelDef: ModelDef,
+): { source: string; parameter: string } | undefined {
+   for (const [source, def] of Object.entries(modelDef.contents ?? {})) {
+      const params = (def as { parameters?: Record<string, unknown> })
+         .parameters;
+      for (const [parameter, raw] of Object.entries(params ?? {})) {
+         const value = (raw as { value?: { node?: unknown } | null }).value;
+         if (value && !LITERAL_DEFAULTS.has(String(value.node))) {
+            return { source, parameter };
+         }
+      }
+   }
+   return undefined;
 }
