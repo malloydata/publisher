@@ -49,6 +49,14 @@ export interface StreamBudget {
  * `rowLimit` to `cap + 1`, so receiving that many rows means overflow, the
  * same detection the non-streaming path uses.
  */
+/** A row the driver yielded as `undefined`: it returned rows it cannot read. */
+export class UnreadableRowError extends Error {
+   constructor() {
+      super("the driver returned a row it could not read");
+      this.name = "UnreadableRowError";
+   }
+}
+
 export async function streamSqlWithBudget(
    connection: StreamingConnection,
    sql: string,
@@ -75,6 +83,10 @@ export async function streamSqlWithBudget(
          ...runSQLOptions,
          abortSignal: composedSignal,
       })) {
+         // A driver that hands back a row it could not read (Malloy's Postgres
+         // driver, for a statement whose rows have no `row` column) yields
+         // undefined; it is refused by name rather than failing the byte count.
+         if (row === undefined) throw new UnreadableRowError();
          rows.push(row);
          if (maxBytes > 0) {
             // Duplicates the final stringify per row; the early abort on

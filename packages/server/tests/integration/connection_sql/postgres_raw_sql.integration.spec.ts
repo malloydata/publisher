@@ -143,4 +143,33 @@ describe.skipIf(!url)("raw SQL on a Postgres connection", () => {
          });
       }
    });
+   it("runs a WITH whose main statement writes, as sent", async () => {
+      const table = `raw_sql_${Math.random().toString(36).slice(2, 8)}`;
+      expect((await run(`CREATE TABLE ${table} (id int)`)).status).toBe(200);
+      const out = await run(
+         `WITH v AS (SELECT 7 AS id) INSERT INTO ${table} SELECT id FROM v`,
+      );
+      expect({ status: out.status, rows: out.rows }).toEqual({
+         status: 200,
+         rows: [],
+      });
+      const read = await run(`SELECT id FROM ${table}`);
+      expect(read.rows).toEqual([{ id: 7 }]);
+      expect((await run(`DROP TABLE ${table}`)).status).toBe(200);
+   });
+
+   it("refuses SHOW and EXPLAIN with a 400 that says what to run instead", async () => {
+      for (const sql of ["SHOW search_path", "EXPLAIN SELECT 1"]) {
+         const out = await run(sql);
+         expect({ sql, status: out.status }).toEqual({ sql, status: 400 });
+         expect(JSON.stringify(out.body)).toContain("current_setting");
+      }
+   });
+
+   it("answers a caller's own syntax error as a 4xx naming their text", async () => {
+      const out = await run(`SELEC 8 AS v`);
+      expect(out.status).toBeGreaterThanOrEqual(400);
+      expect(out.status).toBeLessThan(500);
+      expect(JSON.stringify(out.body)).toContain("SELEC");
+   });
 });
