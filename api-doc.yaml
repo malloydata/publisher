@@ -5346,10 +5346,8 @@ components:
             and planned, no table is bound yet, and a build would make one.
             `not_buildable`: it is planned, but a build skips it here for
             `reason` (`destination_missing`, `connection_cannot_hold_table`,
-            `materialization_off`, `upstream_unread`, or `storage_mode` while
-            `PERSIST_STORAGE_MODE` is `off`), so it is answered live until
-            that changes. Under `write-only` a storage item is built and
-            answered live: `awaiting_build`, then `built`, with `serves: live`.
+            `materialization_off` or `upstream_unread`), so it is answered
+            live until that changes.
             `refused`: it is valid and the plan or the bind does not build or
             serve it here, for `reason`. `failed`: this server's last build of
             it failed, for `reason` (an older table may still be bound and
