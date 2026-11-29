@@ -101,6 +101,24 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     # (`bq show --format=json` numBytes on BigQuery). A stored
                     # copy's build reads all of it, and stores about as much.
                     "source_bytes": "sizes",
+                    # How the source warehouse bills (simulate.py's costmodel):
+                    # "bytes" (BigQuery on demand), "time" (per second a query
+                    # runs), "uptime" (per second the warehouse runs:
+                    # Snowflake, Databricks SQL) or "fixed" (Postgres and the
+                    # like: no cost a query). The rest shape that bill.
+                    "warehouse_billing": str, "min_bytes_per_query": "positive",
+                    "auto_suspend_seconds": "positive", "min_resume_seconds": "positive",
+                    "active_hours_per_day": "positive",
+                    # The share of each tag's runs a result cache answers, such
+                    # as { dashboard = 0.2 }, and how long a cached run takes.
+                    "cache_hit_rate": "fractions", "cache_ms": "positive",
+                    # A budget as a share of today's cost: 1.1 is 110%.
+                    "max_cost_vs_baseline": "positive",
+                    "credible_free_compute_hours_per_month": "positive",
+                    "credible_free_storage_gb": "positive",
+                    # A table this many rows or fewer is read in about
+                    # table_read_ms; a larger one must be measured.
+                    "small_table_rows": "positive",
                     # Where a materialized table may live: "warehouse" (the
                     # source's own, the default), "credible" (a storage
                     # destination, `storage=`), or "either". Improve mode
@@ -400,6 +418,14 @@ def _check(path: pathlib.Path, raw: dict[str, Any]) -> dict[str, dict[str, Any]]
                     raise ConfigError(f"Invalid {path} on '{section}.{key}': "
                                       f"expected a table of source names to sizes in bytes, "
                                       f"such as {{ orders = 9.2e9 }}, got {value!r}.")
+                out[section][key] = {k: float(v) for k, v in value.items()}
+            elif kind == "fractions":
+                if (not isinstance(value, dict) or not value or not all(
+                        isinstance(k, str) and k and not isinstance(v, bool)
+                        and isinstance(v, (int, float)) and 0 <= v <= 1 for k, v in value.items())):
+                    raise ConfigError(f"Invalid {path} on '{section}.{key}': "
+                                      f"expected a table of tags to fractions from 0 to 1, "
+                                      f"such as {{ dashboard = 0.2 }}, got {value!r}.")
                 out[section][key] = {k: float(v) for k, v in value.items()}
             elif kind is bool:
                 if not isinstance(value, bool):

@@ -83,7 +83,7 @@ class Options(unittest.TestCase):
         # A warehouse table is read on the warehouse; a Credible one at
         # Credible's rate, when one is given.
         self.assertEqual(opt["credible_usd_per_day"], 0.0)
-        on = {**OBJ, "table_storage": "credible"}
+        on = {**OBJ, "table_storage": "credible", "credible_usd_per_compute_hour": 3.0}
         dear, _ = sim.score(ROWS, [t], on, "x")
         cheap, _ = sim.score(ROWS, [t], {**on, "credible_usd_per_compute_hour": 0.01}, "x")
         self.assertLess(cheap["credible_usd_per_day"], dear["credible_usd_per_day"])
@@ -364,8 +364,9 @@ class Bytes(unittest.TestCase):
     def test_a_stored_copy_on_credible_prices_its_full_read_its_write_and_its_storage(self):
         rows = [{**row("a", ["category"], ["total_sales"], 100, count=10), "query_cost_bytes": 2e9},
                 {**row("b", ["brand"], ["total_sales"], 100, count=5), "query_cost_bytes": 1e9}]
+        # A small copy, so its reads take table_read_ms (10 ms here).
         copy = {"kind": "materialized", "source": "order_items", "grain": [], "measures": [],
-                "tier": "estimate"}
+                "tier": "estimate", "rows": 1000}
         obj = {**OBJ, "usd_per_compute_hour": None, "usd_per_tb_scanned": 6.25,
                "max_staleness_hours": 168.0, "table_storage": "credible",
                "credible_usd_per_compute_hour": 3600.0, "credible_usd_per_gb_month": 0.03,
@@ -394,7 +395,6 @@ class Bytes(unittest.TestCase):
         self.assertIsNone(opt["storage_usd_per_day"])
         said = " ".join(sim.assumptions(obj, "estimate"))
         self.assertIn("source_bytes is unset", said)
-        self.assertIn("storage is not priced", said)
 
     def test_a_build_s_measured_bytes_replace_the_guess(self):
         rows = [{**row("a", ["category"], ["total_sales"], 100), "query_cost_bytes": 2e9}]

@@ -13,6 +13,20 @@ the build history once tables exist; this file decides which tables to build.
 > **Recommendations only.** Show the user the table of options (step 6) and
 > apply nothing until they choose.
 
+Three rules hold throughout:
+
+- **Measure first.** Count rows, measure filter selectivity and time real
+  queries before reasoning about grain or fan-out. A guess you could have
+  counted is a mistake.
+- **Every estimate says how it was made, and how wide it is.** Write each
+  number with its method (`counted`, `measured`, `from the catalog`, `assumed`)
+  and, where it is approximate, a range. Keep what the catalog says apart from
+  what you counted. List what you did not measure. Record each prediction, so
+  step 7 can compare it with what happened.
+- **Read aggregates, not rows.** An estimate is a one-row query: a count, a
+  sum, a few filtered counts in one scan. An estimating query that returns
+  many rows is a smell; it costs more and tells you less.
+
 ## 1. Get the workload
 
 Every query writes an access record (`docs/access-record.md` in the Publisher
@@ -64,7 +78,10 @@ you used.
 
 ## 3. Work out what could answer each query
 
-For each query, in this order:
+Try annotations on the model as it is first. Change the model's shape only
+when no annotation can help, and then as a separate proposal.
+
+**Annotations, in this order:**
 
 1. **A rollup** (`#(rollup) grain=[...]`) answers a query on the same source
    when every field the query groups or filters by is in the grain and every
@@ -74,18 +91,27 @@ For each query, in this order:
    does not route: name it in the model. Rows shrink to the number of grain
    groups, so reads are fast.
 2. **A stored copy** (`#(materialize)`) answers any query on its source. It
-   keeps every row, so it saves the warehouse's bytes but not much time.
-   Whether it is faster depends on the destination's engine and the table's
-   size. Measure one before assuming either way.
+   keeps every row, so it saves the warehouse's bytes but not always time:
+   on a large table, a query's speed turns on its work (step 4). Measure one
+   before assuming either way. A copy of a source that filters its base (a
+   `where:` in an extension) is right only if the filter is fixed in the
+   model. One that changes with the caller (a given) needs the unfiltered
+   rows.
 3. **A persisted view or query** (`#@ persist` on a `view:` or `query:`)
    answers only the exact call, never a refinement, and never one that reads a
    given. A dashboard driven by a filter usually cannot use one.
+
+Each also has settings to choose: where it is stored (`storage=`), how often
+it rebuilds, and whether it rebuilds in full or adds new rows.
 
 **A distinct count or an average cannot go in a rollup.** `count(customer_id)`
 across rows of a rollup double-counts a customer who appears in two groups, so
 the router refuses it, and so does every query that uses it. When most of a
 workload's measures are distinct counts, rollups over the source as written
-answer almost nothing. Two ways out, both model changes for the user to decide:
+answer almost nothing. Try a stored copy first.
+
+**Last, a change to the model's shape.** Propose it only when no annotation
+helps, show the user the diff, and get a yes for each one on its own:
 
 - **An average:** write it as `total / nullif(row_count, 0)` over two summable
   measures. It is the same number, and a rollup can hold both parts.
@@ -115,16 +141,33 @@ answer almost nothing. Two ways out, both model changes for the user to decide:
 
 ## 4. Estimate each candidate
 
-For every candidate table, estimate:
+For every candidate table, estimate each of these, with its method and range:
 
 | Estimate | How |
 |---|---|
-| Rows | Count the grain's groups: `run: src -> { group_by: <grain>; aggregate: n is count() } -> { aggregate: table_rows is count() }`. On BigQuery the bytes that query reads are close to what the build reads. |
+| Rows | Count the grain's groups in one row: `run: src -> { group_by: <grain>; aggregate: n is count() } -> { aggregate: table_rows is count() }`. On BigQuery the bytes that query reads are close to what the build reads. |
 | Reduction | Source rows divided by table rows. Under 10 times, a rollup rarely pays for its build. |
+| Fan-out | For each `join_many` stored inline: joined rows divided by parent rows. Over 10 times, the table grows faster than it helps. |
 | Queries answered | Step 3's rule, applied to each query's shape. Weight each query by how often it ran. |
-| Read time | Measure one built table of a similar size in the same destination, then scale. Do not guess a constant: a 4-million-row table and a 20,000-row rollup read very differently. |
+| Read time | See below. |
 | Build cost | Bytes or time of one build, times builds a day. A build is an ordinary query on the warehouse: a stored copy reads every column of its source, so use the table's full size, not the largest query on it. A rollup reads only the columns it needs. A table in a storage destination is also written there for the whole build, and stored there. Builds a day come from how fresh the data must be: data that changes weekly needs a weekly build. After a build, the materialization run reports each table's real `queryCostBytes` and `buildDurationMs`; use those from then on. |
 | Saved | For each query answered: (time before minus read time) times how often it runs, and its bytes before times how often it runs. |
+
+**Read time.** Measured on one deployment, on warm servers:
+
+- **A small table** (up to about a million rows) answered every query in
+  tens of milliseconds to about 150 ms. A constant with that range is a fair
+  estimate.
+- **A large table** did not follow its size. A 45-million-row stored copy
+  answered most queries in 0.2 to 0.7 s, but a distinct count over 4 million
+  rows or more took 18 to 29 s every time, many times slower than the
+  warehouse. Neither bytes read nor rows in the query's scope predicted it.
+  Build it once (a draft version, not the one users get) and time the real
+  queries before recommending it. Until then, say "no gain assumed".
+
+The first query on a server that has just started is slower again: it loads
+the package, connects to the store and reads files into memory. Time the
+second call.
 
 ## 5. Ask Publisher before building
 
@@ -142,16 +185,22 @@ One row per option, fastest first among those within the user's budget. Speed is
 | Option | Queries answered (share of runs) | Table rows | Predicted p50 / p95 | Weighted time a day | Cost a day (queries, builds, storage) | Needs a model change |
 |---|---|---|---|---|---|---|
 
-Include "do nothing" as the first row. Flag:
+Include "do nothing" as the first row. Write each predicted number with its
+range, and say which were measured. Flag:
 
 - a rollup that shrinks rows less than 10 times;
 - a join_many stored inline that multiplies rows more than 10 times;
 - a table larger than the size the user sets;
+- a stored copy of an extension that keeps most of its parent's rows (store
+  the parent instead);
+- a large table whose read time was not measured;
 - an option whose saving is smaller than the noise you measured in step 2.
 
-Offer the cheaper shapes first: a rollup on a measure the model already has,
-then a stored copy of a narrow source, then a model change. Say which options
-change the model and which only add tags.
+If the user has not said what speed is worth, show the fastest option at
+today's cost, at 110% and at 150%, and the cheapest option, which can cost less
+than today. Offer annotations first: a rollup on a measure the model already
+has, then a stored copy. A model change goes last, in its own row, with its
+diff. Say which options change the model and which only add annotations.
 
 ## 7. Build, check, and come back later
 

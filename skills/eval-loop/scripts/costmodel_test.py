@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Tests for costmodel.py: each warehouse's bill, Credible's, and the read forecast."""
+import pathlib
+import sys
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "eval-answer" / "scripts"))
+
+import costmodel as cm  # noqa: E402
+import simulate as sim  # noqa: E402
+
+
+def q(count, ms, gb=0.0, cache=0.0):
+    return {"count": count, "ms": ms, "bytes": gb * 1e9, "cache": cache}
+
+
+class Warehouses(unittest.TestCase):
+    def test_bytes_bills_each_query_at_least_the_minimum_and_cached_runs_free(self):
+        obj = {"usd_per_tb_scanned": 6.25}
+        usd, _ = cm.warehouse_usd(obj, [q(10, 500, gb=2.0, cache=0.2), q(100, 50, gb=0.001)], [], 1)
+        # 8 billed runs of 2 GB, and 100 tiny ones billed 10 MB each.
+        self.assertAlmostEqual(usd, (8 * 2e9 + 100 * 10e6) / 1e12 * 6.25)
+
+    def test_uptime_bills_the_hours_the_warehouse_runs_not_the_queries(self):
+        obj = {"warehouse_billing": "uptime", "usd_per_compute_hour": 6.0,
+               "auto_suspend_seconds": 600, "active_hours_per_day": 10}
+        # Three queries in ten hours: each wakes the warehouse for its run and
+        # ten minutes after it.
+        sparse, _ = cm.warehouse_usd(obj, [q(3, 2000)], [], 1)
+        self.assertAlmostEqual(sparse, 3 * (2 + 600) / 3600 * 6.0)
+        # 300 queries in ten hours: it never suspends, so 30 times the queries
+        # cost far less than 30 times as much.
+        busy, _ = cm.warehouse_usd(obj, [q(300, 2000)], [], 1)
+        self.assertAlmostEqual(busy, (10 * 3600 + 600) / 3600 * 6.0)
+        # Serving two of the three from Credible saves two wake-ups.
+        fewer, _ = cm.warehouse_usd(obj, [q(1, 2000)], [], 1)
+        self.assertAlmostEqual(sparse - fewer, 2 * 602 / 3600 * 6.0)
+
+    def test_a_fixed_cost_database_costs_nothing_a_query(self):
+        usd, how = cm.warehouse_usd({"warehouse_billing": "fixed"}, [q(1000, 5000)], [], 1)
+        self.assertEqual(usd, 0.0)
+        self.assertIn("fixed-cost", how)
+
+    def test_an_unknown_billing_says_what_is_allowed(self):
+        with self.assertRaises(SystemExit) as e:
+            cm.billing({"warehouse_billing": "credits"})
+        self.assertIn("bytes, time, uptime, fixed", str(e.exception))
+
+
+class Credible(unittest.TestCase):
+    def test_compute_and_storage_at_the_price_card_less_any_free_allowance(self):
+        obj = {"credible_usd_per_compute_hour": 2.40, "credible_usd_per_gb_month": 0.10}
+        compute, storage = cm.credible_usd(obj, read_ms=3.6e6, write_ms=0, stored_bytes=3e9)
+        self.assertAlmostEqual((compute, storage), (2.40, 3 * 0.10 / 30))
+        free = {**obj, "credible_free_compute_hours_per_month": 30, "credible_free_storage_gb": 1}
+        compute, storage = cm.credible_usd(free, read_ms=3.6e6, write_ms=0, stored_bytes=3e9)
+        self.assertAlmostEqual((compute, storage), (0.0, 2 * 0.10 / 30))
+
+
+class Forecast(unittest.TestCase):
+    OBJ = {"table_read_ms": 50.0, "table_read_band": (36.0, 150.0)}
+    ROW = {"qid": "q1", "median_ms": 900.0}
+
+    def test_a_measured_read_beats_any_estimate(self):
+        obj = {**self.OBJ, "measured": {"q1": {"warm_ms": 320.0, "median_ms": 7000.0, "table": "t"}}}
+        f = cm.read_forecast({"kind": "materialized", "rows": 45e6, "tableId": "t"}, self.ROW, obj)
+        self.assertEqual((f["ms"], f["low"], f["high"], f["method"]), (320.0, 320.0, 7000.0, "measured"))
+
+    def test_a_small_table_reads_in_table_read_ms_inside_its_band(self):
+        f = cm.read_forecast({"kind": "rollup", "rows": 13_594}, self.ROW, self.OBJ)
+        self.assertEqual((f["ms"], f["low"], f["high"]), (50.0, 36.0, 150.0))
+
+    def test_an_unmeasured_large_table_is_forecast_no_faster_than_live(self):
+        f = cm.read_forecast({"kind": "materialized", "rows": 45e6}, self.ROW, self.OBJ)
+        self.assertEqual((f["ms"], f["high"]), (900.0, 900.0 * 30))
+        self.assertIn("no gain assumed", f["method"])
+
+
+class Budget(unittest.TestCase):
+    def test_a_share_of_todays_cost_and_a_dollar_cap(self):
+        self.assertIsNone(cm.within_budget(3.3, {"max_cost_vs_baseline": 1.1}, 3.0))
+        self.assertIn("over 110%", cm.within_budget(3.4, {"max_cost_vs_baseline": 1.1}, 3.0))
+        self.assertIn("max_usd_per_day", cm.within_budget(3.4, {"max_usd_per_day": 3.0}, None))
+
+    def test_with_no_budget_the_options_show_what_each_step_buys_and_the_cheapest(self):
+        rows = [{"qid": "a", "source": "s", "median_ms": 900.0, "count": 10, "tags": ["dashboard"],
+                 "query_cost_bytes": 2e9, "served_by": {"kind": "live"},
+                 "shape": {"sourceName": "s", "groupedBy": ["x"], "filteredBy": [],
+                           "measures": ["m"]}}]
+        t = {"kind": "rollup", "source": "s", "grain": ["x"], "measures": ["m"], "tier": "hand",
+             "rows": 500}
+        obj = {"objective": "weighted_ms", "max_staleness_hours": 168.0, "max_build_ms_per_day": None,
+               "max_usd_per_day": None, "usd_per_tb_scanned": 6.25, "table_read_ms": 50.0,
+               "table_storage": "credible", "credible_usd_per_compute_hour": 2.4,
+               "cache_hit_rate": {"dashboard": 0.2}}
+        opts, _ = sim.options(rows, [t], obj, candidate=False)
+        names = {o["option"] for o in opts}
+        self.assertTrue({"baseline", "fastest", "fastest-100", "fastest-110", "fastest-150",
+                         "cheapest"} <= names)
+        base = next(o for o in opts if o["option"] == "baseline")
+        # 20% of the dashboard's runs come from the cache: free, and quick.
+        self.assertAlmostEqual(base["usd_per_day"], round(8 * 2e9 / 1e12 * 6.25, 4))
+        self.assertEqual(base["objective_after"], round(10 * (0.8 * 900 + 0.2 * 250), 1))
+
+
+if __name__ == "__main__":
+    unittest.main()

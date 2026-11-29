@@ -200,9 +200,12 @@ on a warehouse like BigQuery, and the speed side guards against each:
   distinct count or an average. `simulate` reads each measure's definition from
   the model (`[model] repo`) and leaves out of every rollup a query that uses
   one, saying which measure. When most of the weighted time is such queries,
-  it says so: no tag alone helps, and the fix is a model change (a source at
-  the grain of the thing counted, where the distinct count becomes `count()`;
-  the materialization skill's `reference/estimating.md`).
+  it says so. Then try the other annotations first: a stored copy of the
+  source answers any query on it, if it reads fast enough (measure it, below).
+  A change to the model's shape (a source at the grain of the thing counted,
+  where the distinct count becomes `count()`; the materialization skill's
+  `reference/estimating.md`) comes last, shown to the person with its diff
+  and approved on its own.
 
 **Checking the speed guesses.** `simulate` picks tables exactly (every
 combination of up to 16 candidates); what it can get wrong is its inputs. After
@@ -220,6 +223,56 @@ queries a table answers, how long a build takes) by how far each moved the
 predicted warehouse time a day. `--calibrate` uses what it measured in place of
 the first and last. On a 10-million-row bench, a calibration from one build cut
 the total error on a different candidate from 1,115 to 347 ms a day.
+
+**Forecasting a table's speed.** Which queries a table answers is close to
+exact (the router's rule). How fast it answers them is not, and a forecast
+says how it was made (`method`) and how wide it is (`low_ms` to `high_ms`):
+
+- **Measured** (`simulate --measured <replay>`): a replay of the table, built
+  on a draft version, timed the query. Use the warm (fastest) call: the first
+  read on a worker also pays for loading the package, attaching the store and
+  reading files into memory, which a busy worker has already done.
+- **A small table** (at most `small_table_rows`, a million by default):
+  `table_read_ms`, within `table_read_band`. On Credible dev, tables of 2,000
+  to 4 million rows answered in 36 to 149 ms whatever the query.
+- **A large table, unmeasured**: its live time, no gain, with a band up to 30
+  times that. A stored copy of a 45-million-row table answered most queries
+  in 0.2 to 0.7 s warm, but a distinct count of checklists or sites over 4
+  million rows or more took 18 to 29 s on every call. Bytes read, rows in the
+  query's scope and its measures, fitted on 16 such queries, missed by a
+  factor of 4 when each was held out. So build it on a draft and measure;
+  until then the solver does not pick it on a guess.
+
+Count a candidate's rows before trusting "small" (`simulate --count-rows`:
+one one-row query per candidate on the live source, which scans about what the
+build would). A shape change's tables, which `simulate` cannot propose, go in a
+JSON list (`--tables`), each `{kind, source, grain, measures, rows}`.
+
+**What a day costs.** `[performance] warehouse_billing` says how the source
+warehouse bills, and `simulate` prices each option to match:
+
+| Billing | Warehouses | What it costs | Set |
+|---|---|---|---|
+| `bytes` | BigQuery on demand | Bytes scanned, at least 10 MB a query; a cached run is free | `usd_per_tb_scanned` (6.25), `min_bytes_per_query` |
+| `time` | BigQuery editions, MotherDuck Pulse | Seconds each query and build runs | `usd_per_compute_hour` |
+| `uptime` | Snowflake, Databricks SQL, a MotherDuck instance | Seconds the warehouse runs: each resume bills at least a minute, and it stays up until it suspends | `usd_per_compute_hour` (credits an hour times the credit price), `auto_suspend_seconds`, `min_resume_seconds`, `active_hours_per_day` |
+| `fixed` | Postgres, MySQL, SQL Server, self-hosted Trino | Nothing a query; report the load it takes off, in ms | nothing |
+
+On a warehouse billed by `uptime`, a table saves money only when it lets the
+warehouse stay suspended: moving one query out of a busy hour saves nothing,
+and moving the only query in an idle hour saves the whole wake-up. An
+always-on warehouse saves nothing until someone shrinks it. Credible bills
+`credible_usd_per_compute_hour` while it answers from or writes a table it
+stores, and `credible_usd_per_gb_month` for storage; a query the warehouse
+answers costs nothing on Credible. `cache_hit_rate = { dashboard = 0.2 }`
+says what share of a tag's runs the warehouse's result cache answers: free,
+in `cache_ms`.
+
+**The budget.** Speed is the goal; cost is the limit. Say the limit as a share
+of today's cost, `max_cost_vs_baseline = 1.1` (110%), or as dollars,
+`max_usd_per_day`. With neither set, `simulate` shows the fastest option at
+100%, 110% and 150% of today's cost, and the cheapest, which can cost less
+than today: let the person pick from those.
 
 **Speed on hosted data.** Build a candidate's tables in Credible's storage,
 never in the organization's warehouse: on a hosted environment every
