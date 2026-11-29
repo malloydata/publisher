@@ -20,7 +20,7 @@
  *       aggregate: flight_count__partial is count()
  *     }
  *
- * and Malloy's own persistence planner builds on v1's pipeline. The serve side
+ * and Malloy's own persistence planner builds it. The serve side
  * (serve/rollup_variants.ts) offers it to the router as a variant.
  *
  * - **On the measure.** A declaration belongs to the source that wrote it:
@@ -713,10 +713,9 @@ export function planSourceRollups(
    }
 
    // One table has one freshness: measures at one grain and placement that
-   // declare different ones are malformed, and the rollup is not planned. A
-   // conflict among v1 lines alone is v1 validation's to report
-   // (`conflicting_freshness`); one that a `#(rollup)` takes part in,
-   // which v1 validation does not see, is reported here.
+   // declare different ones are malformed, and the rollup is not planned.
+   // Every such conflict is reported here, whether `#(rollup)` measures,
+   // `#@ preaggregate` lines or both declare it.
    const plans: RollupVariantPlan[] = [];
    const baseFreshness = declaredBaseFreshness(def);
    for (const group of groups.values()) {

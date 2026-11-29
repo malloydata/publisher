@@ -820,8 +820,8 @@ export function reachPersisted(
          // its joins with it, so a stored source joined there is reached
          // too. The root's own joins are not followed: they are applied
          // when the root is read, over its table, not by its build. Malloy's
-         // walk (v1) did record an edge for them; this walk deliberately
-         // does not.
+         // own walk records an edge for them; this walk deliberately does
+         // not.
          reachRaw(label, via);
          if (!root) followJoins(def.fields, label);
          return;

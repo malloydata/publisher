@@ -339,7 +339,8 @@ export class DatabaseTier
  * through the connection's own schema reader and spelled as a `storage=`
  * entry's are (DuckDB's names; `storedColumnsOfOutput`). Undefined when the
  * read fails or yields nothing: the build stands, and the served copy derives
- * the columns from the compiled source instead (database_bindings.ts).
+ * the columns from the compiled source instead (`persistStoredColumnsOf`,
+ * serve/bind.ts).
  */
 export async function capturedDatabaseSchema(args: {
    connection: Pick<MalloyConnection, "fetchSchemaForTables">;

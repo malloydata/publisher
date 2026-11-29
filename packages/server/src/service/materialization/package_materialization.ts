@@ -14,14 +14,15 @@
  * | Package warnings and publish rejections | `package_warnings.ts` |
  * | Bind a manifest, swap the snapshot, push it to the models | this facade |
  *
- * Its public surface is wide, not narrow: sixty-two members, most of
- * them one accessor or one warning list each, in these groups: the package's
+ * Its public surface is wide, not narrow, and it has grown: most members are
+ * one accessor or one warning list each, in these groups: the package's
  * identity and files; the plan's lifecycle; the binding (bind, mark bound,
  * live, failed or host-owned, the manifest it holds); what it pushes to the
  * models (serving context, destinations, deployment facts); the serve
  * verdicts; and one method per package-warning family plus the load gate's
  * text, which `Package` composes in its own order. `facade_surface.spec.ts`
- * lists every public name, so the surface only shrinks.
+ * lists every public name, so a member added is a reviewed change and one
+ * removed must be struck from the list; nothing stops the list growing.
  *
  * Effects: logs, and the bind metrics.
  */
@@ -247,7 +248,7 @@ export class PackageMaterialization {
    readonly plan: PlanLifecycle;
    /** The serve verdicts over the plan and the bindings here. */
    readonly verdicts: ServeVerdicts;
-   /** The environment's storage destinations for a serve-shape compile. */
+   /** The environment's storage destinations, for the served copy's compile. */
    private serveDestinationConfig?: () => MalloyConfig;
    /** The environment's deployment facts, read live. */
    private deploymentFacts?: DeploymentFacts;

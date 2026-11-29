@@ -34,9 +34,9 @@
  * Rows were loosened outside it by maintainer decision, for consistency,
  * ahead of the review: own-gate keeping keeps a source's own row-level gate (an
  * attributed row filter or lock, no inherited row filter) on the served leg for
- * a database `#(materialize)` table, as v1 database does, and for a `storage=`
- * table under exactly the same conditions, v1 `#@ persist` and `#(materialize)`
- * alike; and on the rollup leg for a database rollup whose base's gates are all
+ * a database `#(materialize)` table, as a database `#@ persist` table does,
+ * and for a `storage=` table under exactly the same conditions, `#@ persist`
+ * and `#(materialize)` alike; and on the rollup leg for a database rollup whose base's gates are all
  * its own and each proven exact on the rollup (every field a grain dimension),
  * which the gated-sources switch already admits. The review then covers that
  * consistent behaviour. The ungated-rows rule, a gated entry point over an
@@ -145,7 +145,7 @@ type Row = (t: GatedTable, s: GateSwitches) => boolean;
  * gate, keeps the gate.
  */
 const ROWS: Record<GateKind, Row> = {
-   // A v1 table is substituted by Malloy (database) or re-rooted by the
+   // A `#@ persist` table is substituted by Malloy (database) or re-rooted by the
    // served copy, which the router lets past a gate per leg. Either tier
    // keeps its source's own row-level gate under own-gate keeping.
    persist: (t) => persistKeepsGates(t),
@@ -156,7 +156,7 @@ const ROWS: Record<GateKind, Row> = {
    pair: (t, s) => materializedKeepsGates(t, s),
    // A `#(rollup)` rollup's variant redeclares its base with its gates in
    // an overlay of its declaring file, on either tier, proven on the
-   // rollup; under the gated-sources switch, any gate so proven. A v1
+   // rollup; under the gated-sources switch, any gate so proven. A
    // `#@ preaggregate` line read as one alike. A rollup no variant was
    // planned for keeps none.
    //
@@ -203,7 +203,7 @@ function materializedKeepsGates(t: GatedTable, s: GateSwitches): boolean {
 }
 
 function persistKeepsGates(t: GatedTable): boolean {
-   // Own-gate keeping for a v1 table, database (as since the v1 cutover) or
+   // Own-gate keeping for a `#@ persist` table, database or
    // `storage=` on the same conditions, the maintainer-approved exception made
    // ahead of the question-14 review. No switch is read.
    return ownRowLevelGate(t);
@@ -231,7 +231,7 @@ type GateLeg = (typeof GATE_LEGS)[number];
 /** What the router's caller adds to the switches. */
 interface LegGateContext {
    /**
-    * The v1 cutover's contracts at read: a served answer reading only
+    * Own-gate keeping's contracts at read: a served answer reading only
     * gate-keeping tables keeps the gates even with the gated-sources switch off
     * ({@link SERVING_GATE_CONTEXT}).
     */
@@ -353,8 +353,8 @@ export function gateColumnsExact(t: TableRead): boolean {
 }
 
 /**
- * Whether a table an answer read is a gate-keeping table: a database one (as
- * since the v1 cutover), a `storage=` one plan admitted past its own gate, or a
+ * Whether a table an answer read is a gate-keeping table: a database one, a
+ * `storage=` one plan admitted past its own gate, or a
  * `storage=` one that holds only ungated rows (the ungated-rows rule: a gated
  * entry point over an ungated stored source is served from its table on every
  * tier, the gate grafted and proven on the answer as on a database table).
