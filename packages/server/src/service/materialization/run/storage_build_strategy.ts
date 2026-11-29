@@ -147,6 +147,7 @@ import type { ChainBuildRequest } from "../domain/chain_build";
 import type { Collation } from "../domain/collation";
 import { storageContract } from "./column_contract_capture";
 import { ContractCaptureFailedError } from "../../../errors";
+import { assertPairLeafKeysPassed } from "./pair_leaf_gate";
 import {
    storageBuildReadsConnectionType,
    unreadableSourceConnectionMessage,
@@ -1674,6 +1675,15 @@ export class StorageBuildStrategy
                   `it is; a later build proves it or refuses it at plan.`,
             );
          }
+         // A pair table is read with its join put back, which relies on the
+         // leaf key check its build recorded: refused before anything is
+         // written when it failed or is not recorded (pair_leaf_gate.ts).
+         assertPairLeafKeysPassed(
+            persistSource.name,
+            name,
+            u.pairLeafKeys ?? [],
+            entry,
+         );
          handles.set(
             u.handle,
             quoteManifestTablePath(

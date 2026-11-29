@@ -633,6 +633,37 @@ function joinsBeyondInferredBase(
 }
 
 /**
+ * The joins the tables of the persisted sources on `sourceID`'s chain of
+ * extensions and renames hold, as `storedJoins` names them
+ * ({@link reachPersisted}): a join one of them holds is read from its table,
+ * not followed. None for a source that is not named by a sourceID.
+ */
+function joinsHeldOnChain(
+   chain: SourceMap,
+   sourceID: unknown,
+   storedJoins:
+      | ((sourceID: string) => ReadonlySet<string> | undefined)
+      | undefined,
+): ReadonlySet<string> {
+   const held = new Set<string>();
+   if (typeof sourceID !== "string" || !storedJoins) return held;
+   let at: string | undefined = sourceID;
+   let hop: string | undefined;
+   for (
+      let hops = 0;
+      at !== undefined && hop !== "query" && hops < 64;
+      hops++
+   ) {
+      for (const join of storedJoins(at) ?? []) held.add(join);
+      const next: { hop: string; sourceID: string | undefined } | undefined =
+         chain.node(at)?.base;
+      hop = next?.hop;
+      at = next?.sourceID;
+   }
+   return held;
+}
+
+/**
  * What a source reaches, walking from `name` through the sources it is built
  * from and stopping at each persist source, as `isPersisted` (answered from the
  * build plan) says.
@@ -654,11 +685,17 @@ function joinsBeyondInferredBase(
  * missing upstream; a raw path reads the warehouse, which no stored table
  * stands in for; a source reaching neither that still cannot be carried is a
  * carrying limit. Each is refused with its own reason.
+ *
+ * `storedJoins` names, for a persisted stop, the joins its table holds (a
+ * pair table's inlined join_many, read back over the table with the join put
+ * back): those are not followed, since a build over the table reads them
+ * from it.
  */
 export function reachPersisted(
    ctx: ReachContext,
    name: string,
    isPersisted: (sourceName: string, sourceID: string) => boolean,
+   storedJoins?: (sourceID: string) => ReadonlySet<string> | undefined,
 ): ReachedSources {
    const persisted = new Map<string, { name: string; sourceID: string }>();
    const chain = SourceMap.of({ contents: ctx.contents });
@@ -731,10 +768,12 @@ export function reachPersisted(
    const followJoins = (
       fields: unknown[] | undefined,
       sourceName: string,
+      heldBy?: unknown,
    ): void => {
+      const held = joinsHeldOnChain(chain, heldBy, storedJoins);
       for (const field of fields ?? []) {
          const f = field as { join?: unknown; sourceID?: unknown };
-         if (typeof f.join !== "string") continue;
+         if (typeof f.join !== "string" || held.has(fieldKey(field))) continue;
          follow(
             typeof f.sourceID === "string" ? f.sourceID : field,
             sourceName,
@@ -777,7 +816,11 @@ export function reachPersisted(
             // joins are applied when it is read: a build reading through
             // it joins them over their tables, so it reaches them. (A
             // query-shaped stop records its joins as its own edges.)
-            followJoins(joinsBeyondInferredBase(def, ctx), sourceName);
+            followJoins(
+               joinsBeyondInferredBase(def, ctx),
+               sourceName,
+               sourceID,
+            );
          }
          return;
       }
@@ -836,7 +879,7 @@ export function reachPersisted(
             follow(ref, label);
          }
       }
-      followJoins(def.fields, label);
+      followJoins(def.fields, label, def.extends);
    };
    visit(ctx.contents[name], name, true, name);
    return {

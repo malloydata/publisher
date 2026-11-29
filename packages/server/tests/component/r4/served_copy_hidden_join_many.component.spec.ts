@@ -711,7 +711,7 @@ describe("R4: row-level gates over a hidden join_many", () => {
 
 // Database (no `storage=`): an extension's build reads its parent's pair
 // table, which holds each parent once per child, read back with its join put
-// back (plan/pair_reroot.ts), so the extension's table holds one row per
+// back (text/pair_reroot.ts), so the extension's table holds one row per
 // parent and answers with live's rows, a public or a hidden join_many alike.
 const databaseModel = `##! experimental { access_modifiers }
 ${children}
