@@ -135,7 +135,7 @@ const WARNINGS: Record<
          code: "served-copy-not-served",
          subject: "s",
          message:
-            "This source is declared by refinement alone (`<base> extend { … }`), and its stored table holds its base chain's rows before a `where:` or gate that chain applies, which a read of the table would drop, so the served copy leaves it as written: its table is not read, and it answers from its base (that base's own table, where it is stored). Declare it as a query (`<base> -> { select: * } extend { … }`), or move the filter into its own `extend`, to serve it from its table.",
+            "This source is declared by refinement alone (`<base> extend { … }`), so its stored table holds its base chain's rows, and that chain applies something a read of the table would not: a `where:` or row-level gate that filters rows, an `#(authorize)` lock that decides who may query, or a base the served copy could not serve from its own table. So the served copy leaves it as written: its table is not read, and it answers from its base (that base's own table, where the served copy reads it, otherwise live). Declare it as a query (`<base> -> { select: * } extend { … }`), or move a filter into its own `extend`, to serve it from its table.",
       },
    ],
    pair_join_not_found: [
