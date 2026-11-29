@@ -79,8 +79,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "2bc8e6b03947bd397184af804c21e9d894683327921d58b6b411e3faaec2465f",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"lake\".\"pkg__a__summary__p92124fd0\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -152,8 +155,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "dd6c6173497ad72575666949d2ef30d23439f8ebbd55ed53dc98b1744ceab392",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"lake\".\"pkg__b__summary__pc12c75be\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -234,8 +240,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "2bc8e6b03947bd397184af804c21e9d894683327921d58b6b411e3faaec2465f",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"lake\".\"pkg__a__summary__p92124fd0\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -316,8 +325,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "dd6c6173497ad72575666949d2ef30d23439f8ebbd55ed53dc98b1744ceab392",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"lake\".\"pkg__b__summary__pc12c75be\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },

@@ -56,6 +56,7 @@ function publicMembersOf(file: string, className: string): string[] {
 const FACADE_SURFACE = [
    "annotationFindingWarnings",
    "applyLoadBuildPlan",
+   "applySimulation",
    "asOfBuildWarnings",
    "bind",
    "bindCompiled",
@@ -132,6 +133,7 @@ const FACADE_SURFACE = [
    "setServeDestinationConfig",
    "setServeDestinationSchema",
    "setUnprovenGenerations",
+   "simulatedBuild",
    "simulationManifestWarnings",
    "snapshot",
    "storedColumnTypeWarnings",
