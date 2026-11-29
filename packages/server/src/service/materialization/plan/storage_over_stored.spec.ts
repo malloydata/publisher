@@ -353,3 +353,68 @@ query: q is raw -> { group_by: region; aggregate: n is count() }
       }
    });
 });
+
+describe("a storage= #@ persist source over a stage whose source joins a stored upstream", () => {
+   const CRM = `##! experimental { persistence }
+source: crm_raw is duckdb.sql("""
+  select * from (values ('a', 'east', 1.5), ('b', 'west', 2.5)) as t(category, region, amount)
+""")
+
+#@ persist storage="lake"
+source: crm_current is crm_raw -> {
+  group_by: category, region
+  aggregate: amt is amount.sum()
+}
+`;
+
+   it("is planned when its build never reads the join", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `${CRM}
+source: d_raw is duckdb.sql("""
+  select * from (values ('a', 'east', 3.0)) as t(category, region, amount)
+""") extend {
+  join_one: cur is crm_current on category = cur.category and region = cur.region
+}
+
+#@ persist storage="lake"
+source: p is d_raw -> { group_by: category }
+`,
+      });
+      const plan = derivePackagePlan(c, null).plan!;
+      expect(Object.values(plan.refusedSources ?? {})).toEqual([]);
+      expect(
+         Object.values(plan.sources)
+            .map((s) => s.name)
+            .sort(),
+      ).toEqual(["crm_current", "p"]);
+   });
+
+   it("over a #(materialize) source joining it, is refused with a reason that names no server path", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `${CRM}
+#(materialize) storage="lake"
+source: m is duckdb.sql("""
+  select * from (values ('a', 'east', 3.0)) as t(category, region, amount)
+""") extend {
+  join_one: cur is crm_current on category = cur.category and region = cur.region
+}
+
+#@ persist storage="lake"
+source: p is m -> { group_by: category, c is cur.amt }
+`,
+      });
+      const plan = derivePackagePlan(c, null).plan!;
+      const refused = Object.values(plan.refusedSources ?? {}).find(
+         (r) => r.name === "p",
+      );
+      expect(refused?.reason).toBe(UPSTREAM_TABLE_UNUSABLE_REASON);
+      expect(refused?.message).toContain(
+         "its upstream 'm' is a #(materialize) table in its storage= destination 'lake', which this #@ persist source is not yet built over",
+      );
+      expect(refused?.message).not.toMatch(/file:|\/var\/|\/tmp\//);
+      // Said once.
+      expect(
+         refused?.message?.split("a downstream is never built"),
+      ).toHaveLength(2);
+   });
+});

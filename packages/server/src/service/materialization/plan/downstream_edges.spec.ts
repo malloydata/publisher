@@ -156,6 +156,67 @@ source: deals11 is d11_incl extend { where: amt > 0 }
          );
       });
    }
+
+   // A downstream of a stored source with no `extends` (a persisted SQL
+   // source, or a `#(materialize)` one) that declares a join to a persisted
+   // source: its build joins that source's table, so it depends on it.
+   const SQL_SRC = `
+#@ persist name="de_src"
+source: src is duckdb.sql("""
+  select * from (values ('a', 'east', 3.0)) as t(category, region, amount)
+""") extend {
+  join_one: cur is crm_current on category = cur.category and region = cur.region
+}
+
+#@ persist name="de_p"
+source: p is src -> { group_by: category, c is cur.amt }
+`;
+   for (const [label, files] of [
+      [
+         "imported from another file",
+         {
+            "crm.malloy": CRM,
+            "m.malloy": `##! experimental { persistence }\nimport "crm.malloy"\n${SQL_SRC}`,
+         },
+      ],
+      ["in the same file", { "m.malloy": `${CRM}\n${SQL_SRC}` }],
+   ] as const) {
+      it(`names the persisted source a stored SQL source joins, ${label}`, async () => {
+         const { c } = await packages.plan(files);
+         const edges = edgesByName(c);
+         // The join is applied when `src` is read, not by its build.
+         expect(edges["src"]).toEqual([]);
+         expect(edges["p"]).toEqual(["crm_current", "src"]);
+         const nameOf = (id: string) => c.tables[id]?.source.name ?? id;
+         const order = sourcesInDependencyOrder(c.builds).map((i) =>
+            nameOf(i.sourceID),
+         );
+         expect(order.indexOf("crm_current")).toBeLessThan(order.indexOf("p"));
+         expect(order.indexOf("src")).toBeLessThan(order.indexOf("p"));
+      });
+   }
+
+   it("names the persisted source a #(materialize) SQL source joins", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `${CRM}
+#(materialize)
+source: m is duckdb.sql("""
+  select * from (values ('a', 'east', 3.0)) as t(category, region, amount)
+""") extend {
+  join_one: cur is crm_current on category = cur.category and region = cur.region
+}
+
+#@ persist name="de_p"
+source: p is m -> { group_by: category, c is cur.amt }
+`,
+      });
+      expect(edgesByName(c)["p"]).toEqual(["crm_current"]);
+      const nameOf = (id: string) => c.tables[id]?.source.name ?? id;
+      const order = sourcesInDependencyOrder(c.builds).map((i) =>
+         nameOf(i.sourceID),
+      );
+      expect(order.indexOf("crm_current")).toBeLessThan(order.indexOf("p"));
+   });
 });
 
 describe("sourcesInDependencyOrder", () => {
