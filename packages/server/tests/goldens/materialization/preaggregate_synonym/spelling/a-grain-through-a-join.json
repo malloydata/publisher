@@ -16,15 +16,6 @@
     }
   ],
   "refused": [],
-  "gate": [
-    "m.malloy: #(rollup) on measure \"total\" of source \"orders\": the grain names `customers.segment`, which reaches through the join `customers`; a #@ preaggregate grain does not, so copy the value into a dimension on `orders`, or write #(rollup). [rollup-unknown-grain]"
-  ],
-  "findings": [
-    {
-      "code": "rollup-unknown-grain",
-      "subject": "orders.total",
-      "tier": "malformed",
-      "message": "#(rollup) on measure \"total\" of source \"orders\": the grain names `customers.segment`, which reaches through the join `customers`; a #@ preaggregate grain does not, so copy the value into a dimension on `orders`, or write #(rollup)"
-    }
-  ]
+  "gate": [],
+  "findings": []
 }

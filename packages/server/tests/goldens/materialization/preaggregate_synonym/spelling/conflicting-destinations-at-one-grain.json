@@ -32,15 +32,6 @@
     }
   ],
   "refused": [],
-  "gate": [
-    "m.malloy: #@ preaggregate rollups of source \"orders\" place the grain [category] in different destinations (storage=) (lake, other); one grain is one rollup table, so give every measure at it the same one, or write #(rollup). [rollup-invalid]"
-  ],
-  "findings": [
-    {
-      "code": "rollup-invalid",
-      "subject": "orders",
-      "tier": "malformed",
-      "message": "#@ preaggregate rollups of source \"orders\" place the grain [category] in different destinations (storage=) (lake, other); one grain is one rollup table, so give every measure at it the same one, or write #(rollup)"
-    }
-  ]
+  "gate": [],
+  "findings": []
 }

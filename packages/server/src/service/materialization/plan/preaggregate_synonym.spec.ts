@@ -104,7 +104,35 @@ describe("preaggregateLines", () => {
       ]);
    });
 
+   it("carries a value on freshness itself, for the reader to judge", () => {
+      expect(
+         rollups(
+            '#@ preaggregate grain="a" freshness=1h',
+            '#@ preaggregate grain="b" freshness="1h" freshness.window="2h"',
+         ),
+      ).toEqual([
+         '#(rollup) grain=["a"] freshness="1h"',
+         '#(rollup) grain=["b"] freshness="1h" freshness.window="2h"',
+      ]);
+   });
+
+   it("reads a #@ line that names preaggregate after another key, carrying that key for the reader to refuse", () => {
+      expect(
+         rollups(
+            '#@ persist preaggregate grain="a"',
+            '#@ grain="b" preaggregate',
+         ),
+      ).toEqual(['#(rollup) persist grain=["a"]', '#(rollup) grain=["b"]']);
+   });
+
    it("reads no other line", () => {
-      expect(rollups("#@ persist", '#(rollup) grain=["a"]', "# x")).toEqual([]);
+      expect(
+         rollups(
+            "#@ persist",
+            '#@ persist name="preaggregate"',
+            '#(rollup) grain=["a"]',
+            "# x",
+         ),
+      ).toEqual([]);
    });
 });

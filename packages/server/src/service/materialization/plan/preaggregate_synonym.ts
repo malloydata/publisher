@@ -27,11 +27,14 @@ import { hasEnvReference } from "../../motly";
 import type { AnnotationNote } from "../../annotations";
 import { readNotes, type RouteTag } from "./declaration";
 
-/** A `#@ preaggregate` (or `#@ -preaggregate`) line. */
+/** A line that opens with the directive, or its negation. */
 const PREAGGREGATE_NOTE = /^\s*#@\s*-?\s*preaggregate\b/;
 
 /** A line that clears the ones above it. */
 const NEGATION = /^\s*#@\s*-\s*preaggregate\b/;
+
+/** A `#@` line naming `preaggregate` as a word anywhere among its keys. */
+const PREAGGREGATE_WORD = /^\s*#@[^\n]*[\s{]preaggregate\b/;
 
 /** The keys a line's value is carried for, as `#(rollup)` reads each. */
 const PLACEMENT_KEYS = ["name", "namespace", "storage"] as const;
@@ -61,7 +64,7 @@ export function preaggregateLines(
 ): SynonymLine[] {
    let lines: SynonymLine[] = [];
    for (const note of notes) {
-      if (!PREAGGREGATE_NOTE.test(note.text)) continue;
+      if (!declaresPreaggregate(note)) continue;
       if (NEGATION.test(note.text)) {
          lines = [];
          continue;
@@ -74,6 +77,26 @@ export function preaggregateLines(
       );
    }
    return lines;
+}
+
+/**
+ * Whether `note` is a `#@ preaggregate` line: one that opens with the
+ * directive, or a `#@` line whose keys include it after another
+ * (`#@ persist preaggregate grain="c"`), which is read too, so `#(rollup)`'s
+ * reader names the key it does not take rather than the line going unread.
+ */
+function declaresPreaggregate(note: AnnotationNote): boolean {
+   if (PREAGGREGATE_NOTE.test(note.text)) return true;
+   if (!PREAGGREGATE_WORD.test(note.text)) return false;
+   try {
+      const parsed = readNotes([note], "@");
+      return (
+         !parsed.log.some((m) => m.severity === "error") &&
+         parsed.tag.has("preaggregate")
+      );
+   } catch {
+      return false;
+   }
 }
 
 /**
@@ -108,11 +131,18 @@ function rollupTextOf(note: AnnotationNote): string | undefined {
       } else if ((PLACEMENT_KEYS as readonly string[]).includes(key)) {
          parts.push(`${key}=${annotationValue(from.text(key) ?? "")}`);
       } else if (key === "freshness") {
-         const group = from.tag("freshness");
-         for (const [sub, value] of group?.entries() ?? []) {
-            if (!BARE_KEY.test(sub)) return undefined;
+         // Carried as written, a value on the key itself included
+         // (`freshness=1h`), so `#(rollup)`'s reader judges it.
+         const value = from.text("freshness");
+         if (value !== undefined) {
+            parts.push(`freshness=${annotationValue(value)}`);
+         }
+         for (const [sub, inner] of from.tag("freshness")?.entries() ?? []) {
+            if (!BARE_KEY.test(sub) || [...inner.entries()].length > 0) {
+               return undefined;
+            }
             parts.push(
-               `freshness.${sub}=${annotationValue(value.text() ?? "")}`,
+               `freshness.${sub}=${annotationValue(inner.text() ?? "")}`,
             );
          }
       } else {

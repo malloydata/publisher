@@ -32,9 +32,7 @@
     }
   ],
   "refused": [],
-  "gate": [
-    "m.malloy: #@ preaggregate rollups of source \"orders\" place the grain [category] in different containers (name=) (ns_a, ns_b); one grain is one rollup table, so give every measure at it the same one, or write #(rollup). [rollup-invalid]"
-  ],
+  "gate": [],
   "findings": [
     {
       "code": "deprecated-rollup-namespace",
@@ -47,12 +45,6 @@
       "subject": "orders.total",
       "tier": "deprecated",
       "message": "Measure \"total\" of source \"orders\" places its rollup with namespace=\"ns_a\": namespace= is deprecated: write name=\"ns_a.<table>\" instead (its schema or dataset places the table, and <table> starts the table's name)."
-    },
-    {
-      "code": "rollup-invalid",
-      "subject": "orders",
-      "tier": "malformed",
-      "message": "#@ preaggregate rollups of source \"orders\" place the grain [category] in different containers (name=) (ns_a, ns_b); one grain is one rollup table, so give every measure at it the same one, or write #(rollup)"
     }
   ]
 }

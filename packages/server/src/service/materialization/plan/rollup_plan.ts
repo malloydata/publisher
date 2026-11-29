@@ -91,7 +91,7 @@ import {
 } from "../domain/gate_refusal";
 import { byReadCost } from "../domain/read_cost";
 import { preaggregateLines } from "./preaggregate_synonym";
-import { basePersistNamespace, fanoutJoinsOf } from "./rollup_base";
+import { basePersistNamespace } from "./rollup_base";
 import { rowFilterOnComposite } from "../../composite_row_filter";
 import { collectEntryPointGates } from "../../gate_classification";
 import { createHash } from "node:crypto";
@@ -131,7 +131,7 @@ import {
    readNotesIfAny,
    readRouteIfAny,
 } from "./declaration";
-import { Annotations, isJoined } from "@malloydata/malloy";
+import { Annotations } from "@malloydata/malloy";
 import type { DeclaredFreshness } from "../domain/freshness";
 import {
    mergeRollupFreshness,
@@ -859,7 +859,6 @@ function rollupDeclarationsOf(
    // route's own reader, so it plans, refuses and fails the load exactly as
    // that line would.
    if (ctx.readsPreaggregateLines ?? true) {
-      const synonym: Declaration[] = [];
       for (const field of fields) {
          const name = fieldNameOf(field);
          if (name === undefined) continue;
@@ -874,12 +873,9 @@ function rollupDeclarationsOf(
          for (const line of lines) {
             const read = readDeclaration(line.note, name, sourceName);
             if ("tier" in read) refused.push(read);
-            else synonym.push(read);
+            else declarations.push(placed(read));
          }
       }
-      const ruled = preaggregateLineRules(synonym, def, sourceName);
-      refused.push(...ruled.refused);
-      declarations.push(...ruled.declarations.map(placed));
       if (preaggregateLines(ownLevelNotes(def.annotations)).length > 0) {
          refused.push(
             notAMeasure(PREAGGREGATE_SPELLING, undefined, sourceName),
@@ -908,108 +904,6 @@ function rollupDeclarationsOf(
             sourceName,
          ),
       );
-   }
-   return { declarations, refused };
-}
-
-/**
- * The rules a `#@ preaggregate` line has kept that `#(rollup)` does not
- * apply, so a line that failed the load, or was refused, still does, and plans
- * the rollups it did:
- *
- *  - a source with a fan-out join has none of these rollups built: each
- *    table they would have built is refused alone (`join_not_in_grain`);
- *  - a `storage=` with a quote or backslash is invalid, and not planned;
- *  - a grain that reaches through a join is invalid;
- *  - measures at one grain that place it in different destinations, or under
- *    different containers, are invalid.
- *
- * The last two fail the load and leave the declarations planned.
- */
-function preaggregateLineRules(
-   read: readonly Declaration[],
-   def: SourceLike,
-   sourceName: string,
-): { declarations: Declaration[]; refused: RollupRefusal[] } {
-   const refused: RollupRefusal[] = [];
-   if (read.length === 0) return { declarations: [], refused };
-   const invalid = (code: string, message: string, measure?: string) =>
-      refused.push({
-         tier: "malformed",
-         code,
-         message,
-         sourceName,
-         ...(measure !== undefined ? { measure } : {}),
-      });
-   const fanout = fanoutJoinsOf(def);
-   if (fanout.length > 0) {
-      const tables = new Map<string, Declaration>();
-      for (const d of read) {
-         tables.set(`${d.grain.join("\u0000")}\u0001${d.storage ?? ""}`, d);
-      }
-      for (const d of tables.values()) {
-         refused.push({
-            tier: "unservable",
-            code: ROLLUP_NOT_BUILT_CODE,
-            message: `#@ preaggregate rollups of source "${sourceName}" are not built: it joins ${fanout.map((j) => `\`${j}\``).join(", ")} with a fan-out join (join_many, join_cross or a repeated record), which they do not read, so its measures are answered live; write #(rollup) to build them`,
-            sourceName,
-            refused: measureRefusalKey(
-               typeof def.sourceID === "string" ? def.sourceID : "",
-               sourceName,
-               undefined,
-               "join_not_in_grain",
-               {
-                  grain: d.grain,
-                  ...(d.storage !== undefined ? { storage: d.storage } : {}),
-               },
-            ),
-         });
-      }
-      return { declarations: [], refused };
-   }
-   const joins = new Set(
-      ((def.fields ?? []) as FieldLike[])
-         .filter((f) => isJoined(f as never))
-         .map(fieldNameOf)
-         .filter((n): n is string => n !== undefined),
-   );
-   const declarations: Declaration[] = [];
-   for (const d of read) {
-      if (d.storage !== undefined && /["\\]/.test(d.storage)) {
-         invalid(
-            ROLLUP_INVALID_CODE,
-            `#(rollup) on measure "${d.measure}" of source "${sourceName}" names a storage= destination with a quote or backslash, which a #@ preaggregate line does not take; rename the destination`,
-            d.measure,
-         );
-         continue;
-      }
-      const through = d.grain.find((g) => joins.has(g.split(".")[0]));
-      if (through !== undefined) {
-         invalid(
-            "rollup-unknown-grain",
-            `#(rollup) on measure "${d.measure}" of source "${sourceName}": the grain names \`${through}\`, which reaches through the join \`${through.split(".")[0]}\`; a #@ preaggregate grain does not, so copy the value into a dimension on \`${sourceName}\`, or write #(rollup)`,
-            d.measure,
-         );
-      }
-      declarations.push(d);
-   }
-   const byGrain = new Map<string, Declaration[]>();
-   for (const d of declarations) {
-      const key = d.grain.join("\u0000");
-      byGrain.set(key, [...(byGrain.get(key) ?? []), d]);
-   }
-   for (const [grain, at] of byGrain) {
-      for (const [what, of] of [
-         ["destinations (storage=)", (d: Declaration) => d.storage ?? ""],
-         ["containers (name=)", (d: Declaration) => d.namespace ?? ""],
-      ] as const) {
-         const placed = [...new Set(at.map(of))];
-         if (placed.length < 2) continue;
-         invalid(
-            ROLLUP_INVALID_CODE,
-            `#@ preaggregate rollups of source "${sourceName}" place the grain [${grain.split("\u0000").join(", ")}] in different ${what} (${placed.map((p) => p || "none").join(", ")}); one grain is one rollup table, so give every measure at it the same one, or write #(rollup)`,
-         );
-      }
    }
    return { declarations, refused };
 }

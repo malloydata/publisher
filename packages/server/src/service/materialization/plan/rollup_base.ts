@@ -2,39 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * What the rollup planner reads off a rollup's base source: whether it joins
- * anything with a fan-out join, and the container its database `name=` lends
- * its rollups, under either spelling (`#(rollup)` and its synonym
- * `#@ preaggregate`).
+ * What the rollup planner reads off a rollup's base source: the container its
+ * database `name=` lends its rollups, under either spelling (`#(rollup)` and
+ * its synonym `#@ preaggregate`).
  *
  * Pure: takes compiled IR, returns facts, touches no I/O.
  */
 
-import { Annotations, isJoined } from "@malloydata/malloy";
+import { Annotations } from "@malloydata/malloy";
 import { placementOf, readRouteIfAny } from "./declaration";
 import { nameContainer } from "./rollup_container";
-
-/**
- * A join that can multiply rows: `join_many`, `join_cross`, and a repeated
- * record, which the IR also spells `join: "many"`. A `join_one` cannot
- * duplicate a row. Malloy does not enforce a declared cardinality, so this
- * trusts the model as far as its symmetric aggregates already do.
- */
-function isFanoutJoin(f: { join?: string }): boolean {
-   return isJoined(f as never) && f.join !== "one";
-}
-
-/**
- * The names of the fan-out joins a source has, the case in which its
- * `#@ preaggregate` rollups are refused alone (`join_not_in_grain`): none is
- * planned, so its measures answer live.
- */
-export function fanoutJoinsOf(source: { fields?: unknown[] }): string[] {
-   return (source.fields ?? [])
-      .map((f) => f as { join?: string; as?: unknown; name?: unknown })
-      .filter((f) => isFanoutJoin(f))
-      .map((f) => String(f.as ?? f.name ?? ""));
-}
 
 /**
  * The container a rollup inherits from its base's database `name=`: its

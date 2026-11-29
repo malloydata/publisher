@@ -1,15 +1,22 @@
 {
-  "rollups": [],
-  "refused": [],
-  "gate": [
-    "m.malloy: #(rollup) on measure \"total\" of source \"orders\" names a storage= destination with a quote or backslash, which a #@ preaggregate line does not take; rename the destination. [rollup-invalid]"
-  ],
-  "findings": [
+  "rollups": [
     {
-      "code": "rollup-invalid",
-      "subject": "orders.total",
-      "tier": "malformed",
-      "message": "#(rollup) on measure \"total\" of source \"orders\" names a storage= destination with a quote or backslash, which a #@ preaggregate line does not take; rename the destination"
+      "sourceID": "orders__rollup__category__878103a1@<root>/pa/m.malloy.preaggregate.malloy",
+      "name": "orders__rollup__category__878103a1",
+      "base": "orders",
+      "grain": [
+        "category"
+      ],
+      "measures": [
+        "total"
+      ],
+      "storage": "la\"ke",
+      "address": "a1a4e991365d08ea13d02c8d599833b8c060bdde831f77227a823f930941d81e",
+      "key": "a1a4e991365d08ea13d02c8d599833b8c060bdde831f77227a823f930941d81e",
+      "table": "pa__m__orders_by_category__paf738d65"
     }
-  ]
+  ],
+  "refused": [],
+  "gate": [],
+  "findings": []
 }

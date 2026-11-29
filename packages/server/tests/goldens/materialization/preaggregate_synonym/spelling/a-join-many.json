@@ -1,15 +1,21 @@
 {
-  "rollups": [],
-  "refused": [
-    "orders: join_not_in_grain"
-  ],
-  "gate": [],
-  "findings": [
+  "rollups": [
     {
-      "code": "rollup-not-built",
-      "subject": "orders",
-      "tier": "unservable",
-      "message": "#@ preaggregate rollups of source \"orders\" are not built: it joins `c` with a fan-out join (join_many, join_cross or a repeated record), which they do not read, so its measures are answered live; write #(rollup) to build them"
+      "sourceID": "orders__rollup__category__4bc36c1b@<root>/pa/m.malloy.preaggregate.malloy",
+      "name": "orders__rollup__category__4bc36c1b",
+      "base": "orders",
+      "grain": [
+        "category"
+      ],
+      "measures": [
+        "total"
+      ],
+      "address": "a1a4e991365d08ea13d02c8d599833b8c060bdde831f77227a823f930941d81e",
+      "key": "a1a4e991365d08ea13d02c8d599833b8c060bdde831f77227a823f930941d81e",
+      "table": "pa__m__orders_by_category__pa7cc4640"
     }
-  ]
+  ],
+  "refused": [],
+  "gate": [],
+  "findings": []
 }
