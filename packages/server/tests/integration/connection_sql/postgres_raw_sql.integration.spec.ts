@@ -120,4 +120,27 @@ describe.skipIf(!url)("raw SQL on a Postgres connection", () => {
       expect(out.status).toBe(200);
       expect(out.rows).toEqual([{ z: 4 }]);
    });
+
+   it("returns the rows of a SELECT after a leading comment", async () => {
+      const out = await run(`-- a note\n/* another */ SELECT 5 AS w`);
+      expect(out.status).toBe(200);
+      expect(out.rows).toEqual([{ w: 5 }]);
+   });
+
+   it("runs a statement that returns no rows as sent", async () => {
+      // A subquery cannot hold these, so they are not wrapped.
+      const table = `raw_sql_${Math.random().toString(36).slice(2, 8)}`;
+      for (const sql of [
+         `CREATE TABLE ${table} (id int)`,
+         `INSERT INTO ${table} VALUES (6)`,
+         `DROP TABLE ${table}`,
+      ]) {
+         const out = await run(sql);
+         expect({ sql, status: out.status, rows: out.rows }).toEqual({
+            sql,
+            status: 200,
+            rows: [],
+         });
+      }
+   });
 });
