@@ -278,6 +278,47 @@ source: events is ev -> { select: id, loaded_at }
       ).toEqual([]);
    });
 
+   it("package: lists each materialized item the draft plans, judging no serving", async () => {
+      const persisted = `##! experimental.persistence
+${BASE_MODEL}
+#@ persist name="evs_t"
+source: events is duckdb.sql("select 1 as id") -> { select: id }
+`;
+      const { materializationSummary } = await compile(
+         "base.malloy",
+         persisted,
+         "package",
+      );
+      expect(materializationSummary).toMatchObject({
+         mode: "local",
+         counts: {
+            built: 0,
+            awaiting_build: 1,
+            not_buildable: 0,
+            refused: 0,
+            failed: 0,
+         },
+      });
+      expect(materializationSummary?.items).toEqual([
+         {
+            name: "events",
+            kind: "persist",
+            // Package-relative, as every compile answer names a file.
+            sourceID: "events@base.malloy",
+            modelPath: "base.malloy",
+            tier: "database",
+            destination: "duckdb",
+            mode: "local",
+            state: "awaiting_build",
+            serves: "not_judged",
+            queries: ["events"],
+         },
+      ]);
+      // A package that materializes nothing carries no summary.
+      const clean = await compile("base.malloy", undefined, "package");
+      expect(clean.materializationSummary).toBeUndefined();
+   });
+
    it("package: with no source, validates the files as saved", async () => {
       const clean = await compile("base.malloy", undefined, "package");
       expect(clean.problems.filter((p) => p.severity === "error")).toEqual([]);
@@ -566,6 +607,24 @@ query: x is sales -> by_n
          "s -> two",
       ]);
       await expectSameAsReload(result.problems);
+   });
+
+   it("reload: each render-tag finding is a package warning with code render-tag", async () => {
+      await writeDashboard(
+         `source: s is duckdb.sql("select 1 as x") extend {\n` +
+            `  measure: c is count()\n` +
+            `  # big_value { value=missing }\n` +
+            `  view: v is { aggregate: c }\n` +
+            `}\n`,
+      );
+      const reloaded = await env.getPackage(parsePackageName("pkg"), true);
+      const findings = (reloaded.getPackageMetadata().warnings ?? []).filter(
+         (w) => w.model === "dashboards/x.malloy",
+      );
+      expect(findings.length).toBeGreaterThan(0);
+      expect(findings.map((w) => w.code)).toEqual(
+         findings.map(() => "render-tag"),
+      );
    });
 
    it("package: a file that does not compile is reported, not logged as a reload", async () => {

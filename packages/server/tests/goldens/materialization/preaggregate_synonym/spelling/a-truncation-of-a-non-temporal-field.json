@@ -1,0 +1,8 @@
+{
+  "rollups": [],
+  "refused": [],
+  "gate": [
+    "m.malloy: Measure `total` declares a grain of `category.day`, but `category` is a `string` field of `orders`, so `.day` reads as neither a join path nor a time truncation. Name a dimension of `orders` instead. [rollup-unknown-grain]"
+  ],
+  "findings": []
+}

@@ -23,6 +23,7 @@ import {
    expressionIsAnalytic,
    isJoined,
 } from "@malloydata/malloy";
+import { isFanoutJoin } from "./rollup_base";
 import {
    readPreaggregateAnnotation,
    type AnnotatableMeasure,
@@ -137,28 +138,6 @@ function isTemporalType(type: string): boolean {
 /** A view (turtle): never a grain dimension, and never a `#@ preaggregate` target. */
 function isView(f: FieldLike): boolean {
    return f.type === "turtle";
-}
-
-/**
- * A join that can multiply rows: `join_many`, `join_cross`, and a repeated record,
- * which the IR also spells `join: "many"`. A `join_one` is excluded because it
- * cannot duplicate a row, which is the whole basis of the restriction.
- *
- * Malloy does not *enforce* the declared cardinality — a `join_one` on a
- * non-unique key really does fan out at the warehouse — so this trusts the model
- * exactly as far as Malloy's own symmetric-aggregate machinery already does.
- */
-function isFanoutJoin(f: FieldLike): boolean {
-   return isJoined(f as never) && f.join !== "one";
-}
-
-/**
- * Whether a source joins anything with a fan-out join, the case in which its
- * `#@ preaggregate` rollups are refused alone (`base_source_has_fanout_join`):
- * the planners skip them, so nothing is built and the measures answer live.
- */
-export function hasFanoutJoin(source: { fields?: unknown[] }): boolean {
-   return (source.fields ?? []).some((f) => isFanoutJoin(f as FieldLike));
 }
 
 /**

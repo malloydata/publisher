@@ -22,6 +22,7 @@ import {
 } from "../materialization_metrics";
 import type { QueryServingHost } from "./query_serving";
 import { makeLegs, PersistedQueryServe } from "./materialization/serve/leg";
+import { SourceMap } from "./materialization/text/source_map";
 import {
    ModelServing,
    settledCompileError,
@@ -288,6 +289,22 @@ export interface RenderTagWarning {
    message: string;
    severity: "error" | "warn";
 }
+
+/**
+ * The `code` on each {@link RenderTagWarning} once it is a package warning or
+ * a compile problem. Stable: a client may branch on it, and the message may
+ * change. The name predates the package warning; a compile at package scope
+ * has always reported these under it.
+ */
+export const RENDER_TAG_CODE = "render-tag";
+
+/**
+ * The `code` on the finding that says a model's render-tag check did not
+ * finish (the model would not hydrate, or the validator threw), so its
+ * render-tag findings are unknown rather than clean. Named after
+ * `malloynb-cell-check-failed`, the other check that can fail to run.
+ */
+export const RENDER_TAG_CHECK_FAILED_CODE = "render-tag-check-failed";
 
 /** The one empty result {@link Model.preaggregateViolations} hands back, so its
  *  identity contract holds on the branch that never reaches the memo. */
@@ -2964,6 +2981,7 @@ export class Model {
             this.ensureSharedQueryModel(materializer),
          modelPath: () => this.modelPath,
          modelDef: () => this.modelDef,
+         siblingModelDef: (url) => this.siblingModelDefResolver?.(url),
          // Database tables (on the source's own connection) need no
          // destination.
          serveDestinationConfig: () => this.servingDestinationConfig(),
@@ -3280,6 +3298,18 @@ export class Model {
     * freshness edge, until the commit at that edge recompiles it, a table
     * whose window lapsed is left out by its recorded window.
     */
+   /**
+    * The stored-source ancestors this model reaches only as the declared base
+    * of a source it names, in a file it does not import, each with the named
+    * sources built on it: what a reach over this model's own compile misses.
+    */
+   public declaredAncestors(): ReadonlyMap<string, readonly string[]> {
+      const modelDef = this.getModelDef();
+      return modelDef
+         ? this.servedCopy.declaredAncestorReach(SourceMap.of(modelDef))
+         : new Map();
+   }
+
    public servedCopySourceIDs():
       | ReadonlySet<string>
       | "uncompiled"

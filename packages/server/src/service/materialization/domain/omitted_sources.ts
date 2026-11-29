@@ -41,6 +41,7 @@ export type OmittedSourceReason =
    | "materialize_companion_failed"
    | "persisted_view_companion_failed"
    | "v1_build_companion_failed"
+   | "persist_companion_failed"
    | "persist_annotation_unparseable";
 
 /**

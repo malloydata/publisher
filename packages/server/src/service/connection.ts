@@ -54,6 +54,7 @@ import {
    BadRequestError,
    ConnectionNotFoundError,
    ConnectionPoolExhaustedError,
+   noFreeDatabaseSessionMessage,
    TableNotFoundError,
    UnconfiguredConnectionError,
 } from "../errors";
@@ -1251,9 +1252,11 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
    /**
     * A session from the pool, shaped as the client Malloy's `.sql()` schema
     * read (`fetchSelectSchema`) asks `getClient()` for. The base opens a
-    * session of its own there, outside the pool: past the pool's session cap
-    * and its connect timeout. Nothing else in a pooled connection calls
-    * `getClient()`. `end()` destroys the session, as `maxUses: 1` would.
+    * session of its own there, outside the pool and past its session cap.
+    * Nothing else in a pooled connection calls `getClient()`. `end()`
+    * destroys the session, as `maxUses: 1` would. The read runs the
+    * connection's setup SQL again on the pooled session, which already ran
+    * it: harmless, as the setup only sets session settings.
     */
    protected async getClient(): Promise<Client> {
       const pool = await this.getPool();
@@ -1299,7 +1302,7 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
                   "fewer concurrent queries on this connection, or raise PUBLISHER_POSTGRES_POOL_MAX",
             });
             throw new ConnectionPoolExhaustedError(
-               `Connection '${this.name}' has no free database session: this server opens at most ${max} at a time for it, and none came free within ${waitSeconds} s. Retry once fewer queries are running on this connection.`,
+               noFreeDatabaseSessionMessage(this.name, max, waitSeconds),
             );
          }
          throw err;

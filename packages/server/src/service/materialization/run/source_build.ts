@@ -86,7 +86,11 @@ import {
 } from "./database_column_read";
 import { readStoredEntries, type StoredTableSite } from "./stored_table_read";
 import { liveCollationsOf } from "./column_contract_capture";
-import type { BigQueryBuildUnread } from "../domain/collation";
+import { classifyBuildError } from "./build_failure_class";
+import {
+   type BigQueryBuildUnread,
+   bigqueryUnreadMayRead,
+} from "../domain/collation";
 
 /**
  * The persisted sources `persistSource` reads, from the author's model
@@ -1003,15 +1007,14 @@ export async function buildSource(
             connection,
             buildSQL,
             environment.bigqueryBuildCompareBinary
-               ? () =>
-                    environment.bigqueryBuildCompareBinary!({
-                       connection,
-                       source: persistSource,
-                       sql: buildSQL,
-                       onUnread: (unread) =>
-                          logBigQueryBuildUnread(persistSource, unread),
-                    })
+               ? bigqueryReadOf(
+                    environment.bigqueryBuildCompareBinary,
+                    connection,
+                    persistSource,
+                    buildSQL,
+                 )
                : undefined,
+            (err) => classifyBuildError(err) === false,
          ),
       });
       return withExtensionReuse(built, planFacts, persistSource.sourceID);
@@ -1181,6 +1184,33 @@ function suppliedAtWrongTier(
  * them, on every run. Names where the read looked (connection, project,
  * location, dataset, table) and a bounded reason, never a driver's text.
  */
+/**
+ * The BigQuery catalog read a `storage=` build's contract records its
+ * strings by: whether they compare byte-exact, or `unread` when the read
+ * failed in a way a rebuild may not ({@link bigqueryUnreadMayRead}), so
+ * the contract records its `none` as unread rather than read.
+ */
+function bigqueryReadOf(
+   read: NonNullable<BuildEnvironment["bigqueryBuildCompareBinary"]>,
+   connection: MalloyConnection,
+   source: PersistSource,
+   sql: string,
+): () => Promise<boolean | "unread"> {
+   return async () => {
+      let mayRead = false;
+      const binary = await read({
+         connection,
+         source,
+         sql,
+         onUnread: (unread) => {
+            mayRead = bigqueryUnreadMayRead(unread);
+            logBigQueryBuildUnread(source, unread);
+         },
+      });
+      return !binary && mayRead ? "unread" : binary;
+   };
+}
+
 export function logBigQueryBuildUnread(
    source: PersistSource,
    unread: BigQueryBuildUnread,
@@ -1192,9 +1222,12 @@ export function logBigQueryBuildUnread(
          connectionName: source.connectionName,
          reason: unread.reason,
          ...(unread.project !== undefined ? { project: unread.project } : {}),
-         location: unread.location ?? "per-dataset",
+         ...(unread.location !== undefined
+            ? { location: unread.location }
+            : {}),
          ...(unread.dataset !== undefined ? { dataset: unread.dataset } : {}),
          ...(unread.table !== undefined ? { table: unread.table } : {}),
+         ...(unread.projectReadDenied ? { projectReadDenied: true } : {}),
          ...(unread.tableType !== undefined
             ? { tableType: unread.tableType }
             : {}),

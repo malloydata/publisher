@@ -53,7 +53,7 @@ import {
 } from "../errors";
 import { logger } from "../logger";
 import { recordUnhandledRejection } from "../process_safety";
-import { ImportOutsidePackageError } from "../utils";
+import { ImportOutsidePackageError, errMessage } from "../utils";
 import { Settings, settings } from "../settings";
 import type {
    PackageMaterializationConfig,
@@ -151,15 +151,15 @@ interface JobContext {
    /** Settles the job with its result message, checked by kind. */
    resolve: (result: LoadPackageResult | CompileServedCopyResult) => void;
    reject: (err: Error) => void;
+   /** A package load, or a served copy's pass (which a busy database never stops early). */
+   kind: "load" | "served-copy";
    /**
-    * Rejects the caller and leaves the job running, its timeout armed, so
-    * its worker stays taken until the compile it is in ends.
-    */
-   rejectEarly: (err: Error) => void;
-   /**
-    * Set once a schema read found the job's database busy: the caller has its
-    * 503, and every later read for the job is answered with this at once, so
-    * the worker's compile ends in moments instead of waiting on each table.
+    * Set once a schema read found a load's database busy: every later request
+    * the worker makes for the job is answered with this at once, so its
+    * compile ends in moments instead of waiting on each table, and the job
+    * then settles with this 503 rather than its result. The caller hears only
+    * then, so its cleanup (closing the package's connections, removing its
+    * directory) never runs while the worker is still reading through them.
     */
    databaseBusy?: DatabaseBusyError;
    timeout: ReturnType<typeof setTimeout>;
@@ -316,6 +316,8 @@ export interface CompileServedCopyJob {
    defaultConnectionName: string | null;
    /** The re-rooted files, by overlay key. */
    files: ReadonlyMap<string, string>;
+   /** See {@link CompileServedCopyRequest.virtualMap}. */
+   virtualMap?: ReadonlyMap<string, ReadonlyMap<string, string>>;
    /** Never background work: a query may be waiting on it. */
    background?: undefined;
 }
@@ -396,6 +398,7 @@ export class PackageLoadPool {
    private readonly schemaCacheBytes: number;
    private readonly mainThreadWorkBudgetMs: number;
    private readonly jobTimeoutMs: number;
+   private readonly refusedReadBaseMs: number;
    /** How long a job may run before it is terminated (see JOB_LIMIT_FACTOR). */
    private readonly jobLimitMs: number;
    /** Refreshing loads' refetches, shared while they overlap. */
@@ -416,6 +419,8 @@ export class PackageLoadPool {
          mainThreadWorkBudgetMs?: number;
          /** Overrides `packageLoad.jobTimeoutMs`. */
          jobTimeoutMs?: number;
+         /** Overrides {@link REFUSED_READ_BASE_MS}, so a test need not wait. */
+         refusedReadBaseMs?: number;
       } = {},
    ) {
       if (!Number.isFinite(maxWorkers) || maxWorkers < 1) {
@@ -440,6 +445,8 @@ export class PackageLoadPool {
       this.mainThreadWorkBudgetMs =
          options.mainThreadWorkBudgetMs ??
          MAIN_THREAD_WORK_BUDGET_SHARE * this.jobTimeoutMs;
+      this.refusedReadBaseMs =
+         options.refusedReadBaseMs ?? REFUSED_READ_BASE_MS;
    }
 
    get size(): number {
@@ -605,7 +612,7 @@ export class PackageLoadPool {
                clearTimeout(timeout);
                qj.reject(err);
             },
-            rejectEarly: (err) => qj.reject(err),
+            kind: "served-copy",
             timeout,
          });
          const message: CompileServedCopyRequest = {
@@ -616,6 +623,17 @@ export class PackageLoadPool {
             modelPath: qj.request.modelPath,
             defaultConnectionName: qj.request.defaultConnectionName,
             files: [...qj.request.files],
+            ...(qj.request.virtualMap
+               ? {
+                    virtualMap: [...qj.request.virtualMap].map(
+                       ([connection, handles]) =>
+                          [connection, [...handles]] as [
+                             string,
+                             [string, string][],
+                          ],
+                    ),
+                 }
+               : {}),
          };
          pw.worker.postMessage(message);
          return;
@@ -641,7 +659,7 @@ export class PackageLoadPool {
             clearTimeout(timeout);
             qj.reject(err);
          },
-         rejectEarly: (err) => qj.reject(err),
+         kind: "load",
          timeout,
          ...(qj.refreshRequestedAt !== undefined
             ? { refreshRequestedAt: qj.refreshRequestedAt }
@@ -883,6 +901,12 @@ export class PackageLoadPool {
       if (!ctx) return;
       this.jobs.delete(msg.requestId);
       pw.inFlight.delete(msg.requestId);
+      if (ctx.databaseBusy) {
+         // The compile drained; its result is incomplete, so the load is the 503.
+         ctx.reject(ctx.databaseBusy);
+         this.tryDispatch();
+         return;
+      }
       // The message is structured-clone data typed only by the union; the
       // job's resolve checks its protocol version and envelope before
       // anything casts into it.
@@ -908,7 +932,8 @@ export class PackageLoadPool {
       if (!ctx) return;
       this.jobs.delete(msg.requestId);
       pw.inFlight.delete(msg.requestId);
-      ctx.reject(deserializeError(msg.error));
+      // A compile the busy answers broke is still the 503.
+      ctx.reject(ctx.databaseBusy ?? deserializeError(msg.error));
       this.tryDispatch();
    }
 
@@ -956,23 +981,26 @@ export class PackageLoadPool {
       if (!ctx) return;
       this.jobs.delete(jobId);
       ctx.pw.inFlight.delete(jobId);
-      ctx.reject(error);
+      ctx.reject(ctx.databaseBusy ?? error);
    }
 
    /**
-    * When one of `messages`, a schema read's errors for the job, says its
-    * database is busy: reject the caller now with a 503, and mark the job so
-    * every later read for it is answered at once. Without this the compile
-    * waits on each of the package's tables in turn (each up to a session
-    * wait, then a compile error), holding the worker for many minutes, and the
-    * load ends as a compile error that reads as a broken package. Returns
-    * whether the job is (now) marked.
+    * When one of `messages`, a schema read's errors for a load, says its
+    * database is busy: mark the job so every later request for it is answered
+    * at once, and so it settles with a 503 once the worker is done with it.
+    * Without this the compile waits on each of the package's tables in turn
+    * (each up to a session wait, then a compile error), holding the worker for
+    * many minutes, and the load ends as a compile error that reads as a broken
+    * package. A served copy's pass is left as it was: a rejected pass is
+    * compiled again on this thread, against the same database. Returns whether
+    * the job is (now) marked.
     */
    private noteDatabaseBusy(
       ctx: JobContext,
       connectionName: string,
       messages: readonly (string | undefined)[],
    ): boolean {
+      if (ctx.kind !== "load") return false;
       if (ctx.databaseBusy) return true;
       const detail = messages.find((m) => databaseBusyMarker(m) !== undefined);
       if (detail === undefined) return false;
@@ -987,11 +1015,10 @@ export class PackageLoadPool {
             marker: databaseBusyMarker(detail),
          },
       );
-      ctx.rejectEarly(error);
       return true;
    }
 
-   /** The answer to a read for a job already marked by {@link noteDatabaseBusy}. */
+   /** The answer to any request for a job already marked by {@link noteDatabaseBusy}. */
    private busyReply(ctx: JobContext, requestId: string): RpcErrorResponse {
       return {
          type: "rpc-error",
@@ -1004,15 +1031,25 @@ export class PackageLoadPool {
    /**
     * `read` of `tables`, with each table the database refused at once
     * ({@link databaseRefusedRead}) read again, at most
-    * {@link REFUSED_READ_RETRIES} times, after a growing random wait. Longer
-    * waits are the caller's to make, by retrying the whole load later, so
-    * retries never stack. Stops early when the job ends or another read
-    * already found its database busy.
+    * {@link REFUSED_READ_RETRIES} times, after a growing random wait. Stops
+    * early when the job ends or another read already found its database
+    * busy. A caller that retries the whole load on a busy database (a
+    * rebind, up to `REBIND_ATTEMPTS` loads) multiplies these: at most 4
+    * reads per table per load.
+    *
+    * `read` takes the time a retry asks from (`performance.now()`, the clock
+    * a refreshing load's `refreshRequestedAt` is read on), so a refreshing
+    * load's retry reads the database again instead of answering from the
+    * refetch it already made (see SchemaRefetches); undefined on the first
+    * read.
     */
    private async retryingRefusedReads(
       ctx: JobContext,
       tables: Record<string, string>,
-      read: (tables: Record<string, string>) => Promise<{
+      read: (
+         tables: Record<string, string>,
+         retryRequestedAt?: number,
+      ) => Promise<{
          schemas: Record<string, unknown>;
          errors: Record<string, string>;
       }>,
@@ -1028,10 +1065,11 @@ export class PackageLoadPool {
             databaseRefusedRead(result.errors[key]),
          );
          if (refused.length === 0 || !running()) break;
-         await sleep(refusedReadDelayMs(attempt));
+         await sleep(refusedReadDelayMs(this.refusedReadBaseMs, attempt));
          if (!running()) break;
          const again = await read(
             Object.fromEntries(refused.map((key) => [key, tables[key]])),
+            performance.now(),
          );
          for (const key of refused) {
             if (again.schemas[key] !== undefined) {
@@ -1062,6 +1100,10 @@ export class PackageLoadPool {
             ok: false,
             error: { name: "Error", message: `Unknown jobId ${msg.jobId}` },
          });
+         return;
+      }
+      if (ctx.databaseBusy) {
+         reply(this.busyReply(ctx, msg.requestId));
          return;
       }
       try {
@@ -1238,18 +1280,23 @@ export class PackageLoadPool {
          const conn = await ctx.connections.lookupConnection(
             msg.connectionName,
          );
+         // Marked busy while the lookup was pending: do not open a session.
+         if (ctx.databaseBusy) {
+            reply(this.busyReply(ctx, msg.requestId));
+            return;
+         }
          const options = buildFetchOptions(msg.options);
          const result = await this.retryingRefusedReads(
             ctx,
             msg.tables,
-            (tables) =>
+            (tables, retryRequestedAt) =>
                options.refreshTimestamp !== undefined &&
                ctx.refreshRequestedAt !== undefined
                   ? this.refetchTables(
                        conn,
                        tables,
                        options,
-                       ctx.refreshRequestedAt,
+                       retryRequestedAt ?? ctx.refreshRequestedAt,
                     )
                   : conn.fetchSchemaForTables(tables, options),
          );
@@ -1266,7 +1313,7 @@ export class PackageLoadPool {
             errors: result.errors,
          });
       } catch (error) {
-         this.noteDatabaseBusy(ctx, msg.connectionName, [errorText(error)]);
+         this.noteDatabaseBusy(ctx, msg.connectionName, [errMessage(error)]);
          reply({
             type: "rpc-error",
             requestId: msg.requestId,
@@ -1354,12 +1401,19 @@ export class PackageLoadPool {
          const conn = await ctx.connections.lookupConnection(
             msg.connectionName,
          );
+         // Marked busy while the lookup was pending: do not open a session.
+         if (ctx.databaseBusy) {
+            reply(this.busyReply(ctx, msg.requestId));
+            return;
+         }
          const sentence = msg.sentence as Parameters<
             InfoConnection["fetchSchemaForSQLStruct"]
          >[0];
          const options = buildFetchOptions(msg.options);
          const requestedAt = ctx.refreshRequestedAt;
-         const readSql = async (): Promise<{
+         const readSql = async (
+            retryRequestedAt?: number,
+         ): Promise<{
             structDef?: unknown;
             error?: string;
          }> => {
@@ -1372,7 +1426,7 @@ export class PackageLoadPool {
                const answers = await this.sqlRefetches.fetch(
                   conn,
                   [key],
-                  requestedAt,
+                  retryRequestedAt ?? requestedAt,
                   async () =>
                      new Map([
                         [
@@ -1399,8 +1453,8 @@ export class PackageLoadPool {
          const read = await this.retryingRefusedReads(
             ctx,
             { sql: "" },
-            async () => {
-               const r = await readSql();
+            async (_tables, retryRequestedAt) => {
+               const r = await readSql(retryRequestedAt);
                const errors: Record<string, string> = {};
                const schemas: Record<string, unknown> = {};
                if (r.error !== undefined) errors.sql = r.error;
@@ -1429,7 +1483,7 @@ export class PackageLoadPool {
             });
          }
       } catch (error) {
-         this.noteDatabaseBusy(ctx, msg.connectionName, [errorText(error)]);
+         this.noteDatabaseBusy(ctx, msg.connectionName, [errMessage(error)]);
          reply({
             type: "rpc-error",
             requestId: msg.requestId,
@@ -1454,6 +1508,10 @@ export class PackageLoadPool {
             ok: false,
             error: { name: "Error", message: `Unknown jobId ${msg.jobId}` },
          });
+         return;
+      }
+      if (ctx.databaseBusy) {
+         reply(this.busyReply(ctx, msg.requestId));
          return;
       }
       try {
@@ -1493,34 +1551,21 @@ function nextRefreshTimestamp(): number {
 /** How many times a load reads again a schema read the database refused. */
 const REFUSED_READ_RETRIES = 3;
 
-/** The first retry's longest wait; each later retry's doubles it. */
-let refusedReadBaseMs = 500;
-
-/** Set {@link refusedReadBaseMs}; returns a restore. */
-export function setRefusedReadBaseMsForTests(ms: number): () => void {
-   const before = refusedReadBaseMs;
-   refusedReadBaseMs = ms;
-   return () => {
-      refusedReadBaseMs = before;
-   };
-}
+/** The first retry's longest wait, in ms; each later retry's doubles it. */
+const REFUSED_READ_BASE_MS = 500;
 
 /**
  * The wait before retry `attempt` (from 0): between half and all of a
- * ceiling that doubles each attempt, so loads refused together do not come
- * back together.
+ * ceiling that doubles each attempt (`baseMs`, then twice, then four
+ * times), so loads refused together do not come back together.
  */
-function refusedReadDelayMs(attempt: number): number {
-   const ceiling = refusedReadBaseMs * 2 ** attempt;
+function refusedReadDelayMs(baseMs: number, attempt: number): number {
+   const ceiling = baseMs * 2 ** attempt;
    return ceiling / 2 + Math.random() * (ceiling / 2);
 }
 
 function sleep(ms: number): Promise<void> {
    return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function errorText(error: unknown): string {
-   return error instanceof Error ? error.message : String(error);
 }
 
 function buildFetchOptions(options: {

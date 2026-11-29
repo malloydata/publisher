@@ -15,6 +15,7 @@ import {
    ConnectionPoolExhaustedError,
    databaseBusyMarker,
    databaseRefusedRead,
+   noFreeDatabaseSessionMessage,
    InvalidArgumentError,
    MaterializationEligibilityError,
    TableOwnershipError,
@@ -944,27 +945,57 @@ describe("databaseBusyMarker", () => {
          expect(databaseBusyMarker(message)).toBeUndefined();
       }
    });
+
+   it("reads a busy database inside the wrappers a schema read puts around the driver's message", () => {
+      for (const message of [
+         // Postgres's table read returns its error under this prefix.
+         "Error fetching schema for etl.persons: out of shared memory",
+         // A .sql() source's read, as a Postgres role at its connection limit answers it.
+         'Invalid SQL, too many connections for role "reader"',
+         'too many connections for role "reader"',
+         // This server's session cap, built by the code the connection uses.
+         `Error fetching schema for etl.persons: ${noFreeDatabaseSessionMessage("pg", 10, 30)}`,
+      ]) {
+         expect(databaseBusyMarker(message)).toBeDefined();
+      }
+   });
+
+   it("does not read a busy database into a name or SQL a deterministic error quotes", () => {
+      for (const message of [
+         'relation "out of shared memory" does not exist',
+         'column "sorry, too many clients already" does not exist',
+         'syntax error at or near "Too many connections"',
+         "You have an error in your SQL syntax; check the manual near 'Too many connections' at line 1",
+         'Error fetching schema for "out of shared memory".t: relation does not exist',
+      ]) {
+         expect(databaseBusyMarker(message)).toBeUndefined();
+      }
+   });
 });
 
 describe("databaseRefusedRead", () => {
    it("reads again what the database refused at once, or a session it dropped", () => {
       for (const message of [
-         "out of shared memory",
          "sorry, too many clients already",
          "remaining connection slots are reserved for non-replication superuser connections",
          "Too many connections",
+         'too many connections for role "reader"',
          "(EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15",
+         "Error fetching schema for etl.persons: (EMAXCONNSESSION) max clients reached",
          "Connection terminated unexpectedly",
       ]) {
          expect(databaseRefusedRead(message)).toBe(true);
       }
    });
 
-   it("does not read again what already waited, or what the package must fix", () => {
+   it("does not read again what already waited, what would fail the same way, or what the package must fix", () => {
       for (const message of [
-         "Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s.",
+         noFreeDatabaseSessionMessage("pg", 10, 30),
          "canceling statement due to statement timeout",
          "(ECHECKOUTTIMEOUT) checkout timeout",
+         // The same read takes the same locks again.
+         "out of shared memory",
+         'relation "Too many connections" does not exist',
          'relation "etl.persons" does not exist',
          'password authentication failed for user "reader"',
          undefined,
@@ -976,10 +1007,10 @@ describe("databaseRefusedRead", () => {
 
    it("calls a pooler's refusals busy, and a dropped session not", () => {
       expect(databaseBusyMarker("(EMAXCONNSESSION) max clients")).toBe(
-         "EMAXCONNSESSION",
+         "(EMAXCONNSESSION)",
       );
       expect(databaseBusyMarker("(ECHECKOUTTIMEOUT) checkout timeout")).toBe(
-         "ECHECKOUTTIMEOUT",
+         "(ECHECKOUTTIMEOUT)",
       );
       expect(
          databaseBusyMarker("Connection terminated unexpectedly"),

@@ -70,6 +70,16 @@ const PROBLEMS = {
       leaks: ["`s` carries [pii] but exposes `j.email`."],
       coverage: ["`j.email` is not classified."],
    },
+   sql_embed_cross_connection: {
+      reason: "sql_embed_cross_connection",
+      sourceName: "s",
+      detail: "`u` on `duckdb`",
+   },
+   sql_embed_bare: {
+      reason: "sql_embed_bare",
+      sourceName: "s",
+      detail: "`u` on `duckdb`",
+   },
 } satisfies { [R in Reason]: ServedCopyProblem & { reason: R } };
 
 const WARNINGS: Record<
@@ -185,6 +195,22 @@ const WARNINGS: Record<
          message: "`j.email` is not classified.",
       },
    ],
+   sql_embed_cross_connection: [
+      {
+         code: "served-copy-not-served",
+         subject: "s",
+         message:
+            "This source is read through a `.sql()` source's `%{}` (`u` on `duckdb`), whose SQL runs on its own connection, while its table is read on another (a storage destination, or a managed catalog read through one), which a `%{}` cannot reach. The served copy leaves this source as written, so its queries are answered live, and the model's other stored sources still serve. To serve it, persist the `.sql()` source itself with the same `storage=` as the sources its `%{}` reads: the copy then reads the `.sql()` source's own table, and theirs serve too. Or drop `storage=` from the sources it reads, so they are built in their own database, where its `%{}` reads their tables. On a DuckLake or managed connection, which builds no author SQL and places every table itself, build what it reads into a warehouse table and read that with `.table()`.",
+      },
+   ],
+   sql_embed_bare: [
+      {
+         code: "served-copy-not-served",
+         subject: "s",
+         message:
+            "This source is embedded whole by a `.sql()` source's `%{}` (`u` on `duckdb`), which Malloy allows only of a source it can compile to SQL, and its stored table is not one. The served copy leaves this source as written, so its queries are answered live, and the model's other stored sources still serve. To serve it, embed it as a query, `%{ <source> -> { select: * } }` (whose columns are the source's fields, not its SQL's): in the source's own database the copy then reads its table, and in a storage destination the fix for `sql_embed_cross_connection` applies.",
+      },
+   ],
 };
 
 function warningsFor(problems: ServedCopyProblem[]) {
@@ -199,7 +225,7 @@ function warningsFor(problems: ServedCopyProblem[]) {
 }
 
 describe("the served copy's refusal codes", () => {
-   it("has thirteen reasons", () => {
+   it("has fifteen reasons", () => {
       expect(Object.keys(PROBLEMS)).toEqual([
          "compile_failed",
          "cross_connection_unbuilt",
@@ -214,6 +240,8 @@ describe("the served copy's refusal codes", () => {
          "inline_join_kept",
          "reroot_not_compiled",
          "classification_not_kept",
+         "sql_embed_cross_connection",
+         "sql_embed_bare",
       ]);
    });
 
@@ -341,23 +369,44 @@ const S_ID = testSourceID("s", "pkg", "m.malloy");
  * (`s`, a `#(materialize)` one) has `storage=` written, or was placed in its
  * destination by the host with none written.
  */
-function warningsWithPlan(problems: ServedCopyProblem[], written: boolean) {
+function warningsWithPlan(
+   problems: ServedCopyProblem[],
+   written: boolean,
+   kind: "materialize" | "persist" = "materialize",
+) {
    const materialization = new PackageMaterialization({
       models: () =>
          new Map([["m.malloy", { servedCopyProblems: () => problems }]]),
       packageName: () => "pkg",
    } as unknown as PackageMaterializationOwner);
+   const storage = written ? { storage: "lake" } : {};
    Object.defineProperty(materialization.plan, "buildPlan", {
-      get: () => ({ graphs: [], sources: {} }),
+      get: () => ({
+         graphs: [],
+         sources:
+            kind === "persist"
+               ? {
+                    [S_ID]: {
+                       sourceName: "s",
+                       sourceID: S_ID,
+                       origin: "persist",
+                       annotationFields: storage,
+                    },
+                 }
+               : {},
+      }),
    });
    Object.defineProperty(materialization.plan, "materializePlans", {
-      get: () => ({
-         [S_ID]: {
-            sourceName: "s",
-            sourceID: S_ID,
-            persist: written ? { storage: "lake" } : {},
-         },
-      }),
+      get: () =>
+         kind === "materialize"
+            ? {
+                 [S_ID]: {
+                    sourceName: "s",
+                    sourceID: S_ID,
+                    persist: storage,
+                 },
+              }
+            : {},
    });
    return materialization.servedCopyWarnings().map((w) => w.message);
 }
@@ -390,5 +439,23 @@ describe("a cross-connection join's advice on a destination the host placed", ()
          "This source's join `j` reads a source the served copy reads from its storage destination, which this source's own connection cannot reach. Queries that use the join are answered live; the others are answered as before. To serve them too, store this source in the same destination.",
       ]);
       for (const m of messages) expect(m).not.toContain("storage=");
+   });
+});
+
+describe("a cross-connection join's advice on a stored source's kind", () => {
+   const stored = {
+      ...PROBLEMS.cross_connection_join,
+      storedSourceID: S_ID,
+   } satisfies ServedCopyProblem;
+
+   it("advises inline= on a #(materialize) source", () => {
+      const [message] = warningsWithPlan([stored], true, "materialize");
+      expect(message).toContain("inline the join (inline=)");
+   });
+
+   it("does not advise inline= on a #@ persist source, which cannot take it", () => {
+      expect(warningsWithPlan([stored], true, "persist")).toEqual([
+         "This source is stored in a destination its join `j` cannot reach: the joined source reads another connection. Queries that use the join are answered live; the others read the stored table. To serve them too, materialize the joined source into the same destination, or build this source in its own database (drop `storage=`).",
+      ]);
    });
 });

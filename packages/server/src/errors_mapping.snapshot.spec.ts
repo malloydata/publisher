@@ -15,6 +15,8 @@ import {
    ChainedShapeNotCarriedError,
    ContractCaptureFailedError,
    SchemaIncompatibleError,
+   UpstreamContractInsufficientError,
+   UpstreamContractUnreadError,
    ChainedUpstreamMissingError,
    CompileRefusedError,
    ConflictError,
@@ -39,6 +41,7 @@ import {
    InvalidQueryRequestError,
    InvalidStateTransitionError,
    MaterializationConflictError,
+   IndexSourceUnbuiltError,
    MaterializationEligibilityError,
    MaterializedTableDropRefusedError,
    TableOwnershipError,
@@ -382,6 +385,22 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "UpstreamContractInsufficientError",
+      () =>
+         new UpstreamContractInsufficientError(
+            "'web_sessions' compares strings over its stored upstreams, and the table of 'ga4_events' records none",
+            ["abc123"],
+         ),
+   ],
+   [
+      "UpstreamContractUnreadError",
+      () =>
+         new UpstreamContractUnreadError(
+            "'web_sessions' compares 'permission', which the table of 'ga4_events' records as compared unlike live only because its build's catalog read did not complete",
+            ["abc123"],
+         ),
+   ],
+   [
       "PublisherConfigError",
       () =>
          new PublisherConfigError(
@@ -466,6 +485,14 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "MaterializationConflictError",
       () => new MaterializationConflictError("a build is running"),
+   ],
+   [
+      "IndexSourceUnbuiltError unbuilt",
+      () => new IndexSourceUnbuiltError("orders", "unbuilt"),
+   ],
+   [
+      "IndexSourceUnbuiltError refused",
+      () => new IndexSourceUnbuiltError("orders", "refused"),
    ],
    [
       "MaterializedTableDropRefusedError in use",

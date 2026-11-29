@@ -125,4 +125,64 @@ describe("get_status", () => {
       const payload = parse(result);
       expect(payload.error).toContain("store not initialized");
    });
+
+   it("carries each materializing package's counts, and how many items are not served", async () => {
+      const counts = {
+         built: 1,
+         awaiting_build: 0,
+         not_buildable: 1,
+         refused: 0,
+         failed: 1,
+      };
+      const handler = captureHandler({
+         getStatus: async () =>
+            ({
+               initialized: true,
+               operationalState: "serving",
+               version: "9.9.9",
+               environments: [
+                  {
+                     name: "local",
+                     packages: [
+                        { name: "plain" },
+                        {
+                           name: "sales",
+                           versionId: "1.0.0",
+                           materializationDigest: {
+                              mode: "published",
+                              counts,
+                              hiddenNotServed: 1,
+                              notServed: [
+                                 {
+                                    name: "orders",
+                                    kind: "persist",
+                                    sourceID: "orders@orders.malloy",
+                                    state: "failed",
+                                    serves: "live",
+                                    reason: "build_failed",
+                                 },
+                              ],
+                           },
+                        },
+                     ],
+                  },
+               ],
+            }) as never,
+      });
+      expect(parse(await handler()).environments).toEqual([
+         {
+            name: "local",
+            packages: ["plain", "sales"],
+            materialization: [
+               {
+                  package: "sales",
+                  versionId: "1.0.0",
+                  mode: "published",
+                  counts,
+                  notServed: 2,
+               },
+            ],
+         },
+      ]);
+   });
 });
