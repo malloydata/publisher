@@ -188,12 +188,23 @@ export interface PlanSnapshot {
 /** The label a staged path is written as in a snapshot. */
 const PKG = "<pkg>";
 
-/** `text` with the staged package's path, in every spelling, as `<pkg>`. */
-function normalizer(pkgDir: string): (text: string) => string {
+/**
+ * `text` with the staged package's path, in every spelling (a path or a file
+ * URL, through any symlink, plain or escaped in JSON), as `<pkg>`.
+ */
+export function normalizer(pkgDir: string): (text: string) => string {
    const forms = new Set<string>();
-   for (const dir of [pkgDir, fs.realpathSync(pkgDir)]) {
-      forms.add(pathToFileURL(dir).href);
-      forms.add(dir);
+   let real = pkgDir;
+   try {
+      real = fs.realpathSync(pkgDir);
+   } catch {
+      // Gone: its own spelling is the only one to match.
+   }
+   for (const dir of [pkgDir, real]) {
+      for (const form of [pathToFileURL(dir).href, dir]) {
+         forms.add(form);
+         forms.add(JSON.stringify(form).slice(1, -1));
+      }
    }
    const ordered = [...forms].sort((a, b) => b.length - a.length);
    return (text) => ordered.reduce((t, f) => t.split(f).join(PKG), text);
@@ -235,6 +246,19 @@ export async function planSnapshot(args: {
    packageDir: string;
    stage: string;
    /** The settings profile to plan under (see {@link SnapshotProfile}). */
+   profile?: SnapshotProfile;
+}): Promise<PlanSnapshot> {
+   const snapshot = await planStaged(args);
+   // Every fact names the package as `<pkg>`, including one recorded with
+   // the path in it (a string read's upstream is `name@<file URL>`), so a
+   // snapshot reads the same from any stage, run or machine.
+   const norm = normalizer(path.join(args.stage, "env", "pkg"));
+   return JSON.parse(norm(JSON.stringify(snapshot))) as PlanSnapshot;
+}
+
+async function planStaged(args: {
+   packageDir: string;
+   stage: string;
    profile?: SnapshotProfile;
 }): Promise<PlanSnapshot> {
    const envPath = path.join(args.stage, "env");
