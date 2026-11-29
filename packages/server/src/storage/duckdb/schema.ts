@@ -27,6 +27,7 @@ export async function initializeSchema(
    // these run outside the branch above.
    await dropPackageKeyedIncrementalLedger(db);
    await dropStoreBlindIncrementalLedger(db);
+   await dropWorkloadLog(db);
 
    // Idempotent, so an existing store picks up tables added in later builds
    // without operators running --init and losing their data.
@@ -46,6 +47,21 @@ export async function initializeSchema(
    // After the reconcile, so an index over a newly added column can be created
    // in the same boot.
    await createDeclaredIndexes(db);
+}
+
+/**
+ * Drop the table an earlier release's workload log store wrote (one access
+ * record per row: callers and given names). Nothing writes or reads it now,
+ * and the store's pruning, which held its rows to a retention window, went
+ * with it, so it is dropped rather than kept forever. Best-effort: a failure
+ * is logged and the boot goes on.
+ */
+async function dropWorkloadLog(db: DuckDBConnection): Promise<void> {
+   try {
+      await db.run("DROP TABLE IF EXISTS workload_log");
+   } catch (err) {
+      logger.warn("Could not drop the retired workload_log table", err);
+   }
 }
 
 /**
@@ -1017,9 +1033,10 @@ async function dropAllTables(db: DuckDBConnection): Promise<void> {
       "storage_destinations",
       "environments",
       "themes",
-      // Written by an earlier release (its index, its workload log store);
-      // nothing reads them now.
+      // Written by an earlier release's workload log store; nothing writes or
+      // reads it now (startup drops it too).
       "workload_log",
+      // Written by an earlier release's index; nothing reads them now.
       "entity_embeddings",
       "entity_keyphrases",
    ];

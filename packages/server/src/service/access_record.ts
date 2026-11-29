@@ -43,7 +43,6 @@ import { settings } from "../settings";
 import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
 import { readQueryFieldReads } from "./classification";
 import { readPreparedQuery } from "./governance/ir/prepared_query";
-import { accessRecordSink } from "./access_record_sink";
 import { workloadShapeOf, type WorkloadShape } from "./workload_shape";
 
 const MAX_RECORDED_ERROR_CHARS = 2000;
@@ -499,8 +498,6 @@ export interface AccessRecord extends Partial<QueryAccessSummary> {
  */
 export function emitAccessRecord(record: AccessRecord): void {
    logger.info("Access record", record);
-   // A sink a spec installs to read the records; it never throws.
-   accessRecordSink()?.add(record);
    const span = trace.getActiveSpan();
    if (!span) return;
    span.setAttributes({
