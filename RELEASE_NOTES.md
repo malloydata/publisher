@@ -23,7 +23,7 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 
 ## [Unreleased] — `--init` says what it resets and what it keeps, in one line
 
-Starting with `--init` used to print "Database will be dropped and recreated" and a "Dropped table" line per table, at the default log level. That read as data loss, and since the search index is kept it was not true. It now prints one line at info: environments, connections and packages are reloaded from the config, stored materialization builds and the workload log are cleared, and the search index is kept. The table list is one debug line.
+Starting with `--init` used to print "Database will be dropped and recreated" and a "Dropped table" line per table, at the default log level. That read as data loss, and since the search index is kept it was not true. It now prints one line at info that says what `--init` does. Environments, connections, storage destinations, packages and the theme are reloaded from the config, so a change made through the API and not in the config is discarded. The package copies and materialization build records are deleted. The search index is kept for the packages the config lists. The table list is one debug line.
 
 Messages that pointed at a repository path such as `docs/configuration.md` now give the full GitHub link: the memory-limit warning, the `--help` footer, a `.malloynb` cell's `#(filter)` refusal and the legacy `.malloynb` summary.
 

@@ -74,10 +74,10 @@ export class StorageManager {
 
    async initialize(reinit: boolean = false): Promise<void> {
       if (reinit) {
-         // The one line a forced reinit prints at info. It says what is reset
-         // and what is kept, so a routine `--init` does not read as data loss.
+         // At info because --init discards whatever the API changed; the
+         // per-table and per-path detail stays at debug.
          logger.info(
-            "--init: reloading environments, connections and packages from the config. Stored materialization builds and the workload log are cleared; the search index is kept.",
+            "--init: resetting stored state to the config. Environments, connections, storage destinations, packages and the theme are reloaded from it, so changes made through the API and not in the config are discarded. The package copies and materialization build records are deleted. The search index is kept for the packages the config lists.",
          );
       } else {
          logger.info("Normal mode: Loading from existing database");
