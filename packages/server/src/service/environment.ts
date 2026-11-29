@@ -28,6 +28,7 @@ import {
 import {
    BadRequestError,
    ConnectionNotFoundError,
+   DatabaseBusyError,
    DestinationNotFoundError,
    EnvironmentNotFoundError,
    InvalidModelPathError,
@@ -3421,7 +3422,8 @@ export class Environment {
     * otherwise keep a binding the store no longer vouches for, possibly a
     * table being rebuilt from another definition. It loads again, from the
     * store, when next read. A failure that says to retry (503: the compile
-    * workers are busy) is retried first, waiting outside the lock. A version
+    * workers are busy) is retried first, waiting outside the lock; a busy
+    * database is not (see the catch below). A version
     * with a build of its own running is taken out of the cache too, but its
     * connections, which that build is using, are released only once the
     * build settles. Returns whether the rebind failed.
@@ -3462,8 +3464,17 @@ export class Environment {
                         );
                         return "done";
                      } catch (error) {
+                        // A busy database is not retried here: the load
+                        // already retried its refused reads. A busy reload
+                        // keeps serving only when it can keep the models
+                        // compiled before (keepModelsThroughBusyReload), so
+                        // one that throws had none to keep: no model
+                        // compiled, or a file changed since. The version
+                        // then goes out of service on this first busy load,
+                        // and loads again on its next read.
                         if (
                            error instanceof ServiceUnavailableError &&
+                           !(error instanceof DatabaseBusyError) &&
                            attempt < REBIND_ATTEMPTS
                         ) {
                            return "retry";
