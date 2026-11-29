@@ -86,34 +86,37 @@ const NOT_IN_PLAN =
    "the source is not in the package build plan, so it was never examined (a `#@ persist` on a non-query-shaped source is dropped)";
 
 /**
- * A manifest entry named after a source that has left the plan, bound under
- * a `#@ persist` source that holds its address (temporary; deleted once every
- * cell has replanned). An extension that only inherits `#@ persist` used to
- * be planned at its base's address, and a manifest written then may name the
- * extension: the base's table is the same table, so the entry is read as the
- * base's. Only a name no plan source carries is renamed, only to a `#@
- * persist` source the plan holds at the entry's address (the smallest name,
- * so the choice is fixed), and the binding still passes the plan's
- * eligibility; every other entry is returned as it is.
+ * A manifest entry named after a source that has left the plan, read under
+ * each `#@ persist` source that holds its address (temporary; deleted once
+ * every cell has replanned). An extension that only inherits `#@ persist`
+ * used to be planned at its base's address, and a manifest written then may
+ * name the extension: the base's table is the same table, so the entry is
+ * read as the base's. Only a name no plan source carries is renamed, only to
+ * a `#@ persist` source the plan holds at the entry's address. Every such
+ * holder is offered, smallest name first, so the bind can take the first one
+ * the plan admits before declining; every other entry is offered as it is.
  */
 function renamedLeftPlanEntries(
    plan: BuildPlan | null,
-): (entry: ManifestEntry) => ManifestEntry {
-   if (!plan) return (entry) => entry;
+): (entry: ManifestEntry) => ManifestEntry[] {
+   if (!plan) return (entry) => [entry];
    const sources = Object.values(plan.sources ?? {});
    const names = new Set(sources.map((s) => s.name));
-   const holders = new Map<string, string>();
+   const holders = new Map<string, Set<string>>();
    for (const s of sources) {
       if (s.origin !== "persist" || !s.name || !s.sourceEntityId) continue;
-      const held = holders.get(s.sourceEntityId);
-      if (held === undefined || s.name < held) {
-         holders.set(s.sourceEntityId, s.name);
-      }
+      const held = holders.get(s.sourceEntityId) ?? new Set<string>();
+      held.add(s.name);
+      holders.set(s.sourceEntityId, held);
    }
    return (entry) => {
-      if (!entry.sourceName || names.has(entry.sourceName)) return entry;
-      const holder = holders.get(entry.sourceEntityId);
-      return holder === undefined ? entry : { ...entry, sourceName: holder };
+      if (!entry.sourceName || names.has(entry.sourceName)) return [entry];
+      const held = [...(holders.get(entry.sourceEntityId) ?? [])].sort(
+         (a, b) => (a < b ? -1 : a > b ? 1 : 0),
+      );
+      return held.length === 0
+         ? [entry]
+         : held.map((holder) => ({ ...entry, sourceName: holder }));
    };
 }
 
@@ -158,15 +161,26 @@ export function bindStorageEntries(args: {
    // release's), so it is declined and that source serves live.
    const own: Record<string, ManifestEntry> = {};
    const rename = renamedLeftPlanEntries(plan);
+   const eligible = new Set(eligibility?.eligible ?? []);
+   const planned = (entry: ManifestEntry) =>
+      !plan ||
+      !entry.sourceName ||
+      sourceIDsFor(entry.sourceName, entry.sourceEntityId).length > 0;
+   const admitted = (entry: ManifestEntry) =>
+      eligibility === undefined ||
+      !entry.sourceName ||
+      sourceIDsFor(entry.sourceName, entry.sourceEntityId).some((id) =>
+         eligible.has(id),
+      );
    for (const [key, written] of Object.entries(args.entries)) {
-      const entry = rename(written);
-      if (
-         !plan ||
-         !entry.sourceName ||
-         sourceIDsFor(entry.sourceName, entry.sourceEntityId).length > 0
-      ) {
+      const offered = rename(written);
+      const entry =
+         offered.find((e) => planned(e) && admitted(e)) ??
+         offered.find(planned) ??
+         offered[0];
+      if (planned(entry)) {
          own[key] = entry;
-      } else {
+      } else if (entry.sourceName) {
          otherDefinition.push(entry.sourceName);
       }
    }
@@ -176,7 +190,6 @@ export function bindStorageEntries(args: {
       args.destinationSchema,
       sourceIDsFor,
    );
-   const eligible = new Set(eligibility?.eligible ?? []);
    const keptTables = keptTableAddresses(
       eligibility?.gateKept,
       (id) => plan?.sources?.[id]?.sourceEntityId,
