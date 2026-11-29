@@ -1379,7 +1379,10 @@ export const CONTRACT: Record<string, Case[]> = {
       {
          name: "the file is ignored: the ADBC driver reads only the environment",
          file: { snowflake: { applicationName: "Credible_Credible" } },
-         expect: warned(undefined, '"snowflake", which no setting reads'),
+         expect: warned(
+            undefined,
+            "is ignored: it is never read from a config file, so it is a variable only (PUBLISHER_SNOWFLAKE_APPLICATION_NAME).",
+         ),
       },
    ],
    "memory.maxBytes": [

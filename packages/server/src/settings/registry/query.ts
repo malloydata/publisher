@@ -84,10 +84,9 @@ export const query = [
       // A variable and nothing else. The ADBC driver behind DuckDB's
       // `snowflake` extension reads it from the process environment
       // (adbc-shim/shim.c), where neither a flag nor the file ever lands, so
-      // either would tag live queries and not builds. A launch setting has no
-      // file key (a value there is reported as unknown and ignored), and
-      // noFlag drops the flag.
-      kind: "launch",
+      // either would tag live queries and not builds. fileForbidden drops the
+      // file key (a value there is reported and ignored), noFlag the flag.
+      fileForbidden: true,
       noFlag: true,
       description:
          "Client application name every Snowflake session reports (a Snowflake partner's connection identifier).",
