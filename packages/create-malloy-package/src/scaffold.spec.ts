@@ -1668,7 +1668,10 @@ describe("scaffold: which existing start script counts as ours", () => {
     * is 0.0.0.0. Read as loopback, the decline would be reported as a merely
     * different invocation and the exposure warning suppressed.
     */
-   for (const retired of ["--retrieval-egress-preset", "--persist-storage-mode"]) {
+   for (const retired of [
+      "--retrieval-egress-preset",
+      "--persist-storage-mode",
+   ]) {
       test(`a --host swallowed by the retired ${retired} is no host at all`, () => {
          writePackageJson({
             start:
