@@ -114,19 +114,30 @@ class Options(unittest.TestCase):
 class Solver(unittest.TestCase):
     T = {"kind": "rollup", "source": "order_items", "tier": "estimate"}
 
-    def test_the_cheapest_set_meeting_the_limit_is_chosen_exactly(self):
-        # Refreshed every 2 hours, a table on order_items costs 12 builds of
-        # 200 ms a day. The category table saves 3000 ms a day, so it pays; the
-        # brand table saves 1520, so it does not, until the limit forces it:
-        # by_brand runs 200 ms live, over 150.
+    def test_the_fastest_set_within_the_cost_limits_is_chosen_exactly(self):
+        # Refreshed every 2 hours, each table costs 12 builds of 200 ms a day.
+        # The category table saves 3000 ms a day of query time and the brand
+        # table 1520. With no cost limit both are worth it; a build limit that
+        # fits one keeps the faster; a query limit then forces the brand table,
+        # because by_brand runs 200 ms live, over 150.
         a = {**self.T, "grain": ["category"], "measures": ["total_sales"]}
         b = {**self.T, "grain": ["brand"], "measures": ["total_sales"]}
-        free, _ = sim.choose(ROWS, [a, b], {**OBJ, "max_staleness_hours": 2.0})
-        self.assertEqual([t["grain"] for t in free], [["category"]])
-        limited, how = sim.choose(ROWS, [a, b], {**OBJ, "max_staleness_hours": 2.0,
-                                                 "max_query_ms": 150.0})
-        self.assertEqual(sorted(t["grain"][0] for t in limited), ["brand", "category"])
+        obj = {**OBJ, "max_staleness_hours": 2.0}
+        free, how = sim.choose(ROWS, [a, b], obj)
+        self.assertEqual(sorted(t["grain"][0] for t in free), ["brand", "category"])
         self.assertTrue(how.startswith("exact: every combination of 2"))
+        one, _ = sim.choose(ROWS, [a, b], {**obj, "max_build_ms_per_day": 3000.0})
+        self.assertEqual([t["grain"] for t in one], [["category"]])
+        forced, _ = sim.choose(ROWS, [a, b], {**obj, "max_build_ms_per_day": 3000.0,
+                                              "max_query_ms": 150.0})
+        self.assertEqual([t["grain"] for t in forced], [["brand"]])
+
+    def test_between_two_equally_fast_sets_the_cheaper_wins(self):
+        a = {**self.T, "grain": ["category"], "measures": ["total_sales"]}
+        wider = {**self.T, "grain": ["category", "region"], "measures": ["total_sales"]}
+        rows = [ROWS[0]]
+        got, _ = sim.choose(rows, [a, wider], OBJ)
+        self.assertEqual(len(got), 1)
 
     def test_a_slow_query_no_table_can_answer_is_named_as_a_model_fix(self):
         a = {**self.T, "grain": ["category"], "measures": ["total_sales"]}
@@ -134,14 +145,14 @@ class Solver(unittest.TestCase):
         self.assertEqual(got, [])
         self.assertIn("no candidate table answers by_brand", why)
         opts, _ = sim.options(ROWS, [a], {**OBJ, "max_query_ms": 150.0}, candidate=False)
-        cheapest = next(o for o in opts if o["option"] == "cheapest")
-        self.assertFalse(cheapest["feasible"])
-        self.assertIn("fix the query or the model", cheapest["why_not"])
+        fastest = next(o for o in opts if o["option"] == "fastest")
+        self.assertFalse(fastest["feasible"])
+        self.assertIn("fix the query or the model", fastest["why_not"])
 
-    def test_the_cheapest_option_ranks_first_among_feasible_ones(self):
+    def test_the_fastest_option_ranks_first_among_feasible_ones(self):
         opts, _ = sim.options(ROWS, sim.proposed_tables(ROWS), OBJ, candidate=False)
-        self.assertEqual(opts[0]["option"], "cheapest")
-        self.assertTrue(all(opts[0]["warehouse_ms_per_day"] <= o["warehouse_ms_per_day"]
+        self.assertEqual(opts[0]["option"], "fastest")
+        self.assertTrue(all(opts[0]["objective_after"] <= o["objective_after"]
                             for o in opts if o["feasible"]))
 
 
@@ -248,9 +259,10 @@ class Calibrate(unittest.TestCase):
         replay = [{**r, "median_ms": 4 if r["qid"] in ("by_category", "by_cat_region") else r["median_ms"],
                    "served_by": {"kind": "rollup" if r["qid"] in ("by_category", "by_cat_region") else "live"}}
                   for r in ROWS]
-        got = sim.check(s, replay, [{"source": "tbl", "buildMs": 50}])
+        got = sim.check(s, replay, [{"source": "tbl", "buildMs": 50, "scannedBytes": 3e8}])
         self.assertEqual((got["predicted_build_ms"], got["measured_build_ms"]), (200, 50))
-        self.assertEqual(got["calibration"], {"table_read_ms": 4, "build_factor": 0.25})
+        self.assertEqual(got["calibration"], {"table_read_ms": 4, "build_factor": 0.25,
+                                              "build_bytes": {"tbl": 3e8}})
         by = {g["guess"].split(":")[0]: g["error_ms_per_day"] for g in got["guesses"]}
         self.assertEqual(by["build time"], (50 - 200) * 4)
         covered = sum(r["count"] for r in ROWS if r["qid"] in ("by_category", "by_cat_region"))
@@ -260,7 +272,7 @@ class Calibrate(unittest.TestCase):
                          sorted((abs(g["error_ms_per_day"]) for g in got["guesses"]), reverse=True))
         cal = sim.calibrate(OBJ, self.write(got))
         again, _ = sim.score(ROWS, [t], cal, "x")
-        self.assertEqual(again["build_ms"], 50)
+        self.assertEqual((again["build_ms"], again["build_bytes"]), (50, 3e8))
 
     def write(self, got):
         import tempfile
@@ -300,6 +312,13 @@ class Mergeable(unittest.TestCase):
         self.addCleanup(shutil.rmtree, d)
         (d / "m.malloy").write_text(MODEL)
         return sim.measure_kinds(d)
+
+    def test_a_name_two_sources_define_differently_counts_as_the_one_that_cannot_merge(self):
+        import tempfile
+        d = pathlib.Path(tempfile.mkdtemp())
+        (d / "raw.malloy").write_text("source: raw is t extend {\n  measure: checklists is count(checklist_id)\n}\n")
+        (d / "summary.malloy").write_text("source: per_checklist is raw -> { group_by: checklist_id } extend {\n  measure: checklists is count()\n}\n")
+        self.assertEqual(sim.measure_kinds(d)["checklists"], "a distinct count (count(x))")
 
     def test_sums_counts_filters_and_arithmetic_over_them_can_be_added_up(self):
         k = self.kinds()
@@ -341,3 +360,59 @@ class Bytes(unittest.TestCase):
         # "a" is answered by the table; the build reads the source once a week.
         self.assertEqual(opt["refreshes_per_day"], 1 / 7)
         self.assertEqual(opt["warehouse_bytes_per_day"], round(5e9 + 2e9 / 7))
+
+    def test_a_stored_copy_on_credible_prices_its_full_read_its_write_and_its_storage(self):
+        rows = [{**row("a", ["category"], ["total_sales"], 100, count=10), "query_cost_bytes": 2e9},
+                {**row("b", ["brand"], ["total_sales"], 100, count=5), "query_cost_bytes": 1e9}]
+        copy = {"kind": "materialized", "source": "order_items", "grain": [], "measures": [],
+                "tier": "estimate"}
+        obj = {**OBJ, "usd_per_compute_hour": None, "usd_per_tb_scanned": 6.25,
+               "max_staleness_hours": 168.0, "table_storage": "credible",
+               "credible_usd_per_compute_hour": 3600.0, "credible_usd_per_gb_month": 0.03,
+               "source_bytes": {"order_items": 9e9}}
+        opt, _ = sim.score(rows, [copy], obj, "x")
+        # The build reads all 9 GB once a week, not the 2 GB the largest query read.
+        self.assertEqual(opt["build_bytes"], 9e9)
+        self.assertEqual(opt["warehouse_bytes_per_day"], round(9e9 / 7))
+        self.assertEqual(opt["warehouse_usd_per_day"], 0.008)
+        # Credible: 150 ms of reads a day plus the 14.3 ms build it writes, at $0.001 a ms.
+        self.assertEqual(opt["build_ms_per_day"], 14.3)
+        self.assertEqual(opt["credible_usd_per_day"], 0.1643)
+        self.assertEqual(opt["build_usd_per_day"], round(9e9 / 7 / 1e12 * 6.25 + 0.0143, 4))
+        # 9 GB stored for a day at $0.03 a GB-month.
+        self.assertEqual(opt["storage_usd_per_day"], 0.009)
+        self.assertEqual(opt["usd_per_day"], 0.1813)
+
+    def test_without_source_bytes_a_copy_reads_the_largest_query_and_says_that_is_too_low(self):
+        rows = [{**row("a", ["category"], ["total_sales"], 100), "query_cost_bytes": 2e9}]
+        copy = {"kind": "materialized", "source": "order_items", "grain": [], "measures": [],
+                "tier": "estimate"}
+        obj = {**OBJ, "usd_per_compute_hour": None, "usd_per_tb_scanned": 6.25,
+               "credible_usd_per_gb_month": 0.03}
+        opt, _ = sim.score(rows, [copy], obj, "x")
+        self.assertEqual(opt["build_bytes"], 2e9)
+        self.assertIsNone(opt["storage_usd_per_day"])
+        said = " ".join(sim.assumptions(obj, "estimate"))
+        self.assertIn("source_bytes is unset", said)
+        self.assertIn("storage is not priced", said)
+
+    def test_a_build_s_measured_bytes_replace_the_guess(self):
+        rows = [{**row("a", ["category"], ["total_sales"], 100), "query_cost_bytes": 2e9}]
+        copy = {"kind": "materialized", "source": "order_items", "name": "order_items",
+                "grain": [], "measures": [], "tier": "dry-run"}
+        obj = {**OBJ, "usd_per_tb_scanned": 6.25, "source_bytes": {"order_items": 9e9},
+               "build_bytes": {"order_items": 7.5e9}}
+        opt, _ = sim.score(rows, [copy], obj, "x")
+        self.assertEqual(opt["build_bytes"], 7.5e9)
+
+    def test_a_rollup_build_on_the_warehouse_is_not_charged_to_credible(self):
+        rows = [{**row("a", ["category"], ["total_sales"], 100), "query_cost_bytes": 2e9}]
+        t = {"kind": "rollup", "source": "order_items", "grain": ["category"],
+             "measures": ["total_sales"], "tier": "estimate"}
+        obj = {**OBJ, "max_staleness_hours": 24.0, "table_storage": "warehouse",
+               "source_bytes": {"order_items": 9e9}}
+        opt, _ = sim.score(rows, [t], obj, "x")
+        # A rollup reads the columns its queries need, not the whole source.
+        self.assertEqual(opt["build_bytes"], 2e9)
+        self.assertEqual(opt["credible_usd_per_day"], 0.0)
+        self.assertEqual(opt["build_usd_per_day"], round(100 / 3_600_000 * 3.0, 4))

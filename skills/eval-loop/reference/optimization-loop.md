@@ -60,7 +60,7 @@ step 7 can compare it with the outcome.
 | 1 Objective | Pass rate on held-out cases (`test` split). Only model docs or package skills may change | Weighted p95 latency (each query weighted by how often it runs), a freshness limit, a monthly cost limit. May change: which sources get a table (`#(materialize)`), rollup grains (`#(rollup)`), persisted views and queries, storage, refresh |
 | 2 Ingest | Production turns (`eval.py ingest`) and a judged sample of them (`eval.py judge-sample`); the set (`eval-import`); each run's verdicts, transcripts, tool calls, cost | Production queries and table builds (`eval.py ingest`); a workload from them (`workload_from_logs.py`); a replay recording each query's time and path report (which table answered); prices |
 | 3 Model | `history.malloy`: production quality per day and version; `eval-diagnose` clusters failures by cause and owner; `optimization.malloy` holds the eval runs | `history.malloy`: latency percentiles, serving and build cost per day, data age per table |
-| 4 Simulate | Weak: an agent's behaviour decides. Cheap checks: rerun only the failing cases plus a sample; check retrieval alone. Otherwise a full run on an experiment | Strong: the router is deterministic. Estimate which queries a table answers from each query's shape (grouped-by, filtered-by, measures) against the table's grain; pick the cheapest set that meets every limit (`simulate`'s `cheapest` option); dry-run publish for serve verdicts; build and replay the best few |
+| 4 Simulate | Weak: an agent's behaviour decides. Cheap checks: rerun only the failing cases plus a sample; check retrieval alone. Otherwise a full run on an experiment | Strong: the router is deterministic. Estimate which queries a table answers from each query's shape (grouped-by, filtered-by, measures) against the table's grain; pick the fastest set within every limit, cost included (`simulate`'s `fastest` option); dry-run publish for serve verdicts; build and replay the best few |
 | 5 Strategy | Diagnosed causes as options, each with the cases it would fix and its risk | Options with latency, freshness and cost; which queries each speeds up |
 | 6 Act | `accept`: beats the noise band twice, held-out pass rate does not drop; a branch a person merges | The same, plus: the targeted queries are answered by the new table (path report), rows unchanged, cost within the limit; a person publishes |
 | 7 Learn | `eval.py predict` before review, `eval.py outcomes` once published: the run's pass rate against production's judged turns on that version. `attempts.jsonl`: each edit tried, its effect, a one-line lesson | The same, with the option's mean query time and share over `max_query_ms` against production's queries on that version |
@@ -192,8 +192,8 @@ on a warehouse like BigQuery, and the speed side guards against each:
   not take the filter.
 - **Time is not the bill.** BigQuery on demand bills bytes scanned. Set
   `usd_per_tb_scanned` and `simulate` prices each option by the bytes its live
-  queries and builds read (`queryCostBytes`), and picks the cheapest in dollars,
-  not milliseconds. `max_staleness_hours` above a day means fewer than one
+  queries and builds read (`queryCostBytes`). Speed stays the goal; dollars are
+  the limit (`max_usd_per_day`) and break ties between equally fast options. `max_staleness_hours` above a day means fewer than one
   build a day: a week is one build every seven days.
 - **What a rollup can hold.** A rollup adds rows up, so it can hold a sum,
   `count()`, a min, a max, a filtered one, and arithmetic over them, never a

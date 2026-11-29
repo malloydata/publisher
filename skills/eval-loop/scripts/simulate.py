@@ -19,10 +19,14 @@ measure it uses is in M. That is the router's rule, so which queries a table
 answers is close to exact; the router may still refuse a measure that cannot
 be merged (a distinct count, an average), which only a dry run or a build
 shows. The time of a query a table answers is not known before a build:
-`table_read_ms` stands in for it. The build is assumed to cost about the
-slowest live query on the same source, and to run often enough to keep the
-data within `max_staleness_hours` (hourly when unset). Every assumption is
-written into the output.
+`table_read_ms` stands in for it. A build is assumed to take about as long as
+the slowest live query on the same source, to read the whole source for a
+stored copy (`source_bytes`) or about the largest query for a rollup, and to
+run often enough to keep the data within `max_staleness_hours` (hourly when
+unset). Every assumption is written into the output.
+
+The option `fastest` is the set of tables with the lowest objective that meets
+every limit; cost (`max_usd_per_day`) is a limit, and breaks ties.
 
 **A candidate** (`--candidate <package-dir>`): the edited package is published
 as a dry run (`POST …/packages?dryRun=true`), which builds nothing. Its build
@@ -65,7 +69,8 @@ OPTION_COLUMNS = ["option", "kind", "source", "grain", "measures", "tier", "cove
                   "objective_before", "objective_after", "saved_ms_per_day", "build_ms",
                   "refreshes_per_day", "build_ms_per_day", "net_ms_per_day", "staleness_hours",
                   "usd_per_day", "warehouse_usd_per_day", "credible_usd_per_day",
-                  "warehouse_ms_per_day", "warehouse_bytes_per_day", "feasible", "why_not",
+                  "warehouse_ms_per_day", "warehouse_bytes_per_day", "build_bytes",
+                  "build_usd_per_day", "storage_usd_per_day", "feasible", "why_not",
                   "how_found"]
 PREDICTION_COLUMNS = ["option", "qid", "source", "count", "bytes", "before_ms", "predicted_ms",
                       "covered", "why_not"]
@@ -96,6 +101,9 @@ def objective(cfg: Any) -> dict[str, Any]:
             "usd_per_compute_hour": get("usd_per_compute_hour"),
             "usd_per_tb_scanned": get("usd_per_tb_scanned"),
             "credible_usd_per_compute_hour": get("credible_usd_per_compute_hour"),
+            "credible_usd_per_gb_month": get("credible_usd_per_gb_month"),
+            "usd_per_gb_month": get("usd_per_gb_month"),
+            "source_bytes": get("source_bytes") or {},
             "table_read_ms": get("table_read_ms"),
             "table_storage": config.table_storage(cfg),
             "max_query_ms": get("max_query_ms")}
@@ -126,12 +134,17 @@ def measure_kinds(repo: pathlib.Path | None) -> dict[str, str | None]:
     if not repo or not repo.is_dir():
         return {}
     text = "\n".join(f.read_text() for f in sorted(repo.rglob("*.malloy")))
+    # Measures are keyed by name, not by source, so two sources may define one
+    # name differently (a distinct count on the raw table, count() on a
+    # table one row per thing counted). Every definition is kept, and the name
+    # reads as one a rollup cannot hold if any of them cannot be added up.
     defs: dict[str, str] = {}
     for m in MEASURE.finditer(text):
         for part in re.split(r",\s*\n", m.group(1)):
             name, _, expr = part.partition(" is ")
             if expr:
-                defs[name.strip()] = expr.strip()
+                n = name.strip()
+                defs[n] = f"{defs[n]}\n{expr.strip()}" if n in defs else expr.strip()
     kinds: dict[str, str | None] = {}
 
     def kind(name: str, seen: frozenset[str] = frozenset()) -> str | None:
@@ -345,34 +358,53 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     # Live queries and builds run on the warehouse. A table read runs where
     # `table_storage` puts the table: the warehouse, or Credible (at the
     # warehouse's price when no Credible price is given; with "either", the
-    # cheaper of the two). `usd` is what the option costs a day.
-    usd = warehouse_usd = credible_usd = None
+    # cheaper of the two). A table Credible stores is also written by Credible
+    # for as long as its build runs, so that time is priced there too.
+    # `usd` is what the option costs a day.
+    usd = warehouse_usd = credible_usd = build_usd = storage_usd = None
     wh = obj["usd_per_compute_hour"]
+    sizes = obj.get("source_bytes") or {}
     # Bytes scanned a day on the warehouse: each live query's measured bytes
-    # by how often it ran, and each build as one pass over its source (the
-    # most any query on that source read). A warehouse billed by bytes
-    # (BigQuery on demand) charges this, not time.
+    # by how often it ran, and each build. A stored copy reads every column, so
+    # its build reads the source's whole size (`source_bytes`); a rollup reads
+    # only the columns its queries need, about the most any one of them read.
     live_bytes = sum((p_["bytes"] or 0) * p_["count"] for p_ in preds if not p_["covered"])
-    build_bytes = 0.0
+    build_bytes = stored_bytes = 0.0
     for t in serving:
         on = [r.get("query_cost_bytes") or 0 for r in rows
               if (r.get("shape") or {}).get("sourceName") == t["source"]]
-        build_bytes += max(on) if on else 0.0
+        most = max(on) if on else 0.0
+        full = sizes.get(t["source"]) if t["kind"] == "materialized" else None
+        # What a built table actually scanned, from a check, beats any guess.
+        measured = (obj.get("build_bytes") or {}).get(t.get("name") or t["source"])
+        build_bytes += measured if measured is not None else (full or most)
+        stored_bytes += full or 0.0
     bytes_day = round(live_bytes + build_bytes * per_day)
     tb = obj.get("usd_per_tb_scanned")
+    cr_set = obj.get("credible_usd_per_compute_hour")
+    on_credible = obj.get("table_storage") == "credible" or (
+        obj.get("table_storage") == "either" and wh is not None and (cr_set or wh) < wh)
+    # Storage: a stored copy holds about its source's size; a rollup's size is
+    # not known before a build, so it is left out (and said).
+    gb_month = obj.get("credible_usd_per_gb_month") if on_credible else obj.get("usd_per_gb_month")
+    if gb_month and stored_bytes:
+        storage_usd = round(stored_bytes / 1e9 * gb_month / 30, 4)
     if tb:
-        cr = obj.get("credible_usd_per_compute_hour") or 0.0
+        cr = cr_set or 0.0
+        build_wh = build_bytes * per_day / 1e12 * tb
+        build_cr = build_day / 3_600_000 * cr if on_credible else 0.0
         warehouse_usd = round(bytes_day / 1e12 * tb, 4)
-        credible_usd = round(table_ms / 3_600_000 * cr, 4)
-        usd = round(warehouse_usd + credible_usd, 4)
+        credible_usd = round(table_ms / 3_600_000 * cr + build_cr, 4)
+        build_usd = round(build_wh + build_cr, 4)
     elif wh:
-        cr = obj.get("credible_usd_per_compute_hour") or wh
-        on_credible = obj.get("table_storage") == "credible" or (
-            obj.get("table_storage") == "either" and cr < wh)
+        cr = cr_set or wh
+        build_cr = build_day / 3_600_000 * cr if on_credible else 0.0
         warehouse_usd = round((live_ms + build_day + (0 if on_credible else table_ms))
                               / 3_600_000 * wh, 4)
-        credible_usd = round(table_ms / 3_600_000 * cr, 4) if on_credible else 0.0
-        usd = round(warehouse_usd + credible_usd, 4)
+        credible_usd = round((table_ms / 3_600_000 * cr if on_credible else 0.0) + build_cr, 4)
+        build_usd = round(build_day / 3_600_000 * wh + build_cr, 4)
+    if warehouse_usd is not None:
+        usd = round(warehouse_usd + credible_usd + (storage_usd or 0.0), 4)
     why_not = []
     if obj["max_build_ms_per_day"] and build_day > obj["max_build_ms_per_day"]:
         why_not.append(f"builds {build_day:g} ms a day, over max_build_ms_per_day")
@@ -402,9 +434,13 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         "refreshes_per_day": per_day,
         "build_ms_per_day": build_day,
         "net_ms_per_day": round(saved - build_day, 1),
-        # Warehouse time a day, serving and building: what the solver minimizes.
+        # Warehouse time a day, serving and building: the solver's tie-break
+        # when no price is set.
         "warehouse_ms_per_day": round(sum(ms * c for ms, c in after) + build_day, 1),
         "warehouse_bytes_per_day": bytes_day,
+        "build_bytes": round(build_bytes),
+        "build_usd_per_day": build_usd,
+        "storage_usd_per_day": storage_usd,
         "staleness_hours": round(24 / per_day, 2),
         "usd_per_day": usd,
         "warehouse_usd_per_day": warehouse_usd,
@@ -420,15 +456,21 @@ EXACT_LIMIT = 16   # candidates tried in every combination; 2**16 scorings is ab
 
 def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
            obj: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
-    """The set of tables with the least warehouse time a day (serving plus
-    building) that meets every limit, and how it was found.
+    """The set of tables that makes the workload fastest, and how it was found.
 
-    This is materialized view selection: each table costs its builds and saves
-    the time of the queries it answers. Up to EXACT_LIMIT useful candidates,
-    every combination is scored with score(), so the answer is the cheapest
-    there is under this file's estimates. Past that, tables are added greedily
-    by time saved per build time, and the result says it is not proven best.
-    Returns ([], why) when no combination meets the limits.
+    Fastest is the objective: `weighted_ms` (each query's time by how often it
+    runs) or `p95_ms`. Cost is a limit, not the goal: a set must meet
+    `max_usd_per_day`, `max_build_ms_per_day` and `max_query_ms`. Between two
+    sets equally fast, the cheaper wins (dollars a day when priced, warehouse
+    time otherwise). With no cost limit, every table that saves any time is
+    worth it, so set `max_usd_per_day` to say what speed is worth.
+
+    This is materialized view selection. Up to EXACT_LIMIT useful candidates,
+    every combination is scored with score(), so the answer is the fastest
+    there is under this file's estimates. Past that, tables are added greedily,
+    the one that lowers the objective most first, skipping any that would break
+    a cost limit, and the result says it is not proven best. Returns ([], why)
+    when no combination meets the limits.
     """
     useful = [t for t in tables if any(covers(t, r)[0] for r in rows
                                        if (r.get("served_by") or {}).get("kind") in ("live", None))]
@@ -441,34 +483,43 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             return [], (f"no candidate table answers {', '.join(stuck[:5])}, which run over "
                         f"max_query_ms live: fix the query or the model, not a table")
 
-    def cost(ts: list[dict[str, Any]]) -> tuple[bool, float]:
+    def rank(ts: list[dict[str, Any]]) -> tuple[dict[str, Any], tuple[float, float]]:
         o, _ = score(rows, ts, obj, "x")
-        # A warehouse billed by bytes is cheapest at the fewest bytes; one
-        # billed by time, at the least time.
-        if obj.get("usd_per_tb_scanned"):
-            return o["feasible"], o["usd_per_day"] or 0.0
-        return o["feasible"], o["warehouse_ms_per_day"]
+        after = o["objective_after"] if o["objective_after"] is not None else math.inf
+        spend = o["usd_per_day"] if o["usd_per_day"] is not None else o["warehouse_ms_per_day"]
+        return o, (after, spend)
+
+    def affordable(o: dict[str, Any]) -> bool:
+        return not ((obj.get("max_usd_per_day") and o["usd_per_day"] is not None
+                     and o["usd_per_day"] > obj["max_usd_per_day"])
+                    or (obj.get("max_build_ms_per_day")
+                        and o["build_ms_per_day"] > obj["max_build_ms_per_day"]))
 
     if len(useful) <= EXACT_LIMIT:
-        best, best_cost = None, math.inf
+        best, best_key = None, (math.inf, math.inf)
         for mask in range(1 << len(useful)):
             ts = [t for i, t in enumerate(useful) if mask >> i & 1]
-            ok, c = cost(ts)
-            if ok and c < best_cost:
-                best, best_cost = ts, c
+            o, key = rank(ts)
+            if o["feasible"] and key < best_key:
+                best, best_key = ts, key
         if best is None:
             return [], "no combination of the candidates meets every limit"
         return best, f"exact: every combination of {len(useful)} candidates tried"
     chosen: list[dict[str, Any]] = []
     while True:
-        base = cost(chosen)[1]
-        gains = [(base - cost(chosen + [t])[1], t) for t in useful if t not in chosen]
-        gain, t = max(gains, key=lambda g: g[0], default=(0, None))
-        if t is None or (gain <= 0 and cost(chosen)[0]):
+        _, now = rank(chosen)
+        steps = []
+        for t in useful:
+            if t in chosen:
+                continue
+            o, key = rank(chosen + [t])
+            if affordable(o) and key < now:
+                steps.append((key, t))
+        if not steps:
             break
-        chosen.append(t)
-    ok = cost(chosen)[0]
-    return (chosen if ok else []), (f"greedy over {len(useful)} candidates: not proven the cheapest"
+        chosen.append(min(steps, key=lambda s: s[0])[1])
+    ok = rank(chosen)[0]["feasible"]
+    return (chosen if ok else []), (f"greedy over {len(useful)} candidates: not proven the fastest"
                                    + ("" if ok else "; it found none that meets every limit"))
 
 
@@ -487,17 +538,17 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     if not candidate and tables:
         solved = choose(rows, tables, obj)
         if solved[0]:
-            sets.append(("cheapest", solved[0]))
+            sets.append(("fastest", solved[0]))
     got = [score(rows, ts, obj, name) for name, ts in sets]
     opts = [o for o, _ in got]
     for o in opts:
-        if o["option"] == "cheapest":
+        if o["option"] == "fastest":
             o["how_found"] = solved[1]
     if solved and not solved[0]:
-        opts.append({**score(rows, [], obj, "cheapest")[0], "feasible": False,
+        opts.append({**score(rows, [], obj, "fastest")[0], "feasible": False,
                      "why_not": solved[1], "how_found": solved[1]})
     preds = [p for _, ps in got for p in ps]
-    opts.sort(key=lambda o: (not o["feasible"], o["option"] != "cheapest",
+    opts.sort(key=lambda o: (not o["feasible"], o["option"] != "fastest",
                              o["objective_after"] if o["objective_after"]
                              is not None else math.inf, -o["net_ms_per_day"], o["option"]))
     return opts, preds
@@ -554,6 +605,10 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
     if measured_build is not None and opt.get("build_ms"):
         calibration["build_factor"] = round(
             measured_build / opt["build_ms"] * sim["objective"].get("build_factor", 1.0), 4)
+    scanned = {str(b["source"]): b["scannedBytes"] for b in built
+               if b.get("scannedBytes") is not None}
+    if scanned:
+        calibration["build_bytes"] = scanned
     return {"option": opt["option"], "queries": len(out), "coverage_wrong": wrong,
             "measured_table_read_ms": calibration.get("table_read_ms"),
             "assumed_table_read_ms": sim["objective"]["table_read_ms"],
@@ -635,9 +690,10 @@ def report(sim: dict[str, Any]) -> str:
                       f"can:"]
         for r in stuck[:12]:
             lines.append(f"  {r['qid']}: {r['why']}")
-    found = next((x.get("how_found") for x in sim["options"] if x["option"] == "cheapest"), None)
+    found = next((x.get("how_found") for x in sim["options"] if x["option"] == "fastest"), None)
     if found:
-        lines += ["", f"cheapest: the least warehouse time a day that meets every limit ({found})"]
+        lines += ["", f"fastest: the lowest {o['objective']} within every limit, cost included; "
+                      f"the cheaper of two equally fast ({found})"]
     lines += ["", "assumptions:"] + [f"  - {a}" for a in sim["assumptions"]]
     return "\n".join(lines)
 
@@ -645,12 +701,25 @@ def report(sim: dict[str, Any]) -> str:
 def assumptions(obj: dict[str, Any], tier: str) -> list[str]:
     out = [f"a query a new table answers takes table_read_ms = {obj['table_read_ms']:g} ms "
            f"(measured once built; check with --check)",
-           "a build costs about the slowest live query on the same source, in time and in bytes",
+           "a build takes about as long as the slowest live query on the same source",
+           ("a stored copy's build reads its source's whole size (source_bytes"
+            + (f": {', '.join(sorted(obj['source_bytes']))}" if obj.get("source_bytes") else
+               " is unset, so it reads only as much as the largest query, which is too low")
+            + "); a rollup's build reads about as much as the largest query on its source"),
+           ("a table Credible stores is written by Credible for the whole build, priced at "
+            "credible_usd_per_compute_hour" if obj.get("table_storage") in ("credible", "either")
+            else "builds run on the warehouse only"),
+           ("a build is an ordinary query: its rows come back the way any query's result does, "
+            "with no separate transfer charge; a build that fails still scans, and is not priced"),
            "each query's count is how often it runs in a day",
            ("tables refresh every " + (f"{obj['max_staleness_hours'] if obj['max_staleness_hours'] >= 24 else 24 / math.ceil(24 / obj['max_staleness_hours']):g} h "
                                        "to meet max_staleness_hours" if obj["max_staleness_hours"]
                                        else "hour (no max_staleness_hours set)")),
-           "storage is not priced: the server reports no table size here",
+           ("a stored copy's storage is priced at its source's size; a rollup's size is not "
+            "known before a build, so it is not priced"
+            if (obj.get("credible_usd_per_gb_month") or obj.get("usd_per_gb_month"))
+            and obj.get("source_bytes") else
+            "storage is not priced: set source_bytes and a usd_per_gb_month price to price it"),
            *([f"calibrated from {obj['calibratedFrom']}: table_read_ms and build_factor = "
               f"{obj.get('build_factor', 1):g} are what that check measured"]
              if obj.get("calibratedFrom") else []),
@@ -714,7 +783,16 @@ def main(argv: list[str] | None = None) -> int:
         obj = calibrate(obj, a.calibrate)
     rows = read_replay(runs / a.from_run)
     repo = cfg.get("model", "repo")
+    if repo and not pathlib.Path(repo).is_dir():
+        # Without the model's text every measure reads as one a rollup can
+        # hold, which proposes rollups the router refuses.
+        raise SystemExit(f"Invalid eval.toml on 'model.repo': expected the model's directory, "
+                         f"got {repo}, which does not exist. Fix: repo = \"../my-model\", "
+                         f"relative to eval.toml")
     kinds = measure_kinds(pathlib.Path(repo) if repo else None)
+    if not repo:
+        print("note: no [model] repo, so every measure is assumed one a rollup can hold; "
+              "set it to read which cannot (distinct counts, averages)", file=sys.stderr)
     for r in rows:
         r["unmergeable"] = unmergeable(r.get("shape"), kinds)
     errors: list[str] = []

@@ -97,6 +97,10 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     "credible_usd_per_compute_hour": "positive",
                     "credible_usd_per_gb_month": "positive",
                     "max_query_ms": "positive",
+                    # Each source's table size in bytes, from the warehouse
+                    # (`bq show --format=json` numBytes on BigQuery). A stored
+                    # copy's build reads all of it, and stores about as much.
+                    "source_bytes": "sizes",
                     # Where a materialized table may live: "warehouse" (the
                     # source's own, the default), "credible" (a storage
                     # destination, `storage=`), or "either". Improve mode
@@ -389,6 +393,14 @@ def _check(path: pathlib.Path, raw: dict[str, Any]) -> dict[str, dict[str, Any]]
                                       f"expected a list of names, such as [\"evals\"], "
                                       f"got {value!r}.")
                 out[section][key] = list(value)
+            elif kind == "sizes":
+                if (not isinstance(value, dict) or not value or not all(
+                        isinstance(k, str) and k and not isinstance(v, bool)
+                        and isinstance(v, (int, float)) and v > 0 for k, v in value.items())):
+                    raise ConfigError(f"Invalid {path} on '{section}.{key}': "
+                                      f"expected a table of source names to sizes in bytes, "
+                                      f"such as {{ orders = 9.2e9 }}, got {value!r}.")
+                out[section][key] = {k: float(v) for k, v in value.items()}
             elif kind is bool:
                 if not isinstance(value, bool):
                     raise ConfigError(f"Invalid {path} on '{section}.{key}': "

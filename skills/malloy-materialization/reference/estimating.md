@@ -123,7 +123,7 @@ For every candidate table, estimate:
 | Reduction | Source rows divided by table rows. Under 10 times, a rollup rarely pays for its build. |
 | Queries answered | Step 3's rule, applied to each query's shape. Weight each query by how often it ran. |
 | Read time | Measure one built table of a similar size in the same destination, then scale. Do not guess a constant: a 4-million-row table and a 20,000-row rollup read very differently. |
-| Build cost | Bytes or time of one build, times builds a day. Builds a day come from how fresh the data must be: data that changes weekly needs a weekly build. |
+| Build cost | Bytes or time of one build, times builds a day. A build is an ordinary query on the warehouse: a stored copy reads every column of its source, so use the table's full size, not the largest query on it. A rollup reads only the columns it needs. A table in a storage destination is also written there for the whole build, and stored there. Builds a day come from how fresh the data must be: data that changes weekly needs a weekly build. After a build, the materialization run reports each table's real `queryCostBytes` and `buildDurationMs`; use those from then on. |
 | Saved | For each query answered: (time before minus read time) times how often it runs, and its bytes before times how often it runs. |
 
 ## 5. Ask Publisher before building
@@ -137,9 +137,9 @@ candidates before step 6.
 
 ## 6. Show the user a table of options
 
-One row per option, cheapest change first:
+One row per option, fastest first among those within the user's budget. Speed is the goal and cost the limit: ask what a day of the workload may cost, and break ties on cost.
 
-| Option | Queries answered (share of runs) | Table rows | Build per day | Predicted p50 / p95 | Bytes a day | Needs a model change |
+| Option | Queries answered (share of runs) | Table rows | Predicted p50 / p95 | Weighted time a day | Cost a day (queries, builds, storage) | Needs a model change |
 |---|---|---|---|---|---|---|
 
 Include "do nothing" as the first row. Flag:

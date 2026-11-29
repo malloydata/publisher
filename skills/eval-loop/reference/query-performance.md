@@ -197,16 +197,36 @@ refresh `max_staleness_hours` needs, and the cost when prices are set, ranked
 against the `[performance]` objective in `eval.toml`. `--package` writes the
 options app: serve it and show it to the person choosing.
 
-The first option is `cheapest`: the set of candidate tables with the least
-warehouse time a day (serving plus building) that meets every limit,
-`max_query_ms` included. Choosing which tables to build is materialized view
-selection: each table costs its builds and saves the time of the queries it
-answers. Up to 16 useful candidates every combination is scored, so it is the
-cheapest under these estimates; past that a greedy pick says it is not proven
-best. A query that runs over `max_query_ms` live and that no candidate can
-answer makes `cheapest` infeasible, and the reason names it: that query needs
-a change to the query or the model (a slow regular expression, a join outside
-every grain), not a table.
+The first option is `fastest`: the set of candidate tables that gives the
+lowest objective (`weighted_ms` or `p95_ms`) while meeting every limit. Cost
+is a limit, not the goal: `max_usd_per_day`, `max_build_ms_per_day` and
+`max_query_ms`. Between two sets equally fast, the cheaper wins. With no
+`max_usd_per_day`, any table that saves any time is chosen, so set one to say
+what speed is worth. Choosing which tables to build is materialized view
+selection. Up to 16 useful candidates every combination is scored, so it is
+the fastest under these estimates; past that a greedy pick says it is not
+proven best. A query that runs over `max_query_ms` live and that no candidate
+can answer makes `fastest` infeasible, and the reason names it: that query
+needs a change to the query or the model (a slow regular expression, a join
+outside every grain), not a table.
+
+What an option costs a day:
+
+- **Live queries:** each one's measured bytes (or time) by how often it runs.
+- **Builds:** a build is an ordinary warehouse query. A stored copy reads the
+  whole source, so set `source_bytes = { <source> = <bytes> }` from the
+  warehouse (`bq show --format=json` numBytes); without it the guess is the
+  largest query on the source, which is too low. A rollup reads about as much
+  as the largest query on its source. A table Credible stores is also written
+  by Credible for the whole build, priced at `credible_usd_per_compute_hour`.
+- **Reads of a stored table:** `table_read_ms` at the Credible price.
+- **Storage:** a stored copy at about its source's size, at
+  `credible_usd_per_gb_month` (or `usd_per_gb_month` in the warehouse). A
+  rollup's size is not known before it is built, so it is not priced.
+
+A built table's own numbers replace the guesses. Publisher records each
+build's bytes scanned (`queryCostBytes`) and time (`buildDurationMs`); the
+replay keeps them, and `--check` then `--calibrate` feeds them back.
 
 The second form dry-run publishes an edited package and predicts from the
 server's own build plan and serve verdicts. It costs nothing and catches what

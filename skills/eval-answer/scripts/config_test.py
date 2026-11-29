@@ -130,13 +130,18 @@ class Performance(unittest.TestCase):
         self.assertEqual((cfg.get("performance", "objective"),
                           cfg.get("performance", "max_staleness_hours"),
                           cfg.get("performance", "usd_per_compute_hour")), ("p95_ms", 24.0, 2.5))
+        cfg = config.load(make_set({"eval.toml": "[performance]\n"
+                                                 "source_bytes = { observations = 9.2e9 }\n"}))
+        self.assertEqual(cfg.get("performance", "source_bytes"), {"observations": 9.2e9})
 
     def test_bad_values_say_what_was_expected(self):
         for text, expect in (("budget_ms = 0", "at least 1"),
                              ("repeats = true", "at least 1"),
                              ("latency_band = 20", "between 0 and 1"),
                              ("max_staleness_hours = 0", "above 0"),
-                             ("usd_per_compute_hour = true", "above 0")):
+                             ("usd_per_compute_hour = true", "above 0"),
+                             ("source_bytes = 9e9", "source names to sizes in bytes"),
+                             ("source_bytes = { orders = 0 }", "source names to sizes in bytes")):
             with self.assertRaises(config.ConfigError) as e:
                 config.load(make_set({"eval.toml": f"[performance]\n{text}\n"}))
             self.assertIn(expect, str(e.exception))
