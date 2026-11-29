@@ -303,7 +303,7 @@ const BIND_HOST = "127.0.0.1";
  * still documents --host. A generated workspace can move itself off the pin by
  * editing the scripts in its own package.json.
  */
-export const SERVER_VERSION = "0.0.250";
+export const SERVER_VERSION = "0.18.7";
 
 /**
  * The workspace's own boot. `--materialize-simulate` beside `--watch-env` makes
