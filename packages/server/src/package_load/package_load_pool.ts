@@ -1033,9 +1033,9 @@ export class PackageLoadPool {
     * ({@link databaseRefusedRead}) read again, at most
     * {@link REFUSED_READ_RETRIES} times, after a growing random wait. Stops
     * early when the job ends or another read already found its database
-    * busy. A caller that retries the whole load on a busy database (a
-    * rebind, up to `REBIND_ATTEMPTS` loads) multiplies these: at most 4
-    * reads per table per load.
+    * busy. At most 4 reads per table: no caller retries a busy load on top
+    * of these (a rebind does not, since a busy reload of a serving package
+    * keeps it serving).
     *
     * `read` takes the time a retry asks from (`performance.now()`, the clock
     * a refreshing load's `refreshRequestedAt` is read on), so a refreshing

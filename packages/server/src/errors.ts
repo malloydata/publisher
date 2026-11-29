@@ -1852,6 +1852,13 @@ const DATABASE_REFUSED_MARKERS = [
    "sorry, too many clients already",
    "remaining connection slots are reserved",
    "too many connections for role",
+   "too many connections for database",
+   // Postgres 57P03: the server is starting up or recovering, and accepts
+   // no session yet.
+   "the database system is starting up",
+   "the database system is in recovery mode",
+   // PgBouncer: its max_client_conn reached.
+   "no more connections allowed",
    // MySQL: max_connections reached.
    "Too many connections",
    // A session-mode pooler in front of Postgres (Supavisor): every one of
@@ -1878,6 +1885,13 @@ const DATABASE_BUSY_MARKERS = [
    "canceling statement due to statement timeout",
    "(ECHECKOUTTIMEOUT)",
 ] as const;
+
+/**
+ * A busy message that starts with a name, so a fixed start cannot match it:
+ * MySQL's 1203, a user at its `max_user_connections`.
+ */
+const MYSQL_USER_CONNECTIONS =
+   /^User \S+ already has more than 'max_user_connections' active connections/;
 
 /**
  * This server's own per-connection session cap, as a
@@ -1914,6 +1928,9 @@ export function databaseBusyMarker(
    if (!message || hasDeterministicMarker(message)) return undefined;
    const driverMessage = driverMessageOf(message);
    if (SESSION_CAP.test(driverMessage)) return NO_FREE_DATABASE_SESSION;
+   if (MYSQL_USER_CONNECTIONS.test(driverMessage)) {
+      return "max_user_connections";
+   }
    return DATABASE_BUSY_MARKERS.find((marker) =>
       driverMessage.startsWith(marker),
    );
@@ -1933,7 +1950,9 @@ export function databaseRefusedRead(message: string | undefined): boolean {
    return (
       DATABASE_REFUSED_MARKERS.some((marker) =>
          driverMessage.startsWith(marker),
-      ) || driverMessage.startsWith("Connection terminated unexpectedly")
+      ) ||
+      MYSQL_USER_CONNECTIONS.test(driverMessage) ||
+      driverMessage.startsWith("Connection terminated unexpectedly")
    );
 }
 
