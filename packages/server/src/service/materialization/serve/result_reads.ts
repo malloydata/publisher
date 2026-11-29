@@ -1305,13 +1305,20 @@ export async function chainBuildReadsOfQuery(
  * extend extends (`inline`), when every field and filter the extend declares
  * can be traced to that source's columns ({@link tracedDeclarations}).
  */
-type ChainBuildBase = { name: string; inline: boolean };
+type ChainBuildBase =
+   | { name: string; inline: boolean }
+   /**
+    * An inline `extend` that declares raw SQL ({@link RAW_SQL_NODES}), in
+    * what it declares or in a source a join it declares joins: no build
+    * over a stored table carries it, whatever the base is named.
+    */
+   | { rawSql: true };
 
 /**
  * The base a query-shaped source's own query runs on
  * ({@link ChainBuildBase}), or undefined: an unnamed query, a base more than
- * one name declares, or an inline `extend` that declares what cannot be
- * traced.
+ * one name declares, or an inline `extend` that declares, other than raw
+ * SQL, what cannot be traced.
  */
 export async function chainBuildBaseOf(
    runnable: QueryMaterializer,
@@ -1333,9 +1340,12 @@ export async function chainBuildBaseOf(
       if (typeof extended !== "string") return undefined;
       const name = baseNameOf({ sourceID: extended }, contents);
       if (name === undefined) return undefined;
-      return tracedDeclarations(ref, contents?.[name])
-         ? { name, inline: true }
-         : undefined;
+      if (tracedDeclarations(ref, contents?.[name], UNTRACED_NODES)) {
+         return { name, inline: true };
+      }
+      return tracedDeclarations(ref, contents?.[name], RAW_SQL_NODES)
+         ? undefined
+         : { rawSql: true };
    } catch {
       return undefined;
    }
@@ -1352,14 +1362,19 @@ export async function chainBuildBaseOf(
  * records a read through one it cannot resolve to a stored upstream with
  * no upstream, and the caller refuses that.
  */
-function tracedDeclarations(extended: unknown, base: unknown): boolean {
+function tracedDeclarations(
+   extended: unknown,
+   base: unknown,
+   /** The nodes that leave a declaration untraced. */
+   nodes: ReadonlySet<string>,
+): boolean {
    for (const key of ["fields", "filterList"] as const) {
       const inherited = new Set(
          listed(base, key).map((x) => JSON.stringify(x)),
       );
       for (const declared of listed(extended, key)) {
          if (inherited.has(JSON.stringify(declared))) continue;
-         if (!tracedDeclaration(declared as FieldLike | undefined, 0)) {
+         if (!tracedDeclaration(declared as FieldLike | undefined, nodes, 0)) {
             return false;
          }
       }
@@ -1376,15 +1391,22 @@ function listed(s: unknown, key: "fields" | "filterList"): unknown[] {
  * Whether one declared field or filter is traced: its expression and its
  * `on`, and, for a join, every field and filter of the source it joins.
  */
-function tracedDeclaration(d: FieldLike | undefined, depth: number): boolean {
+function tracedDeclaration(
+   d: FieldLike | undefined,
+   nodes: ReadonlySet<string>,
+   depth: number,
+): boolean {
    if (depth > 16) return false;
-   if (!tracedExpression(d?.e) || !tracedExpression(d?.onExpression)) {
+   if (
+      !tracedExpression(d?.e, nodes) ||
+      !tracedExpression(d?.onExpression, nodes)
+   ) {
       return false;
    }
    if (d?.join === undefined) return true;
    return (["fields", "filterList"] as const).every((key) =>
       listed(d, key).every((x) =>
-         tracedDeclaration(x as FieldLike | undefined, depth + 1),
+         tracedDeclaration(x as FieldLike | undefined, nodes, depth + 1),
       ),
    );
 }
@@ -1398,16 +1420,25 @@ const UNTRACED_NODES = new Set([
    "source-reference",
 ]);
 
-/** Whether an expression holds no {@link UNTRACED_NODES} node. */
-function tracedExpression(e: unknown, depth = 0): boolean {
+/** Raw SQL: a `sql_` function, a `name!(...)` call. */
+const RAW_SQL_NODES = new Set(["genericSQLExpr"]);
+
+/** Whether an expression holds none of `nodes`. */
+function tracedExpression(
+   e: unknown,
+   nodes: ReadonlySet<string>,
+   depth = 0,
+): boolean {
    if (depth > 64) return false;
-   if (Array.isArray(e)) return e.every((x) => tracedExpression(x, depth + 1));
+   if (Array.isArray(e)) {
+      return e.every((x) => tracedExpression(x, nodes, depth + 1));
+   }
    if (e === null || typeof e !== "object") return true;
    const n = e as Record<string, unknown>;
-   if (typeof n.node === "string" && UNTRACED_NODES.has(n.node)) return false;
+   if (typeof n.node === "string" && nodes.has(n.node)) return false;
    // A function's overload holds Malloy's own SQL for it, not the author's.
    return Object.entries(n).every(
-      ([k, v]) => k === "overload" || tracedExpression(v, depth + 1),
+      ([k, v]) => k === "overload" || tracedExpression(v, nodes, depth + 1),
    );
 }
 

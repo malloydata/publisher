@@ -17,7 +17,12 @@ import { SingleConnectionRuntime } from "@malloydata/malloy";
 import { afterAll, describe, expect, it } from "bun:test";
 import type { ColumnContract } from "../domain/column_contract";
 import { stringReadsRefusal } from "../domain/string_reads";
-import { chainBuildStringReads, UNNAMED_BASE } from "./chain_string_reads";
+import {
+   chainBuildStringReads,
+   INLINE_RAW_SQL,
+   inlineUnstoredJoin,
+   UNNAMED_BASE,
+} from "./chain_string_reads";
 
 /** An upstream's contract, `v` compared as `compare`. */
 const contract = (compare: "exact" | "equality" | "none"): ColumnContract => ({
@@ -234,24 +239,38 @@ describe("chainBuildStringReads over a DuckDB source", () => {
       expect(await refusal("nocase_number_inline")).toBeUndefined();
    });
 
-   it("refuses an inline extend whose reads cannot be traced, as an unnamed base", async () => {
+   it("refuses an inline extend that declares raw SQL, saying no build carries it", async () => {
       for (const downstream of [
          // Author SQL, and a function Malloy does not define.
          "sql_inline",
          "raw_fn_inline",
          "sql_where_inline",
-         // A join to a source nothing stores.
-         "join_inline",
          // Raw SQL in the source a declared join joins.
          "joined_sql_inline",
-         // A base with no name of its own.
-         "unnamed_inline",
       ]) {
          expect([downstream, await readsOf(downstream)]).toEqual([
             downstream,
-            { refused: UNNAMED_BASE },
+            { refused: INLINE_RAW_SQL },
          ]);
       }
+      expect(INLINE_RAW_SQL).toContain("write it in Malloy instead");
+      expect(INLINE_RAW_SQL).not.toContain("by name");
+   });
+
+   it("refuses a string read through an inline extend's join to an unstored source, saying to join a stored one", async () => {
+      expect(await readsOf("join_inline")).toEqual({
+         refused: inlineUnstoredJoin("t"),
+      });
+      expect(inlineUnstoredJoin("t")).toContain(
+         "it reads 't' through a join its inline `extend` declares to a source nothing stores",
+      );
+      expect(inlineUnstoredJoin("t")).toContain("join a stored source instead");
+   });
+
+   it("refuses a query over a base with no name of its own, saying to name it", async () => {
+      expect(await readsOf("unnamed_inline")).toEqual({
+         refused: UNNAMED_BASE,
+      });
       expect(UNNAMED_BASE).toContain(
          "declare that base as a source of its own",
       );

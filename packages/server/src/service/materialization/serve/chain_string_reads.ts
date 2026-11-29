@@ -24,6 +24,28 @@ export const UNNAMED_BASE =
    "its own and build this one over it by name";
 
 /**
+ * The refusal of a downstream over an inline `extend` that declares raw
+ * SQL: no build over a stored table carries it, named base or not.
+ */
+export const INLINE_RAW_SQL =
+   "its inline `extend` declares raw SQL (a `sql_` function or a " +
+   "`name!(…)` call), in a field, a filter or a join, or in a source such " +
+   "a join joins, which no build over a stored table carries, whatever " +
+   "its base is named; write it in Malloy instead";
+
+/**
+ * The refusal of a downstream over an inline `extend` that reads a string
+ * (`name`) through a join it declares to a source nothing stores.
+ */
+export function inlineUnstoredJoin(name: string): string {
+   return (
+      `it reads '${name}' through a join its inline \`extend\` declares ` +
+      `to a source nothing stores, which no stored table can stand in ` +
+      `for; join a stored source instead`
+   );
+}
+
+/**
  * What the build `request` names compares, read in the model `load`
  * compiles queries in: a query-shaped source's own query over its base, a
  * rollup's grouping of its base by its grain with its measures, or a view's
@@ -49,12 +71,13 @@ export async function chainBuildStringReads(
             load(`run: ${quotedIdentifier(downstream)} -> { select: * }`),
             downstream,
          );
+         if (found && "rawSql" in found) return { refused: INLINE_RAW_SQL };
          base = found?.name;
          inline = found?.inline ?? false;
       }
-      // An unnamed query, or an inline `extend` whose declarations cannot
-      // be traced to its base's columns, has no base to read it on; naming
-      // that base is the author's fix.
+      // An unnamed query, a base more than one name declares, or an inline
+      // `extend` whose declarations cannot be traced to its base's columns,
+      // has no base to read it on; naming that base is the author's fix.
       if (base === undefined) return { refused: UNNAMED_BASE };
       const clauses: string[] = [];
       if (rollup && rollup.grain.length > 0) {
@@ -106,8 +129,15 @@ export async function chainBuildStringReads(
          );
       out.push(...judged);
    }
-   if (inline && out.some((r) => r.upstream === undefined)) {
-      return { refused: UNNAMED_BASE };
+   const unstored = inline
+      ? out.find((r) => r.upstream === undefined)
+      : undefined;
+   if (unstored !== undefined) {
+      return {
+         refused: inlineUnstoredJoin(
+            unstored.names[unstored.names.length - 1] ?? "?",
+         ),
+      };
    }
    return { reads: out };
 }

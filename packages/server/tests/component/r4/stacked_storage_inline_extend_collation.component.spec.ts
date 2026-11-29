@@ -14,8 +14,9 @@
  * - under `C` both build;
  * - under a case-insensitive ICU collation (nondeterministic) a grouping or
  *   an equality filter is refused, since live merges 'apple' and 'Apple';
- * - a read that cannot be traced (author SQL, a join to a source nothing
- *   stores) is refused at plan, as a query over an unnamed base always was.
+ * - a read that cannot be traced is refused at plan, naming its remedy: raw
+ *   SQL is never carried by a build over a stored table, and a string read
+ *   through a join to a source nothing stores needs a stored source joined.
  *
  * A collation refusal comes at build, against the contract `a`'s table
  * records, in the same words for both forms. Every answer over a
@@ -40,7 +41,10 @@ import { unrecordedAudit } from "../../../src/service/access_record";
 import { Environment } from "../../../src/service/environment";
 import { parsePackageName } from "../../../src/service/identity";
 import type { MaterializationService } from "../../../src/service/materialization/run/materialization_service";
-import { UNNAMED_BASE } from "../../../src/service/materialization/serve/chain_string_reads";
+import {
+   INLINE_RAW_SQL,
+   inlineUnstoredJoin,
+} from "../../../src/service/materialization/serve/chain_string_reads";
 import { QueryPrivileges } from "../../../src/service/model_query_request";
 import type {
    Materialization,
@@ -450,13 +454,11 @@ describe.skipIf(!POSTGRES_URL)(
          }
       });
 
-      it("refuses an inline extend whose reads cannot be traced, as an unnamed base", () => {
-         for (const source of ["cc_sql_inline", "cc_join_inline"]) {
-            expect([source, refusal(source)]).toEqual([
-               source,
-               expect.stringContaining(UNNAMED_BASE),
-            ]);
-         }
+      it("refuses an inline extend whose reads cannot be traced, naming the remedy for each", () => {
+         // Raw SQL: no build carries it, named base or not.
+         expect(refusal("cc_sql_inline")).toContain(INLINE_RAW_SQL);
+         // A string read through a join to an unstored source.
+         expect(refusal("cc_join_inline")).toContain(inlineUnstoredJoin("tag"));
       });
 
       for (const source of Object.keys(BUILT)) {
