@@ -48,6 +48,10 @@ const PROBLEMS = {
    column_types: { reason: "column_types", sourceName: "s" },
    no_declaration: { reason: "no_declaration", sourceName: "s" },
    definition_not_parsed: { reason: "definition_not_parsed", sourceName: "s" },
+   refinement_left_as_written: {
+      reason: "refinement_left_as_written",
+      sourceName: "s",
+   },
    pair_join_not_found: { reason: "pair_join_not_found", sourceName: "s" },
    pair_not_compiled: { reason: "pair_not_compiled", sourceName: "s" },
    fields_not_carried: { reason: "fields_not_carried", sourceName: "s" },
@@ -124,6 +128,14 @@ const WARNINGS: Record<
          subject: "s",
          message:
             "This source's declaration could not be re-rooted on its table, so the served copy leaves it as written and it answers live.",
+      },
+   ],
+   refinement_left_as_written: [
+      {
+         code: "served-copy-not-served",
+         subject: "s",
+         message:
+            "This source is declared by refinement alone (`<base> extend { … }`), and its stored table holds its base chain's rows before a `where:` or gate that chain applies, which a read of the table would drop, so the served copy leaves it as written: its table is not read, and it answers from its base (that base's own table, where it is stored). Declare it as a query (`<base> -> { select: * } extend { … }`), or move the filter into its own `extend`, to serve it from its table.",
       },
    ],
    pair_join_not_found: [
@@ -225,13 +237,14 @@ function warningsFor(problems: ServedCopyProblem[]) {
 }
 
 describe("the served copy's refusal codes", () => {
-   it("has fifteen reasons", () => {
+   it("has sixteen reasons", () => {
       expect(Object.keys(PROBLEMS)).toEqual([
          "compile_failed",
          "cross_connection_unbuilt",
          "column_types",
          "no_declaration",
          "definition_not_parsed",
+         "refinement_left_as_written",
          "pair_join_not_found",
          "pair_not_compiled",
          "fields_not_carried",

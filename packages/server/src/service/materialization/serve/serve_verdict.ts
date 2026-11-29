@@ -791,6 +791,14 @@ function boundVerdict(
               ...where,
            }
          : notServedAny();
+   // Every model leaving it says only `not_rerooted`: no warning exists to
+   // point at.
+   const unnamed =
+      copy !== undefined &&
+      copy.notServedIn.length > 0 &&
+      copy.notServedIn.every((n) =>
+         n.reasons.every((r) => r === "not_rerooted"),
+      );
    const notServedAny = (): ServeVerdict => ({
       ...live(
          "served_copy",
@@ -801,15 +809,24 @@ function boundVerdict(
                     .map((n) => `${n.model}: ${n.reasons.join(", ")}`)
                     .join("; ")})`
                : "") +
-            `. The served-copy-not-served warning on each model says why.`,
-         origin === "materialize"
+            (unnamed
+               ? ". No model's served copy names a reason, so no " +
+                 "served-copy-not-served warning says why: a Publisher " +
+                 "defect, which the server log reports. A query on it may " +
+                 "still be answered from the table of a source it is built on."
+               : ". The served-copy-not-served warning on each model says why."),
+         unnamed
             ? [
-                 "Fix what the served-copy-not-served warning names, if there is one.",
-                 "Or drop #(materialize) from it if a source it is built on already answers its queries.",
+                 "Report it: the served copy left this source as written for no named reason.",
               ]
-            : [
-                 "Fix what the served-copy-not-served warning names, if there is one.",
-              ],
+            : origin === "materialize"
+              ? [
+                   "Fix what the served-copy-not-served warning names, if there is one.",
+                   "Or drop #(materialize) from it if a source it is built on already answers its queries.",
+                ]
+              : [
+                   "Fix what the served-copy-not-served warning names, if there is one.",
+                ],
       ),
       ...where,
    });
