@@ -155,6 +155,71 @@ source: ops is orders include {
    });
 });
 
+describe("#(rollup) distinct counts", () => {
+   it("stores `count(x)` when x is in the grain, its merge a count of the stored column", async () => {
+      const { plans, refused } = await plan({
+         "orders.malloy": `source: carriers is ${CARRIERS} extend { primary_key: code }
+source: orders is ${ROWS} extend {
+  join_one: carriers with carrier
+  #(rollup) grain=["category", "region"]
+  measure: regions is count(region)
+  #(rollup) grain=["category", "region"]
+  measure: per_region is amount.sum() / count(region) { where: amount > 10 }
+  #(rollup) grain=["carriers.code", "category"]
+  measure: codes is count(carriers.code)
+}`,
+      });
+      expect(refused).toEqual([]);
+      const merged = plans.flatMap((p) =>
+         p.rollupMeasures.map((m) => [
+            m.name,
+            m.partials.map((x) => emitMeasureExpr(x.leaf.expr)),
+            emitMeasureExpr(m.merged),
+            m.fanOutDimensions,
+         ]),
+      );
+      expect(merged).toEqual([
+         [
+            "codes",
+            ["count(carriers.code)"],
+            "count(carriers__code) { where: codes__partial > 0 }",
+            [],
+         ],
+         [
+            "per_region",
+            ["amount.sum()", "count(region) { where: amount > 10 }"],
+            "per_region__partial0.sum() / count(region) { where: per_region__partial1 > 0 }",
+            [],
+         ],
+         [
+            "regions",
+            ["count(region)"],
+            "count(region) { where: regions__partial > 0 }",
+            [],
+         ],
+      ]);
+   });
+
+   it("refuses `count(x)` when x is not in the grain, saying to put it there", async () => {
+      const { plans, refused } = await plan({
+         "orders.malloy": `source: orders is ${ROWS} extend {
+  #(rollup) grain=["category"]
+  measure: regions is count(region)
+}`,
+      });
+      expect(plans).toEqual([]);
+      expect(refused).toEqual([
+         expect.objectContaining({
+            tier: "malformed",
+            code: "rollup-not-mergeable",
+            measure: "regions",
+            message:
+               '#(rollup) on measure "regions" of source "orders": it counts the distinct values of `region` (`count(region)`), which its grain [category] does not store, so its partials cannot be merged. Put `region` in the grain to store it',
+         }),
+      ]);
+   });
+});
+
 describe("#(rollup) joins (A2, A6)", () => {
    const MODEL = `source: carriers is ${CARRIERS} extend { primary_key: code }
 source: lines is duckdb.sql("SELECT 1 AS order_id, 'p' AS kind UNION ALL SELECT 1, 'q'")

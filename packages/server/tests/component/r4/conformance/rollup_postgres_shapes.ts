@@ -271,6 +271,70 @@ source: m_orders is orders_raw extend {
       ],
    },
    {
+      name: "distinct counts",
+      about: "count(x) with x in the grain, NULLs in x and in the other grain field: by the grain, coarser, with no grain, filtered on x, a filtered count, a ratio with a sum, and through a join_one path grain; a filter outside the grain is declined",
+      files: {
+         "distinct.malloy": `${HEADER}
+
+source: d_orders is orders_raw extend {
+  join_one: d_cust is customers_raw with customer_id
+  @PREAGG(region, customer_id)
+  measure: buyers is count(customer_id)
+  @PREAGG(region, customer_id)
+  measure: shipped_buyers is count(customer_id) { where: status = 'shipped' }
+  @PREAGG(region, customer_id)
+  measure: per_buyer is amount.sum() / count(customer_id)
+  @PREAGG(region, d_cust.segment)
+  measure: segments is count(d_cust.segment)
+}
+`,
+      },
+      queries: [
+         {
+            name: "by the grain",
+            model: "distinct.malloy",
+            malloy:
+               "run: d_orders -> { group_by: region, customer_id; aggregate: buyers; order_by: region, customer_id }",
+            expect: "rollup",
+         },
+         {
+            name: "coarser than the grain",
+            model: "distinct.malloy",
+            malloy:
+               "run: d_orders -> { group_by: region; aggregate: buyers, shipped_buyers, per_buyer; order_by: region }",
+            expect: "rollup",
+         },
+         {
+            name: "merged across the grain (no group_by)",
+            model: "distinct.malloy",
+            malloy: "run: d_orders -> { aggregate: buyers, per_buyer }",
+            expect: "rollup",
+         },
+         {
+            name: "filtered on the counted field",
+            model: "distinct.malloy",
+            malloy:
+               "run: d_orders -> { where: customer_id > 1; group_by: region; aggregate: buyers; order_by: region }",
+            expect: "rollup",
+         },
+         {
+            name: "through a join_one path grain",
+            model: "distinct.malloy",
+            malloy:
+               "run: d_orders -> { group_by: region; aggregate: segments; order_by: region }",
+            expect: "rollup",
+         },
+         {
+            name: "filtered outside the grain",
+            model: "distinct.malloy",
+            malloy:
+               "run: d_orders -> { where: status = 'placed'; aggregate: buyers }",
+            expect: "live",
+            reason: "GRAIN_TOO_COARSE",
+         },
+      ],
+   },
+   {
       name: "numeric and bigint precision",
       about: "Partials and grains over numeric(10,2), unconstrained numeric, numeric(50,10) and bigint past 2^53",
       files: {

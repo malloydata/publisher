@@ -1551,6 +1551,78 @@ source: orders is orders_raw extend {
       ],
    },
    {
+      name: "rollup: a distinct count of a grain field",
+      about: "#(rollup) on count(x) with x in the grain: the rollup keeps one row per value of x, and a coarser query counts the stored values; x has NULLs, one count reads through a join_one, one is filtered, one is a ratio with a sum",
+      variants: MATERIALIZE_VARIANTS,
+      files: {
+         "m.malloy": `${HEADER}
+import "raw.malloy"
+
+source: orders is orders_raw extend {
+  join_one: customers is customers_raw with customer_id
+  @PREAGG(region, customer_id)
+  measure: buyers is count(customer_id)
+  @PREAGG(region, customer_id)
+  measure: shipped_buyers is count(customer_id) { where: status = 'shipped' }
+  @PREAGG(region, customer_id)
+  measure: revenue is amount.sum()
+  @PREAGG(region, customer_id)
+  measure: revenue_per_buyer is amount.sum() / count(customer_id)
+  @PREAGG(region, customers.segment)
+  measure: segments is count(customers.segment)
+}
+`,
+      },
+      queries: [
+         {
+            name: "the query grain equal to the rollup's",
+            malloy:
+               "run: orders -> { group_by: region, customer_id; aggregate: buyers }",
+            expect: "rollup",
+         },
+         {
+            name: "a coarser grain, beside a sum",
+            malloy:
+               "run: orders -> { group_by: region; aggregate: buyers, revenue }",
+            expect: "rollup",
+         },
+         {
+            name: "no grain at all",
+            malloy: "run: orders -> { aggregate: buyers }",
+            expect: "rollup",
+         },
+         {
+            name: "a filter on the counted field",
+            malloy:
+               "run: orders -> { where: customer_id > 3; group_by: region; aggregate: buyers }",
+            expect: "rollup",
+         },
+         {
+            name: "a filtered distinct count",
+            malloy:
+               "run: orders -> { group_by: region; aggregate: shipped_buyers }",
+            expect: "rollup",
+         },
+         {
+            name: "a ratio of a sum and a distinct count",
+            malloy:
+               "run: orders -> { group_by: region; aggregate: revenue_per_buyer }",
+            expect: "rollup",
+         },
+         {
+            name: "a distinct count through a join_one",
+            malloy: "run: orders -> { group_by: region; aggregate: segments }",
+            expect: "rollup",
+         },
+         {
+            name: "a filter outside the grain (live)",
+            malloy:
+               "run: orders -> { where: status = 'placed'; aggregate: buyers }",
+            expect: "live",
+         },
+      ],
+   },
+   {
       name: "persisted view",
       about: "#@ persist on a view, served only to a query that calls the view exactly (the view leg)",
       variants: ["storage", "database"],

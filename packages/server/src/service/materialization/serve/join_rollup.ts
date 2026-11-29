@@ -274,6 +274,11 @@ export function unmatchedRowProblem(
    for (const m of branch.plan.rollupMeasures) {
       if (!read.has(m.name)) continue;
       for (const { leaf } of m.partials) {
+         // Not yet proven through a join: the merge counts stored values
+         // over the rows a LEFT JOIN meets, which no parity test covers.
+         if (leaf.aggregate === "distinct") {
+            return `\`${branch.join.name}.${m.name}\` is a distinct count, which a rollup answers only on its own source, not through a join`;
+         }
          if (leaf.aggregate === "min" || leaf.aggregate === "max") {
             const operand = bareOperand(leaf.expr);
             if (operand === undefined || !isColumn(operand)) {

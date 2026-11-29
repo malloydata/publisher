@@ -21,6 +21,21 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — `#(rollup)` stores a distinct count when its field is in the grain
+
+**[new] `#(rollup)` now stores `count(x)` when `x` is one of its grain entries.** Before, every distinct count failed the publish and the load (`rollup-not-mergeable`), because distinct counts do not add up across groups. With `x` in the grain, the rollup keeps one row per value of `x`, and a query that groups or filters by other grain fields counts the distinct stored values. The answer is exact.
+
+```malloy
+#(rollup) grain=["region", "customer_id"]
+measure: buyers is count(customer_id)
+```
+
+- `x` may be a one-hop join path in the grain (`count(customers.segment)` with `customers.segment` in the grain). The measure may be filtered, or combined with other stored aggregates (`amount.sum() / count(customer_id)`).
+- `count(x)` with `x` not in the grain still fails the publish and the load, and the message now says to put `x` in the grain. A distinct count of an expression (`count(upper(email))`) fails too: declare it as a dimension and put that in the grain.
+- A distinct count is read from its own source's rollup only. A query that reads it through a join from another source is answered live.
+
+**Who is affected:** models whose `#(rollup)` measures use `count(x)`. **What to do:** nothing for existing models, since every such measure failed the load before. To store one, add its field to the grain.
+
 ## [Unreleased] — a package load sends far fewer collation reads to Postgres
 
 **[fix] Reading how Postgres sources compare strings no longer opens a database session per statement.** Since 0.18.1, every package load reads the collation of each string field of each Postgres source. Each model of a package read every source it could see, imported ones included, and each statement opened its own session. One package with 7 models over 29 shared sources opened about 300 sessions per load instead of about 30. When a batch of columns failed for any reason, including a refused connection, it was sent again one column at a time. Every failure was discarded without a log line. Now:
