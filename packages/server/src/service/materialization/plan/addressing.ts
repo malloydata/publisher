@@ -201,6 +201,12 @@ const testAddresses = new WeakMap<BuildTarget, string>();
  * with the problem it returns, wherever its build target is attached, so a
  * spec can prove that one unkeyable source of a shape nobody has found yet
  * never fails a whole run. Undefined (the default) forces nothing.
+ *
+ * It forces the run's compile only, not the plan's. So a forced source whose
+ * SQL is identical to a sibling's makes the plan and the run address that
+ * sibling differently (the {@link foldDistinctTableNames} fold drops), which
+ * yields an orphan table and a NOT_BUILT sibling that production cannot produce.
+ * Give a forced source SQL of its own.
  */
 let forcedUnkeyable:
    | ((source: PersistSource) => string | undefined)
