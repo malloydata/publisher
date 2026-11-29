@@ -37,6 +37,7 @@ import * as path from "path";
 import { unrecordedAudit } from "../../src/service/access_record";
 import { Environment } from "../../src/service/environment";
 import { parsePackageName } from "../../src/service/identity";
+import type { RefusedReason } from "../../src/service/materialization/domain/types";
 import type { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { QueryPrivileges } from "../../src/service/model_query_request";
 import type {
@@ -178,7 +179,7 @@ interface Mechanism {
    duplicateLeaf?: boolean;
    /** Built and served (the default), or refused, and where. */
    expect?:
-      | { refusedAtPlan: RegExp; reason: string }
+      | { refusedAtPlan: RegExp; reason: RefusedReason }
       | { failedAtRun: RegExp; code: string };
 }
 

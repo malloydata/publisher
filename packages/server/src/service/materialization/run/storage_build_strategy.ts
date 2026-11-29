@@ -15,7 +15,11 @@
  */
 
 import type { ExtensionParent } from "./incremental_apply";
-import { splitSourceID, type StoredInDestination } from "../domain/table_plans";
+import {
+   pairLeafContractKeys,
+   splitSourceID,
+   type StoredInDestination,
+} from "../domain/table_plans";
 import {
    plannedModelDefOf,
    sourceDefOf,
@@ -147,7 +151,8 @@ import type { ChainBuildRequest } from "../domain/chain_build";
 import type { Collation } from "../domain/collation";
 import { storageContract } from "./column_contract_capture";
 import { ContractCaptureFailedError } from "../../../errors";
-import { assertPairLeafKeysPassed } from "./pair_leaf_gate";
+import { assertPairLeafKeysPassed, pairLeafRefusal } from "./pair_leaf_gate";
+import { pairRerootJoins } from "../text/pair_reroot";
 import {
    storageBuildReadsConnectionType,
    unreadableSourceConnectionMessage,
@@ -455,6 +460,12 @@ function refuseAfterStackFailure(
       destinationConnection,
    } = ctx;
    const { persistSource } = params;
+   // A pair upstream whose leaf key check failed or is not recorded
+   // (leafChecked): refused as its type, as the database build is.
+   if (err instanceof SchemaIncompatibleError) {
+      recordChainedStorageBuild("strict_refused");
+      throw err;
+   }
    // Redact: a failed read-write ATTACH or CTAS can echo the SQL,
    // catalog `password=` included, into the run `error` or the log.
    const safeDetail = redactConnectionSecrets(
@@ -538,6 +549,68 @@ function refuseAfterStackFailure(
    throw err instanceof ChainedPackageStaleError
       ? new ChainedPackageStaleError(message)
       : new ChainedShapeNotCarriedError(message);
+}
+
+/**
+ * The stored upstreams a chained build's text may re-root (`upstreams`),
+ * judged by the pair-table leaf gate (pair_leaf_gate.ts): the text re-roots
+ * a pair table with its join put back, which relies on the leaf key check its
+ * build recorded. One the build reads (one of its `stops`) without that record refuses
+ * the build (`schema_incompatible`); one it does not read is left out of the
+ * text, so no path through another source reaches it unchecked. Every other
+ * upstream is kept.
+ */
+function leafChecked(
+   downstream: string,
+   upstreams: readonly Binding[],
+   run: {
+      stops: readonly { sourceID: string }[];
+      currentEntries: Record<string, ManifestEntry | undefined>;
+      planFacts: ChainedPlanFacts;
+   },
+): Binding[] {
+   const { stops, currentEntries, planFacts } = run;
+   const isStop = (id: string) => stops.some((s) => s.sourceID === id);
+   return upstreams.filter((b) => {
+      const plan = pairPlanOf(b.sourceIDs ?? [], planFacts);
+      if (!plan) return true;
+      const leafKeys = pairLeafContractKeys(plan);
+      const entry = currentEntries[b.virtualHandle];
+      if ((b.sourceIDs ?? []).some(isStop) || isStop(plan.sourceID)) {
+         assertPairLeafKeysPassed(downstream, plan.sourceName, leafKeys, entry);
+         return true;
+      }
+      return (
+         pairLeafRefusal(downstream, plan.sourceName, leafKeys, entry) ===
+         undefined
+      );
+   });
+}
+
+/**
+ * The `#(materialize)` pair-table plan (an inlined join_many) one of
+ * `sourceIDs` names, by its build source's sourceID or its author's.
+ */
+function pairPlanOf(
+   sourceIDs: readonly string[],
+   planFacts: ChainedPlanFacts,
+): MaterializePlan | undefined {
+   const plans = planFacts.materializePlans ?? {};
+   return sourceIDs
+      .flatMap((id) => [
+         plans[id],
+         ...Object.values(plans).filter((p) => p.sourceID === id),
+      ])
+      .find((p) => p !== undefined && (p.pair || p.pairBlocks));
+}
+
+/** The joins `sourceID`'s pair table holds, for the build's reach. */
+function pairJoinsHeld(
+   sourceID: string,
+   planFacts: ChainedPlanFacts,
+): ReadonlySet<string> | undefined {
+   const plan = pairPlanOf([sourceID], planFacts);
+   return plan ? new Set(pairRerootJoins(plan)) : undefined;
 }
 
 /**
@@ -629,8 +702,12 @@ function storedParentsReached(
    // Stored tables the downstream reads, directly or transitively. One absent
    // from this destination's parents is named here, before any compile, which
    // would report only "undefined object".
-   const reached = reachPersisted(lift, persistSource.name, (_name, sourceID) =>
-      planFacts.persistSourceIds.has(sourceID),
+   const reached = reachPersisted(
+      lift,
+      persistSource.name,
+      (_name, sourceID) => planFacts.persistSourceIds.has(sourceID),
+      // A pair table's join is read from the table, with the join put back.
+      (sourceID) => pairJoinsHeld(sourceID, planFacts),
    );
    // The stops that are upstreams: one sharing the root's address is the
    // table being built (a persisted extension and its base), not a parent.
@@ -1555,7 +1632,8 @@ export class StorageBuildStrategy
          });
       }
       const byAddress = new Map<string, Record<string, string[] | undefined>>();
-      for (const b of upstreams) {
+      const checked = { stops, currentEntries, planFacts };
+      for (const b of leafChecked(persistSource.name, upstreams, checked)) {
          const names = byAddress.get(b.virtualHandle) ?? {};
          names[b.sourceName] = b.sourceIDs;
          byAddress.set(b.virtualHandle, names);
