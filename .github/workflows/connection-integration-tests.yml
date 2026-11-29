@@ -37,6 +37,12 @@ on:
       - "packages/server/src/controller/legacy_report.controller.ts"
       - "packages/server/src/service/query_metadata.ts"
       - "packages/server/tests/integration/statement_usage/**"
+      # Sessions a load opens against one Postgres database, read from the
+      # server's connection log.
+      - "packages/server/src/package_load/**"
+      - "packages/server/src/service/package.ts"
+      - "packages/server/src/service/postgres_conninfo.ts"
+      - "packages/server/tests/integration/postgres_session_budget/**"
       # Materialization: the manifest's read-cost value, each dialect's
       # catalog read of a database table's column types, and the specs that
       # need a real Postgres (a DuckLake catalog, a Postgres warehouse, the run
@@ -92,6 +98,12 @@ on:
       - "packages/server/src/controller/legacy_report.controller.ts"
       - "packages/server/src/service/query_metadata.ts"
       - "packages/server/tests/integration/statement_usage/**"
+      # Sessions a load opens against one Postgres database, read from the
+      # server's connection log.
+      - "packages/server/src/package_load/**"
+      - "packages/server/src/service/package.ts"
+      - "packages/server/src/service/postgres_conninfo.ts"
+      - "packages/server/tests/integration/postgres_session_budget/**"
       # Materialization: the manifest's read-cost value, each dialect's
       # catalog read of a database table's column types, and the specs that
       # need a real Postgres (a DuckLake catalog, a Postgres warehouse, the run
@@ -309,6 +321,20 @@ jobs:
         run: |
           cd packages/server
           bun test --timeout 300000 ./tests/integration/statement_usage
+
+      # How many sessions Publisher opens against one Postgres database, read
+      # from the server's own connection log (the spec turns on
+      # log_connections and reads the container's log). Ceilings in the spec
+      # only go down. PUBLISHER_TEST_SESSION_BUDGET makes a missing variable a
+      # failure instead of a skip.
+      - name: Run Postgres session budget test
+        env:
+          PUBLISHER_TEST_POSTGRES_URL: "postgresql://postgres:postgres@localhost:5432/postgres"
+          PUBLISHER_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          PUBLISHER_TEST_SESSION_BUDGET: "1"
+        run: |
+          cd packages/server
+          bun test --timeout 600000 ./tests/integration/postgres_session_budget
 
       # Each dialect's catalog read of a database table's column types, and the
       # big-integer cast it feeds, served against live on real Postgres, MySQL
