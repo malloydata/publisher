@@ -102,8 +102,6 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
       "PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED",
    "materialization.schedulerIntervalMs":
       "PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS",
-   "materialization.schedulerMaxFiresPerTick":
-      "PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK",
    "allow.proxyConnections": "PUBLISHER_ALLOW_PROXY_CONNECTIONS",
    "allow.duckdbSetupSql": "PUBLISHER_ALLOW_DUCKDB_SETUP_SQL",
    "allow.unverifiedSshHostKey": "PUBLISHER_ALLOW_UNVERIFIED_SSH_HOST_KEY",
@@ -528,6 +526,23 @@ describe("flags", () => {
       } finally {
          fs.rmSync(dir, { recursive: true, force: true });
       }
+   });
+
+   it("warns that materialization.schedulerMaxFiresPerTick is ignored, by each name", () => {
+      const why =
+         "is ignored: materialization.schedulerMaxFiresPerTick was removed, and the scheduler fires at most 10 packages per sweep, and a capped package fires on a later one (see the release notes).";
+      expect(
+         Settings.load({
+            argv: ["--materialization-scheduler-max-fires-per-tick", "3"],
+            env: {
+               PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK: "3",
+            },
+            cwd: "/nonexistent",
+         }).warnings.map((warning) => warning.message),
+      ).toEqual([
+         `PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK ${why}`,
+         `--materialization-scheduler-max-fires-per-tick ${why}`,
+      ]);
    });
 
    it("lets a retired flag that took a value consume the next argument, and lists it among the value flags", () => {

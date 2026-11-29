@@ -751,8 +751,11 @@ export const schemaEmbeddingEnabled = (): boolean =>
 export interface MaterializationSchedulerConfig {
    /** Cadence of the due-schedule sweep, in milliseconds. */
    tickIntervalMs: number;
-   /** Max packages fired per tick — a stampede guard for large deployments. */
-   maxFiresPerTick: number;
+   /**
+    * Max packages fired per tick, a stampede guard. Not a setting: the
+    * scheduler's own MAX_FIRES_PER_TICK unless a test sets it.
+    */
+   maxFiresPerTick?: number;
 }
 
 /**
@@ -771,9 +774,6 @@ export const getMaterializationSchedulerConfig =
       }
       return {
          tickIntervalMs: settings.get("materialization.schedulerIntervalMs"),
-         maxFiresPerTick: settings.get(
-            "materialization.schedulerMaxFiresPerTick",
-         ),
       };
    };
 

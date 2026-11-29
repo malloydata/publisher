@@ -1882,7 +1882,7 @@ the alias keeps reading.
 | `PERSIST_COLLISION_ENFORCE` | `persist.collisionEnforcementEnabled`, **removed**: a collision always fails the publish and the load | none; each old name is on the retired list and warns that it is ignored |
 | `PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER` | `materialization.schedulerEnabled` | `PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED` |
 | `PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS` | `materialization.schedulerIntervalMs` | unchanged |
-| `PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK` | `materialization.schedulerMaxFiresPerTick` | unchanged |
+| `PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK` | `materialization.schedulerMaxFiresPerTick` | removed: the cap is a constant of 10, and the name is retired with a warning |
 
 #### `allow`, `authorize`, `logging`, `shutdown`
 

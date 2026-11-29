@@ -1754,35 +1754,6 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS"),
       },
    ],
-   "materialization.schedulerMaxFiresPerTick": [
-      { name: "unset", env: SCHEDULER, expect: value(10) },
-      {
-         name: "PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK",
-         env: {
-            ...SCHEDULER,
-            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK: "3",
-         },
-         expect: value(3),
-      },
-      {
-         name: "blank",
-         env: {
-            ...SCHEDULER,
-            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK: "",
-         },
-         expect: value(10),
-      },
-      {
-         name: "0 is refused",
-         env: {
-            ...SCHEDULER,
-            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK: "0",
-         },
-         expect: fails(
-            "PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK",
-         ),
-      },
-   ],
 
    // ── allow, authorize, logging, shutdown ───────────────────────────────
    "allow.proxyConnections": [

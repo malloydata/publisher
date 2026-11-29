@@ -21,9 +21,11 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
-## [Unreleased] — two retired retrieval settings removed
+## [Unreleased] — three dead settings removed
 
 `retrieval.egress.preset` and `retrieval.indexing.maxEntities` are gone from the settings. Neither did anything: nothing has read `egress.preset` since `#(index)` alone came to decide whether a dimension's values reach the embedding provider and the LLM, and the search index has had no entity cap for `maxEntities` to set since an earlier release. A deployment that still sets one keeps starting, with a startup warning for each name it sets. Remove `PUBLISHER_RETRIEVAL_EGRESS_PRESET`, the `--retrieval-egress-preset` flag, and the `retrieval.egress` and `retrieval.indexing` blocks of `publisher.config.json`. To keep `#(index)` values on the machine, set `retrieval.dimensionValues.enabled` to `false`.
+
+`materialization.schedulerMaxFiresPerTick` is gone too: the standalone scheduler now fires at most 10 packages per sweep, the old default, and a capped package fires on a later sweep. Setting it only logs a startup warning. Remove `PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK`, the `--materialization-scheduler-max-fires-per-tick` flag and the `materialization.schedulerMaxFiresPerTick` key. `materialization.schedulerEnabled` and `materialization.schedulerIntervalMs` are unchanged.
 
 ## [Unreleased] — (BREAKING) upgrading from 0.18.6: the checklist
 

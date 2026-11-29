@@ -63,6 +63,14 @@ export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
       now: "it stays off until a security review: a stored table answers past a row-level gate only under its source's own gate",
    },
    {
+      key: "materialization.schedulerMaxFiresPerTick",
+      env: ["PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK"],
+      flags: ["--materialization-scheduler-max-fires-per-tick"],
+      takesValue: true,
+      file: "materialization.schedulerMaxFiresPerTick",
+      now: "the scheduler fires at most 10 packages per sweep, and a capped package fires on a later one",
+   },
+   {
       key: "retrieval.egress.preset",
       env: ["PUBLISHER_RETRIEVAL_EGRESS_PRESET"],
       flags: ["--retrieval-egress-preset"],

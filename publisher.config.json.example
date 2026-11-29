@@ -75,8 +75,7 @@
   },
   "materialization": {
     "schedulerEnabled": false,
-    "schedulerIntervalMs": 60000,
-    "schedulerMaxFiresPerTick": 10
+    "schedulerIntervalMs": 60000
   },
   "allow": {
     "proxyConnections": false,

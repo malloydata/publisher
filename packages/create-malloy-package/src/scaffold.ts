@@ -1644,7 +1644,6 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--ducklake-row-group-size-bytes",
    "--ducklake-target-file-size-bytes",
    "--materialization-scheduler-interval-ms",
-   "--materialization-scheduler-max-fires-per-tick",
    "--allow-s3-credential-chain",
    "--logging-level",
    "--shutdown-drain-duration-seconds",
@@ -1676,6 +1675,7 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--workload-log-max-rows",
    // Retired, but the server still takes the argument after each as its value.
    "--persist-storage-mode",
+   "--materialization-scheduler-max-fires-per-tick",
    "--retrieval-egress-preset",
 ]);
 
