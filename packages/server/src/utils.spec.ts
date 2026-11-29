@@ -12,12 +12,15 @@ import {
    linkTextSteps,
    compiledImports,
    compiledTextReader,
+   compiledTextsOf,
    IMPORT_OUTSIDE_PACKAGE_MESSAGE,
    listPackageTree,
    packageTextReader,
    readPackageURL,
    readPackageURLSync,
+   recordCompiledTexts,
 } from "./utils";
+import { createHash } from "crypto";
 
 /**
  * The package URL reader: a model reads its own package's files and nothing
@@ -268,6 +271,37 @@ describe("compiledTextReader and compiledImports", () => {
       expect(
          read(url(path.join(tmp, "env", "other", "x.malloy")).href),
       ).toBeUndefined();
+   });
+
+   it("reads the texts a model compiled from once they are recorded, whatever the files hold now", () => {
+      const def = modelDef();
+      const sha = (t: string) => createHash("sha256").update(t).digest("hex");
+      // A digest that is not the file's text now: nothing is recorded.
+      expect(
+         recordCompiledTexts(pkg, def, new Map([[own(), sha("not b")]])),
+      ).toBe(false);
+      expect(compiledTextsOf(def)).toBeUndefined();
+      expect(
+         recordCompiledTexts(
+            pkg,
+            def,
+            new Map([
+               [own(), sha("b")],
+               [imported(), sha("a")],
+            ]),
+         ),
+      ).toBe(true);
+      const file = path.join(pkg, "models", "sub", "b.malloy");
+      fs.writeFileSync(file, "saved since, broken");
+      try {
+         expect(compiledTextReader(def, pkg)(own())).toBe("b");
+         // Another compile of the same files reads them as they are now.
+         expect(compiledTextReader(modelDef(), pkg)(own())).toBe(
+            "saved since, broken",
+         );
+      } finally {
+         fs.writeFileSync(file, "b");
+      }
    });
 
    it("answers a file's imports from the compiled tree", () => {

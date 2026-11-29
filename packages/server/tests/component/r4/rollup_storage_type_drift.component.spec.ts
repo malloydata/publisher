@@ -104,7 +104,7 @@ for (const [route, annotate] of Object.entries(ROUTES)) {
       let fixture: R4Fixture;
       beforeAll(async () => {
          restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+            env: {},
          }).restore;
          fixture = await buildScenario({
             files: {

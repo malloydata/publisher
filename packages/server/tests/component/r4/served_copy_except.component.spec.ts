@@ -18,7 +18,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -77,7 +76,6 @@ source: clipped_ext is clipped_root extend {
 
 describe("P2-29: an except: on a #(materialize) source is served from its table", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": model },
@@ -134,7 +132,6 @@ describe("P2-29: an except: on a #(materialize) source is served from its table"
 
 describe("F-08: an except: over a base in an imported file that declares the measures", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
@@ -172,7 +169,6 @@ source: imported_except is ev_measured extend { except: mark }
 
 describe("F-08: a kept base block that reads the excluded column", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {

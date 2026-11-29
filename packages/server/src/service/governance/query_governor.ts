@@ -95,8 +95,11 @@ import {
 import {
    assertFilterDimensionBindsToDeclaringSource,
    assertGraftedGateBindsToDeclaringSource,
+   graftedGateRebindByModel,
    assertInheritedSourceFiltersBind,
    findFilterAnnotationDeclaringSource,
+   InheritedFilterUnverifiedError,
+   inheritedFilterReasonOf,
    type DocumentLocationLike,
    type SiblingModelDefResolver,
    type StageLike,
@@ -121,6 +124,7 @@ import {
    recordLockDecision,
    recordRowLevelGateDecision,
    recordRowLevelGateRejected,
+   recordInheritedFilterUnverified,
    type AuthorizeBypassEntryPoint,
    type AuthorizeGateSite,
 } from "../../authorize_metrics";
@@ -407,6 +411,50 @@ export interface GovernorHost {
    ensureSharedQueryModel(
       materializer: ModelMaterializer | undefined,
    ): Promise<void>;
+}
+
+/** The info line an unverified inherited filter is logged under, by kind. */
+const INHERITED_FILTER_DENY_LINE = {
+   where: "Inherited where: could not be verified; denying",
+   access_filter: "Inherited access filter could not be verified; denying",
+} as const;
+
+/**
+ * A grafted gate whose condition the model's own text rebinds: the guard's
+ * refusal, and the label of the graft it failed on, which the denial names.
+ */
+class ReboundGraft extends Error {
+   constructor(
+      readonly refusal: InheritedFilterUnverifiedError,
+      readonly label: string,
+   ) {
+      super(refusal.message);
+      this.name = "ReboundGraft";
+   }
+}
+
+/**
+ * The file an unverified filter's declaration is in, for the log: `/compile`
+ * append scope compiles the saved model and the caller's text as one virtual
+ * file (`__compile_check.malloy`), so a declaration there is the saved
+ * model's when it starts before the caller's text, and the request's own
+ * otherwise. Empty when it cannot be told.
+ */
+export function declaringFileOf(
+   filter: { declaringFile?: string; declaringLine?: number } | undefined,
+   region: CallerRegion | undefined,
+): { declaringFile?: string } {
+   const file = filter?.declaringFile;
+   if (file === undefined) return {};
+   if (region?.kind !== "span" || file !== region.url) {
+      return { declaringFile: file };
+   }
+   const line = filter?.declaringLine;
+   if (line === undefined) return {};
+   if (line >= region.fromLine) return { declaringFile: "<request text>" };
+   return region.savedUrl !== undefined
+      ? { declaringFile: region.savedUrl }
+      : {};
 }
 
 export class QueryGovernor {
@@ -745,6 +793,28 @@ export class QueryGovernor {
                "gate_set_differs",
             );
          }
+         // Each grafted row filter must also bind on the LIVE entry point as
+         // live proves it. The routed compile re-roots the source on a
+         // stored table, where a field the author's `extend` chain redefines
+         // (renames away, or excepts and re-adds) is a plain stored column of
+         // the same name, so the proof on the routed compile alone would
+         // admit a filter live refuses (`redefined_field`).
+         const rebound = live
+            ? await this.graftsBindOnLive(
+                 live,
+                 runnable,
+                 request.givens ?? {},
+                 request.callerRegion,
+              )
+            : true;
+         // Live's own denial, in live's words, when live would refuse it.
+         if (rebound instanceof AccessDeniedError) throw rebound;
+         if (rebound === false) {
+            await this.denyRoutedPastGate(
+               compiled.runnable,
+               "gate_rebinds_live",
+            );
+         }
       }
       // Model semantics, not authorization: checked under the bypass too.
       if (request.reprovesGivenTerms) {
@@ -795,7 +865,8 @@ export class QueryGovernor {
          | "no_graft_scope"
          | "no_gate_found"
          | "gate_set_differs"
-         | "derivation_base_row_gate",
+         | "derivation_base_row_gate"
+         | "gate_rebinds_live",
    ): Promise<never> {
       const source = await this.resolveAuthorizeSourceFromRunnable(routed);
       recordRowLevelGateDecision("denied_by_gate", "entry_point");
@@ -804,6 +875,80 @@ export class QueryGovernor {
          { modelPath: this.modelPath, source, why },
       );
       throw AccessDeniedError.forSource(source ?? "unknown");
+   }
+
+   /**
+    * Whether every row filter grafted on a routed answer binds on the LIVE
+    * entry point to the field it was written against, by the proof live
+    * runs on its own graft ({@link assertGraftedGatesBind}): the live run
+    * target as the model compiled it is both the entry point and the site.
+    * A caller-join graft, and one landed on a derivation's base (refused
+    * routed above), are not entry-point grafts. `true` when every one binds;
+    * live's own denial when the model's text rebinds one
+    * ({@link modelRebindDenial}, `redefined_field`); `false` for anything
+    * else that fails or cannot be read.
+    */
+   private async graftsBindOnLive(
+      live: QueryMaterializer,
+      routed: QueryMaterializer,
+      givens: Record<string, GivenValue>,
+      region: CallerRegion | undefined,
+   ): Promise<boolean | AccessDeniedError> {
+      const grafts = (this.rowLevelFilteredRunnables.get(routed) ?? []).filter(
+         (g) => !g.callerJoinPath,
+      );
+      if (grafts.length === 0) return true;
+      if (grafts.some((g) => g.landing !== undefined)) return false;
+      let struct: SourceDef | undefined;
+      let site: SourceDef | undefined;
+      let modelDef: ModelDef | undefined;
+      try {
+         const resolved = await this.resolveRunTargetStruct(live);
+         struct = resolved.struct;
+         site = resolved.compositeResolvedSourceDef ?? resolved.struct;
+         modelDef = resolved.modelDef;
+      } catch {
+         return false;
+      }
+      if (!site || !modelDef) return false;
+      for (const { graftTarget, condition, label } of grafts) {
+         // The live graft target, when the name is the live run target's
+         // (or its resolved composite member's) own; else the run target.
+         const named = modelDef.contents[graftTarget];
+         const entryPoint =
+            named &&
+            isSourceDef(named) &&
+            [struct, site].some((s) => s?.sourceID === named.sourceID)
+               ? named
+               : site;
+         try {
+            assertGraftedGateBindsToDeclaringSource(
+               entryPoint,
+               site,
+               condition,
+               modelDef,
+               this.siblingModelDefResolver,
+            );
+         } catch {
+            const refusal = graftedGateRebindByModel(
+               entryPoint,
+               site,
+               condition,
+               modelDef,
+               this.siblingModelDefResolver,
+            );
+            if (!refusal) return false;
+            return (
+               this.modelRebindDenial(
+                  new ReboundGraft(refusal, label),
+                  grafts,
+                  givens,
+                  region,
+               ) ?? false
+            );
+         }
+      }
+      return true;
    }
 
    /**
@@ -2766,8 +2911,41 @@ export class QueryGovernor {
          return bound(runnable);
       }
 
+      // `graftScope` is defined here: `row_level` requires one.
+      const recompiled = await this.graftAndProve(
+         rowLevel,
+         graftScope!,
+         givens,
+         options.recompile,
+         options.callerJoins?.region,
+      );
+      return bound(recompiled);
+   }
+
+   /**
+    * Graft `rowLevel`'s gates onto the run target, recompile, and prove
+    * every grafted condition landed and reads the field it was written
+    * against (and every other inherited filter too): the recompiled runnable,
+    * or the denial. A gate the model's own text rebinds is denied as such
+    * ({@link modelRebindDenial}); any other failure as the gate's.
+    */
+   private async graftAndProve(
+      rowLevel: RowLevelGraftEntry[],
+      graftScope: GraftScope,
+      givens: Record<string, GivenValue>,
+      recompile: (
+         materializer: ModelMaterializer,
+         grafts: ReadonlyArray<{
+            graftTarget: string;
+            landing?: DerivationLanding;
+            condition: FilterCondition;
+         }>,
+      ) => QueryMaterializer,
+      region: CallerRegion | undefined,
+   ): Promise<QueryMaterializer> {
+      const siteOf = (graft: RowLevelGraftEntry): AuthorizeGateSite =>
+         graft.callerJoinPath ? "caller_join" : "entry_point";
       try {
-         // `graftScope` is defined here: `row_level` requires one.
          // Deduped for the graft only; every site is still proven below.
          const grafts = Array.from(
             new Map(
@@ -2779,17 +2957,17 @@ export class QueryGovernor {
          );
          const graftedMaterializer = this.getOrBuildGraftedMaterializer(
             grafts,
-            graftScope!,
+            graftScope,
          );
          await this.ensureSharedQueryModel(graftedMaterializer);
-         const recompiled = options.recompile(graftedMaterializer, grafts);
+         const recompiled = recompile(graftedMaterializer, grafts);
          await this.assertGateLanded(recompiled, rowLevel);
          // `assertGateLanded` proves only that the condition is present; a
          // `rename:`/`except:` misbind still satisfies that, because Malloy
          // resolves field references late. This proves it reads the field it
          // was written against (`./filter_binding_guard`), for caller-join
          // grafts too (located by `callerJoinPath`).
-         await this.assertGraftedGatesBind(recompiled, rowLevel, graftScope!);
+         await this.assertGraftedGatesBind(recompiled, rowLevel, graftScope);
          // Covers the other misbindable shapes: a plain author `where:` and a
          // joined source's own filter. Grafted conditions (run target and
          // caller joins) are excluded as `alreadyProven`: this walk's
@@ -2799,12 +2977,22 @@ export class QueryGovernor {
             recompiled,
             new Set(rowLevel.map((r) => r.condition)),
             siteOf(rowLevel[0]),
-            options?.callerJoins?.region,
+            region,
          );
          this.rowLevelFilteredRunnables.set(recompiled, rowLevel);
-         return bound(recompiled);
+         return recompiled;
       } catch (err) {
+         // The inherited-filter guard on the recompile already booked and
+         // logged its own denial, and says so to the caller: kept as it is.
+         if (
+            err instanceof AccessDeniedError &&
+            err.inheritedFilter !== undefined
+         ) {
+            throw err;
+         }
          recordRowLevelGateDecision("denied_by_gate", siteOf(rowLevel[0]));
+         const rebound = this.modelRebindDenial(err, rowLevel, givens, region);
+         if (rebound) throw rebound;
          logger.debug("Row-level authorize attach failed; denying", {
             modelPath: this.modelPath,
             error: err instanceof Error ? err.message : String(err),
@@ -3169,6 +3357,7 @@ export class QueryGovernor {
          landing,
          condition,
          callerJoinPath,
+         label,
       } of rowLevel) {
          const graftTargetStruct = graftScope.modelDef.contents[graftTarget];
          // The declaring side of a gate read on a derivation's base is that
@@ -3247,15 +3436,36 @@ export class QueryGovernor {
                }
             }
          }
-         assertGraftedGateBindsToDeclaringSource(
+         const entryPoint =
             entryPointStruct && isSourceDef(entryPointStruct)
                ? entryPointStruct
-               : undefined,
-            site,
-            condition,
-            graftScope.modelDef,
-            this.siblingModelDefResolver,
-         );
+               : undefined;
+         try {
+            assertGraftedGateBindsToDeclaringSource(
+               entryPoint,
+               site,
+               condition,
+               graftScope.modelDef,
+               this.siblingModelDefResolver,
+            );
+         } catch (err) {
+            // A gate the model's own text already rebinds (its compile of the
+            // graft target fails the same proof, so no caller text did it)
+            // is a problem in the model, said as one; any other failure stays
+            // the gate's denial.
+            // `entryPoint` is the graft target (or the base copy the graft
+            // landed on) as the model compiled it.
+            const refusal =
+               entryPoint &&
+               graftedGateRebindByModel(
+                  entryPoint,
+                  entryPoint,
+                  condition,
+                  graftScope.modelDef,
+                  this.siblingModelDefResolver,
+               );
+            throw refusal ? new ReboundGraft(refusal, label) : err;
+         }
       }
    }
 
@@ -3316,16 +3526,83 @@ export class QueryGovernor {
          );
       } catch (err) {
          recordRowLevelGateDecision("denied_by_gate", site);
-         logger.debug("Inherited source filter binding check failed; denying", {
-            modelPath: this.modelPath,
-            error: err instanceof Error ? err.message : String(err),
-         });
          // The MODEL alias, never the raw struct name: on a table source
          // `name` is the physical table identifier (`duckdb:orgtable`).
          const named = struct ?? target;
          const label = (named as { as?: string }).as || named.name;
-         throw AccessDeniedError.forSource(label);
+         const message = err instanceof Error ? err.message : String(err);
+         const unverified =
+            err instanceof InheritedFilterUnverifiedError ? err : undefined;
+         throw this.inheritedFilterDenial(
+            label,
+            unverified,
+            message,
+            callerRegion,
+            "where",
+         );
       }
+   }
+
+   /**
+    * The denial for a grafted gate whose condition the model's own text
+    * rebinds ({@link graftedGateRebindByModel}), said as a problem in the
+    * model rather than a gate's refusal; undefined, leaving the gate's own
+    * denial, for any other failure, and for a caller missing a given a gate
+    * reads, whom the gate refuses anyway. A lock is decided before any
+    * graft, so a caller it refuses never reaches this.
+    */
+   private modelRebindDenial(
+      err: unknown,
+      rowLevel: readonly RowLevelGraftEntry[],
+      givens: Record<string, GivenValue>,
+      region: CallerRegion | undefined,
+   ): AccessDeniedError | undefined {
+      if (!(err instanceof ReboundGraft)) return undefined;
+      const supplied = rowLevel.every((g) =>
+         g.givenNames.every((name) => Object.hasOwn(givens, name)),
+      );
+      if (!supplied) return undefined;
+      // Named for the graft whose gate failed, not the run target: a caller
+      // join into a rebound source names that source.
+      return this.inheritedFilterDenial(
+         err.label,
+         err.refusal,
+         err.refusal.message,
+         region,
+         "access_filter",
+      );
+   }
+
+   /**
+    * The denial for a filter `source` inherits that could not be verified on
+    * it (an author `where:`, or an `#(access_filter)` the model's own text
+    * rebinds): counted, and logged at info with what the author needs to
+    * find it, while the caller is told only the reason class.
+    */
+   private inheritedFilterDenial(
+      source: string,
+      unverified: InheritedFilterUnverifiedError | undefined,
+      message: string,
+      callerRegion: CallerRegion | undefined,
+      kind: "where" | "access_filter",
+   ): AccessDeniedError {
+      const reason = unverified?.reason ?? inheritedFilterReasonOf(message);
+      recordInheritedFilterUnverified(reason);
+      logger.info(INHERITED_FILTER_DENY_LINE[kind], {
+         modelPath: this.modelPath,
+         source,
+         reason,
+         kind,
+         ...(unverified?.filter.text !== undefined
+            ? { filter: unverified.filter.text }
+            : {}),
+         ...(unverified?.filter.declaringSource !== undefined
+            ? { declaringSource: unverified.filter.declaringSource }
+            : {}),
+         ...declaringFileOf(unverified?.filter, callerRegion),
+         error: message,
+      });
+      return AccessDeniedError.inheritedFilterUnverified(source, reason, kind);
    }
 
    /**

@@ -50,10 +50,9 @@ beforeEach(() => {
          ],
       }),
    );
-   // Versioning on, explicit promotion, and no other variables.
+   // Explicit promotion, and no other variables.
    restoreSettings = installSettings({
       env: {
-         PUBLISHER_PACKAGE_VERSIONING: "on",
          PUBLISHER_VERSION_PROMOTION: "explicit",
       },
       cwd: path.join(root, "server"),

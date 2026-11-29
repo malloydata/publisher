@@ -28,3 +28,29 @@ SELECT
 FROM public.pn_orders as base
 GROUP BY 1
 ORDER BY 1 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/pn/pn.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.pn_orders')
+
+                                          
+source: mixed is orders -> {
+  group_by: order_date
+  aggregate: total is amount.sum()
+}
+
+                       
+source: reserved is orders -> {
+  group_by: order_date
+  aggregate: total is amount.sum(), n is count()
+}
+
+#@ persist name="OrdersDaily" storage=lake
+source: mixed__persist is mixed
+
+#@ persist name="order"
+source: reserved__persist is reserved

@@ -23,11 +23,6 @@ came from: a US order added to the warehouse after `orders` was built is in
 neither extension, because they were computed from the table `orders` stored,
 not from the warehouse.
 
-## Publisher
-
-- PERSIST_STORAGE_MODE: on
-- PUBLISHER_MATERIALIZE: true
-
 ## Data orders_pg.mzx_orders
 
 | order_id:int | order_date:date | region:text | amount:num |

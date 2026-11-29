@@ -9,23 +9,19 @@
  * each column's name, kind and annotations, apart from Malloy's per-compile
  * drill expressions. A refinement and any use of the query inside another
  * definition are answered live, equal to live. A persisted query over a gated
- * source is never built, and the leg is never tried past its gate (CONTRACT),
- * whatever PUBLISHER_MATERIALIZE_GATED_SOURCES says. The route counter counts
+ * source is never built, and the leg is never tried past its gate (CONTRACT).
+ * The route counter counts
  * the leg as `query`, and a persisted view's as `view`. A text with a
  * statement beside the call, or a later stage that extends or joins, is
  * declined by both legs (the variant gives the run target's name to the
  * stored result). Every query here orders its rows fully: rows that tie on
- * `order_by:`, or have none, may come back in another order than live's. With PUBLISHER_MATERIALIZE off, a persisted query is
- * warned and answered live.
+ * `order_by:`, or have none, may come back in another order than live's.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { unrecordedAudit } from "../../../src/service/access_record";
 import { QueryPrivileges } from "../../../src/service/model_query_request";
-import {
-   installSettings,
-   useMaterializationOn,
-} from "../../../src/test_helpers/settings_env";
+import { installSettings } from "../../../src/test_helpers/settings_env";
 import { startMetricsHarness } from "../../../src/test_helpers/metrics_harness";
 import { resetMaterializationTelemetryForTesting } from "../../../src/materialization_metrics";
 import {
@@ -319,7 +315,6 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
       ],
    ];
 
-   useMaterializationOn();
    beforeAll(async () => {
       await freshLoadPool();
       loaded = await loadFixture(FILES);
@@ -651,53 +646,43 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
       });
    }
 
-   for (const gatedSwitch of [true, false]) {
-      it(`answers a gated query live with gated sources ${gatedSwitch ? "on" : "off"}, per caller`, async () => {
-         const inner = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: gatedSwitch
-                  ? "true"
-                  : "false",
-            },
-         }).restore;
-         try {
-            for (const tenant of ["t1", "t2"]) {
-               const malloy = "run: ops_by_tenant";
-               const givens = { TENANT: tenant };
-               const result = await fixture.pkg
-                  .getModel("m.malloy")!
-                  .runQuery(
-                     unrecordedAudit(),
-                     { query: malloy, givens } as never,
-                     QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-                  );
-               const before = answerOf(
-                  await loaded.run("m.malloy", malloy, givens),
+   it("answers a gated query live, per caller", async () => {
+      const inner = installSettings({ env: {} }).restore;
+      try {
+         for (const tenant of ["t1", "t2"]) {
+            const malloy = "run: ops_by_tenant";
+            const givens = { TENANT: tenant };
+            const result = await fixture.pkg
+               .getModel("m.malloy")!
+               .runQuery(
+                  unrecordedAudit(),
+                  { query: malloy, givens } as never,
+                  QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
                );
-               const rows = result.compactResult as unknown as Record<
-                  string,
-                  unknown
-               >[];
-               expect(rows.length).toBeGreaterThan(0);
-               for (const row of rows) expect(row.tenant).toBe(tenant);
-               expect(rows).toEqual(before.rows);
-               expect(result.path?.servedBy.kind).toBe("live");
-               expect(result.servedFrom ?? null).toBeNull();
-               // Never planned, so the path report has no table to name;
-               // the route counter records the leg's CONTRACT skip (below).
-               expect(
-                  result.path?.considered.find(
-                     (c) => (c.kind as string) === "query",
-                  ),
-               ).toBeUndefined();
-            }
-         } finally {
-            inner();
+            const before = answerOf(
+               await loaded.run("m.malloy", malloy, givens),
+            );
+            const rows = result.compactResult as unknown as Record<
+               string,
+               unknown
+            >[];
+            expect(rows.length).toBeGreaterThan(0);
+            for (const row of rows) expect(row.tenant).toBe(tenant);
+            expect(rows).toEqual(before.rows);
+            expect(result.path?.servedBy.kind).toBe("live");
+            expect(result.servedFrom ?? null).toBeNull();
+            // Never planned, so the path report has no table to name;
+            // the route counter records the leg's CONTRACT skip (below).
+            expect(
+               result.path?.considered.find(
+                  (c) => (c.kind as string) === "query",
+               ),
+            ).toBeUndefined();
          }
-      });
-   }
+      } finally {
+         inner();
+      }
+   });
 
    describe("publisher_query_route_total", () => {
       const counted = async (
@@ -785,102 +770,5 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
          );
          expect(rowDifference(before.rows, outcome.rows)).toBeUndefined();
       }
-   });
-});
-
-describe("R4: a persisted named query with PUBLISHER_MATERIALIZE off", () => {
-   let restore: () => void;
-   let loaded: Awaited<ReturnType<typeof loadFixture>>;
-   let fixture: LoadedFixture;
-   beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "false" },
-      }).restore;
-      await freshLoadPool();
-      loaded = await loadFixture({ "m.malloy": MODEL });
-      fixture = await loaded.bind();
-   });
-   afterAll(async () => {
-      await loaded?.dispose();
-      restore();
-   });
-
-   it("builds nothing for it and warns persist-query-not-built", () => {
-      expect(fixture.built.filter((b) => b.name.endsWith("__query"))).toEqual(
-         [],
-      );
-      const warned = fixture.warnings.filter(
-         (w) => w.code === "persist-query-not-built",
-      );
-      expect(warned.map((w) => w.subject)).toContain("by_carrier");
-      expect(warned[0]?.message).toContain("answered live");
-   });
-
-   it("answers run: q and queryName live", async () => {
-      const outcome = answerOf(
-         await fixture.run("m.malloy", "run: by_carrier"),
-      );
-      expect(outcome.servedBy).toBe("live");
-      expect(outcome.rows.length).toBe(3);
-      const byName = await fixture.pkg
-         .getModel("m.malloy")!
-         .runQuery(
-            unrecordedAudit(),
-            { queryName: "by_carrier" } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
-      expect(byName.path?.servedBy.kind ?? "live").toBe("live");
-      expect(byName.compactResult as unknown).toEqual(outcome.rows);
-   });
-});
-
-describe("R4: a persisted view with PUBLISHER_MATERIALIZE off", () => {
-   /** One valid persisted view, and a model whose view's line is invalid. */
-   const VIEWS = `##! experimental.persistence
-source: fl is ${TABLE} extend {
-  measure: n is count()
-  #@ persist name="fl_by_carrier"
-  view: by_carrier is { group_by: carrier; aggregate: n }
-}
-`;
-   const INVALID = VIEWS.replace(
-      '#@ persist name="fl_by_carrier"',
-      '#@ persist name="fl_by_carrier" watermark=ts',
-   );
-   let restore: () => void;
-   beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "false" },
-      }).restore;
-      await freshLoadPool();
-   });
-   afterAll(() => restore());
-
-   it("a valid line loads, warns persist-view-not-built (materialization_off), and the view answers live", async () => {
-      const loaded = await loadFixture({ "m.malloy": VIEWS });
-      try {
-         const fixture = await loaded.bind();
-         const warned = fixture.warnings.filter(
-            (w) => w.code === "persist-view-not-built",
-         );
-         expect(warned.map((w) => w.subject)).toEqual(["fl -> by_carrier"]);
-         expect(warned[0]?.message).toContain("PUBLISHER_MATERIALIZE");
-         expect(fixture.built.filter((b) => b.name.endsWith("__view"))).toEqual(
-            [],
-         );
-         const outcome = answerOf(
-            await fixture.run("m.malloy", "run: fl -> by_carrier"),
-         );
-         expect(outcome.servedBy).toBe("live");
-         expect(outcome.rows.length).toBe(3);
-      } finally {
-         await loaded.dispose();
-      }
-   });
-
-   it("an invalid line fails the load, as with the switch on", async () => {
-      await expect(loadFixture({ "m.malloy": INVALID })).rejects.toThrow(
-         /persist-view-invalid|incremental key/,
-      );
    });
 });

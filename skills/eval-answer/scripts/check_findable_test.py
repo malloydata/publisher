@@ -503,10 +503,12 @@ class IndexWait(unittest.TestCase):
         self.assertIn("Re-run", msg)
         self.assertIn("429 from provider", msg)
 
-    def test_too_many_entities_names_the_setting_to_raise(self):
+    def test_too_many_entities_says_to_upgrade(self):
+        # Only an older server sends it; the setting it named is removed.
         msg = check_findable.index_message(
             {"status": "error", "reason": "too-many-entities"}, 300)
-        self.assertIn("retrieval.indexing.maxEntities", msg)
+        self.assertIn("Upgrade Publisher", msg)
+        self.assertNotIn("maxEntities", msg)
         self.assertNotIn("Re-run", msg)
 
     def test_any_other_error_shows_the_reason_and_the_server_message(self):

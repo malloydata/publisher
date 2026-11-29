@@ -31,15 +31,10 @@ import { QueryPrivileges } from "./model_query_request";
 /** Puts back the settings the current test installed. */
 let restoreSettings: (() => void) | undefined;
 
-/**
- * Install PERSIST_STORAGE_MODE=`mode` for this test, before its model is built;
- * every other setting is at its default.
- */
-function setStorageMode(mode: string): void {
+/** Install the default settings for this test, before its model is built. */
+function useDefaultSettings(): void {
    restoreSettings?.();
-   restoreSettings = installSettings({
-      env: { PERSIST_STORAGE_MODE: mode },
-   }).restore;
+   restoreSettings = installSettings({}).restore;
 }
 
 afterEach(() => {
@@ -137,7 +132,7 @@ async function rows(model: Model, query: string): Promise<unknown[]> {
 
 describe("a lifted wrapper that does not compile costs only itself", () => {
    it("keeps serving the clean wrapper from storage beside a broken one", async () => {
-      setStorageMode("on");
+      useDefaultSettings();
       const model = await buildModel();
 
       // Two stored rows. Live is empty, so two rows means the wrapper was on

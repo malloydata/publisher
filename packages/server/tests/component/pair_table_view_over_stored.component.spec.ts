@@ -4,7 +4,7 @@
 /**
  * A persisted view or named query over a `#(materialize)` pair table (an
  * inlined join_many) is built from that table with its join put back
- * (plan/pair_reroot.ts), never by recomputing its upstream from raw.
+ * (text/pair_reroot.ts), never by recomputing its upstream from raw.
  *
  *  - The drop-raw proof: the pair table is built alone, every raw table is
  *    then emptied out of band, and the downstream, built next, still builds
@@ -358,8 +358,6 @@ class Fixture {
    async open(): Promise<void> {
       this.restore = installSettings({
          env: {
-            PUBLISHER_MATERIALIZE: "true",
-            PERSIST_STORAGE_MODE: "off",
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
          },
       }).restore;

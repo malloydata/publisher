@@ -22,8 +22,6 @@ A second DuckLake destination, separate catalog + storage from `lake`.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.xc_orders
 
 | order_id:int | region:text | amount:num |

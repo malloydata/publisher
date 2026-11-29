@@ -16,6 +16,7 @@
  *   the `environments`-keyed payload.
  */
 
+import { TABLE_INCLUDES } from "./controller/connection.controller";
 import type { Express, Request } from "express";
 import { CompileController } from "./controller/compile.controller";
 import { ConnectionController } from "./controller/connection.controller";
@@ -32,12 +33,14 @@ import { logger, redactSensitive } from "./logger";
 import { accessIdentityOf } from "./service/access_record";
 import {
    apiRoute,
+   disconnectSignal,
    recordGateRefusal,
    wildcardParam,
 } from "./routes/json_route";
 import type { QuerySlots } from "./query_concurrency";
 import { normalizeQueryArray } from "./query_param_utils";
 import {
+   includeParam,
    assertListingTakesNoVersionId,
    booleanParam,
    queryVersionRefOf,
@@ -246,6 +249,30 @@ export function registerLegacyRoutes(
                req.params.schemaName,
                req.params.tablePath,
                packageName(req),
+               undefined,
+               { include: includeParam(req, TABLE_INCLUDES) },
+            ),
+         ),
+      );
+      // The stats route, on the path a `publisher` proxy connection
+      // whose connectionUri is a `/projects/...` one forwards to.
+      app.get(
+         `${prefix}/schemas/:schemaName/tables/:tablePath/stats`,
+         apiRoute((req, res) =>
+            connectionController.getTableStats(
+               req.params.projectName,
+               req.params.connectionName,
+               req.params.schemaName,
+               req.params.tablePath,
+               packageName(req),
+               undefined,
+               {
+                  identity: accessIdentityOf(req.headers),
+                  signal: disconnectSignal(res),
+                  // Held for the read, from the shared pool.
+                  admit: () =>
+                     querySlots.tryAcquire(req.route?.path ?? req.path),
+               },
             ),
          ),
       );

@@ -8,6 +8,7 @@ import type { CronEvaluator } from "./cron_evaluator";
 import type { EnvironmentStore } from "../../environment_store";
 import type { VersionRef } from "../../identity";
 import type { MaterializationService } from "./materialization_service";
+import type { MaterializationSchedulerConfig } from "../../../config";
 import { MaterializationScheduler } from "./materialization_scheduler";
 
 // ── Fakes ────────────────────────────────────────────────────────────────
@@ -158,7 +159,7 @@ function fakeCron(
    } as unknown as CronEvaluator;
 }
 
-const CONFIG = { tickIntervalMs: 60_000, maxFiresPerTick: 10 };
+const CONFIG: MaterializationSchedulerConfig = { tickIntervalMs: 60_000 };
 
 function makeScheduler(
    pkgs: ReturnType<typeof fakePackage>[],

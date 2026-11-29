@@ -172,9 +172,7 @@ describe.skipIf(!SUPERUSER)(
          for (const stmt of [
             `DROP ROLE IF EXISTS ${DB}_admin`,
             `DROP ROLE IF EXISTS ${DB}_owner`,
-            `DROP ROLE IF EXISTS ${DB}_stranger`,
             `CREATE ROLE ${DB}_admin LOGIN PASSWORD '${PASSWORD}'`,
-            `CREATE ROLE ${DB}_stranger NOLOGIN`,
             `CREATE ROLE ${DB}_owner NOLOGIN`,
             `GRANT ${DB}_owner TO ${DB}_admin${membership}`,
             `GRANT CREATE, CONNECT ON DATABASE ${DB} TO ${DB}_admin`,
@@ -208,7 +206,6 @@ describe.skipIf(!SUPERUSER)(
          await superuserSql(`DROP DATABASE IF EXISTS ${DB} WITH (FORCE)`);
          await superuserSql(`DROP ROLE IF EXISTS ${DB}_admin`);
          await superuserSql(`DROP ROLE IF EXISTS ${DB}_owner`);
-         await superuserSql(`DROP ROLE IF EXISTS ${DB}_stranger`);
       });
 
       it("finds no catalog in an empty database", async () => {
@@ -424,9 +421,9 @@ describe.skipIf(!SUPERUSER)(
          );
       });
 
-      it("copies a table from another catalog of the database, rewriting it into the encrypted one", async () => {
-         // The source stands in for a legacy catalog: unencrypted, and owned by
-         // a different role than the target.
+      it("refuses a table as a source: a table PUT reads one object", async () => {
+         // Kept as a later case's unencrypted stand-in, owned by another role
+         // than ds_owned.
          mkdirSync(join(root, "ds_standalone"), { recursive: true });
          writeFileSync(
             join(root, "ds_standalone", "legacy.csv"),
@@ -444,52 +441,38 @@ describe.skipIf(!SUPERUSER)(
             },
             true,
          );
-         const source = {
-            catalog: "ds_standalone",
-            schema: "stage",
-            table: "legacy",
-         };
-         const copied = keep(
-            await admin.putTable(
-               "ds_owned",
-               "materialized",
-               "legacy",
-               { source },
-               true,
-            ),
-         );
-         expect(copied.created).toBe(true);
-         expect(copied.table).toMatchObject({
-            schema: "materialized",
-            name: "legacy",
-         });
-         expect(copied.table.columns.map((c) => c.name)).toEqual([
-            "id",
-            "amount",
-         ]);
-         expect(copied.table.partitionedBy).toEqual([]);
-         const again = await refusal(
-            admin.putTable(
-               "ds_owned",
-               "materialized",
-               "legacy",
-               { source },
-               true,
-            ),
-         );
-         expect([again.status, again.reason]).toEqual([412, "TABLE_EXISTS"]);
-         // DuckLake records the rows it wrote, in the target catalog's own files.
-         expect(await writtenEncrypted("ds_owned", "legacy")).toEqual({
-            rows: 2,
-            encrypted: true,
-            inlined: 0,
-         });
+         for (const source of [
+            { catalog: "ds_standalone", schema: "stage", table: "legacy" },
+            {
+               catalog: "ds_standalone",
+               schema: "stage",
+               table: "legacy",
+               uri: join(root, "ds_owned", "orders.csv"),
+               format: "csv",
+            },
+         ]) {
+            const error = await refusal(
+               admin.putTable(
+                  "ds_owned",
+                  "materialized",
+                  "legacy",
+                  { source },
+                  false,
+               ),
+            );
+            expect([error.status, error.reason]).toEqual([
+               400,
+               "INVALID_REQUEST",
+            ]);
+            expect(error.message).toContain("Unknown key 'source.catalog'");
+         }
+         expect(await admin.listTables("ds_owned", "materialized")).toEqual([]);
       });
 
       it("writes every row to encrypted Parquet in a catalog that records an inlining limit", async () => {
          // The session sets inlining off, but a limit the catalog records wins over
-         // that default, so without the flush both of these would stay as rows in
-         // the catalog database.
+         // that default, so without the flush these would stay as rows in the
+         // catalog database.
          keep(
             await admin.createCatalog({
                name: "ds_inline",
@@ -503,19 +486,6 @@ describe.skipIf(!SUPERUSER)(
          await admin.putTable(
             "ds_inline",
             "lake",
-            "copied",
-            {
-               source: {
-                  catalog: "ds_standalone",
-                  schema: "stage",
-                  table: "legacy",
-               },
-            },
-            true,
-         );
-         await admin.putTable(
-            "ds_inline",
-            "lake",
             "loaded",
             {
                source: {
@@ -525,11 +495,6 @@ describe.skipIf(!SUPERUSER)(
             },
             true,
          );
-         expect(await writtenEncrypted("ds_inline", "copied")).toEqual({
-            rows: 2,
-            encrypted: true,
-            inlined: 0,
-         });
          expect(await writtenEncrypted("ds_inline", "loaded")).toEqual({
             rows: 3,
             encrypted: true,
@@ -537,50 +502,7 @@ describe.skipIf(!SUPERUSER)(
          });
       });
 
-      it("copies within one catalog, and answers a missing source with SOURCE_NOT_FOUND", async () => {
-         const within = keep(
-            await admin.putTable(
-               "ds_owned",
-               "materialized",
-               "orders_copy",
-               {
-                  source: {
-                     catalog: "ds_owned",
-                     schema: "sales",
-                     table: "orders",
-                  },
-               },
-               false,
-            ),
-         );
-         expect(within.created).toBe(true);
-         for (const source of [
-            { catalog: "ds_nowhere", schema: "main", table: "orders" },
-            { catalog: "ds_standalone", schema: "nope", table: "legacy" },
-            { catalog: "ds_standalone", schema: "stage", table: "nope" },
-         ]) {
-            const error = await refusal(
-               admin.putTable(
-                  "ds_owned",
-                  "materialized",
-                  "missing",
-                  { source },
-                  false,
-               ),
-            );
-            expect([error.status, error.reason]).toEqual([
-               404,
-               "SOURCE_NOT_FOUND",
-            ]);
-         }
-         expect(
-            (await admin.listTables("ds_owned", "materialized")).map(
-               (t) => t.name,
-            ),
-         ).toEqual(["legacy", "orders_copy"]);
-      });
-
-      it("refuses a table PUT and a load in the schema a storage destination builds into, and allows a DELETE there, a copy from it and every other schema", async () => {
+      it("refuses a table PUT and a load in the schema a storage destination builds into, and allows a DELETE there and every other schema", async () => {
          // The same database as another role, as a destination's own credentials would be.
          const asOwner = catalogDatabase.replace(
             `user=${DB}_admin password=${PASSWORD}`,
@@ -650,11 +572,7 @@ describe.skipIf(!SUPERUSER)(
                ]);
                expect(error.message).toContain("'dest' of environment 'prod'");
             }
-            expect(await names("materialized")).toEqual([
-               "built",
-               "legacy",
-               "orders_copy",
-            ]);
+            expect(await names("materialized")).toEqual(["built"]);
 
             // Another schema of the catalog, `main` included, is not the destination's.
             expect(
@@ -670,25 +588,6 @@ describe.skipIf(!SUPERUSER)(
             ).toBe(true);
             await guarded.deleteTable("ds_owned", "main", "upload");
             expect(await names("main")).toEqual([]);
-
-            // Copying out of the destination's schema is a read of it.
-            expect(
-               (
-                  await guarded.putTable(
-                     "ds_owned",
-                     "sales",
-                     "built_copy",
-                     {
-                        source: {
-                           catalog: "ds_owned",
-                           schema: "materialized",
-                           table: "built",
-                        },
-                     },
-                     true,
-                  )
-               ).created,
-            ).toBe(true);
 
             // A connection's `destinationSchema` is not a destination's.
             const plain = over([], [lake("db_x")]);
@@ -706,109 +605,37 @@ describe.skipIf(!SUPERUSER)(
 
             // Dropping a build's table is cleanup, so it is allowed.
             await guarded.deleteTable("ds_owned", "materialized", "built");
-            expect(await names("materialized")).toEqual([
-               "legacy",
-               "orders_copy",
-               "plain",
-            ]);
+            expect(await names("materialized")).toEqual(["plain"]);
          } finally {
             await admin.deleteTable("ds_owned", "materialized", "built");
             await admin.deleteTable("ds_owned", "materialized", "plain");
             await admin.deleteTable("ds_owned", "materialized", "mine");
-            await admin.deleteTable("ds_owned", "sales", "built_copy");
          }
       });
 
-      it("copies a partitioned table with its partition spec and layout, and reports both", async () => {
-         // A legacy catalog's partitioned table, as a `partition=` build writes
-         // one: the spec set before the rows, so every file holds one partition.
+      it("reports a partitioned table's partition spec", async () => {
+         // A table an earlier release's `partition=` build wrote, or any
+         // `SET PARTITIONED BY`.
          await rawSql("ds_standalone", [
             "CREATE TABLE ds_standalone.stage.events (id INTEGER, day DATE, category VARCHAR)",
             "ALTER TABLE ds_standalone.stage.events SET PARTITIONED BY (year(day), category)",
-            "INSERT INTO ds_standalone.stage.events VALUES " +
-               "(1, DATE '2025-03-01', 'a'), (2, DATE '2026-03-01', 'b'), " +
-               "(3, DATE '2025-06-01', 'b'), (4, DATE '2026-06-01', 'a'), " +
-               "(5, DATE '2025-09-01', 'a'), (6, DATE '2026-09-01', 'b')",
+            "INSERT INTO ds_standalone.stage.events VALUES (1, DATE '2025-03-01', 'a')",
          ]);
          // Later cases list the legacy stand-in's tables, so it is left as found.
          try {
-            const spec = [
-               { column: "day", transform: "year" },
-               { column: "category", transform: "identity" },
-            ];
             expect(
                (await admin.getTable("ds_standalone", "stage", "events"))
                   .partitionedBy,
-            ).toEqual(spec);
-
-            const copied = keep(
-               await admin.putTable(
-                  "ds_owned",
-                  "materialized",
-                  "events",
-                  {
-                     source: {
-                        catalog: "ds_standalone",
-                        schema: "stage",
-                        table: "events",
-                     },
-                  },
-                  true,
-               ),
-            );
-            expect(copied.table.partitionedBy).toEqual(spec);
-            expect(await writtenEncrypted("ds_owned", "events")).toEqual({
-               rows: 6,
-               encrypted: true,
-               inlined: 0,
-            });
-            // The layout, not only the spec: one file per (year, category), each
-            // recording its value for both keys.
-            const files = await superuserQuery(
-               "select f.data_file_id::int as file, count(v.partition_key_index)::int as keys " +
-                  "from ds_owned.ducklake_data_file f " +
-                  "left join ds_owned.ducklake_file_partition_value v on v.data_file_id = f.data_file_id " +
-                  "where f.end_snapshot is null and f.table_id = " +
-                  "(select table_id from ds_owned.ducklake_table where table_name = 'events' and end_snapshot is null) " +
-                  "group by f.data_file_id",
-            );
-            expect(files).toHaveLength(4);
-            expect(files.every((f) => Number(f.keys) === 2)).toBe(true);
-
-            // Onto itself, the partitioned write would replace the table empty
-            // before reading it. DuckDB resolves names case-insensitively, so
-            // another spelling of the same name is the same table.
-            for (const target of ["events", "Events", "EVENTS"]) {
-               const self = await refusal(
-                  admin.putTable(
-                     "ds_owned",
-                     "materialized",
-                     target,
-                     {
-                        source: {
-                           catalog: "ds_owned",
-                           schema: "materialized",
-                           table: "events",
-                        },
-                     },
-                     false,
-                  ),
-               );
-               expect([target, self.status, self.reason]).toEqual([
-                  target,
-                  400,
-                  "INVALID_REQUEST",
-               ]);
-               expect(
-                  await writtenEncrypted("ds_owned", "events"),
-               ).toMatchObject({ rows: 6 });
-            }
+            ).toEqual([
+               { column: "day", transform: "year" },
+               { column: "category", transform: "identity" },
+            ]);
          } finally {
             await admin.deleteTable("ds_standalone", "stage", "events");
          }
       });
 
-      it("writes a table to main, copies it into another schema and drops it, and a load refuses main", async () => {
+      it("writes a table to main and drops it, and a load refuses main", async () => {
          const source = {
             uri: join(root, "ds_standalone", "legacy.csv"),
             format: "csv",
@@ -825,38 +652,6 @@ describe.skipIf(!SUPERUSER)(
          expect(written.created).toBe(true);
          expect(written.table).toMatchObject({ schema: "main", name: "early" });
          try {
-            const copied = keep(
-               await admin.putTable(
-                  "ds_standalone",
-                  "stage",
-                  "migrated",
-                  {
-                     source: {
-                        catalog: "ds_standalone",
-                        schema: "main",
-                        table: "early",
-                     },
-                  },
-                  true,
-               ),
-            );
-            expect(copied.created).toBe(true);
-            expect(copied.table).toMatchObject({
-               schema: "stage",
-               name: "migrated",
-            });
-            expect(copied.table.columns.map((c) => c.name)).toEqual([
-               "id",
-               "amount",
-            ]);
-            expect(await writtenEncrypted("ds_standalone", "migrated")).toEqual(
-               {
-                  rows: 2,
-                  encrypted: false,
-                  inlined: 0,
-               },
-            );
-
             const error = await refusal(
                admin.loadTable("ds_standalone", "main", "late", {
                   mode: "merge",
@@ -874,59 +669,9 @@ describe.skipIf(!SUPERUSER)(
                ),
             ).toEqual(["early"]);
          } finally {
-            try {
-               await admin.deleteTable("ds_standalone", "stage", "migrated");
-            } finally {
-               await admin.deleteTable("ds_standalone", "main", "early");
-            }
+            await admin.deleteTable("ds_standalone", "main", "early");
          }
          expect(await admin.listTables("ds_standalone", "main")).toEqual([]);
-      });
-
-      it("refuses to copy an encrypted catalog's table into an unencrypted one", async () => {
-         const error = await refusal(
-            admin.putTable(
-               "ds_standalone",
-               "stage",
-               "leaked",
-               {
-                  source: {
-                     catalog: "ds_owned",
-                     schema: "sales",
-                     table: "orders",
-                  },
-               },
-               false,
-            ),
-         );
-         expect([error.status, error.reason]).toEqual([400, "INVALID_REQUEST"]);
-         expect(
-            (await admin.listTables("ds_standalone", "stage")).map(
-               (t) => t.name,
-            ),
-         ).toEqual(["legacy"]);
-      });
-
-      it("refuses a source catalog owned by a role it cannot act as, before reading it", async () => {
-         await superuserSql(
-            `CREATE SCHEMA ds_strange AUTHORIZATION ${DB}_stranger`,
-            DB,
-         );
-         const error = await refusal(
-            admin.putTable(
-               "ds_owned",
-               "materialized",
-               "x",
-               {
-                  source: { catalog: "ds_strange", schema: "main", table: "t" },
-               },
-               false,
-            ),
-         );
-         expect([error.status, error.reason]).toEqual([
-            409,
-            "CATALOG_OWNER_UNSUPPORTED",
-         ]);
       });
 
       it("refuses a key the source's shape does not have", async () => {
@@ -937,30 +682,9 @@ describe.skipIf(!SUPERUSER)(
                "x",
                {
                   source: {
-                     catalog: "ds_standalone",
-                     schema: "stage",
-                     table: "legacy",
-                     snapshot: 5,
-                  },
-               },
-               false,
-            ),
-         );
-         expect([error.status, error.reason]).toEqual([400, "INVALID_REQUEST"]);
-      });
-
-      it("refuses a source that is both an object and a table", async () => {
-         const error = await refusal(
-            admin.putTable(
-               "ds_owned",
-               "materialized",
-               "x",
-               {
-                  source: {
-                     catalog: "ds_standalone",
-                     schema: "stage",
-                     table: "legacy",
                      uri: join(root, "ds_owned", "orders.csv"),
+                     format: "csv",
+                     snapshot: 5,
                   },
                },
                false,

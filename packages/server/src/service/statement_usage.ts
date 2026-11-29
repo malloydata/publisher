@@ -10,9 +10,9 @@ import { dbDuckDBInternalsMatch } from "./duckdb_instance_sharing";
 
 /**
  * Where a metered statement ran: a model query (`serve`), raw SQL on a managed
- * connection (`sql`), a materialization build, or the admin API's load or copy.
+ * connection (`sql`), a materialization build, or the admin API's load.
  */
-export type UsageSurface = "serve" | "sql" | "build" | "load" | "copy";
+export type UsageSurface = "serve" | "sql" | "build" | "load";
 
 /**
  * One statement on a metered connection: a storage destination, or a connection
@@ -41,12 +41,22 @@ export interface StatementUsage {
     * other fields of the HTTP response, or the metadata of an MCP tool's
     * answer. For MCP's `execute_query` it is the compact result the query
     * returned to the tool, before the tool trims rows to fit its size budget,
-    * so the agent can receive fewer bytes than it counts. Absent on a build, a load or a copy (they return no rows), on a
+    * so the agent can receive fewer bytes than it counts. Absent on a build or a load (they return no rows), on a
     * failed statement, and when the result was never serialized (a cap
     * refused it).
     */
    bytesOut?: number;
    status: "ok" | "error";
+}
+
+/**
+ * Where a metered statement ran, as its record names it: the connection or
+ * storage destination by the name the environment gives it, never an internal
+ * alias, and the DuckLake catalog it ran on.
+ */
+export interface MeteredSource {
+   connection: string;
+   catalog?: string;
 }
 
 /** The UTF-8 size of a serialized result, as `bytes_out` counts it. */
@@ -207,7 +217,7 @@ export async function meterStatement<T>(
 /**
  * Times `body` and emits one record for it, success or failure, then returns or
  * rethrows its outcome unchanged. For a statement that answers with no rows (a
- * build, a load, a copy), so its record carries no `bytes_out`.
+ * build, a load), so its record carries no `bytes_out`.
  */
 export async function withStatementUsage<T>(
    base: UsageBase,

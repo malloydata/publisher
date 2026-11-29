@@ -47,13 +47,14 @@ import { createHash } from "crypto";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import type { PoolConfig } from "pg";
+import type { Client, PoolClient, PoolConfig } from "pg";
 import { components } from "../api";
 import { ConnectionOrigin, getPostgresPoolMax } from "../config";
 import {
    BadRequestError,
    ConnectionNotFoundError,
    ConnectionPoolExhaustedError,
+   noFreeDatabaseSessionMessage,
    TableNotFoundError,
    UnconfiguredConnectionError,
 } from "../errors";
@@ -89,6 +90,7 @@ import {
    postgresStatementTimeoutMs,
 } from "./postgres_conninfo";
 import { buildSnowflakeConnection } from "./snowflake_connection";
+import { extendBigQueryRequestTimeout } from "./bigquery_request_timeout";
 import { guardBigQueryTruncation } from "./bigquery_truncation";
 import { gcpImpersonationOverlay } from "./gcp_impersonation";
 import { assertGoogleCredentialsIsNotADirectory } from "./google_credentials";
@@ -96,8 +98,10 @@ import {
    isManagedConnection,
    managedSchemas,
    managedSchemasOf,
+   proxyRemoteTypeOf,
    recordConnectionType,
 } from "./connection_type";
+import { PUBLISHER } from "./dialects/publisher";
 import {
    managedCatalogMessage,
    managedCatalogRefusal,
@@ -1043,6 +1047,15 @@ const CATALOG_NOT_CREATED_YET =
    /creating a new DuckLake is explicitly disabled|DuckLake .*does not exist/i;
 
 /**
+ * Whether `error`, from a destination's lookup, says its catalog does not
+ * exist yet: no build has created it, and serving never creates one.
+ */
+export function isCatalogNotCreatedYet(error: unknown): boolean {
+   const message = error instanceof Error ? error.message : String(error);
+   return CATALOG_NOT_CREATED_YET.test(message);
+}
+
+/**
  * `base` for a compile that never runs SQL, such as the dry-run preview of a
  * stored source's views. Malloy learns a connection's dialect by looking the
  * connection up, and looking up a DuckLake destination attaches its catalog,
@@ -1247,6 +1260,66 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
       };
    }
 
+   /**
+    * A session from the pool, shaped as the client Malloy's `.sql()` schema
+    * read (`fetchSelectSchema`) asks `getClient()` for. The base opens a
+    * session of its own there, outside the pool and past its session cap.
+    * Nothing else in a pooled connection calls `getClient()`. `end()`
+    * destroys the session, as `maxUses: 1` would. The read runs the
+    * connection's setup SQL again on the pooled session, which already ran
+    * it: harmless, as the setup only sets session settings.
+    *
+    * Any member besides `connect` and `end` is the held session's, so a
+    * later db-postgres that calls more of the client (`on`, say) reaches a
+    * real one instead of a stub. This override goes away once db-postgres's
+    * `PooledPostgresConnection` reads a `.sql()` schema through its own pool.
+    */
+   protected async getClient(): Promise<Client> {
+      const pool = await this.getPool();
+      let held: PoolClient | undefined;
+      const own: Record<PropertyKey, unknown> = {
+         connect: async () => {
+            held = await pool.connect();
+            // pg-pool drops its own listener while a session is checked out;
+            // an unheard `error` (the database ending the session between
+            // two of the read's queries) would end the process.
+            held.on("error", () => undefined);
+         },
+         end: async () => {
+            held?.release(true);
+            held = undefined;
+         },
+      };
+      return new Proxy(own, {
+         get: (target, prop) => {
+            if (prop in target) return target[prop];
+            // Before connect there is no session: undefined, so a call fails
+            // loudly, and `await` does not take this for a promise.
+            if (held === undefined) return undefined;
+            const value = Reflect.get(held, prop) as unknown;
+            return typeof value === "function" ? value.bind(held) : value;
+         },
+      }) as unknown as Client;
+   }
+
+   /**
+    * One session from this connection's pool, held across several statements:
+    * the one exception to `maxUses: 1` (a session per query), for the
+    * collation reads of a package load (`serve/collation/catalog_io.ts`). It
+    * counts against the pool limit and waits like a query does. `waiting()`
+    * is how many queries are queued for a session now, so the holder can give
+    * its session back to them between statements. Give it back with
+    * `client.release(true)`, which destroys it.
+    */
+   public async heldSession(): Promise<{
+      client: PoolClient;
+      waiting: () => number;
+   }> {
+      const pool = await this.getPool();
+      const client = await this.withTlsHint(() => pool.connect());
+      return { client, waiting: () => pool.waitingCount };
+   }
+
    // The base class runs every pool checkout through withTlsHint, so this is
    // where a query that gave up waiting for a free session is reclassified.
    protected async withTlsHint<T>(op: () => Promise<T>): Promise<T> {
@@ -1267,7 +1340,7 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
                   "fewer concurrent queries on this connection, or raise PUBLISHER_POSTGRES_POOL_MAX",
             });
             throw new ConnectionPoolExhaustedError(
-               `Connection '${this.name}' has no free database session: this server opens at most ${max} at a time for it, and none came free within ${waitSeconds} s. Retry once fewer queries are running on this connection.`,
+               noFreeDatabaseSessionMessage(this.name, max, waitSeconds),
             );
          }
          throw err;
@@ -1451,6 +1524,23 @@ const managedSearchPathSet = new WeakSet<Connection>();
 
 /** Environment config builds so far, numbering each one's generation. */
 let environmentConfigGenerations = 0;
+
+/**
+ * A `publisher` proxy's remote connection type, as `recordConnectionType`
+ * takes it; nothing for any other connection. Recorded for the proxies under
+ * `connections` only: a destination proxy (the lake entry simulation accepts)
+ * is never in a config this builds, since rebuildDestinationMalloyConfig
+ * passes only the named destinations, so reading its type is the simulation
+ * core's job.
+ */
+function proxyRemoteType(
+   connection: object,
+   type: string | undefined,
+): { remoteType?: string } {
+   return type === PUBLISHER.type
+      ? { remoteType: proxyRemoteTypeOf(connection) }
+      : {};
+}
 
 /**
  * @param isUpdateConnectionRequest Forces a DuckLake re-ATTACH even when the
@@ -1955,6 +2045,7 @@ export function buildEnvironmentMalloyConfig(
             ownDuckDBConnection(malloyConfig, connection);
             if (metadata?.apiConnection.type === "bigquery") {
                guardBigQueryTruncation(connection);
+               extendBigQueryRequestTimeout(connection);
             }
             if (metadata) {
                await attachOnce(connection, metadata);
@@ -2034,6 +2125,8 @@ export function buildEnvironmentMalloyConfig(
                      metadata?.apiConnection.ducklakeConnection
                         ?.readableSchemas,
                   ),
+                  config: metadata?.apiConnection,
+                  ...proxyRemoteType(connection, metadata?.apiConnection.type),
                });
                return applyConnectionFingerprint(connection, metadata);
             },

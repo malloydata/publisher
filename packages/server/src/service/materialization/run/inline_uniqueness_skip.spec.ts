@@ -21,7 +21,6 @@ import {
    materializePlansIn,
    sourcesIn,
 } from "../../../test_helpers/materialization_test_fixtures";
-import { useMaterializationOn } from "../../../test_helpers/settings_env";
 import { planAddresses } from "../plan/addressing";
 import { compilePackageBuildPlan } from "../plan/build_plan_compile";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
@@ -36,7 +35,6 @@ import { type BuildEnvironment } from "./build_upstreams";
 import { buildSource } from "./source_build";
 
 const packages = tempBuildPlanPackages();
-useMaterializationOn({ each: true });
 afterEach(async () => {
    await packages.cleanup();
 });

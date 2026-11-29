@@ -22,7 +22,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    databaseFiles,
@@ -170,7 +169,6 @@ function considered(
 describe("R4: extension tables answer equal to live", () => {
    let database: R4Fixture;
    let storage: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       database = await buildScenario({
          files: databaseFiles({
@@ -402,7 +400,6 @@ source: ev_week is ev_recent extend {
 }
 `;
    const fixtures: Record<string, R4Fixture> = {};
-   useMaterializationOn();
    beforeAll(async () => {
       for (const [label, storage] of [
          ["database", ""],

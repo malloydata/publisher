@@ -30,7 +30,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "by_given@<pkg>/m.malloy": "materialize",
       "database_ext@<pkg>/m.malloy": "materialize",

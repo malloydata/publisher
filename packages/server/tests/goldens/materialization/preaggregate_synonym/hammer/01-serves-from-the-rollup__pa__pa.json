@@ -1,0 +1,44 @@
+{
+  "rollups": [
+    {
+      "sourceID": "orders__rollup__category__389984bb@<root>/pa/pa.malloy.preaggregate.malloy",
+      "name": "orders__rollup__category__389984bb",
+      "base": "orders",
+      "grain": [
+        "category"
+      ],
+      "measures": [
+        "total"
+      ],
+      "namespace": "analytics",
+      "address": "04803cb53503036fdb1f5e6b1b64ca6941a7f419563f2b6f31e222f7825a5bdc",
+      "key": "04803cb53503036fdb1f5e6b1b64ca6941a7f419563f2b6f31e222f7825a5bdc",
+      "table": "analytics.pa__pa__orders_by_category__p4b126758"
+    },
+    {
+      "sourceID": "orders__rollup__region__85a0fa84@<root>/pa/pa.malloy.preaggregate.malloy",
+      "name": "orders__rollup__region__85a0fa84",
+      "base": "orders",
+      "grain": [
+        "region"
+      ],
+      "measures": [
+        "regional"
+      ],
+      "namespace": "rollups",
+      "address": "4f696de650cac5319e7ccbb2bf531fd7ba3c436d45ac7cea6a9ff42c8dce83f3",
+      "key": "4f696de650cac5319e7ccbb2bf531fd7ba3c436d45ac7cea6a9ff42c8dce83f3",
+      "table": "rollups.pa__pa__orders_by_region__p2cf8a4e9"
+    }
+  ],
+  "refused": [],
+  "gate": [],
+  "findings": [
+    {
+      "code": "deprecated-rollup-namespace",
+      "subject": "orders.regional",
+      "tier": "deprecated",
+      "message": "Measure \"regional\" of source \"orders\" places its rollup with namespace=\"rollups\": namespace= is deprecated: write name=\"rollups.<table>\" instead (its schema or dataset places the table, and <table> starts the table's name)."
+    }
+  ]
+}

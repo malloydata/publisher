@@ -125,10 +125,7 @@ for (const mechanism of ["v2", "v1"] as const) {
          let fixture: R4Fixture;
          beforeAll(async () => {
             restore = installSettings({
-               env: {
-                  PUBLISHER_MATERIALIZE: "true",
-                  PERSIST_STORAGE_MODE: "on",
-               },
+               env: {},
             }).restore;
             fixture = await buildScenario({
                files: files(
@@ -199,19 +196,15 @@ for (const mechanism of ["v2", "v1"] as const) {
          });
 
          it("never builds a rollup of a hidden measure", () => {
-            // v1's own validation warns for its lines (preaggregate-hidden-field).
+            // A #@ preaggregate line is #(rollup)'s synonym: refused alike.
             expect(
                fixture.rollupRefusals.filter(
                   (r) => r.sourceName === "own_hidden",
                ),
-            ).toEqual(
-               mechanism === "v1"
-                  ? []
-                  : [
-                       { reason: "hidden_field", sourceName: "own_hidden" },
-                       { reason: "hidden_field", sourceName: "own_hidden" },
-                    ],
-            );
+            ).toEqual([
+               { reason: "hidden_field", sourceName: "own_hidden" },
+               { reason: "hidden_field", sourceName: "own_hidden" },
+            ]);
          });
 
          it("still answers a public measure from the rollup whose grain holds a private dimension", async () => {

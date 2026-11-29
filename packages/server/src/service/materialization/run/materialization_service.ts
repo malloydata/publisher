@@ -33,7 +33,6 @@ import {
 import { quoteTablePath, UnquotableIdentifierError } from "../../quoting";
 import { isUsableTableName } from "./manifest_loader";
 import { logger } from "../../../logger";
-import { getPersistCollisionEnforce } from "../../../config";
 import { MaterializationMode } from "../../../materialization_metrics";
 import {
    Materialization,
@@ -48,6 +47,7 @@ import {
    VersionRef,
 } from "../../identity";
 import { resolveEnvironmentId } from "../../resolve_environment";
+import { refuseUnderSimulation } from "../../simulation";
 import {
    ownedVersionOf,
    ServingReader,
@@ -645,6 +645,9 @@ export class MaterializationService {
       packageName: string,
       options: CreateMaterializationOptions = {},
    ): Promise<Materialization> {
+      // Here, not in a controller: the scheduler and the CLI's route reach
+      // this too.
+      refuseUnderSimulation("creating a materialization");
       const creating = this.lifecycle.beginCreate({
          environmentName,
          packageName,
@@ -792,7 +795,7 @@ export class MaterializationService {
       // runs; the run itself checks again.
       if (
          version === null &&
-         environment.getStaleCompileErrors().has(packageName)
+         environment.getRefusedReloads().has(packageName)
       ) {
          throw new BuildPlanUnavailableError(
             `Package ${packageName} serves an older model than its files: its last reload refused them. Fix the files and reload the package, then run again.`,
@@ -1197,6 +1200,8 @@ export class MaterializationService {
             state,
          );
          const committed = await this.commitRun(run, target, derived, built);
+         // The failures as the run records them: package-relative, redacted.
+         pkg.noteRunOutcome?.(Object.keys(built.entries), committed.failures);
          // The extensions this run rebuilt for want of a record of their
          // parent's build, which the package warns about until a run proves
          // them again.
@@ -1226,6 +1231,8 @@ export class MaterializationService {
                   failures: relative.failures,
                   refusedSources: relative.refused,
                });
+               // A failed run commits no table, so it clears no failure.
+               state.target?.pkg.noteRunOutcome?.([], relative.failures);
             }
          }
          if (state.markedShared && opts.version !== null) {
@@ -1368,10 +1375,9 @@ export class MaterializationService {
       // replaces can be stale.
       const stale =
          versionId === undefined &&
-         environment.getStaleCompileErrors().has(packageName);
+         environment.getRefusedReloads().has(packageName);
       // The load gate's own text, so the run and the load agree.
       const invalid = runPlanGateText(packagePlan, {
-         enforceCollisions: getPersistCollisionEnforce(),
          versionScoped: owned !== undefined,
       });
       if (stale || invalid) {
@@ -1695,8 +1701,7 @@ export class MaterializationService {
             // a reload replaces can be stale.
             () =>
                versionId === undefined &&
-               (environment.getStaleCompileErrors?.().has(packageName) ??
-                  false),
+               (environment.getRefusedReloads?.().has(packageName) ?? false),
          ),
          instructions,
          seedEntries: carried,
@@ -2089,6 +2094,9 @@ export class MaterializationService {
       id: string,
       versionId: VersionRef = VersionRef.LATEST,
    ): Promise<Materialization> {
+      // No run starts under simulation, so a run to stop was left by an
+      // earlier server, and stopping it writes CANCELLED to its record.
+      refuseUnderSimulation("stopping a materialization");
       const m = await this.getMaterialization(
          environmentName,
          packageName,
@@ -2117,6 +2125,8 @@ export class MaterializationService {
       id: string,
       options: { versionId?: VersionRef } = {},
    ): Promise<void> {
+      // The delete rebinds the loaded versions from the run store.
+      refuseUnderSimulation("deleting a materialization");
       const m = await this.getMaterialization(
          environmentName,
          packageName,
@@ -2165,6 +2175,7 @@ export class MaterializationService {
       tableName: string,
       options: { materializationId?: string; versionId?: VersionRef } = {},
    ): Promise<"dropped" | "absent"> {
+      refuseUnderSimulation("dropping a materialized table");
       const versionId = options.versionId ?? VersionRef.LATEST;
       const environmentId = await this.resolveEnvironmentId(environmentName);
       const environment = await this.host.getEnvironment(

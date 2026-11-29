@@ -146,9 +146,12 @@ function plainColumns(def: unknown, depth: number): PlainColumn[] {
    const stage =
       Array.isArray(stages) && stages.length === 1 ? stages[0] : undefined;
    const ref = d.query?.structRef;
+   // A `select:` stage copies each field it names; a `group_by:` stage (a
+   // rollup's) copies each value it groups by, once per group.
+   const stageType = (stage as { type?: unknown } | undefined)?.type;
    if (
       d.type !== "query_source" ||
-      (stage as { type?: unknown } | undefined)?.type !== "project" ||
+      (stageType !== "project" && stageType !== "reduce") ||
       !ref ||
       typeof ref !== "object"
    ) {

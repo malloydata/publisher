@@ -1,0 +1,69 @@
+{
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "persist-invalid",
+        "message": "#@ persist source \"by_region\" is invalid: one of its lines reads the server's environment (`@env.`), which a materialization annotation may not: Publisher never reads it, so the line's directives are lost. Write the value into the model",
+        "model": "per.malloy",
+        "route": "@",
+        "subject": "by_region",
+        "tier": "malformed"
+      }
+    ],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "by_region@<hammer>/per/per.malloy": []
+        },
+        "order": [
+          "by_region@<hammer>/per/per.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "by_region@<hammer>/per/per.malloy": "persist"
+    },
+    "materializePlans": {},
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "by_region@<hammer>/per/per.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "by_region@<hammer>/per/per.malloy": "per.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "by_region@<hammer>/per/per.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {
+      "by_region@<hammer>/per/per.malloy": {
+        "message": "'by_region' cannot be materialized: one of its '#@' lines reads the server's environment (@env.), so Publisher ignores all of its '#@' directives (name=, storage=, queryMetadata) and serves it live rather than build a table where its author did not say. Move the value out of the model.",
+        "modelPath": "per.malloy",
+        "name": "by_region",
+        "origin": "persist",
+        "reason": "env_reference",
+        "sourceID": "by_region@<hammer>/per/per.malloy",
+        "tier": "database"
+      }
+    },
+    "sources": {}
+  }
+}
