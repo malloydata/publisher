@@ -33,6 +33,11 @@ import { createDuckDBRepository } from "../storage/duckdb/DuckDBRepository";
 import { initializeSchema } from "../storage/duckdb/schema";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { unrecordedAudit } from "./access_record";
+import {
+   DuckDBConnectionUnavailableError,
+   DuckDBInstanceDrainingError,
+   DuckDBInstanceInvalidatedError,
+} from "./duckdb_instance_sharing";
 import { Environment } from "./environment";
 import type { EnvironmentStore } from "./environment_store";
 import { MaterializationService } from "./materialization/run/materialization_service";
@@ -801,6 +806,37 @@ describe("a local run of a host-bound package or version", () => {
       await env.rebindVersionFromStore(PKG, "1.0.0", async () => localStore);
       expect(tableOf(pkg, id)).toBeUndefined();
       expect(await total(pkg)).toBe(1);
+   });
+
+   it("retries a draining or replaced DuckDB refusal of a store rebind like a busy one, and unloads on an invalidated one", async () => {
+      await publish("1.0.0");
+      await loadedVersion("1.0.0");
+      const cache = versions().cache;
+
+      for (const refusal of [
+         new DuckDBInstanceDrainingError("/f.duckdb"),
+         new DuckDBConnectionUnavailableError("plain"),
+      ]) {
+         let calls = 0;
+         expect(
+            await env.rebindVersionFromStore(PKG, "1.0.0", async () => {
+               calls += 1;
+               if (calls === 1) throw refusal;
+               return {};
+            }),
+         ).toBe(false);
+         expect([calls, cache.isLoaded(PKG, "1.0.0")]).toEqual([2, true]);
+      }
+
+      // Only a restart heals an invalidated instance: not retried.
+      let calls = 0;
+      expect(
+         await env.rebindVersionFromStore(PKG, "1.0.0", async () => {
+            calls += 1;
+            throw new DuckDBInstanceInvalidatedError("/f.duckdb");
+         }),
+      ).toBe(true);
+      expect([calls, cache.isLoaded(PKG, "1.0.0")]).toEqual([1, false]);
    });
 
    it("does not make a version host-owned when its manifest never binds", async () => {
