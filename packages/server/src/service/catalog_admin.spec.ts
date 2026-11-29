@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { readFileSync } from "fs";
-import { resolve } from "path";
+import { createHash } from "crypto";
+import { readdirSync, readFileSync } from "fs";
+import { join, resolve } from "path";
 import { parse } from "yaml";
 import { BadRequestError } from "../errors";
+import { logger } from "../logger";
 import { loadSlots } from "../query_concurrency";
 import { resetInstrumentsForTesting } from "../telemetry";
 import {
@@ -13,12 +15,25 @@ import {
    type MetricsHarness,
 } from "../test_helpers/metrics_harness";
 import { fakeOf } from "../test_helpers/store_fakes";
-import { CatalogAdmin, CatalogAdminError, withLoadSlot } from "./catalog_admin";
+import {
+   CatalogAdmin,
+   CatalogAdminError,
+   readFilesSince,
+   withLoadSlot,
+} from "./catalog_admin";
+import { metadataCatalogRef } from "./dialects/ducklake_catalog";
+import {
+   CommitOutcomeUnknownError,
+   createIsolatedBuildSession,
+   type IsolatedSessionConnection,
+} from "./materialization/run/materialization_build_session";
 import type { Environment } from "./environment";
 import type { LoadedEnvironmentsReader } from "./environment_ports";
 import * as tableLoad from "./materialization/run/storage_table_load";
+import * as pgConninfo from "./postgres_conninfo";
 import {
    CommittedLoadError,
+   FlushOutcomeUnknownError,
    LoadRefusalError,
    PostApplyError,
    loadLayout,
@@ -149,9 +164,12 @@ describe("a storage destination's schema", () => {
       destinations: ReturnType<typeof lake>[];
       connections?: ReturnType<typeof lake>[];
    }
-   const adminOver = (environments: StubEnvironment[]) =>
+   const adminOver = (
+      environments: StubEnvironment[],
+      catalogDatabase = CATALOG_DATABASE,
+   ) =>
       new CatalogAdmin(
-         { catalogDatabase: CATALOG_DATABASE },
+         { catalogDatabase },
          fakeOf<LoadedEnvironmentsReader>({
             getLoadedEnvironments: () =>
                environments.map((e) =>
@@ -260,6 +278,31 @@ describe("a storage destination's schema", () => {
          expect(await put(a, "materialized")).toEqual([
             409,
             "SCHEMA_IS_DESTINATION",
+         ]);
+      }
+   });
+
+   it("is refused when the catalog connection names no host, which its keys fall back to the whole string for", async () => {
+      for (const connectionString of ["dbname=x", "service=lake dbname=x"]) {
+         const a = adminOver(
+            [
+               {
+                  name: "prod",
+                  destinations: [
+                     lake("dest", "c", "materialized", { connectionString }),
+                  ],
+               },
+            ],
+            connectionString,
+         );
+         expect([
+            connectionString,
+            await put(a, "materialized"),
+            await load(a, "materialized"),
+         ]).toEqual([
+            connectionString,
+            [409, "SCHEMA_IS_DESTINATION"],
+            [409, "SCHEMA_IS_DESTINATION"],
          ]);
       }
    });
@@ -657,6 +700,8 @@ describe("a load that committed but whose record cannot be read back", () => {
                pg,
                pgAfterCommit: pg,
                assertLockHeld: async () => undefined,
+               tag: "publisher-load:00ff00ff00ff00ff",
+               fence: async () => ({ ended: 0, stuck: [] }),
             })) as never),
          spyOn(internals, "requireCatalog" as never).mockResolvedValue(
             undefined as never,
@@ -1138,5 +1183,1143 @@ describe("the admin API's load schemas", () => {
       expect(
          doc.paths["/catalogs/{catalogName}/snapshots"].get.parameters,
       ).toContainEqual({ $ref: "#/components/parameters/limit" });
+   });
+});
+
+/**
+ * `readFilesSince` reads the catalog database's metadata tables, which a file
+ * catalog attached with a metadata schema holds the same way: the SQL it sends
+ * runs on either, with the schema qualifier pointed at the metadata catalog.
+ */
+describe("readFilesSince", () => {
+   let lake: ReturnType<typeof createIsolatedBuildSession> | undefined;
+   afterEach(async () => {
+      if (!lake) return;
+      await lake.session.runSQL("DETACH lake");
+      await lake.dispose();
+      lake = undefined;
+   });
+
+   const meta = metadataCatalogRef("lake", "lakemeta");
+   const rows = async (session: IsolatedSessionConnection, sql: string) =>
+      (
+         (await session.runSQL(sql)) as unknown as {
+            rows: Record<string, unknown>[];
+         }
+      ).rows;
+
+   /** `inlining`: the row limit the catalog records; 0 writes every insert as a file. */
+   async function attached(inlining = 0) {
+      lake = createIsolatedBuildSession("files_since");
+      const { session, workDir } = lake;
+      await session.runSQL("INSTALL ducklake");
+      await session.runSQL("LOAD ducklake");
+      await session.runSQL(
+         `ATTACH 'ducklake:${join(workDir, "catalog.ducklake")}' AS lake ` +
+            `(DATA_PATH '${join(workDir, "data")}/', METADATA_SCHEMA 'lakemeta', DATA_INLINING_ROW_LIMIT ${inlining})`,
+      );
+      await session.runSQL("CREATE SCHEMA lake.s");
+      await session.runSQL("CREATE TABLE lake.s.t (id INTEGER, p INTEGER)");
+      return { session, dataDir: join(workDir, "data") };
+   }
+
+   const snapshot = async (session: IsolatedSessionConnection) =>
+      Number(
+         (
+            await rows(
+               session,
+               `SELECT max(snapshot_id) AS s FROM ${meta}.ducklake_snapshot`,
+            )
+         )[0].s,
+      );
+
+   /** The pg-shaped read over the metadata catalog. */
+   const since = (
+      session: IsolatedSessionConnection,
+      from: number,
+      table = "t",
+      through?: number,
+   ) =>
+      readFilesSince(
+         (sql) => rows(session, sql.replaceAll('"lake".', `${meta}.`)),
+         "lake",
+         "s",
+         table,
+         from,
+         through,
+      );
+
+   const onDisk = (dataDir: string, path: string) =>
+      (readdirSync(dataDir, { recursive: true }) as string[]).some((f) =>
+         f.endsWith(path),
+      );
+
+   it("lists the data file a commit added, and a first delete file", async () => {
+      const { session, dataDir } = await attached();
+      const before = await snapshot(session);
+      await session.runSQL(
+         "INSERT INTO lake.s.t VALUES (1, 1), (2, 1), (3, 1)",
+      );
+      const added = await since(session, before);
+      expect(added).toHaveLength(1);
+      expect(onDisk(dataDir, added[0].path)).toBe(true);
+      const afterInsert = await snapshot(session);
+      await session.runSQL("DELETE FROM lake.s.t WHERE id = 1");
+      const deleted = await since(session, afterInsert);
+      expect(deleted).toHaveLength(1);
+      expect(deleted[0].path).toContain("-delete.parquet");
+   });
+
+   it("stops at the snapshot it is given, leaving the files of every later commit out", async () => {
+      const { session } = await attached();
+      const before = await snapshot(session);
+      await session.runSQL("INSERT INTO lake.s.t VALUES (1, 1)");
+      const first = await snapshot(session);
+      await session.runSQL("INSERT INTO lake.s.t VALUES (2, 1)");
+      const second = await snapshot(session);
+      await session.runSQL("INSERT INTO lake.s.t VALUES (3, 1)");
+      expect(await since(session, before)).toHaveLength(3);
+      expect(await since(session, before, "t", first)).toHaveLength(1);
+      expect(await since(session, before, "t", second)).toHaveLength(2);
+      expect(await since(session, first, "t", second)).toHaveLength(1);
+   });
+
+   it("lists the new delete file of a second delete on one data file, whose begin_snapshot is the first delete's", async () => {
+      const { session } = await attached();
+      await session.runSQL(
+         "INSERT INTO lake.s.t VALUES (1, 1), (2, 1), (3, 1)",
+      );
+      await session.runSQL("DELETE FROM lake.s.t WHERE id = 1");
+      const firstDelete = await snapshot(session);
+      await session.runSQL("DELETE FROM lake.s.t WHERE id = 2");
+      const found = await since(session, firstDelete);
+      expect(found).toHaveLength(1);
+      // The premise: the live delete file keeps the first delete's snapshot, so a begin_snapshot check misses it.
+      const begun = await rows(
+         session,
+         `SELECT begin_snapshot FROM ${meta}.ducklake_delete_file WHERE end_snapshot IS NULL`,
+      );
+      expect(begun.map((r) => Number(r.begin_snapshot))).toEqual([firstDelete]);
+   });
+
+   it("lists a delete-only commit", async () => {
+      const { session } = await attached();
+      await session.runSQL("INSERT INTO lake.s.t VALUES (1, 1), (2, 1)");
+      const before = await snapshot(session);
+      await session.runSQL("DELETE FROM lake.s.t WHERE id = 2");
+      const found = await since(session, before);
+      expect(found).toHaveLength(1);
+      expect(found[0].path).toContain("-delete.parquet");
+   });
+
+   describe("a later write that ends the data file an earlier load's delete file was written against", () => {
+      /** Whether A's window, as a replay checks it, still resolves against the table's live files. */
+      async function replayOfA(a: string[], b: string[]) {
+         const { session } = await attached();
+         await session.runSQL(
+            "INSERT INTO lake.s.t VALUES (1, 1), (2, 1), (3, 1)",
+         );
+         const before = await snapshot(session);
+         await inTransaction(session, a);
+         const afterA = await snapshot(session);
+         await inTransaction(session, b);
+         expect(await snapshot(session)).toBeGreaterThan(afterA);
+         // The premise: a delete file A wrote is still marked live though its data file ended.
+         const stranded = await rows(
+            session,
+            `SELECT count(*) AS n FROM ${meta}.ducklake_delete_file d WHERE d.end_snapshot IS NULL AND d.delete_file_id >= (SELECT next_file_id FROM ${meta}.ducklake_snapshot WHERE snapshot_id = ${before}) ` +
+               `AND d.delete_file_id < (SELECT next_file_id FROM ${meta}.ducklake_snapshot WHERE snapshot_id = ${afterA}) ` +
+               `AND d.data_file_id NOT IN (SELECT data_file_id FROM ${meta}.ducklake_data_file WHERE end_snapshot IS NULL)`,
+         );
+         expect(Number(stranded[0].n)).toBeGreaterThan(0);
+         const files = await since(session, before, "t", afterA);
+         return tableLoad.checkTableFiles(session, {
+            destinationName: "lake",
+            schemaName: "s",
+            tableName: "t",
+            files,
+         });
+      }
+      const inTransaction = async (
+         session: IsolatedSessionConnection,
+         statements: string[],
+      ) => {
+         await session.runSQL("BEGIN TRANSACTION");
+         for (const statement of statements) await session.runSQL(statement);
+         await session.runSQL("COMMIT");
+      };
+
+      it("is present for a delete and re-insert, whose delete file is no longer listed", async () => {
+         expect(
+            await replayOfA(
+               [
+                  "DELETE FROM lake.s.t WHERE id = 1",
+                  "INSERT INTO lake.s.t VALUES (1, 2)",
+               ],
+               [
+                  "DELETE FROM lake.s.t WHERE id IN (2, 3)",
+                  "INSERT INTO lake.s.t VALUES (2, 2), (3, 2)",
+               ],
+            ),
+         ).toBe("present");
+      });
+
+      it("is present for a plain UPDATE that removes the data file's last live row", async () => {
+         expect(
+            await replayOfA(
+               ["UPDATE lake.s.t SET p = 2 WHERE id = 1"],
+               ["UPDATE lake.s.t SET p = 2 WHERE id IN (2, 3)"],
+            ),
+         ).toBe("present");
+      });
+   });
+
+   it("lists exactly the files the table's live file list holds, at every step of a mixed history with no inlining", async () => {
+      const { session } = await attached();
+      const live = async () =>
+         (
+            await rows(
+               session,
+               `SELECT p FROM (SELECT unnest([data_file, delete_file]) AS p FROM ducklake_list_files('lake', 't', schema => 's')) WHERE p IS NOT NULL`,
+            )
+         )
+            .map((r) => String(r.p))
+            .sort();
+      const stranded = async () =>
+         Number(
+            (
+               await rows(
+                  session,
+                  `SELECT count(*) AS n FROM ${meta}.ducklake_delete_file d WHERE d.end_snapshot IS NULL AND d.data_file_id NOT IN (SELECT data_file_id FROM ${meta}.ducklake_data_file WHERE end_snapshot IS NULL)`,
+               )
+            )[0].n,
+         );
+      const MERGE =
+         "CALL ducklake_merge_adjacent_files('lake', 't', schema => 's')";
+      const statements = [
+         "INSERT INTO lake.s.t VALUES (1, 1), (2, 1), (3, 1)",
+         "INSERT INTO lake.s.t VALUES (4, 1)",
+         "DELETE FROM lake.s.t WHERE id = 1",
+         "UPDATE lake.s.t SET p = 2 WHERE id = 2",
+         "DELETE FROM lake.s.t WHERE id IN (2, 3)",
+         "INSERT INTO lake.s.t VALUES (5, 1)",
+         MERGE,
+         "DELETE FROM lake.s.t WHERE id = 4",
+         "CALL ducklake_rewrite_data_files('lake', 't', schema => 's', delete_threshold => 0)",
+         "CALL ducklake_expire_snapshots('lake', older_than => now() + INTERVAL 1 DAY)",
+         "CALL ducklake_cleanup_old_files('lake', cleanup_all => true)",
+      ];
+      let strandedAt: string | undefined;
+      let mergeChangedFiles = false;
+      for (const statement of statements) {
+         const before = await live();
+         await session.runSQL(statement);
+         const listed = await live();
+         if (statement === MERGE) {
+            mergeChangedFiles = before.join() !== listed.join();
+         }
+         if ((await stranded()) > 0) strandedAt ??= statement;
+         const found = (await since(session, 0)).map((f) => f.path);
+         const resolve = (p: string) =>
+            found.filter((f) => p === f || p.endsWith(`/${f}`));
+         // Both ways: every file listed is a live one, and every live one is listed once.
+         expect([
+            statement,
+            found.filter(
+               (f) => !listed.some((p) => p === f || p.endsWith(`/${f}`)),
+            ),
+            listed.filter((p) => resolve(p).length !== 1),
+         ]).toEqual([statement, [], []]);
+      }
+      // The premises: a delete file outlived its data file, and the merge changed the file set.
+      expect(strandedAt).toBeDefined();
+      expect(mergeChangedFiles).toBe(true);
+   });
+
+   it("lists a flushed file though it carries the earlier inlined rows' snapshot", async () => {
+      const { session } = await attached(100);
+      await session.runSQL("INSERT INTO lake.s.t VALUES (1, 1)");
+      const inlinedAt = await snapshot(session);
+      await session.runSQL("INSERT INTO lake.s.t VALUES (2, 1)");
+      const readAt = await snapshot(session);
+      await session.runSQL(
+         "CALL ducklake_flush_inlined_data('lake', schema_name => 's', table_name => 't')",
+      );
+      const found = await since(session, readAt);
+      expect(found).toHaveLength(1);
+      const begun = await rows(
+         session,
+         `SELECT begin_snapshot FROM ${meta}.ducklake_data_file WHERE end_snapshot IS NULL`,
+      );
+      expect(Number(begun[0].begin_snapshot)).toBe(inlinedAt);
+      expect(inlinedAt).toBeLessThan(readAt);
+   });
+
+   it("leaves out a file a later snapshot ended", async () => {
+      const { session } = await attached();
+      const before = await snapshot(session);
+      await session.runSQL("INSERT INTO lake.s.t VALUES (1, 1)");
+      expect(await since(session, before)).toHaveLength(1);
+      await session.runSQL("DELETE FROM lake.s.t");
+      expect(await since(session, before)).toEqual([]);
+   });
+
+   it("lists a partitioned table's files", async () => {
+      const { session } = await attached();
+      await session.runSQL("ALTER TABLE lake.s.t SET PARTITIONED BY (p)");
+      const before = await snapshot(session);
+      await session.runSQL("INSERT INTO lake.s.t VALUES (1, 1), (2, 2)");
+      const found = await since(session, before);
+      expect(found).toHaveLength(2);
+      expect(found.map((f) => f.path).sort()).toEqual(
+         expect.arrayContaining([
+            expect.stringContaining("p=1/"),
+            expect.stringContaining("p=2/"),
+         ]),
+      );
+   });
+
+   it("lists nothing for a snapshot that added no file", async () => {
+      const { session } = await attached();
+      await session.runSQL("INSERT INTO lake.s.t VALUES (1, 1)");
+      const before = await snapshot(session);
+      await session.runSQL("ALTER TABLE lake.s.t ADD COLUMN extra INTEGER");
+      expect(await since(session, before)).toEqual([]);
+   });
+
+   it("lists every live file when the snapshots before the read one are expired", async () => {
+      const { session } = await attached();
+      await session.runSQL("INSERT INTO lake.s.t VALUES (1, 1)");
+      const old = await snapshot(session);
+      await session.runSQL("INSERT INTO lake.s.t VALUES (2, 1)");
+      await session.runSQL("INSERT INTO lake.s.t VALUES (3, 1)");
+      const all = await rows(
+         session,
+         `SELECT snapshot_id FROM ${meta}.ducklake_snapshot WHERE snapshot_id <= ${old}`,
+      );
+      await session.runSQL(
+         `CALL ducklake_expire_snapshots('lake', versions => [${all.map((r) => Number(r.snapshot_id)).join(", ")}])`,
+      );
+      expect(await since(session, old)).toHaveLength(3);
+   });
+
+   it("ignores another table's files, and folds the table name", async () => {
+      const { session } = await attached();
+      await session.runSQL("CREATE TABLE lake.s.u (id INTEGER)");
+      const before = await snapshot(session);
+      await session.runSQL("INSERT INTO lake.s.u VALUES (1)");
+      expect(await since(session, before, "u")).toHaveLength(1);
+      expect(await since(session, before, "t")).toEqual([]);
+      expect(await since(session, before, "U")).toHaveLength(1);
+   });
+});
+
+describe("the table lock's fence", () => {
+   type Answer = (
+      sql: string,
+      values?: unknown[],
+   ) => Record<string, unknown>[] | Error;
+   const queries: { sql: string; values?: unknown[] }[] = [];
+   let onError: ((error: Error) => void) | undefined;
+   let connect: ReturnType<typeof spyOn> | undefined;
+   let answer: Answer;
+   const target = new CatalogAdmin({
+      catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+   });
+
+   const FENCE_SQL = /pg_terminate_backend/;
+   beforeEach(() => {
+      queries.length = 0;
+      onError = undefined;
+      answer = (sql) =>
+         sql.includes("pg_try_advisory_lock") ? [{ locked: true }] : [];
+      connect = spyOn(pgConninfo, "connectPgClient").mockImplementation((async (
+         _subject: string,
+         _conninfo: string,
+         lost: (error: Error) => void,
+      ) => {
+         onError = lost;
+         return {
+            query: async (sql: string, values?: unknown[]) => {
+               queries.push({ sql, values });
+               const rows = answer(sql, values);
+               if (rows instanceof Error) throw rows;
+               return { rows };
+            },
+            end: async () => undefined,
+         };
+      }) as never);
+   });
+   afterEach(() => connect?.mockRestore());
+
+   const withLock = <T>(
+      fn: (
+         lock: Parameters<Parameters<typeof target.withTableLock>[3]>[0],
+      ) => Promise<T>,
+      table = "t",
+      schema = "s",
+      catalog = "c",
+   ) => target.withTableLock(catalog, schema, table, fn);
+
+   const tagOf = (name: string) =>
+      `publisher-load:${createHash("sha256").update(name).digest("hex").slice(0, 16)}`;
+
+   it("tags a table's load sessions from its lock key, whatever case the table and schema are spelled in", async () => {
+      const tags = await Promise.all([
+         withLock(async (lock) => lock.tag, "Orders", "Sales"),
+         withLock(async (lock) => lock.tag, "orders", "sales"),
+         withLock(async (lock) => lock.tag, "orders", "other"),
+         withLock(async (lock) => lock.tag, "orders", "sales", "d"),
+      ]);
+      expect(tags[0]).toBe(tags[1]);
+      expect(tags[0]).toBe(tagOf("c.sales.orders"));
+      expect(tags[0]).toMatch(/^publisher-load:[0-9a-f]{16}$/);
+      expect(new Set(tags).size).toBe(3);
+   });
+
+   it("ends the backends carrying its tag in this database, other than its own, and waits 3 s for each", async () => {
+      answer = (sql) =>
+         sql.includes("pg_try_advisory_lock")
+            ? [{ locked: true }]
+            : FENCE_SQL.test(sql)
+              ? [
+                   { pid: 11, ended: true },
+                   { pid: 12, ended: true },
+                ]
+              : [];
+      const outcome = await withLock((lock) => lock.fence());
+      expect(outcome).toEqual({ ended: 2, stuck: [] });
+      const fence = queries.find((q) => FENCE_SQL.test(q.sql))!;
+      expect(fence.values).toEqual([tagOf("c.s.t")]);
+      expect(fence.sql).toContain("pg_terminate_backend(pid, 3000)");
+      expect(fence.sql).toContain("application_name = $1");
+      expect(fence.sql).toContain("datname = current_database()");
+      expect(fence.sql).toContain("pid <> pg_backend_pid()");
+   });
+
+   it("calls a backend that outlived its wait stuck, and one already gone ended", async () => {
+      answer = (sql, values) =>
+         sql.includes("pg_try_advisory_lock")
+            ? [{ locked: true }]
+            : FENCE_SQL.test(sql)
+              ? [
+                   { pid: 11, ended: true },
+                   { pid: 12, ended: false },
+                   { pid: 13, ended: false },
+                ]
+              : sql.includes("pid = ANY")
+                ? // Still in pg_stat_activity: 12. 13 left between the two queries.
+                  (expect(values).toEqual(["{12,13}"]), [{ pid: 12 }])
+                : [];
+      expect(await withLock((lock) => lock.fence())).toEqual({
+         ended: 1,
+         stuck: [12],
+      });
+   });
+
+   it("asks nothing more when every backend ended", async () => {
+      answer = (sql) =>
+         sql.includes("pg_try_advisory_lock")
+            ? [{ locked: true }]
+            : FENCE_SQL.test(sql)
+              ? [{ pid: 11, ended: true }]
+              : [];
+      await withLock((lock) => lock.fence());
+      expect(queries.filter((q) => q.sql.includes("pid = ANY"))).toEqual([]);
+   });
+
+   it.each([
+      ["42501", "login role"],
+      ["42883", "PostgreSQL 14"],
+   ])(
+      "answers a plain error naming the requirement for Postgres error %s",
+      async (code, wording) => {
+         const logged = spyOn(logger, "error").mockImplementation(
+            (() => undefined) as never,
+         );
+         try {
+            answer = (sql) =>
+               sql.includes("pg_try_advisory_lock")
+                  ? [{ locked: true }]
+                  : FENCE_SQL.test(sql)
+                    ? Object.assign(new Error("permission denied"), { code })
+                    : [];
+            const error = await withLock((lock) => lock.fence()).catch(
+               (e) => e,
+            );
+            expect(error).toBeInstanceOf(Error);
+            expect(error).not.toBeInstanceOf(CatalogAdminError);
+            expect(error.message).toContain(wording);
+            expect(logged).toHaveBeenCalledTimes(1);
+         } finally {
+            logged.mockRestore();
+         }
+      },
+   );
+
+   it("refuses when the lock's connection is lost, as the check before a commit does", async () => {
+      const error = await withLock(async (lock) => {
+         onError!(new Error("connection terminated"));
+         return lock.fence().catch((e) => e);
+      });
+      expect([error.status, error.reason]).toEqual([503, "LOAD_BUSY"]);
+      expect(queries.filter((q) => FENCE_SQL.test(q.sql))).toEqual([]);
+   });
+
+   it("loses the lock when the fence's query gets no answer", async () => {
+      answer = (sql) =>
+         sql.includes("pg_try_advisory_lock")
+            ? [{ locked: true }]
+            : FENCE_SQL.test(sql)
+              ? new Error("Query read timeout")
+              : [];
+      const error = await withLock(async (lock) => {
+         const fenced = await lock.fence().catch((e) => e);
+         const held = await lock.assertLockHeld().catch((e) => e);
+         return [fenced, held];
+      });
+      for (const refusal of error) {
+         expect([refusal.status, refusal.reason]).toEqual([503, "LOAD_BUSY"]);
+      }
+   });
+});
+
+describe("a load's catalog sessions", () => {
+   const internals = new CatalogAdmin({
+      catalogDatabase: "host=h dbname=d application_name=theirs",
+   }) as unknown as {
+      connection(
+         name: string,
+         owner: string | undefined,
+         app?: string,
+      ): {
+         ducklakeConnection: {
+            catalog: { postgresConnection: { connectionString: string } };
+         };
+      };
+   };
+   const stringOf = (app?: string) =>
+      internals.connection("c", undefined, app).ducklakeConnection.catalog
+         .postgresConnection.connectionString;
+
+   it("carry publisher-admin unless a load names its tag, replacing the operator's own application_name", () => {
+      expect(stringOf()).toContain("application_name=publisher-admin");
+      expect(stringOf()).not.toContain("theirs");
+      expect(stringOf("publisher-load:00ff00ff00ff00ff")).toContain(
+         "application_name=publisher-load:00ff00ff00ff00ff",
+      );
+   });
+});
+
+describe("a load's fence", () => {
+   let harness: MetricsHarness;
+   beforeEach(async () => {
+      harness = await startMetricsHarness();
+      resetInstrumentsForTesting();
+   });
+   afterEach(async () => {
+      resetInstrumentsForTesting();
+      await harness.shutdown();
+   });
+
+   /** A load whose lock is a double: what its `fence` answers, and the order of what it ran. */
+   async function load(
+      fence: () => Promise<{ ended: number; stuck: number[] }>,
+      key?: string,
+   ) {
+      const target = new CatalogAdmin({
+         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+      });
+      const internals = target as unknown as Record<string, unknown>;
+      const order: string[] = [];
+      let sessionTag: string | undefined;
+      const pg = async (sql: string) => {
+         order.push(
+            sql.includes("ducklake_snapshot_changes") ? "readLoads" : "pg",
+         );
+         return sql.includes("ducklake_schema") ? [{}] : [];
+      };
+      const spies = [
+         spyOn(target, "withTableLock").mockImplementation(((
+            _name: string,
+            _schema: string,
+            _table: string,
+            fn: (lock: unknown) => unknown,
+         ) =>
+            fn({
+               pg,
+               pgAfterCommit: pg,
+               assertLockHeld: async () => undefined,
+               tag: "publisher-load:00ff00ff00ff00ff",
+               fence: async () => {
+                  order.push("fence");
+                  return fence();
+               },
+            })) as never),
+         spyOn(internals, "requireCatalog" as never).mockResolvedValue(
+            undefined as never,
+         ),
+         spyOn(internals, "schemaOwner" as never).mockResolvedValue(
+            "o" as never,
+         ),
+         spyOn(tableLoad, "mergeStorageTable").mockImplementation(
+            (async (params: {
+               destinationConnection: {
+                  ducklakeConnection: {
+                     catalog: {
+                        postgresConnection: { connectionString: string };
+                     };
+                  };
+               };
+            }) => {
+               order.push("merge");
+               sessionTag =
+                  params.destinationConnection.ducklakeConnection.catalog
+                     .postgresConnection.connectionString;
+               return {
+                  result: {
+                     rowsInserted: 0,
+                     rowsReplaced: 0,
+                     rowsUnchanged: 1,
+                     rowsDeleted: 0,
+                     rowCount: 1,
+                     cursorMax: null,
+                  },
+               };
+            }) as never,
+         ),
+      ];
+      try {
+         const outcome = await target
+            .loadTable("c", "s", "t", valid, key)
+            .catch((e) => e);
+         return { outcome, order, sessionTag };
+      } finally {
+         for (const spy of spies) spy.mockRestore();
+      }
+   }
+
+   it("runs before the load reads anything, and hands its session the lock's tag", async () => {
+      const { order, sessionTag } = await load(
+         async () => ({ ended: 0, stuck: [] }),
+         "run-1",
+      );
+      expect(order[0]).toBe("fence");
+      expect(order.indexOf("fence")).toBeLessThan(order.indexOf("readLoads"));
+      expect(order.indexOf("fence")).toBeLessThan(order.indexOf("merge"));
+      expect(sessionTag).toContain(
+         "application_name=publisher-load:00ff00ff00ff00ff",
+      );
+   });
+
+   it("refuses with 503 LOAD_BUSY when an earlier load's backend would not end, counted once, and reads nothing", async () => {
+      const { outcome, order } = await load(async () => ({
+         ended: 0,
+         stuck: [12],
+      }));
+      expect([outcome.status, outcome.reason]).toEqual([503, "LOAD_BUSY"]);
+      expect(outcome.message).toContain(
+         "An earlier load of this table has not ended",
+      );
+      expect(order).toEqual(["fence"]);
+      expect(
+         await harness.collectCounter("publisher_load_rejections_total", {
+            cause: "predecessor",
+         }),
+      ).toBe(1);
+      expect(
+         await harness.collectCounter("publisher_load_rejections_total"),
+      ).toBe(1);
+   });
+
+   it("does not refuse for a backend that ended", async () => {
+      const { outcome, order } = await load(async () => ({
+         ended: 2,
+         stuck: [],
+      }));
+      expect(outcome).not.toBeInstanceOf(Error);
+      expect(order).toContain("merge");
+   });
+});
+
+describe("a load whose commit or flush outcome is unknown", () => {
+   const RESULT = {
+      rowsInserted: 1,
+      rowsReplaced: 0,
+      rowsUnchanged: 0,
+      rowsDeleted: 0,
+      rowCount: 1,
+      cursorMax: null,
+   };
+   const NOOP = { ...RESULT, rowsInserted: 0, rowsUnchanged: 1 };
+   const EARLIER = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+   const lostReply = () =>
+      new CommitOutcomeUnknownError(
+         new Error("Failed to commit DuckLake transaction: connection reset"),
+         5,
+      );
+   const flushLost = (committed = true) =>
+      new FlushOutcomeUnknownError(
+         new Error("IO Error: flush reply lost"),
+         5,
+         committed
+            ? { result: RESULT, committedAfter: 5 }
+            : { result: NOOP, readAt: 5 },
+      );
+
+   interface Scenario {
+      key?: string;
+      /** What the merge does; by default it commits after snapshot 5. */
+      merge?: () => Promise<unknown>;
+      /** What each fence after the acquire's (which is clean) answers. */
+      fences?: ({ ended: number; stuck: number[] } | Error)[];
+      /** Whether the read-back finds the load, or why it cannot read. */
+      committed?: boolean | Error;
+      /** A keyed retry finds this load at snapshot 9. */
+      earlier?: boolean;
+      /** The table's next load after snapshot 9, at this snapshot. */
+      later?: number;
+      check?: "present" | "missing" | Error;
+      flush?: Error;
+      filesError?: Error;
+      lockLost?: boolean;
+   }
+
+   /** What a load answers, and the order of what it ran, with the lock, the merge and the file checks doubled. */
+   async function run(s: Scenario, digest = "") {
+      const target = new CatalogAdmin({
+         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+      });
+      const internals = target as unknown as Record<string, unknown>;
+      const order: string[] = [];
+      let record: { id: string; requestDigest: string } | undefined;
+      const answers = [...(s.fences ?? [])];
+      let fenced = 0;
+      const stored = (snapshot: number, extra: Record<string, unknown>) => ({
+         snapshot_id: snapshot,
+         committed_at: "2026-01-01T00:00:00.000Z",
+         author: "publisher-admin",
+         commit_message: null,
+         commit_extra_info: JSON.stringify({
+            publisherLoad: 1,
+            table: "s.t",
+            mode: "merge",
+            result: RESULT,
+            ...extra,
+         }),
+      });
+      const pg = async (sql: string) => {
+         if (sql.includes("ducklake_snapshot_changes")) {
+            if (sql.includes('"keyDigest"')) {
+               order.push("earlier");
+               return s.earlier
+                  ? [
+                       stored(9, {
+                          id: EARLIER,
+                          keyDigest: sql.match(/"keyDigest":"([0-9a-f]+)"/)![1],
+                          requestDigest: digest,
+                       }),
+                    ]
+                  : [];
+            }
+            if (sql.includes("ORDER BY c.snapshot_id ASC")) {
+               order.push("later");
+               return s.later
+                  ? [stored(s.later, { id: "later", requestDigest: "" })]
+                  : [];
+            }
+            order.push("readBack");
+            if (s.committed instanceof Error) throw s.committed;
+            return s.committed === false || !record ? [] : [stored(6, record)];
+         }
+         if (sql.includes("ducklake_data_file")) {
+            order.push(
+               `files(${[...new Set([...sql.matchAll(/snapshot_id <= (\d+)/g)].map((m) => m[1]))].join(",")})`,
+            );
+            if (s.filesError) throw s.filesError;
+            return [{ id: 7, path: "ducklake-7.parquet" }];
+         }
+         return sql.includes("ducklake_schema") ? [{}] : [];
+      };
+      const checked: unknown[] = [];
+      const spies = [
+         spyOn(target, "withTableLock").mockImplementation(((
+            _name: string,
+            _schema: string,
+            _table: string,
+            fn: (lock: unknown) => unknown,
+         ) =>
+            fn({
+               pg,
+               pgAfterCommit: pg,
+               assertLockHeld: async () => {
+                  order.push("assert");
+                  if (s.lockLost) {
+                     throw new CatalogAdminError(
+                        503,
+                        "LOAD_BUSY",
+                        "The lock was lost; retry the load.",
+                     );
+                  }
+               },
+               tag: "publisher-load:00ff00ff00ff00ff",
+               fence: async () => {
+                  order.push("fence");
+                  const answer = fenced++ === 0 ? undefined : answers.shift();
+                  if (answer instanceof Error) throw answer;
+                  return answer ?? { ended: 0, stuck: [] };
+               },
+            })) as never),
+         spyOn(internals, "requireCatalog" as never).mockResolvedValue(
+            undefined as never,
+         ),
+         spyOn(internals, "schemaOwner" as never).mockResolvedValue(
+            "o" as never,
+         ),
+         spyOn(tableLoad, "mergeStorageTable").mockImplementation(((params: {
+            record: { id: string; requestDigest: string };
+         }) => {
+            order.push("merge");
+            record = params.record;
+            return (
+               s.merge?.() ??
+               Promise.resolve({ result: RESULT, committedAfter: 5 })
+            );
+         }) as never),
+         spyOn(tableLoad, "checkFilesPresent").mockImplementation((async (p: {
+            files: unknown;
+         }) => {
+            order.push("check");
+            checked.push(p.files);
+            if (s.check instanceof Error) throw s.check;
+            return s.check ?? "present";
+         }) as never),
+         spyOn(tableLoad, "flushCommittedLoad").mockImplementation(
+            (async () => {
+               order.push("flush");
+               if (s.flush) throw s.flush;
+            }) as never,
+         ),
+      ];
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
+      const info = spyOn(logger, "info").mockImplementation(() => logger);
+      try {
+         const outcome = await target
+            .loadTable("c", "s", "t", valid, s.key)
+            .catch((e) => e);
+         return {
+            outcome,
+            order: order.slice(order.indexOf("fence") + 1),
+            record,
+            checked,
+            warns: warn.mock.calls.map((c) => String(c[0])),
+            errors: error.mock.calls.map((c) => String(c[0])),
+            usage: (
+               info.mock.calls as unknown as [
+                  string,
+                  { status: string; rows?: number },
+               ][]
+            )
+               .filter((c) => c[0] === "statement_usage")
+               .map((c) => c[1]),
+         };
+      } finally {
+         for (const spy of [...spies, warn, error, info]) spy.mockRestore();
+      }
+   }
+   /** The request's digest, which a replayed record must carry, as a first load's record has it. */
+   let digestOf: string | undefined;
+   const requestDigest = async () =>
+      (digestOf ??= (await run({})).record!.requestDigest);
+
+   const after = (order: string[]) => order.slice(order.indexOf("merge") + 1);
+
+   it("answers a commit that reported failure but committed, metered, after fencing and before reading back", async () => {
+      const { outcome, order, warns, usage, checked } = await run({
+         merge: async () => {
+            throw lostReply();
+         },
+      });
+      expect(checked).toEqual([[{ id: 7, path: "ducklake-7.parquet" }]]);
+      expect(outcome.created).toBe(true);
+      expect(outcome.load).toMatchObject({
+         mode: "merge",
+         snapshotId: 6,
+         rowsInserted: 1,
+      });
+      expect(after(order)).toEqual([
+         "fence",
+         "readBack",
+         "files(5)",
+         "check",
+         "flush",
+      ]);
+      expect(warns).toContain("A load's commit had committed");
+      expect(usage.map((u) => [u.status, u.rows])).toEqual([["ok", 1]]);
+   });
+
+   it("answers LOAD_FILES_LOST when the committed load's files are missing, with only its id and snapshot, and never flushes", async () => {
+      const { outcome, order, errors } = await run({
+         merge: async () => {
+            throw lostReply();
+         },
+         check: "missing",
+      });
+      expect(outcome).toBeInstanceOf(CatalogAdminError);
+      expect([outcome.status, outcome.reason]).toEqual([
+         424,
+         "LOAD_FILES_LOST",
+      ]);
+      expect(Object.keys(outcome.detail).sort()).toEqual(
+         [
+            ...parse(
+               readFileSync(resolve(REPO_ROOT, "admin-api-doc.yaml"), "utf8"),
+            ).components.schemas.FilesLostDetail.required,
+         ].sort(),
+      );
+      expect(outcome.detail.snapshotId).toBe(6);
+      expect(outcome.message).toContain(`load ${outcome.detail.id}`);
+      expect(outcome.message).toContain("DELETE it and load it again");
+      expect(outcome.message).not.toMatch(/s3:|gs:|https?:/);
+      expect(order).not.toContain("flush");
+      expect(errors).toContain("A table's files are missing from storage");
+   });
+
+   it("keeps the original mapping when nothing committed: a conflict is a 409, anything else a plain error", async () => {
+      const conflict = await run({
+         merge: async () => {
+            throw new CommitOutcomeUnknownError(
+               new Error(
+                  "Failed to commit DuckLake transaction: Transaction conflict: table t was altered",
+               ),
+               5,
+            );
+         },
+         committed: false,
+      });
+      expect([conflict.outcome.status, conflict.outcome.reason]).toEqual([
+         409,
+         "LOAD_CONFLICT",
+      ]);
+      const plain = await run({
+         merge: async () => {
+            throw lostReply();
+         },
+         committed: false,
+      });
+      expect(plain.outcome).toBeInstanceOf(Error);
+      expect(plain.outcome).not.toBeInstanceOf(CatalogAdminError);
+      expect(plain.outcome.message).toContain("connection reset");
+      expect(after(plain.order)).toEqual(["fence", "readBack"]);
+   });
+
+   it("answers the original error, and warns, when an earlier backend would not end, the fence failed, or the read-back could not read", async () => {
+      for (const s of [
+         { fences: [{ ended: 0, stuck: [7] }] },
+         { fences: [new Error("fence refused")] },
+         { committed: new Error("catalog database unreachable") },
+      ] as Scenario[]) {
+         const { outcome, order, warns } = await run({
+            ...s,
+            merge: async () => {
+               throw lostReply();
+            },
+         });
+         expect(outcome).not.toBeInstanceOf(CatalogAdminError);
+         expect(outcome.message).toContain("connection reset");
+         expect(warns).toContain(
+            "A load's commit outcome could not be confirmed",
+         );
+         expect(order).not.toContain("check");
+      }
+   });
+
+   it("answers a post-commit 500, never LOAD_FILES_LOST or a 201, when the store or the file list cannot be checked", async () => {
+      for (const s of [
+         { check: new CommittedLoadError(new Error("HTTP Error: HTTP 403")) },
+         { filesError: new Error("catalog database unreachable") },
+      ] as Scenario[]) {
+         const { outcome, order } = await run({
+            ...s,
+            merge: async () => {
+               throw lostReply();
+            },
+         });
+         expect(outcome).toBeInstanceOf(CommittedLoadError);
+         expect(outcome).not.toBeInstanceOf(CatalogAdminError);
+         expect(order).not.toContain("flush");
+      }
+   });
+
+   it("reads nothing back for a failure of the load's body, a refusal, a busy lock or an out-of-memory", async () => {
+      for (const failure of [
+         new Error("Binder Error: no such column"),
+         new LoadRefusalError("LOAD_COLUMN_MISMATCH", "columns differ"),
+         new CatalogAdminError(503, "LOAD_BUSY", "busy"),
+         new Error("Out of Memory Error: failed to pin block of size 256 KiB"),
+      ]) {
+         const { order } = await run({
+            merge: async () => {
+               throw failure;
+            },
+         });
+         expect(after(order).filter((step) => step !== "assert")).toEqual([]);
+      }
+   });
+
+   it("answers a flush whose reply was lost by the files it left: LOAD_FILES_LOST with the load, or its post-commit 500 when they are present", async () => {
+      const lost = await run({
+         merge: async () => {
+            throw flushLost();
+         },
+         check: "missing",
+      });
+      expect([lost.outcome.status, lost.outcome.reason]).toEqual([
+         424,
+         "LOAD_FILES_LOST",
+      ]);
+      expect(lost.outcome.detail.snapshotId).toBe(6);
+      expect(after(lost.order)[0]).toBe("fence");
+      expect(after(lost.order)).toContain("files(5)");
+      const present = await run({
+         merge: async () => {
+            throw flushLost();
+         },
+      });
+      // The retry flushes what is still inlined, so a failed flush with its files present stays a 500.
+      expect(present.outcome).toBeInstanceOf(CommittedLoadError);
+      expect(present.outcome).not.toBeInstanceOf(CatalogAdminError);
+      expect(present.outcome.message).toContain("flush reply lost");
+      expect(after(present.order)).toEqual(["fence", "files(5)", "check"]);
+   });
+
+   it("answers a lost flush after a load that changed nothing: LOAD_FILES_LOST with no detail, or its post-apply 500 when they are present", async () => {
+      const lost = await run({
+         merge: async () => {
+            throw flushLost(false);
+         },
+         check: "missing",
+      });
+      expect([lost.outcome.status, lost.outcome.reason]).toEqual([
+         424,
+         "LOAD_FILES_LOST",
+      ]);
+      expect(lost.outcome.detail).toBeUndefined();
+      expect(lost.order).toContain("files(5)");
+      const present = await run({
+         merge: async () => {
+            throw flushLost(false);
+         },
+      });
+      expect(present.outcome).toBeInstanceOf(PostApplyError);
+      expect(present.outcome).not.toBeInstanceOf(CommittedLoadError);
+      expect(present.outcome).not.toBeInstanceOf(CatalogAdminError);
+   });
+
+   it("answers a lost flush's own post-commit 500 when the files cannot be confirmed", async () => {
+      for (const s of [
+         { check: new CommittedLoadError(new Error("HTTP Error: HTTP 403")) },
+         { fences: [{ ended: 0, stuck: [7] }] },
+      ] as Scenario[]) {
+         const { outcome } = await run({
+            ...s,
+            merge: async () => {
+               throw flushLost();
+            },
+         });
+         expect(outcome).toBeInstanceOf(PostApplyError);
+         expect(outcome).not.toBeInstanceOf(CatalogAdminError);
+         expect(outcome.message).toContain("flush reply lost");
+      }
+   });
+
+   it("checks a replay's files since the snapshot before the load's: LOAD_FILES_LOST when missing, and the merge never runs", async () => {
+      const digest = await requestDigest();
+      const lost = await run(
+         { key: "k1", earlier: true, check: "missing" },
+         digest,
+      );
+      expect([lost.outcome.status, lost.outcome.reason]).toEqual([
+         424,
+         "LOAD_FILES_LOST",
+      ]);
+      expect(lost.outcome.detail).toEqual({ id: EARLIER, snapshotId: 9 });
+      expect(lost.order).toContain("files(8)");
+      expect(lost.order).not.toContain("merge");
+      expect(lost.order).not.toContain("flush");
+      const present = await run({ key: "k1", earlier: true }, digest);
+      expect(present.outcome.load.id).toBe(EARLIER);
+      expect(present.order.slice(-3)).toEqual(["files(8)", "check", "flush"]);
+      expect(present.order).not.toContain("merge");
+   });
+
+   it("bounds a replay's file check to the files before the table's next load, so a later load's gone file never fails an earlier one", async () => {
+      const digest = await requestDigest();
+      const bounded = await run(
+         { key: "k1", earlier: true, later: 12 },
+         digest,
+      );
+      expect(bounded.outcome.load.id).toBe(EARLIER);
+      expect(bounded.order).toContain("later");
+      // The later load's own snapshot is excluded: its files are not this load's.
+      expect(bounded.order).toContain("files(8,11)");
+      const unbounded = await run({ key: "k1", earlier: true }, digest);
+      expect(unbounded.order).toContain("files(8)");
+   });
+
+   it("answers a replay whose check fails as a post-commit 500, never a 409 or a 422", async () => {
+      const { outcome, order } = await run(
+         {
+            key: "k1",
+            earlier: true,
+            check: new CommittedLoadError(new Error("HTTP Error: HTTP 403")),
+         },
+         await requestDigest(),
+      );
+      expect(outcome).toBeInstanceOf(CommittedLoadError);
+      expect(outcome).not.toBeInstanceOf(CatalogAdminError);
+      expect(order).not.toContain("merge");
+   });
+
+   it("names a broken table for a load that reads a file of it gone, with no detail and no storage URL", async () => {
+      const { outcome } = await run({
+         merge: async () => {
+            throw new Error(
+               "HTTP Error: HTTP GET error on 'https://s3.example/b/ducklake-0198e1a2-7c3b-7d11-9a4e-5b6f7a8b9c0d.parquet' (HTTP 404)",
+            );
+         },
+      });
+      expect([outcome.status, outcome.reason]).toEqual([
+         424,
+         "LOAD_FILES_LOST",
+      ]);
+      expect(outcome.detail).toBeUndefined();
+      expect(outcome.message).not.toContain("s3.example");
+      const objectGone = await run({
+         merge: async () => {
+            throw new Error(
+               "HTTP Error: HTTP GET error on 'gs://b/p/a.parquet' (HTTP 404)",
+            );
+         },
+      });
+      expect(objectGone.outcome.reason).toBeUndefined();
+   });
+
+   it("answers 503 LOAD_BUSY lost for a session the next load's fence ended, and the plain failure when the lock is held", async () => {
+      const failure = () => {
+         throw new Error("terminating connection due to administrator command");
+      };
+      const victim = await run({
+         merge: async () => failure(),
+         lockLost: true,
+      });
+      expect([victim.outcome.status, victim.outcome.reason]).toEqual([
+         503,
+         "LOAD_BUSY",
+      ]);
+      const held = await run({ merge: async () => failure() });
+      expect(held.outcome).not.toBeInstanceOf(CatalogAdminError);
+      expect(held.outcome.message).toContain("terminating connection");
    });
 });
