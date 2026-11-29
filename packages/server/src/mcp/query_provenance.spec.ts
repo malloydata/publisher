@@ -70,23 +70,31 @@ describe("compactQueryPath", () => {
       });
    });
 
-   it("names only the first skip of a live answer, with its own detail", () => {
+   it("prefers the queried source's own unbuilt table over a rollup REST lists first", () => {
+      // REST appends NOT_BUILT tables after the rollups, so the first skip it
+      // lists is the rollup's; the source's own table says what to do.
+      const grain = {
+         tableId: "t1",
+         kind: "rollup" as const,
+         outcome: "skipped" as const,
+         reason: "GRAIN_TOO_COARSE" as const,
+         detail: "The query groups by `city`, which the rollup does not keep.",
+      };
       const compact = compactQueryPath(
          report({
             considered: [
-               {
-                  tableId: "t1",
-                  kind: "rollup",
-                  outcome: "skipped",
-                  reason: "GRAIN_TOO_COARSE",
-                  detail:
-                     "The query groups by `city`, which the rollup does not keep.",
-               },
+               grain,
                {
                   tableId: "t2",
                   kind: "materialized",
                   outcome: "skipped",
                   reason: "NOT_BUILT",
+               },
+               {
+                  tableId: "t3",
+                  kind: "materialized",
+                  outcome: "skipped",
+                  reason: "STALE",
                },
             ],
          }),
@@ -95,11 +103,15 @@ describe("compactQueryPath", () => {
       expect(compact).toEqual({
          servedBy: { kind: "live", mode: "local" },
          firstSkip: {
-            reason: "GRAIN_TOO_COARSE",
-            message:
-               "The query groups by `city`, which the rollup does not keep.",
+            reason: "NOT_BUILT",
+            message: "Its table is not built for this package yet.",
          },
       });
+
+      // With only rollups skipped, the first one, with its own detail.
+      expect(
+         compactQueryPath(report({ considered: [grain] })).firstSkip,
+      ).toEqual({ reason: "GRAIN_TOO_COARSE", message: grain.detail });
    });
 
    it("reads a NOT_SERVED skip's message off REST's warning for that table, with its code", () => {

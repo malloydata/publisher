@@ -26,10 +26,14 @@ export interface McpQueryPath {
       tier?: "database" | "storage";
       /** The table that answered (its content address); absent for a live answer. */
       tableId?: string;
-      /** How the package's tables came to be: `local`, `published` or `simulated`. */
+      /** The package's materialization mode (`MaterializationMode`), e.g. `local` or `published`. */
       mode?: MaterializationMode;
    };
-   /** A live answer's first skipped table: why it could not answer. */
+   /**
+    * A live answer's one skipped table, and why it could not answer: the
+    * queried source's own table (not a rollup) when one was skipped, else the
+    * first skip REST lists.
+    */
    firstSkip?: {
       reason: SkipReason;
       /** The serve verdict's reason, for a `NOT_SERVED` skip. */
@@ -107,7 +111,13 @@ export function compactQueryPath(
       },
    };
    if (servedBy.kind !== "live") return compact;
-   const skip = report.considered.find((c) => c.outcome === "skipped");
+   // REST lists `storage=` tables, then rollups, then database tables, and
+   // appends every `NOT_BUILT` table last, so its first skip can be a rollup
+   // beside the queried source's own unbuilt table. The source's own table
+   // (or the persisted view or query it calls) says more: the first skip
+   // that is not a rollup, else the first.
+   const skips = report.considered.filter((c) => c.outcome === "skipped");
+   const skip = skips.find((c) => c.kind !== "rollup") ?? skips[0];
    if (!skip?.reason) return compact;
    const warning = report.warnings?.find(
       (w) => w.tableId === skip.tableId && w.code === skip.code,

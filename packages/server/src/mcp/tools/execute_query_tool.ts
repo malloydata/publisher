@@ -118,15 +118,15 @@ const EXECUTE_QUERY_DESCRIPTION = `Run a Malloy query against a model and return
 - query is RESTRICTED: no raw SQL/import/##! (see its param doc).
 
 ## Response
-JSON, the shape Credible's execute_query and a data app get:
+JSON, Credible's execute_query shape plus servedFrom and path:
 - rows: flat objects keyed by column name.
 - _meta: what flat rows drop (schema, render tags, annotations, connection_name, query_timezone).
-- _query_row_limit: the cap pushed into the SQL; _limit_source: "query" when it is the query's own limit:/top:, else "server_default".
-- _limit_hit: the row count equals a server_default cap. A query's own limit:/top: never sets it: that many rows is complete.
+- _query_row_limit: the cap pushed into the SQL; _limit_source: "query" for the query's own limit:/top:, else "server_default".
+- _limit_hit: the row count equals a server_default cap; a query's own limit:/top: never sets it.
 - _rows_truncated / _total_rows / _returned_rows: only when the payload cap dropped rows.
-- _query_id: the warehouse's query-history id, where enabled.
-- servedFrom: "database", "storage" or "live_fallback" when a materialized table answered; null when live.
-- path.servedBy: kind, tier, tableId, via, mode (local, published, simulated). A live answer adds path.firstSkip: the first table's skip reason, code and message.
+- _query_id: the warehouse query-history id, where enabled.
+- servedFrom: "database", "storage" or "live_fallback" when a stored table answered; null when live.
+- path.servedBy: kind, tier, tableId, via, mode (e.g. local, published; simulated under simulation). Live adds path.firstSkip (reason, code, message): why the source's own table, else the first, was skipped.
 - warning, renderLogErrors: only when they apply.
 
 Values above 2^53 come back as JSON strings.`;
