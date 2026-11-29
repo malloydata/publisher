@@ -90,7 +90,11 @@ import {
    checkCompileServedCopyResult,
    checkLoadPackageResult,
 } from "./protocol_decode";
-import { connectionTypeOf, managedSchemasOf } from "../service/connection_type";
+import {
+   connectionTypeOf,
+   managedSchemasOf,
+   remoteConnectionTypeOf,
+} from "../service/connection_type";
 import { SchemaRefetches } from "./schema_refetch";
 import { sqlKey } from "@malloydata/malloy";
 
@@ -1111,6 +1115,7 @@ export class PackageLoadPool {
             msg.connectionName,
          );
          const schemas = managedSchemasOf(conn);
+         const remoteType = remoteConnectionTypeOf(conn);
          reply({
             type: "connection-metadata-response",
             requestId: msg.requestId,
@@ -1119,6 +1124,7 @@ export class PackageLoadPool {
                name: msg.connectionName,
                dialectName: conn.dialectName,
                connectionType: connectionTypeOf(conn),
+               ...(remoteType ? { remoteConnectionType: remoteType } : {}),
                ...(schemas ? { managedSchemas: [...schemas] } : {}),
                digest:
                   typeof conn.getDigest === "function"

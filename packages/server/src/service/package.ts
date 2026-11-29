@@ -2449,6 +2449,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ...this.mz.servedCopyWarnings(),
          ...this.mz.repeatedJoinOneKeyWarnings(),
          ...this.mz.lateRowWarnings(),
+         ...this.mz.simulationManifestWarnings(),
          ...this.mz.incrementalCheckWarnings(),
          ...this.mz.unprovenGenerationWarnings(),
          ...this.mz.keptTableWarnings(),

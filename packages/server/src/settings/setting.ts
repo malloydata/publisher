@@ -86,6 +86,13 @@ export interface Setting<K extends string = string, T = unknown> {
    /** No flag, though no secret: the design gives it none (`packageVersioning`). */
    readonly noFlag?: true;
    /**
+    * No file key: a variable and a flag only, so a config file that travels
+    * between servers cannot carry it (`materialize.simulate`). Unlike a
+    * launch setting, it does not decide which file is read. Startup ignores
+    * one found in the file, and says so.
+    */
+   readonly fileForbidden?: true;
+   /**
     * Not a secret, but too close to one to log: the startup line shows it as
     * `(set)`, as it does a secret. An access key id, say.
     */
@@ -111,6 +118,7 @@ interface Entry<K extends string, T> {
    shortFlags?: readonly string[];
    secret?: boolean;
    noFlag?: true;
+   fileForbidden?: true;
    masked?: true;
    temporary?: true;
    aliases?: Aliases;
@@ -141,6 +149,7 @@ export function setting<K extends string, T>(
          : {}),
       secret: entry.secret ?? false,
       ...(entry.noFlag ? { noFlag: true as const } : {}),
+      ...(entry.fileForbidden ? { fileForbidden: true as const } : {}),
       ...(entry.masked ? { masked: true as const } : {}),
       ...(entry.temporary ? { temporary: true as const } : {}),
       aliases: entry.aliases ?? {},
