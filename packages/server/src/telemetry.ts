@@ -69,6 +69,17 @@ export function withoutMetrics<T>(fn: () => Promise<T>): Promise<T> {
    return metricsSuppressed.run(true, fn);
 }
 
+/**
+ * Run `fn` outside any {@link withoutMetrics} scope, and return what it
+ * returns. For a long-lived thing that may first be made inside one: a
+ * Worker, whose every later message Node delivers in the async context it
+ * was constructed in (Bun delivers none), so one constructed in a suppressed
+ * scope would leave every later job it serves unmetered.
+ */
+export function withMetrics<T>(fn: () => T): T {
+   return metricsSuppressed.exit(fn);
+}
+
 /** Whether the current async context records no metrics. */
 export function metricsAreSuppressed(): boolean {
    return metricsSuppressed.getStore() === true;

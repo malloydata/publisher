@@ -46,6 +46,7 @@ import { loadOutcomeOrThrow } from "../service/package_load_gates";
 import { memoryDuckdbConfig } from "../test_helpers/memory_duckdb";
 import { installSettings, withSettings } from "../test_helpers/settings_env";
 import { writeTempPackage } from "../test_helpers/temp_package";
+import { metricsAreSuppressed, withoutMetrics } from "../telemetry";
 
 // ──────────────────────────────────────────────────────────────────────
 // getPackageLoadWorkerCount — env var parsing
@@ -1411,5 +1412,30 @@ describe("PackageLoadPool (protocol checks)", () => {
       expect(
          internalErrorToHttpError(error as Error, { log: false }).status,
       ).toBe(500);
+   });
+});
+
+// ──────────────────────────────────────────────────────────────────────
+// A worker is never made inside a withoutMetrics scope
+// ──────────────────────────────────────────────────────────────────────
+
+describe("PackageLoadPool spawning inside withoutMetrics", () => {
+   it("makes the worker outside the suppressed scope, so its later messages are metered (Node delivers them in its constructor's context)", async () => {
+      const pool = new PackageLoadPool(1);
+      const seen: boolean[] = [];
+      const internals = pool as unknown as {
+         spawnWorkerMetered: () => unknown;
+         spawnWorker: () => unknown;
+      };
+      internals.spawnWorkerMetered = () => {
+         seen.push(metricsAreSuppressed());
+         return {};
+      };
+      await withoutMetrics(async () => {
+         expect(metricsAreSuppressed()).toBe(true);
+         internals.spawnWorker();
+         expect(metricsAreSuppressed()).toBe(true);
+      });
+      expect(seen).toEqual([false]);
    });
 });

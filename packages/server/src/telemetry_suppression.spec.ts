@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
    lazyCounter,
    lazyHistogram,
+   metricsAreSuppressed,
    resetInstrumentsForTesting,
+   withMetrics,
    withoutMetrics,
 } from "./telemetry";
 import {
@@ -45,6 +47,22 @@ describe("withoutMetrics", () => {
       expect(
          (await harness.collectHistogram("publisher_test_suppression_ms"))
             .count,
+      ).toBe(1);
+   });
+
+   it("withMetrics records inside a suppressed scope, and the scope resumes after it", async () => {
+      const seen: boolean[] = [];
+      await withoutMetrics(async () => {
+         withMetrics(() => {
+            seen.push(metricsAreSuppressed());
+            counter().add(1);
+         });
+         seen.push(metricsAreSuppressed());
+         counter().add(10);
+      });
+      expect(seen).toEqual([false, true]);
+      expect(
+         await harness.collectCounter("publisher_test_suppression_total"),
       ).toBe(1);
    });
 });
