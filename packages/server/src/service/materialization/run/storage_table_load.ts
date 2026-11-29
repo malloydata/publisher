@@ -37,9 +37,11 @@ import { runInternalSQL } from "../../duckdb_lockdown";
 import { escapeSQL, installAndLoadExtension } from "../../duckdb_session_setup";
 import {
    applyLoadSessionSettings,
+   CommitOutcomeUnknownError,
    createLocalDataPaths,
    inTransaction,
    isCatalogDestination,
+   type IsolatedSessionConnection,
    lockDownDestinationSession,
    pinSessionToUTC,
    withIsolatedSession,
@@ -209,7 +211,7 @@ async function withLoadSession<T>(
       uris: readonly string[];
       extensions?: string[];
    },
-   fn: (session: DuckDBConnection) => Promise<T>,
+   fn: (session: IsolatedSessionConnection) => Promise<T>,
 ): Promise<T> {
    const { destinationName, destinationConnection, schemaName, tableName } =
       params;
@@ -482,7 +484,7 @@ const COPY_SOURCE_ALIAS = "__copy_source";
  * which needs a Postgres catalog, so a spec drives it on a file catalog.
  */
 export async function writeTableAs(
-   session: DuckDBConnection,
+   session: IsolatedSessionConnection,
    params: {
       destinationName: string;
       schemaName: string;
@@ -607,10 +609,12 @@ export interface LoadRecord {
 }
 
 /** What a load reports: its counts, and whether it committed a snapshot. */
-interface LoadOutcome {
+export interface LoadOutcome {
    result: LoadResult;
    /** Present when the load committed: the snapshot its transaction read, a floor below its own snapshot for finding its record. */
    committedAfter?: number;
+   /** Present when the load committed nothing: the snapshot its transaction read, the floor of any file its flush writes. */
+   readAt?: number;
 }
 
 type LoadRefusalReason =
@@ -1534,6 +1538,23 @@ export class PostApplyError extends Error {
 /** A failure after the load's rows were committed, which the admin API must not report as a load that wrote nothing. */
 export class CommittedLoadError extends PostApplyError {}
 
+/**
+ * A load's flush of inlined rows failed, which may have written files whose
+ * reply was lost (DuckLake issue 1985 then deletes them). A post-apply 500
+ * unless the caller finds the files written above `fromSnapshot` missing.
+ */
+export class FlushOutcomeUnknownError extends PostApplyError {
+   constructor(
+      cause: unknown,
+      /** The snapshot the load read: the floor of every file its commit or flush wrote. */
+      readonly fromSnapshot: number,
+      /** What the load applied before its flush; `committedAfter` is absent for a load that changed nothing. */
+      readonly outcome: LoadOutcome,
+   ) {
+      super(cause);
+   }
+}
+
 const afterCommit = (error: unknown): never => {
    throw new CommittedLoadError(error);
 };
@@ -1690,7 +1711,8 @@ export async function mergeStorageTable(
             session,
             target,
             () => planAndApply(session, params, target, stage),
-            "Failed to roll back a table load; the load was not committed",
+            "Failed to roll back a table load",
+            (applied) => applied.committedAfter,
          );
          await flushInlinedRows(
             session,
@@ -1698,11 +1720,12 @@ export async function mergeStorageTable(
             schemaName,
             tableName,
          ).catch((error: unknown) => {
-            // A load that changed nothing committed nothing, so this is no failure after its commit.
-            if (outcome.committedAfter === undefined) {
-               throw new PostApplyError(error);
-            }
-            return afterCommit(error);
+            // A load that changed nothing committed nothing, but its flush may have written files.
+            throw new FlushOutcomeUnknownError(
+               error,
+               (outcome.committedAfter ?? outcome.readAt)!,
+               outcome,
+            );
          });
          return outcome;
       },
@@ -1714,20 +1737,143 @@ export async function mergeStorageTable(
  * load runs it, since the retry it answers may follow a load that committed
  * and failed before its own flush.
  */
-export async function flushStorageTable(params: {
+export async function flushCommittedLoad(params: {
    destinationName: string;
    destinationConnection: ApiConnection;
    schemaName: string;
    tableName: string;
+   /** Throws when the caller's exclusion on the table is gone; called before the flush writes. */
+   assertLockHeld: () => Promise<void>;
 }): Promise<void> {
    return withLoadSession({ ...params, purpose: "load", uris: [] }, (session) =>
-      flushInlinedRows(
-         session,
-         params.destinationName,
-         params.schemaName,
-         params.tableName,
-      ).catch(afterCommit),
+      params
+         .assertLockHeld()
+         .then(() =>
+            flushInlinedRows(
+               session,
+               params.destinationName,
+               params.schemaName,
+               params.tableName,
+            ),
+         )
+         .catch(afterCommit),
    );
+}
+
+/**
+ * Whether storage still holds every one of `paths`, by one `read_blob` of their
+ * sizes: a HEAD request per object, never a read of its bytes. A path that is
+ * not there is `"missing"`; a store that cannot say (a 403, a 5xx, a timeout)
+ * throws, since neither answer is then proven.
+ */
+export async function filesPresent(
+   session: DuckDBConnection,
+   paths: readonly string[],
+): Promise<"present" | "missing"> {
+   // A hung store otherwise holds the table lock for minutes (4 attempts of 30 s).
+   await session.runSQL("SET http_timeout = 10");
+   await session.runSQL("SET http_retries = 1");
+   try {
+      const sizes = rows(
+         await session.runSQL(
+            `SELECT size FROM read_blob([${quotedList(paths)}])`,
+         ),
+      );
+      // A local path that does not exist yields no row, where storage answers 404.
+      return sizes.length < paths.length ? "missing" : "present";
+   } catch (error) {
+      if (error instanceof Error && readerFault(error, paths) === "missing") {
+         return "missing";
+      }
+      throw error;
+   } finally {
+      // The session is discarded next, so a failed reset must not hide the check's own answer.
+      await session.runSQL("RESET http_timeout").catch(() => undefined);
+      await session.runSQL("RESET http_retries").catch(() => undefined);
+   }
+}
+
+/**
+ * `filesPresent` for files named by their catalog metadata path, which is
+ * relative to the data path or absolute: they are resolved against the table's
+ * live files (`ducklake_list_files`, data and delete columns only; its other
+ * columns carry encryption keys), matching the whole path or its tail after a `/`.
+ */
+export async function checkTableFiles(
+   session: DuckDBConnection,
+   params: {
+      destinationName: string;
+      schemaName: string;
+      tableName: string;
+      files: readonly { path: string }[];
+   },
+): Promise<"present" | "missing"> {
+   const wanted = params.files.map((file) => `('${escapeSQL(file.path)}')`);
+   const resolved = rows(
+      await session.runSQL(
+         `SELECT v.w AS w, l.p AS p FROM (VALUES ${wanted.join(", ")}) v(w) LEFT JOIN ` +
+            `(SELECT DISTINCT unnest([data_file, delete_file]) AS p FROM ` +
+            `ducklake_list_files('${escapeSQL(params.destinationName)}', '${escapeSQL(params.tableName)}', schema => '${escapeSQL(params.schemaName)}')) l ` +
+            `ON l.p IS NOT NULL AND (l.p = v.w OR ends_with(l.p, '/' || v.w))`,
+      ),
+   );
+   // A path that resolves to no live file is no proof either way, so the check cannot be made.
+   const unresolved = [
+      ...new Set(resolved.filter((row) => row.p == null).map((r) => r.w)),
+   ];
+   if (unresolved.length > 0) {
+      throw new Error(
+         `Could not resolve ${unresolved.length} of the committed files to a live file of the table: ${unresolved.join(", ")}`,
+      );
+   }
+   return filesPresent(session, [...new Set(resolved.map((r) => String(r.p)))]);
+}
+
+/**
+ * Whether the files a commit wrote (as `readFilesSince` lists them) are all in
+ * storage, checked in a fresh load session since the one that committed is gone.
+ * A check that cannot be made is a failure after a commit.
+ */
+export async function checkFilesPresent(params: {
+   destinationName: string;
+   destinationConnection: ApiConnection;
+   schemaName: string;
+   tableName: string;
+   files: readonly { path: string }[];
+}): Promise<"present" | "missing"> {
+   if (params.files.length === 0) return "present";
+   return withLoadSession({ ...params, purpose: "load", uris: [] }, (session) =>
+      checkTableFiles(session, params).catch(afterCommit),
+   );
+}
+
+/** The name DuckLake gives every data and delete file it writes. */
+const DUCKLAKE_FILE = /(?:^|\/)ducklake-[0-9a-f-]+(?:-delete)?\.parquet$/;
+
+/**
+ * A read of the table that found one of its own files gone from storage: a
+ * missing DuckLake-named file the request's `objects` do not name (those are
+ * 422s, read once into the stage). A 404 that names no such file, and a failed
+ * COMMIT whatever its cause says, are not. The table is then broken until it is
+ * rebuilt.
+ */
+export function tableFileMissing(
+   error: unknown,
+   objects: readonly string[],
+): boolean {
+   if (
+      !(error instanceof Error) ||
+      error instanceof CommitOutcomeUnknownError
+   ) {
+      return false;
+   }
+   const said = error.message.split(ECHOED_SQL)[0];
+   if (objects.some((uri) => said.includes(uri))) return false;
+   // DuckDB quotes a path with double quotes locally and single quotes over HTTP.
+   const named = [...said.matchAll(/(["'])([^"']+\.parquet)\1/g)]
+      .map((m) => m[2])
+      .filter((path) => DUCKLAKE_FILE.test(path));
+   return named.length > 0 && readerFault(error, named) === "missing";
 }
 
 /** Defense in depth: DuckDB's NOT NULL refusal as the load's own, should a NULL get past the staged-row check. */
@@ -1834,7 +1980,13 @@ async function planAndApply(
          ),
       };
    }
-   return { result };
+   const [snapshot] = rows(
+      await runInternalSQL(
+         session,
+         `SELECT id FROM ${q(params.destinationName)}.current_snapshot()`,
+      ),
+   );
+   return { result, readAt: Number(snapshot.id) };
 }
 
 /**

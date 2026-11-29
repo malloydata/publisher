@@ -22,7 +22,10 @@ import { redactPgSecrets } from "../../pg_helpers";
 import { errMessage } from "../../utils";
 import { runInternalSQL } from "../duckdb_lockdown";
 import { runSQLRows } from "../duckdb_session_setup";
-import { pgDatabaseTarget } from "../postgres_conninfo";
+import {
+   connectionStringWithoutApplicationName,
+   pgDatabaseTarget,
+} from "../postgres_conninfo";
 import { quoteIdentifier } from "../quoting";
 import {
    metadataCatalogRef,
@@ -48,7 +51,11 @@ export function catalogKey(
    if (!pg) return undefined;
    const connectionString = pg.connectionString?.trim();
    if (connectionString) {
-      return pgDatabaseTarget(connectionString) ?? connectionString;
+      // A session's application_name tag must not make one catalog two.
+      return (
+         pgDatabaseTarget(connectionString) ??
+         connectionStringWithoutApplicationName(connectionString)
+      );
    }
    if (!pg.databaseName) return undefined;
    return `${(pg.host ?? "localhost").toLowerCase()}:${pg.port ?? 5432}/${pg.databaseName}`;
