@@ -284,9 +284,14 @@ function sqlRunFailure(
  * the caller's statement as sent when Postgres rejects the wrapped form as a
  * syntax error (SQLSTATE 42601). That catches a statement the first-keyword
  * check lets through but a subquery cannot hold, such as a WITH whose main
- * statement writes. A syntax error is raised before anything runs, so the
- * statement still runs once. A caller's own syntax error fails both times, and
- * the second error is the one about the caller's text.
+ * statement writes. A caller's own syntax error fails both times, and the
+ * second error is the one about the caller's text.
+ *
+ * The statement still runs once: only a rejection of the wrapped text itself
+ * falls back, and Postgres raises that before anything runs. Such an error
+ * carries `position`, its offset in the text. A syntax error that dynamic SQL
+ * (a function's EXECUTE) raises while the statement runs has no `position`,
+ * only `internalPosition`, and by then the statement has run, so it is thrown.
  */
 async function runWrappedOrAsSent<T>(
    wrapped: string,
@@ -297,7 +302,9 @@ async function runWrappedOrAsSent<T>(
    try {
       return await run(wrapped);
    } catch (error) {
-      if ((error as { code?: unknown } | null)?.code !== "42601") throw error;
+      const rejected = error as { code?: unknown; position?: unknown } | null;
+      if (rejected?.code !== "42601" || rejected.position === undefined)
+         throw error;
       return run(asSent);
    }
 }

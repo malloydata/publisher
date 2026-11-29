@@ -166,6 +166,29 @@ describe.skipIf(!url)("raw SQL on a Postgres connection", () => {
       }
    });
 
+   it("runs a statement once when dynamic SQL inside it is a syntax error", async () => {
+      // The function bumps the sequence, then its EXECUTE raises 42601 while
+      // the statement runs. That is not a rejection of the statement's text,
+      // so it must not be run again as sent.
+      const suffix = Math.random().toString(36).slice(2, 8);
+      const seq = `raw_sql_seq_${suffix}`;
+      const fn = `raw_sql_fn_${suffix}`;
+      expect((await run(`CREATE SEQUENCE ${seq}`)).status).toBe(200);
+      expect(
+         (
+            await run(
+               `CREATE FUNCTION ${fn}() RETURNS int LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('${seq}'); EXECUTE 'SELEC 1'; RETURN 1; END $$`,
+            )
+         ).status,
+      ).toBe(200);
+      const out = await run(`SELECT ${fn}() AS v`);
+      expect(out.status).toBeGreaterThanOrEqual(400);
+      const read = await run(`SELECT last_value FROM ${seq}`);
+      expect(read.rows).toEqual([{ last_value: 1 }]);
+      expect((await run(`DROP FUNCTION ${fn}()`)).status).toBe(200);
+      expect((await run(`DROP SEQUENCE ${seq}`)).status).toBe(200);
+   });
+
    it("answers a caller's own syntax error as a 4xx naming their text", async () => {
       const out = await run(`SELEC 8 AS v`);
       expect(out.status).toBeGreaterThanOrEqual(400);
