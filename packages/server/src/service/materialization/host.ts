@@ -149,7 +149,10 @@ interface MaterializationPackage extends BuildPlanPackage {
     * it read of the warehouse, before the run's manifest binds (see
     * Package.replanWhereRunPlans). Nothing when they agree.
     */
-   replanWhereRunPlans?(planned: ReadonlySet<string>): Promise<boolean>;
+   replanWhereRunPlans?(
+      planned: ReadonlySet<string>,
+      options?: { isStale?: () => boolean },
+   ): Promise<boolean>;
    /**
     * The physical names of the database tables this copy is bound to now,
     * as the bind wrote them (possibly quoted): a caller's drop refuses any of

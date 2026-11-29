@@ -10,12 +10,15 @@
  * still refuses it, so the table is served only once that plan is derived
  * again. These pin which refusals a run's plan contradicts, that the plan
  * derived again binds the run's table under every usual check, and that a
- * failed re-derivation leaves the plan in force. The load-to-query path is
+ * failed re-derivation, or one of files the package does not serve, leaves
+ * the plan in force. Driven through the real `Package.replanWhereRunPlans`
+ * over a facade with fake models; the load-to-query path, through a run, is
  * in run/target_container_load.spec.ts.
  */
 
 import { describe, expect, it } from "bun:test";
 import type { Model } from "../model";
+import { Package } from "../package";
 import { PackageMaterialization } from "./package_materialization";
 import type { BuildPlan, RefusedSource } from "./domain/types";
 import {
@@ -107,23 +110,32 @@ async function facade(plan: BuildPlan) {
    return m;
 }
 
-/** What `Package.replanWhereRunPlans` does, with `derive` as the worker. */
+/**
+ * The real `Package.replanWhereRunPlans` over the facade `m`, its load-pool
+ * derivation replaced by `derive`, counted.
+ */
 async function replan(
    m: PackageMaterialization,
    planned: ReadonlySet<string>,
    derive: () => Promise<ReturnType<typeof okWorkerPlan>>,
+   options: { isStale?: () => boolean } = {},
 ): Promise<{ derived: number; result: boolean }> {
    let derived = 0;
-   if (m.refusalsPlannedBy(planned).length === 0) {
-      return { derived, result: false };
-   }
-   m.markBuildPlanStale();
-   const result = await m.refreshBuildPlan(
-      async () => {
-         derived++;
-         return derive();
-      },
-      { keepOnFailure: true },
+   const host = {
+      mz: m,
+      environmentName: "e",
+      packageName: "pkg",
+      getVersionId: () => undefined,
+      refreshBuildPlan: (opts: Parameters<Package["refreshBuildPlan"]>[0]) =>
+         m.refreshBuildPlan(async () => {
+            derived++;
+            return derive();
+         }, opts),
+   };
+   const result = await Package.prototype.replanWhereRunPlans.call(
+      host as unknown as Package,
+      planned,
+      options,
    );
    return { derived, result };
 }
@@ -193,6 +205,21 @@ describe("a run's plan that plans what the package's plan refused", () => {
       );
       m.bind({ database: RUN_ENTRY });
       expect(m.getBuildManifestEntries()?.[ADDRESS]).toBeUndefined();
+   });
+
+   it("keeps the plan in force when the package serves an older model than its files", async () => {
+      const plan = refusingPlan("container_not_found");
+      const m = await facade(plan);
+      const { derived, result } = await replan(
+         m,
+         new Set([X]),
+         async () => okWorkerPlan(plannedOutcome()),
+         { isStale: () => true },
+      );
+      // Derived, but not this package's plan: refused, and the plan stays.
+      expect([derived, result]).toEqual([1, false]);
+      expect(m.isBuildPlanUnavailable()).toBe(false);
+      expect(m.getBuildPlan()).toBe(plan);
    });
 
    it("keeps the plan in force when the re-derivation fails", async () => {

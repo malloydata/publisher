@@ -1779,7 +1779,13 @@ export class MaterializationService {
       target: RunTarget,
    ): Promise<void> {
       try {
-         await target.pkg.replanWhereRunPlans?.(target.plannedSourceIDs);
+         // A plan derived from files the package's last reload refused is
+         // not the package's, as for a connection edit's re-derivation.
+         await target.pkg.replanWhereRunPlans?.(target.plannedSourceIDs, {
+            isStale: () =>
+               target.versionId === undefined &&
+               target.environment.getRefusedReloads().has(run.packageName),
+         });
       } catch (err) {
          logger.warn(
             "Could not re-derive the build plan for the sources a run built that it refused",

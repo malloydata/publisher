@@ -2570,10 +2570,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * applies. Nothing when the two agree, so a run whose plan matches this
     * one costs nothing, and never loops: the plan derived again reads the
     * warehouse as the run's did. A failed re-derivation keeps the plan in
-    * force. Resolves true when it re-derived the plan.
+    * force, and so does one `isStale` says is not this package's (its
+    * files changed and its last reload refused them), as a connection
+    * edit's re-derivation does. Resolves true when it re-derived the plan.
     */
    public async replanWhereRunPlans(
       planned: ReadonlySet<string>,
+      options: { isStale?: () => boolean } = {},
    ): Promise<boolean> {
       const contradicted = this.mz.refusalsPlannedBy(planned);
       if (contradicted.length === 0) return false;
@@ -2589,7 +2592,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          },
       );
       this.mz.markBuildPlanStale();
-      return this.refreshBuildPlan({ keepOnFailure: true });
+      return this.refreshBuildPlan({ keepOnFailure: true, ...options });
    }
 
    /** See {@link PackageMaterialization.whenBuildPlanCurrent}. */
