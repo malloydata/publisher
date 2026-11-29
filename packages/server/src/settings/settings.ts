@@ -19,7 +19,11 @@ import {
    type Setting,
 } from "./setting";
 import { BooleanType, ListType, Mismatch } from "./types";
-import { RETIRED_SETTINGS, retiredSettingWarning } from "./registry/retired";
+import {
+   RETIRED_SETTINGS,
+   retiredSettingWarning,
+   type RetiredSetting,
+} from "./registry/retired";
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
@@ -291,17 +295,24 @@ export function namesOf(entry: RegisteredSetting): {
 
 /**
  * The flags that take the argument after them as their value: every flag but
- * a boolean's, which is a switch. create-malloy-package keeps a copy of this
- * list to tell which --host a start script hands the server.
+ * a boolean's, which is a switch, and each retired flag that took a value,
+ * which still consumes the argument after it (see readFlags).
+ * create-malloy-package keeps a copy of this list to tell which --host a start
+ * script hands the server.
  */
 export function flagsTakingAValue(
    registry: readonly RegisteredSetting[] = REGISTRY,
 ): string[] {
-   return registry.flatMap((entry) =>
-      entry.type instanceof BooleanType
-         ? []
-         : namesOf(entry).flags.map((flag) => flag.name),
-   );
+   return [
+      ...registry.flatMap((entry) =>
+         entry.type instanceof BooleanType
+            ? []
+            : namesOf(entry).flags.map((flag) => flag.name),
+      ),
+      ...RETIRED_SETTINGS.filter((retired) => retired.takesValue).flatMap(
+         (retired) => retired.flags,
+      ),
+   ];
 }
 
 /** Reads one startup's sources into a {@link Settings}. */
@@ -319,6 +330,13 @@ class Loader {
    private readonly deprecated = new Set<string>();
    private readonly unknownFlags: string[] = [];
    private readonly flagsWithoutValue: string[] = [];
+   /** Each retired flag given with a value (or as a switch), as written. */
+   private readonly retiredFlags: Array<{
+      retired: RetiredSetting;
+      name: string;
+   }> = [];
+   /** A value flag that took a known flag's name as its value. */
+   private readonly flagsAsValues: Array<{ name: string; value: string }> = [];
    private readonly valuesAfterSwitches: Array<{
       name: string;
       flag: FlagName;
@@ -406,6 +424,26 @@ class Loader {
       return namesOf(entry).file;
    }
 
+   /** Whether `arg` names a flag this server reads, or one it retired. */
+   private isFlagName(arg: string): boolean {
+      return (
+         this.byFlag.has(arg) ||
+         RETIRED_SETTINGS.some((r) => r.flags.some(namesFlag(arg)))
+      );
+   }
+
+   /**
+    * The argument after a value flag at `i`, consumed by one rule for every
+    * value flag, live or retired: taken when it is not empty. Noted when it is
+    * itself a flag's name, which the flag takes as its value all the same.
+    */
+   private valueAfter(name: string, i: number): string | undefined {
+      const next = this.argv[i + 1];
+      if (!next) return undefined;
+      if (this.isFlagName(next)) this.flagsAsValues.push({ name, value: next });
+      return next;
+   }
+
    /**
     * An exact flag name; a switch alone; any other flag with the next argument
     * as its value when there is one. A flag it does not know, and a flag with
@@ -420,21 +458,11 @@ class Loader {
             const retired = RETIRED_SETTINGS.find((r) =>
                r.flags.some(namesFlag(name)),
             );
-            // A retired flag that took a value takes it still, so the value
-            // is not read as an argument of its own; `flag=value` carries it.
-            if (
-               retired?.takesValue &&
-               !name.includes("=") &&
-               this.argv[i + 1] !== undefined
-            ) {
-               i++;
+            if (retired) {
+               if (this.readRetiredFlag(retired, name, i)) i++;
+               continue;
             }
-            if (
-               name.startsWith("-") &&
-               name !== "--help" &&
-               name !== "-h" &&
-               !retired
-            ) {
+            if (name.startsWith("-") && name !== "--help" && name !== "-h") {
                this.unknownFlags.push(name);
             }
             continue;
@@ -446,7 +474,7 @@ class Loader {
             if (next !== undefined && readsAsBoolean(flag.entry, next)) {
                this.valuesAfterSwitches.push({ name, flag, next });
             }
-         } else if (this.argv[i + 1]) {
+         } else if (this.valueAfter(name, i) !== undefined) {
             raw = this.argv[i + 1];
             i++;
          } else {
@@ -457,6 +485,38 @@ class Loader {
          hits.push({ kind: "flag", name, raw, old: flag.old, today: false });
          this.flags.set(flag.entry.key, hits);
       }
+   }
+
+   /**
+    * A retired flag at `i`. One that took a value takes it still, by the rule
+    * every value flag follows, so the value is not read as an argument of its
+    * own; `flag=value` carries it. It is set, and warned about as ignored,
+    * when it is a switch or its value is not blank, as a blank variable is
+    * unset. Returns whether it consumed the next argument.
+    */
+   private readRetiredFlag(
+      retired: RetiredSetting,
+      name: string,
+      i: number,
+   ): boolean {
+      if (!retired.takesValue) {
+         this.retiredFlags.push({ retired, name });
+         return false;
+      }
+      const joined = name.indexOf("=");
+      if (joined !== -1) {
+         if (name.slice(joined + 1).trim() !== "") {
+            this.retiredFlags.push({ retired, name });
+         }
+         return false;
+      }
+      const value = this.valueAfter(name, i);
+      if (value === undefined) {
+         this.flagsWithoutValue.push(name);
+         return false;
+      }
+      if (value.trim() !== "") this.retiredFlags.push({ retired, name });
+      return true;
    }
 
    private warnAboutFlags(): void {
@@ -472,6 +532,11 @@ class Loader {
       for (const name of this.flagsWithoutValue) {
          this.warnings.push({
             message: `${name} has no value after it, so it is ignored.`,
+         });
+      }
+      for (const { name, value } of this.flagsAsValues) {
+         this.warnings.push({
+            message: `${name} took '${value}' as its value, so ${value} is not read as a flag. If ${name} was meant to have a value of its own, write it after ${name}.`,
          });
       }
       for (const { name, flag, next } of this.valuesAfterSwitches) {
@@ -499,6 +564,17 @@ class Loader {
     * than dropped in silence.
     */
    private warnAboutRetired(): void {
+      // Unset as for every setting: null, or a blank string. A block or a
+      // list is set when anything in it is, so the example config's block of
+      // null leaves, `{}` and `[]` are not.
+      const isSet = (value: unknown): boolean => {
+         if (value === undefined || value === null) return false;
+         if (typeof value === "string") return value.trim() !== "";
+         if (typeof value === "object") {
+            return Object.values(value).some(isSet);
+         }
+         return true;
+      };
       const fileHas = (key: string): boolean => {
          let node: unknown = this.file;
          for (const part of key.split(".")) {
@@ -507,14 +583,14 @@ class Loader {
             }
             node = (node as Record<string, unknown>)[part];
          }
-         return true;
+         return isSet(node);
       };
       for (const retired of RETIRED_SETTINGS) {
          const names = [
-            ...retired.env.filter((name) => this.env[name] !== undefined),
-            ...this.argv.filter((arg) =>
-               retired.flags.some((flag) => namesFlag(arg)(flag)),
-            ),
+            ...retired.env.filter((name) => isSet(this.env[name])),
+            ...this.retiredFlags
+               .filter((hit) => hit.retired === retired)
+               .map((hit) => hit.name),
             ...(fileHas(retired.file)
                ? [
                     `"${retired.file}" in ${this.configPath ?? PUBLISHER_CONFIG_NAME}`,

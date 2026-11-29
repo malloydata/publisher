@@ -40,7 +40,6 @@ import {
    isMcpIncludeHiddenFilesAndSources,
    isPackageInlineFieldsEnabled,
    isPublisherConfigFrozen,
-   isVersioningEnabled,
    schemaEmbeddingEnabled,
 } from "../config";
 import { parseFrameAncestors } from "../frame_ancestors";
@@ -80,7 +79,6 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    rateLimit: () => settings.get("rateLimit"),
    frameAncestors: () => parseFrameAncestors(settings.get("frameAncestors")),
    callerHeader: () => callerHeaderName(),
-   packageVersioning: () => isVersioningEnabled(),
    versionPromotion: () => getVersionPromotionMode(),
    packageInlineFields: () => isPackageInlineFieldsEnabled(),
    modelPage: () => getModelPageMode(),
@@ -176,8 +174,6 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       getMaterializationSchedulerConfig() !== null,
    "materialization.schedulerIntervalMs": () =>
       getMaterializationSchedulerConfig()?.tickIntervalMs,
-   "materialization.schedulerMaxFiresPerTick": () =>
-      getMaterializationSchedulerConfig()?.maxFiresPerTick,
 
    "allow.proxyConnections": () => settings.get("allow.proxyConnections"),
    "allow.duckdbSetupSql": () => isDuckdbSetupSqlAllowed(),
@@ -197,9 +193,6 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "logging.level": () => settings.get("logging.level"),
    "logging.responseBodiesEnabled": () =>
       settings.get("logging.responseBodiesEnabled"),
-   "workloadLog.store": () => settings.get("workloadLog.store"),
-   "workloadLog.retentionDays": () => settings.get("workloadLog.retentionDays"),
-   "workloadLog.maxRows": () => settings.get("workloadLog.maxRows"),
    "shutdown.drainDurationSeconds": () =>
       settings.get("shutdown.drainDurationSeconds"),
    "shutdown.gracefulCloseTimeoutSeconds": () =>
@@ -241,9 +234,6 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       getRetrievalConfig(context.serverRoot)?.embedding?.queryPrefix ?? "",
    "retrieval.embedding.documentPrefix": (context) =>
       getRetrievalConfig(context.serverRoot)?.embedding?.documentPrefix ?? "",
-   // Retired: the one effect left is that a set preset is ignored, with a warning.
-   "retrieval.egress.preset": (context) =>
-      inForce(context, () => loadedRetrievalConfig()?.egressIgnored === true),
    "retrieval.dimensionValues.enabled": (context) =>
       inForce(context, () => getDimensionValueSettings().enabled),
    "retrieval.dimensionValues.givens": (context) =>

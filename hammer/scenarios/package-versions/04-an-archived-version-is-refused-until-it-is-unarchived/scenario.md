@@ -17,7 +17,6 @@ service. The package's latest cannot be archived: move latest first.
 
 ## Publisher
 
-- PUBLISHER_PACKAGE_VERSIONING: on
 
 ## Model anchor/anchor.malloy
 

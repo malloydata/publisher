@@ -17,11 +17,9 @@ is no opt-out.
 
 `alpha` and `beta` both declare `name="coe_dup" storage=lake` — the collision.
 
-Package versioning is off: `## Republish` re-publishes in place (`POST /packages` with no location), which a versioned package refuses with `PACKAGE_IS_VERSIONED`. This scenario is about the collision gate, not versions.
 
 ## Publisher
 
-- PUBLISHER_PACKAGE_VERSIONING: off
 
 ## Data orders_pg.coe_orders
 

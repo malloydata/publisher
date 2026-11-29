@@ -17,7 +17,6 @@ placement, and other content under a published version is still refused.
 
 ## Publisher
 
-- PUBLISHER_PACKAGE_VERSIONING: on
 
 ## Model anchor/anchor.malloy
 
