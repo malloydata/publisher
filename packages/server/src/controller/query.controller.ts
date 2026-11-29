@@ -47,6 +47,15 @@ export interface QueryRequest {
  * {@link REST_QUERY_OPTIONS} (the bypass header honored, the slot held by the
  * route's middleware, REST's 404 wording) and shapes the `QueryResult`.
  */
+/** `path` with its `servedBy.tableSql` left out: a compact response carries no SQL. */
+function pathWithoutTableSql<P extends { servedBy: { tableSql?: string } }>(
+   path: P,
+): P {
+   if (path.servedBy.tableSql === undefined) return path;
+   const { tableSql: _sql, ...servedBy } = path.servedBy;
+   return { ...path, servedBy };
+}
+
 export class QueryController {
    constructor(private readonly queryUseCase: QueryUseCase) {}
 
@@ -102,8 +111,17 @@ export class QueryController {
                // a declined transform both read `null`, like a live query. See the
                // field's description in `api-doc.yaml`.
                servedFrom,
-               // What answered and why, every tier included (D1).
-               ...(path ? { path } : {}),
+               // What answered and why, every tier included (D1). A compact
+               // response stays SQL-free, as it always was: the SQL that read
+               // the table rides only beside the full response's own `sql`.
+               ...(path
+                  ? {
+                       path:
+                          request.compactJson === true
+                             ? pathWithoutTableSql(path)
+                             : path,
+                    }
+                  : {}),
                executionTimeMs,
                queryCostBytes,
             }) as ApiQuery,

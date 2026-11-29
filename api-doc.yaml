@@ -9507,8 +9507,11 @@ components:
           description: >-
             The SQL that reads the table that answered, in every mode. Under
             simulated materialization it is what would have run, since the
-            table does not exist and the rows came from live. Absent when
-            `kind` is `live`, or when the SQL could not be prepared.
+            table does not exist and the rows came from live. Given only in
+            the full response, beside the result's own `sql`: a
+            `compactJson` response carries no SQL, so it leaves this out.
+            Absent too when `kind` is `live`, or when the SQL could not be
+            prepared.
         measuredOn:
           type: string
           enum: [table, live]

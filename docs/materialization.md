@@ -2054,13 +2054,14 @@ report. `servedFrom` stays the routed answer's, so it names the tier that would 
 
 | Where | What says it is simulated |
 | --- | --- |
-| The path report | `path.servedBy.mode: "simulated"`, `measuredOn: "live"`, and `tableSql`, the SQL that would have read the table |
+| The path report | `path.servedBy.mode: "simulated"`, `measuredOn: "live"`, and, in the full response only, `tableSql`, the SQL that would have read the table |
 | The materialization summary, `/status` digest and status entry | `mode: "simulated"`; each item's `table` and `builtAt` facts are `predicted` |
 | The access record | `mode: "simulated"` and `path.servedBy.mode`/`measuredOn` (never the SQL) |
 | The workload log | the record as above; its `served_from` column is null, so a simulated answer is never counted as a stored hit |
 | Query metrics | `malloy.materialization.mode: simulated` and `malloy.model.query.measured_on: live`, with no `served_from`, so a dashboard of stored hits never counts one |
 
-`path.servedBy.tableSql` and `measuredOn` are given in every mode: on a server that builds, a stored
+`path.servedBy.tableSql` and `measuredOn` are given in every mode, `tableSql` only in the full
+response, beside the result's own `sql` (a `compactJson` response stays SQL-free): on a server that builds, a stored
 answer is `measuredOn: "table"` and one that fell back to live `measuredOn: "live"`. A latency or cost
 measured on `live` is never the table's.
 
