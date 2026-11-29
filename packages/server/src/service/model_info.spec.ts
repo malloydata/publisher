@@ -170,6 +170,24 @@ describe("a parameter with a computed default", () => {
       }
    });
 
+   it("a negated number is named as one, never told to write the value itself", async () => {
+      const compiled = await compile(
+         `##! experimental.parameters\n${SOURCE}\nsource: q(p::number is -1.5) is s -> { group_by: v }\n`,
+      );
+      let thrown: unknown;
+      try {
+         modelInfoOf(compiled);
+      } catch (err) {
+         thrown = err;
+      }
+      expect(thrown).toBeInstanceOf(ModelCompilationError);
+      const message = (thrown as Error).message;
+      expect(message).toContain(
+         "Parameter 'p' of source 'q' has the default -1.5, a negated number",
+      );
+      expect(message).not.toContain("write the value itself");
+   });
+
    it("a literal default is described as before", async () => {
       const compiled = await compile(
          `##! experimental.parameters\n${SOURCE}\nsource: q(p::string is 'acme') is s -> { group_by: v }\n`,
