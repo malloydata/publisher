@@ -17,6 +17,7 @@ import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "bun:test";
 import {
    answerKeepsGates,
+   DEPLOYED_GATE_SWITCHES,
    GATE_KINDS,
    GATE_LEGS,
    GATE_SWITCH_KEYS,
@@ -24,10 +25,13 @@ import {
    type GatedTable,
    type GateSwitches,
    legMayPassGate,
+   SERVING_GATE_CONTEXT,
    type TableRead,
    tableKeepsGates,
 } from "./gate_policy";
 import {
+   FROZEN_DEPLOYED_LEG_ROWS,
+   FROZEN_DEPLOYED_TABLE_ROWS,
    FROZEN_LEG_ROWS,
    GATE_READS,
    switchesLabel as s,
@@ -206,6 +210,47 @@ describe("the gate policy, frozen until the security review (plan question 14)",
             databaseReadsKeepGates: true,
          }),
       ).toBe(true);
+   });
+});
+
+// The full lists are about to shrink to the rows at the one position every
+// deployment reads. Before they do, this proves the shrunk lists are exactly
+// the full lists' slice at that position, row for row and in order, so the
+// shrink adds, drops and rewords no reachable row.
+describe("the frozen rows at the deployed position", () => {
+   const TABLE_POSITION = " mz=1 gs=0";
+   const LEG_POSITION = " mz=1 gs=0 g3=1";
+
+   it("is the one position every caller passes", () => {
+      expect(` ${s(DEPLOYED_GATE_SWITCHES)}`).toBe(TABLE_POSITION);
+      expect(SERVING_GATE_CONTEXT.databaseReadsKeepGates).toBe(true);
+   });
+
+   it("keeps exactly the full table rows' slice at that position, in order", () => {
+      expect(FROZEN_DEPLOYED_TABLE_ROWS).toEqual(
+         FROZEN_TABLE_ROWS.filter((r) => r.endsWith(TABLE_POSITION)),
+      );
+      expect(FROZEN_DEPLOYED_TABLE_ROWS).toHaveLength(128);
+   });
+
+   it("keeps exactly the full leg rows' slice at that position, in order", () => {
+      expect(FROZEN_DEPLOYED_LEG_ROWS).toEqual(
+         FROZEN_LEG_ROWS.filter((r) => r.endsWith(LEG_POSITION)),
+      );
+      expect(FROZEN_DEPLOYED_LEG_ROWS).toHaveLength(18);
+   });
+
+   it("is what the policy answers at that position", () => {
+      expect(
+         tableRows()
+            .filter((r) => r.endsWith(TABLE_POSITION))
+            .sort(),
+      ).toEqual([...FROZEN_DEPLOYED_TABLE_ROWS].sort());
+      expect(
+         legRows()
+            .filter((r) => r.endsWith(LEG_POSITION))
+            .sort(),
+      ).toEqual([...FROZEN_DEPLOYED_LEG_ROWS].sort());
    });
 });
 
