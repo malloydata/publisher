@@ -20,7 +20,11 @@ import {
    type Capabilities,
    type DialectName,
 } from "./dialect";
-import { EVIDENCE, SAFE_VALUES, type Evidence } from "./dialect_evidence";
+import {
+   EVIDENCE,
+   SAFE_VALUES,
+   type Evidence,
+} from "../../../test_helpers/dialect_evidence";
 
 const SERVER_DIR = path.resolve(__dirname, "../../../..");
 const DOCS = path.resolve(SERVER_DIR, "../../docs/materialization.md");

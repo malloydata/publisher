@@ -19,7 +19,10 @@
  * Data only.
  */
 
-import type { Capabilities, DialectName } from "./dialect";
+import type {
+   Capabilities,
+   DialectName,
+} from "../service/materialization/domain/dialect";
 
 /** What backs one capability cell. */
 export type Evidence =
@@ -38,7 +41,6 @@ export const SAFE_VALUES: Readonly<Capabilities> = Object.freeze({
    mergeGatedByServerVersion: false,
    pairDelta: false,
    transactionalSwap: false,
-   dependencyGuard: false,
    relationProbe: false,
    tableOwnership: false,
    needsQualifiedTable: false,
@@ -160,9 +162,6 @@ export const EVIDENCE: Readonly<
       ),
       transactionalSwap: pg(
          "transactionalSwap: the swap's drop and rename roll back together",
-      ),
-      dependencyGuard: pg(
-         "dependencyGuard: a view's dependency on its table is read from the catalog",
       ),
       relationProbe: pg(
          "relationProbe: a table's comment reads back through the relation probe",

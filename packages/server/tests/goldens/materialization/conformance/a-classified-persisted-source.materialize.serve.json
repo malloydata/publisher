@@ -113,7 +113,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "38ce5f3db9c65fb2c67e1dd4e7e5d6d52666932eabcb5ddc9b2ad503b52cfeeb",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"lake\".\"pkg__m__classified__pa936519d\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:50ccfb7771c3cb82",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -193,7 +193,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "38ce5f3db9c65fb2c67e1dd4e7e5d6d52666932eabcb5ddc9b2ad503b52cfeeb",
-          "tableSql": "SELECT \n   CAST(base.\"customer_id\" AS HUGEINT) as \"customer_id\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"lake\".\"pkg__m__classified__pa936519d\" as base\nGROUP BY 1\nORDER BY 1 ASC NULLS LAST\n",
+          "tableSql": "sha256:d7ec0d39a7b27122",
           "tier": "storage",
           "via": "served_copy"
         },

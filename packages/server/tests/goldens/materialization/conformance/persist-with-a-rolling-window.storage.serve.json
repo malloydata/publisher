@@ -98,7 +98,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "107d1dd8522aeeba7588cf8afc6b8843d802c6e5edde9a26b5176861e3394e7e",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"recent_body\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:a572b29ea48f9533",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -183,7 +183,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "b8e1660417d152c47e6402d43cac5b3445a682feaa4410edbedb9791919eaee3",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"recent_read\" as base\nWHERE base.\"created_at\">=((LOCALTIMESTAMP - INTERVAL (3650) day))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:5692d1c20ec20d9f",
           "tier": "storage",
           "via": "served_copy"
         },

@@ -2,12 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Where a materialized table's marks are read, and a leftover view dropped:
- * the source's own connection for a database table, or a session attached
- * read-write to its storage destination for a stored one. Used by the
- * ownership check and mark (table_ownership.ts), the drop's guards
- * (reclaimer.ts) and the leftover `name=` view cleanup
- * (leftover_name_views.ts). Each call opens and closes its own destination
+ * Where a materialized table's marks are read: the source's own connection
+ * for a database table, or a session attached read-write to its storage
+ * destination for a stored one. Used by the ownership check and mark
+ * (table_ownership.ts) and the drop's guards (reclaimer.ts). Each call
+ * opens and closes its own destination
  * session; a database site runs on the connection it is given.
  */
 

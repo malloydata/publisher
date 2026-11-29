@@ -40,7 +40,7 @@ import {
 } from "../domain/admission";
 import type { Binding, Snapshot } from "../domain/binding";
 import type { ColumnContract } from "../domain/column_contract";
-import type { GateSwitches, TableRead } from "../domain/gate_policy";
+import type { TableRead } from "../domain/gate_policy";
 import { LegDecline } from "../domain/leg_decline";
 import {
    gateColumnsExactOf,
@@ -107,7 +107,6 @@ export class ReadAdmission {
 
    constructor(
       private readonly query: QueryFacts,
-      private readonly switches: GateSwitches,
       /** The bind the query was pinned to (its serving snapshot). */
       private readonly bind?: object,
       private readonly collation: CollationLookup = collationLookup,
@@ -117,7 +116,7 @@ export class ReadAdmission {
 
    /** Whether `leg` may be tried past an entry-point gate at all. */
    mayAttempt(leg: LegKind): boolean {
-      return mayAttempt(leg, this.switches);
+      return mayAttempt(leg);
    }
 
    /**
@@ -174,7 +173,7 @@ export class ReadAdmission {
          probes: g.probes,
       };
       for (;;) {
-         const verdict = admitRead(leg, g.tables, facts, this.switches);
+         const verdict = admitRead(leg, g.tables, facts);
          if (verdict.admit !== "needs_probe") {
             return {
                verdict,

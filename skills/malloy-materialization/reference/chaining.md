@@ -55,7 +55,7 @@ A chained build re-declares on each parent's binding what the parent's `extend` 
 
 A manifest entry for a chained build carries `upstreamReuse: "reused"`: every materialized upstream was read from its table, so the rows are a function of those snapshots. A chained build that cannot read its upstreams' tables is refused or fails, and carries no `upstreamReuse`. `upstreamReuse: "recomputed"` (with `upstreamRecomputeReason`) is retained in the API and no longer planned; an entry is not expected to carry it. A query-shaped `#(materialize)` source over another is not a chained build, so its entry carries neither: it was built from the warehouse, and its rows reflect the warehouse at _that build's_ time rather than the upstream's snapshot, so the two can disagree when their refresh cadences differ. The field is not a location and never names a table.
 
-The `publisher_storage_chained_build_total{outcome}` counter reports the path each chained build took: `parent_reuse`, `strict_refused` (no build over its stored upstreams exists), `infra_failure` (the destination was unreachable or the build died in it - kept distinct so a store outage or an out-of-memory is not read as an un-carriable shape). `inline_fallback` and `strict_shape_fallback` are retained but no longer produced.
+The `publisher_storage_chained_build_total{outcome}` counter reports the path each chained build took: `parent_reuse`, `strict_refused` (no build over its stored upstreams exists), `infra_failure` (the destination was unreachable or the build died in it - kept distinct so a store outage or an out-of-memory is not read as an un-carriable shape).
 
 ## Three limits to know
 

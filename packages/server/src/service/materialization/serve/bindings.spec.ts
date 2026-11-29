@@ -61,14 +61,8 @@ describe("tablesReadForGates", () => {
       tablePath: "main.s_tbl",
       schema: [],
    };
-   const G3_ONLY = {
-      materialize: true,
-      gatedSources: false,
-   };
    const keeps = (tables: readonly Binding[]) =>
-      answerKeepsGates("served", tables, G3_ONLY, {
-         databaseReadsKeepGates: true,
-      });
+      answerKeepsGates("served", tables);
 
    it("counts a storage table spelled with other quoting as read, so a mixed answer never reads as database", () => {
       // The storage table read unquoted and upper-cased: the one spelling

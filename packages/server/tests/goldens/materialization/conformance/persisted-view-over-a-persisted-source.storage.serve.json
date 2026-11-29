@@ -83,7 +83,7 @@
           "mode": "local",
           "origin": "view",
           "tableId": "a634b528cb34b67c79aaa476de57cdfa5f64b1c47abd877843a927606a776a4b",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   max(base.\"total\") as \"total\"\nFROM \"lake\".\"pv_base_by_region\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:0971a71bf339951b",
           "tier": "storage"
         },
         "warnings": []
@@ -158,7 +158,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792",
-          "tableSql": "SELECT \n   base.\"status\" as \"status\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"pv_base\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:c06be882bc3e22a3",
           "tier": "storage",
           "via": "served_copy"
         },

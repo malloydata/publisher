@@ -259,11 +259,6 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       const copy = (model as unknown as { servedCopy: ServedCopyServe })
          .servedCopy;
       const query = "run: X -> { aggregate: t is total.sum() }";
-      const switches = {
-         materialize: true,
-         gatedSources: false,
-      };
-      const g3 = { databaseReadsKeepGates: true };
       // As the router judges them: each storage table with its gate columns'
       // stored types listed (this source's gate reads none).
       const listed = (tables: readonly Binding[]) =>
@@ -273,9 +268,9 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       await model.prepareServedCopy();
       const first = await copy.loadQuery(query);
       expect(first.gateTablesRead[0]).toBe(kept);
-      expect(
-         answerKeepsGates("served", listed(first.gateTablesRead), switches, g3),
-      ).toBe(true);
+      expect(answerKeepsGates("served", listed(first.gateTablesRead))).toBe(
+         true,
+      );
       const seen = compileCount();
 
       // The bind no longer admits the table past its own gate: the same
@@ -287,14 +282,9 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       expect(compileCount()).toBe(seen);
       expect(second.gateTablesRead[0]).toBe(notKept);
       expect(second.tablesRead[0]).toBe(notKept);
-      expect(
-         answerKeepsGates(
-            "served",
-            listed(second.gateTablesRead),
-            switches,
-            g3,
-         ),
-      ).toBe(false);
+      expect(answerKeepsGates("served", listed(second.gateTablesRead))).toBe(
+         false,
+      );
    });
 
    it("recompiles for every binding field the compile reads", async () => {

@@ -308,7 +308,7 @@ const IMPORT_DIRECTION_RULES = [
       to: (m) => m === "config",
       allowTypeImports: true,
       message:
-         "plan/, serve/, domain/ and text/ read no setting: the shell reads the switches once (domain/switches.ts) and passes them down",
+         "plan/, serve/, domain/ and text/ read no setting: the shell reads each setting once and passes it down",
    },
 ];
 export const IMPORT_DIRECTION_ALLOWLIST = {
