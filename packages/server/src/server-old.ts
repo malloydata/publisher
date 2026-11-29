@@ -258,7 +258,6 @@ export function registerLegacyRoutes(
       // whose connectionUri is a `/projects/...` one forwards to.
       app.get(
          `${prefix}/schemas/:schemaName/tables/:tablePath/stats`,
-         querySlots.middleware,
          apiRoute((req, res) =>
             connectionController.getTableStats(
                req.params.projectName,
@@ -270,6 +269,9 @@ export function registerLegacyRoutes(
                {
                   identity: accessIdentityOf(req.headers),
                   signal: disconnectSignal(res),
+                  // Held for the read, but not for a DuckLake catalog read.
+                  admit: () =>
+                     querySlots.tryAcquire(req.route?.path ?? req.path),
                },
             ),
          ),

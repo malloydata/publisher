@@ -214,6 +214,85 @@ describe("ConnectionController metadata operations", () => {
       });
    });
 
+   it("holds a query slot for a counted stats read, and releases it", async () => {
+      const { controller } = controllerOn(
+         { name: "warehouse", type: "duckdb" },
+         duckdb,
+      );
+      const release = sinon.spy();
+      const admit = sinon.stub().returns({ release });
+      const stats = await controller.getTableStats(
+         "e",
+         "warehouse",
+         S,
+         `${S}.t`,
+         undefined,
+         undefined,
+         { admit },
+      );
+      expect(stats).toMatchObject({ method: "counted", rowCount: 2 });
+      expect(admit.calledOnce).toBe(true);
+      expect(release.calledOnce).toBe(true);
+      expect(release.calledAfter(admit)).toBe(true);
+   });
+
+   it("answers a DuckLake table from its catalog: no slot, no access record, no count", async () => {
+      const root = mkdtempSync(join(tmpdir(), "ccm-lake-"));
+      const lake = new DuckDBConnection("lake", join(root, "primary.duckdb"));
+      try {
+         await lake.runSQL("INSTALL ducklake; LOAD ducklake;");
+         await lake.runSQL(
+            `ATTACH 'ducklake:${join(root, "cat.ducklake")}' AS lake (DATA_PATH '${join(root, "data")}/')`,
+         );
+         await lake.runSQL(
+            "CREATE TABLE lake.main.orders AS SELECT range AS id FROM range(40)",
+         );
+         await lake.runSQL("DELETE FROM lake.main.orders WHERE id < 15");
+         const sent: string[] = [];
+         const recording = new Proxy(lake, {
+            get(target, prop, receiver) {
+               if (prop === "runSQL") {
+                  return (sql: string, options?: unknown) => {
+                     sent.push(sql);
+                     return target.runSQL(sql, options as never);
+                  };
+               }
+               return Reflect.get(target, prop, receiver);
+            },
+         });
+         const records: unknown[] = [];
+         setAccessRecordSink({ add: (r) => records.push(r) });
+         const { controller } = controllerOn(
+            { name: "lake", type: "ducklake", ducklakeConnection: {} },
+            recording,
+         );
+         const admit = sinon.stub().throws(new Error("no slot to give"));
+         const stats = await controller.getTableStats(
+            "e",
+            "lake",
+            "main",
+            "lake.main.orders",
+            undefined,
+            undefined,
+            { admit, identity: { caller: "alice" } },
+         );
+         expect(stats).toMatchObject({
+            status: "answered",
+            method: "catalog",
+            rowCount: 25,
+         });
+         expect(admit.called).toBe(false);
+         expect(records).toHaveLength(0);
+         expect(sent.length).toBeGreaterThan(0);
+         for (const sql of sent) {
+            expect(sql).not.toMatch(/FROM\s+"?lake"?\s*\.\s*"?main/i);
+         }
+      } finally {
+         await lake.close();
+         rmSync(root, { recursive: true, force: true });
+      }
+   });
+
    it("refuses the request before any read when the server sheds load", async () => {
       const controller = new ConnectionController(
          fakeOf<ConnectionAdmin>({
@@ -486,7 +565,13 @@ describe.skipIf(!PG_URL)(
          ).toMatchObject({ method: "catalog", defaultCollation: "binary" });
          expect(
             await controller.getTableStats("e", "lake", "main", "orders"),
-         ).toMatchObject({ status: "answered", rowCount: 40 });
+         ).toMatchObject({
+            status: "answered",
+            // Read from the Postgres catalog's metadata schema, past the
+            // locked instance's gate, never counted.
+            method: "catalog",
+            rowCount: 40,
+         });
       });
 
       it("refuses a schema outside readableSchemas, as getTable does", async () => {

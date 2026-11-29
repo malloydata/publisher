@@ -417,11 +417,11 @@ function registerConnectionRoutes(
             ),
          ),
       );
-      // Metadata only, never a row; a stats read may count, so it is
-      // admission-controlled like a query.
+      // Metadata only, never a row; a stats read may count, so it holds a
+      // query slot like a query, taken in the controller once it knows the
+      // connection: a DuckLake catalog read runs no query and takes none.
       app.get(
          `${prefix}/schemas/:schemaName/tables/:tablePath/stats`,
-         querySlots.middleware,
          apiRoute((req, res) =>
             connectionController.getTableStats(
                req.params.environmentName,
@@ -433,6 +433,9 @@ function registerConnectionRoutes(
                {
                   identity: accessIdentityOf(req.headers),
                   signal: disconnectSignal(res),
+                  // Held for the read, but not for a DuckLake catalog read.
+                  admit: () =>
+                     querySlots.tryAcquire(req.route?.path ?? req.path),
                },
             ),
          ),

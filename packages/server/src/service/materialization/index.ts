@@ -39,6 +39,7 @@ export {
    readColumnCollations,
    readTableStats,
    statsCountRows,
+   statsReadDuckLakeCatalog,
    type ColumnCollations,
    type TableStats,
 } from "./run/table_metadata_read";

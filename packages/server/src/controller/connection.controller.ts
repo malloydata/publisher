@@ -72,6 +72,7 @@ import {
    readColumnCollations,
    readTableStats,
    statsCountRows,
+   statsReadDuckLakeCatalog,
 } from "../service/materialization";
 import type { ForwardedCollations } from "../service/dialects/types";
 import {
@@ -97,6 +98,7 @@ import {
    type QueryMetadata,
 } from "../service/query_metadata";
 import type { Environment } from "../service/environment";
+import type { QuerySlotHandle } from "../query_concurrency";
 import type { ConnectionAdmin } from "../service/environment_ports";
 import { isStreamingConnection, streamSqlWithBudget } from "../stream_helpers";
 import {
@@ -509,6 +511,11 @@ export interface TableMetadataOptions {
    identity?: AccessIdentity;
    /** Aborted when the caller goes away. */
    signal?: AbortSignal;
+   /**
+    * Takes the query slot a stats read holds while it runs (the REST route's
+    * pool), throwing at the cap; a DuckLake catalog read takes none.
+    */
+   admit?: () => QuerySlotHandle;
 }
 
 export class ConnectionController {
@@ -1124,9 +1131,11 @@ export class ConnectionController {
     * managed connection the path is held to the schemas it may read, as the
     * table's own read is, before anything runs; the read holds a DuckDB path
     * to the locked gate's refusal and to the relations the catalog lists. It
-    * runs under the query timeout. Never a row; on a connection whose stats
-    * count (DuckDB), the count reads the table, so that answer writes an
-    * access record, `ungated` as raw SQL's does.
+    * runs under the query timeout, holding a query slot (`options.admit`).
+    * Never a row; on a connection whose stats count (DuckDB), the count reads
+    * the table, so that answer writes an access record, `ungated` as raw
+    * SQL's does. A DuckLake connection reads only its catalog's metadata
+    * tables: no slot, no access record.
     */
    public async getTableStats(
       environmentName: string,
@@ -1146,62 +1155,77 @@ export class ConnectionController {
          environment,
          connectionName,
       );
-      const forwarded = await withDatabaseAccessClassified(() =>
-         forwardedTableStats(connection, schemaName, tablePath),
-      );
-      if (forwarded) return forwarded;
-      const malloyConnection = await this.getMalloyConnection(
-         environmentName,
-         connectionName,
-         packageName,
-         versionId,
-      );
-      const dialect = malloyConnection.dialectName;
-      const resolved = metadataTablePath(
-         connection,
-         connectionName,
-         schemaName,
-         tablePath,
-         dialect,
-      );
-      await this.assertManagedScopeOf(
-         environment,
-         connectionName,
-         resolved,
-         dialect,
-      );
-      const read = () =>
-         runWithQueryTimeout(
-            (signal) =>
-               withDatabaseAccessClassified(() =>
-                  readTableStats({
-                     connection: malloyConnection,
-                     connectionType: connection.type,
-                     tablePath: resolved,
-                     signal,
-                     ...(options.countRows === false
-                        ? { countRows: false }
-                        : {}),
-                  }),
-               ),
-            getQueryTimeoutMs(),
-            options.signal,
+      // Held from here, as the route's gate held it; a DuckLake catalog read
+      // runs no query, so it takes none.
+      const slot = statsReadDuckLakeCatalog(connection.type)
+         ? undefined
+         : options.admit?.();
+      try {
+         const forwarded = await withDatabaseAccessClassified(() =>
+            forwardedTableStats(connection, schemaName, tablePath),
          );
-      if (options.countRows === false || !statsCountRows(dialect)) {
-         return read();
+         if (forwarded) return forwarded;
+         const malloyConnection = await this.getMalloyConnection(
+            environmentName,
+            connectionName,
+            packageName,
+            versionId,
+         );
+         const dialect = malloyConnection.dialectName;
+         const resolved = metadataTablePath(
+            connection,
+            connectionName,
+            schemaName,
+            tablePath,
+            dialect,
+         );
+         await this.assertManagedScopeOf(
+            environment,
+            connectionName,
+            resolved,
+            dialect,
+         );
+         const read = () =>
+            runWithQueryTimeout(
+               (signal) =>
+                  withDatabaseAccessClassified(() =>
+                     readTableStats({
+                        connection: malloyConnection,
+                        connectionType: connection.type,
+                        tablePath: resolved,
+                        signal,
+                        ...(options.countRows === false
+                           ? { countRows: false }
+                           : {}),
+                        ducklakeMetadataSchema:
+                           connection.ducklakeConnection?.catalog
+                              ?.metadataSchema,
+                     }),
+                  ),
+               getQueryTimeoutMs(),
+               options.signal,
+            );
+         if (
+            options.countRows === false ||
+            !statsCountRows(dialect, connection.type)
+         ) {
+            return await read();
+         }
+         return await withAccessRecord(
+            {
+               environment: environmentName,
+               package: packageName ?? "",
+               connection: connectionName,
+               adHoc: true,
+               decision: "ungated",
+               ...options.identity,
+            },
+            options.signal,
+            read,
+         );
+      } finally {
+         slot?.release();
       }
-      return withAccessRecord(
-         {
-            environment: environmentName,
-            package: packageName ?? "",
-            connection: connectionName,
-            adHoc: true,
-            decision: "ungated",
-            ...options.identity,
-         },
-         options.signal,
-         read,
-      );
    }
 
    /** On a managed connection, refuse `tablePath` outside the schemas it may read. */

@@ -343,8 +343,8 @@ auth.
 ## Table collations and stats
 
 Two read-only reads describe a table from its connection's catalog. Neither
-returns a row value: every statement behind them reads the catalog, or one
-`count(*)`.
+returns a row value: every statement behind them reads the catalog, or, on
+DuckDB and MotherDuck, one `count(*)`.
 
 ```
 GET /api/v0/environments/{env}/connections/{conn}/schemas/{schema}/tables/{table}?include=collations
@@ -354,8 +354,9 @@ GET /api/v0/environments/{env}/connections/{conn}/schemas/{schema}/tables/{table
 Both also answer under `…/packages/{pkg}/connections/{conn}/…` (the
 per-package `duckdb` sandbox) and on the legacy
 `/api/v0/projects/{p}/connections/{c}/…` path. The `search_database_schema` MCP
-tool returns both when given a `tableName`, but never counts rows: on DuckDB its
-stats answer `unsupported`, and the stats route counts on request.
+tool returns both when given a `tableName`, but never counts rows: on DuckDB and
+MotherDuck its stats answer `unsupported`, and the stats route counts on
+request. DuckLake's stats never count, so the tool answers them too.
 
 ### Collations on the table read
 
@@ -420,7 +421,9 @@ one of DuckDB's own relations.
   credentials). `sampled` and `history` are reserved.
 - **`rowCountBand`** appears only when `rowCount` is an estimate: on Postgres,
   the spread of `reltuples`, that value scaled to the table's current pages, and
-  the statistics collector's live-row count. It is not a confidence interval.
+  the statistics collector's live-row count; on DuckLake, where the catalog
+  leaves deletes unaccounted, `rowCount` (those deletes counted as nothing) down
+  to the most they could remove. It is not a confidence interval.
 - **`status: "unsupported"`** with a `reason` answers what the connection
   cannot give: another dialect, or a relation with no size of its own (a view,
   an index, an external table). There is no separate capabilities call.
@@ -428,15 +431,28 @@ one of DuckDB's own relations.
 A table is read as the warehouse resolves it: an unquoted name is folded as the
 dialect folds it (Postgres lower-cases, Snowflake upper-cases), a quoted one is
 kept. It is held to the same scope as the collation read. The route is admitted
-like a query and runs under the query timeout, and on DuckDB, whose catalog
-keeps no exact row count, the answer counts the table and writes an access
-record with `decision: "ungated"`, as raw SQL does.
+like a query, holding a query slot, and runs under the query timeout. On DuckDB
+and MotherDuck, whose catalogs keep no exact row count, the answer counts the
+table and writes an access record with `decision: "ungated"`, as raw SQL does.
+
+A DuckLake connection never counts the table. It reads its catalog's metadata
+tables, so the answer takes no query slot and writes no access record. The row
+count is exact wherever the catalog accounts for every delete: the live data
+files' `record_count`, less their live delete files' `delete_count`, plus the
+live rows the catalog holds inlined, less its inlined deletes. (DuckLake's own
+`ducklake_table_stats.record_count` counts rows written, which no delete
+lowers, so it is not used.) A delete file with no `delete_count` makes it an
+estimate with a `rowCountBand`. A catalog that cannot give the rows answers
+`unsupported`. `bytes` are the live data and delete files' sizes, and
+`lastModified` is the latest snapshot that inserted into or deleted from the
+table, or its creation.
 
 | Connection                   | Collations                                                                                          | Stats                                                                                                                                    |
 | ---------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | Postgres                     | `pg_attribute` types and collations; the database default; not for an index or a sequence          | `reltuples` (banded), total relation size, a partitioned table's partitions summed; a table, partitioned table or materialized view only |
 | BigQuery                     | the dataset's `INFORMATION_SCHEMA`; the table's default collation                                   | the dataset's `__TABLES__`: exact rows, bytes, last modified; not for a view or an external table                                        |
-| DuckDB, MotherDuck, DuckLake | `DESCRIBE` and the table's definition; the session's default; a table the catalog lists             | `count(*)` (`method: "counted"`) of a table the catalog lists                                                                            |
+| DuckDB, MotherDuck           | `DESCRIBE` and the table's definition; the session's default; a table the catalog lists             | `count(*)` (`method: "counted"`) of a table the catalog lists                                                                            |
+| DuckLake                     | as DuckDB                                                                                           | the catalog's metadata tables (`method: "catalog"`): live rows net of deletes, file bytes, last row change; never a count                |
 | Snowflake                    | `information_schema.columns` types; `collationUnsupported`                                          | `INFORMATION_SCHEMA.TABLES` `ROW_COUNT`, `BYTES`, `LAST_ALTERED`, for a base table                                                       |
 | `publisher` proxy            | the remote's table read with `include=collations`, `method: "host"`                                 | the remote's stats route, `method: "host"`                                                                                               |
 | any other                    | `collationUnsupported`                                                                              | `unsupported`                                                                                                                            |
