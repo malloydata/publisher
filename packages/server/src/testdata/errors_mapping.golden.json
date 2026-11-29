@@ -2439,6 +2439,41 @@
       ]
     }
   },
+  "SimulationActiveError": {
+    "class": "SimulationActiveError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "Creating a materialization is refused while simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE): this server makes no materialization write. To make it, restart the server with --no-materialize-simulate.",
+        "reason": "SIMULATION_ACTIVE"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Creating a materialization is refused while simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE): this server makes no materialization write. To make it, restart the server with --no-materialize-simulate.",
+      "suggestions": [
+        "This is not transient: the server runs simulated materialization, which makes no materialization write, so retrying fails the same way.",
+        "Simulation is for authoring; a real build, drop or manifest binding needs a server started without it (--no-materialize-simulate)."
+      ],
+      "reason": "SIMULATION_ACTIVE",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Creating a materialization is refused while simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE): this server makes no materialization write. To make it, restart the server with --no-materialize-simulate.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "AccessDeniedError": {
     "class": "AccessDeniedError",
     "http": {
