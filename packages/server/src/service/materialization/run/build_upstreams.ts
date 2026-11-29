@@ -35,6 +35,7 @@ import { groupAliasesByName, planSourceIds } from "../domain/source_aliases";
 import type { ApiConnection } from "../../model";
 import { packageRelativeText } from "../../../package_relative_text";
 import type { UpstreamSchemaReadings } from "../domain/upstream_schemas";
+import { splitSourceID } from "../domain/table_plans";
 
 /**
  * What a build needs from the plan about stored tables: which reached sources
@@ -409,7 +410,7 @@ export function compilerMissingUpstream(
       const name =
          sourceNameById.get(sourceID) ??
          (sourceID
-            ? sourceID.split("@")[0]
+            ? (splitSourceID(sourceID)?.name ?? sourceID)
             : "a persisted source the SQL reads");
       return [{ name, sourceID }];
    }

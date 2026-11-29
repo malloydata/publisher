@@ -114,14 +114,14 @@
   "loadWarnings": [
     {
       "code": "deprecated-preaggregate-annotation",
-      "message": "Measure summe on source bestellungen uses #@ preaggregate, which is deprecated: its v2 spelling is #(rollup) grain=[…] (see https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md). Until you switch, #@ preaggregate still builds and serves its rollups.",
+      "message": "Measure `summe` on source `bestellungen` uses `#@ preaggregate`, a deprecated synonym of `#(rollup)`: it is read and built exactly as `#(rollup) grain=[\"地域\"] storage=\"lake\"`. Write `#(rollup)` instead (see https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md#preaggregate).",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "bestellungen"
     },
     {
       "code": "deprecated-preaggregate-annotation",
-      "message": "Measure 件数 on source bestellungen uses #@ preaggregate, which is deprecated: its v2 spelling is #(rollup) grain=[…] (see https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md). Until you switch, #@ preaggregate still builds and serves its rollups.",
+      "message": "Measure `件数` on source `bestellungen` uses `#@ preaggregate`, a deprecated synonym of `#(rollup)`: it is read and built exactly as `#(rollup) grain=[\"地域\"] storage=\"lake\"`. Write `#(rollup)` instead (see https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md#preaggregate).",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "bestellungen"

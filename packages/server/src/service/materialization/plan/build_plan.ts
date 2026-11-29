@@ -43,7 +43,7 @@ import type {
    Runtime,
    SourceDef,
 } from "@malloydata/malloy";
-import { Manifest } from "@malloydata/malloy";
+import { Annotations, Manifest } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
@@ -52,15 +52,7 @@ import {
    incrementalPolicyRejections,
    incrementalUnbuildableReason,
 } from "./incremental_policy";
-import {
-   nearMissGateLines,
-   PREAGG_WARN_ONLY,
-   preaggregateGateLines,
-} from "./load_gate_text";
-import {
-   validateModelPreaggregation,
-   type PreaggregateViolation,
-} from "./preaggregation_validation";
+import { nearMissGateLines } from "./load_gate_text";
 import {
    annotationNearMisses,
    authoredNotes,
@@ -75,7 +67,7 @@ import {
    persistAnnotationFindings,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
-import { tableOwnerOf } from "./declaration";
+import { declares, tableOwnerOf } from "./declaration";
 import {
    persistDeclarationProblems,
    persistNameProblems,
@@ -207,9 +199,12 @@ import {
    type MaterializedBases,
 } from "./rollup_compile";
 import { companionTargets, type PersistLegSource } from "./persist_compile";
-import { nearestPersistUpstreams, selectPersistSources } from "./persist_plan";
 import {
-   measureRefusalKey,
+   nearestPersistUpstreams,
+   persistOwnerAlongChain,
+   selectPersistSources,
+} from "./persist_plan";
+import {
    rollupGateEnforcedAtRead,
    rollupReadsGivenRefusal,
    rollupRefusalFinding,
@@ -270,9 +265,15 @@ import {
 import {
    materializePlansOf,
    type CompiledBuildPlan as PlannedBuild,
+   type ServedThroughFreshness,
    type SourceBuild,
    stringCapabilityKey,
 } from "../domain/compiled_build_plan";
+import {
+   isFreshnessFallback,
+   narrowestFreshness,
+   type DeclaredFreshness,
+} from "../domain/freshness";
 import {
    databaseRefusalsByAddress,
    collectDatabaseSourceEligibility,
@@ -638,6 +639,8 @@ export interface BuildPlanParts {
    accessReads: string[];
    /** See {@link CompiledBuildPlan.stringCapabilityReads}: every model's. */
    stringCapabilityReads: Record<string, string>;
+   /** See {@link CompiledBuildPlan.servedThroughFreshness}: every model's. */
+   servedThroughFreshness: Record<string, ServedThroughFreshness>;
 }
 
 export function emptyBuildPlanParts(): BuildPlanParts {
@@ -650,6 +653,7 @@ export function emptyBuildPlanParts(): BuildPlanParts {
       omittedSources: [],
       accessReads: [],
       stringCapabilityReads: {},
+      servedThroughFreshness: {},
    };
 }
 
@@ -670,7 +674,6 @@ export function mergeBuildPlanParts(
    for (const finding of from.annotationFindings) {
       addAnnotationFinding(into, finding);
    }
-   into.modelGateLines.preaggregate.push(...from.modelGateLines.preaggregate);
    into.modelGateLines.nearMiss.push(...from.modelGateLines.nearMiss);
    into.modelGateLines.nameProblems.push(...from.modelGateLines.nameProblems);
    Object.assign(into.persistedViews, from.persistedViews);
@@ -678,6 +681,7 @@ export function mergeBuildPlanParts(
       ...new Set([...into.accessReads, ...from.accessReads]),
    ].sort();
    Object.assign(into.stringCapabilityReads, from.stringCapabilityReads);
+   Object.assign(into.servedThroughFreshness, from.servedThroughFreshness);
 }
 
 /**
@@ -2112,6 +2116,130 @@ interface PersistFile {
    dotDirectory?: true;
 }
 
+/**
+ * Record each source `file` declares that is served through another's
+ * `#@ persist` table rather than planned: its chain declares `persist`
+ * (Malloy's parse, so `#@ -persist` opts out), it owns no table
+ * (`tableOwnerOf` is `none`), and a source the persist leg owns is reached
+ * along its chain. Its effective freshness, short of the package layer, is
+ * folded into that table's at projection ({@link foldServedThroughFreshness}).
+ */
+function recordServedThroughFreshness(
+   parts: BuildPlanParts,
+   file: PersistFile,
+   authorDef: unknown,
+   contents: Readonly<Record<string, unknown>>,
+): void {
+   for (const [name, object] of Object.entries(contents)) {
+      const def = object as
+         | { sourceID?: unknown; type?: unknown; annotations?: unknown }
+         | undefined;
+      if (!def || typeof def !== "object") continue;
+      const sourceID = def.sourceID;
+      if (typeof sourceID !== "string" || def.type === "query") continue;
+      const at = splitSourceID(sourceID);
+      if (!at || at.name !== name || !sameFile(at.url, file.href)) continue;
+      if (file.only && !file.only.has(sourceID)) continue;
+      let owner: string | undefined;
+      try {
+         if (tableOwnerOf(def as never, contents) !== "none") continue;
+         const notes = new Annotations(
+            (def.annotations ?? {}) as ConstructorParameters<
+               typeof Annotations
+            >[0],
+         );
+         if (!declares(notes, "@", "persist")) continue;
+         owner = persistOwnerAlongChain(authorDef, sourceID);
+      } catch {
+         continue;
+      }
+      if (owner === undefined || owner === sourceID) continue;
+      const source = persistSourceOf(file.model, sourceID);
+      if (!source) continue;
+      parts.servedThroughFreshness[sourceID] = {
+         owner,
+         freshness: resolveFreshness(source, null),
+      };
+   }
+}
+
+/**
+ * Fold into each planned `#@ persist` table's freshness the declarations of
+ * the sources served through it ({@link recordServedThroughFreshness}), each
+ * completed by the package layer: the narrowest window and the fallback the
+ * stamping rule picks ({@link narrowestFreshness}), so a run stamping the
+ * table, a host stamping it from the plan, and the serve reading what was
+ * stamped all hold it to the narrowest of every source it serves.
+ */
+function foldServedThroughFreshness(
+   wireSources: Record<string, WirePersistSourcePlan>,
+   served: Readonly<Record<string, ServedThroughFreshness>> | undefined,
+   packageMaterialization: WirePackageMaterialization | null | undefined,
+): void {
+   const byOwner = new Map<string, DeclaredFreshness[]>();
+   for (const { owner, freshness } of Object.values(served ?? {})) {
+      if (!wireSources[owner]) continue;
+      const pkg = packageMaterialization?.freshness;
+      const window = freshness?.window ?? pkg?.window ?? undefined;
+      const fallback =
+         freshness?.fallback ??
+         (isFreshnessFallback(pkg?.fallback) ? pkg?.fallback : undefined);
+      // A source with no freshness still votes: as no fallback means, stale
+      // answers live, so it can tighten the table's fallback, never loosen it.
+      byOwner.set(owner, [
+         ...(byOwner.get(owner) ?? []),
+         {
+            ...(window !== undefined ? { window } : {}),
+            ...(fallback !== undefined ? { fallback } : {}),
+         },
+      ]);
+   }
+   for (const [owner, declared] of byOwner) {
+      const source = wireSources[owner];
+      const folded = narrowestFreshness([
+         source.freshness as DeclaredFreshness | null | undefined,
+         ...declared,
+      ]);
+      wireSources[owner] = { ...source, freshness: folded };
+   }
+}
+
+/**
+ * Give every planned source at one content address the one freshness its
+ * table is stamped with: the narrowest of theirs, and the fallback the
+ * stamping rule picks ({@link narrowestFreshness}, the rule a standalone
+ * run's `declaredFreshnessIndex` applies). Two sources can share a table
+ * (the same SQL in two files, or two names on it), and a host stamps from
+ * the plan, so the plan carries the combination rather than each source's
+ * own declaration, and the host and a standalone run stamp alike.
+ */
+function foldSharedAddressFreshness(
+   wireSources: Record<string, WirePersistSourcePlan>,
+): void {
+   const byAddress = new Map<string, string[]>();
+   for (const [id, source] of Object.entries(wireSources)) {
+      byAddress.set(source.sourceEntityId, [
+         ...(byAddress.get(source.sourceEntityId) ?? []),
+         id,
+      ]);
+   }
+   for (const ids of byAddress.values()) {
+      if (ids.length < 2) continue;
+      const folded = narrowestFreshness(
+         ids.map(
+            (id) =>
+               wireSources[id].freshness as
+                  | DeclaredFreshness
+                  | null
+                  | undefined,
+         ),
+      );
+      for (const id of ids) {
+         wireSources[id] = { ...wireSources[id], freshness: folded };
+      }
+   }
+}
+
 /** Plan the persist-leg sources of one declaring file into `parts`. */
 async function planPersistFile(
    parts: BuildPlanParts,
@@ -2120,6 +2248,7 @@ async function planPersistFile(
 ): Promise<void> {
    const authorDef = modelDefOf(file.model);
    const contents = (authorDef.contents ?? {}) as Record<string, unknown>;
+   recordServedThroughFreshness(parts, file, authorDef, contents);
    const selection = selectPersistSources(
       contents,
       (url) => sameFile(url, file.href),
@@ -2450,19 +2579,9 @@ async function collectGeneratedTables(
       boundStorageColumns,
    } = args;
    // The model's own load-failure lines, read off the author's model as the
-   // load reads them (Model.preaggregateViolations, annotationNearMisses).
+   // load reads them (annotationNearMisses).
    {
       const authorDef = modelDefOf(malloyModel);
-      const violations = validateModelPreaggregation(
-         authorDef.contents as Record<string, unknown>,
-         authorDef.modelID,
-      );
-      parts.modelGateLines.preaggregate.push(
-         ...preaggregateGateLines(modelPath, violations),
-      );
-      for (const finding of v1RollupRefusals(violations, modelPath)) {
-         addAnnotationFinding(parts, finding);
-      }
       parts.modelGateLines.nearMiss.push(
          ...nearMissGateLines(
             modelPath,
@@ -2576,55 +2695,6 @@ async function collectGeneratedTables(
 }
 
 /**
- * The valid `#@ preaggregate` declarations a model file declares that are not
- * built ({@link PREAGG_WARN_ONLY}), as refusals: one per measure, or one per
- * source for a refusal of every rollup on it. The violations are the file's
- * own (validateModelPreaggregation reads its own sources only).
- */
-function v1RollupRefusals(
-   violations: readonly Readonly<PreaggregateViolation>[],
-   modelPath: string,
-): PackageAnnotationFinding[] {
-   return violations.flatMap((violation) => {
-      const reason = PREAGG_WARN_ONLY.get(violation.code);
-      if (reason === undefined) return [];
-      if (violation.sourceID === undefined) {
-         // Never silent: a refusal with no source to key it by is reported.
-         logger.warn(
-            "A #@ preaggregate refusal names no compiled source; it is not recorded",
-            {
-               modelPath,
-               sourceName: violation.sourceName,
-               code: violation.code,
-            },
-         );
-         return [];
-      }
-      const sourceID = violation.sourceID;
-      // One per table its declarations would have built, so each names its
-      // own tier, as a `#(rollup)` refusal does.
-      const tables = violation.tables?.length ? violation.tables : [undefined];
-      return tables.map(
-         (table): PackageAnnotationFinding => ({
-            route: "@",
-            tier: "unservable",
-            code: ROLLUP_NOT_BUILT_CODE,
-            message: violation.message,
-            subject: violation.fieldName ?? violation.sourceName,
-            model: modelPath,
-            refused: measureRefusalKey(
-               sourceID,
-               violation.sourceName,
-               violation.fieldName,
-               reason,
-               table,
-            ),
-         }),
-      );
-   });
-}
-
-/**
  * Project the compiled plan into the trimmed wire BuildPlan; `sourceNames`,
  * when given, keeps only the sources of those names.
  */
@@ -2638,6 +2708,7 @@ export function deriveBuildPlan(
       | "omittedSources"
       | "tableFolds"
       | "upstreamSchemas"
+      | "servedThroughFreshness"
    > & { addresses: PlanAddresses },
    packageMaterialization?: WirePackageMaterialization | null,
    verdicts: ReadonlyMap<string, TableVerdict> = planVerdicts(compiled),
@@ -2709,12 +2780,18 @@ export function deriveBuildPlan(
       }
    }
 
+   foldServedThroughFreshness(
+      wireSources,
+      compiled.servedThroughFreshness,
+      packageMaterialization,
+   );
    refuseDatabaseTablesSharedWithARefusal(
       compiled,
       verdicts,
       wireSources,
       refusedSources,
    );
+   foldSharedAddressFreshness(wireSources);
 
    return {
       graphs: wireGraphs,

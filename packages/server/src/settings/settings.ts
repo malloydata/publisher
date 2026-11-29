@@ -244,8 +244,8 @@ export interface SettingName {
  * flag (with `--no-` for a boolean) and file key; the short flags the design
  * keeps; and today's names where the design renamed them, which are
  * deprecated. A secret has no flag, nor has a setting the design gives none
- * (`noFlag`); a structured setting is file-only and a
- * launch setting has no file key.
+ * (`noFlag`); a structured setting is file-only, and neither a launch
+ * setting nor one the file must not carry (`fileForbidden`) has a file key.
  */
 export function namesOf(entry: RegisteredSetting): {
    env: SettingName[];
@@ -278,7 +278,7 @@ export function namesOf(entry: RegisteredSetting): {
       for (const name of entry.aliases.flags ?? []) addFlag(name, true);
    }
    const file =
-      entry.kind === "launch"
+      entry.kind === "launch" || entry.fileForbidden
          ? []
          : [
               { path: entry.key, old: false },
@@ -416,12 +416,19 @@ class Loader {
          const name = this.argv[i];
          const flag = this.byFlag.get(name);
          if (!flag) {
+            // A retired flag, alone or as `flag=value`.
             const retired = RETIRED_SETTINGS.find((r) =>
-               r.flags.includes(name),
+               r.flags.some(namesFlag(name)),
             );
             // A retired flag that took a value takes it still, so the value
-            // is not read as an argument of its own.
-            if (retired?.takesValue && this.argv[i + 1] !== undefined) i++;
+            // is not read as an argument of its own; `flag=value` carries it.
+            if (
+               retired?.takesValue &&
+               !name.includes("=") &&
+               this.argv[i + 1] !== undefined
+            ) {
+               i++;
+            }
             if (
                name.startsWith("-") &&
                name !== "--help" &&
@@ -487,14 +494,9 @@ class Loader {
    }
 
    /**
-    * A key the file holds that no setting reads: a typo (`adminApiEnable`), or
-    * a launch setting, which the file cannot give. Checked at the top level and
-    * in each section that holds settings; a structured setting's own keys are
-    * its parser's to check.
-    */
-   /**
     * Each name of a removed setting that is still set, as a variable, a flag
-    * or a file key: ignored, and said so, rather than dropped in silence.
+    * (alone or as `--flag=value`) or a file key: ignored, and said so, rather
+    * than dropped in silence.
     */
    private warnAboutRetired(): void {
       const fileHas = (key: string): boolean => {
@@ -510,7 +512,9 @@ class Loader {
       for (const retired of RETIRED_SETTINGS) {
          const names = [
             ...retired.env.filter((name) => this.env[name] !== undefined),
-            ...retired.flags.filter((flag) => this.argv.includes(flag)),
+            ...this.argv.filter((arg) =>
+               retired.flags.some((flag) => namesFlag(arg)(flag)),
+            ),
             ...(fileHas(retired.file)
                ? [
                     `"${retired.file}" in ${this.configPath ?? PUBLISHER_CONFIG_NAME}`,
@@ -525,6 +529,12 @@ class Loader {
       }
    }
 
+   /**
+    * A key the file holds that no setting reads: a typo (`adminApiEnable`), or
+    * a launch setting, which the file cannot give. Checked at the top level and
+    * in each section that holds settings; a structured setting's own keys are
+    * its parser's to check.
+    */
    private warnAboutFileKeys(): void {
       const read = this.registry.flatMap((entry) =>
          this.filePaths(entry).map(({ path }) => path),
@@ -558,6 +568,12 @@ class Loader {
             if (launch?.kind === "launch") {
                this.warnings.push({
                   message: `"${key}" in ${file} is ignored: it decides which file is read, or must not come from one, so it is a variable or a flag only (${derivedEnvName(key)}, ${derivedFlagName(key)}).`,
+               });
+               continue;
+            }
+            if (launch?.fileForbidden) {
+               this.warnings.push({
+                  message: `"${key}" in ${file} is ignored: a config file can travel between servers, so it is a variable or a flag only (${derivedEnvName(key)}, ${derivedFlagName(key)}).`,
                });
                continue;
             }
@@ -1160,3 +1176,8 @@ function valueAt(
 
 /** How a source reads in a message; re-exported for the config code's notices. */
 export { describeSource };
+
+/** Whether a command-line argument names `flag`: alone, or as `flag=value`. */
+function namesFlag(arg: string): (flag: string) => boolean {
+   return (flag) => arg === flag || arg.startsWith(`${flag}=`);
+}

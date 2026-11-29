@@ -11,7 +11,7 @@ Queries do not change. They name the source they always named, ask for the measu
 
 This is the same machinery as [materialization](materialization.md) with a different trigger. `#@ persist` stores a source you wrote; `#@ preaggregate` stores a rollup Publisher derives from a measure you annotated. Both build through the same plan, manifest, and scheduler.
 
-Since the v1 cutover, a `#@ preaggregate` line is read as a `#(rollup)` declaration: planned once in its base's model, built under the v2 rollup's table name (its [readable name](materialization.md#readable-table-names), `<package>__<file>__<base>_by_<grain>__p<hash>`; a rollup built before the cutover under `__preagg__` is built again once), and served by the same rollup leg, so the limits below are the rollup leg's for both spellings. Materialization v2 renames `#@ preaggregate` to `#(rollup)`; [materialization-migration.md](materialization-migration.md#preaggregate) maps one to the other. Write `#(rollup)` (below); `#@ preaggregate` still builds, and carries a deprecation warning (`deprecated-preaggregate-annotation`).
+Since the v1 cutover, a `#@ preaggregate` line is read as a `#(rollup)` declaration: planned once in its base's model, built under the v2 rollup's table name (its [readable name](materialization.md#readable-table-names), `<package>__<file>__<base>_by_<grain>__p<hash>`; a rollup built before the cutover under `__preagg__` is built again once), and served by the same rollup leg, so the limits below are the rollup leg's for both spellings. Materialization v2 renames `#@ preaggregate` to `#(rollup)`; [materialization-migration.md](materialization-migration.md#preaggregate) maps one to the other. Write `#(rollup)` (below); `#@ preaggregate` is a deprecated synonym of it: each line is read as the `#(rollup)` line it means, by `#(rollup)`'s own reader, with the same keys, codes and messages, and warns once per line (`deprecated-preaggregate-annotation`) naming that exact rewrite.
 
 <a id="rollup-materialization-v2-behind-publisher_materialize"></a>
 
@@ -19,7 +19,7 @@ Since the v1 cutover, a `#@ preaggregate` line is read as a `#(rollup)` declarat
 
 Write the rollup as `#(rollup)` on the measure, with its grain as a list:
 
-**`#(preaggregate)` is `#(rollup)`'s former name.** It takes the same keys and is read exactly as `#(rollup)` for one release, with a `deprecated-preaggregate-annotation` warning per measure naming the spelling it found. A measure or source that carries both fails the load (`rollup-invalid`). Rename the lines to `#(rollup)`; the rollup's table and its readable name do not change. v1's `#@ preaggregate` keeps its name.
+**`#(preaggregate)` is `#(rollup)`'s former name.** It is a deprecated synonym: it takes the same keys and is read exactly as `#(rollup)`, with a `deprecated-preaggregate-annotation` warning per measure naming the spelling it found. A measure or source that carries both fails the load (`rollup-invalid`). Rename the lines to `#(rollup)`; the rollup's table and its readable name do not change. v1's `#@ preaggregate` keeps its name.
 
 ```malloy
 source: orders is duckdb.table('data/orders.parquet') extend {
@@ -163,13 +163,11 @@ This one looks like a formality and is not. A rollup built from an inline trunca
 
 It also pays off: a **coarser** truncation of a stored time dimension routes to the same rollup, so one `order_day` rollup serves day, month, quarter and year queries.
 
-For the same reason a `#@ preaggregate` grain cannot reach through a join (`grain="customer.region"`): declare a dimension on the source that exposes the joined field, and name that. A `#(rollup)` grain may name a one-hop join path itself (see **Join paths in the grain**, [above](#rollup-materialization-v2)).
+A grain may also name a one-hop join path (`grain="customer.region"`), as a `#(rollup)` grain may (see **Join paths in the grain**, [above](#rollup-materialization-v2)): a `#@ preaggregate` line is read by `#(rollup)`'s rules, with none of its own. Releases before the flip to native `#@ persist` planning refused such a grain on a `#@ preaggregate` line and failed the load.
 
 ### No fan-out joins on the base
 
-A source whose joins can multiply rows — `join_many`, `join_cross` — cannot be rolled up, because the stored partials would double-count. `join_one` is fine, and a measure that aggregates through one is pre-aggregated normally.
-
-This rule is wider than it sounds: it disqualifies the whole source, not just the measures that use the fan-out join. A source with one `join_many` cannot pre-aggregate any of its `#@ preaggregate` measures. The declaration is valid, so the package still loads: its v1 rollups are refused alone with warning code `rollup-not-built` (reason `join_not_in_grain`), as `#(rollup)` refuses a join-level aggregate that fans out, and their measures are answered live. `#(rollup)` has the narrower rule [above](#rollup-materialization-v2).
+A `#@ preaggregate` line takes `#(rollup)`'s rule [above](#rollup-materialization-v2): a source with a `join_many` or `join_cross` can be rolled up, and only a measure that aggregates through the fan-out join is refused (`rollup-not-built`, reason `join_not_in_grain`), its queries answered live, because its stored partials would double-count. `join_one` is fine, and a measure that aggregates through one is pre-aggregated normally. Releases before the flip to native `#@ persist` planning refused every `#@ preaggregate` rollup of such a source.
 
 ## What does not route
 
@@ -368,8 +366,10 @@ your source's name and there is no binding to collide with.
 
 **It belongs to the grain, like `name=`.** Two grains are two tables and can be
 placed differently — one in the store, one alongside the base. Measures sharing a grain
-share its one table, so two of them naming different destinations fail the publish and the
-load (`rollup-invalid`).
+but naming different destinations are a table per destination, as under `#(rollup)`.
+Releases before the flip to native `#@ persist` planning failed the publish and the load
+(`rollup-invalid`) instead, as they did for different containers at one grain, and for a
+destination name holding a quote or backslash.
 
 **Beside `storage=`, a rollup's `name=` is a leaf only.** Placement inside a destination is
 derived, not authored: a freshly provisioned catalog has no schema to create the table

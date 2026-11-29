@@ -100,6 +100,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       getUnresolvedPublisherConfigPath(serverRoot) === null,
    initializeStorage: () => settings.get("initializeStorage"),
    watchEnvironments: () => settings.get("watchEnvironments"),
+   check: () => settings.get("check"),
+   checkFailOnWarnings: () => settings.get("checkFailOnWarnings"),
 
    "mcp.port": () => readiness().mcpPort,
    "mcp.host": () => settings.get("mcp.host"),
@@ -169,6 +171,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    },
    "persist.addressIncludesDestination": () =>
       getPersistAddressIncludesDestination(),
+   "materialize.simulate": () => settings.get("materialize.simulate"),
    "materialization.schedulerEnabled": () =>
       getMaterializationSchedulerConfig() !== null,
    "materialization.schedulerIntervalMs": () =>

@@ -41,6 +41,7 @@ import {
 import {
    isPersistedQuerySourceID,
    pairLeafContractKeys,
+   splitSourceID,
    type MaterializePlan,
 } from "../domain/table_plans";
 import {
@@ -270,8 +271,7 @@ function modelPathOf(
    persistSource: PersistSource,
    packagePath: string | undefined,
 ): string {
-   const at = persistSource.sourceID.indexOf("@");
-   const url = at >= 0 ? persistSource.sourceID.slice(at + 1) : "";
+   const url = splitSourceID(persistSource.sourceID)?.url ?? "";
    if (packagePath && url.startsWith("file:")) {
       try {
          const file = authorModelPath(fileURLToPath(url));

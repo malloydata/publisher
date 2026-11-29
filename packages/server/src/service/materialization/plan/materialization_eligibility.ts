@@ -347,9 +347,7 @@ function assertNoInheritedGivenWhere(
  * else with a gate fails closed, since this pass cannot prove the artifact
  * matches what a live query enforces.
  *
- * This gate is also the ONLY authorize check on pre-aggregation: rollups are
- * synthesized as database `#@ persist` sources and no `preaggregation_*`
- * module is authorize-aware. A rollup groups across the gated column, so the
+ * A rollup groups across the gated column, so the
  * relaxation never applies to `origin === "rollup"` (pinned by the
  * rollup-shaped test in this module's spec). Do not narrow this gate without
  * accounting for that.
@@ -840,8 +838,8 @@ function walkForAuthorizeNotes(
  * table is read (contracts at read; own-gate keeping). True only
  * when all hold:
  *
- * - the source is a `#(materialize)` source (a `materialize` table) with
- *   `materialize.enabled` on, database or `storage=`, or a v1 `#@ persist`
+ * - the source is a `#(materialize)` source (a `materialize` table),
+ *   database or `storage=`, or a `#@ persist`
  *   source asked about as `storage=` (a database one is decided by
  *   {@link assertDatabasePersistNotAuthorizeGated}); never a persisted
  *   view's or query's build, whose leg passes no gate while gated
@@ -1098,8 +1096,7 @@ export function assertTierEligible(
    // A database `#(materialize)` table is read only through the served copy
    // (never Malloy's compiler manifest), which keeps the entry point's own
    // row-level gate under own-gate keeping as v1 database does: the gate policy
-   // admits it with `materialize.enabled`, and the gated-sources switch is not
-   // needed. Every other gate is refused above (a joined, inherited or not
+   // admits it, and the gated-sources switch is not needed. Every other gate is refused above (a joined, inherited or not
    // row-level one), so this refuses a gated one only when the policy does not
    // keep it, and a table is never built that cannot be served.
    if (

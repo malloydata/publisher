@@ -177,6 +177,9 @@ export type ErrorReason =
    // 409: a create-only report write found a file at the path; another name
    // may be free.
    | "FILE_EXISTS"
+   // 409: simulated materialization is on (`materialize.simulate`), so the
+   // server makes no materialization write; a restart without it does.
+   | "SIMULATION_ACTIVE"
    // 502: the database answered with fewer rows than it reported, and no row
    // limit cut them (a BigQuery results page cut at its byte size).
    | "RESULT_TRUNCATED"
@@ -1389,6 +1392,26 @@ export class FrozenConfigError extends Error {
 }
 
 /**
+ * A materialization write refused because simulated materialization is on
+ * (`materialize.simulate`): 409 `SIMULATION_ACTIVE`. A simulating server is an
+ * authoring server and makes no materialization write on any path, so the
+ * request fails the same way until the server restarts without it.
+ */
+export class SimulationActiveError extends Error {
+   get kind(): "simulation_active" {
+      return "simulation_active";
+   }
+
+   /** `action` names the write as a gerund phrase ("deleting a version"). */
+   constructor(readonly action: string) {
+      super(
+         `${action.charAt(0).toUpperCase()}${action.slice(1)} is refused while simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE): this server makes no materialization write. To make it, restart the server with --no-materialize-simulate.`,
+      );
+      this.name = "SimulationActiveError";
+   }
+}
+
+/**
  * A request refused access to a source (403, `reason: ACCESS_DENIED`): an
  * unsatisfied `#(authorize)`, or a gate that could not apply at all. An
  * `#(access_filter)` matching no row is not this; that is a 200 with empty
@@ -1961,6 +1984,7 @@ interface ErrorByKind {
    publisher_config: PublisherConfigError;
    server_configuration: ServerConfigurationError;
    frozen_config: FrozenConfigError;
+   simulation_active: SimulationActiveError;
    access_denied: AccessDeniedError;
    query_compile: QueryCompileError;
    not_queryable: NotQueryableError;
@@ -2056,6 +2080,7 @@ const ERROR_CLASSES: {
    publisher_config: PublisherConfigError,
    server_configuration: ServerConfigurationError,
    frozen_config: FrozenConfigError,
+   simulation_active: SimulationActiveError,
    access_denied: AccessDeniedError,
    query_compile: QueryCompileError,
    not_queryable: NotQueryableError,
@@ -2311,6 +2336,17 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: { advice: "internal" },
    },
    frozen_config: { status: 403, mcp: { advice: "internal" } },
+   simulation_active: {
+      status: 409,
+      reason: "SIMULATION_ACTIVE",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient: the server runs simulated materialization, which makes no materialization write, so retrying fails the same way.",
+            "Simulation is for authoring; a real build, drop or manifest binding needs a server started without it (--no-materialize-simulate).",
+         ],
+      },
+   },
    access_denied: {
       status: 403,
       // Every gate 403, a gate that could not be decided included: the caller

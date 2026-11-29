@@ -53,7 +53,7 @@ export const MATERIALIZATION_IMPORT_ALLOWLIST = {
       "2n",
    "service/model.ts -> service/materialization/plan/build_plan": "2n",
    "service/model.ts -> service/materialization/plan/persisted_view": "2n",
-   "service/model.ts -> service/materialization/plan/preaggregation_validation":
+   "service/model.ts -> service/materialization/plan/preaggregate_synonym":
       "2n",
    "service/model.ts -> service/materialization/plan/rollup_plan": "2n",
    "service/model.ts -> service/materialization/serve/rollup_variants": "2n",

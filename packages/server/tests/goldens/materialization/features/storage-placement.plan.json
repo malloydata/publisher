@@ -383,14 +383,14 @@
   "loadWarnings": [
     {
       "code": "deprecated-preaggregate-annotation",
-      "message": "Measure v1_sibling on source v1_rollups uses #@ preaggregate, which is deprecated: its v2 spelling is #(rollup) grain=[…] (see https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md). Until you switch, #@ preaggregate still builds and serves its rollups.",
+      "message": "Measure `v1_sibling` on source `v1_rollups` uses `#@ preaggregate`, a deprecated synonym of `#(rollup)`: it is read and built exactly as `#(rollup) grain=[\"region\"] storage=\"lake\"`. Write `#(rollup)` instead (see https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md#preaggregate).",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "v1_rollups"
     },
     {
       "code": "deprecated-preaggregate-annotation",
-      "message": "Measure v1_nested on source v1_rollups uses #@ preaggregate, which is deprecated: its v2 spelling is #(rollup) grain=[…] (see https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md). Until you switch, #@ preaggregate still builds and serves its rollups.",
+      "message": "Measure `v1_nested` on source `v1_rollups` uses `#@ preaggregate`, a deprecated synonym of `#(rollup)`: it is read and built exactly as `#(rollup) grain=[\"status\"] storage=\"lake\"`. Write `#(rollup)` instead (see https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md#preaggregate).",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "v1_rollups"

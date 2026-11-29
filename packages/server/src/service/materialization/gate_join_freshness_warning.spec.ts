@@ -212,6 +212,14 @@ source: orders is ${ORDERS} extend {
          expect(warnings()).toEqual([]);
       });
 
+      it("with a freshness window and no fallback, which answers live past it", async () => {
+         await load(
+            model('#(materialize) name="t" inline=["a"] freshness.window="1h"'),
+         );
+         expect(kept()).toHaveLength(1);
+         expect(warnings()).toEqual([]);
+      });
+
       it("for a query-shaped table with a freshness window that falls back to live", async () => {
          await load(
             queryShaped(

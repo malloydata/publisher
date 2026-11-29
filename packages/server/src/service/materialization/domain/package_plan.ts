@@ -148,11 +148,10 @@ export interface PersistNameProblem {
 
 /**
  * The load-gate lines each model's own text and annotations make, outside
- * any planned table: invalid `#@ preaggregate` declarations, misspelled
- * materialization routes, and `#@ persist name=` values the raw text refuses.
+ * any planned table: misspelled materialization routes, and `#@ persist
+ * name=` values the raw text refuses.
  */
 export interface ModelGateLines {
-   preaggregate: string[];
    nearMiss: string[];
    nameProblems: PersistNameProblem[];
 }
@@ -261,5 +260,5 @@ export function countRefusal(
 
 /** No model gate lines. */
 export function noModelGateLines(): ModelGateLines {
-   return { preaggregate: [], nearMiss: [], nameProblems: [] };
+   return { nearMiss: [], nameProblems: [] };
 }

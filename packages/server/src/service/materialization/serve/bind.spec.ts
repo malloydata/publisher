@@ -667,6 +667,63 @@ describe("bindStorageEntries: an entry named after a source that left the plan",
       ]);
    });
 
+   it("binds it under every #@ persist source at its address the plan admits, declining only when none is", () => {
+      // `deals_alpha` also names a source at another address (another
+      // model's), so no alias carries one name's binding to the other.
+      const shared = {
+         sources: {
+            ...plan.sources,
+            "deals_alpha@m": {
+               name: "deals_alpha",
+               sourceEntityId: "addr",
+               connectionName: "duckdb",
+               origin: "persist",
+            },
+            "deals_alpha@m2": {
+               name: "deals_alpha",
+               sourceEntityId: "addr_other",
+               connectionName: "duckdb",
+               origin: "persist",
+            },
+         },
+      } as unknown as BuildPlan;
+      const bindShared = (
+         eligible: string[],
+         refused: Record<string, string>,
+      ) =>
+         bindStorageEntries({
+            entries: { addr: entry("deals", "addr") },
+            plan: shared,
+            eligibility: { eligible, refused },
+            kindOf: (b) => b.kind,
+         });
+      // The smallest holder is refused; the other, eligible, takes it.
+      const past = bindShared(["deals_base@m", "deals_alpha@m2"], {
+         "deals_alpha@m": "it reads a given",
+      });
+      expect(past.bindings.map((b) => [b.sourceName, b.sourceIDs])).toEqual([
+         ["deals_base", ["deals_base@m"]],
+      ]);
+      expect(past.declined).toEqual([]);
+      // Both eligible: bound under both, so neither serves live.
+      const both = bindShared(["deals_alpha@m", "deals_base@m"], {});
+      expect(
+         both.bindings.map((b) => [b.sourceName, b.sourceIDs, b.tablePath]),
+      ).toEqual([
+         ["deals_alpha", ["deals_alpha@m"], expect.stringContaining("deals_t")],
+         ["deals_base", ["deals_base@m"], expect.stringContaining("deals_t")],
+      ]);
+      // Neither: declined, under the smallest.
+      const neither = bindShared([], {
+         "deals_alpha@m": "it reads a given",
+         "deals_base@m": "it reads a given",
+      });
+      expect(neither.bindings).toEqual([]);
+      expect(neither.declined.map((d) => [d.sourceName, d.reason])).toEqual([
+         ["deals_alpha", "refused"],
+      ]);
+   });
+
    it("declines an entry at an address no #@ persist source holds, and never renames a name the plan carries", () => {
       const bound = bind(
          {

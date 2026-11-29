@@ -63,11 +63,16 @@ export interface KeptAlias {
    range: KeptRange;
 }
 
-/** `<name>@<url>` split, or undefined for any other shape. */
+/**
+ * `<name>@<url>` split, or undefined for any other shape. Anchored on the
+ * URL's scheme, so a `@` in the name or in the URL's path (`/x/@scope/pkg/`)
+ * splits where the URL starts, and a name may hold any character, a newline
+ * among them.
+ */
 export function splitSourceID(
    sourceID: string,
 ): { name: string; url: string } | undefined {
-   const match = /^(.+)@([a-z][a-z0-9+.-]*:.*)$/i.exec(sourceID);
+   const match = /^([\s\S]+)@([a-z][a-z0-9+.-]*:[\s\S]*)$/i.exec(sourceID);
    return match ? { name: match[1], url: match[2] } : undefined;
 }
 
@@ -1040,6 +1045,11 @@ export type TablePlan = TablePlanFacts &
             */
            storedBase?: {
               baseSourceID: string;
+              /**
+               * The planned source whose table the base reads, when the
+               * base only inherits its `#@ persist` and so has no plan entry.
+               */
+              tableSourceID?: string;
               companion: { url: string; text: string };
            };
         }

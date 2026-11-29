@@ -74,25 +74,27 @@ const filterAnnotations: DeprecatedLint = (models) =>
    );
 
 /**
- * One per measure a file declares `#@ preaggregate` on (however many grains),
- * naming the source (`subject`) and the measure. Its v2 spelling is
- * `#(rollup) grain=[…]`, which materialization v2's phase 4 builds.
+ * One per `#@ preaggregate` line a file declares on a measure, naming the
+ * source (`subject`), the measure and the exact `#(rollup)` line it is read
+ * and built as: `#@ preaggregate` is a deprecated synonym, not retired.
  */
 const preaggregateAnnotations: DeprecatedLint = (models) =>
    Array.from(models).flatMap(([modelPath, model]) =>
       model
          .declaredDeprecatedPersistAnnotations()
-         .map(({ source, measure }) => ({
+         .map(({ source, measure, rollup }) => ({
             model: modelPath,
             subject: source,
             code: DEPRECATED_PREAGGREGATE_ANNOTATION,
             severity: "warn" as const,
             message:
-               `Measure ${measure} on source ${source} uses #@ preaggregate, ` +
-               `which is deprecated: its v2 spelling is #(rollup) ` +
-               `grain=[…] (see ${MATERIALIZATION_MIGRATION_DOCS_URL}). ` +
-               `Until you switch, #@ preaggregate still builds and serves ` +
-               `its rollups.`,
+               `Measure \`${measure}\` on source \`${source}\` uses ` +
+               `\`#@ preaggregate\`, a deprecated synonym of \`#(rollup)\`: ` +
+               (rollup !== undefined
+                  ? `it is read and built exactly as \`${rollup}\`. `
+                  : `it is read as \`#(rollup)\`. `) +
+               `Write \`#(rollup)\` instead (see ` +
+               `${MATERIALIZATION_MIGRATION_DOCS_URL}#preaggregate).`,
          })),
    );
 
@@ -121,8 +123,8 @@ export function deprecatedFormatWarnings(
 
 /**
  * Count each deprecated-format warning as one use of its feature: a
- * `.malloynb` file, a source declaring `#(filter)`, or a measure declaring
- * `#@ preaggregate`, whether or not its warning is shown.
+ * `.malloynb` file, a source declaring `#(filter)`, or a `#@ preaggregate`
+ * line on a measure, whether or not its warning is shown.
  * Called once per load
  * or reload; the warnings themselves are computed per request, so they are
  * not where to count.

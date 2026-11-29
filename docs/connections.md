@@ -340,6 +340,120 @@ server uses the token as configured and does not refresh it, so a long-running
 CLI/extension today; re-issue the token and restart if queries start failing
 auth.
 
+## Table collations and stats
+
+Two read-only reads describe a table from its connection's catalog. Neither
+returns a row value: every statement behind them reads the catalog, or one
+`count(*)`.
+
+```
+GET /api/v0/environments/{env}/connections/{conn}/schemas/{schema}/tables/{table}?include=collations
+GET /api/v0/environments/{env}/connections/{conn}/schemas/{schema}/tables/{table}/stats
+```
+
+Both also answer under `…/packages/{pkg}/connections/{conn}/…` (the
+per-package `duckdb` sandbox) and on the legacy
+`/api/v0/projects/{p}/connections/{c}/…` path. The `search_database_schema` MCP
+tool returns both when given a `tableName`, but never counts rows: on DuckDB its
+stats answer `unsupported`, and the stats route counts on request.
+
+### Collations on the table read
+
+`include=collations` on the table read (`get-table`) adds each column's
+`nativeType` and `collation`, and the table's `defaultCollation`, `method` and
+`asOf`. Without it the table read is exactly what it was, and no extra catalog
+read runs. `include` takes a comma-separated list of parts; `collations` is the
+only one, and any other value, or a repeated parameter, is a 400.
+
+```json
+{
+  "resource": "public.orders",
+  "source": "…",
+  "columns": [
+    { "name": "id", "type": "integer", "nativeType": "integer", "collation": null },
+    { "name": "code", "type": "text", "nativeType": "text", "collation": "binary" }
+  ],
+  "method": "catalog",
+  "asOf": "2026-11-28T12:00:00.000Z",
+  "defaultCollation": "postgres:db|c|en_US.UTF-8|en_US.UTF-8||||"
+}
+```
+
+- **`type`** keeps its meaning; **`nativeType`** is always the warehouse's own
+  name for the column's type.
+- **Collations** are the identities a materialization's column contract
+  records: `binary` for byte order, else the engine's (`postgres:…`,
+  `bigquery:und:ci`, `duckdb:nocase`). A column that is not a string reads
+  `null`; a record's members carry neither field. The columns come from the
+  same read a build's contract is captured from, so they answer what a build
+  would record.
+- **`collationUnsupported`** with a reason replaces `defaultCollation` when
+  collations are not reported: the connection has no collation reader
+  (Snowflake reports `nativeType` and this), the relation is not one the
+  catalog lists (a DuckDB file path, a view), or the read failed. The rest of
+  the table read still answers.
+
+The collation read runs after the table itself was read, on the same path, and
+is held to what the connection's own reads allow: a `managed` DuckLake
+connection reads only its `main` schema and its `readableSchemas`, and a DuckDB
+connection only a table or view its catalog lists as its own, never a file or
+one of DuckDB's own relations.
+
+### Stats
+
+```json
+{
+  "status": "answered",
+  "resource": "public.orders",
+  "method": "catalog",
+  "asOf": "2026-11-28T12:00:00.000Z",
+  "rowCount": 1200,
+  "rowCountBand": { "low": 1000, "high": 1200 },
+  "bytes": 98304,
+  "lastModified": null
+}
+```
+
+- **`method`** says how the answer was read: `catalog` (the warehouse's
+  catalog or metadata tables), `counted` (a `count(*)`), or `host` (relayed by a
+  `publisher` proxy connection from its remote, which read it with its own
+  credentials). `sampled` and `history` are reserved.
+- **`rowCountBand`** appears only when `rowCount` is an estimate: on Postgres,
+  the spread of `reltuples`, that value scaled to the table's current pages, and
+  the statistics collector's live-row count. It is not a confidence interval.
+- **`status: "unsupported"`** with a `reason` answers what the connection
+  cannot give: another dialect, or a relation with no size of its own (a view,
+  an index, an external table). There is no separate capabilities call.
+
+A table is read as the warehouse resolves it: an unquoted name is folded as the
+dialect folds it (Postgres lower-cases, Snowflake upper-cases), a quoted one is
+kept. It is held to the same scope as the collation read. The route is admitted
+like a query and runs under the query timeout, and on DuckDB, whose catalog
+keeps no exact row count, the answer counts the table and writes an access
+record with `decision: "ungated"`, as raw SQL does.
+
+| Connection                   | Collations                                                                                          | Stats                                                                                                                                    |
+| ---------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Postgres                     | `pg_attribute` types and collations; the database default; not for an index or a sequence          | `reltuples` (banded), total relation size, a partitioned table's partitions summed; a table, partitioned table or materialized view only |
+| BigQuery                     | the dataset's `INFORMATION_SCHEMA`; the table's default collation                                   | the dataset's `__TABLES__`: exact rows, bytes, last modified; not for a view or an external table                                        |
+| DuckDB, MotherDuck, DuckLake | `DESCRIBE` and the table's definition; the session's default; a table the catalog lists             | `count(*)` (`method: "counted"`) of a table the catalog lists                                                                            |
+| Snowflake                    | `information_schema.columns` types; `collationUnsupported`                                          | `INFORMATION_SCHEMA.TABLES` `ROW_COUNT`, `BYTES`, `LAST_ALTERED`, for a base table                                                       |
+| `publisher` proxy            | the remote's table read with `include=collations`, `method: "host"`                                 | the remote's stats route, `method: "host"`                                                                                               |
+| any other                    | `collationUnsupported`                                                                              | `unsupported`                                                                                                                            |
+
+BigQuery reads only the table's own dataset, never a region-wide view, so an
+account scoped to that dataset can answer. When the dataset's
+`INFORMATION_SCHEMA` or `__TABLES__` is refused too (an account with data
+access only), both fall back to the table's `tables.get`, which needs only
+`bigquery.tables.get`, and answer with the same identities and
+`method: "catalog"`.
+
+A `publisher` proxy reads its remote's `{connectionUri}/schemas/{schema}/tables/{table}?include=collations`
+and `…/stats`. The remote's answer, read up to 1 MB, is relayed with its
+documented fields only, each of its documented type and strings bounded; a
+remote whose table read reports no collations answers `collationUnsupported`,
+and one that does not serve the stats route answers `unsupported`.
+
 ## Reaching a database through an SSH bastion (`proxy`)
 
 Any TCP database connection (postgres today) can carry an optional `proxy` block to

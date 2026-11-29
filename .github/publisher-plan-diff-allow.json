@@ -1,0 +1,65 @@
+[
+  {
+    "package": "free_param",
+    "sourceID": "s",
+    "class": "unexpected",
+    "digest": "01ca421827da572380e2cab4c1701b2944ca392ddcf98c6c96b4466fca475d3d",
+    "detail": "Reviewed: phase 1 (#2080), #(materialize) on an unbound parameterized source is refused free_parameter, not generated_build_failed. finding on the candidate only: [materialize-not-built] #(materialize) on source \"s\" is not built, so the source is served live: it has unbound parameter(s) 'x': a source wi..."
+  },
+  {
+    "package": "free_param",
+    "sourceID": "s",
+    "class": "unexpected",
+    "digest": "5afcd17a05d46afff1f98a715b40db24897badea4c79b11aa57ac0c71bed35b0",
+    "detail": "Reviewed: phase 1 (#2080), #(materialize) on an unbound parameterized source is refused free_parameter, not generated_build_failed. finding on the base only: [materialize-not-built] #(materialize) on source \"s\" is not built, so the source is served live: its generated build did not compile, so it i..."
+  },
+  {
+    "package": "free_param",
+    "sourceID": "s@<pkg>/m.malloy",
+    "class": "unexpected",
+    "digest": "1c2e8b5b0b6919dd32870c3f1b8f4289b1d612414977b5916844c23769b872ae",
+    "detail": "Reviewed: phase 1 (#2080), #(materialize) on an unbound parameterized source is refused free_parameter, not generated_build_failed. refusal reason changed: generated_build_failed -> free_parameter"
+  },
+  {
+    "package": "free_param",
+    "sourceID": "s_lake",
+    "class": "unexpected",
+    "digest": "6e509a2cb0ada635023950d1cb28400499a626312d9ff1285779a73cd6933899",
+    "detail": "Reviewed: phase 1 (#2080), #(materialize) on an unbound parameterized source is refused free_parameter, not generated_build_failed. finding on the candidate only: [materialize-not-built] #(materialize) on source \"s_lake\" is not built, so the source is served live: it has unbound parameter(s) 'y': a sour..."
+  },
+  {
+    "package": "free_param",
+    "sourceID": "s_lake",
+    "class": "unexpected",
+    "digest": "844b8dbf6c9967ab0b96b766b14aafabe0fa1527d71f26de194b85ab5b8a29c4",
+    "detail": "Reviewed: phase 1 (#2080), #(materialize) on an unbound parameterized source is refused free_parameter, not generated_build_failed. finding on the base only: [materialize-not-built] #(materialize) on source \"s_lake\" is not built, so the source is served live: its generated build did not compile, so..."
+  },
+  {
+    "package": "free_param",
+    "sourceID": "s_lake@<pkg>/m.malloy",
+    "class": "unexpected",
+    "digest": "6206ee0618a9abf572c8479f53de61de3f6604af4ba57e8c98d10e41b47ffdfc",
+    "detail": "Reviewed: phase 1 (#2080), #(materialize) on an unbound parameterized source is refused free_parameter, not generated_build_failed. refusal reason changed: generated_build_failed -> free_parameter"
+  },
+  {
+    "package": "joined90",
+    "sourceID": "rollup@<pkg>/m.malloy",
+    "class": "unexpected",
+    "digest": "7ae56cf27faa30ad18b5a6f3fb41672f2032fc2af1455160409e253bfc2a2db7",
+    "detail": "Reviewed and accepted (Kyle): the hammer-90 edge, a rollup over an inherited-only extension gains an edge to the stored source its build reads. a new edge to daily_counts@<pkg>/m.malloy"
+  },
+  {
+    "package": "persist-chained-hidden",
+    "sourceID": "west_spend",
+    "class": "unexpected",
+    "digest": "942e242e7c5f0e5ee817fdffaa4d7239c1af29a038cea45c21289d6556759a52",
+    "detail": "Accepted by Kyle (2026-11-28). Reviewed: persist-not-built reworded on main after v0.18.6 to name the fix; the refusal and its reason are unchanged. finding on the base only: [persist-not-built] #@ persist source \"west_spend\" is not built, so it is answered live: it is built over its upstreams' tables in its st..."
+  },
+  {
+    "package": "persist-chained-hidden",
+    "sourceID": "west_spend",
+    "class": "unexpected",
+    "digest": "dd2e4b8959805e2d45e334878b48d26aecd48748f9cc019019b02fd8883508d8",
+    "detail": "Accepted by Kyle (2026-11-28). Reviewed: persist-not-built reworded on main after v0.18.6 to name the fix; the refusal and its reason are unchanged. finding on the candidate only: [persist-not-built] #@ persist source \"west_spend\" is not built, so it is answered live: it is built over its upstreams' tables in its st..."
+  }
+]

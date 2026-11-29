@@ -7,4 +7,5 @@ that walk and the goldens were regenerated. The address-parity and
 chained-build parity specs (`src/service/materialization/plan/persist_*_parity.spec.ts`)
 compare the persist leg against these, so the flip stays proven against v1
 after the live goldens move on. Never regenerate them; delete them with those
-specs.
+specs. Scenarios 128 to 135 were added to the corpus with the flip; their
+goldens here were recorded by `origin/main` at 17a8ed486, the last v1 planner.

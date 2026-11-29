@@ -29,6 +29,7 @@ import type { PackageAdmin } from "../service/environment_ports";
 import type { Environment } from "../service/environment";
 import type { Package } from "../service/package";
 import { formatPublishRejections } from "../service/publish_checks";
+import { refuseUnderSimulation } from "../service/simulation";
 import {
    type PackageDryRunOutcome,
    recordPackageDryRun,
@@ -59,7 +60,17 @@ export type ReloadedPackage = {
    metadata: ApiPackage;
    operational: ReturnType<Package["getOperationalFields"]>;
    mode: PackageReloadMode;
+   /** Each materialized item after the reload; undefined when there is none. */
+   materializationSummary?: ApiPackage["materializationSummary"];
 };
+
+/** A reloaded copy's materialization summary, as its response carries it. */
+function reloadedSummary(pkg: Package): {
+   materializationSummary?: ApiPackage["materializationSummary"];
+} {
+   const summary = pkg.materialization().materializationSummary();
+   return summary ? { materializationSummary: summary } : {};
+}
 
 /**
  * Which path a reload took. `in-place` recompiles the tree already on disk and
@@ -159,6 +170,9 @@ export class PackageController {
             ...reloaded.metadata,
             servedRevision: reloaded.operational.servedRevision,
             sourceContentSha: reloaded.operational.sourceContentSha,
+            ...(reloaded.materializationSummary && {
+               materializationSummary: reloaded.materializationSummary,
+            }),
          };
       } else {
          const environment = await this.environmentStore.getEnvironment(
@@ -442,6 +456,7 @@ export class PackageController {
             metadata: await environment.describePackage(version),
             operational: version.getOperationalFields(),
             mode: "unchanged",
+            ...reloadedSummary(version),
          };
       }
 
@@ -487,6 +502,7 @@ export class PackageController {
             metadata: reinstalled.getPackageMetadata(),
             operational: reinstalled.getOperationalFields(),
             mode: "reinstalled",
+            ...reloadedSummary(reinstalled),
          };
       }
       // An explicit reload reads its tables' columns as the warehouse holds
@@ -500,6 +516,7 @@ export class PackageController {
          metadata: _package.getPackageMetadata(),
          operational: _package.getOperationalFields(),
          mode: "in-place",
+         ...reloadedSummary(_package),
       };
    }
 
@@ -591,6 +608,14 @@ export class PackageController {
          throw new BadRequestError("Package name is required");
       }
       const packageName = body.name;
+      // A manifest the request names would be bound (an install applies it
+      // under its lock, past the guard updatePackage applies), so it is
+      // refused before anything is downloaded. A reload re-applies the
+      // manifest the package already names, which binds nothing under
+      // simulation and so is not refused.
+      if (body.manifestLocation) {
+         refuseUnderSimulation("publishing a package with a manifestLocation");
+      }
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
          false,
@@ -798,6 +823,11 @@ export class PackageController {
       recordDeprecatedUsage("package_patch");
       if (this.environmentStore.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
+      }
+      // Before any field applies: a versioned package's description would
+      // otherwise be written ahead of the refused bind.
+      if (body.manifestLocation) {
+         refuseUnderSimulation("binding a package's manifest");
       }
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),

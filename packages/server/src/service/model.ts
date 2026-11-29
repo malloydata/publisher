@@ -103,6 +103,7 @@ import {
    deprecatedPersistAnnotations,
    type DeprecatedPersistAnnotation,
 } from "./deprecated/persist_annotations";
+import { preaggregateLines } from "./materialization/plan/preaggregate_synonym";
 import { filterPublisherOwnedRenderLogs } from "./report_manifest";
 import {
    docCommentTitleAndDescription,
@@ -138,10 +139,6 @@ import {
    type ModelQueryMetadataInput,
    type QueryMetadata,
 } from "./query_metadata";
-import {
-   validateModelPreaggregation,
-   type PreaggregateViolation,
-} from "./materialization/plan/preaggregation_validation";
 import {
    QueryGovernor,
    REQUEST_CHAIN_MAX_NAMES,
@@ -304,11 +301,6 @@ export const RENDER_TAG_CODE = "render-tag";
  */
 export const RENDER_TAG_CHECK_FAILED_CODE = "render-tag-check-failed";
 
-/** The one empty result {@link Model.preaggregateViolations} hands back, so its
- *  identity contract holds on the branch that never reaches the memo. */
-const NO_PREAGGREGATE_VIOLATIONS: readonly Readonly<PreaggregateViolation>[] =
-   Object.freeze([]);
-
 /** What a {@link Model} is built from; only the first four are always known. */
 export interface ModelState {
    packageName: string;
@@ -439,9 +431,8 @@ export class Model {
    /** Sources already reported as served live for a name clash. */
    private readonly shadowedSourcesLogged = new Set<string>();
    /**
-    * The `#@ persist` view leg: a router candidate only when
-    * `materialize.enabled` is on and a source this model sees persists a
-    * view.
+    * The `#@ persist` view leg: a router candidate only when a source this
+    * model sees persists a view.
     */
    private persistedViews = new PersistedViewServe({
       modelPath: () => this.modelPath,
@@ -453,8 +444,8 @@ export class Model {
       planModelPersistedQueries,
    });
    /**
-    * The `#@ persist` named-query leg: a router candidate only when
-    * `materialize.enabled` is on and this model sees a persisted query.
+    * The `#@ persist` named-query leg: a router candidate only when this
+    * model sees a persisted query.
     */
    private persistedQueries = new PersistedQueryServe(
       {
@@ -477,9 +468,8 @@ export class Model {
       | Parameters<ServedCopyServe["setContext"]>
       | undefined;
    /**
-    * The rollup leg: a router candidate when this model sees a rollup; a
-    * `#(rollup)` one is read only with `materialize.enabled` on, a v1
-    * `#@ preaggregate` one either way.
+    * The rollup leg: a router candidate when this model sees a rollup,
+    * `#(rollup)` or its synonym `#@ preaggregate`.
     */
    private rollupVariants = new RollupVariantServe({
       modelPath: () => this.modelPath,
@@ -553,10 +543,6 @@ export class Model {
    /** Memo for {@link getDeclaredSourceQueryMetadata}. */
    private declaredSourceQueryMetadataMemo:
       | { sourceName: string; queryMetadata: QueryMetadata }[]
-      | undefined;
-   /** Memo for {@link preaggregateViolations}. */
-   private preaggregateViolationsMemo:
-      | readonly Readonly<PreaggregateViolation>[]
       | undefined;
    /**
     * Curation, query boundary, sibling resolution and freshness, decided by
@@ -734,8 +720,10 @@ export class Model {
       if (!this.modelDef) return [];
       // Read per package request, and the model never changes: walk it once.
       return (this.deprecatedPersistAnnotationsMemo ??=
-         deprecatedPersistAnnotations(this.modelDef, (url) =>
-            this.declaredHere(url),
+         deprecatedPersistAnnotations(
+            this.modelDef,
+            (url) => this.declaredHere(url),
+            preaggregateLines,
          ));
    }
 
@@ -2584,29 +2572,6 @@ export class Model {
          return roots;
       };
       return proves(name);
-   }
-
-   /**
-    * Every `#@ preaggregate` declaration in this model that cannot take effect.
-    *
-    * Read off `modelDef.contents`, so it reaches even a source nothing
-    * references. Returned rather than thrown so the Package can report every
-    * bad declaration at once.
-    *
-    * Memoized: `/status` reaches this for every package on every poll, and a
-    * reload replaces the `Model`. Callers share one array, so it is `readonly`
-    * down to the element (by type, not a per-element freeze).
-    */
-   public preaggregateViolations(): readonly Readonly<PreaggregateViolation>[] {
-      // Shared, so the identity contract holds for a failed compile too.
-      if (!this.modelDef) return NO_PREAGGREGATE_VIOLATIONS;
-      if (this.preaggregateViolationsMemo === undefined) {
-         this.preaggregateViolationsMemo = validateModelPreaggregation(
-            this.modelDef.contents as Record<string, unknown>,
-            this.modelDef.modelID,
-         );
-      }
-      return this.preaggregateViolationsMemo;
    }
 
    /**

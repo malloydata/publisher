@@ -5,9 +5,9 @@
 // (refused at 1.0.0, removed in 1.1).
 
 /**
- * A package gets one coded warning per measure that declares
- * `#@ preaggregate` (whose v2 spelling, `#(rollup)`, is read there), and
- * its usage is counted. `#@ -persist` is Malloy core's opt-out and is not
+ * A package gets one coded warning per `#@ preaggregate` line on a measure,
+ * naming the exact `#(rollup)` line it is read and built as (it is a
+ * deprecated synonym of `#(rollup)`), and its usage is counted. `#@ -persist` is Malloy core's opt-out and is not
  * deprecated (plan, question 5, decided 2026-11-12): it gets no warning and
  * no count. Either way the package loads and builds as before. Drives
  * `Package.create` on the worker path, as the other warnings specs do.
@@ -154,7 +154,7 @@ describe("deprecation warnings for #@ preaggregate, and none for #@ -persist", (
       }
    });
 
-   it("warns once per #@ preaggregate measure with the switch on, and counts it", async () => {
+   it("warns once per #@ preaggregate line, naming its #(rollup) rewrite, and counts it", async () => {
       write("models/v1.malloy", MODEL);
       const harness: MetricsHarness = await startMetricsHarness();
       resetDeprecatedUsageMetricsForTest();
@@ -166,15 +166,21 @@ describe("deprecation warnings for #@ preaggregate, and none for #@ -persist", (
          );
          expect(preaggregate.map((w) => [w.model, w.subject])).toEqual([
             ["models/v1.malloy", "orders"],
+            ["models/v1.malloy", "orders"],
          ]);
          expect(preaggregate[0].severity).toBe("warn");
-         expect(preaggregate[0].message).toContain("#(rollup)");
-         // One per measure, however many grains it declares.
+         expect(preaggregate.map((w) => w.message)).toEqual(
+            ["region", "id"].map(
+               (g) =>
+                  `Measure \`total\` on source \`orders\` uses \`#@ preaggregate\`, a deprecated synonym of \`#(rollup)\`: it is read and built exactly as \`#(rollup) grain=["${g}"]\`. Write \`#(rollup)\` instead (see https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md#preaggregate).`,
+            ),
+         );
+         // One per line: the measure declares two grains.
          expect(
             await harness.collectCounter("publisher_deprecated_usage_total", {
                feature: "preaggregate_annotation",
             }),
-         ).toBe(1);
+         ).toBe(2);
       } finally {
          resetDeprecatedUsageMetricsForTest();
          await harness.shutdown();

@@ -34,6 +34,7 @@ import {
    DryRunCapacityError,
    EnvironmentNotFoundError,
    FrozenConfigError,
+   SimulationActiveError,
    internalErrorToHttpError,
    InvalidArgumentError,
    InvalidModelPathError,
@@ -412,6 +413,10 @@ const CASES: Array<[string, () => unknown]> = [
       () => new ServerConfigurationError("credentials path is a directory"),
    ],
    ["FrozenConfigError", () => new FrozenConfigError()],
+   [
+      "SimulationActiveError",
+      () => new SimulationActiveError("creating a materialization"),
+   ],
    ["AccessDeniedError", () => new AccessDeniedError("access refused")],
    [
       "AccessDeniedError row filter",

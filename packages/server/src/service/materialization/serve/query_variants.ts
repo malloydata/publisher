@@ -30,8 +30,6 @@
  * Gates: a persisted query is never built over a gated source (the planner
  * refuses one, `persisted_view_compile.ts`), and its leg is never tried past
  * an entry-point gate (`leg.ts`), so the gate policy has no row for it.
- *
- * Behind `materialize.enabled`.
  */
 
 import { VariantCompileCache } from "./variant_compile_cache";

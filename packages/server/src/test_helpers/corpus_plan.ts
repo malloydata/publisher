@@ -226,6 +226,9 @@ async function planCorpusPackage(
    const modelPaths = [...model.files.keys()]
       .filter((url) => url.startsWith(prefix) && url.endsWith(".malloy"))
       .map((url) => url.slice(prefix.length))
+      // As a package lists its models (listPackageTree): a file under a
+      // dot-directory is no model, and is planned only through its importer.
+      .filter((p) => !p.split("/").some((segment) => segment.startsWith(".")))
       .filter((p) => !entryOnly || `${prefix}${p}` === model.entry)
       .sort();
    const connections = new FixedConnectionMap(

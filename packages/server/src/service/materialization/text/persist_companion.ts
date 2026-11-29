@@ -16,10 +16,12 @@
  *
  * Each build source carries its source's full effective `#@` note chain,
  * inherited notes first and then its own, each one line, and forwards every
- * parameter its source declares (`source: q__persist(p::string) is
- * q(p is p)`). A source whose build name the file already takes, whose chain
- * holds a line that is not one `#@` line, or whose parameter cannot be
- * written is refused alone; its siblings are still appended. Each appended
+ * parameter its source declares with no default (`source:
+ * q__persist(p::string) is q(p is p)`); a parameter with a default is left
+ * out of the invocation, so the source's own default applies. A build source
+ * is named `<name>__persist`, or the first `<name>__persist_<n>` the file
+ * leaves free. A source whose chain holds a line that is not one `#@` line
+ * is refused alone; its siblings are still appended. Each appended
  * build source's lines are returned, so the compile's diagnostics can be
  * traced to the source they cost, and a companion line maps back to the
  * author's by {@link authorLineOf}.
@@ -29,23 +31,19 @@
  * verbatim, single lines only.
  */
 
-import {
-   identifier,
-   numberLiteral,
-   stringLiteral,
-   timeLiteral,
-} from "../../malloy_text";
+import { identifier } from "../../malloy_text";
 
-/** One parameter a build source forwards to its source. */
+/**
+ * One parameter a build source forwards to its source: one with no default,
+ * declared on the build source with no default either.
+ */
 export interface ForwardedParameter {
    name: string;
-   /** Its declared type: an atomic type Malloy spells by one word. */
-   type: "string" | "number" | "boolean" | "date" | "timestamp";
    /**
-    * Its default, when it declares one: a literal of its type, a date's or
-    * timestamp's as the text its compiled literal holds (`{ time }`).
+    * Its declared type as Malloy writes it: an atomic type by its word, or
+    * `filter<T>` over one ({@link PARAMETER_TYPE}).
     */
-   default?: string | number | boolean | { time: string };
+   type: string;
 }
 
 /** One source the companion appends a build source for. */
@@ -88,9 +86,20 @@ const FLAG_LINE = "##! experimental.persistence";
 /** How many lines the flag line moves the author's text down. */
 export const PERSIST_COMPANION_LINE_SHIFT = 1;
 
-/** The build source the companion declares for an author's source. */
-export function persistBuildSourceName(sourceName: string): string {
-   return `${sourceName}__persist`;
+/**
+ * The build source the companion declares for an author's source: its name
+ * with `__persist`, or with `__persist_<n>` for the first `n` from 2 that
+ * `taken` leaves free. The name moves neither the build SQL nor the address.
+ */
+export function persistBuildSourceName(
+   sourceName: string,
+   taken: ReadonlySet<string> = new Set(),
+): string {
+   const base = `${sourceName}__persist`;
+   if (!taken.has(base)) return base;
+   for (let n = 2; ; n++) {
+      if (!taken.has(`${base}_${n}`)) return `${base}_${n}`;
+   }
 }
 
 /** The author's line (zero-based) a line of the companion's text came from. */
@@ -110,64 +119,32 @@ function noteProblem(note: string): string | undefined {
    return undefined;
 }
 
-/** One parameter as declared on the build source, or why it cannot be. */
-function parameterText(p: ForwardedParameter): string | { refuse: string } {
-   const declared = `${identifier(p.name)}::${p.type}`;
-   if (p.default === undefined) return declared;
-   if (typeof p.default === "string" && p.type === "string") {
-      return `${declared} is ${stringLiteral(p.default)}`;
-   }
-   if (typeof p.default === "number" && p.type === "number") {
-      try {
-         return `${declared} is ${numberLiteral(String(p.default))}`;
-      } catch {
-         return {
-            refuse: `its parameter '${p.name}' has a default that cannot be written`,
-         };
-      }
-   }
-   if (typeof p.default === "boolean" && p.type === "boolean") {
-      return `${declared} is ${p.default ? "true" : "false"}`;
-   }
-   if (
-      typeof p.default === "object" &&
-      (p.type === "date" || p.type === "timestamp")
-   ) {
-      try {
-         return `${declared} is ${timeLiteral(p.type, p.default.time)}`;
-      } catch {
-         return {
-            refuse: `its parameter '${p.name}' has a default that cannot be written`,
-         };
-      }
-   }
-   return {
-      refuse: `its parameter '${p.name}' has a default that cannot be written`,
-   };
-}
+/** The parameter types the companion writes: a closed set of words. */
+const PARAMETER_TYPE =
+   /^(?:(?:string|number|boolean|date|timestamp|timestamptz)|filter<(?:string|number|boolean|date|timestamp|timestamptz)>)$/;
 
 /** One build source's lines, or why it is refused. */
 function buildSourceLines(
    s: PersistCompanionSource,
    taken: ReadonlySet<string>,
 ): string[] | { refuse: string } {
-   const build = persistBuildSourceName(s.sourceName);
-   if (taken.has(build)) {
-      return {
-         refuse: `its build source's name, '${build}', is already declared in its file`,
-      };
-   }
+   const build = persistBuildSourceName(s.sourceName, taken);
    if (s.notes.length === 0) return { refuse: "it carries no #@ note" };
    for (const note of s.notes) {
       const problem = noteProblem(note);
       if (problem) return { refuse: problem };
    }
-   const params: string[] = [];
-   for (const p of s.parameters ?? []) {
-      const text = parameterText(p);
-      if (typeof text !== "string") return text;
-      params.push(text);
+   const unwritable = (s.parameters ?? []).find(
+      (p) => !PARAMETER_TYPE.test(p.type),
+   );
+   if (unwritable) {
+      return {
+         refuse: `its parameter '${unwritable.name}' is of a type Malloy text cannot declare`,
+      };
    }
+   const params = (s.parameters ?? []).map(
+      (p) => `${identifier(p.name)}::${p.type}`,
+   );
    const declared =
       params.length > 0
          ? `${identifier(build)}(${params.join(", ")})`
@@ -180,7 +157,7 @@ function buildSourceLines(
          : identifier(s.sourceName);
    return [
       ...s.notes.map((note) => note.trim()),
-      // malloy-text: names through identifier, defaults through stringLiteral, numberLiteral and timeLiteral (parameterText)
+      // malloy-text: names through identifier, types from a closed set of words
       `source: ${declared} is ${invoked}`,
    ];
 }
@@ -216,7 +193,7 @@ export function persistCompanionText(
       lines.push("");
       const startLine = lines.length;
       lines.push(...block);
-      const buildSourceName = persistBuildSourceName(s.sourceName);
+      const buildSourceName = persistBuildSourceName(s.sourceName, taken);
       taken.add(buildSourceName);
       appended.push({
          sourceName: s.sourceName,

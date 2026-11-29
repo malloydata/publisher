@@ -41,8 +41,6 @@
  * live. Only a view whose gate fields it groups by is ever built
  * (`persisted_view_compile.ts`), and a gated entry point is tried
  * only with gated sources on, which they are not until a security review.
- *
- * Behind `materialize.enabled`.
  */
 
 import { VariantCompileCache } from "./variant_compile_cache";

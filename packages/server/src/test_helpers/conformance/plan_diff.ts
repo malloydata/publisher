@@ -8,8 +8,11 @@
  * changes the native `#@ persist` planner is expected to make, or as
  * `unexpected`.
  *
- * The expected classes are the persist-v2 design's E1 to E9
- * (its "The plan-diff" section; scripts/README.md lists them). Every other
+ * The expected classes are the persist-v2 design's E1 to E10
+ * (its "The plan-diff" section; scripts/README.md lists them), and two
+ * the flip's decisions add: E11, a `#@ preaggregate` line judged by
+ * `#(rollup)`'s rules alone, and E12, an incremental declaration judged on a
+ * source the plan refuses. Every other
  * difference is a bug until shown otherwise: a moved address, compiler key,
  * SQL, table name or edge; a changed refusal reason; a new or missing
  * finding; a plan or load that fails on one side only.
@@ -19,6 +22,10 @@
  */
 
 import { createHash } from "crypto";
+import {
+   narrowestFreshness,
+   type DeclaredFreshness,
+} from "../../service/materialization/domain/freshness";
 import type {
    PlanSnapshot,
    SnapshotFinding,
@@ -37,6 +44,8 @@ export const DIFF_CLASSES = [
    "E8_sql_upstream_stored",
    "E9_preaggregate_warning_text",
    "E10_declaring_file_layers",
+   "E11_preaggregate_judged_as_rollup",
+   "E12_incremental_judged_on_refused",
    "unexpected",
 ] as const;
 
@@ -56,8 +65,21 @@ export interface DiffRow {
    digest?: string;
 }
 
-/** A row while it is built: its detail with no value cut, for its digest. */
-type BuildingRow = DiffRow & { full?: string };
+/**
+ * What an `unexpected` row is about, for the classes judged once every row
+ * is built (E11, E12): a finding, a source, a refusal, or the load.
+ */
+type RowSubject =
+   | { kind: "load" }
+   | { kind: "finding"; side: "base" | "candidate"; finding: SnapshotFinding }
+   | { kind: "source"; side: "base" | "candidate"; id: string }
+   | { kind: "refusal"; side: "base" | "candidate"; id: string };
+
+/**
+ * A row while it is built: its detail with no value cut, for its digest, and
+ * what it is about.
+ */
+type BuildingRow = DiffRow & { full?: string; about?: RowSubject };
 
 /** The facts compared on a source both plans hold, each a move when it differs. */
 const SOURCE_FACTS: (keyof SnapshotSource)[] = [
@@ -104,6 +126,7 @@ export function diffPlans(
          sourceID: "",
          class: "unexpected",
          detail: `the load ${base.loadFailed ? "failed" : "succeeded"} on the base and ${candidate.loadFailed ? "failed" : "succeeded"} on the candidate`,
+         about: { kind: "load" },
       });
    }
    if (base.planUnavailable !== candidate.planUnavailable) {
@@ -119,6 +142,8 @@ export function diffPlans(
    diffRefusals(base, candidate, rows);
    diffOmissions(base, candidate, rows);
    diffFindings(base, candidate, rows, e1, e2);
+   judgedAsRollup(base, candidate, rows);
+   judgedOnRefused(base, candidate, rows);
    // The expected classes describe the move from Malloy core's walk to the
    // native persist leg, and hold across that move only.
    // A snapshot from before the field was recorded was planned by v1.
@@ -133,7 +158,7 @@ export function diffPlans(
       }
    }
    return rows
-      .map(({ full, ...row }) => ({
+      .map(({ full, about: _about, ...row }) => ({
          ...row,
          digest: createHash("sha256")
             .update(
@@ -147,6 +172,13 @@ export function diffPlans(
             a.class.localeCompare(b.class) ||
             a.detail.localeCompare(b.detail),
       );
+}
+
+/** A row's digest, as {@link diffPlans} computes it from its whole detail. */
+function rowDigest(sourceID: string, cls: string, full: string): string {
+   return createHash("sha256")
+      .update(JSON.stringify([sourceID, cls, full]))
+      .digest("hex");
 }
 
 /** Whether `rows` holds only expected classes. */
@@ -192,10 +224,12 @@ function extendsChain(
 }
 
 /**
- * E1 as the design defines it: each base-only `persist` source that extends
- * a source both plans hold at the same address (its inherited `#@ persist`
- * gave it that source's table), by sourceID, with that retained source.
- * Two unrelated sources that happen to compile to one address do not qualify.
+ * E1 as the design defines it: each base-only `persist` source that is not
+ * own by the ownership rule (the candidate records its owner as `none`) and
+ * extends a source both plans hold at the same address (its inherited
+ * `#@ persist` gave it that source's table), by sourceID, with that retained
+ * source. Two unrelated sources that happen to compile to one address do
+ * not qualify.
  */
 function inheritedOnlyLeft(
    base: PlanSnapshot,
@@ -207,6 +241,9 @@ function inheritedOnlyLeft(
    );
    for (const [id, b] of Object.entries(base.sources)) {
       if (id in candidate.sources || b.origin !== "persist") continue;
+      // Not own by the ownership rule: an extension that owns a table of
+      // its own and left the plan is a lost table, never E1.
+      if (candidate.tableOwners?.[id] !== "none") continue;
       const chain = extendsChain(base, b.modelPath, b.name);
       const holder = retained.find(
          ([, r]) =>
@@ -233,16 +270,65 @@ function withE1Mapped(value: unknown, e1: InheritedOnly): unknown {
       const [name, file] = splitLabel(id);
       const [retainedName, retainedFile] = splitLabel(left.retained);
       if (file !== retainedFile) continue;
-      const tail = file
-         .replace(/^<pkg>\//, "")
-         .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const tail = regexText(jsonText(file.replace(/^<pkg>\//, "")));
       text = text.replace(
-         new RegExp(`"${name}@([^"]*/${tail})"`, "g"),
-         `"${retainedName}@$1"`,
+         new RegExp(`"${regexText(jsonText(name))}@([^"]*/${tail})"`, "g"),
+         (_, at: string) => `"${jsonText(retainedName)}@${at}"`,
       );
    }
    return JSON.parse(text);
 }
+
+/**
+ * The freshness the retained source `id` carries once its table's sources
+ * fold theirs into one (the narrowest window, the stamping rule's fallback):
+ * the inherited-only sources that left the plan at its address, and the
+ * base's other planned sources at that address, which every wire entry of
+ * the table now carries alike. Undefined when it shares its address with
+ * none.
+ */
+function foldedWithE1(
+   id: string,
+   b: SnapshotSource,
+   base: PlanSnapshot,
+   e1: InheritedOnly,
+): unknown {
+   const left = [...e1]
+      .filter(([, l]) => l.retained === id)
+      .map(([leftID]) => leftID);
+   const sharers = Object.entries(base.sources)
+      .filter(
+         ([other, s]) =>
+            other !== id &&
+            s.sourceEntityId === b.sourceEntityId &&
+            !left.includes(other),
+      )
+      .map(([other]) => other);
+   const all = [...left, ...sharers];
+   if (all.length === 0) return undefined;
+   return narrowestFreshness([
+      b.freshness,
+      ...all.map((other) => base.sources[other]?.freshness),
+   ] as (DeclaredFreshness | null | undefined)[]);
+}
+
+/** Whether `c`'s freshness is `b`'s folded with the E1 sources at its address. */
+function foldsWithE1(
+   id: string,
+   b: SnapshotSource,
+   c: SnapshotSource,
+   base: PlanSnapshot,
+   e1: InheritedOnly,
+): boolean {
+   const folded = foldedWithE1(id, b, base, e1);
+   return folded !== undefined && same(folded, c.freshness);
+}
+
+/** `text` as it appears inside a JSON string, quotes left off. */
+const jsonText = (text: string) => JSON.stringify(text).slice(1, -1);
+
+/** `text` matched literally inside a RegExp. */
+const regexText = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** A `name@file` label's two parts. */
 function splitLabel(id: string): [string, string] {
@@ -289,7 +375,7 @@ function materializeOnInheritedPlanned(
 function diffSources(
    base: PlanSnapshot,
    candidate: PlanSnapshot,
-   rows: DiffRow[],
+   rows: BuildingRow[],
    e1: InheritedOnly,
    e2: ReadonlyMap<string, string>,
 ): void {
@@ -322,6 +408,7 @@ function diffSources(
             sourceID: id,
             class: "unexpected",
             detail: `planned on the base (${b.origin}) and absent on the candidate`,
+            about: { kind: "source", side: "base", id },
          });
       }
    }
@@ -337,7 +424,7 @@ function newlyPlanned(
    c: SnapshotSource,
    base: PlanSnapshot,
    candidate: PlanSnapshot,
-): DiffRow {
+): BuildingRow {
    const refusal = base.refused[id];
    if (refusal?.reason === "inherited_persist" && c.origin !== "persist") {
       return {
@@ -378,6 +465,7 @@ function newlyPlanned(
          isOmitted(base, id) || refusal
             ? `${refusal ? `refused ${refusal.reason}` : "omitted"} on the base, planned on the candidate`
             : `absent on the base, planned on the candidate (${c.origin})`,
+      about: { kind: "source", side: "candidate", id },
    };
 }
 
@@ -400,8 +488,9 @@ function diffSource(
                LAYERED_FACTS.has(fact) &&
                movedToDeclaringLayers(base, b, c, fact)
                   ? "E10_declaring_file_layers"
-                  : fact === "stringReads" &&
-                      same(withE1Mapped(b[fact], e1), c[fact])
+                  : (fact === "stringReads" &&
+                         same(withE1Mapped(b[fact], e1), c[fact])) ||
+                      (fact === "freshness" && foldsWithE1(id, b, c, base, e1))
                     ? "E1_inherited_only_left_plan"
                     : fact === "stringReads" &&
                         b[fact] == null &&
@@ -484,7 +573,7 @@ function namedSqlUpstream(
 function diffRefusals(
    base: PlanSnapshot,
    candidate: PlanSnapshot,
-   rows: DiffRow[],
+   rows: BuildingRow[],
 ): void {
    for (const [id, b] of Object.entries(base.refused)) {
       const c = candidate.refused[id];
@@ -504,6 +593,7 @@ function diffRefusals(
          sourceID: id,
          class: "unexpected",
          detail: `refused ${b.reason} on the base, neither planned nor refused on the candidate`,
+         about: { kind: "refusal", side: "base", id },
       });
    }
    for (const [id, c] of Object.entries(candidate.refused)) {
@@ -526,6 +616,7 @@ function diffRefusals(
                  sourceID: id,
                  class: "unexpected",
                  detail: `${wasPlanned ? "planned" : "absent"} on the base, refused ${c.reason} on the candidate`,
+                 about: { kind: "refusal", side: "candidate", id },
               },
       );
    }
@@ -613,6 +704,87 @@ function e1Advisory(
    return undefined;
 }
 
+/**
+ * Whether a finding's code is one a `#@ preaggregate` line raises: its
+ * deprecation warning, or a `#(rollup)` code, which the line is read under.
+ */
+const preaggregateCode = (code: string) =>
+   code === "deprecated-preaggregate-annotation" || code.startsWith("rollup-");
+
+/**
+ * Whether `f` was raised by a `#@ preaggregate` line, not a `#(rollup)` one:
+ * its deprecation warning; a line that names the spelling (every message
+ * v1's reader wrote, and the synonym's own); or a `#(rollup)`-worded
+ * finding about a measure a `#@ preaggregate` line annotates in the
+ * package's files (`preaggregateMeasures`), named by its subject
+ * (`source.measure`), by the message's measure and source, or by the
+ * measure alone in v1's wording, which names no source.
+ */
+function raisedByPreaggregate(
+   f: SnapshotFinding,
+   measures: ReadonlySet<string>,
+): boolean {
+   if (!preaggregateCode(f.code)) return false;
+   if (f.code === "deprecated-preaggregate-annotation") return true;
+   if (f.message.includes("#@ preaggregate")) return true;
+   if (f.subject !== undefined && measures.has(f.subject)) return true;
+   const worded = /measure "([^"]+)" of source "([^"]+)"/.exec(f.message);
+   if (worded !== null) return measures.has(`${worded[2]}.${worded[1]}`);
+   // v1's reader: "Measure `m` declares …", naming no source.
+   const v1 = /^(?:\S+\.malloy: )?Measure `([^`]+)` /.exec(f.message)?.[1];
+   return v1 !== undefined && [...measures].some((m) => m.endsWith(`.${v1}`));
+}
+
+/**
+ * The name a `#@ preaggregate` finding is about: its own subject, else the
+ * first name its message quotes, in backticks or double quotes (a load's
+ * refusal line carries no subject, and the two readers quote differently).
+ */
+const preaggregateSubjectOf = (f: SnapshotFinding) =>
+   f.subject ?? /[`"]([^`"]+)[`"]/.exec(f.message)?.[1] ?? "";
+
+/**
+ * E9: the findings a `#@ preaggregate` line raises whose code, subject and
+ * tier are unchanged and only their text or their number differs, now that
+ * the line is read as `#(rollup)`. Called only when the load's outcome is the
+ * same on both sides. One row per code, subject and tier; returns every
+ * finding the rows account for, on either side.
+ */
+function preaggregateRewording(
+   onlyBase: readonly SnapshotFinding[],
+   onlyCandidate: readonly SnapshotFinding[],
+   rows: BuildingRow[],
+   measures: ReadonlySet<string>,
+): Set<SnapshotFinding> {
+   const keyOf = (f: SnapshotFinding) =>
+      [f.code, f.tier, preaggregateSubjectOf(f)].join("\u0000");
+   const group = (fs: readonly SnapshotFinding[]) => {
+      const out = new Map<string, SnapshotFinding[]>();
+      for (const f of fs) {
+         if (!raisedByPreaggregate(f, measures)) continue;
+         out.set(keyOf(f), [...(out.get(keyOf(f)) ?? []), f]);
+      }
+      return out;
+   };
+   const b = group(onlyBase);
+   const c = group(onlyCandidate);
+   const accounted = new Set<SnapshotFinding>();
+   for (const [key, was] of b) {
+      const now = c.get(key);
+      if (!now) continue;
+      for (const f of [...was, ...now]) accounted.add(f);
+      rows.push({
+         sourceID: preaggregateSubjectOf(was[0]),
+         class: "E9_preaggregate_warning_text",
+         detail:
+            was.length === now.length
+               ? `[${was[0].code}] text changed`
+               : `[${was[0].code}] text changed, ${was.length} -> ${now.length}`,
+      });
+   }
+   return accounted;
+}
+
 function diffFindings(
    base: PlanSnapshot,
    candidate: PlanSnapshot,
@@ -628,25 +800,20 @@ function diffFindings(
    const onlyBase = [...b].filter(([k]) => !c.has(k)).map(([, f]) => f);
    const onlyCandidate = [...c].filter(([k]) => !b.has(k)).map(([, f]) => f);
    const e1Addresses = new Set([...e1.values()].map((v) => v.address));
-   const rewordedPreaggregate = new Set<SnapshotFinding>();
+   const rewordedPreaggregate =
+      base.loadFailed === candidate.loadFailed
+         ? preaggregateRewording(
+              onlyBase,
+              onlyCandidate,
+              rows,
+              new Set([
+                 ...(base.preaggregateMeasures ?? []),
+                 ...(candidate.preaggregateMeasures ?? []),
+              ]),
+           )
+         : new Set<SnapshotFinding>();
    for (const f of onlyBase) {
-      if (f.code === "deprecated-preaggregate-annotation") {
-         const reworded = onlyCandidate.find(
-            (g) =>
-               g.code === f.code &&
-               g.subject === f.subject &&
-               g.tier === f.tier,
-         );
-         if (reworded) {
-            rewordedPreaggregate.add(reworded);
-            rows.push({
-               sourceID: subjectOf(f),
-               class: "E9_preaggregate_warning_text",
-               detail: "the deprecation warning's text changed",
-            });
-            continue;
-         }
-      }
+      if (rewordedPreaggregate.has(f)) continue;
       const declarer =
          f.code === "persist-not-materializable" && candidate.loadFailed
             ? keptDeclarer(base, candidate, f)
@@ -709,6 +876,7 @@ function diffFindings(
          class: "unexpected",
          detail: `finding on the base only: [${f.code}] ${short(f.message)}`,
          full: `finding on the base only: [${f.code}] ${f.message}`,
+         about: { kind: "finding", side: "base", finding: f },
       });
    }
    for (const f of onlyCandidate) {
@@ -729,7 +897,229 @@ function diffFindings(
          class: "unexpected",
          detail: `finding on the candidate only: [${f.code}] ${short(f.message)}`,
          full: `finding on the candidate only: [${f.code}] ${f.message}`,
+         about: { kind: "finding", side: "candidate", finding: f },
       });
+   }
+}
+
+/**
+ * The rules v1 applied to a `#@ preaggregate` line alone, which `#(rollup)`
+ * does not, each by its code and v1's wording: a grain through a join,
+ * conflicting destinations or containers at one grain, a `storage=` with a
+ * quote or backslash, and a source with a fan-out join, whose rollups v1
+ * refused. Each gives the source or measure it names.
+ */
+const PREAGGREGATE_ONLY_RULES: {
+   code: string;
+   match: RegExp;
+   names: "source" | "measure";
+}[] = [
+   {
+      code: "rollup-unknown-grain",
+      match: /Measure `([^`]+)` declares a grain of `[^`]+`, which reaches through the join `/,
+      names: "measure",
+   },
+   {
+      code: "rollup-invalid",
+      match: /Measures on `([^`]+)` declare `#@ preaggregate` at the grain `[^`]*` with different (?:containers|storage destinations)/,
+      names: "source",
+   },
+   {
+      code: "rollup-invalid",
+      match: /Measure `([^`]+)` declares `#@ preaggregate storage=` naming a destination that contains a quote or backslash/,
+      names: "measure",
+   },
+   {
+      code: "rollup-not-built",
+      match: /Source `([^`]+)` declares `#@ preaggregate` but joins .* with a fan-out join/,
+      names: "source",
+   },
+];
+
+/**
+ * The sources a base finding of {@link PREAGGREGATE_ONLY_RULES} is about,
+ * or undefined when it is not one: a measure resolved to the sources whose
+ * `#@ preaggregate` lines annotate it (`preaggregateMeasures`).
+ */
+function preaggregateOnlyRuleSources(
+   f: SnapshotFinding,
+   measures: readonly string[],
+): string[] | undefined {
+   for (const rule of PREAGGREGATE_ONLY_RULES) {
+      if (f.code !== rule.code) continue;
+      const named = rule.match.exec(f.message)?.[1];
+      if (named === undefined) continue;
+      if (rule.names === "source") return [named];
+      return measures
+         .filter((m) => m.endsWith(`.${named}`))
+         .map((m) => m.slice(0, -named.length - 1));
+   }
+   return undefined;
+}
+
+/**
+ * E11: the rows a `#@ preaggregate` line being judged by `#(rollup)`'s rules
+ * alone explains, reclassed from
+ * `unexpected`:
+ *
+ *  - a base-only finding of one of v1's four `#@ preaggregate`-only rules;
+ *  - the base's refusal of a source's rollups for its fan-out join;
+ *  - a rollup of a source such a finding names, newly planned at a grain a
+ *    `#@ preaggregate` line on it declares (`preaggregateGrains`), and its
+ *    placement advisories; a rollup at any other grain stays unexpected;
+ *  - when the base's load failed for those findings alone and the
+ *    candidate's loads: the load row, and everything the candidate now
+ *    plans or warns about.
+ */
+function judgedAsRollup(
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+   rows: BuildingRow[],
+): void {
+   const measures = base.preaggregateMeasures ?? [];
+   const named = new Set<string>();
+   const ruled = new Set<SnapshotFinding>();
+   for (const f of base.findings) {
+      const sources = preaggregateOnlyRuleSources(f, measures);
+      if (sources === undefined || sources.length === 0) continue;
+      ruled.add(f);
+      for (const s of sources) named.add(s);
+   }
+   if (ruled.size === 0) return;
+   const loadNowSucceeds =
+      base.loadFailed &&
+      !candidate.loadFailed &&
+      base.findings
+         .filter((f) => f.tier === "malformed")
+         .every((f) => ruled.has(f));
+   // A newly planned rollup is accepted only at a grain a `#@ preaggregate`
+   // line on its base declares, of a source a dropped rule named (any base
+   // when the base's load failed for those rules alone).
+   const grains = candidate.preaggregateGrains ?? base.preaggregateGrains ?? {};
+   const rollupNames = new Set(
+      Object.values(candidate.sources)
+         .filter((c) => c.origin === "rollup")
+         .map((c) => c.name),
+   );
+   const accepted = new Set(
+      Object.values(candidate.sources)
+         .filter((c) => {
+            const of = c.rollupOf;
+            return (
+               c.origin === "rollup" &&
+               of !== undefined &&
+               (loadNowSucceeds || named.has(of.base)) &&
+               (grains[of.base] ?? []).some((g) => same(g, of.grain))
+            );
+         })
+         .map((c) => c.name),
+   );
+   for (const row of rows) {
+      if (row.class !== "unexpected" || row.about === undefined) continue;
+      const a = row.about;
+      let why: string | undefined;
+      if (a.kind === "finding" && a.side === "base" && ruled.has(a.finding)) {
+         why =
+            "a rule v1 applied to #@ preaggregate alone, which #(rollup) does not";
+      } else if (a.kind === "load" && loadNowSucceeds) {
+         why =
+            "the load failed on the base only for rules #(rollup) does not apply";
+      } else if (
+         a.kind === "refusal" &&
+         a.side === "base" &&
+         base.refused[a.id]?.reason === "join_not_in_grain" &&
+         named.has(base.refused[a.id].name)
+      ) {
+         why =
+            "v1 refused this source's #@ preaggregate rollups for its fan-out join; #(rollup) builds them";
+      } else if (
+         a.kind === "source" &&
+         a.side === "candidate" &&
+         (candidate.sources[a.id]?.origin === "rollup"
+            ? accepted.has(candidate.sources[a.id].name)
+            : loadNowSucceeds)
+      ) {
+         why = loadNowSucceeds
+            ? "planned now that the load succeeds"
+            : "a rollup the line now builds, as #(rollup) does";
+      } else if (
+         a.kind === "finding" &&
+         a.side === "candidate" &&
+         (rollupNames.has(subjectOf(a.finding))
+            ? accepted.has(subjectOf(a.finding)) &&
+              (loadNowSucceeds || STORAGE_ADVISORIES.has(a.finding.code))
+            : loadNowSucceeds)
+      ) {
+         why = loadNowSucceeds
+            ? "raised now that the load succeeds"
+            : "the placement advisory of a rollup the line now builds";
+      }
+      if (why !== undefined) {
+         row.class = "E11_preaggregate_judged_as_rollup";
+         row.detail = `${row.detail} (${why})`;
+         if (row.full !== undefined) row.full = `${row.full} (${why})`;
+      }
+   }
+}
+
+/**
+ * The incremental-declaration rejections the plan now judges on a source it
+ * refuses (`refresh="incremental"` with no `watermark=`, and the other keys
+ * judged without the build's columns), by the code and the wording of
+ * `incrementalDeclarationRejections`.
+ */
+const INCREMENTAL_REJECTION =
+   /^(?:#@ persist|#\(materialize\)) source "([^"]+)" declares (?:refresh=|merge_key=|watermark=|lookback=)/;
+
+/**
+ * E12: an incremental declaration judged on a source the base refused
+ * `free_parameter` (a `#@ persist` or `#(materialize)` with an unbound
+ * parameter): the candidate's load now fails with that rejection, so the
+ * load row, the rejection, and everything the base planned, refused or
+ * warned about in that package are reclassed from `unexpected`. Holds only
+ * when every malformed finding the candidate adds is such a rejection, on a
+ * source the base refused `free_parameter`.
+ */
+function judgedOnRefused(
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+   rows: BuildingRow[],
+): void {
+   if (base.loadFailed || !candidate.loadFailed) return;
+   const freeParameter = new Set(
+      Object.values(base.refused)
+         .filter((r) => r.reason === "free_parameter")
+         .map((r) => r.name),
+   );
+   const kept = new Set(base.findings.map(findingKey));
+   const added = candidate.findings.filter(
+      (f) => f.tier === "malformed" && !kept.has(findingKey(f)),
+   );
+   const rejection = (f: SnapshotFinding) => {
+      const named = INCREMENTAL_REJECTION.exec(f.message)?.[1];
+      return (
+         (f.code === "persist-invalid" || f.code === "materialize-invalid") &&
+         named !== undefined &&
+         freeParameter.has(named)
+      );
+   };
+   if (added.length === 0 || !added.every(rejection)) return;
+   for (const row of rows) {
+      if (row.class !== "unexpected" || row.about === undefined) continue;
+      const a = row.about;
+      const moved =
+         a.kind === "load" ||
+         (a.kind === "finding" &&
+            (a.side === "base" || rejection(a.finding))) ||
+         ((a.kind === "source" || a.kind === "refusal") && a.side === "base");
+      if (!moved) continue;
+      const why =
+         a.kind === "finding" && a.side === "candidate"
+            ? "an incremental declaration judged on a source refused free_parameter"
+            : "the load now fails on an incremental declaration of a source refused free_parameter";
+      row.class = "E12_incremental_judged_on_refused";
+      row.detail = `${row.detail} (${why})`;
+      if (row.full !== undefined) row.full = `${row.full} (${why})`;
    }
 }
 
@@ -947,4 +1337,138 @@ export function onlyExpectedOrAccepted(
    rows: readonly (DiffRow & { accepted?: true })[],
 ): boolean {
    return rows.every((r) => r.class !== "unexpected" || r.accepted);
+}
+
+/**
+ * The differences between `candidate` and `twin`, the same package with each
+ * `#@ preaggregate` line written as its `#(rollup)` line, both planned by the
+ * candidate: every one but the deprecation warning, which only the synonym
+ * raises, as an `unexpected` row. Empty when E11's rows are proven: the
+ * synonym plans exactly as `#(rollup)`.
+ */
+export function rollupTwinDifferences(
+   twin: PlanSnapshot,
+   candidate: PlanSnapshot,
+): DiffRow[] {
+   return diffPlans(
+      { ...twin, persistLeg: "v2" },
+      { ...candidate, persistLeg: "v2" },
+   )
+      .filter(
+         (r) =>
+            !/\[deprecated-preaggregate-annotation\]/.test(
+               r.detail.split(" (looks like")[0],
+            ),
+      )
+      .map((r) => ({
+         ...r,
+         class: "unexpected" as const,
+         detail: `differs from its #(rollup) twin: ${r.detail}`,
+      }));
+}
+
+/**
+ * The rows the base and `twin` differ by, where `twin` is the package with
+ * the incremental keys of the sources E12 names removed, planned by the
+ * candidate: every source but those is compared there, since the candidate
+ * itself fails to load. Each row that is not an expected class (or E12's
+ * own) is returned, `unexpected`.
+ */
+export function incrementalTwinRows(
+   base: PlanSnapshot,
+   twin: PlanSnapshot,
+): DiffRow[] {
+   return diffPlans(base, twin)
+      .filter((r) => r.class === "unexpected")
+      .map((r) => ({
+         ...r,
+         detail: `with its incremental keys removed: ${r.detail}`,
+      }));
+}
+
+/**
+ * The sources whose incremental declaration the candidate's load rejects
+ * (E12), by name: the ones E12's twin removes the incremental keys of.
+ */
+export function incrementalRejectionsOf(candidate: PlanSnapshot): Set<string> {
+   return new Set(
+      candidate.findings
+         .map((f) => INCREMENTAL_REJECTION.exec(f.message)?.[1])
+         .filter((n): n is string => n !== undefined),
+   );
+}
+
+/**
+ * The rows the base's plan of the package with its `#@ preaggregate` lines
+ * removed (`baseTwin`, planned by the base) and the candidate's plan differ
+ * by, for every source but a rollup: an E11 package whose base load failed
+ * only on the rules v1 applied to that spelling compared none of its other
+ * sources with v1, and this does. A rollup's rows, and the findings a
+ * `#@ preaggregate` line raises, are the rollup twin's to compare
+ * ({@link rollupTwinDifferences}); every other row that is not an expected
+ * class is returned, `unexpected`.
+ */
+export function strippedBaseRows(
+   baseTwin: PlanSnapshot,
+   candidate: PlanSnapshot,
+): DiffRow[] {
+   const rollups = new Set(
+      [baseTwin, candidate].flatMap((s) =>
+         Object.entries(s.sources)
+            .filter(([, src]) => src.origin === "rollup")
+            .flatMap(([id, src]) => [id, src.name]),
+      ),
+   );
+   const measures = new Set(candidate.preaggregateMeasures ?? []);
+   // A rollup's placement advisory is raised on its base, worded by the
+   // measures pre-aggregated there.
+   const rollupBases = new Set(
+      Object.values(candidate.sources)
+         .map((src) => src.rollupOf?.base)
+         .filter((b): b is string => b !== undefined),
+   );
+   const preaggregateFinding = (f: SnapshotFinding) =>
+      raisedByPreaggregate(f, measures) ||
+      rollups.has(subjectOf(f)) ||
+      (STORAGE_ADVISORIES.has(f.code) &&
+         rollupBases.has(subjectOf(f)) &&
+         /pre-aggregated|rollup/i.test(f.message));
+   const findingOf = (r: DiffRow) =>
+      /^finding on the (?:base|candidate) only: \[([a-z0-9-]+)\]/.exec(
+         r.detail,
+      )?.[1];
+   // With its rollups' lines gone the base may plan nothing, and so have no
+   // build plan: that is no sources, compared as such.
+   return diffPlans(
+      baseTwin.planUnavailable
+         ? { ...baseTwin, planUnavailable: candidate.planUnavailable }
+         : baseTwin,
+      candidate,
+   )
+      .filter((r) => r.class === "unexpected")
+      .filter((r) => !rollups.has(r.sourceID))
+      .filter((r) => {
+         if (findingOf(r) === undefined) return true;
+         // Matched by the whole finding, its full message included (the
+         // row's digest holds it), so a base's own advisory of the same code
+         // that changed is never taken for its rollup's.
+         const side = r.detail.startsWith("finding on the base only")
+            ? { label: "base", findings: baseTwin.findings }
+            : { label: "candidate", findings: candidate.findings };
+         return !side.findings.some(
+            (f) =>
+               preaggregateFinding(f) &&
+               subjectOf(f) === r.sourceID &&
+               r.digest ===
+                  rowDigest(
+                     r.sourceID,
+                     r.class,
+                     `finding on the ${side.label} only: [${f.code}] ${f.message}`,
+                  ),
+         );
+      })
+      .map((r) => ({
+         ...r,
+         detail: `with its #@ preaggregate lines removed on the base: ${r.detail}`,
+      }));
 }

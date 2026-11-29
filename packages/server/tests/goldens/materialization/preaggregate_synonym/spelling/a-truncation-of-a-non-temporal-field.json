@@ -2,7 +2,14 @@
   "rollups": [],
   "refused": [],
   "gate": [
-    "m.malloy: Measure `total` declares a grain of `category.day`, but `category` is a `string` field of `orders`, so `.day` reads as neither a join path nor a time truncation. Name a dimension of `orders` instead. [rollup-unknown-grain]"
+    "m.malloy: #(rollup) on measure \"total\" of source \"orders\": the grain names `category.day`, which reads no join of the source; a truncation or a field of a record is named through a dimension on the source that reads it. [rollup-unknown-grain]"
   ],
-  "findings": []
+  "findings": [
+    {
+      "code": "rollup-unknown-grain",
+      "subject": "orders.total",
+      "tier": "malformed",
+      "message": "#(rollup) on measure \"total\" of source \"orders\": the grain names `category.day`, which reads no join of the source; a truncation or a field of a record is named through a dimension on the source that reads it"
+    }
+  ]
 }

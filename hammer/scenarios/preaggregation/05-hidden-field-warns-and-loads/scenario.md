@@ -59,7 +59,10 @@ The package loads. If the violation were fatal this step would fail outright.
 
 ## Warns ph
 
-cites: does not publicly expose
+The refusal says why: `#@ preaggregate` is read as `#(rollup)`, which never publishes a
+measure the source hides.
+
+cites: the measure is not public
 
 ## Warns ph
 

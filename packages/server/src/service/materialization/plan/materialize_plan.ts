@@ -40,6 +40,8 @@ import {
    EMPTY_STORAGE_REASON,
    type RouteTag,
 } from "./declaration";
+import { incrementalDeclarationRejections } from "./incremental_policy";
+import { writtenIncrementalKeys } from "./incremental_declaration";
 import {
    ENV_REFERENCE_REASON,
    tableNameProblem,
@@ -1324,6 +1326,10 @@ function planSource(
    // can find the declaration invalid has run: an invalid declaration fails
    // the load whatever else refuses it.
    const free = freeParameterRefusal(def);
+   // A refused source has no build source to judge its incremental
+   // declaration by later, so its keys as written are judged here.
+   const incoherent = free ? incoherentIncrementalOf(declaration) : undefined;
+   if (incoherent) return incoherent;
    const declined = (d: Declined): Declined =>
       free && !("malformed" in d.outcome) ? free : d;
    const inlined = inlinedJoinsOf(def, declaration, ctx.map);
@@ -1511,6 +1517,26 @@ function invalidValuesOf(declaration: ReadDeclaration): Declined | undefined {
       });
    }
    return undefined;
+}
+
+/**
+ * Why a declaration's incremental keys, as written, are incoherent (a refresh
+ * mode that is not one, a malformed value, or a broken link of merge_key ⇒
+ * watermark ⇒ incremental), as a malformed decline; undefined when they are
+ * not. Read off the tag alone, for a source refused before it has a build
+ * source to resolve the names against.
+ */
+function incoherentIncrementalOf(
+   declaration: ReadDeclaration,
+): Declined | undefined {
+   const rejections = incrementalDeclarationRejections(
+      "it",
+      writtenIncrementalKeys(declaration.tag, { watermarkList: true }),
+   );
+   if (rejections.length === 0) return undefined;
+   return new Declined(rejections.join(" ").replace(/\.$/, ""), {
+      malformed: MATERIALIZE_INVALID_CODE,
+   });
 }
 
 /**

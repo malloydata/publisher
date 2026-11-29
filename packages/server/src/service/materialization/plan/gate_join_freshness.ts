@@ -43,7 +43,7 @@ import {
 } from "../domain/table_plans";
 import type { BuildPlan } from "../domain/types";
 import type { FieldJoinReads, SourceMap } from "../text/source_map";
-import { declaredBaseFreshness } from "./rollup_plan";
+import type { DeclaredFreshness } from "../domain/freshness";
 
 type ApiPackageWarning = NonNullable<
    components["schemas"]["Package"]["warnings"]
@@ -79,10 +79,15 @@ const isDimensionField = (f: GateField): boolean =>
    f.expressionType !== "ungrouped_aggregate" &&
    f.expressionType !== "analytic";
 
-/** One admitted database table: the author's source, and the joins it inlines. */
+/**
+ * One admitted database table: the author's source, the joins it inlines,
+ * and the freshness its table is stamped with, as the plan carries it (the
+ * effective declaration, folded across every source sharing the table).
+ */
 interface AdmittedTable {
    sourceID: string;
    inline: readonly string[];
+   freshness: DeclaredFreshness | null | undefined;
 }
 
 /**
@@ -105,6 +110,7 @@ function admittedDatabaseTables(
       out.push({
          sourceID: materialized?.sourceID ?? id,
          inline: materialized?.inline ?? [],
+         freshness: source.freshness as DeclaredFreshness | null | undefined,
       });
    }
    return out;
@@ -211,7 +217,7 @@ export function gateJoinFreshnessWarnings(
 ): ApiPackageWarning[] {
    const warnings: ApiPackageWarning[] = [];
    const seen = new Set<string>();
-   for (const { sourceID, inline } of admittedDatabaseTables(
+   for (const { sourceID, inline, freshness } of admittedDatabaseTables(
       eligibility,
       plan,
       materializePlans,
@@ -222,8 +228,12 @@ export function gateJoinFreshnessWarnings(
       if (!found) continue;
       const [modelPath, map] = found;
       const node = map.node(sourceID)!;
-      const freshness = declaredBaseFreshness(node.def as never);
-      if (freshness?.window !== undefined && freshness.fallback === "live") {
+      // A window bounds the staleness when a table past it is answered
+      // live: a `live` fallback, or none, which answers live too.
+      if (
+         freshness?.window !== undefined &&
+         (freshness.fallback === undefined || freshness.fallback === "live")
+      ) {
          continue;
       }
       const fields = gateFieldsBakedThroughJoin(map, sourceID, inline);

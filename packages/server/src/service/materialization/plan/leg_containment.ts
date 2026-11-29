@@ -35,7 +35,6 @@ interface ContainedParts {
    tables: Record<string, unknown>;
    annotationFindings: { tier?: string }[];
    modelGateLines: {
-      preaggregate: unknown[];
       nearMiss: unknown[];
       nameProblems: unknown[];
    };
