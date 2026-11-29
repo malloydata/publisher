@@ -162,6 +162,42 @@ describe("assembleEnvironmentConnections — sqlserver", () => {
       ).toThrow(/missing clientId, clientSecret/);
    });
 
+   it.each(["azure-default", "azure-msi", "azure-access-token", "ntlm"])(
+      "refuses %s authentication, which would sign in as the host or pass a raw token",
+      (authentication) => {
+         expect(() =>
+            assembleEnvironmentConnections([
+               {
+                  name: "ms",
+                  type: "sqlserver",
+                  sqlserverConnection: {
+                     server: "h",
+                     authentication,
+                  } as never,
+               },
+            ]),
+         ).toThrow(/unsupported sqlserverConnection.authentication/);
+      },
+   );
+
+   it("reads a blank authentication as a SQL login", () => {
+      const { pojo } = assembleEnvironmentConnections([
+         {
+            name: "ms",
+            type: "sqlserver",
+            sqlserverConnection: {
+               server: "h",
+               user: "u",
+               password: "p",
+               authentication: "" as never,
+            },
+         },
+      ]);
+      expect(
+         (pojo.connections["ms"] as { authentication?: string }).authentication,
+      ).toBeUndefined();
+   });
+
    it("rejects a sqlserver connection without its config block", () => {
       expect(() =>
          assembleEnvironmentConnections([{ name: "ms", type: "sqlserver" }]),

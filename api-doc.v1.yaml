@@ -8477,6 +8477,25 @@ components:
           type: string
           description: SQL Server login password
           writeOnly: true
+        authentication:
+          type: string
+          enum: [sql, azure-service-principal]
+          description: >-
+            How the connection signs in. `sql` (the default) is a SQL Server
+            login with `user` and `password`. `azure-service-principal` signs
+            in as a Microsoft Entra application with `tenantId`, `clientId` and
+            `clientSecret`, which Azure SQL and the Microsoft Fabric SQL
+            analytics endpoint require.
+        tenantId:
+          type: string
+          description: Microsoft Entra tenant (directory) ID, for `azure-service-principal`
+        clientId:
+          type: string
+          description: Microsoft Entra application (client) ID, for `azure-service-principal`
+        clientSecret:
+          type: string
+          description: Microsoft Entra client secret, for `azure-service-principal`
+          writeOnly: true
         encrypt:
           type: boolean
           default: true

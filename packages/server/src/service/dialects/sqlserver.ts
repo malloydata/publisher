@@ -40,6 +40,8 @@ export const SQLSERVER: ConnectionDialect = Object.freeze({
    }),
 });
 
+const ALLOWED_AUTHENTICATION = ["sql", "azure-service-principal"] as const;
+
 function validateSqlServerShape(connection: ApiConnection): void {
    const sqlserver = connection.sqlserverConnection;
    if (!sqlserver) {
@@ -61,9 +63,26 @@ function validateSqlServerShape(connection: ApiConnection): void {
             `${JSON.stringify(port)} (expected an integer from 1 to 65535).`,
       );
    }
+   // The connector also takes azure-default, azure-msi, azure-access-token and
+   // ntlm. The first two sign in as the host's own identity, which a shared
+   // server must never lend to a connection, so only these two are accepted.
+   // The API enum is documentation only: no request validation enforces it.
+   const authentication: unknown = sqlserver.authentication;
+   if (
+      authentication !== undefined &&
+      authentication !== null &&
+      authentication !== "" &&
+      !(ALLOWED_AUTHENTICATION as readonly unknown[]).includes(authentication)
+   ) {
+      throw new Error(
+         `Connection '${connection.name}' has an unsupported ` +
+            `sqlserverConnection.authentication ${JSON.stringify(authentication)} ` +
+            `(expected ${ALLOWED_AUTHENTICATION.join(" or ")}).`,
+      );
+   }
    // The connector checks these itself, but only when it first connects; a
    // missing one is caught here so a save fails rather than the first query.
-   if (sqlserver.authentication === "azure-service-principal") {
+   if (authentication === "azure-service-principal") {
       const missing = (
          ["tenantId", "clientId", "clientSecret"] as const
       ).filter((field) => !sqlserver[field]);
@@ -102,7 +121,7 @@ function buildSqlServerEntry(connection: NamedConnection): CoreConnectionEntry {
       database: sqlserver?.database,
       user: sqlserver?.user,
       password: sqlserver?.password,
-      authentication: sqlserver?.authentication,
+      authentication: blankAsUnset(sqlserver?.authentication),
       tenantId: blankAsUnset(sqlserver?.tenantId),
       clientId: blankAsUnset(sqlserver?.clientId),
       clientSecret: blankAsUnset(sqlserver?.clientSecret),

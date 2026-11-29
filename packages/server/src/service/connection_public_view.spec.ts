@@ -948,6 +948,77 @@ describe("mergeConnectionUpdate", () => {
       expect(sf.privateKeyPass).toBeUndefined();
    });
 
+   it.each([
+      {
+         from: "a SQL login",
+         stored: { user: "u", password: "OLD-PASS" },
+         patch: {
+            authentication: "azure-service-principal",
+            tenantId: "t",
+            clientId: "c",
+            clientSecret: "new-secret",
+         },
+         dropped: "password",
+         kept: ["clientSecret", "new-secret"],
+      },
+      {
+         from: "a service principal",
+         stored: {
+            authentication: "azure-service-principal",
+            tenantId: "t",
+            clientId: "c",
+            clientSecret: "OLD-SECRET",
+         },
+         patch: { authentication: "sql", user: "u", password: "new-pass" },
+         dropped: "clientSecret",
+         kept: ["password", "new-pass"],
+      },
+   ])(
+      "drops the stored SQL Server secret when switching from $from",
+      ({ stored, patch, dropped, kept }) => {
+         const merged = mergeConnectionUpdate(
+            {
+               name: "ms",
+               type: "sqlserver",
+               sqlserverConnection: { server: "h", ...stored },
+            } as ApiConnection,
+            {
+               sqlserverConnection: { server: "h", ...patch },
+            } as Partial<ApiConnection>,
+         );
+         const ms = merged.sqlserverConnection as Record<string, unknown>;
+         expect(ms[kept[0]]).toBe(kept[1]);
+         expect(ms[dropped]).toBeUndefined();
+      },
+   );
+
+   it("keeps the stored SQL Server client secret on an edit that leaves it blank", () => {
+      const merged = mergeConnectionUpdate(
+         {
+            name: "ms",
+            type: "sqlserver",
+            sqlserverConnection: {
+               server: "h",
+               authentication: "azure-service-principal",
+               tenantId: "t",
+               clientId: "c",
+               clientSecret: "SECRET",
+            },
+         } as ApiConnection,
+         {
+            sqlserverConnection: {
+               server: "h2",
+               authentication: "azure-service-principal",
+               tenantId: "t",
+               clientId: "c",
+            },
+         } as Partial<ApiConnection>,
+      );
+      expect(
+         (merged.sqlserverConnection as Record<string, unknown>).clientSecret,
+      ).toBe("SECRET");
+   });
+
    it("does not resurrect an s3 secret when the patch switches storage to gcs", () => {
       // hasS3 wins over GCS by presence, so the remnant would both override the
       // new provider and fail the attach for a missing accessKeyId.

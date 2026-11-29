@@ -489,6 +489,14 @@ const EXCLUSIVE_SLOTS: readonly (readonly CredentialSlot[])[] = [
          fields: ["azureConnection"],
       },
    ],
+   // SQL Server: a SQL login versus a Microsoft Entra service principal. The
+   // connector reads only the fields of the selected authentication, so the
+   // other method's secret would sit stored with nothing using it. Selected by
+   // the secret only; tenantId and clientId are public and come back on reads.
+   [
+      { selects: ["clientSecret"], fields: ["clientSecret"] },
+      { selects: ["password"], fields: ["password"] },
+   ],
    // Databricks: the driver prefers OAuth over a PAT, so a stale OAuth secret
    // would keep authenticating as the old app. Selected by the secret only,
    // never by oauthClientId, which is public and comes back on every write.

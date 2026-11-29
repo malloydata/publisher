@@ -15,7 +15,7 @@ For full setup details per connection type, see [docs.malloydata.dev/documentati
 
 ## SQL Server (`type: "sqlserver"`)
 
-A SQL Server login over TCP, through `@malloydata/db-sqlserver`. The fields are the connector's own:
+A SQL Server login or Microsoft Entra service principal over TCP, through `@malloydata/db-sqlserver`. The fields are the connector's own:
 
 ```json
 {
@@ -45,6 +45,32 @@ A SQL Server login over TCP, through `@malloydata/db-sqlserver`. The fields are 
   `port` is then not used. Either one left empty is read as not set.
 - `port`, when given, must be an integer from 1 to 65535; anything else fails the config at load,
   naming the value.
+
+`authentication` picks how the connection signs in: `sql` (the default) is the SQL Server login
+above, and `azure-service-principal` signs in as a Microsoft Entra application, which Azure SQL and a
+Microsoft Fabric warehouse or lakehouse SQL analytics endpoint require. No other kind is accepted: the
+connector's `azure-default` and `azure-msi` would sign in as the Publisher host's own identity.
+
+```json
+{
+  "name": "fabric_lakehouse",
+  "type": "sqlserver",
+  "sqlserverConnection": {
+    "server": "<id>.datawarehouse.fabric.microsoft.com",
+    "port": 1433,
+    "database": "sales_lakehouse",
+    "authentication": "azure-service-principal",
+    "tenantId": "<directory (tenant) ID>",
+    "clientId": "<application (client) ID>",
+    "clientSecret": "…"
+  }
+}
+```
+
+The application needs at least Viewer on the Fabric workspace. `clientSecret` is secret like
+`password`: never returned on a read, kept when an update leaves it out, and dropped when an update
+switches the connection to a SQL login (as `password` is when it switches to a service principal). A
+secret Entra refuses answers 424 like a wrong password.
 
 A database holds schemas, `dbo` by default, and a table is addressed `schema.table`:
 `warehouse_mssql.table('dbo.orders')`. The schema browser lists the schemas that own a table or a

@@ -712,6 +712,32 @@ describe("isCredentialRejection", () => {
       expect(isCredentialRejection(bigquery)).toBe(true);
    });
 
+   it("recognizes a refused Microsoft Entra sign-in from SQL Server", () => {
+      // As mssql produces it against a Fabric endpoint with a wrong client
+      // secret: no code on the ConnectionError, and tedious's AggregateError
+      // on originalError holding EFEDAUTH and the identity platform's error.
+      const entra = Object.assign(
+         new Error("Security token could not be authenticated or authorized."),
+         { name: "ConnectionError" },
+      );
+      Object.defineProperty(entra, "originalError", {
+         enumerable: true,
+         value: new AggregateError([
+            Object.assign(
+               new Error(
+                  "Security token could not be authenticated or authorized.",
+               ),
+               { code: "EFEDAUTH" },
+            ),
+            Object.assign(new Error("AADSTS7000215: Invalid client secret"), {
+               name: "AuthenticationRequiredError",
+            }),
+         ]),
+      });
+      expect(isCredentialRejection(entra)).toBe(true);
+      expect(isConnectionFailure(entra)).toBe(false);
+   });
+
    it("follows the cause chain that schema listing wraps it in", () => {
       // db_utils rethrows "Failed to get schemas ..." with the driver error as
       // cause; the Snowflake 500 on staging was this shape without the cause.
