@@ -70,13 +70,13 @@ const CEILINGS = {
    /** Most sessions open at once in any step but the busy one. */
    maxOpenAtOnce: 1,
    /**
-    * Sessions one cold load of the fixture opens: 27 table schema reads, 2
-    * `.sql()` schema reads, 2 type lookups, and about 48 collation probes, each
-    * on a new session.
+    * Sessions one cold load of the fixture opens: 27 table schema reads and 2
+    * `.sql()` schema reads, each on a new session, and one session held for all
+    * of the load's collation reads (79 before that session was shared).
     */
-   sessionsPerColdLoad: 79,
-   /** Sessions three packages loading at once open, together. */
-   sessionsThreeLoads: 179,
+   sessionsPerColdLoad: 30,
+   /** Sessions three packages loading at once open, together (179 before). */
+   sessionsThreeLoads: 32,
    /** Logins refused, summed over every step but the busy one. */
    refusals: 0,
 };
@@ -481,7 +481,8 @@ describe.skipIf(!enabled && !required)(
                console.log(
                   `[session budget] busy load answered ${busy.status} in ${Date.now() - startedAt} ms`,
                );
-               expect(busy.status).toBeGreaterThanOrEqual(400);
+               // A busy database answers 503 `database_busy`, not a compile error.
+               expect(busy.status).toBe(503);
                for (const c of holders.splice(0)) await c.end();
                // The refused add registered nothing, so the package is added again.
                const freed = await add("p1");
