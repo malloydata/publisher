@@ -1189,6 +1189,45 @@ describe("each expected class holds to its definition", () => {
       ).toContain("unexpected");
    });
 
+   it("E1: planned sources at one address both carrying their table's folded freshness", () => {
+      const at = (freshness: unknown, name: string) =>
+         source({ name, freshness });
+      const base = snapshot({
+         sources: {
+            "base@<pkg>/m.malloy": at(
+               { window: "5s", fallback: "stale_ok" },
+               "base",
+            ),
+            "twin@<pkg>/m.malloy": at(null, "twin"),
+         },
+      });
+      const folded = { window: "5s", fallback: "live" };
+      const candidate = snapshot({
+         sources: {
+            "base@<pkg>/m.malloy": at(folded, "base"),
+            "twin@<pkg>/m.malloy": at(folded, "twin"),
+         },
+      });
+      expect(classes(diffPlans(base, candidate))).toEqual([
+         "E1_inherited_only_left_plan",
+         "E1_inherited_only_left_plan",
+      ]);
+      // A different fallback is not the fold.
+      const other = snapshot({
+         sources: {
+            "base@<pkg>/m.malloy": at(
+               { window: "5s", fallback: "stale_ok" },
+               "base",
+            ),
+            "twin@<pkg>/m.malloy": at(
+               { window: "5s", fallback: "stale_ok" },
+               "twin",
+            ),
+         },
+      });
+      expect(classes(diffPlans(base, other))).toContain("unexpected");
+   });
+
    it("E1: never an extension the ownership rule counts as owning a table, or one no owner was recorded for", () => {
       const base = snapshot({
          sources: {

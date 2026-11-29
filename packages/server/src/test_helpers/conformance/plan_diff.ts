@@ -174,6 +174,13 @@ export function diffPlans(
       );
 }
 
+/** A row's digest, as {@link diffPlans} computes it from its whole detail. */
+function rowDigest(sourceID: string, cls: string, full: string): string {
+   return createHash("sha256")
+      .update(JSON.stringify([sourceID, cls, full]))
+      .digest("hex");
+}
+
 /** Whether `rows` holds only expected classes. */
 export function onlyExpected(rows: readonly DiffRow[]): boolean {
    return rows.every((r) => r.class !== "unexpected");
@@ -273,10 +280,12 @@ function withE1Mapped(value: unknown, e1: InheritedOnly): unknown {
 }
 
 /**
- * The freshness the retained source `id` carries once the inherited-only
- * sources that left the plan at its address fold theirs into its table's
- * (the narrowest window, the stamping rule's fallback), or undefined when
- * none left at its address.
+ * The freshness the retained source `id` carries once its table's sources
+ * fold theirs into one (the narrowest window, the stamping rule's fallback):
+ * the inherited-only sources that left the plan at its address, and the
+ * base's other planned sources at that address, which every wire entry of
+ * the table now carries alike. Undefined when it shares its address with
+ * none.
  */
 function foldedWithE1(
    id: string,
@@ -286,13 +295,21 @@ function foldedWithE1(
 ): unknown {
    const left = [...e1]
       .filter(([, l]) => l.retained === id)
-      .map(([leftID]) => base.sources[leftID]?.freshness);
-   if (left.length === 0) return undefined;
-   return narrowestFreshness([b.freshness, ...left] as (
-      | DeclaredFreshness
-      | null
-      | undefined
-   )[]);
+      .map(([leftID]) => leftID);
+   const sharers = Object.entries(base.sources)
+      .filter(
+         ([other, s]) =>
+            other !== id &&
+            s.sourceEntityId === b.sourceEntityId &&
+            !left.includes(other),
+      )
+      .map(([other]) => other);
+   const all = [...left, ...sharers];
+   if (all.length === 0) return undefined;
+   return narrowestFreshness([
+      b.freshness,
+      ...all.map((other) => base.sources[other]?.freshness),
+   ] as (DeclaredFreshness | null | undefined)[]);
 }
 
 /** Whether `c`'s freshness is `b`'s folded with the E1 sources at its address. */
@@ -1379,4 +1396,79 @@ export function incrementalRejectionsOf(candidate: PlanSnapshot): Set<string> {
          .map((f) => INCREMENTAL_REJECTION.exec(f.message)?.[1])
          .filter((n): n is string => n !== undefined),
    );
+}
+
+/**
+ * The rows the base's plan of the package with its `#@ preaggregate` lines
+ * removed (`baseTwin`, planned by the base) and the candidate's plan differ
+ * by, for every source but a rollup: an E11 package whose base load failed
+ * only on the rules v1 applied to that spelling compared none of its other
+ * sources with v1, and this does. A rollup's rows, and the findings a
+ * `#@ preaggregate` line raises, are the rollup twin's to compare
+ * ({@link rollupTwinDifferences}); every other row that is not an expected
+ * class is returned, `unexpected`.
+ */
+export function strippedBaseRows(
+   baseTwin: PlanSnapshot,
+   candidate: PlanSnapshot,
+): DiffRow[] {
+   const rollups = new Set(
+      [baseTwin, candidate].flatMap((s) =>
+         Object.entries(s.sources)
+            .filter(([, src]) => src.origin === "rollup")
+            .flatMap(([id, src]) => [id, src.name]),
+      ),
+   );
+   const measures = new Set(candidate.preaggregateMeasures ?? []);
+   // A rollup's placement advisory is raised on its base, worded by the
+   // measures pre-aggregated there.
+   const rollupBases = new Set(
+      Object.values(candidate.sources)
+         .map((src) => src.rollupOf?.base)
+         .filter((b): b is string => b !== undefined),
+   );
+   const preaggregateFinding = (f: SnapshotFinding) =>
+      raisedByPreaggregate(f, measures) ||
+      rollups.has(subjectOf(f)) ||
+      (STORAGE_ADVISORIES.has(f.code) &&
+         rollupBases.has(subjectOf(f)) &&
+         /pre-aggregated|rollup/i.test(f.message));
+   const findingOf = (r: DiffRow) =>
+      /^finding on the (?:base|candidate) only: \[([a-z0-9-]+)\]/.exec(
+         r.detail,
+      )?.[1];
+   // With its rollups' lines gone the base may plan nothing, and so have no
+   // build plan: that is no sources, compared as such.
+   return diffPlans(
+      baseTwin.planUnavailable
+         ? { ...baseTwin, planUnavailable: candidate.planUnavailable }
+         : baseTwin,
+      candidate,
+   )
+      .filter((r) => r.class === "unexpected")
+      .filter((r) => !rollups.has(r.sourceID))
+      .filter((r) => {
+         if (findingOf(r) === undefined) return true;
+         // Matched by the whole finding, its full message included (the
+         // row's digest holds it), so a base's own advisory of the same code
+         // that changed is never taken for its rollup's.
+         const side = r.detail.startsWith("finding on the base only")
+            ? { label: "base", findings: baseTwin.findings }
+            : { label: "candidate", findings: candidate.findings };
+         return !side.findings.some(
+            (f) =>
+               preaggregateFinding(f) &&
+               subjectOf(f) === r.sourceID &&
+               r.digest ===
+                  rowDigest(
+                     r.sourceID,
+                     r.class,
+                     `finding on the ${side.label} only: [${f.code}] ${f.message}`,
+                  ),
+         );
+      })
+      .map((r) => ({
+         ...r,
+         detail: `with its #@ preaggregate lines removed on the base: ${r.detail}`,
+      }));
 }

@@ -288,10 +288,16 @@ function factsMoved(
       unfolded: string | undefined;
    },
    /**
-    * The recorded freshness of each source v1 planned at this address that
-    * left the plan (inherited-only): the table takes the narrowest of all.
+    * The recorded freshness of each other source v1 planned at this address
+    * (one that left the plan, inherited-only, or one still planned beside
+    * it): every wire entry at an address carries the table's one freshness,
+    * the narrowest of all.
+    * One deliberate difference from v1 (Kyle, option (b)): a source with no
+    * fallback votes as no fallback means, stale answers live, so beside a
+    * `stale_ok` the expected fallback is `live` where v1 stamped `stale_ok`.
+    * `narrowestFreshness` applies it; nothing else departs from v1's.
     */
-   leftAtAddress: readonly unknown[] = [],
+   sharersAtAddress: readonly unknown[] = [],
 ): string[] {
    const facts = want.facts;
    // Refused in v1, so out of its wire plan: it must be out of this one too.
@@ -318,11 +324,11 @@ function factsMoved(
       [
          "freshness",
          canonical(
-            leftAtAddress.length === 0
+            sharersAtAddress.length === 0
                ? (facts.freshness ?? null)
                : narrowestFreshness([
                     facts.freshness as DeclaredFreshness | null,
-                    ...(leftAtAddress as (DeclaredFreshness | null)[]),
+                    ...(sharersAtAddress as (DeclaredFreshness | null)[]),
                  ]),
          ),
          canonical(planned.wire?.freshness ?? null),
@@ -691,8 +697,7 @@ describe("#@ persist address parity over the hammer corpus", () => {
                            .filter(
                               ([other, r]) =>
                                  other !== sourceID &&
-                                 r.address === want.address &&
-                                 !planned.has(other),
+                                 r.address === want.address,
                            )
                            .map(([, r]) => r.facts?.freshness ?? null),
                      ),

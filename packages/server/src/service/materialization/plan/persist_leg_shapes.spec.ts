@@ -61,6 +61,8 @@ interface Planned {
     * the table), by name.
     */
    tables: Record<string, unknown>;
+   /** Each planned source's wire `freshness`, by name: what a host stamps from. */
+   wire: Record<string, unknown>;
 }
 
 /**
@@ -120,6 +122,12 @@ async function plan(text: string, prefix = "p"): Promise<Planned> {
       const nameOf = (id: string) => splitSourceID(id)?.name ?? id;
       const index = declaredFreshnessIndex(wire);
       return {
+         wire: Object.fromEntries(
+            Object.values(wire?.sources ?? {}).map((s) => [
+               s.name,
+               s.freshness ?? null,
+            ]),
+         ),
          tables: Object.fromEntries(
             Object.values(wire?.sources ?? {}).map((s) => [
                s.name,
@@ -303,6 +311,60 @@ describe("a table takes the narrowest freshness of every source served through i
          expect(out.tables).toEqual({ q: stamped });
       });
    }
+
+   // A source served through the table with no fallback of its own votes as
+   // no fallback means (stale answers live), so the fold only tightens. v1
+   // stamped stale_ok in the first and third case, loosening the base.
+   const fallbacks: [label: string, text: string, stamped: unknown][] = [
+      [
+         "a base with a window and no fallback, an extension's stale_ok, a silent sibling: no stale serving",
+         `${FLAGS}${T}#@ persist freshness.window="5s"\nsource: q is ${QUERY}\n#@ freshness.fallback="stale_ok"\nsource: e is q extend { dimension: z is 1 }\nsource: e2 is q extend { dimension: y is 1 }\n`,
+         { freshnessWindowSeconds: 5, freshnessFallback: "live" },
+      ],
+      [
+         "a base's live over an extension's stale_ok: live",
+         `${FLAGS}${T}#@ persist freshness.window="5s" freshness.fallback="live"\nsource: q is ${QUERY}\n#@ freshness.fallback="stale_ok"\nsource: e is q extend { dimension: z is 1 }\n`,
+         { freshnessWindowSeconds: 5, freshnessFallback: "live" },
+      ],
+      [
+         "a base with no freshness, an extension's window and stale_ok: no stale serving",
+         `${FLAGS}${T}#@ persist\nsource: q is ${QUERY}\n#@ freshness.window="5s" freshness.fallback="stale_ok"\nsource: e is q extend { dimension: z is 1 }\n`,
+         { freshnessWindowSeconds: 5, freshnessFallback: "live" },
+      ],
+      [
+         "a base's fail over an extension's stale_ok: fail",
+         `${FLAGS}${T}#@ persist freshness.window="5s" freshness.fallback="fail"\nsource: q is ${QUERY}\n#@ freshness.fallback="stale_ok"\nsource: e is q extend { dimension: z is 1 }\n`,
+         { freshnessWindowSeconds: 5, freshnessFallback: "fail" },
+      ],
+      [
+         "a base's stale_ok and an extension's narrower window: stale_ok kept, the extension inheriting it",
+         `${FLAGS}${T}#@ persist freshness.window="1d" freshness.fallback="stale_ok"\nsource: q is ${QUERY}\n#@ freshness.window="5s"\nsource: e is q extend { dimension: z is 1 }\n`,
+         { freshnessWindowSeconds: 5, freshnessFallback: "stale_ok" },
+      ],
+   ];
+   for (const [label, text, stamped] of fallbacks) {
+      it(label, async () => {
+         const out = await plan(text);
+         expect(out.planned.map((p) => p.split("=")[0])).toEqual(["q"]);
+         expect(out.tables).toEqual({ q: stamped });
+      });
+   }
+
+   it("two planned sources at one address carry the table's one freshness on the wire, as the run stamps it", async () => {
+      const out = await plan(
+         `${FLAGS}${T}#@ persist freshness.window="5s" freshness.fallback="stale_ok"\nsource: q is ${QUERY}\n#@ persist\nsource: q2 is ${QUERY}\n`,
+      );
+      expect(out.planned.map((p) => p.split("=")[0]).sort()).toEqual([
+         "q",
+         "q2",
+      ]);
+      // One table: the same address.
+      expect(new Set(out.planned.map((p) => p.split("=")[1])).size).toBe(1);
+      const folded = { window: "5s", fallback: "live" };
+      expect(out.wire).toEqual({ q: folded, q2: folded });
+      const stamped = { freshnessWindowSeconds: 5, freshnessFallback: "live" };
+      expect(out.tables).toEqual({ q: stamped, q2: stamped });
+   });
 
    it("an extension that opts out of #@ persist is not served through the table, and leaves its freshness alone", async () => {
       const out = await plan(

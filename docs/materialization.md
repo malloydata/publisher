@@ -1452,14 +1452,16 @@ its base go stale together unless the rollup says otherwise (see
 [preaggregation.md](preaggregation.md#freshness)).
 
 **One table, the narrowest window of every source it serves.** Several sources can read one table:
-two that build the same SQL into it, or an extension (or a parameter application) that only inherits
+two that build the same SQL into it (two rollups of bases with the same SQL among them), or an extension (or a parameter application) that only inherits
 its base's `#@ persist`, which has no table of its own and is served through its base's. The table
-takes the narrowest window among them, and its fallback is `stale_ok` only when every one that
-declares a fallback says so (`live` before `fail` otherwise), so no source is served past its own
-window. An extension's own `#@ freshness.window="1h"` over a base declaring `24h` makes the base's
-table a 1h table, and its `freshness.fallback` applies to that table too, as when the extension was
+takes the narrowest window among them, and its fallback is `stale_ok` only when every one of them
+says so: a source with no fallback anywhere in its effective `#@` chain counts as one whose stale
+table answers live, which is what no fallback means (an extension that writes no freshness of its
+own inherits its base's, so it is not one), and `live` comes before `fail` otherwise. So no source is served past its
+own window, and one source's `stale_ok` never loosens a table another source serves without one. An extension's own `#@ freshness.window="1h"` over a base declaring `24h` makes the base's
+table a 1h table, and its `freshness.fallback` applies to that table too where it is the stricter one, as when the extension was
 planned at its base's address before `#@ persist` was planned natively. The base's entry in the
-build plan carries that folded declaration, so a control plane stamping its manifest from the plan,
+build plan carries that folded declaration, as does every planned source's entry at one address, so a control plane stamping its manifest from the plan,
 a standalone run stamping its own, and the serve path reading what was stamped all agree. An
 extension that opts out (`#@ -persist`) is not served through the table and folds nothing.
 

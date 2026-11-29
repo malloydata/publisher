@@ -149,6 +149,12 @@ interface GeneratedRollups {
  */
 interface StoredBaseBuild {
    baseSourceID: string;
+   /**
+    * The planned source whose table the base reads, when not the base: the
+    * `#@ persist` source an extension that only inherits it is a chain over,
+    * whose table is the base's (it has no plan entry of its own).
+    */
+   tableSourceID?: string;
    companion: { url: string; text: string };
 }
 
@@ -201,6 +207,9 @@ function storedBaseBuildsOf(
       if (text === undefined) continue;
       out.set(`${plan.rollupSourceName}@${companionHref}`, {
          baseSourceID: plan.baseSourceID,
+         ...(owner !== undefined && owner !== plan.baseSourceID
+            ? { tableSourceID: owner }
+            : {}),
          companion: { url: companionHref, text },
       });
    }

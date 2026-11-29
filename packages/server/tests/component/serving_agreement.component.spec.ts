@@ -206,9 +206,14 @@ source: misplaced is orders extend {
          (error: unknown) =>
             error instanceof Error ? error.message : String(error),
       );
-      expect(refusal).toContain("model.malloy: `big` on `misplaced`");
+      // D8: the line is read as #(rollup), so the refusal is #(rollup)'s
+      // (`rollup-not-a-measure`), naming the spelling the author wrote.
+      expect(refusal).toContain(
+         'model.malloy: #@ preaggregate is on "big" of source "misplaced", which is not a measure',
+      );
+      expect(refusal).toContain("[rollup-not-a-measure]");
       expect(refusal).not.toContain("index.malloy:");
-      expect(refusal?.match(/carries `#@ preaggregate`/g)).toHaveLength(1);
+      expect(refusal?.match(/which is not a measure/g)).toHaveLength(1);
    });
 });
 
@@ -481,16 +486,21 @@ describe("the verdicts, path report, preview and warnings agree on one package",
       expect(r.path?.servedBy.kind).toBe("rollup");
 
       // The locked extension shares its base's table and is read past its
-      // own lock, from storage, as a database one is (G3).
-      expect(verdictOf("daily_s_locked")).toMatchObject({
-         verdict: "serves",
-         tier: "storage",
-      });
+      // own lock, from storage, as a database one is (G3). E1: it only
+      // inherits #@ persist, so it has no verdict of its own and is served
+      // through daily_s's table.
+      expect(verdicts.filter((v) => v.sourceName === "daily_s_locked")).toEqual(
+         [],
+      );
       const locked = await query(
          "run: daily_s_locked -> { group_by: r2; aggregate: x is t.sum() }",
          { ROLES: ["admin"] },
       );
       expect(locked.servedFrom).toBe("storage");
+      expect(locked.path?.servedBy).toMatchObject({
+         kind: "materialized",
+         tableId: planEntry(pkg, "daily_s").sourceEntityId,
+      });
 
       // A source that inherits a row filter is refused on every tier. Its
       // verdict says live because the gate refused it, and no table of it

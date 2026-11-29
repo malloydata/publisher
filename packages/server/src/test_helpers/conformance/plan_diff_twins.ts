@@ -10,7 +10,11 @@
  *    the twin, apart from the deprecation warning;
  *  - E12's twin drops the incremental keys of the sources whose incremental
  *    declaration now fails the load, so every other source is still compared
- *    with the base's plan.
+ *    with the base's plan;
+ *  - E11's base twin drops every `#@ preaggregate` line, so a base whose load
+ *    failed only on the rules v1 applied to that spelling plans the rest of
+ *    the package, and each source but a rollup is compared with the
+ *    candidate's.
  *
  * Pure text rewriting over a copied package directory.
  */
@@ -47,6 +51,14 @@ export function rollupTwinText(text: string): string | undefined {
       return `${m[1]}#(rollup) ${keys}`;
    });
    return unwritable ? undefined : out.join("\n");
+}
+
+/** `text` with every `#@` line naming `preaggregate` (or clearing it) removed. */
+export function preaggregateStrippedText(text: string): string {
+   return text
+      .split("\n")
+      .filter((line) => !/^\s*#@[^\n]*(?:^|[\s{-])preaggregate\b/.test(line))
+      .join("\n");
 }
 
 /** The incremental keys a twin drops: what an incremental declaration writes. */

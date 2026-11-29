@@ -1045,6 +1045,11 @@ export type TablePlan = TablePlanFacts &
             */
            storedBase?: {
               baseSourceID: string;
+              /**
+               * The planned source whose table the base reads, when the
+               * base only inherits its `#@ persist` and so has no plan entry.
+               */
+              tableSourceID?: string;
               companion: { url: string; text: string };
            };
         }

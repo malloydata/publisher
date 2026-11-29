@@ -2185,7 +2185,8 @@ function foldServedThroughFreshness(
       const fallback =
          freshness?.fallback ??
          (isFreshnessFallback(pkg?.fallback) ? pkg?.fallback : undefined);
-      if (window === undefined && fallback === undefined) continue;
+      // A source with no freshness still votes: as no fallback means, stale
+      // answers live, so it can tighten the table's fallback, never loosen it.
       byOwner.set(owner, [
          ...(byOwner.get(owner) ?? []),
          {
@@ -2201,6 +2202,42 @@ function foldServedThroughFreshness(
          ...declared,
       ]);
       wireSources[owner] = { ...source, freshness: folded };
+   }
+}
+
+/**
+ * Give every planned source at one content address the one freshness its
+ * table is stamped with: the narrowest of theirs, and the fallback the
+ * stamping rule picks ({@link narrowestFreshness}, the rule a standalone
+ * run's `declaredFreshnessIndex` applies). Two sources can share a table
+ * (the same SQL in two files, or two names on it), and a host stamps from
+ * the plan, so the plan carries the combination rather than each source's
+ * own declaration, and the host and a standalone run stamp alike.
+ */
+function foldSharedAddressFreshness(
+   wireSources: Record<string, WirePersistSourcePlan>,
+): void {
+   const byAddress = new Map<string, string[]>();
+   for (const [id, source] of Object.entries(wireSources)) {
+      byAddress.set(source.sourceEntityId, [
+         ...(byAddress.get(source.sourceEntityId) ?? []),
+         id,
+      ]);
+   }
+   for (const ids of byAddress.values()) {
+      if (ids.length < 2) continue;
+      const folded = narrowestFreshness(
+         ids.map(
+            (id) =>
+               wireSources[id].freshness as
+                  | DeclaredFreshness
+                  | null
+                  | undefined,
+         ),
+      );
+      for (const id of ids) {
+         wireSources[id] = { ...wireSources[id], freshness: folded };
+      }
    }
 }
 
@@ -2755,6 +2792,7 @@ export function deriveBuildPlan(
       wireSources,
       refusedSources,
    );
+   foldSharedAddressFreshness(wireSources);
 
    return {
       graphs: wireGraphs,

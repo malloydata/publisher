@@ -812,7 +812,7 @@ match:
 
 E11 and E12 are proven by twins the candidate also plans: E11's package with each `#@ preaggregate`
 line written as its `#(rollup)` line must plan exactly as the package, apart from the deprecation
-warning, and a new rollup counts only at a grain a `#@ preaggregate` line on its base declares;
+warning, and a new rollup counts only at a grain a `#@ preaggregate` line on its base declares; when the base's load failed only on those rules, the base also plans the package without its `#@ preaggregate` lines, so every source but a rollup is still compared with v1's;
 E12's package with the rejected sources' incremental keys removed is compared, source by source,
 with the base's plan, so a load the candidate now fails still compares every other source.
 
@@ -1118,7 +1118,7 @@ None is treated as breaking.
     inherited-only extension or parameter application the leg no longer plans (E1): its effective
     freshness is folded into its base's wire `freshness` (narrowest window, the stamping rule's
     fallback), so a run's stamp, a host's stamp from the plan, and the serve agree, and the stamped
-    windows are v1's (decided 2026-11-28, option (c)). The plan-diff classes the base's freshness
+    windows are v1's (decided 2026-11-28, option (c)). A source with no fallback votes as no fallback means, stale answers live, so another's `stale_ok` never loosens the table (option (b)); there v1 stamped `stale_ok`. The plan-diff classes the base's freshness
     moving to that fold as E1.
 14. An imported persisted source takes freshness, `queryMetadata` and its gate classification from
     its **declaring file's** `##` layers, not the last importing model's (decision B). The flip's

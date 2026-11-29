@@ -84,7 +84,7 @@ planner is expected to make, or `unexpected`:
 **E11 and E12 are proven, not assumed.** A diff with an E11 row also plans, with the candidate, the
 package with each `#@ preaggregate` line written as its `#(rollup)` line: every difference between
 the two plans but the deprecation warning is an `unexpected` row, and a new rollup is E11 only at a
-grain a `#@ preaggregate` line on its base declares. A diff with an E12 row plans, with the
+grain a `#@ preaggregate` line on its base declares. When the base's load failed only on the rules v1 applied to that spelling, the base also plans the package with its `#@ preaggregate` lines removed, and every source but a rollup is compared with the candidate's. A diff with an E12 row plans, with the
 candidate, the package with the rejected sources' incremental keys removed, and compares every
 other source with the base's plan there.
 
