@@ -389,7 +389,7 @@ source: a_drops is raw -> { select: id, region, status } extend { except: status
       expect(two).toEqual(one);
    });
 
-   it("keeps an extension on its base's table, whatever it renames or adds", async () => {
+   it("plans no table for an extension of a persisted source, whatever it renames or adds", async () => {
       const addresses = await addressesOf(
          [
             "##! experimental.persistence",
@@ -399,7 +399,9 @@ source: a_drops is raw -> { select: id, region, status } extend { except: status
             "source: ext is base extend { rename: zone is area; dimension: one is 1 }",
          ].join("\n"),
       );
-      expect(addresses.ext).toBe(addresses.base);
+      // It has no table of its own: it is served through its base's (E1).
+      expect(addresses.base).toBeDefined();
+      expect(addresses.ext).toBeUndefined();
    });
 });
 

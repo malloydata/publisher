@@ -79,7 +79,6 @@ export interface CutoverRow {
 const MODES = {
    cutover: {
       PERSIST_STORAGE_MODE: "on",
-      PUBLISHER_MATERIALIZE: "false",
    },
 } as const;
 

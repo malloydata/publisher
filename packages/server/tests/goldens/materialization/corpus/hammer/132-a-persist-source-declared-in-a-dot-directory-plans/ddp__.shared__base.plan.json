@@ -1,0 +1,84 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "by_region@<hammer>/ddp/.shared/base.malloy": []
+        },
+        "order": [
+          "by_region@<hammer>/ddp/.shared/base.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "by_region@<hammer>/ddp/.shared/base.malloy": "persist"
+    },
+    "materializePlans": {},
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "by_region@<hammer>/ddp/.shared/base.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "by_region@<hammer>/ddp/.shared/base.malloy": ".shared/base.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "by_region@<hammer>/ddp/.shared/base.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "by_region@<hammer>/ddp/.shared/base.malloy": {
+        "annotationFields": {
+          "name": "ddp_by_region"
+        },
+        "columns": [
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "total",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": ".shared/base.malloy",
+        "name": "by_region",
+        "origin": "persist",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.ddp_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "e314083fd4ef99db8901c876942383370027ce1b1110678be4aa868f9e91cfd3",
+        "sourceID": "by_region@<hammer>/ddp/.shared/base.malloy",
+        "sql": "sha256:d21382741bb730e0"
+      }
+    }
+  }
+}

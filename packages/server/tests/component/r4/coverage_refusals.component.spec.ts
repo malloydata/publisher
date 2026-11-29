@@ -20,8 +20,7 @@
  *    `storage=` base, served by the rollup leg.
  *  - Warnings: `materialization-unreachable`, for a persisted source nothing
  *    published reads.
- *  - Switches: `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` on, served;
- *    `PUBLISHER_MATERIALIZE=false` with a persisted view, not built.
+ *  - Switches: `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` on, served.
  *  - Governance: a `#(secure)` given read by a stored source's own `where:`,
  *    per caller; a `storage=` source joining a gated source, refused through
  *    a plain join and built through an annotated one, which the eligibility
@@ -86,7 +85,6 @@ async function load(s: Scenario, probes: Probe[]): Promise<Loaded> {
    const restore = installSettings({
       env: {
          PERSIST_STORAGE_MODE: "on",
-         PUBLISHER_MATERIALIZE: "true",
          ...s.env,
       },
    }).restore;
@@ -516,16 +514,17 @@ source: orders is orders_raw extend {
          error = e;
       }
       expect(error).toBeInstanceOf(Error);
-      expect((error as Error).message).toContain("`avg_amount` uses `avg`");
-      expect((error as Error).message).toContain("cannot be re-aggregated");
+      expect((error as Error).message).toContain('measure "avg_amount"');
+      expect((error as Error).message).toContain("cannot be merged (`avg`)");
+      expect((error as Error).message).toContain("[rollup-not-mergeable]");
    }, 120_000);
 });
 
-for (const materialize of ["true", "false"]) {
+{
    scenario(
-      `a v1 storage= rollup over a storage= base, PUBLISHER_MATERIALIZE=${materialize}`,
+      "a v1 storage= rollup over a storage= base",
       {
-         env: { PUBLISHER_MATERIALIZE: materialize },
+         env: {},
          files: {
             "m.malloy": `${HEADER}
 import "raw.malloy"
@@ -741,30 +740,6 @@ source: placed is duckdb.table('ev') -> { select: id, region, amount }
    });
 });
 
-scenario(
-   "PUBLISHER_MATERIALIZE=false with a persisted view",
-   {
-      env: { PUBLISHER_MATERIALIZE: "false" },
-      files: {
-         "m.malloy": `${HEADER}
-import "raw.malloy"
-
-source: orders is orders_raw extend {
-  measure: total is amount.sum()
-  #@ persist name="by_region"
-  view: by_region is { group_by: region; aggregate: total }
-}
-`,
-      },
-   },
-   [{ name: "the view", malloy: "run: orders -> by_region", tier: "live" }],
-   {
-      "builds nothing for the view": (l) => {
-         expect(l.fixture.built).toEqual([]);
-      },
-   },
-);
-
 // ---------------------------------------------------------------------------
 // Known limitation 36
 // ---------------------------------------------------------------------------
@@ -931,41 +906,48 @@ source: tagged_join is orders_raw extend {
    },
 );
 
-describe("a v1 #@ preaggregate base with an array column", () => {
-   it("refuses its rollups alone, naming the array as a fan-out join, and the package loads", async () => {
+describe("a #@ preaggregate base with an array column", () => {
+   // Each load is its own temp package, whose path moves the address: the
+   // two spellings are compared by the rollups they plan and refuse.
+   it("plans its rollups as #(rollup) does: the measure reads no array, so nothing is refused, and the package loads", async () => {
       const restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+         env: { PERSIST_STORAGE_MODE: "on" },
       }).restore;
       try {
          await freshLoadPool();
-         const loader = await loadFixture({
-            ...DATA_FILES,
-            "m.malloy": `${HEADER}
+         const planned = async (annotation: string) => {
+            const loader = await loadFixture({
+               ...DATA_FILES,
+               "m.malloy": `${HEADER}
 
 source: listed is duckdb.sql("""
   SELECT * FROM (VALUES ('a', 1.5, [1, 2]), ('b', 4.0, [])) AS t(g, amount, lst)
 """) extend {
-  #@ preaggregate grain="g"
+  ${annotation}
   measure: total is amount.sum()
 }
 `,
-         });
-         try {
-            const refused = (
-               loader.pkg.getPackageMetadata().warnings ?? []
-            ).filter(
-               (w) => (w as { code?: string }).code === "rollup-not-built",
-            );
-            expect(refused).toHaveLength(1);
-            expect(refused[0]?.message).toContain(
-               "joins `lst` with a fan-out join",
-            );
-            expect(
-               Object.values(loader.pkg.getBuildPlan()?.sources ?? {}),
-            ).toEqual([]);
-         } finally {
-            await loader.dispose();
-         }
+            });
+            try {
+               return {
+                  refused: (loader.pkg.getPackageMetadata().warnings ?? [])
+                     .filter(
+                        (w) =>
+                           (w as { code?: string }).code === "rollup-not-built",
+                     )
+                     .map((w) => w.message),
+                  sources: Object.values(
+                     loader.pkg.getBuildPlan()?.sources ?? {},
+                  ).map((s) => s.name),
+               };
+            } finally {
+               await loader.dispose();
+            }
+         };
+         const synonym = await planned('#@ preaggregate grain="g"');
+         expect(synonym.refused).toEqual([]);
+         expect(synonym.sources).toHaveLength(1);
+         expect(synonym).toEqual(await planned('#(rollup) grain=["g"]'));
       } finally {
          restore();
       }

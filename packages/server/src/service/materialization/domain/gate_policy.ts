@@ -281,6 +281,14 @@ const INEXACT_GATE_TYPE =
    /\b(DOUBLE|FLOAT[0-9]*|REAL|HUGEINT|UHUGEINT|U?INT128)\b/i;
 
 /**
+ * A warehouse's fixed-width character type (`char(n)`, `character(n)`,
+ * Postgres's `bpchar`, `nchar(n)`), never a varying one: padded to its width
+ * and compared ignoring trailing blanks, which a stored plain string is not.
+ */
+const FIXED_WIDTH_CHAR_TYPE =
+   /^\s*(bpchar|n?char|character|national\s+char(acter)?)\b(?!\s+varying)/i;
+
+/**
  * Whether a gate compares a column stored as `type` as live compares it.
  * Every other number type holds what it was given exactly. A binary float
  * is exact only as a copy of the same binary float: a column stored as a
@@ -297,6 +305,12 @@ export function gateColumnTypeExact(
    type: string,
    upstream: { dialect: string; nativeType: string } | undefined,
 ): boolean {
+   // A copy of a fixed-width character column: the warehouse pads its values
+   // and compares them ignoring trailing blanks, where the stored copy holds
+   // and compares plain strings, so its comparisons and group labels differ.
+   if (upstream && FIXED_WIDTH_CHAR_TYPE.test(upstream.nativeType)) {
+      return false;
+   }
    if (!INEXACT_GATE_TYPE.test(type)) return true;
    // Stored as the destination's own 8-byte double.
    if (!upstream || !isBinary64Type(STORAGE_DIALECT, type)) return false;

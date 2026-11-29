@@ -33,6 +33,9 @@ source: orders is ${ROWS} -> { select: * }
 #@ persist name="staging_t"
 source: staging is ${ROWS} -> { group_by: region; aggregate: total is amount.sum() }
 
+// Its own name=: an extension that only inherited orders' #@ persist would
+// have no table of its own, and no item.
+#@ name="orders_public_t"
 source: orders_public is orders extend {
    measure: total is amount.sum()
 }

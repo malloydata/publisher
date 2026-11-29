@@ -40,7 +40,6 @@ describe("a storage= rollup over a gated base is stacked as over an ungated one"
             installSettings({
                env: {
                   PERSIST_STORAGE_MODE: "on",
-                  PUBLISHER_MATERIALIZE: "true",
                   PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
                },
             }).restore,

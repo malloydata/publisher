@@ -393,6 +393,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/SimulationActive"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -2010,6 +2012,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/SimulationActive"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -2280,6 +2284,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/SimulationActive"
         "410":
           $ref: "#/components/responses/Gone"
         "422":
@@ -3773,6 +3779,21 @@ paths:
           description: Watch mode started successfully.
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: >-
+            Simulated materialization is on (`PUBLISHER_MATERIALIZE_SIMULATE`),
+            which refuses a watch-mode change until the server restarts without
+            it. Like this deprecated route's other failures, the body is the
+            legacy `{ "error": "<message>" }`, not `Error`, so it carries no
+            `reason`.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error:
+                    type: string
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -3798,6 +3819,21 @@ paths:
           description: Watch mode stopped successfully.
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: >-
+            Simulated materialization is on (`PUBLISHER_MATERIALIZE_SIMULATE`),
+            which refuses a watch-mode change until the server restarts without
+            it. Like this deprecated route's other failures, the body is the
+            legacy `{ "error": "<message>" }`, not `Error`, so it carries no
+            `reason`.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error:
+                    type: string
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -3878,6 +3914,7 @@ paths:
             serve). `reason:
             BUILD_PLAN_UNAVAILABLE`: the package's build plan could not be
             derived, or it serves an older model than its files.
+            `reason: SIMULATION_ACTIVE`: the server runs simulated materialization, which makes no materialization write (see `SimulationActive`).
           content:
             application/json:
               schema:
@@ -3991,7 +4028,9 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Materialization cannot transition to the requested state
+          description: >-
+            Materialization cannot transition to the requested state.
+            `reason: SIMULATION_ACTIVE`: the server runs simulated materialization, which makes no materialization write (see `SimulationActive`).
           content:
             application/json:
               schema:
@@ -4028,7 +4067,9 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Materialization cannot be deleted while it is active
+          description: >-
+            Materialization cannot be deleted while it is active.
+            `reason: SIMULATION_ACTIVE`: the server runs simulated materialization, which makes no materialization write (see `SimulationActive`).
           content:
             application/json:
               schema:
@@ -4149,6 +4190,7 @@ paths:
             (`MATERIALIZATION_CONFLICT`), the table is in use (`TABLE_IN_USE`),
             it is another's (`TABLE_OWNED_ELSEWHERE`), or it cannot be proven
             this package's (`TABLE_OWNERSHIP_UNVERIFIED`).
+            `reason: SIMULATION_ACTIVE`: the server runs simulated materialization, which makes no materialization write (see `SimulationActive`).
           content:
             application/json:
               schema:
@@ -4233,6 +4275,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/SimulationActive"
         "500":
           $ref: "#/components/responses/InternalServerError"
 
@@ -4288,6 +4332,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/SimulationActive"
         "500":
           $ref: "#/components/responses/InternalServerError"
 
@@ -4363,6 +4409,18 @@ components:
             that declares a stored table of its own, with no ready table of it
             bound. Retry once the table is built; `unbuiltReason` says why it
             is not ready.
+          * SIMULATION_ACTIVE: the server runs simulated materialization, and
+            the request is a materialization write (see `SimulationActive`).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    SimulationActive:
+      description: |
+        `reason: SIMULATION_ACTIVE`. The server runs simulated materialization
+        (`PUBLISHER_MATERIALIZE_SIMULATE`), an authoring mode that makes no
+        materialization write, and this request would make one. It fails the
+        same way until the server restarts without simulation.
       content:
         application/json:
           schema:
@@ -5187,9 +5245,10 @@ components:
         for another. `local`: an unversioned package (a watched one, or one
         installed in place) whose tables this server builds itself.
         `published`: a published version, or a package whose tables a host's
-        manifest bound. `simulated` and `draft` are reserved for a later
-        release and not produced yet. A client must accept a value it does not
-        know.
+        manifest bound. `simulated`: a package simulated materialization
+        serves, its tables predicted and never built; not produced yet.
+        `draft` is reserved for a later release. A client must accept a value
+        it does not know.
 
     MaterializationStateCounts:
       type: object
@@ -5469,10 +5528,10 @@ components:
             `connection_cannot_hold_table` (database, on a connection whose
             type creates no tables), `types_unrecorded` (retained, no longer
             produced: an entry with no recorded types reads
-            `contract_missing` now), `materialization_off` (a `#(materialize)`
-            source, which only the served copy reads, and the served copy is
-            off: `PUBLISHER_MATERIALIZE`, and for `storage=`
-            `PERSIST_STORAGE_MODE`), `served_copy` (a source the served copy
+            `contract_missing` now), `materialization_off` (a
+            `#(materialize)` source, which only the served copy reads, in a
+            package none of whose model files has a served copy: every one
+            is a notebook or a report), `served_copy` (a source the served copy
             reads, `#(materialize)` or `#@ persist`, whose table is bound and
             built, but no model's served copy re-roots it, so its queries are
             answered live; `notServedIn` says where and why),
@@ -6407,8 +6466,7 @@ components:
                   `#@ preaggregate` or the deprecated alias `#(preaggregate)`,
                   whose v2 spelling is `#(rollup)`; the message names the
                   spelling it found (one per measure, `model` its file, `subject` the source and the
-                  message the measure; `warn`; only while
-                  `PUBLISHER_MATERIALIZE` is on).
+                  message the measure; `warn`).
                   `deprecated-rollup-namespace`: a rollup line placed with
                   `namespace=`, the deprecated spelling of its `name=`
                   container; still read, in that container under the readable
@@ -6600,6 +6658,9 @@ components:
                   later delta reads (its manifest entry's `lateRows`); it is
                   carried until the source is rebuilt in full (one per source;
                   `warn`).
+                  `simulation-manifest-bound`: a package or version whose
+                  `manifestLocation` simulated materialization left unbound,
+                  its manifest never fetched, so it serves live (`warn`).
                   `rollup-join-one-key-repeated`: a bound rollup whose last
                   build found the key of a `join_one` it reads repeated, so a
                   query reading that join beside other aggregates is answered
@@ -9324,8 +9385,8 @@ components:
             source of the same name), `destination_missing` (`storage=` names
             a destination the environment does not configure),
             `connection_cannot_hold_table` (its connection creates no tables),
-            `materialization_off` (only the served copy reads it, and the
-            served copy is off), `served_copy` (only the served copy reads
+            `materialization_off` (only the served copy reads it, and no
+            model file of the package has a served copy), `served_copy` (only the served copy reads
             it, and the served copy does not re-root it), `incompatible` (the
             table no longer matches the column contract its build recorded) or
             `contract_missing` (its build recorded no usable contract); a
@@ -9419,8 +9480,8 @@ components:
           description: >-
             How a `materialized` table was read, when it was not today's serve
             shape: `served_copy` means the model's served copy answered (the
-            author's own files with each stored source re-rooted on its table,
-            behind `PUBLISHER_MATERIALIZE`). An open string; absent
+            author's own files with each stored source re-rooted on its
+            table). An open string; absent
             otherwise.
 
     QueryPathCandidate:
@@ -10829,6 +10890,19 @@ components:
             publisher.json included), and the package or version serves what
             it served before. The message carries the cause.
 
+            SIMULATION_ACTIVE, on a 409, means the server runs simulated
+            materialization (`PUBLISHER_MATERIALIZE_SIMULATE`), an authoring
+            mode that makes no materialization write. It refuses a
+            materialization create, stop or delete, a materialized table
+            drop, a storage destination's table drop and file cleanup, a
+            version delete or archive, the delete of an environment or of a
+            package that has versions, run records or incremental-ledger
+            rows, a publish of a version whose id a deleted version left run
+            records under, a watch-mode change, and a manifest binding
+            (`update-package` or `create-package` with a `manifestLocation`,
+            `set-package-version-manifest`). It fails the same way until the
+            server restarts without simulation.
+
             MANIFEST_NOT_FOUND, on a 400 from the same routes, means nothing
             is at the `manifestLocation` (no such file, object or bucket),
             and MANIFEST_INVALID, on a 422, that what is there does not parse
@@ -10884,7 +10958,8 @@ components:
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED,
             PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,
             VERSION_IS_LAST_ACTIVE, VERSION_BUILDING, VERSION_ID_INVALID,
-            VERSION_NOT_LATEST, VERSION_NOT_FOUND, VERSION_ARCHIVED.
+            VERSION_NOT_LATEST, VERSION_NOT_FOUND, VERSION_ARCHIVED,
+            SIMULATION_ACTIVE.
         problems:
           type: array
           description: |
@@ -11924,8 +11999,8 @@ components:
             the container; `storage=` declarations are never checked).
 
 
-            A persisted view or named query: `materialization_off` (persisted
-            named queries are built only with `PUBLISHER_MATERIALIZE` on),
+            A persisted view or named query: `materialization_off` (retained,
+            no longer produced: materialization v2 is always on),
             `multi_line_annotation` (its `#@` line spans more than one line),
             `build_name_collision` (its generated build source's name is one
             the model, or another persisted view, already takes),

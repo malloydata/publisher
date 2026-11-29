@@ -23,3 +23,34 @@ FROM (
 ) as base
 GROUP BY 1,2
 ORDER BY 2 desc NULLS LAST
+
+-- generated files
+
+-- ==== <pkg>/m.malloy
+##! experimental.persistence
+##! experimental { persistence }
+## renderer_hint=table
+import "raw.malloy"
+
+#(doc) "Orders per region and month."
+#(doc) "Rebuilt nightly."
+                                          
+# dashboard
+source: annotated is orders_raw -> {
+  group_by:
+    #(doc) "The order's region"
+    # label="Region"
+    region
+    order_month is order_date.month
+  aggregate:
+    # currency
+    total is amount.sum()
+} extend {
+  #(doc) "Total over every row"
+  # currency
+  # number="#,##0.00"
+  measure: grand is total.sum()
+}
+
+#@ persist name="annotated" storage="lake"
+source: annotated__persist is annotated

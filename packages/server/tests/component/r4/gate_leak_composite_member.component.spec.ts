@@ -145,7 +145,7 @@ describe("L4: a composite is answered from the member live chooses", () => {
 
    beforeAll(async () => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+         env: { PERSIST_STORAGE_MODE: "on" },
       }).restore;
       await freshLoadPool();
       loader = await loadFixture({
@@ -190,7 +190,6 @@ describe("L4: a composite is answered from the member live chooses", () => {
             const { restore: undo } = installSettings({
                env: {
                   PERSIST_STORAGE_MODE: "on",
-                  PUBLISHER_MATERIALIZE: "true",
                   PUBLISHER_MATERIALIZE_GATED_SOURCES: gatedSources,
                },
             });

@@ -17,7 +17,10 @@
 export type StorageMode = "off" | "write-only" | "on";
 
 export interface Switches {
-   /** `materialize.enabled` (`PUBLISHER_MATERIALIZE`). */
+   /**
+    * Always true: `materialize.enabled` was removed, with its off position.
+    * Kept so the gate policy's frozen, reviewed rows keep their labels.
+    */
    readonly materialize: boolean;
    /** `materialize.gatedSources` (`PUBLISHER_MATERIALIZE_GATED_SOURCES`). */
    readonly gatedSources: boolean;

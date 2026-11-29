@@ -552,7 +552,6 @@ describe.skipIf(!POSTGRES_URL)(
       beforeAll(async () => {
          restore = installSettings({
             env: {
-               PUBLISHER_MATERIALIZE: "true",
                PERSIST_STORAGE_MODE: "on",
             },
          }).restore;
@@ -777,7 +776,7 @@ describe("a storage= copy of a DuckDB source answers a NOCASE string as its sour
 
    beforeAll(async () => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+         env: { PERSIST_STORAGE_MODE: "on" },
       }).restore;
       await freshLoadPool();
       loader = await loadFixture({ "m.malloy": DUCKDB_MODEL });

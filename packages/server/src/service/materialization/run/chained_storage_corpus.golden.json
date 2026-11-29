@@ -41,16 +41,6 @@
       ]
     },
     {
-      "model": "hammer/06-a-query-term-over-materialized-sources-still-scopes/qts/qts.malloy",
-      "source": "visible_orders",
-      "address": "53429e71dc63263b6599d150ebe1a4372bcd95a7cc152f55b43fc660971fdba7",
-      "destination": "lake",
-      "upstreams": [
-        "vis_all"
-      ],
-      "outcome": "ChainedShapeNotCarriedError: 'visible_orders' reaches only stored upstreams ('vis_all'), but the build could not express it over them — a refinement declared on a stored upstream that the build does not re-declare, or a construct the destination's dialect lacks: Chained build model did not yield a persist source named 'visible_orders' (the downstream references something the rebound parents don't provide)."
-    },
-    {
       "model": "hammer/07-a-join-to-a-materialized-grant-table-serves-per-user/pvj/pvj.malloy",
       "source": "opps",
       "address": "241b06f4b598a45ebe3fcfe4b0b9d3f797a2adfb36f132f7404d9fc48f33e067",
@@ -197,7 +187,7 @@
       "address": "79022a620efce1cface94a9533460d53ebdbed65b9faa34f51dd69d8f6d5382b",
       "destination": "lake",
       "upstreams": [
-        "pipeline_now"
+        "deals"
       ],
       "outcome": "stacked (reused)",
       "schema": [
@@ -213,7 +203,7 @@
       "address": "94edcf9e1e5551a4c6c5e681d0d8ca9705b80d1cfc1242d849944296670ea011",
       "destination": "lake",
       "upstreams": [
-        "deals_alias"
+        "deals"
       ],
       "outcome": "stacked (reused)",
       "schema": [
@@ -251,7 +241,7 @@
       "upstreams": [
         "daily"
       ],
-      "outcome": "ChainedShapeNotCarriedError: 'by_name' reaches only stored upstreams ('daily'), but the build could not express it over them — a refinement declared on a stored upstream that the build does not re-declare, or a construct the destination's dialect lacks: Chained build model did not compile over the rebound parents: Error(s) compiling model:\nFILE: <scratch>/pjw/pjw.malloy\nline 28: 'region_name' is not defined\n  | source: by_name is daily -> { group_by: region_name; aggregate: grand is total.sum() }\n  |                                         ^"
+      "outcome": "ChainedShapeNotCarriedError: 'by_name' reaches only stored upstreams ('daily'), but the build could not express it over them — a refinement declared on a stored upstream that the build does not re-declare, or a construct the destination's dialect lacks: Chained build model did not compile over the rebound parents: Error(s) compiling model:\nFILE: <scratch>/pjw/pjw.malloy\nline 25: 'region_name' is not defined\n  | source: by_name is daily -> { group_by: region_name; aggregate: grand is total.sum() }\n  |                                         ^"
     },
     {
       "model": "hammer/106-a-parents-join-to-a-warehouse-table-does-not-stop-the-chain/pjw/pjw.malloy",
@@ -338,7 +328,7 @@
       "address": "7c05546cc59fd35b82b9496fe71856c3988b8c11e1a1c23d1c5d1ad18653a6e6",
       "destination": "lake",
       "upstreams": [
-        "daily_regional"
+        "daily"
       ],
       "outcome": "MaterializationEligibilityError: 'rollup' reads the source warehouse (regions) through 'daily_regional', which no stored table can stand in for"
     },
@@ -570,7 +560,7 @@
       "address": "c3851701bd0b612b749cecd3a3c3a12467195588ef3bb0cd846d40da84dae103",
       "destination": "lake",
       "upstreams": [
-        "daily_regional"
+        "daily"
       ],
       "outcome": "MaterializationEligibilityError: 'rollup' reads the source warehouse (regions) through 'daily_regional', which no stored table can stand in for"
     },
@@ -618,22 +608,12 @@
     },
     {
       "model": "hammer/90-an-intermediate-joining-two-stored-sources-is-still-built-from-them/ctp/ctp.malloy",
-      "source": "joined",
-      "address": "1e293e5e5b3f61f6667c604108068a2f9411adb1747f42ba4db0d3973c080b47",
-      "destination": "lake",
-      "upstreams": [
-        "daily_counts"
-      ],
-      "outcome": "ChainedShapeNotCarriedError: 'joined' reaches only stored upstreams ('daily_counts'), but the build could not express it over them — a refinement declared on a stored upstream that the build does not re-declare, or a construct the destination's dialect lacks: Chained build model did not yield a persist source named 'joined' (the downstream references something the rebound parents don't provide)."
-    },
-    {
-      "model": "hammer/90-an-intermediate-joining-two-stored-sources-is-still-built-from-them/ctp/ctp.malloy",
       "source": "rollup",
       "address": "d7603f4cbbb75170abcf158873d50c03139aeb19769f62b8e61482fb9c7fba4b",
       "destination": "lake",
       "upstreams": [
-        "daily_counts",
-        "joined"
+        "daily",
+        "daily_counts"
       ],
       "outcome": "stacked (reused)",
       "schema": [
@@ -653,7 +633,7 @@
       "address": "b0df0bcee5b03bbd9604ab55bef2b50bac4fcc8fe77700c1c5abd493dea1aa3b",
       "destination": "lake",
       "upstreams": [
-        "daily_regional"
+        "daily"
       ],
       "outcome": "MaterializationEligibilityError: 'regional' reads the source warehouse (regions) through 'daily_regional', which no stored table can stand in for"
     },

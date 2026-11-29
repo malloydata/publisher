@@ -347,7 +347,7 @@ async function failure(run: () => Promise<unknown>): Promise<Error> {
 describe("the load-versus-refused policy", () => {
    // The load worker reads its settings when it starts, so they are
    // installed before the pool: materialization v2 on, as by default.
-   const settings = installSettings({ env: { PUBLISHER_MATERIALIZE: "true" } });
+   const settings = installSettings({ env: {} });
    usePackageLoadPool();
    afterAll(() => settings.restore());
 
@@ -455,7 +455,7 @@ describe("the load-versus-refused policy", () => {
                }),
             );
             const restore = installSettings({
-               env: { PUBLISHER_MATERIALIZE: "true" },
+               env: {},
                cwd: server,
             }).restore;
             const store = startedStore(new EnvironmentStore(server));
@@ -559,20 +559,20 @@ describe("the load-versus-refused policy", () => {
       }
 
       it(
-         "a v1 #@ preaggregate over a fan-out join: the rollup is not built, the package loads, and the measure answers live",
+         "a #@ preaggregate measure that aggregates through a fan-out join: its rollup is not built, as #(rollup)'s, the package loads, and the measure answers live",
          async () => {
             const pkg = await load(`${HEADER}source: lines is ${ROWS}
 source: orders is ${ROWS} extend {
   join_many: lines on lines.id = id
   #@ preaggregate grain="category"
-  measure: total is amount.sum()
+  measure: total is lines.amount.sum()
 }
 `);
             const warnings = (pkg.getPackageMetadata().warnings ?? []).filter(
                (w) => w.code === "rollup-not-built",
             );
             expect(warnings.map((w) => [w.subject, w.severity])).toEqual([
-               ["orders", "warn"],
+               ["orders.total", "warn"],
             ]);
             expect(
                Object.values(pkg.getBuildPlan()?.sources ?? {}).filter(

@@ -643,7 +643,6 @@ describe("R4: row-level gates over a hidden join_many, gated serving on", () => 
       restore = installSettings({
          env: {
             PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
             PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
          },
       }).restore;
@@ -763,7 +762,7 @@ describe("R4: a database extension of a pair table, hidden join_many or not", ()
    let fixture: R4Fixture;
    beforeAll(async () => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "off", PUBLISHER_MATERIALIZE: "true" },
+         env: { PERSIST_STORAGE_MODE: "off" },
       }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": databaseModel },

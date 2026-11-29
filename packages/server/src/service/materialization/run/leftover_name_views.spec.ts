@@ -246,7 +246,6 @@ describe("leftover name= views through real builds", () => {
       restoreSettings = installSettings({
          env: {
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
-            PUBLISHER_MATERIALIZE: "true",
          },
       }).restore;
       // A load worker reads its settings when it spawns: a fresh pool, so

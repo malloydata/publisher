@@ -222,7 +222,6 @@ export function internalPlans(compiled: CompiledBuildPlan): unknown {
       materializePlans: materializePlansOf(compiled.tables),
       rollupPlans: each((table) => table.rollup),
       sourceGateOutcomes: each((table) => table.gate),
-      droppedPersistSources: compiled.droppedPersistSources ?? [],
       annotationFindings: compiled.annotationFindings ?? [],
       sourceModelPaths: each((table) => table.modelPath),
       builds: compiled.builds,

@@ -190,7 +190,6 @@ describe("L1: a caller's time zone never widens a gate over a stored truncation"
       restore = installSettings({
          env: {
             PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
             PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
          },
       }).restore;

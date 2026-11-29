@@ -176,6 +176,7 @@ import {
    reportSourceFailed,
    reportSourceRefused,
 } from "./run_telemetry";
+import { splitSourceID } from "../domain/table_plans";
 
 /** The tiers a key check runs through, where its table lives. */
 const DATABASE = new DatabaseTier();
@@ -1239,8 +1240,7 @@ export class InstructedBuild {
          });
          // A manifest travels without its build plan, so this is the only
          // signal that a table belongs to a rollup in no model file; served
-         // as an ordinary binding it would be silently dropped (see
-         // preaggregation_serve_bindings).
+         // as an ordinary binding it would be silently dropped.
          if (compiled.tables[persistSource.sourceID]?.rollup) {
             built = { ...built, origin: "rollup" as const };
          }
@@ -1669,7 +1669,11 @@ function recordUnresolvedInstructions(
             kind: buildKindOf(run.compiled, instruction.sourceID),
             tier,
             sourceEntityId: key,
-            sourceName: instruction.sourceID?.split("@")[0] ?? key,
+            sourceName:
+               (instruction.sourceID !== undefined
+                  ? (splitSourceID(instruction.sourceID)?.name ??
+                    instruction.sourceID)
+                  : undefined) ?? key,
             method: "full",
             ...(instruction.destination
                ? { destination: instruction.destination }
@@ -2625,10 +2629,13 @@ async function overStoredBaseSource(
    const { compiled } = run;
    const table = compiled.tables[persistSource.sourceID];
    if (table?.kind !== "rollup" || !table.overStoredBase) return undefined;
-   // The table it reads: its base's, or that of the `#(materialize)` source
-   // its base extends, which its compile re-roots.
+   // The table it reads: its base's, that of the `#(materialize)` source its
+   // base extends, which its compile re-roots, or that of the `#@ persist`
+   // source a base that only inherits it is a chain over (its upstream).
    const baseID =
-      table.overStoredBase.rerootedSourceID ?? table.rollup.baseSourceID;
+      table.overStoredBase.rerootedSourceID ??
+      table.overStoredBase.upstreamSourceIDs?.[0] ??
+      table.rollup.baseSourceID;
    const base = baseID === undefined ? undefined : compiled.tables[baseID];
    if (!base || (base.kind !== "persist" && base.kind !== "materialize")) {
       return undefined;
@@ -2719,7 +2726,11 @@ async function storedRollupBase(
    if (table?.kind !== "rollup" || !table.storedBase) return undefined;
    const destination = gated.instruction.destination;
    if (!destination) return undefined;
-   const base = compiled.tables[table.storedBase.baseSourceID];
+   // An extension that only inherits `#@ persist` reads its owner's table.
+   const base =
+      compiled.tables[
+         table.storedBase.tableSourceID ?? table.storedBase.baseSourceID
+      ];
    // A `#@ persist` base, or a `#(materialize)` base's plain table (a pair
    // table holds a row per pair, never the base's rows).
    if (!base || (base.kind !== "persist" && base.kind !== "materialize")) {
@@ -2802,7 +2813,12 @@ async function storedRollupBase(
    }
    return {
       baseSourceID: table.storedBase.baseSourceID,
-      baseName: base.source.name,
+      // Bound under the base's own name: an inheriting extension's, when it
+      // reads its owner's table.
+      baseName:
+         table.storedBase.tableSourceID !== undefined
+            ? table.rollup.baseSourceName
+            : base.source.name,
       address,
       entry: entry!,
       companion: table.storedBase.companion,
@@ -2914,11 +2930,12 @@ function upstreamTypesOption(
    return upstreamTypes ? { upstreamTypes } : {};
 }
 
-/** A view's or query's proven build in its destination, as a build option. */
+/** A view's, query's or `#@ persist` source's proven build in its destination, as a build option. */
 function storedInDestinationOf(
    table: InstructedRun["compiled"]["tables"][string] | undefined,
 ): { storedInDestination?: StoredInDestination } {
-   return table?.kind === "view" && table.storedInDestination
+   return (table?.kind === "view" || table?.kind === "persist") &&
+      table.storedInDestination
       ? { storedInDestination: table.storedInDestination }
       : {};
 }

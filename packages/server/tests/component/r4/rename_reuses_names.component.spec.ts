@@ -306,7 +306,6 @@ for (const c of CASES) {
                restore = installSettings({
                   env: {
                      PERSIST_STORAGE_MODE: "on",
-                     PUBLISHER_MATERIALIZE: "true",
                      ...(c.env ?? {}),
                   },
                }).restore;

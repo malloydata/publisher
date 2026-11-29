@@ -108,7 +108,7 @@ function chain(midText: string, given: boolean) {
 
    beforeAll(async () => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+         env: { PERSIST_STORAGE_MODE: "on" },
       }).restore;
       await freshLoadPool();
       loader = await loadFixture({

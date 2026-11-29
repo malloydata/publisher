@@ -740,7 +740,6 @@ for (const scenario of scenarios) {
             restore = installSettings({
                env: {
                   PERSIST_STORAGE_MODE: "on",
-                  PUBLISHER_MATERIALIZE: "true",
                   ...(gated
                      ? { PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" }
                      : {}),

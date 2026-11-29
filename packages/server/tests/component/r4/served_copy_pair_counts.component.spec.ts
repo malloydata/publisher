@@ -364,7 +364,6 @@ for (const tier of tiers) {
          restore = installSettings({
             env: {
                PERSIST_STORAGE_MODE: tier.storage ? "on" : "off",
-               PUBLISHER_MATERIALIZE: "true",
             },
          }).restore;
          const scenario = await tier.scenario();

@@ -27,7 +27,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "customers_hidden@<pkg>/chained_hidden.malloy": "persist"
     },

@@ -397,7 +397,6 @@ describe("the #(rollup) rollup candidate past an entry-point gate (row 1)", () =
       it(`is tried past the gate with gated sources ${on ? "on" : "off (G3)"}, and keeps it off only for a database rollup`, async () => {
          const { restore } = installSettings({
             env: {
-               PUBLISHER_MATERIALIZE: "true",
                PUBLISHER_MATERIALIZE_GATED_SOURCES: on ? "true" : "false",
             },
          });
@@ -517,7 +516,6 @@ describe("the served copy past an entry-point gate under G3 (gated sources off)"
    const withG3 = async <T>(run: () => Promise<T>): Promise<T> => {
       const { restore } = installSettings({
          env: {
-            PUBLISHER_MATERIALIZE: "true",
             PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
          },
       });
@@ -602,7 +600,6 @@ describe("the served copy past an entry-point gate under G3 (gated sources off)"
       for (const gatedSources of ["false", "true"]) {
          const { restore } = installSettings({
             env: {
-               PUBLISHER_MATERIALIZE: "true",
                PUBLISHER_MATERIALIZE_GATED_SOURCES: gatedSources,
             },
          });

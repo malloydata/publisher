@@ -36,6 +36,7 @@ import type { FreshnessManifest } from "../domain/types";
 import type { TableOrigin } from "../domain/table_plans";
 import { forEachFieldPath } from "../../governance/ir/array_query";
 import { declineOfCode } from "../domain/leg_decline";
+import { splitSourceID } from "../domain/table_plans";
 
 export type ApiQueryPath = components["schemas"]["QueryPath"];
 type ApiQueryShape = components["schemas"]["QueryShape"];
@@ -945,7 +946,7 @@ function verdictWarningMessage(reason: string): string {
       case "served_copy":
          return "Only the served copy reads this table, and it does not answer from it here, so its queries are answered live.";
       case "materialization_off":
-         return "Only the served copy reads this table, and the served copy is off on this server, so its queries are answered live.";
+         return "Only the served copy reads this table, and no model file of the package has a served copy, so its queries are answered live.";
       case "stale":
          return "This table is past its freshness window, so its queries are answered live until a build refreshes it.";
       case "destination_missing":
@@ -1282,8 +1283,7 @@ function nearestFirst(
 
 /** A `sourceID`'s declared name (`name@<url>`). */
 function nameOf(sourceID: string): string {
-   const at = sourceID.lastIndexOf("@");
-   return at > 0 ? sourceID.slice(0, at) : sourceID;
+   return splitSourceID(sourceID)?.name ?? sourceID;
 }
 
 // --- Reading the compiled IR ---------------------------------------------

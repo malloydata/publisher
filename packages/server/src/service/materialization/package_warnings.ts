@@ -25,11 +25,7 @@ import type {
    RefusalNotices,
    RefusedRollup,
 } from "./domain/package_plan";
-import {
-   loadGateText,
-   preaggregateGateLines,
-   refusalCodeOf,
-} from "./plan/load_gate_text";
+import { loadGateText, refusalCodeOf } from "./plan/load_gate_text";
 import { DUCKLAKE_DATA_INLINING_ON } from "../dialects/ducklake_inlining";
 import { CronEvaluator } from "./run/cron_evaluator";
 import type { Binding } from "./domain/binding";
@@ -281,6 +277,32 @@ export function unprovenGenerationWarnings(
             `it by delta again.`,
       };
    });
+}
+
+/** The warning on a package whose manifest simulated materialization left unbound. */
+const SIMULATION_MANIFEST_BOUND_CODE = "simulation-manifest-bound";
+
+/**
+ * The one warning on a package or version whose `manifestLocation` simulated
+ * materialization left unbound and unfetched (`skipped`): it serves live
+ * here, whatever the host's manifest binds. The location is not quoted: it
+ * can carry a signed URL's secrets.
+ */
+export function simulationManifestWarnings(
+   skipped: boolean,
+): ApiPackageWarning[] {
+   if (!skipped) return [];
+   return [
+      {
+         code: SIMULATION_MANIFEST_BOUND_CODE,
+         severity: "warn",
+         message:
+            `This package names a manifestLocation, which binds a host's build manifest, ` +
+            `but simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE), so the manifest is ` +
+            `neither fetched nor bound and the package serves live. Restart without simulation ` +
+            `(--no-materialize-simulate) to serve from the host's tables.`,
+      },
+   ];
 }
 
 /**
@@ -960,20 +982,6 @@ export function persistencePolicyWarnings(
    }
 
    return warnings;
-}
-
-/**
- * REJECTION lines for invalid `#@ preaggregate` declarations, each with its
- * code, strict at publish AND load: an ignored declaration would show correct
- * numbers and no acceleration, with no one told. A valid declaration Publisher
- * cannot build is refused alone (`rollup-not-built`).
- */
-export function formatInvalidPreaggregatePolicy(models: Models): string {
-   return [...models]
-      .flatMap(([modelPath, model]) =>
-         preaggregateGateLines(modelPath, model.preaggregateViolations()),
-      )
-      .join("\n");
 }
 
 /**

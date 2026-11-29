@@ -1703,19 +1703,6 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION"),
       },
    ],
-   "materialize.enabled": [
-      { name: "unset", expect: value(true) },
-      {
-         name: "PUBLISHER_MATERIALIZE",
-         env: { PUBLISHER_MATERIALIZE: "false" },
-         expect: value(false),
-      },
-      {
-         name: "not a boolean",
-         env: { PUBLISHER_MATERIALIZE: "sometimes" },
-         expect: fails("PUBLISHER_MATERIALIZE"),
-      },
-   ],
    "materialize.gatedSources": [
       { name: "unset", expect: value(false) },
       {
@@ -1727,6 +1714,35 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "not a boolean",
          env: { PUBLISHER_MATERIALIZE_GATED_SOURCES: "sometimes" },
          expect: fails("PUBLISHER_MATERIALIZE_GATED_SOURCES"),
+      },
+   ],
+   "materialize.simulate": [
+      { name: "unset", expect: value(false) },
+      {
+         name: "PUBLISHER_MATERIALIZE_SIMULATE",
+         env: { PUBLISHER_MATERIALIZE_SIMULATE: "true" },
+         expect: value(true),
+      },
+      {
+         name: "--materialize-simulate",
+         argv: ["--materialize-simulate"],
+         expect: value(true),
+      },
+      {
+         name: "--no-materialize-simulate over the variable",
+         env: { PUBLISHER_MATERIALIZE_SIMULATE: "true" },
+         argv: ["--no-materialize-simulate"],
+         expect: value(false),
+      },
+      {
+         name: "in the file: ignored",
+         file: { materialize: { simulate: true } },
+         expect: warned(false, "it is a variable or a flag only"),
+      },
+      {
+         name: "not a boolean",
+         env: { PUBLISHER_MATERIALIZE_SIMULATE: "sometimes" },
+         expect: fails("PUBLISHER_MATERIALIZE_SIMULATE"),
       },
    ],
    "persist.collisionEnforcementEnabled": [

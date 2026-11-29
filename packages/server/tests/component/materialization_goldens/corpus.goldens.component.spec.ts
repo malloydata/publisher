@@ -123,7 +123,6 @@ async function planModel(model: CorpusModel, root: string): Promise<Planned> {
          // stand-in cannot honour (incremental_policy's rule 6), say. The
          // compiled internals below still show what it would have planned.
          ...refusedAloneOf(compiled, outcome),
-         droppedPersistSources: outcome.droppedPersistSources,
          rollupsKeepingGates: outcome.rollupsKeepingGates,
          internal: internalPlans(compiled),
       }),

@@ -25,7 +25,6 @@ import {
    getMcpCorsOrigins,
    getMemoryGovernorConfig,
    getModelPageMode,
-   getMaterializeEnabled,
    getPersistAddressIncludesDestination,
    getPersistCollisionEnforce,
    getPersistStorageMode,
@@ -176,8 +175,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "persist.addressIncludesDestination": () =>
       getPersistAddressIncludesDestination(),
    "persist.collisionEnforcementEnabled": () => getPersistCollisionEnforce(),
-   "materialize.enabled": () => getMaterializeEnabled(),
    "materialize.gatedSources": () => settings.get("materialize.gatedSources"),
+   "materialize.simulate": () => settings.get("materialize.simulate"),
    "materialization.schedulerEnabled": () =>
       getMaterializationSchedulerConfig() !== null,
    "materialization.schedulerIntervalMs": () =>

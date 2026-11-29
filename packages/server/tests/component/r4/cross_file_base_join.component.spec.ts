@@ -121,7 +121,7 @@ describe("a stored extension of a base in another file that joins a source that 
    let restore: () => void;
    beforeAll(() => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+         env: { PERSIST_STORAGE_MODE: "on" },
       }).restore;
    });
    afterAll(async () => {

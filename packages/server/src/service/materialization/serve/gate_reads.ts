@@ -13,6 +13,10 @@
  * Every check that judges stored values against live ones must read these too.
  */
 
+import {
+   exprHasDoubleLiteral,
+   gateTextHasDoubleLiteral,
+} from "../domain/number_given_literal";
 import type {
    ModelDef,
    QueryMaterializer,
@@ -361,6 +365,8 @@ class GateReadWalk {
    readonly columnUpstreams: (string | undefined)[] = [];
    unresolved = false;
    scoped = false;
+   /** A `where:` term holds a number literal not every engine reads exactly. */
+   doubleLiteral = false;
    equalityOnly = true;
    comparesNoString = true;
    /**
@@ -748,6 +754,12 @@ class GateReadWalk {
          this.unresolved = true;
          return;
       }
+      // A field computed with a number literal not every engine reads
+      // exactly (`r01 is rnum - 0.1`): a gate or scope that reads it,
+      // however far down, compares as that literal is read.
+      if (exprHasDoubleLiteral((f as { e?: unknown }).e)) {
+         this.doubleLiteral = true;
+      }
       if (path.length > 1) {
          if (f.join === undefined) {
             this.unresolved = true;
@@ -789,6 +801,7 @@ class GateReadWalk {
       if (this.keyedJoins.has(join)) return;
       this.keyedJoins.add(join);
       const on = (join as { onExpression?: unknown }).onExpression;
+      if (exprHasDoubleLiteral(on)) this.doubleLiteral = true;
       if (on === undefined || this.leavesNotString(on, source, 0, false)) {
          return;
       }
@@ -1112,6 +1125,7 @@ class GateReadWalk {
       for (const f of Array.isArray(s.filterList) ? s.filterList : []) {
          this.scoped = true;
          const e = (f as { e?: unknown }).e;
+         if (exprHasDoubleLiteral(e)) this.doubleLiteral = true;
          if (!this.equalityOrNotString(e, source)) this.equalityOnly = false;
          if (!this.leavesNotString(e, source)) this.noColumnsOnly();
          for (const p of fieldPathsIn(e)) {
@@ -1768,8 +1782,22 @@ export function gateReads(
       walk.resolve(struct, p, [], [], true);
    }
    walk.scope(struct, 0, (p) => walk.resolve(struct, p, [], [], true), true);
+   // The givens the gate texts name; a `where:` scope may read others.
+   const givenNames = walk.scoped
+      ? undefined
+      : new Set(
+           exprs.flatMap((expr) =>
+              [...expr.matchAll(/\$([A-Za-z_][A-Za-z_0-9]*)/g)].map(
+                 (m) => m[1],
+              ),
+           ),
+        );
+   const doubleLiteral =
+      walk.doubleLiteral || exprs.some(gateTextHasDoubleLiteral);
    return {
       names: walk.names,
+      ...(givenNames ? { givenNames } : {}),
+      ...(doubleLiteral ? { doubleLiteral: true } : {}),
       columns: walk.columns,
       columnOrigins: walk.columnOrigins,
       columnUpstreams: walk.columnUpstreams,

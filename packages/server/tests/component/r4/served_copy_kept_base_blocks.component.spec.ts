@@ -169,7 +169,6 @@ for (const gated of [false, true]) {
          restore = installSettings({
             env: {
                PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
                ...(gated
                   ? { PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" }
                   : {}),
@@ -316,7 +315,6 @@ describe("kept base blocks: an access-filtered same-file base, gated sources on"
       restore = installSettings({
          env: {
             PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
             ...(process.env.R_GATED
                ? { PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" }
                : {}),

@@ -176,7 +176,6 @@ function scenario(
       restore = installSettings({
          env: {
             PERSIST_STORAGE_MODE: storageMode,
-            PUBLISHER_MATERIALIZE: "true",
          },
       }).restore;
       await freshLoadPool();

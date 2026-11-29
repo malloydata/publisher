@@ -163,6 +163,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/SimulationActive"
         "503":
           $ref: "#/components/responses/NotConfigured"
         "500":
@@ -210,6 +212,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/SimulationActive"
         "412":
           description: "`If-None-Match: *` and the schema exists (`SCHEMA_EXISTS`)"
           content:
@@ -444,6 +448,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/SimulationActive"
         "503":
           $ref: "#/components/responses/NotConfigured"
         "500":
@@ -802,6 +808,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/SimulationActive"
         "503":
           $ref: "#/components/responses/NotConfigured"
         "500":
@@ -858,6 +866,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "409":
+          $ref: "#/components/responses/SimulationActive"
         "500":
           $ref: "#/components/responses/InternalServerError"
     delete:
@@ -868,6 +878,8 @@ paths:
       responses:
         "204":
           description: Watch mode is off
+        "409":
+          $ref: "#/components/responses/SimulationActive"
         "500":
           $ref: "#/components/responses/InternalServerError"
 
@@ -938,6 +950,12 @@ components:
             $ref: "#/components/schemas/Error"
     Conflict:
       description: The catalog already exists (`CATALOG_EXISTS`)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    SimulationActive:
+      description: The server runs simulated materialization (`PUBLISHER_MATERIALIZE_SIMULATE`), which makes no materialization write, so it refuses every catalog write and every watch-mode change (`SIMULATION_ACTIVE`) until it restarts without it
       content:
         application/json:
           schema:
@@ -1384,7 +1402,11 @@ components:
             SCHEMA_IS_DESTINATION, LOAD_BUSY,
             LOAD_CONFLICT, LOAD_COLUMN_MISMATCH, LOAD_DELETE_LIMIT_EXCEEDED,
             LOAD_TOO_LARGE, OBJECT_UNREADABLE, LOAD_NOT_FOUND,
-            IDEMPOTENCY_KEY_REUSED, LOAD_FILES_LOST.
+            IDEMPOTENCY_KEY_REUSED, LOAD_FILES_LOST, SIMULATION_ACTIVE.
+            `SIMULATION_ACTIVE` (409): the server runs simulated
+            materialization (`PUBLISHER_MATERIALIZE_SIMULATE`), which makes no
+            materialization write, so every catalog write and every watch-mode
+            change is refused until it restarts without it.
             `SCHEMA_EXISTS`: a create-only schema PUT found the schema.
             `SCHEMA_RESERVED`: the schema name is one the engine owns, `main`,
             or a name starting `__ducklake_metadata_`; also refused as the
