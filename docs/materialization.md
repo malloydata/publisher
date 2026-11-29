@@ -11,7 +11,7 @@ This doc covers the open-source Publisher's materialization surface — how to d
 
 > **How to write it.** Materialize a **source** with `#(materialize)`: no `storage=` builds the table in the source's own warehouse, `storage="lake"` builds it in a storage destination, and `name=` is optional on either (it sets the start of the table's name, schema or dataset included, the whole name except under `scope: "version"`; without it Publisher names the table). Roll a **measure** up with `#(rollup) grain=[…]` ([preaggregation.md](preaggregation.md)). `#@ persist` is only for a **view** ([persisted views](#persisted-views-materialization-v2)) or a **named query** ([persisted named queries](#persisted-named-queries-materialization-v2)), and `#@ -persist` opts a reader out. Both are always read: there is no server switch. [The served copy](#the-served-copy-materialization-v2) documents how a materialized source is served.
 >
-> **Legacy (v1).** `#@ persist` on a source, and the deprecated `#@ preaggregate` on a measure, still load and serve for existing packages; do not write new ones. Where this page states a rule for a v1 source, it says so. [materialization-migration.md](materialization-migration.md) is the recipe for moving them to `#(materialize)` and `#(rollup)`. Move a chain **root first**: `#(materialize)` on an extension of a `#@ persist` source is refused (`materialize-not-built`, reason `inherited_persist`), since that extension is already stored as its base's table, so move the base, then its extensions.
+> **Legacy (v1).** `#@ persist` on a source, and the deprecated `#@ preaggregate` on a measure, still load and serve for existing packages; do not write new ones. Where this page states a rule for a v1 source, it says so. [materialization-migration.md](materialization-migration.md) is the recipe for moving them to `#(materialize)` and `#(rollup)`. A source that only inherits `#@ persist` from the source it extends has no table of its own; `#(materialize)` on it gives it one, built over that source's stored table ([the served copy](#the-served-copy-materialization-v2)).
 
 ## Declare what to persist
 
@@ -1792,7 +1792,7 @@ The reverse direction applies when you hand-write SQL for Postgres to run throug
 A self-hosted Publisher can rebuild packages on their cron cadence with no control plane. The scheduler is **opt-in and off by default**:
 
 ```bash
-PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER=true \
+PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED=true \
 PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS=60000 \
   <start Publisher>
 ```
@@ -1808,7 +1808,7 @@ See [configuration.md](configuration.md) for the env vars. Fire semantics:
 
 A package or version bound to a host manifest (one with a `manifestLocation`) refuses a local on-demand run with 409 before anything is built, since it serves the host's tables and never this server's (a run that passes `buildInstructions` is still accepted), and the scheduler skips it. So does a version a host has bound or built before, now cleared: a host owns a version once a manifest it named has bound, or a run it instructed has run, even one whose commit failed, and that version serves the host's manifest or live, never this server's own runs ([package versions](package-versions.md#bind-a-version-to-a-build-manifest)).
 
-> **Never set `PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER` on a control-plane-driven (orchestrated) worker.** A version the control plane has bound or built is skipped even while it serves live, but an unversioned package serving live under a control plane, or a version it has neither bound nor built yet, has no `manifestLocation` and no host mark, so the per-package skip does not cover it — the flag being off is the primary guard against the standalone scheduler double-driving refresh the control plane already owns.
+> **Never set `PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED` on a control-plane-driven (orchestrated) worker.** A version the control plane has bound or built is skipped even while it serves live, but an unversioned package serving live under a control plane, or a version it has neither bound nor built yet, has no `manifestLocation` and no host mark, so the per-package skip does not cover it — the flag being off is the primary guard against the standalone scheduler double-driving refresh the control plane already owns.
 
 ## Manage it with the CLI
 
@@ -2009,8 +2009,10 @@ query: top_carriers is flights -> { group_by: carrier; aggregate: flight_count; 
 - **Gates, fail closed.** A query that reaches a row-level gate (`#(access_filter)`, or an `#(authorize)`) is never built: its source's own gate, one it inherits from a source it extends, renames or derives from, one on a source it joins, and one an inline or imported run target reaches. It is answered live under the gate, and the query leg is never tried past an entry-point gate (the route counter counts it `leg="query"`, `skipped`, `ROW_LEVEL_GATE`). To serve a gated result from a table, persist a view on the gated source, which follows the persisted-view rule. Publisher does not authenticate callers: the gate holds only behind the gateway that sets the givens from a verified identity ([operating model](security-posture.md#operating-model-a-microservice-behind-your-gateway)).
 - **The path report.** A query that calls a persisted query lists its table first, as `kind: "query"`: `used` when it answered (`servedBy.kind` is `query`), else skipped with `NOT_BUILT`, `STALE`, `ROW_LEVEL_GATE`, `SHAPE_MISMATCH` (the query is not a call of the query as written) or `MISSING_FIELD`. Its serve verdict reads `The persisted query \`<query>\``.
 
+To store a named query's result where a refinement, another definition or a join can read it, materialize a source over the query instead; queries on that source read its table:
+
 ```malloy
-#@ persist
+#(materialize)
 source: top_carriers_result is top_carriers
 ```
 
@@ -2194,7 +2196,7 @@ a publish that clears nothing still publishes. Writes to the
 author's own connection, such as `POST …/connections/{conn}/sqlTemporaryTable`, still work.
 
 **Nothing runs in the background, and nothing real is bound.** The scheduler does not start, even with
-`PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER` on, and the reclaimer is skipped, at startup and on every
+`PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED` on, and the reclaimer is skipped, at startup and on every
 occasion, and the boot sweep that marks an earlier server's unsettled runs `FAILED` does not run. No
 host manifest is bound and no table this server's run store records is rebound, so an
 earlier local run's tables never serve beside simulated ones. A package or version with a

@@ -16,8 +16,10 @@ This walkthrough takes you end to end on your own machine: register a warehouse
 source and a DuckLake you create, materialize a rollup into it, and query it —
 watching each step through the server's status and logs. It also shows the
 safety behaviors (fallback, eligibility refusals) so you can see exactly what the feature does and doesn't
-do. Every step here was run against a real server; the outputs shown are real,
-though message wording and some identifiers can differ between releases.
+do. The outputs shown were captured from a real server running this walkthrough
+with v1's `#@ persist` spelling; the `#(materialize)` spelling shown in its place
+was checked by planning it, not re-run. Message wording and some identifiers can
+differ between releases.
 
 > **Terminology.** `storage=` is the authoring keyword on the `#(materialize)`
 > annotation. The default (no `storage=`) is a **database** materialization: the
@@ -534,35 +536,45 @@ from storage; `orders`/`customers` are just its build-time inputs. (This assumes
 the joined sources share one connection — Malloy can't join across two warehouses
 in a single query, with or without `storage=`.)
 
-**Chaining materialized sources works too.** A materialized source can read _another_
-materialized source:
+**Chaining materialized sources works too, through an extension.** A source that
+`extend`s a materialized source and declares its own `#(materialize)` gets a table
+of its own, built over its parent's stored table:
 
 ```malloy
 #(materialize) name="daily_orders" storage="lake"
-source: daily_orders is orders -> { group_by: order_date; aggregate: total_amount is amount.sum() }
+source: daily_orders is orders -> { group_by: order_date; aggregate: total_amount is amount.sum() } extend {
+  measure: amount_total is total_amount.sum()
+}
 
-#(materialize) name="monthly_orders" storage="lake"
-source: monthly_orders is daily_orders -> { group_by: order_month is order_date.month; aggregate: monthly_total is total_amount.sum() }
+#(materialize) name="recent_orders" storage="lake"
+source: recent_orders is daily_orders extend {
+  where: order_date >= @2024-02-01
+}
 ```
 
-Both materialize, and each serves from its own table. When the whole chain lands
-in the same destination, the downstream (`monthly_orders`) is built by **reading
-the upstream's materialized table** — `daily_orders`'s stored rows are rolled up
-in DuckDB, the upstream is never re-scanned from raw. This reuses the parent's
-work and makes the downstream **consistent by construction**: it is a pure
-function of the parent's stored rows, so a chain built in one package run cannot
-drift between levels.
+Planned, `recent_orders` depends on `daily_orders` and is built over its table
+(the build plan's `dependsOn` and the materialize plan's `buildsOver` both name
+`daily_orders`). When both land in the same destination, the build reads
+`daily_orders`'s stored rows in DuckDB and never re-scans the warehouse, so the
+child is **consistent by construction**: a pure function of the parent's stored
+rows.
 
-The downstream need not name the upstream directly. Non-persisted sources
-between them — a `select: *` wrapper, an `extend` that adds a dimension, a query
-over the upstream — are carried into the build, in dependency order and under
-the `##!` flags of the files that declare them, so the downstream still reads
-the upstream's stored table through them.
+A query-shaped `#(materialize)` source over another does **not** chain:
+`monthly_orders is daily_orders -> { group_by: order_month is order_date.month; … }`
+with `#(materialize) storage="lake"` plans with no dependency and is built from the
+warehouse, recomputing `daily_orders`'s query. To roll a stored source up without
+re-reading the warehouse, use `#(rollup)` on its measure
+([preaggregation.md](preaggregation.md)). Legacy `#@ persist` chains do link through
+a query: with `#@ persist storage="lake"` on both, `monthly_orders` depends on
+`daily_orders` and is built over its table, and non-persisted sources between them
+(a `select: *` wrapper, an `extend` that adds a dimension, a query over the
+upstream) are carried into the build.
 
-If the downstream can't be built that way, it is **refused, never built by
-recomputing its upstreams from raw**, in every build. Where the plan can tell
-(it reads the warehouse through a source between them, its upstream lives in a
-_different_ destination, or it compares a string its upstream's table records
+If a chained build (an extension with its own `#(materialize)`, or a legacy
+`#@ persist` downstream) can't be built over the stored tables, it is **refused,
+never built by recomputing its upstreams from raw**, in every build. Where the plan
+can tell (it reads the warehouse through a source between them, its upstream lives
+in a _different_ destination, or it compares a string its upstream's table records
 as compared otherwise than live), it is refused when the package is planned,
 as `upstream_table_unusable`; what only a run finds (an upstream the build
 neither materialized nor was handed by reference, or a shape over stored

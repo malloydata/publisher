@@ -331,6 +331,6 @@ repository until v1 ships and it is renamed `api-doc.v0.yaml`, which the server 
 
 ## Generated clients
 
-Once v1 ships, its spec drives the TypeScript client the SDK and CLI use and the generated Python client
-([`packages/python-client`](../packages/python-client)). Regenerate them from `api-doc.v1.yaml` after any spec change —
+Once v1 ships, its spec drives the TypeScript client the SDK and CLI use and a generated Python client
+(not in this repository yet). Regenerate them from `api-doc.v1.yaml` after any spec change —
 see [CONTRIBUTING.md](../CONTRIBUTING.md).

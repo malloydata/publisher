@@ -122,7 +122,7 @@ source: orders is duckdb.table('orders.parquet') extend {
 > and that recorder only fires when there is one, so do not go looking for it under
 > `publisher_authorize_row_level_rejected_total{cause="legacy_string_gate"}` — that label covers only
 > the in-tree string form the load-time check can see. See
-> [Row-level gate metrics](#row-level-gate-metrics). Fail-closed, but confusing — the package loads,
+> [Gate metrics](#gate-metrics). Fail-closed, but confusing — the package loads,
 > appears to work, and denies every caller with no compile-time hint of why. Alert on the
 > `denied_by_gate` rate; a debug log naming the graft target is what tells you a string form is the
 > cause.
@@ -284,7 +284,7 @@ is owner } ` compiles — there is once again a field named `org_id` for the gat
 ### Row-level gates and database persistence
 
 A row-level gate proven attributed to its entry point (see
-[materialization.md](materialization.md#authorize-gated-sources-and-materialization)) is the ONE
+[materialization.md](materialization.md#access_filter-gated-sources-and-materialization)) is the ONE
 `#(access_filter)` shape eligible for a database `#(materialize)`. Persisting the source changes only where
 its rows are read FROM; the gate itself keeps running live, on every query, exactly as described
 above — a materialized entry point is not served frozen with respect to who may see what. What can go
@@ -300,9 +300,9 @@ a `storage=` table puts those rows, ungated, at rest in the destination, readabl
 direct access to it. This is allowed ahead of the managed tier's security review, so the two
 tiers behave the same. A row filter the source inherits, a gate reached only
 through a join, and a gate over a source whose build would substitute a given stay refused on every
-tier. A `storage=` rollup over a gated source waits for that review.
+tier. A rollup over a gated source, database or `storage=`, follows the rule below.
 
-**Database `#(rollup)` rollups.** A materialization v2 `#(rollup)` rollup over a source whose every
+**`#(rollup)` rollups.** A materialization v2 `#(rollup)` rollup over a source whose every
 gate is its own (or a lock that reads no row field) is built in the source's own warehouse and read
 past the gate, the same way: the queried source
 is redeclared over the rollup with its own gates and keeps its identity, so this section's rules hold
@@ -653,7 +653,7 @@ There is one documented exception, [the authorize bypass](#authorize-bypass-for-
 
 Authorize gates are validated at **model load** (compile-only, no execution). A misdeclared gate (a payload that doesn't compile as a boolean, a duplicate given or field path across a source's repeated notes on the same route, an unreachable given, a given with a default) fails the load with **HTTP 424** (`ModelCompilationError`), naming the source and the underlying reason. Fix the model before it serves.
 
-**There is no separate field-less-vs-field-referencing carve-out any more.** A row-level term and a source-level term are validated the same way — G4 applies identically to both. Every ordinary term must reference exactly one given (`missing_given_reference`); the only field-less bodies still accepted are the `false` and `true` sentinels on the lock (see [Declaring Gates](#declaring-gates)). **W1 (a gate reading no given at all) still fires for `false`** — it genuinely references none — and loads with a warning naming the source; read it as confirmation the gate is a fixed predicate rather than as a mistake to fix. **W2 (a negated membership test) is unreachable code today**: the grammar refuses that shape outright (`compound_boolean`) before that logic ever runs. See [Row-level gate metrics](#row-level-gate-metrics).
+**There is no separate field-less-vs-field-referencing carve-out any more.** A row-level term and a source-level term are validated the same way — G4 applies identically to both. Every ordinary term must reference exactly one given (`missing_given_reference`); the only field-less bodies still accepted are the `false` and `true` sentinels on the lock (see [Declaring Gates](#declaring-gates)). **W1 (a gate reading no given at all) still fires for `false`** — it genuinely references none — and loads with a warning naming the source; read it as confirmation the gate is a fixed predicate rather than as a mistake to fix. **W2 (a negated membership test) is unreachable code today**: the grammar refuses that shape outright (`compound_boolean`) before that logic ever runs. See [Gate metrics](#gate-metrics).
 
 **A gate must resolve at every entry point through which the source declaring it is reached, and an entry point where it cannot is closed rather than opened.** Where the entry point declares its **own** `#(access_filter)` annotation, a validation failure (G1/G4) is the author's own mistake and package load fails with a 424 naming the source. Where the entry point only **inherits** the annotation via `extend` and its own `except:`/`accept:`/`rename:` drops a field the gate reads, the load does not abort: it warns naming the affected entry point, and that entry point alone denies every request with a 403 (see [Row-level gates](#row-level-gates) for the fail-closed behavior this replaces, and the request-time binding check that denies rather than misbinds a rename-collision instead). This is distinct from _inheriting_ a gate that still resolves (see the worked example above and [row-level-access.md](row-level-access.md#row-level-authorize)): there, the filter runs inside the base's own build, before the deriving source's projection ever applies, so a derived source that projects the gated column away still serves correctly filtered — there is no need to keep an inherited gate's column in the projection.
 

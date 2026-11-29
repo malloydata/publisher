@@ -99,7 +99,7 @@ caller-declared `#(access_filter)` annotation; and `publisher_authorize_admit_al
 `route`) counts the sources that declare an unconditional `true` admit-all, at package load. That
 last one is the other side of this page's concern — the bypass header turns every gate off for one
 request, an admit-all turns one gate off for every request — so read the two together. See
-[authorize.md § Row-level gate metrics](authorize.md#row-level-gate-metrics) for the full label
+[authorize.md § Gate metrics](authorize.md#gate-metrics) for the full label
 values.
 
 ## If you do not need it
