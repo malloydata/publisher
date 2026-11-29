@@ -80,6 +80,22 @@ if (loaded.get("check")) {
    process.exit(await runCheck(loaded));
 }
 
+// Simulated materialization authors watched packages: a frozen server, or one
+// watching nothing, has nothing it could author, so it does not start. Whether
+// each watched environment exists is checked once the environments load,
+// before the readiness line (main_server.ts).
+const { simulationStartupRefusal } = await import("./service/simulation");
+const simulationRefusal = simulationStartupRefusal({
+   simulate: loaded.get("materialize.simulate"),
+   frozenConfig: loaded.get("frozenConfig"),
+   watchEnvironments: loaded.get("watchEnvironments"),
+});
+if (simulationRefusal !== undefined) {
+   logger.error(simulationRefusal);
+   process.stderr.write(initFailedLine(simulationRefusal));
+   process.exit(1);
+}
+
 // Checked before either server's module loads, so a contradiction fails startup
 // before anything binds or opens storage. Imported here, after the version check,
 // because config.ts brings the logger and the rest of the application with it.

@@ -59,6 +59,7 @@ import { canonicalSha } from "./package_revision";
 import { redactPgSecrets } from "../pg_helpers";
 import { errMessage } from "../utils";
 import { quoteIdentifier } from "./quoting";
+import { refuseUnderSimulation } from "./simulation";
 import { containsStatementSeparator } from "./single_select";
 import { withStatementUsage } from "./statement_usage";
 import {
@@ -403,6 +404,7 @@ export class CatalogAdmin {
       fileDeletionGrace?: unknown;
       schemas?: unknown;
    }): Promise<Catalog> {
+      refuseUnderSimulation("creating a catalog");
       const name = identifier(request.name, "name");
       if (typeof request.dataPath !== "string" || !request.dataPath.trim()) {
          throw badRequest(
@@ -471,6 +473,7 @@ export class CatalogAdmin {
       name: string,
       request: { dataInliningRowLimit?: unknown; fileDeletionGrace?: unknown },
    ): Promise<Catalog> {
+      refuseUnderSimulation("changing a catalog");
       const limit = optionalLimit(request.dataInliningRowLimit);
       const grace = optionalGrace(request.fileDeletionGrace);
       await this.withAttached(name, "write", (s) =>
@@ -489,6 +492,7 @@ export class CatalogAdmin {
       request: unknown,
       ifAbsent: boolean,
    ): Promise<{ schema: { name: string }; created: boolean }> {
+      refuseUnderSimulation("creating a catalog schema");
       if (request && Object.keys(request).length > 0) {
          throw badRequest("The request takes no body.");
       }
@@ -529,6 +533,7 @@ export class CatalogAdmin {
 
    /** Drops a schema and every table in it. A schema that does not exist is not an error. */
    async deleteSchema(name: string, schema: string): Promise<void> {
+      refuseUnderSimulation("deleting a catalog schema");
       identifier(schema, "schema");
       refuseReserved(schema);
       this.refuseDestinationSchema(name, schema);
@@ -647,6 +652,7 @@ export class CatalogAdmin {
       request: { source?: unknown },
       ifAbsent: boolean,
    ): Promise<{ table: CatalogTable; created: boolean }> {
+      refuseUnderSimulation("writing a catalog table");
       identifier(schema, "schema");
       identifier(table, "table");
       this.refuseDestinationSchema(name, schema);
@@ -759,6 +765,7 @@ export class CatalogAdmin {
       schema: string,
       table: string,
    ): Promise<void> {
+      refuseUnderSimulation("dropping a catalog table");
       identifier(schema, "schema");
       identifier(table, "table");
       const owner = await this.withCatalogDatabase(async (pg) => {
@@ -815,6 +822,7 @@ export class CatalogAdmin {
       name: string,
       olderThan: Date,
    ): Promise<{ snapshotsExpired: number; filesDeleted: number }> {
+      refuseUnderSimulation("expiring a catalog's snapshots");
       const { owner, filesOlderThan } = await this.withCatalogDatabase(
          async (pg) => {
             await this.requireCatalog(pg, name);
@@ -977,6 +985,7 @@ export class CatalogAdmin {
    ): Promise<
       { load: Load; created: true } | { load: LoadNoOp; created: false }
    > {
+      refuseUnderSimulation("loading a catalog table");
       identifier(name, "catalog");
       identifier(schema, "schema");
       identifier(table, "table");

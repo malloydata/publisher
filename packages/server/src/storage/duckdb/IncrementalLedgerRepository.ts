@@ -139,6 +139,18 @@ export class IncrementalLedgerRepository {
       );
    }
 
+   /** Whether any boundary is tagged with a package (see deleteByPackage). */
+   async hasAnyForPackage(
+      environmentId: string,
+      packageName: string,
+   ): Promise<boolean> {
+      const row = await this.db.get<{ one: number }>(
+         "SELECT 1 AS one FROM incremental_ledger WHERE environment_id = ? AND package_name = ? LIMIT 1",
+         [environmentId, packageName],
+      );
+      return row !== null;
+   }
+
    /**
     * Forget every boundary tagged with a package, for when that package is
     * deleted. Best-effort because the package is not part of the key: the tag

@@ -29,6 +29,7 @@ import type { PackageAdmin } from "../service/environment_ports";
 import type { Environment } from "../service/environment";
 import type { Package } from "../service/package";
 import { formatPublishRejections } from "../service/publish_checks";
+import { refuseUnderSimulation } from "../service/simulation";
 import {
    type PackageDryRunOutcome,
    recordPackageDryRun,
@@ -607,6 +608,14 @@ export class PackageController {
          throw new BadRequestError("Package name is required");
       }
       const packageName = body.name;
+      // A manifest the request names would be bound (an install applies it
+      // under its lock, past the guard updatePackage applies), so it is
+      // refused before anything is downloaded. A reload re-applies the
+      // manifest the package already names, which binds nothing under
+      // simulation and so is not refused.
+      if (body.manifestLocation) {
+         refuseUnderSimulation("publishing a package with a manifestLocation");
+      }
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
          false,
@@ -814,6 +823,11 @@ export class PackageController {
       recordDeprecatedUsage("package_patch");
       if (this.environmentStore.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
+      }
+      // Before any field applies: a versioned package's description would
+      // otherwise be written ahead of the refused bind.
+      if (body.manifestLocation) {
+         refuseUnderSimulation("binding a package's manifest");
       }
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
