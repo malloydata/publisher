@@ -686,7 +686,8 @@ async function withRecordedGateColumns(
                  reads.givenNames!.has(name),
               ),
            );
-   const doubleNumberGiven = givensRenderAsDouble(gateGivens);
+   const doubleNumberGiven =
+      givensRenderAsDouble(gateGivens) || reads?.doubleLiteral === true;
    const readsNoColumn =
       reads !== undefined &&
       !reads.unresolved &&

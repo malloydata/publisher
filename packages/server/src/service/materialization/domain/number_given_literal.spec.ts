@@ -3,23 +3,28 @@
 
 import { describe, expect, it } from "bun:test";
 import { gateColumnTypeExact } from "./gate_policy";
-import { exactNumberType, givensRenderAsDouble } from "./number_given_literal";
+import {
+   exactNumberType,
+   exprHasDoubleLiteral,
+   gateTextHasDoubleLiteral,
+   givensRenderAsDouble,
+} from "./number_given_literal";
 
 describe("a number given the destination would compare as a double", () => {
-   it("an integer literal of up to 38 digits is read exactly", () => {
+   it("an integer literal within a signed 64-bit range is read exactly", () => {
       for (const value of [
          0,
          -7,
          9007199254740992,
-         "12345678901234567890123456789012345670",
-         "-99999999999999999999999999999999999999",
-         12345678901234567890n,
+         "9223372036854775807",
+         "-9223372036854775808",
+         9223372036854775807n,
       ]) {
          expect(givensRenderAsDouble({ G: value }), String(value)).toBe(false);
       }
    });
 
-   it("a fraction, an exponent, or more than 38 digits is not", () => {
+   it("a fraction, an exponent, or an integer past 64 bits is not", () => {
       for (const value of [
          0.1,
          1e21,
@@ -28,7 +33,11 @@ describe("a number given the destination would compare as a double", () => {
          "7.0",
          "1e2",
          "1.2345678901234568e37",
+         "9223372036854775808",
+         "-9223372036854775809",
+         "12345678901234567890123456789012345670",
          "100000000000000000000000000000000000000",
+         12345678901234567890n,
       ]) {
          expect(givensRenderAsDouble({ G: value }), String(value)).toBe(true);
       }
@@ -99,5 +108,42 @@ describe("a stored copy of a fixed-width character column", () => {
             nativeType,
          ).toBe(true);
       }
+   });
+});
+
+describe("an author's number literal not every engine reads exactly", () => {
+   it("in a gate's text", () => {
+      for (const text of [
+         "rnum = 0.1",
+         "x > 1e3",
+         "id = 9223372036854775808",
+         "a = .5",
+      ]) {
+         expect(gateTextHasDoubleLiteral(text), text).toBe(true);
+      }
+      for (const text of [
+         "id = 7",
+         "region = $REGION",
+         "x2 = 3",
+         "tier in ('a', 'b')",
+      ]) {
+         expect(gateTextHasDoubleLiteral(text), text).toBe(false);
+      }
+   });
+
+   it("in a compiled where: term", () => {
+      const term = (literal: string) => ({
+         node: "=",
+         kids: {
+            left: { node: "field", path: ["rnum"] },
+            right: { node: "numberLiteral", literal },
+         },
+      });
+      expect(exprHasDoubleLiteral(term("0.1"))).toBe(true);
+      expect(exprHasDoubleLiteral(term("12345678901234567890"))).toBe(true);
+      expect(exprHasDoubleLiteral(term("7"))).toBe(false);
+      expect(
+         exprHasDoubleLiteral({ node: "stringLiteral", literal: "0.1" }),
+      ).toBe(false);
    });
 });

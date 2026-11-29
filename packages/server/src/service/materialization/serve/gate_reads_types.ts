@@ -76,6 +76,12 @@ export interface GateReads {
     */
    readonly givenNames?: ReadonlySet<string>;
    /**
+    * A gate text or a `where:` term holds a number literal not every engine
+    * reads exactly (a fraction, an exponent, an integer past 64 bits): a
+    * stored read comparing an exact number column with it answers live.
+    */
+   readonly doubleLiteral?: boolean;
+   /**
     * The rows the query reads are scoped by a `where:` (the source's own, one
     * it extends, a composite member's, or a query-shaped source's base's or
     * stage's): its columns are read here as a gate's are.

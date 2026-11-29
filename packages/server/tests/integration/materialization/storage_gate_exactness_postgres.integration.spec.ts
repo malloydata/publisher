@@ -9,11 +9,12 @@
  *
  * - an exact decimal (`numeric(38,0)`, a small-magnitude `numeric`) gate
  *   column, against number givens written as integers, with a fraction or
- *   an exponent, or too wide, sent as JSON numbers or as strings: the
- *   destination compares a non-integer literal as a double, so such a given
- *   answers live, and an exact integer one is served;
+ *   an exponent, or past a signed 64-bit range, sent as JSON numbers or as
+ *   strings: such a given answers live, and a 64-bit integer one is served;
  * - a `char(n)` gate column, which Postgres pads and compares ignoring
- *   trailing blanks: it answers live.
+ *   trailing blanks: it answers live;
+ * - an author's fractional literal over an exact column in a `where:`
+ *   (`rsmall = 0.1`): it answers live.
  *
  * Each is a `#(rollup) storage=` rollup and a `#(materialize) storage=`
  * source. Every caller of every query must answer exactly as live. Run with
@@ -359,6 +360,13 @@ source: small_stored is warehouse.table('${SCHEMA}.o2') extend { primary_key: id
 #(access_filter) region = $REGION
 #(materialize) storage="${LAKE}"
 source: char_stored is warehouse.table('${SCHEMA}.o3') extend { primary_key: id }
+
+// An author's fractional literal over an exact column, in a where:.
+#(materialize) storage="${LAKE}"
+source: lit_stored is warehouse.table('${SCHEMA}.o4') extend { primary_key: id }
+source: lit_where is lit_stored extend { where: rsmall = 0.1 }
+#(access_filter) region = $REGION
+source: lit_where_g is lit_stored extend { where: rsmall = 0.1 }
 `;
 
       /**
@@ -387,9 +395,17 @@ source: char_stored is warehouse.table('${SCHEMA}.o3') extend { primary_key: id 
          "run: small_stored -> { group_by: cat; aggregate: total is amount.sum() }",
          "run: char_stored -> { group_by: region; aggregate: total is amount.sum() }",
          "run: char_stored -> { aggregate: total is amount.sum() }",
+         "run: lit_where -> { aggregate: n is count() }",
+         "run: lit_where_g -> { aggregate: n is count() }",
       ];
       const CALLERS: Record<string, Record<string, unknown>> = {
          "integers, as numbers": { BIG: 7, SMALL: 0.25, REGION: "west" },
+         "integers only": { BIG: 7, SMALL: 1, REGION: "east" },
+         "a 64-bit integer, as a string": {
+            BIG: "7",
+            SMALL: "0.25",
+            REGION: "west",
+         },
          "an exact 38-digit integer, as a string": {
             BIG: "12345678901234567890123456789012345670",
             SMALL: "0.1",
@@ -426,7 +442,7 @@ source: char_stored is warehouse.table('${SCHEMA}.o3') extend { primary_key: id 
          try {
             await pg.runSQL(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
             await pg.runSQL(`CREATE SCHEMA ${SCHEMA}`);
-            for (const table of ["o", "o2", "o3"]) {
+            for (const table of ["o", "o2", "o3", "o4"]) {
                for (const statement of SEED(table).split(";")) {
                   if (statement.trim()) await pg.runSQL(statement);
                }
@@ -464,17 +480,19 @@ source: char_stored is warehouse.table('${SCHEMA}.o3') extend { primary_key: id 
                   if (served.servedBy !== "live") fromStored.add(key);
                }
             }
-            // An exact integer given is served from the stored table; every
-            // other number form, and a char(n) gate column, answers live.
+            // A 64-bit integer given is served from the stored table; every
+            // other number form (a wider integer too, which some warehouses
+            // read otherwise), and a char(n) gate column, answers live.
             for (const q of [QUERIES[0], QUERIES[1], QUERIES[6]]) {
                expect(fromStored, q).toContain(`integers, as numbers|${q}`);
+               expect(fromStored, q).toContain(`integers only|${q}`);
                expect(fromStored, q).toContain(
-                  `an exact 38-digit integer, as a string|${q}`,
+                  `a 64-bit integer, as a string|${q}`,
                );
             }
             for (const key of fromStored) {
                expect(key).not.toMatch(
-                  /char_|JSON number|exponent|past 38|fraction/,
+                  /char_|lit_|38-digit|exponent|past 38|fraction/,
                );
             }
          } finally {

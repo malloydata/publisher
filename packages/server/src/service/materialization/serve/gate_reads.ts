@@ -13,6 +13,10 @@
  * Every check that judges stored values against live ones must read these too.
  */
 
+import {
+   exprHasDoubleLiteral,
+   gateTextHasDoubleLiteral,
+} from "../domain/number_given_literal";
 import type {
    ModelDef,
    QueryMaterializer,
@@ -361,6 +365,8 @@ class GateReadWalk {
    readonly columnUpstreams: (string | undefined)[] = [];
    unresolved = false;
    scoped = false;
+   /** A `where:` term holds a number literal not every engine reads exactly. */
+   doubleLiteral = false;
    equalityOnly = true;
    comparesNoString = true;
    /**
@@ -1112,6 +1118,7 @@ class GateReadWalk {
       for (const f of Array.isArray(s.filterList) ? s.filterList : []) {
          this.scoped = true;
          const e = (f as { e?: unknown }).e;
+         if (exprHasDoubleLiteral(e)) this.doubleLiteral = true;
          if (!this.equalityOrNotString(e, source)) this.equalityOnly = false;
          if (!this.leavesNotString(e, source)) this.noColumnsOnly();
          for (const p of fieldPathsIn(e)) {
@@ -1778,9 +1785,12 @@ export function gateReads(
               ),
            ),
         );
+   const doubleLiteral =
+      walk.doubleLiteral || exprs.some(gateTextHasDoubleLiteral);
    return {
       names: walk.names,
       ...(givenNames ? { givenNames } : {}),
+      ...(doubleLiteral ? { doubleLiteral: true } : {}),
       columns: walk.columns,
       columnOrigins: walk.columnOrigins,
       columnUpstreams: walk.columnUpstreams,

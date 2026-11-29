@@ -221,14 +221,21 @@ follow the same rule ([the served copy](#the-served-copy-materialization-v2), un
   The type is read from the table's manifest entry (`upstreamSchemas`); a column the build
   computed, a copy of BigQuery's `FLOAT64` (whose comparisons with NaN are false, DuckDB's true),
   of a 4-byte float, of an exact number, or of a table whose types were not recorded, answers live.
-  - A `storage=` table whose gate reads an exact number column (a `numeric`/`DECIMAL`, an
-    integer) answers live for a caller whose value of a given the gate compares is not an integer
-    of at most 38 digits: a fraction, an exponent or a wider number is compared as a binary
-    double in the destination, where the warehouse may compare it exactly, so two exact values
-    could compare equal there and not live. An integer value is compared exactly and served.
+  - A `storage=` table whose gate or row scope reads an exact number column (a `numeric`/`DECIMAL`,
+    an integer) answers live when a value it compares is not an integer within a signed 64-bit
+    range: a caller's value of a given the gate compares, or a literal written in the gate or a
+    `where:` (`rnum = 0.1`). Such a value is not compared the same way by every engine (a fraction
+    or an exponent may be compared as a binary double, a wider integer read as another type), so
+    the stored comparison could differ from the warehouse's. A 64-bit integer value is compared
+    exactly and served.
   - A `storage=` copy of a fixed-width character column (`char(n)`, `character(n)`) is never
     read past a gate: the warehouse pads its values and compares them ignoring trailing blanks,
     which the stored strings are not, so its comparisons and its group labels would differ.
+  - A row filter a source inherits is never kept by a rollup, a persisted view or any other stored
+    answer when the source's `extend` chain redefines a field the filter reads (`except:` and a new
+    definition, or `rename:` away and a new definition): live refuses such a query
+    (`redefined_field`), and so does every stored answer. Such a rollup is not built, and the router
+    re-proves every grafted filter on the live entry point before it answers from any table.
   - A query that sets its own `timezone:` (or reads a table built in another zone) answers live
     when the gate reads a time value the table stored in its build's zone: a truncation computed
     in a query stage, or a rollup's time grain. The path report says `served_copy_time_zone` or
