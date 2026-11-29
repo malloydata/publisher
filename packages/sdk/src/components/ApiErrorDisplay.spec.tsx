@@ -3,7 +3,11 @@
 
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "bun:test";
-import { type ApiError, ApiErrorDisplay } from "./ApiErrorDisplay";
+import {
+   type ApiError,
+   ApiErrorDisplay,
+   RefreshFailedAlert,
+} from "./ApiErrorDisplay";
 
 // `useQueryWithApiError` fills `data` only when axios got a response body.
 // Every other failure reaches the display as the raw error, and used to read
@@ -59,5 +63,23 @@ describe("ApiErrorDisplay", () => {
       expect(shown(new Error(""))).toBe(
          "The request failed, and the error carried no message or status.",
       );
+   });
+});
+
+describe("RefreshFailedAlert", () => {
+   it("says what could not be refreshed, why, and what is shown instead", () => {
+      const error = Object.assign(new Error("Network Error"), {});
+      render(
+         <RefreshFailedAlert
+            what="the materializations"
+            error={error}
+            consequence="Their statuses may be out of date."
+         />,
+      );
+      expect(
+         screen.getByText(
+            "Could not refresh the materializations (Network Error). Their statuses may be out of date.",
+         ),
+      ).toBeDefined();
    });
 });

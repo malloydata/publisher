@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { useQueryWithApiError } from "../../hooks/useQueryWithApiError";
 import { now } from "../../utils/clock";
 import { parseResourceUri } from "../../utils/formatting";
-import { ApiErrorDisplay, apiErrorMessage } from "../ApiErrorDisplay";
+import { ApiErrorDisplay, RefreshFailedAlert } from "../ApiErrorDisplay";
 import type { NavigationClick } from "../click_helper";
 import { DashboardView } from "../Dashboard/DashboardView";
 import type { RowsActions } from "../Dashboard/RowsDialog";
@@ -277,10 +277,11 @@ export function Report({
    return (
       <ReportEventsContext.Provider value={events}>
          {isRefetchError && (
-            <Alert severity="warning" sx={{ mb: 2 }}>
-               Could not refresh this report ({apiErrorMessage(error)}). Showing
-               the version loaded earlier.
-            </Alert>
+            <RefreshFailedAlert
+               what="this report"
+               error={error}
+               consequence="Showing the version loaded earlier."
+            />
          )}
          {body}
       </ReportEventsContext.Provider>

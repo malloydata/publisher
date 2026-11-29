@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { Alert, Snackbar, Stack, Typography } from "@mui/material";
+import { Snackbar, Stack, Typography } from "@mui/material";
 import { useQueryClient } from "@tanstack/react-query";
 import React, { useState } from "react";
 import {
@@ -15,7 +15,7 @@ import {
 } from "../../hooks/useQueryWithApiError";
 import { reporting } from "../../telemetry/consoleEvents";
 import { parseResourceUri } from "../../utils/formatting";
-import { ApiErrorDisplay, apiErrorMessage } from "../ApiErrorDisplay";
+import { ApiErrorDisplay, RefreshFailedAlert } from "../ApiErrorDisplay";
 import { Loading } from "../Loading";
 import { PackageSection } from "../PackageSection";
 import { useServer } from "../ServerProvider";
@@ -265,19 +265,21 @@ export default function Materializations({
       stopMaterialization.isPending ||
       deleteMaterialization.isPending;
 
-   const buildPlan: BuildPlanState = buildPlanQuery.isError
-      ? { status: "unavailable" }
-      : !buildPlanQuery.isSuccess
-        ? { status: "loading" }
-        : !buildPlanQuery.data.inline
-          ? { status: "ready", plan: buildPlanQuery.data.plan }
-          : packageQuery.isSuccess
-            ? // `buildPlan` is deprecated on the package response; it is read
-              // only from a server old enough to lack the route.
-              { status: "ready", plan: currentPackage?.buildPlan ?? null }
-            : packageQuery.isError
-              ? { status: "unavailable" }
-              : { status: "loading" };
+   // Read off what each query holds, not its last attempt: a refetch that
+   // fails (a schedule edit invalidates the package) keeps the plan it had.
+   const buildPlan: BuildPlanState = buildPlanQuery.data
+      ? !buildPlanQuery.data.inline
+         ? { status: "ready", plan: buildPlanQuery.data.plan }
+         : packageQuery.data
+           ? // `buildPlan` is deprecated on the package response; it is read
+             // only from a server old enough to lack the route.
+             { status: "ready", plan: currentPackage?.buildPlan ?? null }
+           : packageQuery.isLoadingError
+             ? { status: "unavailable" }
+             : { status: "loading" }
+      : buildPlanQuery.isLoadingError
+        ? { status: "unavailable" }
+        : { status: "loading" };
 
    const schedule = currentPackage?.materialization?.schedule ?? null;
    const scope =
@@ -370,11 +372,12 @@ export default function Materializations({
                />
             )}
             {listQuery.isRefetchError && (
-               <Alert severity="warning" sx={{ mb: 1.5 }}>
-                  Could not refresh the materializations (
-                  {apiErrorMessage(listQuery.error)}). Their statuses may be out
-                  of date.
-               </Alert>
+               <RefreshFailedAlert
+                  what="the materializations"
+                  error={listQuery.error}
+                  consequence="Their statuses may be out of date."
+                  mb={1.5}
+               />
             )}
             {!listQuery.data && !listQuery.isLoadingError && (
                <Loading text="Loading materializations..." />
