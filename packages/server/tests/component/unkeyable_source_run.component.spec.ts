@@ -282,20 +282,12 @@ describe("a self-instructed run with sources that cannot be keyed", () => {
       const meta = (hosted as { metadata?: { sourcesRefused?: number } })
          .metadata;
       expect(meta?.sourcesRefused).toBe(1);
-      const entries = Object.values(
-         ((
-            hosted.manifest as {
-               entries?: Record<
-                  string,
-                  { sourceName?: string; error?: string; schema?: unknown }
-               >;
-            }
-         )?.entries ?? {}) as {
-            sourceName?: string;
-            error?: string;
-            schema?: unknown;
-         }[],
-      );
+      type Entry = { sourceName?: string; error?: string; schema?: unknown };
+      const manifest = hosted.manifest as
+         | { entries?: Record<string, Entry> }
+         | undefined;
+      const entries: Entry[] = Object.values(manifest?.entries ?? {});
+      expect(entries).toHaveLength(2);
       const forced = entries.find((e) => e.sourceName === "forced");
       expect(forced?.error).toContain("cannot be keyed");
       expect(forced?.schema).toBeUndefined();
