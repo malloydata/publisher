@@ -1,0 +1,323 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// A fatal DuckDB error kills the shared instance and closes its wrappers
+// (duckdb_hard_close.ts); the Publisher cache must then answer the next lookup
+// with a fresh wrapper rather than the dead one.
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { MalloyConfig } from "@malloydata/malloy";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { livenessFault, resetLivenessForTests } from "../liveness";
+import { rawSQL } from "../test_helpers/ducklake_fake";
+import { installSettings } from "../test_helpers/settings_env";
+import { buildEnvironmentMalloyConfig } from "./connection";
+import * as hardClose from "./duckdb_hard_close";
+import {
+   deadInstanceClosed,
+   isInvalidatedDuckDBConnection,
+   resetDuckDBDeathForTests,
+} from "./duckdb_hard_close";
+import {
+   DuckDBConnectionUnavailableError,
+   DuckDBInstanceDrainingError,
+   DuckDBInstanceInvalidatedError,
+   setDuckDBLockedReopenWaitMsForTesting,
+} from "./duckdb_instance_sharing";
+import * as sessionSetup from "./duckdb_session_setup";
+import { Package } from "./package";
+
+const INTERNAL_ERROR =
+   "INTERNAL Error: Attempted to dereference shared_ptr that is NULL!";
+const INVALIDATED_ERROR =
+   "FATAL Error: Failed: database has been invalidated because of a previous fatal error. The database must be restarted prior to being used again.";
+
+type Handle = { run(sql: string): Promise<unknown>; disconnectSync(): void };
+const handleOf = (connection: DuckDBConnection) =>
+   (connection as unknown as { connection: Handle }).connection;
+const activeDBOf = (connection: DuckDBConnection) =>
+   DuckDBConnection.activeDBs[
+      (connection as unknown as { shareKey: string }).shareKey
+   ];
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/** Fail the next statement the way DuckDB does when it invalidates its instance. */
+async function kill(connection: DuckDBConnection): Promise<void> {
+   handleOf(connection).run = () => Promise.reject(new Error(INTERNAL_ERROR));
+   await expect(rawSQL(connection, "SELECT 2")).rejects.toThrow(
+      /^INTERNAL Error:/,
+   );
+}
+
+/**
+ * A second wrapper on `connection`'s instance with a statement in flight,
+ * which keeps the instance draining once it dies. `release` settles it.
+ */
+async function holdInstance(connection: DuckDBConnection) {
+   const sibling = new DuckDBConnection({
+      ...(connection as unknown as { normalized: object }).normalized,
+   } as never);
+   await rawSQL(sibling, "SELECT 1");
+   expect(activeDBOf(sibling)).toBe(activeDBOf(connection));
+   let release!: () => void;
+   const gate = new Promise<void>((resolve) => (release = resolve));
+   handleOf(sibling).run = async () => {
+      await gate;
+      throw new Error(INVALIDATED_ERROR);
+   };
+   const pending = rawSQL(sibling, "SELECT 'held'").catch(() => {});
+   await settle();
+   return async () => {
+      release();
+      await pending;
+      await sibling.close();
+   };
+}
+
+describe("an environment's DuckDB connection whose instance died", () => {
+   let envPath: string;
+   let restoreSettings: () => void;
+   const releases: Array<() => Promise<void>> = [];
+
+   beforeEach(() => {
+      restoreSettings = installSettings({
+         env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
+      }).restore;
+      envPath = fs.realpathSync(
+         fs.mkdtempSync(path.join(os.tmpdir(), "duckdb-eviction-")),
+      );
+   });
+
+   afterEach(async () => {
+      for (const release of releases.splice(0)) await release();
+      resetDuckDBDeathForTests();
+      resetLivenessForTests();
+      setDuckDBLockedReopenWaitMsForTesting(undefined);
+      restoreSettings();
+      fs.rmSync(envPath, { recursive: true, force: true });
+   });
+
+   function environment(onDuckLakeReopened?: (name: string) => void) {
+      const env = buildEnvironmentMalloyConfig(
+         [
+            {
+               name: "plain",
+               type: "duckdb",
+               duckdbConnection: { setupSQL: "SELECT 1" },
+            },
+         ],
+         envPath,
+         false,
+         { onDuckLakeReopened },
+      );
+      releases.push(() => env.releaseConnections().catch(() => {}));
+      return env;
+   }
+   const lookup = (env: ReturnType<typeof environment>, name = "plain") =>
+      env.malloyConfig.connections.lookupConnection(
+         name,
+      ) as Promise<DuckDBConnection>;
+
+   /** The connection, opened: a lookup alone issues no statement for a plain one. */
+   async function opened(env: ReturnType<typeof environment>) {
+      const connection = await lookup(env);
+      await connection.runSQL("SELECT 1");
+      return connection;
+   }
+
+   it("is replaced by a lookup with a fresh connection", async () => {
+      const env = environment();
+      const first = await opened(env);
+      await kill(first);
+      expect(isInvalidatedDuckDBConnection(first)).toBe(true);
+
+      const fresh = await lookup(env);
+
+      expect(fresh).not.toBe(first);
+      expect(isInvalidatedDuckDBConnection(fresh)).toBe(false);
+      expect((await fresh.runSQL("SELECT 1 AS one")).rows).toEqual([
+         { one: 1 },
+      ]);
+      expect(await lookup(env)).toBe(fresh);
+      // The nameless lookup answers with the same replacement.
+      expect(await env.malloyConfig.connections.lookupConnection()).toBe(fresh);
+   });
+
+   it("is replaced once for concurrent lookups, and its death is reported once", async () => {
+      const reopened: string[] = [];
+      const env = environment((name) => reopened.push(name));
+      const first = await opened(env);
+      await kill(first);
+
+      const fresh = await Promise.all([
+         lookup(env),
+         lookup(env),
+         lookup(env),
+         lookup(env),
+      ]);
+
+      expect(fresh[0]).not.toBe(first);
+      for (const connection of fresh) expect(connection).toBe(fresh[0]);
+      await lookup(env);
+      expect(reopened).toEqual(["plain"]);
+   });
+
+   it("is disowned, so the environment's release never touches it again", async () => {
+      const env = environment();
+      const first = await opened(env);
+      await kill(first);
+      const hardClosed = spyOn(hardClose, "hardCloseWhenIdle");
+      try {
+         const fresh = await lookup(env);
+         const evictedClosed = () =>
+            hardClosed.mock.calls.filter(([c]) => c === first).length;
+         expect(evictedClosed()).toBe(1);
+
+         await env.releaseConnections();
+
+         expect(evictedClosed()).toBe(1);
+         expect(hardClosed.mock.calls.some(([c]) => c === fresh)).toBe(true);
+      } finally {
+         hardClosed.mockRestore();
+      }
+   });
+
+   it("is not served from a wrapper refused as draining once the dead instance has closed", async () => {
+      const env = environment();
+      const first = await opened(env);
+      const dead = activeDBOf(first);
+      const release = await holdInstance(first);
+      await kill(first);
+      setDuckDBLockedReopenWaitMsForTesting(50);
+
+      // The replacement opens the file while the dead instance still drains.
+      const refused = await opened(env).catch((error: unknown) => error);
+      expect(refused).toBeInstanceOf(DuckDBInstanceDrainingError);
+      expect(livenessFault()).toBe(false);
+
+      await release();
+      expect(await deadInstanceClosed(dead)).toBe("closed");
+
+      // The refusal is sticky on its wrapper, so the lookup evicts it.
+      const healed = await opened(env);
+      expect(isInvalidatedDuckDBConnection(healed)).toBe(false);
+      expect((await healed.runSQL("SELECT 2 AS two")).rows).toEqual([
+         { two: 2 },
+      ]);
+   });
+
+   it("is not replaced when its file was abandoned: the lookup keeps answering DuckDBInstanceInvalidatedError", async () => {
+      const reopened: string[] = [];
+      const env = environment((name) => reopened.push(name));
+      const first = await opened(env);
+      const dead = activeDBOf(first);
+      const handle = handleOf(first);
+      const run = handle.run.bind(handle);
+      // A transaction left open on the handle abandons the instance at death.
+      await rawSQL(first, "BEGIN");
+      await kill(first);
+      try {
+         expect(await deadInstanceClosed(dead)).toBe("abandoned");
+
+         for (let i = 0; i < 3; i++) {
+            await expect(opened(env)).rejects.toBeInstanceOf(
+               DuckDBInstanceInvalidatedError,
+            );
+         }
+         // Only the dead wrapper was evicted; the refused one stays cached.
+         expect(reopened).toEqual(["plain"]);
+         expect(livenessFault()).toBe(true);
+      } finally {
+         // No real invalidation happened, so the transaction can go.
+         handle.run = run;
+         handle.disconnectSync();
+         dead.instance.closeSync();
+      }
+   });
+});
+
+describe("a package's DuckDB sandbox whose instance died", () => {
+   const roots: string[] = [];
+   const configs: MalloyConfig[] = [];
+
+   afterEach(async () => {
+      for (const config of configs.splice(0)) {
+         await hardClose.closeMalloyConfig(config).catch(() => {});
+      }
+      resetDuckDBDeathForTests();
+      for (const root of roots.splice(0)) {
+         fs.rmSync(root, { recursive: true, force: true });
+      }
+   });
+
+   function packageConfig(): MalloyConfig {
+      const packagePath = fs.realpathSync(
+         fs.mkdtempSync(path.join(os.tmpdir(), "sandbox-eviction-")),
+      );
+      roots.push(packagePath);
+      const config = (
+         Package as unknown as {
+            buildPackageMalloyConfig(
+               packagePath: string,
+               environment: () => MalloyConfig,
+            ): MalloyConfig;
+         }
+      ).buildPackageMalloyConfig(
+         packagePath,
+         () => new MalloyConfig({ connections: {} }),
+      );
+      configs.push(config);
+      return config;
+   }
+   const sandboxOf = async (config: MalloyConfig) =>
+      (await config.connections.lookupConnection("duckdb")) as DuckDBConnection;
+
+   it("is replaced by a lookup with a fresh sandbox, which the release closes alone", async () => {
+      const config = packageConfig();
+      const first = await sandboxOf(config);
+      await first.runSQL("SELECT 1");
+      await kill(first);
+      const closed = spyOn(first, "close");
+
+      const fresh = await sandboxOf(config);
+
+      expect(fresh).not.toBe(first);
+      expect((await fresh.runSQL("SELECT 1 AS one")).rows).toEqual([
+         { one: 1 },
+      ]);
+      expect(await config.connections.lookupConnection()).toBe(fresh);
+      const closesBeforeRelease = closed.mock.calls.length;
+
+      await hardClose.closeMalloyConfig(config);
+
+      // Disowned: the release closed the replacement only.
+      expect(closed.mock.calls.length).toBe(closesBeforeRelease);
+      await expect(fresh.runSQL("SELECT 1")).rejects.toThrow(/closed/);
+   });
+
+   it("throws DuckDBConnectionUnavailableError when its replacement dies too, after one retry", async () => {
+      const config = packageConfig();
+      const first = await sandboxOf(config);
+      await first.runSQL("SELECT 1");
+      await kill(first);
+      // Every sandbox dies in its first statement.
+      const setup = spyOn(sessionSetup, "applyExtensionSessionSettings");
+      setup.mockImplementation(async (connection) => {
+         const sandbox = connection as DuckDBConnection;
+         await rawSQL(sandbox, "SELECT 1");
+         handleOf(sandbox).run = () =>
+            Promise.reject(new Error(INTERNAL_ERROR));
+         await rawSQL(sandbox, "SELECT 2");
+      });
+      try {
+         const error = await sandboxOf(config).catch((e: unknown) => e);
+
+         expect(error).toBeInstanceOf(DuckDBConnectionUnavailableError);
+         expect(setup).toHaveBeenCalledTimes(2);
+      } finally {
+         setup.mockRestore();
+      }
+   });
+});

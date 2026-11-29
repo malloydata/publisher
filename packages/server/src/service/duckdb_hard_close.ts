@@ -380,10 +380,17 @@ export function isDeadDuckDBInstance(activeDB: DuckDBActiveInstance): boolean {
    return deadInstances.has(activeDB);
 }
 
+/** The dead instance `connection` was bound to, even after it closed. */
+export function invalidatedInstanceOf(
+   connection: Connection,
+): DuckDBActiveInstance | undefined {
+   const activeDB = wrapperInstance.get(connection);
+   return activeDB && deadInstances.has(activeDB) ? activeDB : undefined;
+}
+
 /** Whether the instance `connection` is bound to is dead, even after the connection closed. */
 export function isInvalidatedDuckDBConnection(connection: Connection): boolean {
-   const activeDB = wrapperInstance.get(connection);
-   return activeDB !== undefined && deadInstances.has(activeDB);
+   return invalidatedInstanceOf(connection) !== undefined;
 }
 
 /** Past this many abandoned instances (each a leaked pool and buffers), only a restart frees the process. */

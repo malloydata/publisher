@@ -48,6 +48,7 @@ import {
    hardCloseIfAwaitingHandle,
    instanceOfHandle,
    isDeadDuckDBInstance,
+   isInvalidatedDuckDBConnection,
    onDuckDBInstanceDead,
    releaseDeadInstanceIfIdle,
 } from "./duckdb_hard_close";
@@ -160,6 +161,17 @@ export class DuckDBInstanceDrainingError extends ServiceUnavailableError {
    }
 }
 
+/** A DuckDB connection and its replacement were both invalidated by a fatal error: retryable (503). */
+export class DuckDBConnectionUnavailableError extends ServiceUnavailableError {
+   constructor(readonly connectionName: string) {
+      super(
+         `DuckDB connection "${connectionName}" was invalidated by a fatal ` +
+            `error, and its replacement was too. Retry.`,
+      );
+      this.name = "DuckDBConnectionUnavailableError";
+   }
+}
+
 /** A file's invalidated instance cannot be closed (a transaction may be open), so only a restart reopens it. */
 export class DuckDBInstanceInvalidatedError extends Error {
    constructor(file: string) {
@@ -171,6 +183,24 @@ export class DuckDBInstanceInvalidatedError extends Error {
       );
       this.name = "DuckDBInstanceInvalidatedError";
    }
+}
+
+/** Whether `connection` was refused while its file's dead instance drained: sticky until the wrapper is closed. */
+export function refusedWhileDraining(connection: DuckDBConnection): boolean {
+   return (
+      (connection as unknown as DuckDBConnectionInternals).setupError instanceof
+      DuckDBInstanceDrainingError
+   );
+}
+
+/** Whether a cached wrapper must be replaced: its instance died, or it was refused as draining. An abandoned file's wrapper stays, refused. */
+export function mustEvictDuckDBConnection(
+   connection: DuckDBConnection,
+): boolean {
+   return (
+      isInvalidatedDuckDBConnection(connection) ||
+      refusedWhileDraining(connection)
+   );
 }
 
 /**

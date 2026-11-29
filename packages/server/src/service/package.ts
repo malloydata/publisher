@@ -99,9 +99,15 @@ import { applyExtensionSessionSettings } from "./duckdb_session_setup";
 import { authorSqlRefusals, sandboxedDuckDBOptions } from "./duckdb_lockdown";
 import {
    closeMalloyConfig,
+   disownDuckDBConnection,
+   hardCloseWhenIdle,
    isDuckDBConnectionClosed,
    ownDuckDBConnection,
 } from "./duckdb_hard_close";
+import {
+   DuckDBConnectionUnavailableError,
+   mustEvictDuckDBConnection,
+} from "./duckdb_instance_sharing";
 import { formatDuration, logger } from "../logger";
 import {
    recordReportDiscovery,
@@ -4870,20 +4876,39 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       malloyConfig.wrapConnections(() => ({
          lookupConnection: async (name?: string) => {
             if (!name || name === "duckdb") {
-               // A closed sandbox (a model still holding a released package)
-               // is rebuilt, as Malloy's managed lookup did after its close.
-               if (!sandbox || isDuckDBConnectionClosed(sandbox)) {
-                  sandbox = buildPackageSandbox(packagePath);
-                  // The package's own sandbox: releasing the package frees it.
-                  ownDuckDBConnection(malloyConfig, sandbox);
+               for (let attempt = 0; ; attempt++) {
+                  // A sandbox whose instance died is disowned, closed and
+                  // replaced, as the environment's cache evicts one.
+                  if (sandbox && mustEvictDuckDBConnection(sandbox)) {
+                     const dead = sandbox;
+                     sandbox = undefined;
+                     disownDuckDBConnection(malloyConfig, dead);
+                     await dead.close().catch(() => {});
+                     hardCloseWhenIdle(dead);
+                  }
+                  // A closed sandbox (a model still holding a released package)
+                  // is rebuilt, as Malloy's managed lookup did after its close.
+                  if (!sandbox || isDuckDBConnectionClosed(sandbox)) {
+                     sandbox = buildPackageSandbox(packagePath);
+                     // The package's own sandbox: releasing the package frees it.
+                     ownDuckDBConnection(malloyConfig, sandbox);
+                  }
+                  const connection = sandbox;
+                  try {
+                     // Pin the sandbox against implicit auto-install too, or
+                     // EXTENSION_FETCH_POLICY local-only would have a network hole.
+                     await applyExtensionSessionSettings(connection);
+                  } catch (error) {
+                     if (!mustEvictDuckDBConnection(connection)) throw error;
+                     if (attempt > 0) {
+                        throw new DuckDBConnectionUnavailableError("duckdb");
+                     }
+                     continue;
+                  }
+                  // The sandbox is a DuckDB connection the package owns, which a
+                  // `storage=` build cannot read (materialization eligibility).
+                  return recordConnectionType(connection, "duckdb");
                }
-               const connection = sandbox;
-               // Pin the sandbox against implicit auto-install too, or
-               // EXTENSION_FETCH_POLICY local-only would have a network hole.
-               await applyExtensionSessionSettings(connection);
-               // The sandbox is a DuckDB connection the package owns, which a
-               // `storage=` build cannot read (materialization eligibility).
-               return recordConnectionType(connection, "duckdb");
             }
             // The *current* environment config, so a connection swap needs no reload.
             return getEnvironmentMalloyConfig().connections.lookupConnection(

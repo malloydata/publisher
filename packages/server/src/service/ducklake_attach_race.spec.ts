@@ -18,10 +18,15 @@ import sinon from "sinon";
 import {
    DESTINATION,
    loseCatalog,
+   rawSQL,
    stubDuckLake,
 } from "../test_helpers/ducklake_fake";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { DuckLakeCatalogUnavailableError } from "./ducklake_catalog_unavailable";
+import {
+   isInvalidatedDuckDBConnection,
+   resetDuckDBDeathForTests,
+} from "./duckdb_hard_close";
 import { isInstanceLocked } from "./duckdb_lockdown";
 import { logger } from "../logger";
 import { isDestinationCatalogUnavailableError } from "./materialization/serve/leg";
@@ -121,6 +126,44 @@ describe("concurrent first lookups of a DuckLake destination", () => {
          expect(reopened).toEqual(["credible"]);
       } finally {
          await env.releaseConnections().catch(() => {});
+      }
+   });
+
+   it("replaces a connection whose instance died, concurrent lookups converging on one fresh one", async () => {
+      const { stateOf } = stubDuckLake({});
+      const reopened: string[] = [];
+      const env = buildEnvironmentMalloyConfig([DESTINATION], root, false, {
+         origin: "storage-destination",
+         onDuckLakeReopened: (name) => reopened.push(name),
+      });
+      try {
+         const first = (await env.malloyConfig.connections.lookupConnection(
+            "credible",
+         )) as DuckDBConnection;
+         const handle = (
+            first as unknown as { connection: { run(): Promise<unknown> } }
+         ).connection;
+         handle.run = () =>
+            Promise.reject(
+               new Error("INTERNAL Error: shared_ptr that is NULL!"),
+            );
+         await expect(rawSQL(first, "SELECT 1")).rejects.toThrow(/^INTERNAL/);
+         expect(isInvalidatedDuckDBConnection(first)).toBe(true);
+
+         const fresh = (await Promise.all(
+            [1, 2, 3].map(() =>
+               env.malloyConfig.connections.lookupConnection("credible"),
+            ),
+         )) as DuckDBConnection[];
+
+         expect(fresh[0]).not.toBe(first);
+         for (const connection of fresh) expect(connection).toBe(fresh[0]);
+         expect(stateOf(fresh[0]).attached.has("credible")).toBe(true);
+         expect(isInstanceLocked(fresh[0])).toBe(true);
+         expect(reopened).toEqual(["credible"]);
+      } finally {
+         await env.releaseConnections().catch(() => {});
+         resetDuckDBDeathForTests();
       }
    });
 
