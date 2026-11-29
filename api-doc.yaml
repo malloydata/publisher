@@ -839,11 +839,16 @@ paths:
         bytes and last modification time, each null where the catalog does not
         record it. `method` says how the numbers were read; `rowCountBand`
         appears only where the row count is an estimate (Postgres
-        `reltuples`). Only a table has stats (on Postgres a partitioned table,
-        its partitions summed, or a materialized view too); a view, an index
-        or an external table answers `unsupported`. On DuckDB the row count
-        is counted, and that answer writes an access record with
-        `decision: "ungated"`. Metadata only: no field holds a row value. Answered for
+        `reltuples`; DuckLake where its catalog leaves deletes unaccounted).
+        Only a table has stats (on Postgres a partitioned table, its
+        partitions summed, or a materialized view too); a view, an index or
+        an external table answers `unsupported`. On DuckDB and MotherDuck the
+        row count is counted, and that answer writes an access record with
+        `decision: "ungated"`. A DuckLake connection reads its catalog's
+        metadata tables and never counts: `method` `catalog`, no access
+        record. Every stats read holds a query slot while it runs, a DuckLake
+        one included, since it loads the catalog's shared metadata database.
+        Metadata only: no field holds a row value. Answered for
         Postgres, BigQuery, DuckDB, MotherDuck, DuckLake and Snowflake
         connections; any other answers `status` `unsupported`. A `publisher`
         proxy connection forwards the request and relays the answer with
@@ -1338,11 +1343,16 @@ paths:
         bytes and last modification time, each null where the catalog does not
         record it. `method` says how the numbers were read; `rowCountBand`
         appears only where the row count is an estimate (Postgres
-        `reltuples`). Only a table has stats (on Postgres a partitioned table,
-        its partitions summed, or a materialized view too); a view, an index
-        or an external table answers `unsupported`. On DuckDB the row count
-        is counted, and that answer writes an access record with
-        `decision: "ungated"`. Metadata only: no field holds a row value. Answered for
+        `reltuples`; DuckLake where its catalog leaves deletes unaccounted).
+        Only a table has stats (on Postgres a partitioned table, its
+        partitions summed, or a materialized view too); a view, an index or
+        an external table answers `unsupported`. On DuckDB and MotherDuck the
+        row count is counted, and that answer writes an access record with
+        `decision: "ungated"`. A DuckLake connection reads its catalog's
+        metadata tables and never counts: `method` `catalog`, no access
+        record. Every stats read holds a query slot while it runs, a DuckLake
+        one included, since it loads the catalog's shared metadata database.
+        Metadata only: no field holds a row value. Answered for
         Postgres, BigQuery, DuckDB, MotherDuck, DuckLake and Snowflake
         connections; any other answers `status` `unsupported`. A `publisher`
         proxy connection forwards the request and relays the answer with
@@ -11004,10 +11014,12 @@ components:
         rowCountBand:
           type: object
           description: |
-            Present only when `rowCount` is an estimate (Postgres): the spread
+            Present only when `rowCount` is an estimate. Postgres: the spread
             of the catalog's own estimates (`reltuples`, that value scaled to
             the table's current pages, and the statistics collector's live-row
-            count). It is not a confidence interval.
+            count). DuckLake, where its catalog leaves deletes unaccounted:
+            `high` is `rowCount`, which counts them as nothing, and `low` takes
+            off the most they could remove. It is not a confidence interval.
           required:
             - low
             - high
@@ -11021,11 +11033,11 @@ components:
         bytes:
           type: ["integer", "null"]
           format: int64
-          description: The table's stored bytes (Postgres, its total relation size with indexes and TOAST); null when not recorded.
+          description: The table's stored bytes (Postgres, its total relation size with indexes and TOAST; DuckLake, its live data and delete files); null when not recorded.
         lastModified:
           type: ["string", "null"]
           format: date-time
-          description: When the table's data last changed; null when the catalog does not record it.
+          description: When the table's data last changed; null when the catalog does not record it. On DuckLake, the latest snapshot that wrote or retired the table's storage (a compaction or a flush included); it may be null, or earlier than the true last write, after snapshot expiry.
 
     Column:
       type: object

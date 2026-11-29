@@ -291,7 +291,7 @@ export function relationProbeSql(segments: string[], dialect: string): string {
  * `main` schema or a schema of the current catalog: both are matched, so
  * either holder is seen.
  */
-function duckdbNameMatch(segments: string[], column: string): string {
+export function duckdbNameMatch(segments: string[], column: string): string {
    const lit = (v: string) => sqlString(v, "duckdb");
    const n = `lower(${column}) = lower(${lit(segments[segments.length - 1])})`;
    if (segments.length === 1) {
