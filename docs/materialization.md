@@ -876,6 +876,12 @@ such a source is planned and built. A source whose tables cannot be known (an
 retyped under it is not seen, and is handled at the bind as below. Each build records what it
 read on its manifest entry (`upstreamSchemas`).
 
+A reload or a save that fails to compile keeps the previous model serving, reported `stale`, with
+every table it reads: what Publisher compiles over that model to answer a query (a rollup's query,
+a persisted view's or query's call) is compiled from the files as that model read them, not from
+the broken files on disk, so a rollup keeps answering from its table as the served copy does,
+whether or not it had answered a query since the save.
+
 A reload or publish that refetches the schemas and then fails to compile (a column a source
 reads was dropped, say) keeps the previous model serving, reported `stale`. It still reads the
 upstream tables again, and each source whose build names a column that changed or is gone stops
