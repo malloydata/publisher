@@ -28,7 +28,7 @@ because the server reads it as well; it has no flag or config-file key because t
 shim sees only the process environment. The driver prepends its own
 `[ADBC][Go-<version>]` to any name that does not already start with `[ADBC]`
 (adbc-drivers/snowflake `go/database.go`), so these sessions report
-`[ADBC][Go-v1.12.0]<name>` while snowflake-sdk sessions report `<name>`.
+`[ADBC][Go-<driver version>]<name>` while snowflake-sdk sessions report `<name>`.
 
 An unset or empty variable sets nothing for that option, so with none set — the
 image default — the shim is a pure pass-through and the driver behaves exactly as
@@ -141,7 +141,7 @@ attach sessions, while snowflake-sdk sessions keep their name.
   `StatementNew` and `DatabaseInit` resolve into the shim by exact basename and
   `DatabaseNew` into the real driver, re-inits the same table to prove the
   self-wrap guard, and runs both validators over accept/reject matrices (including
-  the `strtol` overflow cases). Then it opens a database with
+  the `strtol` overflow cases) — the application names from `application_names.txt`, passed as its second argument. Then it opens a database with
   `PUBLISHER_SNOWFLAKE_APPLICATION_NAME` set: against the stub it checks the `app_name`
   the stub's `DatabaseInit` saw for a valid, an invalid and an unset value; against
   the real driver it runs `DatabaseInit` offline and reads the name back with
@@ -150,6 +150,13 @@ attach sessions, while snowflake-sdk sessions keep their name.
   real driver (proves the chain) and against `stub_driver.c` (proves the guard and
   the database option). It cannot exercise the statement-option path (no
   connection) — see below.
+- `application_names.txt` — the application names both checks are tested
+  against: each line accepted (`+`) or refused (`-`). `selftest.c` checks every
+  line against the shim's `is_application_name`, and
+  `src/service/snowflake_connection.spec.ts` checks every line against
+  snowflake-sdk's own `createConnection` and the server's setting, so a change to
+  snowflake-sdk's rule fails the TypeScript suite and the two copies of the rule
+  cannot drift apart unnoticed. Never installed.
 - `stub_driver.c` — test fixture, never installed: a driver that fills only EMPTY
   table slots. The real driver overwrites every slot on init, so only against this
   stub can a second init hand the shim its own `StatementNew` back — the case the

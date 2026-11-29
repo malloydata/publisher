@@ -12,11 +12,12 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { SingleConnectionRuntime } from "@malloydata/malloy";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import fs from "fs/promises";
+import { readFileSync } from "fs";
 import os from "os";
 import path from "path";
 import snowflake from "snowflake-sdk";
 import type { components } from "../api";
-import { assertSnowflakeApplicationNameConfig } from "../config";
+import { getSnowflakeApplicationName } from "../config";
 import { bigIntReplacer } from "../json_utils";
 import { driverValue, fakeSnowflake } from "../test_helpers/fake_snowflake";
 import { installSettings } from "../test_helpers/settings_env";
@@ -45,6 +46,28 @@ const BASE = {
 const EPOCH = "1768500000.000";
 const TZ_MINUS_8 = `${EPOCH} 960`;
 const BIG = "4530000000000225187";
+
+/**
+ * adbc-shim/application_names.txt: each name and whether it is accepted, the
+ * list adbc-shim/selftest.c checks the shim against.
+ */
+function applicationNameFixture(): { name: string; accepted: boolean }[] {
+   const text = readFileSync(
+      path.join(__dirname, "../../adbc-shim/application_names.txt"),
+      "utf8",
+   );
+   return text
+      .split("\n")
+      .filter((line) => line.length > 0 && !line.startsWith("#"))
+      .map((line) => ({
+         accepted: line[0] === "+",
+         name: line
+            .slice(1)
+            .replace(/\\(n|t|\\)/g, (_, c: string) =>
+               c === "n" ? "\n" : c === "t" ? "\t" : "\\",
+            ),
+      }));
+}
 
 describe("buildSnowflakeConnOptions", () => {
    it("reads integers as the connector's default does, on the password path", () => {
@@ -237,21 +260,13 @@ describe("the client application a Snowflake session reports", () => {
    it("accepts exactly the names snowflake-sdk accepts", () => {
       // snowflake-sdk validates the name when a connection is created, with
       // no network, so a value it refuses would fail every Snowflake
-      // connection. The boot check must refuse the same values, no more.
+      // connection. The setting must refuse the same values, no more, and so
+      // must the ADBC shim: adbc-shim/selftest.c reads the same list.
       snowflake.configure({ logLevel: "OFF" });
-      for (const name of [
-         "Credible_Credible",
-         "DagsterLabs_Dagster",
-         "Ab",
-         "A" + "b".repeat(50),
-         "a.b-c_d",
-         "A",
-         "A" + "b".repeat(51),
-         "Credible Data",
-         "1Credible",
-         "_Credible",
-         "Credible/Data",
-      ]) {
+      const names = applicationNameFixture();
+      expect(names.some(({ accepted }) => accepted)).toBe(true);
+      expect(names.some(({ accepted }) => !accepted)).toBe(true);
+      for (const { name, accepted } of names) {
          let sdkAccepts = true;
          try {
             snowflake.createConnection({
@@ -262,16 +277,17 @@ describe("the client application a Snowflake session reports", () => {
          } catch {
             sdkAccepts = false;
          }
-         installEnv({ PUBLISHER_SNOWFLAKE_APPLICATION_NAME: name });
          let publisherAccepts = true;
          try {
-            assertSnowflakeApplicationNameConfig();
+            installEnv({ PUBLISHER_SNOWFLAKE_APPLICATION_NAME: name });
+            expect(getSnowflakeApplicationName()).toBe(name);
          } catch {
             publisherAccepts = false;
          }
-         expect({ name, publisherAccepts }).toEqual({
+         expect({ name, sdkAccepts, publisherAccepts }).toEqual({
             name,
-            publisherAccepts: sdkAccepts,
+            sdkAccepts: accepted,
+            publisherAccepts: accepted,
          });
       }
    });

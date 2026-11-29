@@ -1334,6 +1334,16 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_SNOWFLAKE_APPLICATION_NAME"),
       },
       {
+         name: "a trailing newline is refused, as the shim refuses it",
+         env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "Credible_Credible\n" },
+         expect: fails("PUBLISHER_SNOWFLAKE_APPLICATION_NAME"),
+      },
+      {
+         name: "whitespace only is unset, as in the shim",
+         env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: " \t " },
+         expect: value(undefined),
+      },
+      {
          name: "a leading digit is refused",
          env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "1Credible" },
          expect: fails("PUBLISHER_SNOWFLAKE_APPLICATION_NAME"),

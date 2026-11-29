@@ -919,8 +919,13 @@ describe("every setting, under each of its names", () => {
          return { good: v, value: v, bad: "no-such-value" };
       }
       if (type instanceof ListType) return { good: "a,b", value: ["a", "b"] };
-      // Any text is a string; a string has no sad case as a variable.
-      return { good: "x", value: "x" };
+      // Any text is a string, so a string with no pattern has no sad case as
+      // a variable; one with a pattern takes a value the pattern allows, and
+      // refuses one it does not.
+      const text = ["x", "Acme_Publisher"].find((v) => type.allows(v))!;
+      return type.allows("x")
+         ? { good: text, value: text }
+         : { good: text, value: text, bad: "x" };
    }
 
    for (const entry of named) {
@@ -1024,7 +1029,8 @@ describe("step 2: the derived names", () => {
       }
       if (type instanceof ListType)
          return { raw: "a,b", json: ["a", "b"], value: ["a", "b"] };
-      return { raw: "x", json: "x", value: "x" };
+      const text = ["x", "Acme_Publisher"].find((v) => type.allows(v))!;
+      return { raw: text, json: text, value: text };
    }
    const named = REGISTRY.filter((entry) => entry.kind !== "structured");
 

@@ -8,10 +8,12 @@
 //      basename, so the real driver's longer name cannot satisfy it);
 //   2. a second init on the same table does not re-wrap (the self-wrap guard);
 //   3. the env-var validators accept exactly the positive integers a C int
-//      holds, and exactly the application names snowflake-sdk accepts;
+//      holds, and exactly the application names marked accepted in
+//      application_names.txt (argv[2]), the list snowflake_connection.spec.ts
+//      checks against snowflake-sdk and the server's setting;
 //   4. PUBLISHER_SNOWFLAKE_APPLICATION_NAME reaches the database before init: against
 //      the stub driver (ADBC_REAL_DRIVER set), the app_name DatabaseInit saw for
-//      a valid, an invalid and an unset value; against the real driver, the
+//      a valid, an invalid, a whitespace-only and an unset value; against the real driver, the
 //      app_name the driver reports back afterwards, with its "[ADBC]" prefix.
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -20,6 +22,28 @@
 #include <string.h>
 
 #include "adbc.h"
+
+// One application_names.txt line: "+" or "-", then the name, with \n, \t and
+// \\ unescaped in place. Returns 1 for accepted, 0 for refused, -1 to skip
+// (blank, or a # comment); `name` points into `line`.
+static int parse_name_line(char* line, char** name) {
+  size_t n = strlen(line);
+  if (n > 0 && line[n - 1] == '\n') line[--n] = '\0';
+  if (n == 0 || line[0] == '#') return -1;
+  if (line[0] != '+' && line[0] != '-') return -2;
+  char* out = line + 1;
+  for (const char* in = line + 1; *in; ++in) {
+    if (*in == '\\' && (in[1] == 'n' || in[1] == 't' || in[1] == '\\')) {
+      ++in;
+      *out++ = *in == 'n' ? '\n' : *in == 't' ? '\t' : '\\';
+    } else {
+      *out++ = *in;
+    }
+  }
+  *out = '\0';
+  *name = line + 1;
+  return line[0] == '+';
+}
 
 static const char* basename_of(const char* p) {
   const char* s = strrchr(p, '/');
@@ -62,8 +86,8 @@ static AdbcStatusCode open_database(struct AdbcDriver* driver, const char* value
 }
 
 int main(int argc, char** argv) {
-  if (argc != 2) {
-    fprintf(stderr, "usage: %s <path-to-shim.so>\n", argv[0]);
+  if (argc != 3) {
+    fprintf(stderr, "usage: %s <path-to-shim.so> <path-to-application_names.txt>\n", argv[0]);
     return 2;
   }
   void* h = dlopen(argv[1], RTLD_NOW);
@@ -146,16 +170,30 @@ int main(int argc, char** argv) {
   for (size_t i = 0; i < sizeof(reject) / sizeof(*reject); ++i)
     if (validate(reject[i])) { fprintf(stderr, "validator accepted \"%s\"\n", reject[i]); return 1; }
 
-  // 3b. application names: snowflake-sdk's rule, which the server checks at boot
-  //     (snowflake_connection.spec.ts pins the server's check to snowflake-sdk's).
-  const char* app_accept[] = {"Credible_Credible", "DagsterLabs_Dagster", "Ab", "a.b-c_d",
-                              "Abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"};
-  const char* app_reject[] = {"", "A", "1Credible", "_Credible", "Credible Data", "Credible/Data",
-                              "Abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"};
-  for (size_t i = 0; i < sizeof(app_accept) / sizeof(*app_accept); ++i)
-    if (!validate_app(app_accept[i])) { fprintf(stderr, "application validator rejected \"%s\"\n", app_accept[i]); return 1; }
-  for (size_t i = 0; i < sizeof(app_reject) / sizeof(*app_reject); ++i)
-    if (validate_app(app_reject[i])) { fprintf(stderr, "application validator accepted \"%s\"\n", app_reject[i]); return 1; }
+  // 3b. application names: every line of application_names.txt, the same list
+  //     snowflake_connection.spec.ts checks against snowflake-sdk's own rule
+  //     and the server's setting, so the two checks cannot drift apart.
+  FILE* names = fopen(argv[2], "r");
+  if (!names) { fprintf(stderr, "cannot open %s\n", argv[2]); return 1; }
+  char line[512];
+  int accepted_seen = 0, refused_seen = 0;
+  while (fgets(line, sizeof(line), names)) {
+    char* name = NULL;
+    int accepted = parse_name_line(line, &name);
+    if (accepted == -1) continue;
+    if (accepted == -2) { fprintf(stderr, "bad line in %s: %s\n", argv[2], line); fclose(names); return 1; }
+    if (validate_app(name) != accepted) {
+      fprintf(stderr, "application validator %s \"%s\"\n", accepted ? "rejected" : "accepted", name);
+      fclose(names);
+      return 1;
+    }
+    accepted ? ++accepted_seen : ++refused_seen;
+  }
+  fclose(names);
+  if (!accepted_seen || !refused_seen) {
+    fprintf(stderr, "%s holds no accepted or no refused name\n", argv[2]);
+    return 1;
+  }
 
   // 4. the application name reaches the database before init.
   const char* stub_path = getenv("ADBC_REAL_DRIVER");
@@ -170,6 +208,7 @@ int main(int argc, char** argv) {
     struct { const char* value; const char* expect; } cases[] = {
         {"Credible_Credible", "Credible_Credible"},
         {"Credible Data", ""},  // invalid: not applied, logged at driver load
+        {" \t\n", ""},          // whitespace only: unset, as the server reads it
         {NULL, ""},             // unset: pass-through
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {

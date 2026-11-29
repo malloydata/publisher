@@ -74,11 +74,13 @@ static int is_positive_integer(const char* s) {
   return v > 0 && v <= INT_MAX;
 }
 
-// snowflake-sdk's rule for a client application name, which the server checks
-// at boot (config.ts, getSnowflakeApplicationName): a letter, then 1 to 50 letters,
-// digits, '.', '-' or '_'. The Go driver accepts anything; checking here keeps
-// both paths reporting the same names, and a name the server refused cannot
-// reach this process anyway, since that refusal fails startup.
+// snowflake-sdk's rule for a client application name: a letter, then 1 to 50
+// letters, digits, '.', '-' or '_'. The Go driver accepts anything; checking
+// here keeps both paths reporting the same names. The server's setting
+// (registry/query.ts, snowflake.applicationName) checks the same rule, untrimmed,
+// when its settings load, so a name it accepts is one this accepts and a name it
+// refuses fails startup before this runs; application_names.txt holds the cases
+// both sides are tested against.
 static int is_application_name(const char* s) {
   if (!s) return 0;
   if (!((*s >= 'A' && *s <= 'Z') || (*s >= 'a' && *s <= 'z'))) return 0;
@@ -114,17 +116,25 @@ static const char* describe(const char* env, char* buf, size_t len) {
   return buf;
 }
 
-// The application name to apply, or NULL when unset/empty/invalid.
+// Unset, as the server reads a variable: missing, empty, or only whitespace.
+static int is_blank(const char* v) {
+  if (!v) return 1;
+  for (; *v; ++v)
+    if (*v != ' ' && *v != '\t' && *v != '\n' && *v != '\r' && *v != '\v' && *v != '\f') return 0;
+  return 1;
+}
+
+// The application name to apply, or NULL when unset/blank/invalid.
 static const char* application_value(void) {
   const char* v = getenv(APPLICATION_ENV);
-  if (!v || !*v) return NULL;
+  if (is_blank(v)) return NULL;
   return is_application_name(v) ? v : NULL;
 }
 
 // How the startup line describes the application name.
 static const char* describe_application(char* buf, size_t len) {
   const char* v = getenv(APPLICATION_ENV);
-  if (!v || !*v) return "(unset)";
+  if (is_blank(v)) return "(unset)";
   if (is_application_name(v)) return v;
   snprintf(buf, len, "(invalid \"%.60s\", ignored)", v);
   return buf;
@@ -231,8 +241,8 @@ AdbcStatusCode AdbcDriverInit(int version, void* raw_driver, struct AdbcError* e
   // Self-wrap guard. The real driver overwrites every slot today, but a manager
   // that reuses one AdbcDriver across inits with a driver that preserves populated
   // slots would hand us our own wrappers here — capturing one as "real" makes it
-  // call itself forever. Both slots are wrapped together, so either one already
-  // wrapped means nothing to do.
+  // call itself forever. Either slot already wrapped means this table was wrapped
+  // before, so there is nothing to do.
   if (driver->StatementNew == shim_StatementNew || driver->DatabaseInit == shim_DatabaseInit)
     return ADBC_STATUS_OK;
   real_StatementNew = driver->StatementNew;
@@ -258,7 +268,7 @@ AdbcStatusCode AdbcDriverInit(int version, void* raw_driver, struct AdbcError* e
   // Quiet when the features are off: with every variable unset there is nothing to
   // report, and this runs once per pooled client. Anything set — valid or not —
   // is worth a line, because that line is the operator's acceptance check.
-  if ((q && *q) || (p && *p) || (a && *a) || debug_statements) {
+  if ((q && *q) || (p && *p) || !is_blank(a) || debug_statements) {
     char qbuf[128], pbuf[128], abuf[128];
     fprintf(stderr,
             LOG_PREFIX "wrapping %s (adbc %d); result_queue_size=%s prefetch_concurrency=%s "
