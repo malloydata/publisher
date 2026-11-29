@@ -3295,6 +3295,17 @@ export class Model {
    }
 
    /**
+    * The sources this model's served copy re-roots, or serves through a
+    * re-rooted base, whose row-level gate it cannot graft, so their queries
+    * are declined and answered live, by author `sourceID` (empty when off or
+    * not yet compiled).
+    */
+   public servedCopyGateDeclinedIDs(): ReadonlySet<string> {
+      if (!this.servedCopyEnabled()) return new Set();
+      return this.servedCopy.gateDeclinedSourceIDs();
+   }
+
+   /**
     * Why this model's served copy leaves sources unserved, as its last
     * committed compile found: empty when off.
     */

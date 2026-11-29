@@ -1,0 +1,81 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * How the compiled served copies leave one source, as its serve verdict
+ * reads them (`servedCopyOutcomeOf`): a source the copy re-roots, or reads
+ * through a re-rooted base, but whose row-level gate it cannot graft
+ * (`gateCannotGraft`) is answered live under that gate, so it is not
+ * `serves` and not `through_base`, but `inherited_gate`; a refinement read
+ * through a re-rooted base with no gate in the way is `through_base`.
+ */
+import { describe, expect, it } from "bun:test";
+import { materializationFixture } from "../../test_helpers/materialization_fixture";
+import { testFileURL } from "../../test_helpers/test_file_url";
+import { servedCopyOutcomeOf } from "./serve_verdicts";
+
+const mz = materializationFixture();
+const URL_OF = testFileURL("outcome", "m.malloy");
+const ROOT = testFileURL("outcome") + "/";
+const id = (name: string) => `${name}@${URL_OF}`;
+
+const MODEL = `##! experimental.persistence
+source: raw is duckdb.sql("SELECT 1 AS org_id, 10 AS amount")
+#@ persist name="base"
+source: base is raw -> { select: * }
+#@ persist name="refined"
+source: refined is base extend { measure: total is amount.sum() }
+`;
+
+async function outcome(sourceID: string, gateDeclined: ReadonlySet<string>) {
+   const modelDef = await mz.compile(MODEL, { root: ROOT });
+   const entities: Record<string, string> = {
+      [id("base")]: "entity-base",
+      [id("refined")]: "entity-refined",
+   };
+   return servedCopyOutcomeOf(
+      sourceID,
+      "m.malloy",
+      [
+         {
+            modelPath: "m.malloy",
+            modelDef,
+            rerooted: new Set([id("base")]),
+            throughBase: new Set([id("refined")]),
+            gateDeclined,
+            problems: [],
+         },
+      ],
+      (s) => entities[s],
+   );
+}
+
+describe("servedCopyOutcomeOf", () => {
+   it("lists a refinement read through a re-rooted base `through_base`", async () => {
+      expect(await outcome(id("refined"), new Set())).toEqual({
+         serves: false,
+         notServedIn: [{ model: "m.malloy", reasons: ["through_base"] }],
+      });
+      expect((await outcome(id("base"), new Set())).serves).toBe(true);
+   });
+
+   it("lists it `inherited_gate` when its re-rooted base's gate cannot be grafted", async () => {
+      const declined = new Set([id("base")]);
+      expect(await outcome(id("refined"), declined)).toEqual({
+         serves: false,
+         notServedIn: [{ model: "m.malloy", reasons: ["inherited_gate"] }],
+      });
+      // The base itself is answered live too: not `serves`.
+      expect(await outcome(id("base"), declined)).toEqual({
+         serves: false,
+         notServedIn: [{ model: "m.malloy", reasons: ["inherited_gate"] }],
+      });
+   });
+
+   it("lists it `inherited_gate` when its own gate cannot be grafted", async () => {
+      expect(await outcome(id("refined"), new Set([id("refined")]))).toEqual({
+         serves: false,
+         notServedIn: [{ model: "m.malloy", reasons: ["inherited_gate"] }],
+      });
+   });
+});

@@ -653,6 +653,36 @@ describe("reachableSourceIDs", () => {
       });
    });
 
+   it("says what each unwarned reason means, and points at a warning only when one names a reason", () => {
+      const judged = (reasons: string[]) =>
+         computeServeVerdicts(
+            facts([plan("orders")], {
+               boundEntityIds: new Set(["entity-orders"]),
+               materialize: () => undefined,
+               servedCopyOutcome: () => ({
+                  serves: false,
+                  notServedIn: [{ model: "m.malloy", reasons }],
+               }),
+            }),
+         )[0];
+      const ungrafted = judged(["inherited_gate"]);
+      expect(ungrafted).toMatchObject({
+         verdict: "live",
+         reason: "served_copy",
+      });
+      expect(ungrafted.message).toContain("answered live, under that gate");
+      expect(ungrafted.message).not.toContain("whose own table answers");
+      expect(ungrafted.message).not.toContain("warning");
+      expect(ungrafted.message).not.toContain("Publisher defect");
+      const byDesign = judged(["through_base"]);
+      expect(byDesign.message).toContain("by design");
+      expect(byDesign.message).not.toContain("Publisher defect");
+      expect(judged(["not_rerooted"]).message).toContain("Publisher defect");
+      expect(judged(["column_types"]).message).toContain(
+         "served-copy-not-served warning on each model says why",
+      );
+   });
+
    it("keeps a source another model serves serves, naming the models that do not", () => {
       const v = computeServeVerdicts(
          facts([plan("orders")], {
