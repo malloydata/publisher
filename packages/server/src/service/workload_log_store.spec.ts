@@ -127,6 +127,18 @@ describe("WorkloadLogStore", () => {
       expect(row.record.shape?.dimensions).toEqual(["region"]);
    });
 
+   it("never counts a simulated table's answer as a stored hit", async () => {
+      const s = store();
+      s.add(record({ mode: "simulated" }));
+      await s.flush();
+      const [row] = await s.rows();
+      // The column a workload analysis counts hits by holds null; the
+      // record keeps what the query result said, and why.
+      expect(row.servedFrom).toBeNull();
+      expect(row.record.servedFrom).toBe("storage");
+      expect(row.record.mode).toBe("simulated");
+   });
+
    it("drops the values of #(secure) givens, and keeps their names", async () => {
       const s = store();
       s.add(

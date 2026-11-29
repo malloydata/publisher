@@ -57,6 +57,7 @@ export const SAFE_VALUES: Readonly<Capabilities> = Object.freeze({
    passthroughNumericAsDouble: false,
    catalogHidesTables: false,
    stringCollation: undefined,
+   describesWithoutRunning: false,
    ungroupableTypes: undefined,
    binary64Types: undefined,
    containerCatalog: undefined,
@@ -124,6 +125,10 @@ export const EVIDENCE: Readonly<
       stringCollation: duck(
          "stringCollation: comparisons are byte-exact unless default_collation is set",
       ),
+      describesWithoutRunning: {
+         unverified:
+            "db-duckdb's fetchSelectSchema is a DESCRIBE of the SELECT (read from the connector's source)",
+      },
       binary64Types: duck(
          "binary64Types: DOUBLE and FLOAT8 are binary64 with NaN equal to itself and above all",
       ),
@@ -135,6 +140,10 @@ export const EVIDENCE: Readonly<
       stringCollation: pg(
          "stringCollation: pg_collation_for reads each column's collation",
       ),
+      describesWithoutRunning: {
+         unverified:
+            "db-postgres's fetchSelectSchema reads the row descriptor of a LIMIT 0 (read from the connector's source)",
+      },
       passthroughNumericAsDouble: pg(
          "passthroughNumericAsDouble: DuckDB's postgres_query reads an unconstrained numeric as DOUBLE",
       ),
@@ -192,6 +201,7 @@ export const EVIDENCE: Readonly<
       onlyBigIntegerType: NO_BIGQUERY,
       leafBudget: NO_BIGQUERY,
       stringCollation: NO_BIGQUERY,
+      describesWithoutRunning: NO_BIGQUERY,
       ungroupableTypes: NO_BIGQUERY,
       containerCatalog: NO_BIGQUERY,
    },

@@ -74,8 +74,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "f7dbab505c7424aa1adaf396d8d73d71fa879daf4555000bae1091204f49b988",
+          "tableSql": "WITH __stage0 AS (\n  SELECT\n    group_set,\n    CASE WHEN group_set=1 THEN\n      DATE_TRUNC('month', base.\"order_month\")\n      END as \"order_month__1\",\n    CASE WHEN group_set=1 THEN\n      COALESCE(SUM(base.\"total\"),0)\n      END*1.0/MAX(CASE WHEN group_set=0 THEN\n      COALESCE(SUM(base.\"total\"),0)\n      END) OVER () as \"share__1\"\n  FROM \"lake\".\"pkg__m__monthly__pfd596c21\" as base\n  CROSS JOIN (SELECT UNNEST(GENERATE_SERIES(0,1,1)) as group_set  ) as group_set\n  GROUP BY 1,2\n)\nSELECT\n  \"order_month__1\" as \"order_month\",\n  MAX(CASE WHEN group_set=1 THEN \"share__1\" END) as \"share\"\nFROM __stage0\nWHERE group_set NOT IN (0)\nGROUP BY 1\nORDER BY 1 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -153,8 +156,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "f7dbab505c7424aa1adaf396d8d73d71fa879daf4555000bae1091204f49b988",
+          "tableSql": "SELECT \n   DATE_TRUNC('hour', base.\"created_hour\") as \"created_hour\",\n   (DATE_TRUNC('week', (base.\"order_week\" + INTERVAL '1' DAY)) - INTERVAL '1' DAY) as \"order_week\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"lake\".\"pkg__m__monthly__pfd596c21\" as base\nGROUP BY 1,2\nORDER BY 1 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -236,8 +242,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "f7dbab505c7424aa1adaf396d8d73d71fa879daf4555000bae1091204f49b988",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"lake\".\"pkg__m__monthly__pfd596c21\" as base\nWHERE ((DATE_TRUNC('month', base.\"order_month\"))>=DATE '2025-01-01') and ((DATE_TRUNC('month', base.\"order_month\"))<DATE '2025-02-01')\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -307,8 +316,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "f7dbab505c7424aa1adaf396d8d73d71fa879daf4555000bae1091204f49b988",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   base.\"discount_rate\" as \"discount_rate\"\nFROM \"lake\".\"pkg__m__monthly__pfd596c21\" as base\nORDER BY 1 ASC NULLS LAST,2 ASC NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },

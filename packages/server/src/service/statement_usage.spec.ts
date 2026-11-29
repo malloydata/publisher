@@ -245,6 +245,67 @@ describe("which connections are metered", () => {
       expect(catalog("warehouse")).toBe(undefined);
       expect(catalog("unknown")).toBe(undefined);
    });
+
+   describe("a connection and a storage destination that share a name", () => {
+      const ducklake = (metadataSchema: string) => ({
+         ducklakeConnection: { catalog: { metadataSchema } },
+      });
+      const readers = (connection: object) =>
+         input({
+            getApiConnection: (name: string) => {
+               if (name === "lake") return connection;
+               throw new Error("not a connection");
+            },
+            getStorageDestination: (name: string) => {
+               if (name !== "lake") throw new Error("not a destination");
+               return ducklake("operator_catalog");
+            },
+         });
+
+      it("does not meter an unmanaged connection, or name the destination's catalog for it", () => {
+         const { meteredConnection, meteredCatalog } = readers(
+            ducklake("tenant_catalog"),
+         );
+         expect(meteredConnection!("lake")).toBe(false);
+         expect(meteredCatalog!("lake")).toBe(undefined);
+      });
+
+      it("meters a managed connection with its own catalog, not the destination's", () => {
+         const { meteredConnection, meteredCatalog } = readers({
+            managed: true,
+            ...ducklake("tenant_catalog"),
+         });
+         expect(meteredConnection!("lake")).toBe(true);
+         expect(meteredCatalog!("lake")).toBe("tenant_catalog");
+      });
+
+      it("meters the managed connection a hosted environment names like its destination", () => {
+         // Hosted: a destination `credible` and a managed connection view
+         // `credible` share the name by design, and the connection is billed.
+         const { meteredConnection, meteredCatalog } = input({
+            getApiConnection: (name: string) => {
+               if (name === "credible") {
+                  return { managed: true, ...ducklake("db_view") };
+               }
+               throw new Error("not a connection");
+            },
+            getStorageDestination: (name: string) => {
+               if (name !== "credible") throw new Error("not a destination");
+               return ducklake("db_lake");
+            },
+         });
+         expect(meteredConnection!("credible")).toBe(true);
+         expect(meteredCatalog!("credible")).toBe("db_view");
+      });
+
+      it("meters a managed connection with no catalog of its own without borrowing the destination's", () => {
+         const { meteredConnection, meteredCatalog } = readers({
+            managed: true,
+         });
+         expect(meteredConnection!("lake")).toBe(true);
+         expect(meteredCatalog!("lake")).toBe(undefined);
+      });
+   });
 });
 
 describe("bytes_out and a record that waits for its response", () => {

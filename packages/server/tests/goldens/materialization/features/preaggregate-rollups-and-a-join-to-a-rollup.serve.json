@@ -84,8 +84,11 @@
         },
         "servedBy": {
           "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "rollup",
           "tableId": "8ee590c7caa5a8e27b612492f2abec261baa65e65ea067328c7af3a037c1effc",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total__partial\"),0) as \"total\"\nFROM \"orders__rollup__region__409e9efb\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "database"
         },
         "warnings": []
@@ -156,8 +159,11 @@
         },
         "servedBy": {
           "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "rollup",
           "tableId": "14db554405415a132affe4fd532e2a9bb42a117547176c6284f76a93f28d2356",
+          "tableSql": "SELECT \n   DATE_TRUNC('month', base.\"m\") as \"m\",\n   COALESCE(SUM(base.\"n__partial\"),0) as \"n\"\nFROM \"lake\".\"orders__rollup__m_region__7877d8b1\" as base\nGROUP BY 1\nORDER BY 1 desc NULLS LAST\n",
           "tier": "storage"
         },
         "warnings": []
@@ -228,8 +234,11 @@
         },
         "servedBy": {
           "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "rollup",
           "tableId": "8ee590c7caa5a8e27b612492f2abec261baa65e65ea067328c7af3a037c1effc",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total__partial\"),0) as \"total\"\nFROM \"orders__rollup__region__409e9efb\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "database"
         },
         "warnings": []
