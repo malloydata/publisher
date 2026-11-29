@@ -120,7 +120,7 @@ The result is JSON. Charts and reports defined in the package render in the Publ
 
 Use `search_malloy_docs` for language questions (filters, aggregates, joins, nesting, renderers).
 
-If the data you want is in a connected database but not yet in any package, use `search_database_schema` instead of `get_context`: it walks a connection's schemas and tables and ranks them against a plain-English description, and hands back the `source:` line to start a model from. It returns metadata only, never a row value (with a table name, its native types, collations and stats, which never count rows), so to see what a column actually contains run `execute_query` against a model in a package that uses the same connection, with an ad-hoc query like `run: my_conn.table('sales.orders') -> { group_by: order_status }`. That tool needs an existing model to run against, so a table you have not modelled yet has none of its own.
+If the data you want is in a connected database but not yet in any package, use `search_database_schema` instead of `get_context`: it walks a connection's schemas and tables and ranks them against a plain-English description, and hands back the `source:` line to start a model from. It returns metadata only, never a row value (with a table name, its native types, collations and stats, never computed by counting rows), so to see what a column actually contains run `execute_query` against a model in a package that uses the same connection, with an ad-hoc query like `run: my_conn.table('sales.orders') -> { group_by: order_status }`. That tool needs an existing model to run against, so a table you have not modelled yet has none of its own.
 
 ## 4. What else you can do here
 

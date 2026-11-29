@@ -64,7 +64,7 @@ export const query = [
       type: boolean(),
       default: false,
       description: "Attach per-query metadata to every statement.",
-      notes: "`on` attaches per-query metadata to every statement, as a leading SQL comment where the connection has no native tag; `off` attaches none. Only `on` and `off` are read. See [query-metadata.md](query-metadata.md).",
+      notes: "`on` attaches per-query metadata to every statement, as a leading SQL comment where the connection has no native tag; `off` attaches none. Any boolean spelling is read; the deprecated `PUBLISHER_QUERY_METADATA` reads only `on` and `off`. See [query-metadata.md](query-metadata.md).",
       aliases: {
          env: ["PUBLISHER_QUERY_METADATA"],
          today: { reads: "on-off" },
