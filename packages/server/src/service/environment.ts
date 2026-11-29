@@ -2546,7 +2546,7 @@ export class Environment {
       return withoutMetrics(() => this.simulateAndBind(pkg));
    }
 
-   /** {@link bindSimulation}'s work, metered as the caller runs it. */
+   /** {@link bindSimulation}'s work; it records no metric only under that wrapper. */
    private async simulateAndBind(pkg: Package): Promise<void> {
       const packageName = pkg.getPackageName();
       const mz = pkg.materialization();

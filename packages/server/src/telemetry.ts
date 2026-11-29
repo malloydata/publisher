@@ -53,17 +53,19 @@ export function lazyInstrument<T>(create: () => T): () => T {
 }
 
 /**
- * Set inside work no caller asked for whose metrics would count a caller's
- * request twice: the v1 cutover's shadow comparison, which runs a query a
- * caller already ran ({@link withoutMetrics}).
+ * Set inside work whose metrics would describe something that does not
+ * exist: simulated materialization's build and bind, over tables never
+ * created ({@link withoutMetrics}).
  */
 const metricsSuppressed = new AsyncLocalStorage<true>();
 
 /**
  * Run `fn` with every counter and histogram from this module recording
- * nothing, through everything it awaits. For a second run of a request a
- * caller already made (the shadow comparison): its security, governance,
- * routing and query metrics were counted by the run that answered.
+ * nothing, through everything it awaits. For simulated materialization
+ * (`simulateBuild`, `Environment.bindSimulation`), whose builds, refusals,
+ * binds and served-copy outcomes are of tables that do not exist. Anything
+ * long-lived made inside it that delivers later work in its constructor's
+ * context (a Worker, on Node) is made through {@link withMetrics}.
  */
 export function withoutMetrics<T>(fn: () => Promise<T>): Promise<T> {
    return metricsSuppressed.run(true, fn);
