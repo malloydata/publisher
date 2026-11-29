@@ -21,6 +21,14 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — docs, skills and scaffolded workspaces use each setting's derived name
+
+**[change] Every doc, skill and example now names a setting by its derived name**, `PUBLISHER_` plus the key and the kebab-case flag: `PUBLISHER_MCP_PORT` / `--mcp-port` rather than `MCP_PORT` / `--mcp_port`, `--root` rather than `--server_root`, `PUBLISHER_WATCH_ENVIRONMENTS`, `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY`, `PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED` and the rest. The old names still work and still warn at startup; [configuration.md](docs/configuration.md#environment-variables--cli-flags) lists each one beside its replacement. The server's own hints follow: a busy port names `--mcp-port` or `--admin-port`, and the `.mcp.json` notice names `--no-mcp-config-file-enabled`.
+
+**[change] A scaffolded workspace's `start` and `reset` scripts pass `--root .`**, and the alternate-port boot `--mcp-port`, so a fresh workspace boots without a deprecation warning. A workspace an earlier scaffolder wrote, still carrying `--server_root .`, is adopted as before.
+
+**When you upgrade:** nothing to change. To silence the startup warnings, rename what your deployment sets to the names above.
+
 ## [Unreleased] — a `storage=` result over a stored pair table in its own destination now builds and serves
 
 **[new] A `storage=` persisted view, named query or `#@ persist` source over a `#(materialize)` pair table in its own destination now builds and serves.** A pair table is a `#(materialize)` source with `inline=` on a join_many, stored one row per pair. A `storage=` view, query or `#@ persist` source over one in the same destination was refused at plan (`upstream_table_unusable`), so its queries answered live. It is now built in the destination from the pair table, with the join put back: one row per parent, and each level of the path a join over the table's own rows. Its counts, sums and averages are live's, through the join or not, a childless parent included, and its queries are answered from its own table. As for a database view over a pair table, the build relies on the pair table's leaf key check. When that check failed or is not recorded, the build is refused `schema_incompatible`, naming the upstream and the check, and its queries answer live; it is never built from raw. Unchanged: a `storage=` view or query over an extension table built on a pair table, and one over a gated pair table, are still refused at plan.
