@@ -31,11 +31,10 @@ const BASE = `source: base is ${TABLE} extend { measure: n is count() }\n`;
 const packages = tempBuildPlanPackages();
 let restore: (() => void) | undefined;
 
-function enable(on: boolean, gated = false) {
+function enable(_on: boolean, gated = false) {
    restore?.();
    restore = installSettings({
       env: {
-         PUBLISHER_MATERIALIZE: on ? "true" : "false",
          PUBLISHER_MATERIALIZE_GATED_SOURCES: gated ? "true" : "false",
       },
    }).restore;
@@ -57,70 +56,6 @@ async function compiled(text: string) {
    return compiledFiles({ "m.malloy": text });
 }
 
-function codes(c: Awaited<ReturnType<typeof compiled>>): string[] {
-   return (c.annotationFindings ?? []).map((f) => f.code);
-}
-
-describe("#@ persist on a named query, PUBLISHER_MATERIALIZE off", () => {
-   it("builds nothing, and warns persist-query-not-built naming the workaround", async () => {
-      const c = await compiled(
-         `${BASE}#@ persist name="nq_tbl"\nquery: q is base -> { group_by: carrier; aggregate: n }\n`,
-      );
-      expect(Object.keys(sourcesIn(c))).toEqual([]);
-      const finding = (c.annotationFindings ?? []).find(
-         (f) => f.code === PERSIST_QUERY_NOT_BUILT,
-      );
-      expect(finding?.subject).toBe("q");
-      expect(finding?.model).toBe("m.malloy");
-      expect(finding?.tier).toBe("unservable");
-      expect(finding?.message).toContain("answered live");
-      expect(finding?.message).toContain("source: q_result is q");
-      // Never the source warning, which told the author to "persist a query
-      // source" about something that already is a query.
-      expect(c.droppedPersistSources ?? []).toEqual([]);
-   });
-
-   it("reports a misspelled key on the query's line", async () => {
-      const c = await compiled(
-         `${BASE}#@ persist nmae="nq_tbl"\nquery: q is base -> { group_by: carrier; aggregate: n }\n`,
-      );
-      const typo = (c.annotationFindings ?? []).find(
-         (f) => f.code === "persist-unknown-key",
-      );
-      expect(typo?.subject).toBe("q");
-      expect(typo?.message).toContain('#@ persist query "q"');
-      expect(typo?.message).toContain("did you mean `name=`");
-   });
-
-   it("warns once, in the file that declares the query, not in one that imports it", async () => {
-      const c = await compiledFiles({
-         "a.malloy": `${BASE}#@ persist\nquery: q is base -> { group_by: carrier; aggregate: n }\n`,
-         "b.malloy": `import "a.malloy"\nrun: q\n`,
-      });
-      const found = (c.annotationFindings ?? []).filter(
-         (f) => f.code === PERSIST_QUERY_NOT_BUILT,
-      );
-      expect(found.map((f) => f.model)).toEqual(["a.malloy"]);
-   });
-
-   it("says nothing about a query without the annotation, or one that opts out", async () => {
-      const c = await compiled(
-         `${BASE}query: q is base -> { group_by: carrier }\n#@ -persist\nquery: q2 is base -> { group_by: carrier }\n`,
-      );
-      expect(codes(c)).not.toContain(PERSIST_QUERY_NOT_BUILT);
-   });
-
-   it("still plans a persisted source over the query, the workaround", async () => {
-      const c = await compiled(
-         `##! experimental.persistence\n${BASE}query: q is base -> { group_by: carrier; aggregate: n }\n#@ persist name="q_tbl"\nsource: q_result is q\n`,
-      );
-      expect(Object.values(sourcesIn(c)).map((s) => s.name)).toEqual([
-         "q_result",
-      ]);
-      expect(codes(c)).not.toContain(PERSIST_QUERY_NOT_BUILT);
-   });
-});
-
 const GIVENS = `##! experimental { givens }\ngiven: TENANT :: string is ""\n`;
 const GATED = `${GIVENS}#(access_filter) tenant = $TENANT\nsource: ops is ${TABLE} extend { measure: n is count() }\n`;
 /** {@link GATED} without its gate: the twin a gate refusal is built as. */
@@ -140,7 +75,7 @@ function notBuilt(c: Awaited<ReturnType<typeof compiled>>): string[] {
       .map((f) => f.message);
 }
 
-describe("#@ persist on a named query, PUBLISHER_MATERIALIZE on", () => {
+describe("#@ persist on a named query", () => {
    beforeEach(() => enable(true));
 
    it("plans one generated build source per query, named <query>__query, in the companion", async () => {
@@ -157,7 +92,6 @@ describe("#@ persist on a named query, PUBLISHER_MATERIALIZE on", () => {
       expect(c.tables[id].kind).toBe("view");
       expect(buildKindOf(c, id)).toBe("query");
       expect(notBuilt(c)).toEqual([]);
-      expect(c.droppedPersistSources ?? []).toEqual([]);
    });
 
    it("plans an inline run target with no gate", async () => {

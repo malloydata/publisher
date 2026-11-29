@@ -88,9 +88,8 @@
  * it) and proven by `joinGraft`.
  *
  * Rollups are offered in the plan's order, cheapest read first (coarsest,
- * then database before `storage=`); the first that answers is used. A
- * `#(rollup)` rollup is read only with `materialize.enabled` on; a v1
- * `#@ preaggregate` one is read either way.
+ * then database before `storage=`); the first that answers is used,
+ * `#(rollup)` and its synonym `#@ preaggregate` alike.
  */
 
 import { VariantCompileCache } from "./variant_compile_cache";
@@ -193,7 +192,7 @@ import {
    storedColumnReadPlan,
    storedTypeServesAs,
 } from "../stored_column_types";
-import { gateSwitches, getMaterializeEnabled } from "../../../config";
+import { gateSwitches } from "../../../config";
 import { boundTablePath, buildVirtualMap, sqlReadsTable } from "./bindings";
 import {
    type Binding,
@@ -246,7 +245,6 @@ interface RollupVariantHost {
       node: SourceNode,
       ctx: {
          packageRelativeSourceID(sourceID: string): string;
-         readsRollupDeclarations?: boolean;
       },
    ): { plans: RollupVariantPlan[] };
    /**
@@ -478,9 +476,6 @@ export class RollupVariantServe {
             const { plans } = this.host.planSourceRollups(map, node, {
                packageRelativeSourceID: (id) =>
                   packageRelativeSourceID(packagePath, id),
-               // v1 `#@ preaggregate` rollups are always routed;
-               // `#(rollup)` ones only with the materialize switch on.
-               readsRollupDeclarations: getMaterializeEnabled(),
             });
             if (plans.length > 0) byBase.set(node.sourceID, plans);
          }
@@ -3827,13 +3822,11 @@ function checkCoverage(
 }
 
 /**
- * The switches {@link planSourceRollups} reads, as a memo key: `#(rollup)`
- * with `PUBLISHER_MATERIALIZE` (`readsRollupDeclarations`), and whether a gated base's rollup
- * is read.
+ * The switches {@link planSourceRollups} reads, as a memo key: whether a
+ * gated base's rollup is read.
  */
 function planSwitches(): string {
-   const s = gateSwitches();
-   return [s.materialize, s.gatedSources].join("/");
+   return String(gateSwitches().gatedSources);
 }
 
 /**

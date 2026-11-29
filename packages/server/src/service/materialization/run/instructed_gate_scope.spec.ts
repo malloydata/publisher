@@ -180,9 +180,12 @@ async function runHost(
 }
 
 describe("a host-instructed run with an uninstructed gated extension", () => {
-   it("shares one address between open_storage and gated_entry", async () => {
+   it("plans no table for gated_entry: it only extends open_storage, whose table it reads", async () => {
       const p = await plan();
-      expect(p.addressOf("gated_entry")).toBe(p.addressOf("open_storage"));
+      expect(
+         Object.values(p.runPlan.tables).map((t) => t.source.name),
+      ).not.toContain("gated_entry");
+      expect(p.addressOf("open_storage")).toBeDefined();
    });
 
    it("resolves no instruction for gated_entry when the host keyed open_storage's by sourceID", async () => {
@@ -199,7 +202,6 @@ describe("a host-instructed run with an uninstructed gated extension", () => {
             p.runPlan.tableFolds,
          );
       expect(resolve("open_storage")?.orchestrated).toBe(true);
-      expect(resolve("gated_entry")).toBeUndefined();
    });
 
    it("builds the four instructed sources and neither builds nor judges gated_entry", async () => {
@@ -219,7 +221,7 @@ describe("a host-instructed run with an uninstructed gated extension", () => {
       expect(result.sourcesRefused).toBe(0);
       expect(result.failures).toEqual({});
       // gated_entry reads open_storage's table, through its own gate.
-      expect(result.entries[p.addressOf("gated_entry")]).toMatchObject({
+      expect(result.entries[p.addressOf("open_storage")]).toMatchObject({
          sourceName: "open_storage",
          physicalTableName: "host_open_storage",
       });

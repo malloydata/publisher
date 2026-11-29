@@ -28,6 +28,7 @@ import {
 import {
    closeCorpus,
    type CorpusModel,
+   HAMMER_URL,
    hammerModels,
    materializes,
    releasingEach,
@@ -36,7 +37,7 @@ import { useMaterializationOn } from "../../../test_helpers/settings_env";
 
 const GOLDENS = path.resolve(
    import.meta.dir,
-   "../../../../tests/goldens/materialization/corpus",
+   "../../../../tests/persist_v1_baseline",
 );
 
 /**
@@ -51,6 +52,33 @@ const NAMED_CHAINS = [11, 54, 71, 72, 74, 85, 95, 96, 101, 106, 107, 114];
 interface RecordedChain {
    reads: string[];
    chainedSQL: string;
+}
+
+/**
+ * The planned edges the goldens record that run through an extension that
+ * only inherits `#@ persist` and declares a join to another stored source
+ * of its own, whose build v1 read without listing it: the persist leg's
+ * nearest-stored rule lists it. Each is for a person to confirm, as the
+ * design's heuristic classes are.
+ */
+const EDGES_THROUGH_AN_INHERITED_ONLY_JOIN: Readonly<Record<string, string>> = {
+   "hammer/90-an-intermediate-joining-two-stored-sources-is-still-built-from-them/ctp__ctp rollup@<hammer>/ctp/ctp.malloy":
+      "daily_counts@<hammer>/ctp/ctp.malloy",
+};
+
+/** Each source's recorded address, by sourceID, from a `.build.sql`. */
+function recordedAddresses(stem: string): Map<string, string> {
+   const file = path.join(GOLDENS, `${stem}.build.sql`);
+   const out = new Map<string, string>();
+   if (!fs.existsSync(file)) return out;
+   let current: string | undefined;
+   for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+      const id = /^-- sourceID: (.+)$/.exec(line)?.[1];
+      if (id) current = id;
+      const address = /^-- sourceEntityId: ([0-9a-f]+)$/.exec(line)?.[1];
+      if (address && current) out.set(current, address);
+   }
+   return out;
 }
 
 function stemOf(model: CorpusModel): string {
@@ -158,11 +186,55 @@ describe("#@ persist chained-build parity over the hammer corpus", () => {
                   continue;
                }
                const recorded = recordedChains(stem);
+               // An extension that only inherits #@ persist leaves the plan
+               // (E1): an edge or a table read naming it names the retained
+               // source at its address, which is the table it always meant.
+               const addresses = recordedAddresses(stem);
+               const plannedIDs = new Set(
+                  Object.keys(compiled.tables).map((id) => norm(id)),
+               );
+               const retainedAt = new Map<string, string>();
+               for (const [id, address] of addresses) {
+                  if (plannedIDs.has(id)) retainedAt.set(address, id);
+               }
+               const viaE1 = (id: string): string => {
+                  if (plannedIDs.has(id)) return id;
+                  const address = addresses.get(id);
+                  return (address && retainedAt.get(address)) ?? id;
+               };
+               const nameOf = (id: string) => id.split("@")[0];
+               const builtNames = new Map<string, string>();
+               for (const id of addresses.keys()) {
+                  if (viaE1(id) !== id)
+                     builtNames.set(nameOf(id), nameOf(viaE1(id)));
+               }
+               const sameTables = (sql: string) =>
+                  sql.replace(
+                     /\bbuilt\.([A-Za-z_][A-Za-z0-9_]*)/g,
+                     (whole, name: string) =>
+                        builtNames.has(name)
+                           ? `built.${builtNames.get(name)}`
+                           : whole,
+                  );
+               const ownPath = model.entry
+                  .slice(HAMMER_URL.length)
+                  .split("/")
+                  .slice(1)
+                  .join("/");
                for (const a of addressesOf(compiled)) {
                   if (compiled.tables[a.sourceID]?.kind !== "persist") continue;
                   if (a.reads.length === 0) continue;
                   const id = norm(a.sourceID);
                   const want = recorded.get(id);
+                  // The package's plan holds every model's sources; a model's
+                  // golden records the ones its own file declares, and those
+                  // it imports.
+                  if (
+                     !want &&
+                     compiled.tables[a.sourceID]?.modelPath !== ownPath
+                  ) {
+                     continue;
+                  }
                   if (!want) {
                      moved.push(
                         `${stem} ${id}: a chain the goldens do not record`,
@@ -172,14 +244,23 @@ describe("#@ persist chained-build parity over the hammer corpus", () => {
                   compared++;
                   matched.add(`${stem} ${id}`);
                   scenarios.add(Number(stem.split(path.sep)[1].split("-")[0]));
-                  const reads = a.reads.map(norm);
-                  if (JSON.stringify(reads) !== JSON.stringify(want.reads)) {
+                  // Edges as a set: their order means nothing.
+                  const reads = [...new Set(a.reads.map(norm))].sort();
+                  const extra =
+                     EDGES_THROUGH_AN_INHERITED_ONLY_JOIN[`${stem} ${id}`];
+                  const wantReads = [
+                     ...new Set([
+                        ...want.reads.map(viaE1),
+                        ...(extra ? [extra] : []),
+                     ]),
+                  ].sort();
+                  if (JSON.stringify(reads) !== JSON.stringify(wantReads)) {
                      moved.push(
-                        `${stem} ${id}: reads ${want.reads.join(", ")} -> ${reads.join(", ")}`,
+                        `${stem} ${id}: reads ${wantReads.join(", ")} -> ${reads.join(", ")}`,
                      );
                   }
                   const chained = norm(a.chainedBuildSQL ?? a.buildSQL ?? "");
-                  if (chained !== want.chainedSQL) {
+                  if (sameTables(chained) !== sameTables(want.chainedSQL)) {
                      moved.push(`${stem} ${id}: its chained build SQL moved`);
                   }
                   // A source whose only edge is a join its read applies (not

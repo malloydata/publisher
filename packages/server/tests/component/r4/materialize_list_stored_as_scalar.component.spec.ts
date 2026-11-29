@@ -229,7 +229,6 @@ describe.each([true, false])(
          restore = installSettings({
             env: {
                PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
                ...(gatedServing
                   ? { PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" }
                   : {}),

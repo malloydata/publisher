@@ -301,7 +301,7 @@ describe("the same table as a package serves it: no served-copy-not-served warni
 
    beforeAll(async () => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+         env: { PERSIST_STORAGE_MODE: "on" },
       }).restore;
       await freshLoadPool();
       const loader = await loadFixture({ "m.malloy": EXOTIC_MODEL });

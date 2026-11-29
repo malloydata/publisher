@@ -9,12 +9,11 @@
           "cart_totals@<pkg>/m.malloy": []
         },
         "order": [
-          "cart_totals@<pkg>/m.malloy",
-          "cart_rows@<pkg>/m.malloy"
+          "cart_rows@<pkg>/m.malloy",
+          "cart_totals@<pkg>/m.malloy"
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "cart_rows@<pkg>/m.malloy": "persist",
       "cart_totals@<pkg>/m.malloy": "persist"
@@ -45,11 +44,11 @@
           [
             {
               "dependsOn": [],
-              "sourceID": "cart_totals@<pkg>/m.malloy"
+              "sourceID": "cart_rows@<pkg>/m.malloy"
             },
             {
               "dependsOn": [],
-              "sourceID": "cart_rows@<pkg>/m.malloy"
+              "sourceID": "cart_totals@<pkg>/m.malloy"
             }
           ]
         ]

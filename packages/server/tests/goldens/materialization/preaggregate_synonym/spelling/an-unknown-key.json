@@ -2,7 +2,14 @@
   "rollups": [],
   "refused": [],
   "gate": [
-    "m.malloy: Measure `total` declares `#@ preaggregate` with `colour=`, which is not a key it reads. Use grain=, name=, storage= or freshness.window= / freshness.fallback=. [rollup-unknown-key]"
+    "m.malloy: #(rollup) on measure \"total\" of source \"orders\" has `colour=`, which it does not read; it reads grain=, storage=, name= and freshness.window= / freshness.fallback=. [rollup-unknown-key]"
   ],
-  "findings": []
+  "findings": [
+    {
+      "code": "rollup-unknown-key",
+      "subject": "orders.total",
+      "tier": "malformed",
+      "message": "#(rollup) on measure \"total\" of source \"orders\" has `colour=`, which it does not read; it reads grain=, storage=, name= and freshness.window= / freshness.fallback="
+    }
+  ]
 }

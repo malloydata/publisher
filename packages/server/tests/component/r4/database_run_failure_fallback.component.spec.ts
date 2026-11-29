@@ -68,7 +68,7 @@ for (const [kind, c] of Object.entries(CASES)) {
       let fixture: R4Fixture;
       beforeAll(async () => {
          restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+            env: { PERSIST_STORAGE_MODE: "on" },
          }).restore;
          fixture = await buildScenario({
             files: { "m.malloy": c.model },

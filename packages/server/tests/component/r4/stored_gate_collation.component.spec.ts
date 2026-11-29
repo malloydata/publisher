@@ -246,7 +246,6 @@ for (const gatedSources of [false, true]) {
          restore = installSettings({
             env: {
                PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
                PUBLISHER_MATERIALIZE_GATED_SOURCES: String(gatedSources),
             },
          }).restore;
@@ -353,7 +352,6 @@ for (const gatedSources of [false, true]) {
          restore = installSettings({
             env: {
                PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
                PUBLISHER_MATERIALIZE_GATED_SOURCES: String(gatedSources),
             },
          }).restore;
@@ -461,7 +459,6 @@ describe("a collated table elsewhere in the warehouse leaves an unrelated databa
       restore = installSettings({
          env: {
             PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
             PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
          },
       }).restore;
@@ -588,7 +585,6 @@ for (const side of ["destination", "source"] as const) {
             restore = installSettings({
                env: {
                   PERSIST_STORAGE_MODE: "on",
-                  PUBLISHER_MATERIALIZE: "true",
                   PUBLISHER_MATERIALIZE_GATED_SOURCES: String(gatedSources),
                   // The operator's opt-in to a connection's setupSQL.
                   ...(side === "source"
@@ -716,7 +712,6 @@ for (const side of ["destination", "source"] as const) {
             restore = installSettings({
                env: {
                   PERSIST_STORAGE_MODE: "on",
-                  PUBLISHER_MATERIALIZE: "true",
                   PUBLISHER_MATERIALIZE_GATED_SOURCES: String(gatedSources),
                   // The operator's opt-in to a connection's setupSQL.
                   ...(side === "source"

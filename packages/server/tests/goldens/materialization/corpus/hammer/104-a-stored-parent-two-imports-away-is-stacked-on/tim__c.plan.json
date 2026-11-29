@@ -1,27 +1,39 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
         "dependsOn": {
-          "daily@<hammer>/tim/a.malloy": [],
-          "monthly@<hammer>/tim/c.malloy": [
-            "weekly@<hammer>/tim/b.malloy"
-          ],
+          "daily@<hammer>/tim/a.malloy": []
+        },
+        "order": [
+          "daily@<hammer>/tim/a.malloy"
+        ]
+      },
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
           "weekly@<hammer>/tim/b.malloy": [
             "daily@<hammer>/tim/a.malloy"
           ]
         },
         "order": [
-          "daily@<hammer>/tim/a.malloy",
-          "weekly@<hammer>/tim/b.malloy",
+          "weekly@<hammer>/tim/b.malloy"
+        ]
+      },
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "monthly@<hammer>/tim/c.malloy": [
+            "weekly@<hammer>/tim/b.malloy"
+          ]
+        },
+        "order": [
           "monthly@<hammer>/tim/c.malloy"
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "daily@<hammer>/tim/a.malloy": "persist",
       "monthly@<hammer>/tim/c.malloy": "persist",
@@ -59,13 +71,27 @@
             {
               "dependsOn": [],
               "sourceID": "daily@<hammer>/tim/a.malloy"
-            },
+            }
+          ]
+        ]
+      },
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
             {
               "dependsOn": [
                 "daily@<hammer>/tim/a.malloy"
               ],
               "sourceID": "weekly@<hammer>/tim/b.malloy"
-            },
+            }
+          ]
+        ]
+      },
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
             {
               "dependsOn": [
                 "weekly@<hammer>/tim/b.malloy"

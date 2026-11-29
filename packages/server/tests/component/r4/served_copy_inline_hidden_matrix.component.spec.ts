@@ -99,7 +99,6 @@ for (const kind of ["join_one", "pair"] as const) {
                const { restore } = installSettings({
                   env: {
                      PERSIST_STORAGE_MODE: database ? "off" : "on",
-                     PUBLISHER_MATERIALIZE: "true",
                   },
                });
                try {

@@ -342,11 +342,8 @@ source: p is orders -> { ${PLAIN_AGGREGATES} }
       upstream: "orders",
       downstream: /^p$/,
       query: `run: p ${PLAIN_AS_TEXT}`,
-      refused:
-         "its upstream 'orders' is a #(materialize) table in its storage= destination 'lake', which a #@ persist source is not yet built over",
-      // Before the refusal, `p` was built from the emptied raw rows,
-      // labelled `reused`, and served with no rows. Refused, it answers
-      // over `orders`'s stored table.
+      // Built over `orders`'s stored table: with the raw rows emptied, a
+      // build from raw would store and serve no rows.
       dropRaw: true,
    },
    {
@@ -561,7 +558,6 @@ for (const mechanism of POSTGRES_URL ? MECHANISMS : []) {
       beforeAll(async () => {
          restore = installSettings({
             env: {
-               PUBLISHER_MATERIALIZE: "true",
                PERSIST_STORAGE_MODE: "on",
                PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
             },

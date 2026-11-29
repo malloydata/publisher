@@ -129,7 +129,7 @@ describe("S4: an inherited where: through an entry file that imports both the ba
 
    beforeAll(async () => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+         env: { PERSIST_STORAGE_MODE: "on" },
       }).restore;
       await freshLoadPool();
       loader = await loadFixture({

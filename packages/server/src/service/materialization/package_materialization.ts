@@ -55,7 +55,6 @@ import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { components } from "../../api";
 import type { ChainBuildRequest, ChainBuildText } from "./domain/chain_build";
 import {
-   getMaterializeEnabled,
    getPersistCollisionEnforce,
    getPersistStorageMode,
 } from "../../config";
@@ -86,7 +85,6 @@ import {
    loadGateText,
    nearMissGateLines,
    planCollisions,
-   preaggregateGateLines,
 } from "./plan/load_gate_text";
 import { incrementalPolicyAdvisories } from "./plan/incremental_policy";
 import type { PersistNameProblem } from "./domain/package_plan";
@@ -793,7 +791,6 @@ export class PackageMaterialization {
          plan.withdrawn,
          plan.compilerKeys,
          this.owner.models(),
-         getMaterializeEnabled(),
       ];
       const memo = this.snapshotMemo;
       if (memo && memo.key.every((part, i) => part === key[i])) {
@@ -943,10 +940,8 @@ export class PackageMaterialization {
     * own file first. Declines when no model of the package declares it.
     */
    chainBuildText(request: ChainBuildRequest): ChainBuildText {
-      const declaringURL = request.downstream.sourceID
-         .split("@")
-         .slice(1)
-         .join("@");
+      const declaringURL =
+         splitSourceID(request.downstream.sourceID)?.url ?? "";
       const models = [...this.owner.models()].sort(
          ([a], [b]) =>
             Number(declaringURL.endsWith(`/${b}`)) -
@@ -2829,7 +2824,6 @@ export class PackageMaterialization {
     * re-derivation and a package compile read off the plan they derive.
     */
    loadGateText(nameProblems: readonly PersistNameProblem[]): string {
-      const models = [...this.owner.models()];
       return loadGateText(
          {
             plan: this.plan.buildPlan,
@@ -2838,12 +2832,6 @@ export class PackageMaterialization {
             materializePlans: this.plan.materializePlans,
             persistedViews: this.plan.persistedViews,
             modelGateLines: {
-               preaggregate: models.flatMap(([modelPath, model]) =>
-                  preaggregateGateLines(
-                     modelPath,
-                     model.preaggregateViolations(),
-                  ),
-               ),
                nearMiss: this.nearMissLines(),
                nameProblems: [...nameProblems],
             },
@@ -2860,11 +2848,6 @@ export class PackageMaterialization {
       return [...this.owner.models()].flatMap(([modelPath, model]) =>
          nearMissGateLines(modelPath, model.annotationNearMisses?.() ?? []),
       );
-   }
-
-   /** See `formatInvalidPreaggregatePolicy` in package_warnings.ts. */
-   formatInvalidPreaggregatePolicy(): string {
-      return warnings.formatInvalidPreaggregatePolicy(this.owner.models());
    }
 
    /**

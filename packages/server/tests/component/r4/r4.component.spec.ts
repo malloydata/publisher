@@ -34,7 +34,7 @@ for (const mode of ["cutover"] as const) {
          restoreSettings = installSettings({
             env: {
                PERSIST_STORAGE_MODE: "on",
-               ...(servedCopy ? { PUBLISHER_MATERIALIZE: "true" } : {}),
+               ...(servedCopy ? {} : {}),
             },
          }).restore;
       });

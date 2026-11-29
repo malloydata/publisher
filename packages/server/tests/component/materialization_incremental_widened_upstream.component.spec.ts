@@ -198,7 +198,6 @@ source: live_events is ev -> { select: id, loaded_at, amt }
                catalog = `wid_lake_${token}`;
                restore = installSettings({
                   env: {
-                     PUBLISHER_MATERIALIZE: "true",
                      PERSIST_STORAGE_MODE: "on",
                   },
                }).restore;

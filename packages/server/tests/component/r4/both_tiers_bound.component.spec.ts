@@ -204,7 +204,6 @@ async function loadAndBind(
       env: {
          PERSIST_STORAGE_MODE: setup.mode,
          PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
-         PUBLISHER_MATERIALIZE: "true",
          PUBLISHER_MATERIALIZE_GATED_SOURCES: String(
             setup.gatedSources ?? true,
          ),

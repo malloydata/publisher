@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -21,7 +20,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "counts@<hammer>/dcr/dcr.malloy": "persist",
       "daily@<hammer>/dcr/dcr.malloy": "persist",

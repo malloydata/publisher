@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, describe, expect, it } from "bun:test";
+import fs from "fs";
+import os from "os";
 import path from "path";
 import { PROBES } from "../test_helpers/settings_probes";
 import { withSettings } from "../test_helpers/settings_env";
@@ -97,7 +99,6 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
       "PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION",
    "persist.collisionEnforcementEnabled":
       "PUBLISHER_PERSIST_COLLISION_ENFORCEMENT_ENABLED",
-   "materialize.enabled": "PUBLISHER_MATERIALIZE_ENABLED",
    "materialize.gatedSources": "PUBLISHER_MATERIALIZE_GATED_SOURCES",
    "materialize.simulate": "PUBLISHER_MATERIALIZE_SIMULATE",
    "materialization.schedulerEnabled":
@@ -416,6 +417,31 @@ describe("flags", () => {
          "Unknown flag --mcp_prot, so it is ignored. Did you mean --mcp-port?",
          "Unknown flag --server-root, so it is ignored.",
       ]);
+   });
+
+   it("warns that a removed setting is ignored, by each name still set, and not as unknown", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      try {
+         fs.writeFileSync(
+            path.join(dir, "publisher.config.json"),
+            JSON.stringify({ materialize: { enabled: false } }),
+         );
+         const warnings = Settings.load({
+            argv: ["--no-materialize-enabled", "--materialize-enabled=false"],
+            env: { PUBLISHER_MATERIALIZE: "false" },
+            cwd: dir,
+         }).warnings.map((warning) => warning.message);
+         const why =
+            "is ignored: materialize.enabled was removed, and materialization v2 is always on (see the release notes).";
+         expect(warnings).toEqual([
+            `PUBLISHER_MATERIALIZE ${why}`,
+            `--no-materialize-enabled ${why}`,
+            `--materialize-enabled=false ${why}`,
+            `"materialize.enabled" in ${path.join(dir, "publisher.config.json")} ${why}`,
+         ]);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
    });
 
    it("warns about a flag given without its value", () => {

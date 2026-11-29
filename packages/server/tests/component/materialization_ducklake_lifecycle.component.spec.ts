@@ -2486,7 +2486,7 @@ source: sb_sales is sb_raw extend {
 }
 `,
          }),
-         { PUBLISHER_MATERIALIZE: "true" },
+         {},
       );
       beforeAll(() => lake.setUp());
       afterAll(() => lake.tearDown());

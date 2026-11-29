@@ -628,13 +628,9 @@ source: t is ev -> {
 
    for (const [mode, env, uncast] of [
       ["serve_shape uncast", {}, true],
-      [
-         "served_copy (materialize) cast",
-         { PUBLISHER_MATERIALIZE: "true" },
-         false,
-      ],
-      ["cutover uncast", { PUBLISHER_MATERIALIZE: "true" }, true],
-      ["cutover cast", { PUBLISHER_MATERIALIZE: "true" }, false],
+      ["served_copy (materialize) cast", {}, false],
+      ["cutover uncast", {}, true],
+      ["cutover cast", {}, false],
    ] as const) {
       describe(mode, () => {
          afterAll(disposeScenarios);
@@ -2175,7 +2171,6 @@ source: through_join is duckdb.table('orders_raw') extend {
             restore = installSettings({
                env: {
                   PERSIST_STORAGE_MODE: "on",
-                  PUBLISHER_MATERIALIZE: "true",
                   PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
                },
             }).restore;
@@ -2558,7 +2553,6 @@ source: through_join is duckdb.table('orders_raw') extend {
          restore = installSettings({
             env: {
                PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
                PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
             },
          }).restore;
