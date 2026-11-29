@@ -20,6 +20,7 @@
 import { randomBytes } from "crypto";
 import { type Connection, MalloyConfig } from "@malloydata/malloy";
 import { toMalloyConfig, type ModelConnectionInput } from "../../model_runtime";
+import type { MeteredSource } from "../../statement_usage";
 
 const TOKEN = randomBytes(12).toString("hex");
 const aliases = new Map<string, string>();
@@ -71,6 +72,56 @@ export function servedConnectionLabel(name: string): string {
    return destination !== undefined
       ? `storage destination '${destination}'`
       : `connection '${name}'`;
+}
+
+/**
+ * Each generation of an environment's storage destinations (the config its
+ * attaches are built from, see `Environment.rebuildDestinationMalloyConfig`):
+ * where a read through it is metered, by destination name, as that generation
+ * was built. Weak, so a retired generation is forgotten once nothing holds it.
+ */
+const generationSources = new WeakMap<
+   MalloyConfig,
+   ReadonlyMap<string, MeteredSource>
+>();
+
+/**
+ * Record where a read through destination generation `generation` is metered:
+ * each destination by its configured name, with the catalog of the config that
+ * generation attaches. Called once per generation, as it is built.
+ */
+export function registerDestinationGeneration(
+   generation: MalloyConfig,
+   sources: ReadonlyMap<string, MeteredSource>,
+): void {
+   generationSources.set(generation, sources);
+}
+
+/**
+ * For each served copy's connection lookup (the object a Runtime over its
+ * config runs with), where a statement on one of its aliases is metered: the
+ * destination generation the lookup binds the alias to, fixed when the
+ * served copy was compiled.
+ */
+const servedSources = new WeakMap<
+   object,
+   (connectionName: string) => MeteredSource | undefined
+>();
+
+/**
+ * Where a statement run through `connections` on `connectionName` is metered,
+ * when `connections` is a served copy's lookup and the name one of its
+ * aliases: the destination, with the catalog of the generation the statement
+ * runs on, whatever the environment's list says now. A cutover after compile
+ * does not move it, and a destination removed since still has it. Undefined
+ * for any other lookup or name, and for a served copy compiled over a
+ * destination config no environment registered.
+ */
+export function servedCopyMeteredSource(
+   connections: object,
+   connectionName: string,
+): MeteredSource | undefined {
+   return servedSources.get(connections)?.(connectionName);
 }
 
 /** Each destination connection's view under an alias, so a lookup returns one object. */
@@ -153,5 +204,14 @@ export function servedCopyConfig(
          return base.connections.lookupConnection(name);
       },
    }));
+   const sources = generationSources.get(destinations);
+   if (sources) {
+      servedSources.set(config.connections, (name) => {
+         const destination = destinationsByAlias.get(name);
+         return destination !== undefined && allowed.has(destination)
+            ? sources.get(destination)
+            : undefined;
+      });
+   }
    return config;
 }

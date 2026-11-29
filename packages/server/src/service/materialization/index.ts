@@ -34,7 +34,11 @@ export {
    chainBuildStringReads,
    planChainBuildText,
 } from "./serve/served_copy_serve";
-export { destinationOfAlias } from "./serve/served_copy_config";
+export {
+   destinationOfAlias,
+   registerDestinationGeneration,
+   servedCopyMeteredSource,
+} from "./serve/served_copy_config";
 export { bigqueryBuildCompareBinary } from "./serve/collation/bigquery_build";
 export { SimulationCache, simulateBuild } from "./simulated_build";
 export {

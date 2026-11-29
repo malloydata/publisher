@@ -2,15 +2,28 @@
 // SPDX-License-Identifier: MIT
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { Runtime } from "@malloydata/malloy";
+import {
+   afterAll,
+   afterEach,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   spyOn,
+} from "bun:test";
 import { hostname } from "node:os";
 import { logger } from "../logger";
 import { installSettings } from "../test_helpers/settings_env";
 import { prepareAndRun } from "./query_execution";
 import {
    destinationOfAlias,
+   registerDestinationGeneration,
    servedCopyAlias,
+   servedCopyConfig,
+   servedCopyMeteredSource,
 } from "./materialization/serve/served_copy_config";
+import { toMalloyConfig } from "./model_runtime";
 import { buildQueryMetadataInput } from "./query_metadata";
 import {
    emitStatementUsage,
@@ -589,5 +602,130 @@ describe("prepareAndRun emits usage only for a metered connection", () => {
       } finally {
          spy.mockRestore();
       }
+   });
+});
+
+describe("a read served from storage is metered with the destination generation it runs on", () => {
+   // A real served copy over a real runnable: the destination generation is a
+   // DuckDB connection registered as the environment registers one, read
+   // through its alias, and the environment's reader is the list as it stands
+   // when the record is made (moved on, or emptied, after prepare).
+   const alias = servedCopyAlias("credible");
+   let destination: DuckDBConnection;
+   let packageDuckDB: DuckDBConnection;
+
+   beforeAll(async () => {
+      destination = new DuckDBConnection("credible", ":memory:");
+      packageDuckDB = new DuckDBConnection("duckdb", ":memory:");
+      await destination.runSQL(
+         "CREATE TABLE stored AS SELECT * FROM (VALUES (1), (2)) AS v(x)",
+      );
+   });
+   afterAll(async () => {
+      await destination.close();
+      await packageDuckDB.close();
+   });
+
+   /** The served copy's runnable over a generation on catalog `legacy`. */
+   function servedRunnable() {
+      const generation = toMalloyConfig(new Map([["credible", destination]]));
+      registerDestinationGeneration(
+         generation,
+         new Map([["credible", { connection: "credible", catalog: "legacy" }]]),
+      );
+      const served = servedCopyConfig(
+         new Map([["duckdb", packageDuckDB]]),
+         generation,
+         new Set(["credible"]),
+         // Its tables' schemas name the alias, as a stored table's do.
+         new Set(["credible"]),
+      );
+      return new Runtime({ config: served })
+         .loadModel(`source: s is ${alias}.table('stored')`)
+         .loadQuery("run: s -> { select: x }");
+   }
+
+   /**
+    * Run the served copy's statement metered, with the environment's list
+    * moved to `after` once the statement is prepared (a cutover, or a
+    * removal when undefined).
+    */
+   async function runAcrossCutover(after: string | undefined) {
+      const runnable = servedRunnable();
+      let current: string | undefined = "legacy";
+      const prepare = runnable.getPreparedResult.bind(runnable);
+      runnable.getPreparedResult = async (options) => {
+         const prepared = await prepare(options);
+         current = after;
+         return prepared;
+      };
+      return prepareAndRun(
+         runnable as never,
+         {},
+         {
+            abortSignal: undefined,
+            maxRows: 10,
+            queryMetadata: () => undefined,
+            usage: {
+               source: (n: string) =>
+                  n === alias && current !== undefined
+                     ? { connection: "credible", catalog: current }
+                     : undefined,
+               environment: "e",
+               package: "p",
+            },
+         },
+      );
+   }
+
+   it("a cutover between prepare and execute leaves the record on the catalog the read ran on", async () => {
+      const { spy, records } = captureUsage();
+      try {
+         const run = await runAcrossCutover("cutover");
+         expect(run.result.data.rowCount).toBe(2);
+         run.usage?.emit(9);
+         expect(records()).toHaveLength(1);
+         expect(records()[0]).toMatchObject({
+            connection: "credible",
+            catalog: "legacy",
+            surface: "serve",
+            rows: 2,
+            status: "ok",
+         });
+         expect(JSON.stringify(records())).not.toContain(
+            "__publisher_storage_",
+         );
+      } finally {
+         spy.mockRestore();
+      }
+   });
+
+   it("a destination removed mid-read still writes its record", async () => {
+      const { spy, records } = captureUsage();
+      try {
+         const run = await runAcrossCutover(undefined);
+         expect(run.result.data.rowCount).toBe(2);
+         run.usage?.emit(9);
+         expect(records()).toHaveLength(1);
+         expect(records()[0]).toMatchObject({
+            connection: "credible",
+            catalog: "legacy",
+            status: "ok",
+         });
+      } finally {
+         spy.mockRestore();
+      }
+   });
+
+   it("a served copy over a destination config no environment registered binds no source", () => {
+      const served = servedCopyConfig(
+         new Map([["duckdb", packageDuckDB]]),
+         toMalloyConfig(new Map([["credible", destination]])),
+         new Set(["credible"]),
+         new Set(["credible"]),
+      );
+      expect(servedCopyMeteredSource(served.connections, alias)).toBe(
+         undefined,
+      );
    });
 });
