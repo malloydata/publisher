@@ -1452,7 +1452,7 @@ its base go stale together unless the rollup says otherwise (see
 [preaggregation.md](preaggregation.md#freshness)).
 
 **One table, the narrowest window of every source it serves.** Several sources can read one table:
-two that build the same SQL into it, or an extension (or a parameter application) that only inherits
+two that build the same SQL into it (two rollups of bases with the same SQL among them), or an extension (or a parameter application) that only inherits
 its base's `#@ persist`, which has no table of its own and is served through its base's. The table
 takes the narrowest window among them, and its fallback is `stale_ok` only when every one of them
 says so: a source with no fallback anywhere in its effective `#@` chain counts as one whose stale
