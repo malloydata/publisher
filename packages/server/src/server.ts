@@ -81,17 +81,14 @@ if (loaded.get("check")) {
 }
 
 // Simulated materialization authors watched packages: a frozen server, or one
-// watching nothing, has nothing it could author, so it does not start.
-// A watched environment the config does not declare is never mounted, so it
-// counts as none. The config is read only with simulation on; one that cannot
-// be read is the main server's to report.
+// watching nothing, has nothing it could author, so it does not start. Whether
+// each watched environment exists is checked once the environments load,
+// before the readiness line (main_server.ts).
 const { simulationStartupRefusal } = await import("./service/simulation");
-const simulate = loaded.get("materialize.simulate");
 const simulationRefusal = simulationStartupRefusal({
-   simulate,
+   simulate: loaded.get("materialize.simulate"),
    frozenConfig: loaded.get("frozenConfig"),
    watchEnvironments: loaded.get("watchEnvironments"),
-   configuredEnvironments: simulate ? await configuredEnvironmentNames() : [],
 });
 if (simulationRefusal !== undefined) {
    logger.error(simulationRefusal);
@@ -120,17 +117,4 @@ if (apis.servingApiEnabled) {
 const { recordDeprecatedUsage } = await import("./deprecated_usage_metrics");
 for (const name of loaded.deprecatedNames) {
    recordDeprecatedUsage(`config:${name}`);
-}
-
-/** The environment names the config declares, or undefined when unreadable. */
-async function configuredEnvironmentNames(): Promise<string[] | undefined> {
-   const path = await import("path");
-   const { getPublisherConfig } = await import("./config");
-   try {
-      return getPublisherConfig(
-         path.resolve(process.cwd(), loaded.get("root")),
-      ).environments.map((environment) => environment.name);
-   } catch {
-      return undefined;
-   }
 }

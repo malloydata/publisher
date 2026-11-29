@@ -39,6 +39,7 @@ import {
    simulationActive,
    simulationStartupRefusal,
    simulationWatchFailure,
+   simulationWatchRefusal,
 } from "./simulation";
 import { VersionService } from "./versions/version_service";
 
@@ -91,45 +92,6 @@ describe("startup with simulation on", () => {
       expect(message).toContain("--watch-env <environment>");
    });
 
-   it("refuses a server whose watched environment the config does not declare", () => {
-      const message = simulationStartupRefusal({
-         simulate: true,
-         frozenConfig: false,
-         watchEnvironments: ["dev"],
-         configuredEnvironments: ["examples"],
-      });
-      expect(message).toContain('no watched environment ("dev")');
-      expect(message).toContain('it declares "examples"');
-      expect(message).toContain("--watch-env <environment>");
-      expect(
-         simulationStartupRefusal({
-            simulate: true,
-            frozenConfig: false,
-            watchEnvironments: ["dev"],
-            configuredEnvironments: [],
-         }),
-      ).toContain("it declares none");
-   });
-
-   it("starts when one of the watched environments is declared, or the config was unreadable", () => {
-      expect(
-         simulationStartupRefusal({
-            simulate: true,
-            frozenConfig: false,
-            watchEnvironments: ["missing", "dev"],
-            configuredEnvironments: ["dev"],
-         }),
-      ).toBeUndefined();
-      expect(
-         simulationStartupRefusal({
-            simulate: true,
-            frozenConfig: false,
-            watchEnvironments: ["dev"],
-            configuredEnvironments: undefined,
-         }),
-      ).toBeUndefined();
-   });
-
    it("starts a watching, unfrozen server, and never refuses with it off", () => {
       expect(
          simulationStartupRefusal({
@@ -156,8 +118,32 @@ describe("the setting off", () => {
       expect(() => refuseUnderSimulation("anything")).not.toThrow();
    });
 
-   it("only logs a watch-mode start that fails", () => {
+   it("only logs a watch-mode start that fails, and checks no watched name", () => {
       expect(simulationWatchFailure("dev", new Error("gone"))).toBeUndefined();
+      expect(simulationWatchRefusal(["nope"], [])).toBeUndefined();
+   });
+});
+
+describe("a watched environment that did not load, simulation on", () => {
+   useSettings(SIMULATE);
+
+   it("refuses readiness when any watched name did not load, naming each", () => {
+      const message = simulationWatchRefusal(
+         ["nope", "dev", "gone"],
+         ["dev", "examples"],
+      );
+      expect(message).toContain('"nope", "gone" did not load');
+      expect(message).toContain('loaded are "dev", "examples"');
+      expect(message).toContain("--no-materialize-simulate");
+      expect(simulationWatchRefusal(["dev"], [])).toContain(
+         "no environment loaded",
+      );
+   });
+
+   it("is ready when every watched name loaded, from the config or the database alike", () => {
+      expect(
+         simulationWatchRefusal(["dev", "api_made"], ["api_made", "dev"]),
+      ).toBeUndefined();
    });
 });
 

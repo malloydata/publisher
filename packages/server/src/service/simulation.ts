@@ -47,48 +47,55 @@ export interface SimulationStartup {
    simulate: boolean;
    frozenConfig: boolean;
    watchEnvironments: readonly string[];
-   /**
-    * The environments the config declares, by name. Undefined when it could
-    * not be read, which startup reports itself.
-    */
-   configuredEnvironments?: readonly string[];
 }
+
+const SIMULATION_ON =
+   "Simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE, --materialize-simulate)";
+const START_WITHOUT = "or start without simulation (--no-materialize-simulate)";
 
 /**
  * Why a server with simulation on must not start, or undefined when it may:
  * under `frozenConfig`, since a frozen server cannot be authored, and with no
- * watched environment, or none the config declares, since simulation runs for
- * the packages `--watch-env` mounts in place. Startup prints it as
- * `PUBLISHER_INIT_FAILED` and exits. A watched environment that is declared
- * but fails to start watching is reported later, by
- * {@link simulationWatchFailure}.
+ * watched environment, since simulation runs for the packages `--watch-env`
+ * mounts in place. Startup prints it as `PUBLISHER_INIT_FAILED` and exits,
+ * before anything binds. Whether each watched environment exists is known
+ * only once the environments load: {@link simulationWatchRefusal}.
  */
 export function simulationStartupRefusal(
    startup: SimulationStartup,
 ): string | undefined {
    if (!startup.simulate) return undefined;
-   const on =
-      "Simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE, --materialize-simulate)";
-   const off = "or start without simulation (--no-materialize-simulate)";
    if (startup.frozenConfig) {
-      return `${on}, and frozenConfig is true. Simulation is an authoring mode, and a frozen server cannot be authored. Fix: set frozenConfig to false, ${off}.`;
+      return `${SIMULATION_ON}, and frozenConfig is true. Simulation is an authoring mode, and a frozen server cannot be authored. Fix: set frozenConfig to false, ${START_WITHOUT}.`;
    }
    if (startup.watchEnvironments.length === 0) {
-      return `${on}, but no environment is watched. Simulation runs for the packages watch mode mounts in place. Fix: name the environment to author with --watch-env <environment> (PUBLISHER_WATCH_ENVIRONMENTS), ${off}.`;
-   }
-   const configured = startup.configuredEnvironments;
-   if (
-      configured !== undefined &&
-      !startup.watchEnvironments.some((name) => configured.includes(name))
-   ) {
-      const named = startup.watchEnvironments.map((n) => `"${n}"`).join(", ");
-      const declared =
-         configured.length > 0
-            ? `it declares ${configured.map((n) => `"${n}"`).join(", ")}`
-            : "it declares none";
-      return `${on}, but no watched environment (${named}) is in the config: ${declared}. Simulation runs for the packages watch mode mounts in place, so it would author nothing. Fix: name a configured environment with --watch-env <environment> (PUBLISHER_WATCH_ENVIRONMENTS), ${off}.`;
+      return `${SIMULATION_ON}, but no environment is watched. Simulation runs for the packages watch mode mounts in place. Fix: name the environment to author with --watch-env <environment> (PUBLISHER_WATCH_ENVIRONMENTS), ${START_WITHOUT}.`;
    }
    return undefined;
+}
+
+/**
+ * Why a simulating server must not report ready, once its environments have
+ * loaded: a watched environment that did not load (the config does not
+ * declare it, the database does not hold it, or its load failed). Every name
+ * must load, not one of them. Undefined when each did, or simulation is off.
+ */
+export function simulationWatchRefusal(
+   watchEnvironments: readonly string[],
+   loadedEnvironments: readonly string[],
+): string | undefined {
+   if (!simulationActive()) return undefined;
+   const missing = watchEnvironments.filter(
+      (name) => !loadedEnvironments.includes(name),
+   );
+   if (missing.length === 0) return undefined;
+   const quote = (names: readonly string[]) =>
+      names.map((name) => `"${name}"`).join(", ");
+   const loaded =
+      loadedEnvironments.length > 0
+         ? `the environments that loaded are ${quote(loadedEnvironments)}`
+         : "no environment loaded";
+   return `${SIMULATION_ON}, but the watched environment ${quote(missing)} did not load (${loaded}). Simulation authors the packages watch mode mounts in place. Fix: name environments the config or the database holds with --watch-env <environment> (PUBLISHER_WATCH_ENVIRONMENTS), fix the environment's load error, ${START_WITHOUT}.`;
 }
 
 /**
@@ -102,5 +109,5 @@ export function simulationWatchFailure(
 ): string | undefined {
    if (!simulationActive()) return undefined;
    const reason = error instanceof Error ? error.message : String(error);
-   return `Simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE, --materialize-simulate), but watch mode failed to start for environment "${environmentName}" (${reason}), so simulation would author nothing. Fix: name an environment that loads with --watch-env <environment>, or start without simulation (--no-materialize-simulate).`;
+   return `${SIMULATION_ON}, but watch mode failed to start for environment "${environmentName}" (${reason}), so simulation would author nothing. Fix: name an environment that loads with --watch-env <environment>, ${START_WITHOUT}.`;
 }

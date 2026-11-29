@@ -69,7 +69,12 @@ import { observePackageStates } from "./package_state_metrics";
 import { EnvironmentStore } from "./service/environment_store";
 import { removeStaleBuildDirs } from "./service/materialization";
 import { MaterializationScheduler } from "./service/materialization/run/materialization_scheduler";
-import { simulationActive, simulationWatchFailure } from "./service/simulation";
+import {
+   simulationActive,
+   simulationWatchFailure,
+   simulationWatchRefusal,
+} from "./service/simulation";
+import type { Environment } from "./service/environment";
 import { MaterializationService } from "./service/materialization/run/materialization_service";
 import { PackageMemoryGovernor } from "./service/package_memory_governor";
 import { startWorkloadLogFromSettings } from "./service/workload_log_store";
@@ -110,6 +115,34 @@ export interface RunningServers {
    admin: http.Server | null;
    /** Drain, close every listener, the OTel SDK and the worker pool, then exit, as on SIGTERM. */
    shutdown(): Promise<void>;
+}
+
+/**
+ * The ready gate a simulating server boots behind: every watched environment
+ * loaded, and watch mode running for the first. A failure prints
+ * PUBLISHER_INIT_FAILED, never PUBLISHER_READY, and exits 1.
+ */
+async function startSimulationWatch(
+   watched: readonly string[],
+   environments: ReadonlyMap<string, Environment>,
+   watchModeController: WatchModeController,
+): Promise<void> {
+   let failure = simulationWatchRefusal(watched, [...environments.keys()]);
+   if (failure === undefined) {
+      const first = watched[0];
+      try {
+         await watchModeController.ensureWatching(
+            first,
+            environments.get(first),
+         );
+      } catch (error) {
+         failure = simulationWatchFailure(first, error);
+      }
+   }
+   if (failure === undefined) return;
+   logger.error(failure);
+   process.stderr.write(initFailedLine(failure));
+   process.exit(1);
 }
 
 /**
@@ -384,6 +417,19 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       () => materializationService.reclaimer.reclaimArchivedVersions(),
       () => undefined,
    );
+   // Under simulation, every watched environment must have loaded and watch
+   // mode must be running before the server reads as ready: otherwise it
+   // would serve, authoring nothing. A failure exits with
+   // PUBLISHER_INIT_FAILED in place of PUBLISHER_READY.
+   if (simulationActive()) {
+      environmentStore.setReadyGate((environments) =>
+         startSimulationWatch(
+            settings.get("watchEnvironments"),
+            environments,
+            watchModeController,
+         ),
+      );
+   }
    // Every hook is installed: open storage and load the environments.
    void environmentStore.start();
 
@@ -509,17 +555,11 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
                   `Watch mode active for environment "${envName}" (in-place mount, source-edit live reload).`,
                );
             } catch (error) {
+               // Under simulation the ready gate started it, or exited.
                logger.error(
                   `Failed to start watch mode for environment "${envName}"`,
                   { error },
                );
-               // A simulating server watching nothing would author nothing.
-               const failure = simulationWatchFailure(envName, error);
-               if (failure !== undefined) {
-                  logger.error(failure);
-                  process.stderr.write(initFailedLine(failure));
-                  process.exit(1);
-               }
             }
          }
       });

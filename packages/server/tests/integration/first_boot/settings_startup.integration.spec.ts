@@ -131,7 +131,7 @@ describe("settings at startup", () => {
       expect(stderr).not.toContain("SettingError:");
    });
 
-   it("refuses simulated materialization with no watched environment, one the config does not declare, or frozen, before anything binds", async () => {
+   it("refuses simulated materialization with no watched environment, one that does not load, or frozen, never reporting ready", async () => {
       for (const [env, why] of [
          [
             { PUBLISHER_MATERIALIZE_SIMULATE: "true" },
@@ -150,7 +150,7 @@ describe("settings at startup", () => {
                PUBLISHER_MATERIALIZE_SIMULATE: "true",
                PUBLISHER_WATCH_ENVIRONMENTS: "no_such_environment",
             },
-            "is in the config: it declares",
+            "did not load",
          ],
       ] as const) {
          server = await spawnServer({ env });

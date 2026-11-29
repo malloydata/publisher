@@ -67,7 +67,14 @@ export class WatchModeController {
     * `<serverRoot>/<envName>` path, which URL-encoded traversal could
     * control. Callers must validate the env name first.
     */
-   public async ensureWatching(environmentName: string): Promise<void> {
+   public async ensureWatching(
+      environmentName: string,
+      /**
+       * The environment, already resolved: for a caller inside the store's
+       * initialization, where a lookup would wait for that initialization.
+       */
+      resolved?: { getEnvironmentPath(): string },
+   ): Promise<void> {
       if (this.watchingEnvironmentName === environmentName && this.watcher) {
          return;
       }
@@ -81,10 +88,12 @@ export class WatchModeController {
             ) {
                return;
             }
-            const env = await this.environmentStore.getEnvironment(
-               parseEnvironmentName(environmentName),
-               false,
-            );
+            const env =
+               resolved ??
+               (await this.environmentStore.getEnvironment(
+                  parseEnvironmentName(environmentName),
+                  false,
+               ));
             const watchPath = env.getEnvironmentPath();
             if (this.watcher) {
                await this.watcher.close();

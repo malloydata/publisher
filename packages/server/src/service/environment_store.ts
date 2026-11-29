@@ -543,6 +543,24 @@ export class EnvironmentStore
    }
 
    /**
+    * Awaited once the environments have loaded, before the store reports
+    * ready (markReady and PUBLISHER_READY). Handed the loaded environments,
+    * since a lookup through the store would wait for this very
+    * initialization. A throw fails initialization (PUBLISHER_INIT_FAILED,
+    * `initError`). Set before {@link start}; simulated materialization uses
+    * it to start watching before the server reads as ready.
+    */
+   public setReadyGate(
+      gate: (environments: ReadonlyMap<string, Environment>) => Promise<void>,
+   ): void {
+      this.readyGate = gate;
+   }
+
+   private readyGate:
+      | ((environments: ReadonlyMap<string, Environment>) => Promise<void>)
+      | null = null;
+
+   /**
     * Attach (or detach with `null`) the callback a publish runs before it
     * creates a version's row, which reclaims what a deleted version of the
     * same id still owes.
@@ -986,6 +1004,9 @@ export class EnvironmentStore
             );
          }
 
+         // Before anything reports ready, so a gate that refuses the boot
+         // prints PUBLISHER_INIT_FAILED in place of PUBLISHER_READY.
+         await this.readyGate?.(this.environments);
          this.isInitialized = true;
          markReady();
          const initializationDuration = performance.now() - initialTime;
