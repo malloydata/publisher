@@ -57,6 +57,7 @@ import {
    type WriteTarget,
 } from "../../versions/materialization_scope";
 import {
+   assertNoUnboundParameter,
    assertPlacementNamed,
    assertTierEligible,
    computeSourceEntityId,
@@ -197,6 +198,7 @@ function gateSources(
          // every caller.
          try {
             assertPlacementNamed(persistSource);
+            assertNoUnboundParameter(persistSource);
             assertTierEligible(
                persistSource,
                !!destination,

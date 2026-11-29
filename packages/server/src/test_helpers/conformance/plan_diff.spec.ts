@@ -129,6 +129,7 @@ describe("diffPlans", () => {
          message: refusal.message,
          tier: "warn",
       } as SnapshotFinding;
+      const unboundParameters = { p: ["x"] };
       const base = snapshot({
          sources: {
             "base@<pkg>/m.malloy": source({ name: "base" }),
@@ -138,6 +139,7 @@ describe("diffPlans", () => {
       const candidate = snapshot({
          refused: { [ID]: refusal },
          findings: [finding],
+         unboundParameters,
       });
 
       it("a database #@ persist source the base planned: its refusal and its warning, from a v1 or a v2 base", () => {
@@ -176,12 +178,32 @@ describe("diffPlans", () => {
                      name: "p.total",
                   },
                },
+               unboundParameters,
             }),
          );
          expect(classes(rows)).toEqual([
             "E13_unbound_parameter_refused",
             "E13_unbound_parameter_refused",
          ]);
+      });
+
+      it("a bound source newly refused free_parameter is unexpected: no side records an unbound parameter on it", () => {
+         const bound = snapshot({
+            refused: { [ID]: refusal },
+            findings: [finding],
+            // Another source's unbound parameter is no evidence for this one.
+            unboundParameters: { other: ["x"] },
+         });
+         for (const rows of [
+            diffPlans(base, bound),
+            diffAny(
+               { ...base, persistLeg: "v2" },
+               { ...bound, persistLeg: "v2" },
+            ),
+         ]) {
+            expect(classes(rows)).toEqual(["unexpected", "unexpected"]);
+            expect(onlyExpected(rows)).toBe(false);
+         }
       });
 
       it("a refusal of another reason, and a free_parameter finding with no refusal, stay unexpected", () => {

@@ -1018,9 +1018,16 @@ export interface TierGateInputs {
  * source whose parameters are all bound is unaffected. Fail closed: a
  * parameter surface that cannot be read is a refusal.
  *
+ * Not part of {@link assertTierEligible}, on purpose, as
+ * {@link assertPlacementNamed} is not: that gate is also read for every
+ * other source on a database table's address (the sibling rule), and an
+ * unbound parameter is one source's own: it refuses that source alone, and a
+ * bound sibling with the same SQL still builds and serves. Called beside
+ * assertPlacementNamed wherever a source is judged for its own build.
+ *
  * @throws {MaterializationEligibilityError} when the source is refused.
  */
-function assertNoUnboundParameter(source: PersistSource): void {
+export function assertNoUnboundParameter(source: PersistSource): void {
    let unbound: string[];
    try {
       unbound = unboundParameterNamesOf(sourceDefOf(source));
@@ -1084,8 +1091,6 @@ export function assertTierEligible(
    // `storage=` or `name=` for it while Malloy still plans it. Building would
    // write a table into the source warehouse its author never named, so it is
    // refused and serves live.
-   // A source with an unbound parameter is never stored, on either tier.
-   assertNoUnboundParameter(source);
    if (routeReadsEnv(source.annotations, "@")) {
       throw new MaterializationEligibilityError({
          reason: "env_reference",

@@ -608,14 +608,34 @@ function namedSqlUpstream(
 const UNBOUND_PARAMETER_TEXT = /unbound parameter/;
 
 /**
- * The source names the candidate refuses `free_parameter`: a rollup's
- * refusal, named `<source>.<measure>`, by its source.
+ * Whether either side's compiled models record the source `name` with an
+ * unbound parameter (`unboundParameters`): the evidence E13 needs, so a
+ * bound source refused `free_parameter` by mistake is never expected.
  */
-function unboundParameterRefused(candidate: PlanSnapshot): Set<string> {
+function declaresUnboundParameter(
+   name: string,
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+): boolean {
+   return [base, candidate].some(
+      (s) => (s.unboundParameters?.[name] ?? []).length > 0,
+   );
+}
+
+/**
+ * The source names the candidate refuses `free_parameter` that declare an
+ * unbound parameter: a rollup's refusal, named `<source>.<measure>`, by its
+ * source.
+ */
+function unboundParameterRefused(
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+): Set<string> {
    return new Set(
       Object.values(candidate.refused)
          .filter((r) => r.reason === "free_parameter")
-         .map((r) => r.name.split(".")[0]),
+         .map((r) => r.name.split(".")[0])
+         .filter((name) => declaresUnboundParameter(name, base, candidate)),
    );
 }
 
@@ -625,11 +645,12 @@ function unboundParameterRefused(candidate: PlanSnapshot): Set<string> {
  */
 function unboundParameterFinding(
    f: SnapshotFinding,
+   base: PlanSnapshot,
    candidate: PlanSnapshot,
 ): boolean {
    return (
       UNBOUND_PARAMETER_TEXT.test(f.message) &&
-      unboundParameterRefused(candidate).has(subjectOf(f).split(".")[0])
+      unboundParameterRefused(base, candidate).has(subjectOf(f).split(".")[0])
    );
 }
 
@@ -668,7 +689,10 @@ function diffRefusals(
             c.reason === "generated_build_failed")
             ? namedSqlUpstream(candidate, c.message)
             : undefined;
-      if (c.reason === "free_parameter") {
+      if (
+         c.reason === "free_parameter" &&
+         declaresUnboundParameter(c.name.split(".")[0], base, candidate)
+      ) {
          rows.push({
             sourceID: id,
             class: "E13_unbound_parameter_refused",
@@ -726,7 +750,7 @@ function diffOmissions(
          !now &&
          reason === "rollup_companion_failed" &&
          rollupOf !== undefined &&
-         unboundParameterRefused(candidate).has(rollupOf)
+         unboundParameterRefused(base, candidate).has(rollupOf)
       ) {
          rows.push({
             sourceID: label(k),
@@ -935,7 +959,7 @@ function diffFindings(
          });
          continue;
       }
-      if (unboundParameterFinding(f, candidate)) {
+      if (unboundParameterFinding(f, base, candidate)) {
          rows.push({
             sourceID: subjectOf(f),
             class: "E13_unbound_parameter_refused",
@@ -985,7 +1009,7 @@ function diffFindings(
          });
          continue;
       }
-      if (unboundParameterFinding(f, candidate)) {
+      if (unboundParameterFinding(f, base, candidate)) {
          rows.push({
             sourceID: subjectOf(f),
             class: "E13_unbound_parameter_refused",
