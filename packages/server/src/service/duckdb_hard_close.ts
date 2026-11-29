@@ -360,8 +360,9 @@ export function bindDuckDBHandle(
    handleInstance.set(handle, activeDB);
    wrapperInstance.set(wrapper, activeDB);
    recordHandle(activeDB, handle, wrapper);
-   // A connect that joined an instance already dead still has to be held.
-   pinned.get(activeDB)?.handles.add(handle);
+   // A connect that joined an instance already dead is held, and closed so it cannot keep the instance open.
+   const dead = deadInstanceOf(handle);
+   if (dead) closeHolders(dead, [[handle, new WeakRef(wrapper)]]);
 }
 
 /** The shared instance `handle` was opened on, if it was bound. */
@@ -514,6 +515,9 @@ function disconnectOrphan(dead: DeadInstance, handle: NativeConnection): void {
    try {
       handle.disconnectSync();
       forgetHandle(handle);
+      // No wrapper will detach it, so db-duckdb's list would keep it.
+      const listed = dead.instance.connections.indexOf(handle);
+      if (listed >= 0) dead.instance.connections.splice(listed, 1);
       releaseDeadHandle(dead, handle);
    } catch (error) {
       failedDisconnects.add(handle);
@@ -615,10 +619,18 @@ function mustAbandon(dead: DeadInstance): boolean {
    return dead.abandoned;
 }
 
-/** `handle` is disconnected: unpin it, and the instance with its last one. */
+/** `handle` is disconnected: unpin it, and close the instance with its last one. */
 function releaseDeadHandle(dead: DeadInstance, handle: object): void {
    dead.handles.delete(handle);
-   if (dead.handles.size > 0) return;
+   if (dead.handles.size > 0 || dead.abandoned) return;
+   // A connect still pending on the instance rejoins through bindDuckDBHandle, which closes it and comes back here.
+   if (dead.instance.connections.length > 0) return;
+   try {
+      // Repeatable: db-duckdb's last detach may have closed it already.
+      dead.instance.instance.closeSync();
+   } catch {
+      // Best effort, as db-duckdb's own cleanup.
+   }
    pinned.delete(dead.instance);
    dead.resolveClosed();
 }

@@ -231,16 +231,33 @@ const activeDBOf = (connection: DuckDBConnection) =>
       (connection as unknown as { shareKey: string }).shareKey
    ];
 
-/** A connection on the instance of `dir` (one share key per directory), opened. */
-async function openIn(dir: string): Promise<DuckDBConnection> {
-   const connection = new DuckDBConnection({
+/** A connection on the instance of `dir` (one share key per directory), its open started. */
+function connectionIn(dir: string): DuckDBConnection {
+   return new DuckDBConnection({
       name: "duckdb",
       databasePath: ":memory:",
       workingDirectory: dir,
       threads: 2,
    });
+}
+
+/** A connection on the instance of `dir`, opened. */
+async function openIn(dir: string): Promise<DuckDBConnection> {
+   const connection = connectionIn(dir);
    await connection.runSQL("SELECT 1");
    return connection;
+}
+
+/** Count the `closeSync` calls an instance gets, and run them. */
+function countCloses(activeDB: ReturnType<typeof activeDBOf>) {
+   const instance = activeDB.instance as { closeSync(): void };
+   const closeSync = instance.closeSync.bind(instance);
+   const counter = { calls: 0 };
+   instance.closeSync = () => {
+      counter.calls++;
+      closeSync();
+   };
+   return counter;
 }
 
 /**
@@ -301,6 +318,7 @@ async function orphanIn(dir: string, transaction: boolean) {
    const wrapper = new WeakRef(connection);
    return {
       probe,
+      handle: handleOf(connection) as object,
       async collected() {
          for (let round = 0; round < 20 && wrapper.deref(); round++) {
             await settle();
@@ -370,13 +388,27 @@ describe("DuckDB instance death", () => {
          expect(isDeadDuckDBInstance(activeDB)).toBe(false);
          expect(isInvalidatedDuckDBConnection(connection)).toBe(false);
 
-         const releaseLater = await dieWithFatalPending(connection);
+         // A statement in flight on a second wrapper (the statement gate runs one per wrapper).
+         const other = await openIn(dir);
+         const held = holdStatement(other, () => {
+            throw new Error(INVALIDATED_ERROR);
+         });
+         const pending = other
+            .runSQL("SELECT 5")
+            .catch((error: unknown) => error as Error);
+         await held.started;
+
+         failOn(connection, INTERNAL_ERROR);
+         await expect(connection.runSQL("SELECT 2")).rejects.toThrow(
+            /^INTERNAL Error:/,
+         );
          expect(isDeadDuckDBInstance(activeDB)).toBe(true);
          expect(isInvalidatedDuckDBConnection(connection)).toBe(true);
          expect(dead).toEqual([activeDB]);
 
-         // The pending statement fails too; the instance still dies once.
-         expect(await releaseLater()).toBeInstanceOf(Error);
+         // Every later statement fails with FATAL; the instance dies once.
+         held.release();
+         expect(((await pending) as Error).message).toMatch(/^FATAL Error:/);
          expect(dead).toHaveLength(1);
 
          // A closed wrapper still answers.
@@ -527,8 +559,37 @@ describe("DuckDB instance death", () => {
                failOn(healthy, "", () => false),
                failOn(healthyPeer, "", () => false),
             ];
+            const closes = countCloses(activeDB);
+            const deaths: unknown[] = [];
+            const unsubscribe = onDuckDBInstanceDead((instance) =>
+               deaths.push(instance),
+            );
+            // A statement in flight on `third` holds the instance open.
+            const held = holdStatement(third, () => {
+               throw new Error(INVALIDATED_ERROR);
+            });
+            const pending = third
+               .runSQL("SELECT 5")
+               .catch((error: unknown) => error as Error);
+            await held.started;
+
             await expect(first.runSQL("SELECT 2")).rejects.toThrow();
+            let callsWhenClosed = -1;
+            void deadInstanceClosed(activeDB).then(
+               () => (callsWhenClosed = closes.calls),
+            );
+            await settle();
+            expect(callsWhenClosed).toBe(-1);
+            expect(hardCloseOutcome(third)).toBe("deferred");
+            const callsWhilePending = closes.calls;
+
+            // Its FATAL on the dead instance kills nothing again; it drains, the instance is closed, and only then does the promise resolve.
+            held.release();
+            expect(((await pending) as Error).message).toMatch(/^FATAL Error:/);
             await deadInstanceClosed(activeDB);
+            expect(callsWhenClosed).toBeGreaterThan(callsWhilePending);
+            expect(deaths).toHaveLength(1);
+            unsubscribe();
 
             for (const connection of dying) {
                expect(
@@ -559,61 +620,43 @@ describe("DuckDB instance death", () => {
       });
    });
 
-   it("the failing wrapper is closed, and disconnected only after its other statements drain", async () => {
+   it("a wrapper with a statement in flight at death is closed at once and disconnected only after it drains", async () => {
       await inTempDir(async (dir) => {
          const failing = await openIn(dir);
+         const busy = await openIn(dir);
          const activeDB = activeDBOf(failing);
-         const handle = handleOf(failing);
-         const events: string[] = [];
-         const disconnect = handle.disconnectSync.bind(handle);
-         handle.disconnectSync = () => {
-            events.push("disconnect");
-            disconnect();
-         };
-         const run = handle.run.bind(handle);
-         let releaseDying!: () => void;
-         let releaseOther!: () => void;
-         const dyingGate = new Promise<void>(
-            (resolve) => (releaseDying = resolve),
-         );
-         const otherGate = new Promise<void>(
-            (resolve) => (releaseOther = resolve),
-         );
-         handle.run = async (sql: string) => {
-            if (sql.includes("dying")) {
-               await dyingGate;
-               throw new Error(INTERNAL_ERROR);
-            }
-            events.push("other starts");
-            await otherGate;
-            events.push("other ends");
-            return run("SELECT 1 AS n");
-         };
-         // The statement gate, when loaded, queues the second behind the first.
-         const dying = failing.runSQL("SELECT 'dying'");
-         const other = failing.runSQL("SELECT 'other'").catch(() => {});
-         await settle();
+         const failingProbe = failOn(failing, INTERNAL_ERROR);
+         const busyProbe = failOn(busy, "", () => false);
+         const held = holdStatement(busy, () => ({
+            getRowObjectsJson: async () => [],
+         }));
+         const inFlight = busy.runSQL("SELECT 5");
+         await held.started;
 
-         releaseDying();
-         await expect(dying).rejects.toThrow(/^INTERNAL Error:/);
+         await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
+            /^INTERNAL Error:/,
+         );
          await settle();
-         expect((failing as unknown as { closed: boolean }).closed).toBe(true);
-         // A statement already running keeps the handle connected.
-         if (events.includes("other starts")) {
-            expect(events).not.toContain("disconnect");
-            expect(hardCloseOutcome(failing)).toBe("deferred");
+         for (const connection of [failing, busy]) {
+            expect((connection as unknown as { closed: boolean }).closed).toBe(
+               true,
+            );
          }
-
-         releaseOther();
-         await other;
-         await deadInstanceClosed(activeDB);
          expect(hardCloseOutcome(failing)).toBe("disconnected");
-         expect(events.filter((event) => event === "disconnect")).toHaveLength(
-            1,
-         );
-         expect(events.indexOf("disconnect")).toBeGreaterThan(
-            events.lastIndexOf("other ends"),
-         );
+         expect(hardCloseOutcome(busy)).toBe("deferred");
+         expect([failingProbe.disconnects, busyProbe.disconnects]).toEqual([
+            1, 0,
+         ]);
+         let resolved = false;
+         void deadInstanceClosed(activeDB).then(() => (resolved = true));
+         await settle();
+         expect(resolved).toBe(false);
+
+         held.release();
+         await inFlight;
+         await deadInstanceClosed(activeDB);
+         expect(hardCloseOutcome(busy)).toBe("disconnected");
+         expect(busyProbe.disconnects).toBe(1);
       });
    });
 
@@ -871,12 +914,18 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          const orphan = await orphanIn(dir, false);
          const failingProbe = failOn(failing, INTERNAL_ERROR);
          await orphan.collected();
+         const closes = countCloses(activeDB);
 
          await expect(failing.runSQL("SELECT 2")).rejects.toThrow();
          await deadInstanceClosed(activeDB);
          expect(orphan.probe.disconnects).toBe(1);
          expect(failingProbe.disconnects).toBe(1);
          expect(abandonedDuckDBInstanceCount()).toBe(0);
+         // db-duckdb's list is truthful, and the instance was closed by this module.
+         expect(activeDB.connections).not.toContain(orphan.handle);
+         expect(activeDB.connections).toHaveLength(0);
+         // Once by db-duckdb's last detach, once by this module.
+         expect(closes.calls).toBe(2);
       });
    });
 
@@ -950,6 +999,60 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          expect(failingProbe.disconnects).toBe(0);
          real.call(stuckHandle);
          failingProbe.disconnect();
+      });
+   });
+
+   it("a wrapper that binds after the death is closed, so the instance still drains", async () => {
+      await inTempDir(async (dir) => {
+         const failing = await openIn(dir);
+         const activeDB = activeDBOf(failing);
+         const failingProbe = failOn(failing, INTERNAL_ERROR);
+         // A connect to the instance that has not settled when it dies.
+         const instance = activeDB.instance as unknown as {
+            connect(): Promise<unknown>;
+         };
+         const connect = instance.connect.bind(instance);
+         let releaseConnect!: () => void;
+         const gate = new Promise<void>(
+            (resolve) => (releaseConnect = resolve),
+         );
+         instance.connect = async () => {
+            await gate;
+            return connect();
+         };
+         const late = connectionIn(dir);
+         await settle();
+
+         await expect(failing.runSQL("SELECT 2")).rejects.toThrow();
+         await settle();
+         let resolved = false;
+         void deadInstanceClosed(activeDB).then(() => (resolved = true));
+         await settle();
+         expect(resolved).toBe(false);
+
+         releaseConnect();
+         await (late as unknown as { connecting: Promise<void> }).connecting;
+         await deadInstanceClosed(activeDB);
+         expect((late as unknown as { closed: boolean }).closed).toBe(true);
+         expect(hardCloseOutcome(late)).toBe("disconnected");
+         expect(failingProbe.disconnects).toBe(1);
+         expect(abandonedDuckDBInstanceCount()).toBe(0);
+      });
+   });
+
+   it("closing an instance that is already closed neither throws nor crashes", async () => {
+      await inTempDir(async (dir) => {
+         const connection = await openIn(dir);
+         const activeDB = activeDBOf(connection);
+         await retire(connection);
+         expect(hardCloseOutcome(connection)).toBe("disconnected");
+         // db-duckdb closed it at the last detach; the death module closes it again, and so can sharing's release.
+         expect(() => activeDB.instance.closeSync()).not.toThrow();
+         expect(() => activeDB.instance.closeSync()).not.toThrow();
+         // The process is still sound: a fresh instance opens and answers.
+         const fresh = await openIn(dir);
+         expect((await fresh.runSQL("SELECT 6 AS n")).rows).toEqual([{ n: 6 }]);
+         await retire(fresh);
       });
    });
 
