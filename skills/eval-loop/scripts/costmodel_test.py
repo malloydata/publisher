@@ -63,9 +63,18 @@ class Forecast(unittest.TestCase):
     ROW = {"qid": "q1", "median_ms": 900.0}
 
     def test_a_measured_read_beats_any_estimate(self):
-        obj = {**self.OBJ, "measured": {"q1": {"warm_ms": 320.0, "median_ms": 7000.0, "table": "t"}}}
+        obj = {**self.OBJ, "measured": {"q1": {"warm_ms": 320.0, "median_ms": 7000.0, "table": "t",
+                                               "kind": "materialized"}}}
         f = cm.read_forecast({"kind": "materialized", "rows": 45e6, "tableId": "t"}, self.ROW, obj)
         self.assertEqual((f["ms"], f["low"], f["high"], f["method"]), (320.0, 320.0, 7000.0, "measured"))
+
+    def test_a_measurement_belongs_to_the_table_that_was_measured(self):
+        obj = {**self.OBJ, "measured": {"q1": {"warm_ms": 320.0, "median_ms": 400.0,
+                                               "table": "copy1", "kind": "materialized"}}}
+        rollup = cm.read_forecast({"kind": "rollup", "rows": 500}, self.ROW, obj)
+        self.assertNotEqual(rollup["method"], "measured")
+        copy = cm.read_forecast({"kind": "materialized", "rows": 45e6}, self.ROW, obj)
+        self.assertEqual(copy["method"], "measured")
 
     def test_a_small_table_reads_in_table_read_ms_inside_its_band(self):
         f = cm.read_forecast({"kind": "rollup", "rows": 13_594}, self.ROW, self.OBJ)
@@ -94,7 +103,8 @@ class Unmeasured(unittest.TestCase):
     def test_the_search_never_picks_an_unmeasured_large_table_but_does_once_measured(self):
         got, _ = sim.choose([self.ROW], [self.COPY], self.OBJ)
         self.assertEqual(got, [])
-        measured = {**self.OBJ, "measured": {"a": {"warm_ms": 300.0, "median_ms": 400.0}}}
+        measured = {**self.OBJ, "measured": {"a": {"warm_ms": 300.0, "median_ms": 400.0,
+                                                   "kind": "materialized"}}}
         got, _ = sim.choose([self.ROW], [self.COPY], measured)
         self.assertEqual([t["name"] for t in got], ["copy of s"])
 

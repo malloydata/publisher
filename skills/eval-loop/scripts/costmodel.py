@@ -144,7 +144,7 @@ def read_forecast(table: dict[str, Any], row: dict[str, Any],
        the small-table time to 30 times live: build it on a draft and measure.
     """
     m = (obj.get("measured") or {}).get(row.get("qid"))
-    if m and (not table.get("tableId") or m.get("table") == table["tableId"]):
+    if m and measured_here(m, table):
         return {"ms": m["warm_ms"], "low": m["warm_ms"], "high": max(m["warm_ms"], m.get("median_ms") or 0),
                 "method": "measured"}
     rows = table.get("rows")
@@ -166,6 +166,17 @@ def read_forecast(table: dict[str, Any], row: dict[str, Any],
                       + ("" if rows is not None else " (rows unknown)")}
 
 
+def measured_here(m: dict[str, Any], table: dict[str, Any]) -> bool:
+    """Was measurement `m` taken on `table`? The same kind of table, and for
+    anything but a stored copy (one a source), the same table: a rollup's
+    time says nothing about another grain's."""
+    if m.get("kind") and m["kind"] != table.get("kind"):
+        return False
+    if table.get("tableId") or m.get("kind") != "materialized":
+        return bool(table.get("tableId")) and m.get("table") == table["tableId"]
+    return True
+
+
 def measured_reads(replay_rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """What a replay of built tables measured, per query a table answered:
     the warm (fastest) call and the median, and the table that answered."""
@@ -175,7 +186,7 @@ def measured_reads(replay_rows: list[dict[str, Any]]) -> dict[str, dict[str, Any
         if sb.get("kind") in ("live", None) or r.get("min_ms") is None:
             continue
         out[r["qid"]] = {"warm_ms": r["min_ms"], "median_ms": r.get("median_ms"),
-                         "table": sb.get("tableId")}
+                         "table": sb.get("tableId"), "kind": sb.get("kind")}
     return out
 
 
@@ -211,4 +222,4 @@ def unmeasured_large(table: dict[str, Any], rows: list[dict[str, Any]], obj: dic
     if table.get("rows") is not None and table["rows"] <= small:
         return False
     measured = obj.get("measured") or {}
-    return not any(r.get("qid") in measured for r in rows)
+    return not any(measured_here(measured[r["qid"]], table) for r in rows if r.get("qid") in measured)
