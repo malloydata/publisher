@@ -47,7 +47,7 @@ import { createHash } from "crypto";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import type { PoolClient, PoolConfig } from "pg";
+import type { Client, PoolClient, PoolConfig } from "pg";
 import { components } from "../api";
 import { ConnectionOrigin, getPostgresPoolMax } from "../config";
 import {
@@ -1258,6 +1258,48 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
          // Identifies these sessions in the database's pg_stat_activity.
          application_name: "malloy-publisher",
       };
+   }
+
+   /**
+    * A session from the pool, shaped as the client Malloy's `.sql()` schema
+    * read (`fetchSelectSchema`) asks `getClient()` for. The base opens a
+    * session of its own there, outside the pool and past its session cap.
+    * Nothing else in a pooled connection calls `getClient()`. `end()`
+    * destroys the session, as `maxUses: 1` would. The read runs the
+    * connection's setup SQL again on the pooled session, which already ran
+    * it: harmless, as the setup only sets session settings.
+    *
+    * Any member besides `connect` and `end` is the held session's, so a
+    * later db-postgres that calls more of the client (`on`, say) reaches a
+    * real one instead of a stub. This override goes away once db-postgres's
+    * `PooledPostgresConnection` reads a `.sql()` schema through its own pool.
+    */
+   protected async getClient(): Promise<Client> {
+      const pool = await this.getPool();
+      let held: PoolClient | undefined;
+      const own: Record<PropertyKey, unknown> = {
+         connect: async () => {
+            held = await pool.connect();
+            // pg-pool drops its own listener while a session is checked out;
+            // an unheard `error` (the database ending the session between
+            // two of the read's queries) would end the process.
+            held.on("error", () => undefined);
+         },
+         end: async () => {
+            held?.release(true);
+            held = undefined;
+         },
+      };
+      return new Proxy(own, {
+         get: (target, prop) => {
+            if (prop in target) return target[prop];
+            // Before connect there is no session: undefined, so a call fails
+            // loudly, and `await` does not take this for a promise.
+            if (held === undefined) return undefined;
+            const value = Reflect.get(held, prop) as unknown;
+            return typeof value === "function" ? value.bind(held) : value;
+         },
+      }) as unknown as Client;
    }
 
    /**
