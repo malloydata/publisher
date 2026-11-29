@@ -99,8 +99,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb",
+          "tableSql": "SELECT \n   EXTRACT(hour FROM (base.\"created_at\")::TIMESTAMPTZ AT TIME ZONE 'America/New_York') as \"h\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"pkg__m__inherits_zone__pc60bf3a2\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -181,8 +184,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb",
+          "tableSql": "SELECT \n   ((DATE_TRUNC('day', (base.\"created_at\")::TIMESTAMPTZ AT TIME ZONE 'America/New_York')) AT TIME ZONE 'America/New_York')::TIMESTAMP as \"d\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"pkg__m__inherits_zone__pc60bf3a2\" as base\nGROUP BY 1\nORDER BY 1 ASC NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -257,8 +263,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "7087a145c021bb3abb6d843089ba74ee113f6841371adbd448bc5ce0667f9cd1",
+          "tableSql": "SELECT \n   base.\"h\" as \"h\",\n   COUNT(1) as \"n\"\nFROM \"lake\".\"pkg__m__sets_zone__pb852884a\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },

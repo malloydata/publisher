@@ -196,6 +196,15 @@ export interface Capabilities {
     */
    stringCollation: "binary" | "instance" | "column" | "dataset" | undefined;
    /**
+    * Whether its connector describes a SELECT's output without running it
+    * or creating anything (`fetchSchemaForSQLStruct`): DuckDB's `DESCRIBE`,
+    * Postgres's `LIMIT 0` row descriptor, BigQuery's dry run. Elsewhere a
+    * describe may run the statement (MySQL's `CREATE TEMPORARY TABLE … AS`)
+    * or create an object (a Snowflake or Databricks temporary view), so
+    * simulated materialization predicts from the declared output instead.
+    */
+   describesWithoutRunning: boolean;
+   /**
     * The column types its `GROUP BY` refuses. `malloy`: Malloy types
     * (`json`, `array`, `record`). `native`: a `sql native` field's raw type
     * in lower case (BigQuery's `geography`, Postgres's `json`, which Malloy
@@ -260,6 +269,7 @@ const NONE: Capabilities = Object.freeze({
    passthroughNumericAsDouble: false,
    catalogHidesTables: false,
    stringCollation: undefined,
+   describesWithoutRunning: false,
    ungroupableTypes: undefined,
    binary64Types: undefined,
    containerCatalog: undefined,
@@ -283,6 +293,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       utcSessions: true,
       leafBudget: 120,
       stringCollation: "instance",
+      describesWithoutRunning: true,
       binary64Types: ["DOUBLE", "FLOAT8"],
       containerCatalog: "duckdb_schemas",
    }),
@@ -290,6 +301,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       ...NONE,
       containerCatalog: "pg_namespace",
       stringCollation: "column",
+      describesWithoutRunning: true,
       passthroughNumericAsDouble: true,
       incrementalSourceRange: true,
       incrementalTargetDml: true,
@@ -337,6 +349,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       onlyBigIntegerType: "INT64",
       leafBudget: 120,
       stringCollation: "dataset",
+      describesWithoutRunning: true,
       containerCatalog: "dataset",
       ungroupableTypes: {
          malloy: ["json", "array", "record"],

@@ -100,8 +100,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "ddeab0253bd9657798b023c29fabb35badff349b5ffe3f3fd2e14f144ba0e635",
+          "tableSql": "SELECT \n   base.\"select\" as \"select\",\n   CAST(base.\"order\" AS HUGEINT) as \"order\",\n   COALESCE(SUM(base.\"count\"),0) as \"c\",\n   COALESCE(SUM(base.\"amt\"),0) as \"group\"\nFROM \"lake\".\"order\" as base\nGROUP BY 1,2\nORDER BY 3 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -188,8 +191,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "b1c24636d6f3b6c816d73f62633897d22a6daddc3b0713245fb2a83c0861cb48",
+          "tableSql": "SELECT \n   base.\"month\" as \"month\",\n   base.\"group\" as \"group\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"lake\".\"month\" as base\nGROUP BY 1,2\nORDER BY 1 ASC NULLS LAST,2 ASC NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -282,8 +288,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "b1c24636d6f3b6c816d73f62633897d22a6daddc3b0713245fb2a83c0861cb48",
+          "tableSql": "SELECT \n   base.\"group\" as \"group\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"lake\".\"month\" as base\nWHERE (base.\"month\">0) and (COALESCE(base.\"group\"!='none',true))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },

@@ -36,6 +36,7 @@ import {
    parseContract,
 } from "./domain/column_contract";
 import { splitManifestEntries } from "./run/manifest_loader";
+import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
 import {
    type CapabilityUnread,
@@ -397,6 +398,11 @@ export class PackageMaterialization {
     * predicted, never built ({@link markSimulated}).
     */
    private simulated = false;
+   /**
+    * The simulated build bound now ({@link applySimulation}): what the
+    * bind's reads answer for its tables, which do not exist.
+    */
+   private simulation: SimulatedBuild | undefined;
    /**
     * Simulated materialization left this package's `manifestLocation`
     * unbound and unfetched, so it serves live
@@ -811,6 +817,7 @@ export class PackageMaterialization {
          plan.withdrawn,
          plan.compilerKeys,
          this.owner.models(),
+         this.snapshotMode(),
       ];
       const memo = this.snapshotMemo;
       if (memo && memo.key.every((part, i) => part === key[i])) {
@@ -889,6 +896,7 @@ export class PackageMaterialization {
          plan.withdrawn,
          plan.compilerKeys,
          this.servedContracts(bindings, entries),
+         this.snapshotMode(),
       );
       this.snapshotMemo = { key, snapshot, signature };
       return snapshot;
@@ -1040,6 +1048,52 @@ export class PackageMaterialization {
     */
    markSimulated(): void {
       this.simulated = true;
+   }
+
+   /**
+    * Take `build` as this package's simulated build: from now on the bind's
+    * reads ({@link readDatabaseColumns}, {@link readStorageColumns}) answer
+    * its predicted columns for every table, for the bind, the rebind from
+    * the catalog and the retries alike, and the package's mode is
+    * `simulated`. The caller binds `build`'s entries after.
+    */
+   applySimulation(build: SimulatedBuild): void {
+      this.simulation = build;
+      this.markSimulated();
+   }
+
+   /** Each simulated table's facts, by its content address. */
+   private simulatedFacts(
+      build: SimulatedBuild,
+   ): ReadonlyMap<string, MaterializationSummary["items"][number]["facts"]> {
+      return new Map(
+         [...build.tables].map(([address, table]) => [
+            address,
+            [...table.facts],
+         ]),
+      );
+   }
+
+   /** The simulated build bound now, when simulation serves this package. */
+   simulatedBuild(): SimulatedBuild | undefined {
+      return this.simulation;
+   }
+
+   /**
+    * What a bind's read would observe of each of `ids`' simulated tables:
+    * their predicted columns. An address the simulated build did not
+    * predict reads `not_found`, so it answers live.
+    */
+   private simulatedObserved(
+      build: SimulatedBuild,
+      ids: Iterable<string>,
+   ): ReadonlyMap<string, ObservedColumns> {
+      const out = new Map<string, ObservedColumns>();
+      for (const id of ids) {
+         const table = build.tables.get(id);
+         out.set(id, table ? table.observed : { unread: "not_found" });
+      }
+      return out;
    }
 
    /**
@@ -1550,6 +1604,10 @@ export class PackageMaterialization {
    async readDatabaseColumns(
       entries: FreshnessManifest,
    ): Promise<ReadonlyMap<string, ObservedColumns>> {
+      // Simulated tables do not exist: the read answers their prediction.
+      if (this.simulation) {
+         return this.simulatedObserved(this.simulation, Object.keys(entries));
+      }
       const planConnections = new Map<string, string>();
       for (const source of Object.values(this.plan.buildPlan?.sources ?? {})) {
          if (source.sourceEntityId && source.connectionName) {
@@ -1785,6 +1843,10 @@ export class PackageMaterialization {
        */
       site?: StoredTableSite,
    ): Promise<ReadonlyMap<string, ObservedColumns>> {
+      // Simulated tables do not exist: the read answers their prediction.
+      if (this.simulation) {
+         return this.simulatedObserved(this.simulation, Object.keys(entries));
+      }
       if (site) return readStoredEntries(site, entries);
       const config = this.serveDestinationConfig?.();
       const tables = Object.entries(entries).flatMap(([id, entry]) =>
@@ -2373,6 +2435,19 @@ export class PackageMaterialization {
    }
 
    /**
+    * The mode the snapshot carries for every query that pins it: `simulated`
+    * whenever simulation serves this package, so a routed answer's SQL never
+    * runs, else {@link materializationMode}. A test's owner that names no
+    * version leaves the mode unknown, never simulated.
+    */
+   private snapshotMode(): MaterializationSummary["mode"] | undefined {
+      if (this.simulated) return "simulated";
+      return typeof this.owner.versionId === "function"
+         ? this.materializationMode()
+         : undefined;
+   }
+
+   /**
     * One row per materialized item; undefined when it materializes nothing.
     * With `draft`, a plan a compile derived from files not yet served: its
     * items are judged against the tables bound here and this server's build
@@ -2406,6 +2481,9 @@ export class PackageMaterialization {
          }),
          bound: { database: this.databaseEntries ?? {}, storage },
          failures: this.buildFailures,
+         ...(draft === undefined && this.simulation
+            ? { simulatedFacts: this.simulatedFacts(this.simulation) }
+            : {}),
       });
       return summary && this.callerVisible(summary);
    }

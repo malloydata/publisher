@@ -332,7 +332,7 @@ export function wideIntegerColumns(
 }
 
 /** The DuckDB type a declared Malloy type is cast to at build, or undefined. */
-function buildCastTarget(
+export function buildCastTarget(
    declaredType: string,
    options: BuildCastOptions = {},
 ): string | undefined {
