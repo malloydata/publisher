@@ -172,6 +172,20 @@ export interface PlanSnapshot {
     * that moved to another file's layers from one that moved otherwise.
     */
    layers?: Record<string, { freshness: string; queryMetadata: string }>;
+   /**
+    * Each measure a `#@` line naming `preaggregate` annotates, as
+    * `<source>.<measure>`, read from the files' text: the plan-diff reads it
+    * to tell a finding a `#@ preaggregate` line raised from one a
+    * `#(rollup)` line did, since both are worded as `#(rollup)`'s.
+    */
+   preaggregateMeasures?: string[];
+   /**
+    * Each source the package's models declare, by sourceID, to the leg that
+    * owns its table under the ownership rule (`tableOwnerOf`): recorded by a
+    * planner that has the rule, absent otherwise. E1 is claimed only for a
+    * source this records as `none`, owning no table of its own.
+    */
+   tableOwners?: Record<string, string>;
 }
 
 /** The label a staged path is written as in a snapshot. */
@@ -262,6 +276,7 @@ export async function planSnapshot(args: {
       importedFiles: importedFilesIn(pkgDir),
       imports: importsIn(pkgDir),
       layers: layersIn(pkgDir),
+      preaggregateMeasures: preaggregateMeasuresIn(pkgDir),
    };
    try {
       await freshLoadPool();
@@ -283,6 +298,8 @@ export async function planSnapshot(args: {
             tier: w.severity ?? "warn",
          }),
       );
+      const owners = await tableOwnersOf(pkg, norm);
+      if (owners) snapshot.tableOwners = owners;
       const wire = pkg.getBuildPlan();
       if (!wire) {
          snapshot.planUnavailable = true;
@@ -413,6 +430,86 @@ function autoRunTableNames(
    } catch {
       return new Map();
    }
+}
+
+/**
+ * Each source the package's models declare, by sourceID, to its table's owner
+ * (see `tableOwners`), or undefined when this checkout has no ownership rule.
+ * Imported, not named statically, so a base checkout from before the rule
+ * still runs this file.
+ */
+async function tableOwnersOf(
+   pkg: {
+      getModelPaths(): string[];
+      getModel(
+         modelPath: string,
+      ):
+         | { getModelDef(): { contents?: Record<string, unknown> } | undefined }
+         | undefined;
+   },
+   norm: (text: string) => string,
+): Promise<Record<string, string> | undefined> {
+   let ownerOf: ((def: never, contents: never) => string) | undefined;
+   try {
+      const rule = "../../service/materialization/plan/declaration";
+      ownerOf = ((await import(rule)) as { tableOwnerOf?: typeof ownerOf })
+         .tableOwnerOf;
+   } catch {
+      return undefined;
+   }
+   if (ownerOf === undefined) return undefined;
+   const out: Record<string, string> = {};
+   for (const modelPath of pkg.getModelPaths()) {
+      const contents = pkg.getModel(modelPath)?.getModelDef()?.contents ?? {};
+      for (const def of Object.values(contents)) {
+         const id = (def as { sourceID?: unknown; type?: unknown }).sourceID;
+         if (
+            typeof id !== "string" ||
+            (def as { type?: unknown }).type === "query"
+         ) {
+            continue;
+         }
+         try {
+            out[norm(id)] = ownerOf(def as never, contents as never);
+         } catch {
+            out[norm(id)] = "unreadable";
+         }
+      }
+   }
+   return out;
+}
+
+/**
+ * Each measure a `#@` line naming `preaggregate` annotates, as
+ * `<source>.<measure>` (see `preaggregateMeasures`): the next field a
+ * `name is` declares after the line, in the source last opened above it.
+ */
+function preaggregateMeasuresIn(pkgDir: string): string[] {
+   const out = new Set<string>();
+   for (const { text } of modelFiles(pkgDir)) {
+      let source: string | undefined;
+      let pending = false;
+      for (const line of text.split("\n")) {
+         const opened =
+            /^\s*source:\s*`?([A-Za-z_]\w*)`?\s*(?:\([^)]*\))?\s+is\b/.exec(
+               line,
+            );
+         if (opened) source = opened[1];
+         if (/^\s*#@[^\n]*(?:^|[\s{])preaggregate\b/.test(line)) {
+            pending = true;
+            continue;
+         }
+         if (!pending || /^\s*#/.test(line)) continue;
+         const field = /^\s*(?:measure:\s*)?`?([A-Za-z_]\w*)`?\s+is\b/.exec(
+            line,
+         );
+         if (field && source !== undefined && !opened) {
+            out.add(`${source}.${field[1]}`);
+            pending = false;
+         }
+      }
+   }
+   return [...out].sort();
 }
 
 /** Each `.malloy` file under `pkgDir`: its model path and text. */
