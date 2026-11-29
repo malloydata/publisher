@@ -1079,6 +1079,10 @@ describe("a first open still in its preload when a joiner kills the instance", (
 
 /** What the fixture's `serving` and `store` modes print: one `RESULT` line, in a child that must exit 0. */
 async function fixtureResult<T>(...args: string[]): Promise<T> {
+   // The child's files go under one directory removed here: Windows holds DuckDB's files past a close, and an abandoned instance holds them by design.
+   const scratch = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "fatal-fixture-")),
+   );
    const child = Bun.spawn(
       [
          process.execPath,
@@ -1088,10 +1092,15 @@ async function fixtureResult<T>(...args: string[]): Promise<T> {
       {
          cwd: path.join(import.meta.dir, "../.."),
          // A child ignores the settings an in-process override would make.
-         env: { ...process.env, PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
+         env: {
+            ...process.env,
+            PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
+            FATAL_FIXTURE_DIR: scratch,
+         },
          stdout: "pipe",
          stderr: "pipe",
-         timeout: 100_000,
+         // Below the suite's timeout, so a hung child fails with its stderr.
+         timeout: 60_000,
       },
    );
    try {
@@ -1110,13 +1119,19 @@ async function fixtureResult<T>(...args: string[]): Promise<T> {
       return JSON.parse(line!.slice("RESULT ".length)) as T;
    } finally {
       child.kill();
+      await child.exited.catch(() => {});
+      try {
+         fs.rmSync(scratch, { recursive: true, force: true });
+      } catch {
+         // Best effort: a handle the OS still holds (Windows) must not fail the case.
+      }
    }
 }
 
 const INTERNAL = /^INTERNAL Error:/;
 
 type ServingRound = {
-   error: string;
+   error: string | null;
    invalidated: boolean;
    rollback?: string;
    freshWrapper?: boolean;
@@ -1131,21 +1146,22 @@ type Serving = {
    rounds: ServingRound[];
    abandoned: number;
    livenessFault: boolean;
-   released: boolean;
 };
 
-// A DuckLake catalog and its encrypted data need the ducklake extension and a file lock the Windows runner does not give.
-const lakeIt = process.platform === "win32" ? it.skip : it;
+/** A trigger that no longer raises reads as null, which fails here with the reason rather than as a generic mismatch. */
+const expectRaised = (error: string | null) =>
+   expect(error ?? "the trigger did not raise").toMatch(INTERNAL);
 
 describe("a real DuckDB invalidation, in a child process", () => {
    async function recovered(args: string[]) {
-      const { rounds, abandoned, livenessFault, released } =
-         await fixtureResult<Serving>("serving", ...args);
+      // Releasing the generation and exiting 0 is the abort check, made in fixtureResult.
+      const { rounds, abandoned, livenessFault } = await fixtureResult<Serving>(
+         "serving",
+         ...args,
+      );
       const [round] = rounds;
-      expect(round.error).toMatch(INTERNAL);
+      expectRaised(round.error);
       expect(round.invalidated).toBe(true);
-      // Releasing the generation and exiting is clean: the child exits 0.
-      expect(released).toBe(true);
       return { round, abandoned, livenessFault };
    }
 
@@ -1173,15 +1189,12 @@ describe("a real DuckDB invalidation, in a child process", () => {
 
    it("a real invalidation is recovered on the next lookup: duckdb", () =>
       recoversOnNextLookup("duckdb"));
-   lakeIt("a real invalidation is recovered on the next lookup: lake", () =>
-      recoversOnNextLookup("lake"),
-   );
+   it("a real invalidation is recovered on the next lookup: lake", () =>
+      recoversOnNextLookup("lake"));
    it("a real invalidation inside a transaction is abandoned, not aborted: duckdb txn", () =>
       abandonedInTransaction("duckdb"));
-   lakeIt(
-      "a real invalidation inside a transaction is abandoned, not aborted: lake txn",
-      () => abandonedInTransaction("lake"),
-   );
+   it("a real invalidation inside a transaction is abandoned, not aborted: lake txn", () =>
+      abandonedInTransaction("lake"));
 
    it("the same bad query five times recovers five times", async () => {
       const { rounds, abandoned, livenessFault } = await fixtureResult<Serving>(
@@ -1191,7 +1204,7 @@ describe("a real DuckDB invalidation, in a child process", () => {
       );
       expect(rounds).toHaveLength(5);
       for (const round of rounds) {
-         expect(round.error).toMatch(INTERNAL);
+         expectRaised(round.error);
          expect(round.freshWrapper).toBe(true);
          expect(round.rows).toEqual([1, 2, 3]);
          expect(round.abandoned).toBe(0);
@@ -1223,14 +1236,16 @@ describe("a real DuckDB invalidation, in a child process", () => {
 
    it("a real store invalidation reopens publisher.db with its data", async () => {
       const result = await fixtureResult<{
-         error: string;
-         cause: string;
+         error: string | null;
+         cause: string | null;
          rows: number[];
          rowsAfterWrite: number[];
          livenessFault: boolean;
       }>("store");
-      expect(result.error).toContain("INTERNAL Error:");
-      expect(result.cause).toMatch(INTERNAL);
+      expect(result.error ?? "the trigger did not raise").toContain(
+         "INTERNAL Error:",
+      );
+      expectRaised(result.cause);
       expect(result.rows).toEqual([1, 2, 3]);
       expect(result.rowsAfterWrite).toEqual([1, 2, 3, 4]);
       expect(result.livenessFault).toBe(false);
@@ -1240,7 +1255,7 @@ describe("a real DuckDB invalidation, in a child process", () => {
    it("the trigger still raises an INTERNAL error", async () => {
       const { rounds } = await fixtureResult<Serving>("serving", "duckdb");
       expect(
-         rounds[0].error,
+         rounds[0].error ?? "the trigger did not raise",
          "A second read of a cached encrypted Parquet file no longer raises: DuckDB fixed duckdb#24311, so the child-process invalidation tests have no trigger left",
       ).toMatch(INTERNAL);
    });

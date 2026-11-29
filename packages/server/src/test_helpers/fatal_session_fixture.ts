@@ -21,16 +21,14 @@
  *   looks the connection up again and reads the committed rows; `txn` fires it
  *   inside BEGIN…COMMIT.
  * - `store`: the same invalidation on the publisher.db store.
+ *
+ * Both new modes work under FATAL_FIXTURE_DIR, which the parent removes once
+ * the child has exited: Windows holds DuckDB's files past a close, and an
+ * abandoned instance holds them by design.
  */
 import { DuckDBInstance } from "@duckdb/node-api";
 import type { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
-import {
-   existsSync,
-   mkdirSync,
-   mkdtempSync,
-   realpathSync,
-   rmSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { livenessFault } from "../liveness";
@@ -232,18 +230,22 @@ const triggerSQL = (kind: ServingKind, parquet: string): string =>
       ? "SELECT * FROM lake.t"
       : `SELECT * FROM read_parquet('${sqlPath(parquet)}', ${ENCRYPTION}) WHERE id > 1`;
 
-/** The committed rows, read from the data the trigger reads. */
-const rowsSQL = (kind: ServingKind, parquet: string): string =>
+/** The committed rows: in the DuckLake, or in the connection's own file database. */
+const rowsSQL = (kind: ServingKind): string =>
    kind === "lake"
       ? "SELECT id FROM lake.t ORDER BY id"
-      : `SELECT id FROM read_parquet('${sqlPath(parquet)}', ${ENCRYPTION}) ORDER BY id`;
+      : "SELECT id FROM kept ORDER BY id";
 
-/** Run the trigger until it raises: it fires on a read after the cache is warm, so within a few tries. */
+/**
+ * Run the trigger until it raises: it fires on a read after the cache is warm,
+ * so within a few tries. Null when it never does (DuckDB fixed it), which the
+ * parent's assertions report, rather than a child that exits 1.
+ */
 async function fire(
    connection: MalloyDuckDBConnection,
    sql: string,
    txn: boolean,
-): Promise<Error> {
+): Promise<Error | null> {
    if (txn) {
       // Publisher's own BEGIN…COMMIT script, as database_build_strategy.ts runs a swap.
       const script = `BEGIN TRANSACTION; ${sql}; ${sql}; ${sql}; COMMIT`;
@@ -252,7 +254,7 @@ async function fire(
       } catch (error) {
          return error as Error;
       }
-      throw new Error("The trigger did not raise inside the transaction");
+      return null;
    }
    for (let attempt = 0; attempt < 3; attempt++) {
       try {
@@ -261,12 +263,16 @@ async function fire(
          return error as Error;
       }
    }
-   throw new Error("The trigger did not raise");
+   return null;
 }
+
+/** A directory under the parent's FATAL_FIXTURE_DIR, which the parent removes. */
+const scratchDir = (prefix: string): string =>
+   mkdtempSync(join(process.env.FATAL_FIXTURE_DIR ?? tmpdir(), prefix));
 
 /** An environment with one `duckdb` connection `c` whose setupSQL arms the trigger's cache, and the data it reads. */
 async function servingEnvironment(kind: ServingKind) {
-   const dir = realpathSync(mkdtempSync(join(tmpdir(), "fatal-serving-")));
+   const dir = scratchDir("serving-");
    const data = join(dir, "data");
    mkdirSync(data);
    const parquet = join(dir, "enc.parquet");
@@ -294,25 +300,23 @@ async function servingEnvironment(kind: ServingKind) {
       ) as Promise<MalloyDuckDBConnection>;
    const first = await lookup();
    await first.runSQL("SELECT 1");
-   if (kind === "lake") {
-      // Past the caller gate, which refuses DDL on a configured instance.
-      const raw = (sql: string) =>
-         (
-            first as unknown as { runRawSQL(sql: string): Promise<unknown> }
-         ).runRawSQL(sql);
-      await raw("CREATE TABLE IF NOT EXISTS lake.t(id INTEGER)");
-      await raw("INSERT INTO lake.t VALUES (1), (2), (3)");
-   }
-   return { environment, lookup, first, parquet, dir };
+   // Past the caller gate, which refuses DDL on a configured instance.
+   const raw = (sql: string) =>
+      (
+         first as unknown as { runRawSQL(sql: string): Promise<unknown> }
+      ).runRawSQL(sql);
+   const table = kind === "lake" ? "lake.t" : "kept";
+   await raw(`CREATE TABLE IF NOT EXISTS ${table}(id INTEGER)`);
+   await raw(`INSERT INTO ${table} VALUES (1), (2), (3)`);
+   return { environment, lookup, first, parquet };
 }
 
 /** The ids the committed data holds, read on `connection`. */
 async function committedIds(
    connection: MalloyDuckDBConnection,
    kind: ServingKind,
-   parquet: string,
 ): Promise<number[]> {
-   const { rows } = await connection.runSQL(rowsSQL(kind, parquet));
+   const { rows } = await connection.runSQL(rowsSQL(kind));
    return rows.map((row) => Number((row as { id: unknown }).id));
 }
 
@@ -337,7 +341,7 @@ async function serving(kind: ServingKind, txn: boolean, rounds: number) {
       const { lookup, parquet } = current;
       const error = await fire(connection, triggerSQL(kind, parquet), txn);
       const result: Record<string, unknown> = {
-         error: message(error),
+         error: error && message(error),
          invalidated: isInvalidatedDuckDBConnection(connection),
       };
       if (txn) {
@@ -350,7 +354,7 @@ async function serving(kind: ServingKind, txn: boolean, rounds: number) {
          if (rounds === 1) {
             const fresh = await lookup();
             result.freshWrapper = fresh !== connection;
-            result.refusal = await committedIds(fresh, kind, parquet).then(
+            result.refusal = await committedIds(fresh, kind).then(
                () => null,
                (e: Error) => e.name,
             );
@@ -360,7 +364,7 @@ async function serving(kind: ServingKind, txn: boolean, rounds: number) {
          const fresh = await lookup();
          result.freshWrapper = fresh !== connection;
          result.freshInvalidated = isInvalidatedDuckDBConnection(fresh);
-         result.rows = await committedIds(fresh, kind, parquet);
+         result.rows = await committedIds(fresh, kind);
          result.abandoned = abandonedDuckDBInstanceCount();
          result.livenessFault = livenessFault();
          connection = fresh;
@@ -370,19 +374,16 @@ async function serving(kind: ServingKind, txn: boolean, rounds: number) {
    for (const environment of environments) {
       await environment.releaseConnections();
    }
-   // With a transaction the files stay for the OS: the abandoned instance still holds them.
-   if (!txn) rmSync(current.dir, { recursive: true, force: true });
    return {
       rounds: out,
       abandoned: abandonedDuckDBInstanceCount(),
       livenessFault: livenessFault(),
-      released: true,
    };
 }
 
 /** The publisher.db store hit by the same invalidation: it reopens with its committed rows. */
 async function store() {
-   const dir = realpathSync(mkdtempSync(join(tmpdir(), "fatal-store-")));
+   const dir = scratchDir("store-");
    const parquet = join(dir, "enc.parquet");
    const db = new StoreConnection(join(dir, "publisher.db"));
    await db.initialize();
@@ -402,7 +403,6 @@ async function store() {
          (e) => e as Error,
       );
    }
-   if (!error) throw new Error("The trigger did not raise");
    const ids = async () =>
       (await db.all<{ id: number }>("SELECT id FROM kept ORDER BY id")).map(
          (row) => Number(row.id),
@@ -411,10 +411,9 @@ async function store() {
    await db.run("INSERT INTO kept VALUES (4)");
    const rowsAfterWrite = await ids();
    await db.close();
-   rmSync(dir, { recursive: true, force: true });
    return {
-      error: message(error),
-      cause: message(error.cause),
+      error: error ? message(error) : null,
+      cause: error?.cause ? message(error.cause) : null,
       rows,
       rowsAfterWrite,
       livenessFault: livenessFault(),
