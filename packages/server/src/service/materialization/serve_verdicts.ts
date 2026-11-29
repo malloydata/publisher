@@ -306,7 +306,7 @@ export class ServeVerdicts {
       try {
          return await this.withServePaths(verdicts);
       } catch (error) {
-         logger.warn("Could not preview the v1 cutover's serve paths", {
+         logger.warn("Could not preview the serve paths", {
             packageName: packageName(),
             code: errorCodeOf(error),
          });
@@ -733,11 +733,6 @@ export class ServeVerdicts {
             servePath: path.path,
             ...(path.reason !== undefined
                ? { servePathReason: path.reason }
-               : {}),
-            // Deprecated names of the same two fields, emitted for one release.
-            cutoverPath: path.path,
-            ...(path.reason !== undefined
-               ? { cutoverReason: path.reason }
                : {}),
          };
       });

@@ -513,9 +513,7 @@ Two positions carry a given that is refused even though the build leaves them ou
 the artifact, so neither is a leak; they are refused because the served copy has nothing that binds
 the given per caller in that position. Both are refused as `reads_given`, the one reason
 every route gives for a stored result that would read a given, and the detail says where the given
-sits ("the field 'x' reads a given", "the join 'g' has a given in its `on:` condition"). The older
-`dynamic_projection`, `dynamic_join` and `dynamic_joined_where` reasons are retained in the API, no
-longer produced.
+sits ("the field 'x' reads a given", "the join 'g' has a given in its `on:` condition").
 
 #### Per-user visibility through a joined grant table
 
@@ -1743,9 +1741,7 @@ In both lists `reason` is a code, never the failure's message (which could quote
 | `rollup_companion_blanking_failed` | That companion was not built because a `#@` line of the author's files could not be set aside.                                                                                                         |
 | `materialize_companion_failed`     | The generated `#(materialize)` companion did not plan or compile.                                                                                                                                      |
 | `persisted_view_companion_failed`  | The persisted-view companion did not plan or compile.                                                                                                                                                  |
-| `v1_build_companion_failed`        | Retained, no longer produced: Malloy core's walk planned `#@ persist` sources through a build copy of a file without `##! experimental.persistence`; `persist_companion_failed` replaced it.            |
 | `persist_companion_failed`         | Planning a model file's `#@ persist` sources failed, so none of the ones it declares were planned. The model's other legs (`#(materialize)`, views, rollups) and the package's other files still plan. |
-| `persist_annotation_unparseable`   | Retained in the API, no longer produced: a `#@` line that does not parse now fails the load (`persist-unparseable`), so no plan is derived to list the source in.                                      |
 
 So: retire an anchor whose source is absent from `sources` and `refusedSources` only when no `omittedSources` entry names the source and no `omittedFiles` entry names the file it is declared in. A plan from a Publisher that predates the fields carries neither; read their absence as "completeness unknown", not as empty. Both fields are on every surface that returns a build plan, `[]` when nothing was lost: `GET …/packages/{pkg}/build-plan`, the dry run (`POST …/packages?dryRun=true`) and the deprecated `Package.buildPlan`. A plan that could not be derived at all (a model that does not compile, an import cycle) still answers 409 `BUILD_PLAN_UNAVAILABLE` rather than a partial plan. A failure while planning one model file is contained to the leg that failed (the `#(materialize)` companion, persisted views and queries, rollups, or the `#@ persist` sources): that leg's sources in that file are reported here, and every other leg and file still plans. When the `#(materialize)` leg fails, the file's views and rollups are reported too, since they read its stored tables. A source in another file built over one the failed leg would have stored (a `#(materialize)` extension, a chained `#@ persist`) is refused `upstream_table_unusable`, never built over a table no build writes, and a `#@ persist` source whose declaring file's leg failed stays omitted even where another file imports it. An invalid annotation the failed leg read still fails the load.
 

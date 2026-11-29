@@ -5671,18 +5671,6 @@ components:
             names one. With a `served_copy` `servePath`: `through_base` (an
             extension of a re-rooted source, left as written, which reads that
             source's table by name). An open string.
-        cutoverPath:
-          type: string
-          deprecated: true
-          description: >-
-            Deprecated: the same value as `servePath`, under its old name.
-            Emitted beside it for this release only.
-        cutoverReason:
-          type: string
-          deprecated: true
-          description: >-
-            Deprecated: the same value as `servePathReason`, under its old
-            name. Emitted beside it for this release only.
         views:
           type: array
           description: >-
@@ -9614,9 +9602,6 @@ components:
         - COUNT_SEMANTICS
         - STALE
         - READ_FAILED
-        - WARNED
-        - CONTRACT
-        - RUN_FAILED
       description: >-
         Why a table could not answer a query. `NOT_BUILT`, it is not bound to
         this package yet; `NOT_SERVED`, either its serve verdict is `live`,
@@ -9655,11 +9640,8 @@ components:
         destination holds, or a destination catalog missing on the worker).
 
 
-        Retained, no longer produced (shipped in 0.14.0): `WARNED`, now
-        `NOT_SERVED` (or `OPTED_OUT` for `#@ -persist`); `CONTRACT`, now
-        `ROW_LEVEL_GATE`; `RUN_FAILED`, now `READ_FAILED`. A closed list to
-        which codes may be added, so a client treats an unknown one as a
-        skip it cannot explain.
+        A closed list to which codes may be added, so a client treats an
+        unknown one as a skip it cannot explain.
 
     LogMessage:
       type: object
@@ -11788,17 +11770,10 @@ components:
             set aside); `materialize_companion_failed` (the generated
             `#(materialize)` companion did not plan or compile);
             `persisted_view_companion_failed` (the persisted-view companion
-            did not plan or compile); `v1_build_companion_failed` (the build
-            copy of a model file without
-            `##! experimental.persistence` did not compile, so none of its
-            `#@ persist` sources were planned);
-            `persist_companion_failed` (planning a model file's `#@ persist`
-            sources failed, so none of the ones it declares were planned; the
-            file's other legs and the package's other files still plan);
-            `persist_annotation_unparseable` is retained and no longer
-            produced: a `#@` line that does not parse is an invalid annotation
-            (`persist-unparseable`), which fails the publish and the load, so
-            no served plan carries it.
+            did not plan or compile); `persist_companion_failed` (planning a
+            model file's `#@ persist` sources failed, so none of the ones it
+            declares were planned; the file's other legs and the package's
+            other files still plan).
 
     OmittedFile:
       type: object
@@ -11894,9 +11869,6 @@ components:
               free_parameter,
               given,
               given_in_persisted_query,
-              dynamic_projection,
-              dynamic_join,
-              dynamic_joined_where,
               inherited_where_with_given,
               partition_without_storage,
               partition_column_unknown,
@@ -12085,11 +12057,7 @@ components:
             `preaggregate_over_dynamic_source` (shipped in 0.14.0: a rollup
             over a caller-scoped source, now `reads_given`,
             `given_where_over_unstored_field` or `inherited_where_with_given`,
-            as every mechanism names the same case), `dynamic_projection`,
-            `dynamic_join` and `dynamic_joined_where` (a `storage=`
-            `#@ persist` source's given in a field it declares, in a join's
-            `on:` condition, or in a source it joins; now `reads_given`,
-            whose `message` still names the position), `not_duckdb_portable` (a `storage=` table no
+            as every mechanism names the same case), `not_duckdb_portable` (a `storage=` table no
             column of which Malloy can type is now built, and its source is
             answered live), the three `partition_*` reasons (`partition=` is a
             retired key, which fails the publish and the load as

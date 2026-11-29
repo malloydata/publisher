@@ -153,7 +153,7 @@ source: daily is orders -> {
       }
    });
 
-   it("reports a chosen table whose read failed as RUN_FAILED, answered live", async () => {
+   it("reports a chosen table whose read failed as READ_FAILED, answered live", async () => {
       const missing = "lake.no_such_table";
       fixture.setBindings(
          fixture.bindings.map((b) => ({

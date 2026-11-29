@@ -576,9 +576,6 @@ describe("the routing and bind label vocabularies", () => {
          "COUNT_SEMANTICS",
          "STALE",
          "READ_FAILED",
-         "WARNED",
-         "CONTRACT",
-         "RUN_FAILED",
       ]);
    });
 

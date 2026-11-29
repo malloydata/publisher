@@ -190,10 +190,6 @@ export const ROUTE_REASONS = [
    "COUNT_SEMANTICS",
    "STALE",
    "READ_FAILED",
-   // Retained SkipReasons, no longer produced: listed so the enum stays covered.
-   "WARNED",
-   "CONTRACT",
-   "RUN_FAILED",
 ] as const satisfies readonly ("NONE" | SkipReason)[];
 export type RouteReason = (typeof ROUTE_REASONS)[number];
 // Every public SkipReason is a route reason (the array above lists no other).
