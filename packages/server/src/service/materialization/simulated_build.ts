@@ -157,7 +157,7 @@ export class SimulationCache {
 
    /**
     * A value kept under `key`, made by `make` when it is not kept yet; one
-    * `keep` refuses (a read that failed or ran out of time) is made again
+    * `keep` refuses (a read that failed, or never started) is made again
     * next time.
     */
    async memo<T>(
@@ -370,24 +370,27 @@ function columnNames(fields: readonly unknown[]): {
 
 /**
  * One bounded read of a table's metadata: its answer, or undefined when it
- * failed or ran out of time, noted.
+ * failed or ran out of time, noted. `retry` is set when the read is worth
+ * asking again on the next save: it failed, or the budget was spent before
+ * it started. A read that started and ran out of time does not set it: the
+ * same read would run out again, so it stays unread until a reload.
  */
 async function noted<T>(
    budget: ReadBudget,
    note: () => (code: string) => void,
    read: (signal: AbortSignal) => Promise<T>,
-   failed: { any: boolean },
+   retry: { any: boolean },
 ): Promise<T | undefined> {
    try {
       const bounded = await budget.run(read);
       if ("timedOut" in bounded) {
-         failed.any = true;
+         if (!bounded.started) retry.any = true;
          note()(TIMED_OUT);
          return undefined;
       }
       return bounded.value;
    } catch (err) {
-      failed.any = true;
+      retry.any = true;
       note()(errorCodeOf(err));
       return undefined;
    }
@@ -412,9 +415,12 @@ async function tableReads(
    let natives: ReadonlyMap<string, string> | undefined;
    let live: ReadonlyMap<string, Collation> | undefined;
    let identities: ReadonlyMap<string, string | null> | undefined;
-   // A read that failed or ran out of time is not kept: a later save reads
-   // it again, so each save makes progress through a large package.
-   const failed = { any: false };
+   // A read that failed, or never started because the budget was spent, is
+   // not kept: a later save reads it again, so each save makes progress
+   // through a large package. One that started and ran out of time is kept
+   // unread until a reload: asking again would issue the same slow read on
+   // every save (and, where the driver ignores the abort, stack them).
+   const retry = { any: false };
    if (connection) {
       const name = planned.source.connectionName;
       // A describe is one catalog statement, a collation read one `WHERE
@@ -424,7 +430,7 @@ async function tableReads(
          context.budget,
          noteOf("describe"),
          () => describedFields(connection, name, readSQL),
-         failed,
+         retry,
       );
       const names = columnNames(fields ?? declaredFields(planned.source));
       if (fields) {
@@ -433,7 +439,7 @@ async function tableReads(
             noteOf("describe"),
             (signal) =>
                describedNativeTypes(connection, readSQL, names.all, signal),
-            failed,
+            retry,
          );
       }
       if (planned.tier === "database") {
@@ -447,14 +453,14 @@ async function tableReads(
                   names.strings,
                   signal,
                ),
-            failed,
+            retry,
          );
       }
       live = await noted(
          context.budget,
          noteOf("collations"),
          () => liveCollationsOf(connection, readSQL)(names.strings),
-         failed,
+         retry,
       );
    }
    const read: CachedRead = {
@@ -464,7 +470,7 @@ async function tableReads(
       ...(natives ? { natives } : {}),
       ...(identities ? { identities } : {}),
    };
-   if (!failed.any) context.cache.keep(planned.address, read);
+   if (!retry.any) context.cache.keep(planned.address, read);
    return read;
 }
 

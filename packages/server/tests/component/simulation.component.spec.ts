@@ -31,6 +31,7 @@ import { parsePackageName } from "../../src/service/identity";
 import { QueryPrivileges } from "../../src/service/model_query_request";
 import type { SimulationCache } from "../../src/service/materialization";
 import { readOneTable } from "../../src/service/materialization/run/database_column_read";
+import { ReadBudget } from "../../src/service/materialization/simulation_facts";
 import type { Package } from "../../src/service/package";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../src/storage/duckdb/DuckDBRepository";
@@ -563,6 +564,103 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
          const read = mz(again).find((t) => t.sourceName === "typed")!;
          expect(read.method).toBe("described");
          expect(again.materialization().simulatedBuild()!.notes).toEqual([]);
+      });
+
+      it("keeps a read that started and ran out of time unread until reload_package; asks again one that never started", async () => {
+         const p = await pkg();
+         const caches = (
+            env as unknown as {
+               simulationCaches: Map<string, SimulationCache>;
+            }
+         ).simulationCaches;
+         caches.get("pkg")!.clear();
+         const target = (warehouse === DUCKDB
+            ? MalloyDuckDBConnection.prototype
+            : await p
+                 .getMalloyConfig()
+                 .connections.lookupConnection("warehouse")) as unknown as {
+            runSQL: (sql: string, options?: unknown) => Promise<unknown>;
+         };
+         const runSQL = target.runSQL;
+         const NATIVE = /^DESCRIBE SELECT|pg_typeof\(/;
+         // The native-type read runs out of time, as `started` says; every
+         // other read answers. Each native read made is counted.
+         let started = true;
+         let natives = 0;
+         const slow = new Error("slow");
+         const reads = spyOn(target, "runSQL").mockImplementation(
+            async function (this: unknown, sql: string, options?: unknown) {
+               if (NATIVE.test(sql)) {
+                  natives++;
+                  throw slow;
+               }
+               return runSQL.call(this, sql, options);
+            },
+         );
+         const run = ReadBudget.prototype.run;
+         const budget = spyOn(ReadBudget.prototype, "run").mockImplementation(
+            async function (
+               this: ReadBudget,
+               read: (signal: AbortSignal) => Promise<unknown>,
+            ) {
+               try {
+                  return await run.call(this, read);
+               } catch (err) {
+                  if (err !== slow) throw err;
+                  return { timedOut: true as const, started };
+               }
+            } as typeof run,
+         );
+         const typedOf = (q: Package) =>
+            mz(q).find((t) => t.sourceName === "typed")!;
+         try {
+            const timedOut = await env.getPackage(
+               parsePackageName("pkg"),
+               true,
+            );
+            expect(typedOf(timedOut).method).toBe("declared");
+            expect(natives).toBeGreaterThan(0);
+            // Kept: the next save asks no native read again, still declared.
+            natives = 0;
+            const kept = await env.getPackage(parsePackageName("pkg"), true);
+            expect(natives).toBe(0);
+            expect(typedOf(kept).method).toBe("declared");
+            reads.mockRestore();
+            // reload_package clears it: read again, and now described.
+            const reloaded = await env.getPackage(
+               parsePackageName("pkg"),
+               true,
+               {
+                  refreshSchemas: true,
+               },
+            );
+            expect(typedOf(reloaded).method).toBe("described");
+            // A read that never started (the budget spent) is asked again on
+            // the next save.
+            caches.get("pkg")!.clear();
+            started = false;
+            spyOn(target, "runSQL").mockImplementation(async function (
+               this: unknown,
+               sql: string,
+               options?: unknown,
+            ) {
+               if (NATIVE.test(sql)) throw slow;
+               return runSQL.call(this, sql, options);
+            });
+            const spent = await env.getPackage(parsePackageName("pkg"), true);
+            expect(typedOf(spent).method).toBe("declared");
+            (
+               target.runSQL as unknown as { mockRestore: () => void }
+            ).mockRestore();
+            const retried = await env.getPackage(parsePackageName("pkg"), true);
+            expect(typedOf(retried).method).toBe("described");
+         } finally {
+            budget.mockRestore();
+            const left = target.runSQL as unknown as {
+               mockRestore?: () => void;
+            };
+            left.mockRestore?.();
+         }
       });
 
       it("writes nothing: no table, no run record, no ledger row", async () => {

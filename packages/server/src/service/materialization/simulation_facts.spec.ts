@@ -253,7 +253,7 @@ describe("a simulation's reads", () => {
          await budget.run(async () => {
             ran = true;
          }),
-      ).toEqual({ timedOut: true });
+      ).toEqual({ timedOut: true, started: false });
       expect(ran).toBe(false);
    });
 
@@ -327,5 +327,71 @@ describe("a key count that did not run", () => {
       // Now kept.
       await predictKeys({ ...TABLE, tier: "database" }, plan, context(cache));
       expect(calls).toBe(2);
+   });
+});
+
+describe("a key count that ran out of time", () => {
+   it("is kept unread once it started: the next simulation does not count it again", async () => {
+      let calls = 0;
+      const plan = runPlan(
+         {
+            dialectName: "duckdb",
+            runSQL: () => {
+               calls++;
+               return new Promise(() => {});
+            },
+         },
+         { rollup: { keyCheck: { keyColumn: "region", sql: "SELECT 1" } } },
+      );
+      const cache = new SimulationCache();
+      const timed = () => ({
+         ...context(cache),
+         budget: new ReadBudget(60_000, 20),
+      });
+      const first = await predictKeys(
+         { ...TABLE, tier: "database" },
+         plan,
+         timed(),
+      );
+      expect(first).toEqual([{ contractKey: "rollup:region", unread: true }]);
+      const second = await predictKeys(
+         { ...TABLE, tier: "database" },
+         plan,
+         timed(),
+      );
+      expect(second).toEqual([{ contractKey: "rollup:region", unread: true }]);
+      expect(calls).toBe(1);
+      // An explicit reload (reload_package) clears it: counted again.
+      cache.clear();
+      await predictKeys({ ...TABLE, tier: "database" }, plan, timed());
+      expect(calls).toBe(2);
+   });
+
+   it("is asked again when it never started, the budget already spent", async () => {
+      let calls = 0;
+      const plan = runPlan(
+         {
+            dialectName: "duckdb",
+            runSQL: async () => {
+               calls++;
+               return { rows: [{ found: 0 }], totalRows: 1 };
+            },
+         },
+         { rollup: { keyCheck: { keyColumn: "region", sql: "SELECT 1" } } },
+      );
+      const cache = new SimulationCache();
+      const spent = await predictKeys({ ...TABLE, tier: "database" }, plan, {
+         ...context(cache),
+         budget: new ReadBudget(0, 15_000),
+      });
+      expect(spent).toEqual([{ contractKey: "rollup:region", unread: true }]);
+      expect(calls).toBe(0);
+      const next = await predictKeys(
+         { ...TABLE, tier: "database" },
+         plan,
+         context(cache),
+      );
+      expect(next[0]?.check).toEqual({ unique: true, level: "rollup" });
+      expect(calls).toBe(1);
    });
 });

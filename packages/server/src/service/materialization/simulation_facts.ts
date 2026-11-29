@@ -101,15 +101,23 @@ type Note = (note: SimulationNote) => void;
 /** A read that ran out of time: its fact is not knowable locally. */
 export const TIMED_OUT = "timed_out";
 
-/** A bounded read's answer, or that it ran out of time. */
-type Bounded<T> = { value: T } | { timedOut: true };
+/**
+ * A bounded read's answer, or that it ran out of time: `started` false when
+ * the budget was spent before it began, so nothing reached the warehouse.
+ */
+type Bounded<T> = { value: T } | { timedOut: true; started: boolean };
 
 /**
  * The time a simulation's warehouse reads may take: each read at most
  * `perReadMs`, all of them together at most `totalMs`, so a reload (which
  * reads every table again) never holds a package load past the budget. A
- * read past its time is aborted where its driver takes a signal, and answers
- * `timedOut`, never an error.
+ * read past its time is aborted where its driver takes a signal (abandoned,
+ * still running, where it does not), and answers `timedOut`, never an error.
+ *
+ * What its caller keeps: a read that started and ran out of time is kept as
+ * unread until an explicit reload, since asking again on every save would
+ * issue the same too-slow scan each time (and stack them where the driver
+ * ignores the signal); a read that never started, or failed, is asked again.
  */
 export class ReadBudget {
    private readonly deadline: number;
@@ -125,13 +133,13 @@ export class ReadBudget {
       read: (signal: AbortSignal) => Promise<T>,
    ): Promise<Bounded<T>> {
       const left = Math.min(this.perReadMs, this.deadline - Date.now());
-      if (left <= 0) return { timedOut: true };
+      if (left <= 0) return { timedOut: true, started: false };
       const abort = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<Bounded<T>>((resolve) => {
          timer = setTimeout(() => {
             abort.abort();
-            resolve({ timedOut: true });
+            resolve({ timedOut: true, started: true });
          }, left);
          (timer as { unref?: () => void }).unref?.();
       });
@@ -312,13 +320,17 @@ function numberIn(row: Record<string, unknown>, column: string): number {
    return n;
 }
 
-/** What one key prediction counted, or why it did not. */
+/**
+ * What one key prediction counted, or why it did not: `timed_out` when the
+ * count started and ran out of time (kept: asking again issues the same slow
+ * scan), `unread` when it never started or failed (asked again next time).
+ */
 async function countKey(
    check: PlannedKeyCheck,
    connection: MalloyConnection,
    budget: ReadBudget,
    failed: (code: string) => void,
-): Promise<KeyCount | "unread"> {
+): Promise<KeyCount | typeof TIMED_OUT | "unread"> {
    try {
       const bounded = await budget.run((abortSignal) =>
          connection.runSQL(countSQL(check, connection.dialectName), {
@@ -327,7 +339,7 @@ async function countKey(
       );
       if ("timedOut" in bounded) {
          failed(TIMED_OUT);
-         return "unread";
+         return bounded.started ? TIMED_OUT : "unread";
       }
       const result = bounded.value;
       const row = (result.rows[0] ?? {}) as Record<string, unknown>;
@@ -376,11 +388,12 @@ export async function predictKeys(
                   code,
                }),
             ),
-         // A count that did not run is asked again next time.
+         // A count that never started or failed is asked again next time;
+         // one that ran out of time is kept, unread, until a reload.
          (counted) => counted !== "unread",
       );
       out.push(
-         counted === "unread"
+         counted === "unread" || counted === TIMED_OUT
             ? { contractKey: check.contractKey, unread: true }
             : {
                  contractKey: check.contractKey,
@@ -434,7 +447,7 @@ async function baseTableStats(
                      sourceName: table.sourceName,
                      code: TIMED_OUT,
                   });
-                  return undefined;
+                  return bounded.started ? TIMED_OUT : undefined;
                }
                return bounded.value;
             } catch (err) {
@@ -446,8 +459,14 @@ async function baseTableStats(
                return undefined;
             }
          },
-         (read) => read !== undefined,
+         // Kept: an answer, or a read that started and ran out of time (the
+         // same count would run out again). Read again next time: one that
+         // never started or failed.
+         (kept) => kept !== undefined,
       );
+      if (stats === TIMED_OUT) {
+         return `reading the stats of ${read.table} ran out of time`;
+      }
       if (!stats) return `the stats of ${read.table} could not be read`;
       if (stats.status !== "answered") {
          return stats.reason ?? `the stats of ${read.table} are not answered`;
