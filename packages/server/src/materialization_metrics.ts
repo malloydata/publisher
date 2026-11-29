@@ -410,7 +410,8 @@ const notRerootedCounter = lazyCounter(
       "re-root on their table, with no served-copy-not-served reason to say " +
       "why (serve verdict reason `not_rerooted`). A Publisher defect, not an " +
       "author mistake: queries on the source are answered live. Once per " +
-      "source per served-copy compile. Label: tier ('database'|'storage').",
+      "source per compile of a served copy that leaves it. Label: tier " +
+      "('database'|'storage').",
 );
 const dropTablesCounter = lazyCounter(
    "publisher_materialization_drop_tables_total",
@@ -963,7 +964,8 @@ export function recordUpstreamReadUnchecked(build: "chained" | "rollup"): void {
 
 /**
  * Record a bound source the served copy left unserved for no named reason
- * (see {@link notRerootedCounter}). Once per source per served-copy compile.
+ * (see {@link notRerootedCounter}). Once per source per compile of a copy
+ * that leaves it.
  */
 export function recordNotRerooted(tier: BuildTier): void {
    notRerootedCounter().add(1, { tier });

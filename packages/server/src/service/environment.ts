@@ -6143,27 +6143,22 @@ function servingVerdicts(pkg: Package | undefined): {
    materializationSummary?: ApiPackageServingState["materializationSummary"];
 } {
    if (!pkg) return {};
-   let verdicts: ReturnType<PackageMaterialization["serveVerdicts"]> = [];
    try {
-      verdicts = pkg.materialization().serveVerdicts();
+      const mz = pkg.materialization();
+      // One verdict pass, read by both.
+      const verdicts = mz.serveVerdicts();
+      const summary = mz.servingSummary(verdicts);
+      return {
+         ...(verdicts.length > 0 && { serveVerdicts: verdicts }),
+         ...(summary && { materializationSummary: summary }),
+      };
    } catch (error) {
       logger.warn("Could not compute serve verdicts", {
-         error: error instanceof Error ? error.message : String(error),
-      });
-   }
-   let summary: ApiPackageServingState["materializationSummary"];
-   try {
-      summary = pkg.materialization().materializationSummary();
-   } catch (error) {
-      logger.warn("Could not compute the materialization summary", {
          packageName: pkg.getPackageName(),
          code: errorCodeOf(error),
       });
+      return {};
    }
-   return {
-      ...(verdicts.length > 0 && { serveVerdicts: verdicts }),
-      ...(summary && { materializationSummary: summary }),
-   };
 }
 
 /**

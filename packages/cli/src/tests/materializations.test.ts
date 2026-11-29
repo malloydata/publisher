@@ -222,8 +222,7 @@ describe("Materialization Commands", () => {
         tier: "database",
         state: "built",
         serves: "live",
-        reason: "inherited_gate",
-        fixes: ["Move the gate onto the source itself."],
+        reason: "served_copy",
       },
     ]);
     const code = await materializationCommands.materialize(
@@ -235,7 +234,56 @@ describe("Materialization Commands", () => {
     expect(code).toBe(materializationCommands.BUILT_NOT_SERVED_EXIT_CODE);
   });
 
-  test("materialize with wait exits 0 against a server that reports no summary", async () => {
+  const live = (name: string, reason: string, sourceEntityId?: string) => ({
+    name,
+    kind: "persist",
+    tier: "database",
+    state: "built",
+    serves: "live",
+    reason,
+    ...(sourceEntityId && { sourceEntityId }),
+  });
+
+  test("builtButNotServed leaves out an item live by design", () => {
+    expect(
+      materializationCommands.builtButNotServed(
+        [live("orders", "unreachable"), live("gated", "row_level_gate")],
+        {},
+      ),
+    ).toEqual([]);
+  });
+
+  test("builtButNotServed judges only what the run's manifest names", () => {
+    const run = {
+      manifest: { entries: { e1: {}, e2: { error: "boom" } } },
+    };
+    expect(
+      materializationCommands
+        .builtButNotServed(
+          [
+            live("ours", "served_copy", "e1"),
+            live("failed", "served_copy", "e2"),
+            live("earlier", "stale", "e9"),
+          ],
+          run,
+        )
+        .map((i) => i.name),
+    ).toEqual(["ours"]);
+  });
+
+  test("builtButNotServed narrows to the sources the run named", () => {
+    expect(
+      materializationCommands
+        .builtButNotServed(
+          [live("orders", "served_copy"), live("other", "served_copy")],
+          {},
+          ["orders"],
+        )
+        .map((i) => i.name),
+    ).toEqual(["orders"]);
+  });
+
+  test("materialize with wait exits 0 when the server reports no summary", async () => {
     const code = await materializationCommands.materialize(
       settledClient(undefined),
       "env",

@@ -438,7 +438,7 @@ program
   )
   .option(
     "--wait",
-    "Poll until the run settles, then print the package's materialization summary, one line per item; exit 0 when built and served, 2 when built but not served (its manifest did not load, or an item it built answers live), 1 when failed",
+    "Poll until the run settles, then print the package's materialization summary, one line per item; exit 0 when built and served, 2 when built but not served (its manifest did not load, or an item it built answers live for a reason that is not by design), 1 when failed",
   )
   .option(
     "--timeout <seconds>",

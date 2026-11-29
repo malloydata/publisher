@@ -124,6 +124,7 @@ const FACADE_SURFACE = [
    "repeatedJoinOneKeyWarnings",
    "reportIncompatible",
    "serveVerdicts",
+   "servingSummary",
    "servedCopyWarnings",
    "setDeploymentFacts",
    "setKeptTables",

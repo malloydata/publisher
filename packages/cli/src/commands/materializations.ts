@@ -23,9 +23,9 @@ const SUCCESS_STATUSES = ["MANIFEST_FILE_READY"];
 /**
  * The exit code of `--wait` for a run that built but is not served: its
  * manifest did not load into the package (`metadata.autoLoad: "failed"`), or
- * an item it built answers live (the package's materialization summary says
- * `state: built`, `serves: live`). Not 0, since queries are not answered from
- * those tables, and not 1, which is a failed build.
+ * an item the run's manifest names answers live for a reason that is not by
+ * design ({@link builtButNotServed}). Not 0, since queries are not answered
+ * from those tables, and not 1, which is a failed build.
  */
 export const BUILT_NOT_SERVED_EXIT_CODE = 2;
 
@@ -37,6 +37,7 @@ interface SummaryItem {
   name: string;
   kind: string;
   source?: string;
+  sourceEntityId?: string;
   tier: string;
   destination?: string;
   state: string;
@@ -77,9 +78,58 @@ export function summaryLines(items: readonly SummaryItem[]): string[] {
 }
 
 /**
+ * Live verdict reasons that are the author's design, not a failure to serve:
+ * nothing on the published surface reaches the source, or a row-level gate
+ * the table cannot keep sends its queries live. A built item answered live
+ * for one of these does not make a run "built but not served".
+ */
+const LIVE_BY_DESIGN = new Set([
+  "unreachable",
+  "row_level_gate",
+  "inherited_gate",
+]);
+
+/**
+ * The items this run built that answer live for a reason that is not by
+ * design: those the run's manifest names (by `sourceEntityId`), narrowed to
+ * `sourceNames` when the run named sources. An item the server's summary
+ * gives no `sourceEntityId` (an older server) is matched by `sourceNames`
+ * alone, or counted when the run named none.
+ */
+export function builtButNotServed(
+  items: readonly SummaryItem[],
+  run: { manifest?: { entries?: Record<string, { error?: unknown }> } | null },
+  sourceNames?: readonly string[],
+): SummaryItem[] {
+  const entries = run.manifest?.entries;
+  const built = entries
+    ? new Set(
+        Object.entries(entries)
+          .filter(([, e]) => !e?.error)
+          .map(([id]) => id),
+      )
+    : undefined;
+  const named =
+    sourceNames && sourceNames.length > 0 ? new Set(sourceNames) : undefined;
+  return items.filter(
+    (item) =>
+      item.state === "built" &&
+      item.serves === "live" &&
+      !LIVE_BY_DESIGN.has(item.reason ?? "") &&
+      (built === undefined ||
+        item.sourceEntityId === undefined ||
+        built.has(item.sourceEntityId)) &&
+      (named === undefined ||
+        named.has(item.name) ||
+        (item.source !== undefined && named.has(item.source))),
+  );
+}
+
+/**
  * The package's materialization summary as the server computes it, read off
- * its serving state; undefined (with a warning) when the server answers none,
- * as a server that predates it does.
+ * its serving state; undefined (with a warning) when the server answers none.
+ * A current server leaves it out only when the served copy materializes
+ * nothing; one that predates it still answers `serveVerdicts`.
  */
 async function readSummary(
   client: PublisherClient,
@@ -90,9 +140,13 @@ async function readSummary(
     const state = await client.getPackageStatus(environmentName, packageName);
     const items = state?.materializationSummary?.items;
     if (Array.isArray(items)) return items as SummaryItem[];
-    logWarning(
-      `No materialization summary for package ${packageName}: the server does not report one`,
-    );
+    if (Array.isArray(state?.serveVerdicts)) {
+      logWarning(
+        `No materialization summary for package ${packageName}: the server predates it`,
+      );
+      return undefined;
+    }
+    return [];
   } catch (error) {
     logWarning(
       `Could not read the materialization summary for package ${packageName}: ${
@@ -112,7 +166,7 @@ async function printSummary(
   const items = await readSummary(client, environmentName, packageName);
   if (items === undefined) return undefined;
   if (items.length === 0) {
-    logInfo(`Package ${packageName} materializes nothing.`);
+    logInfo(`Package ${packageName} materializes nothing it can name here.`);
     return items;
   }
   logOutput(`Materialization summary (${packageName}):`);
@@ -262,9 +316,12 @@ export async function materialize(
       );
       return BUILT_NOT_SERVED_EXIT_CODE;
     }
-    // Built and loaded, but an item it built answers live: the same exit.
-    const builtLive = (items ?? []).filter(
-      (item) => item.state === "built" && item.serves === "live",
+    // Built and loaded, but an item it built answers live for a reason that
+    // is not by design: the same exit.
+    const builtLive = builtButNotServed(
+      items ?? [],
+      current,
+      options.sourceNames,
     );
     if (builtLive.length > 0) {
       logWarning(

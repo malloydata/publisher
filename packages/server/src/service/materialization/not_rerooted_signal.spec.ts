@@ -5,11 +5,13 @@
  * A bound source a model's served copy holds and leaves as written with no
  * reason (`not_rerooted`) is a Publisher defect: the verdict names it, a
  * counter counts it and one WARN log says so, once per source per compile of
- * the served copies, however often a status poll reads the verdicts.
+ * the copies that leave it, however often a status poll reads the verdicts.
  *
  * No author's model produces it, so the served copy's answer is stubbed to
- * re-root nothing while naming no problem, on a real package bound to a real
- * table.
+ * re-root nothing while naming no problem, on a real package bound to real
+ * tables. And a bind's commit, which compiles the copies over the new tables
+ * before it swaps them in, never reads as one: mid-commit the verdicts judge
+ * the tables queries read, by the copies compiled over them.
  */
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs/promises";
@@ -28,6 +30,7 @@ import { Environment } from "../environment";
 import { parsePackageName } from "../identity";
 import { Model } from "../model";
 import type { Package } from "../package";
+import type { FreshnessManifest } from "./domain/types";
 
 const MODEL = `##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS a")
@@ -37,16 +40,25 @@ source: summary is base -> {
   group_by: a
   aggregate: n is count()
 }
+
+#@ persist name="other"
+source: other is base -> {
+  group_by: a
+  aggregate: m is count()
+}
 `;
 
 const WARNING = /not re-rooted on its table, for no named reason/;
+const COUNTER = "publisher_materialization_not_rerooted_total";
 
 describe("not_rerooted, a defect signal", () => {
    let rootDir: string;
    let pkg: Package;
    let harness: MetricsHarness;
    let warn: sinon.SinonStub;
-   let rerooted: ReturnType<typeof spyOn>;
+   let stubs: { mockRestore(): void }[] = [];
+   /** The database entry of each named source, on its own table. */
+   let entries: (...names: string[]) => FreshnessManifest;
 
    beforeEach(async () => {
       rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "publisher-reroot-"));
@@ -57,34 +69,47 @@ describe("not_rerooted, a defect signal", () => {
          writePackageFiles(stagingPath, { "m.malloy": MODEL }),
       );
       pkg = await env.getPackage(parsePackageName("pkg"), false);
-      const id = Object.values(pkg.getBuildPlan()?.sources ?? {})[0]
-         ?.sourceEntityId as string;
       const duckdb = await pkg
          .getMalloyConfig()
          .connections.lookupConnection("duckdb");
-      await duckdb.runSQL(
-         "CREATE OR REPLACE TABLE summary_t AS SELECT 1 AS a, 1::BIGINT AS n",
-      );
-      const columns = [
-         { name: "a", type: "INTEGER" },
-         { name: "n", type: "BIGINT" },
-      ];
-      await pkg.reloadAllModels({
-         [id]: {
-            tableName: "summary_t",
+      const plan = Object.values(pkg.getBuildPlan()?.sources ?? {});
+      const tables: FreshnessManifest = {};
+      for (const [name, measure] of [
+         ["summary", "n"],
+         ["other", "m"],
+      ]) {
+         const id = plan.find((s) => s.name === name)!.sourceEntityId;
+         await duckdb.runSQL(
+            `CREATE OR REPLACE TABLE ${name}_t AS SELECT 1 AS a, 1::BIGINT AS ${measure}`,
+         );
+         const columns = [
+            { name: "a", type: "INTEGER" },
+            { name: measure, type: "BIGINT" },
+         ];
+         tables[id] = {
+            tableName: `${name}_t`,
             contract: contractFor(columns),
             connectionName: "duckdb",
             schema: columns,
-         },
-      });
-      await pkg.getModel("m.malloy")!.prepareServedCopy();
+         };
+      }
+      entries = (...names) =>
+         Object.fromEntries(
+            Object.entries(tables).filter(([, e]) =>
+               names.some((n) => e.tableName === `${n}_t`),
+            ),
+         );
+      await pkg
+         .materialization()
+         .bindCompiled({ database: entries("summary") });
       harness = await startMetricsHarness();
       resetMaterializationTelemetryForTesting();
       warn = sinon.stub(logger, "warn");
    });
 
    afterEach(async () => {
-      rerooted?.mockRestore();
+      for (const stub of stubs) stub.mockRestore();
+      stubs = [];
       warn.restore();
       resetMaterializationTelemetryForTesting();
       await harness.shutdown();
@@ -93,25 +118,27 @@ describe("not_rerooted, a defect signal", () => {
 
    const signals = () =>
       warn.getCalls().filter((c) => WARNING.test(String(c.args[0])));
+   const verdictOf = (name: string) =>
+      pkg
+         .materialization()
+         .serveVerdicts()
+         .find((v) => v.sourceName === name)!;
 
    it("is silent while the served copy reads the table", async () => {
-      const [verdict] = pkg.materialization().serveVerdicts();
-      expect(verdict.verdict).toBe("serves");
+      expect(verdictOf("summary").verdict).toBe("serves");
       expect(signals()).toHaveLength(0);
-      expect(
-         await harness.collectCounter(
-            "publisher_materialization_not_rerooted_total",
-         ),
-      ).toBe(0);
+      expect(await harness.collectCounter(COUNTER)).toBe(0);
    });
 
    it("names the reason, counts it and warns once per compile, however often the verdicts are read", async () => {
       // The copy compiled, re-rooted nothing, and named no problem.
-      rerooted = spyOn(Model.prototype, "servedCopySourceIDs").mockReturnValue(
-         new Set<string>(),
+      stubs.push(
+         spyOn(Model.prototype, "servedCopySourceIDs").mockReturnValue(
+            new Set<string>(),
+         ),
       );
       for (let i = 0; i < 3; i++) {
-         const [verdict] = pkg.materialization().serveVerdicts();
+         const verdict = verdictOf("summary");
          expect(verdict.verdict).toBe("live");
          expect(verdict.notServedIn).toEqual([
             { model: "m.malloy", reasons: ["not_rerooted"] },
@@ -126,11 +153,39 @@ describe("not_rerooted, a defect signal", () => {
          tier: "database",
          reason: "not_rerooted",
       });
-      expect(
-         await harness.collectCounter(
-            "publisher_materialization_not_rerooted_total",
-            { tier: "database" },
+      expect(await harness.collectCounter(COUNTER, { tier: "database" })).toBe(
+         1,
+      );
+   });
+
+   it("never reads a bind's commit as one: the new table awaits its copy's compile", async () => {
+      // Hold every model's compile over the new tables until released.
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let compiling!: () => void;
+      const started = new Promise<void>((resolve) => (compiling = resolve));
+      const original = Model.prototype.prepareServedCopyOver;
+      stubs.push(
+         spyOn(Model.prototype, "prepareServedCopyOver").mockImplementation(
+            async function (this: Model, snapshot) {
+               compiling();
+               await held;
+               return original.call(this, snapshot);
+            },
          ),
-      ).toBe(1);
+      );
+      const commit = pkg
+         .materialization()
+         .bindCompiled({ database: entries("summary", "other") });
+      await started;
+      // Mid-commit: the bound state has moved, the copies have not.
+      expect(verdictOf("summary").verdict).toBe("serves");
+      expect(verdictOf("other").verdict).toBe("awaiting_build");
+      expect(verdictOf("other").notServedIn).toBeUndefined();
+      release();
+      await commit;
+      expect(verdictOf("other").verdict).toBe("serves");
+      expect(signals()).toHaveLength(0);
+      expect(await harness.collectCounter(COUNTER)).toBe(0);
    });
 });

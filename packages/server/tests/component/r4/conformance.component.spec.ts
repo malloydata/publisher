@@ -415,10 +415,10 @@ for (const lake of LAKES) {
             // Conservation: every bound materialized source serves, or its
             // verdict names why; nothing falls through unnamed.
             it("every bound materialized source serves or names why not", () => {
-               if (loadError) return; // Each query's case fails on it.
+               expect(loadError).toBeUndefined();
                expect({
-                  bound: fixture?.unnamedVerdicts,
-                  cutover: cutover?.unnamedVerdicts,
+                  bound: fixture!.unnamedVerdicts,
+                  cutover: cutover!.unnamedVerdicts,
                }).toEqual({ bound: [], cutover: [] });
             });
 
