@@ -24,6 +24,7 @@
 import { isSourceDef, type ModelDef, type SourceDef } from "@malloydata/malloy";
 import { embeddedStructs } from "../../governance/ir/sql_embeds";
 import {
+   columnComputedThroughJoin,
    fieldJoinUsage,
    filterJoinReads,
    inferredExtendedSource,
@@ -256,6 +257,17 @@ export class SourceMap {
    fieldJoinsOf(sourceID: string): Map<string, FieldJoinReads | undefined> {
       const node = this.nodesById.get(sourceID);
       return node ? fieldJoinUsage(node.def) : new Map();
+   }
+
+   /**
+    * Whether column `name` of declaration `sourceID` holds a value a query
+    * upstream computed through a join (see {@link columnComputedThroughJoin}).
+    */
+   columnComputedThroughJoin(sourceID: string, name: string): boolean {
+      const node = this.nodesById.get(sourceID);
+      return node
+         ? columnComputedThroughJoin(node.def, name, this.modelDef)
+         : false;
    }
 
    /**

@@ -2411,8 +2411,8 @@ export class PackageMaterialization {
 
    /**
     * `gate-field-through-join-no-freshness`: a database table over a gated
-    * source, read past its gate, whose gate field is computed through a join,
-    * with no freshness window falling back to live
+    * source, read past its gate, whose gate field reads through a join the
+    * table bakes in, with no freshness window falling back to live
     * (`plan/gate_join_freshness.ts`). Memoized per plan: the status poll
     * reads it.
     */

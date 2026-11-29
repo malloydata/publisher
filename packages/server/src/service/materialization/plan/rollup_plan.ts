@@ -1833,8 +1833,7 @@ function reaggregateOf(leaf: AggregateLeaf | undefined): Reaggregate {
  * Whether field `id` of a source reads through a join (`joinUsage`, the
  * source map's `fieldJoinsOf`): a joined source's value, a nested one, or one
  * whose reach is unknown. The judgement of a gate field computed through a
- * join: a rollup's grain cannot keep it, and a stored table holds its value
- * as of its build ({@link gateFieldsReadThroughJoin}).
+ * join, which a rollup's grain cannot keep.
  */
 function fieldReadsThroughJoin(
    id: string,
@@ -1843,50 +1842,6 @@ function fieldReadsThroughJoin(
    if (!joinUsage.has(id)) return false;
    const usage = joinUsage.get(id);
    return usage === undefined || usage.nested || usage.joins.size > 0;
-}
-
-/**
- * The dimensions the row-level gates of declaration `sourceID` read that are
- * computed through a join ({@link fieldReadsThroughJoin}), walked as
- * {@link gateFieldNames} walks them; empty for an ungated source, and for a
- * gate the walk cannot read, which no table is read past.
- */
-export function gateFieldsReadThroughJoin(
-   map: SourceMap,
-   sourceID: string,
-): string[] {
-   const node = map.node(sourceID);
-   if (!node) return [];
-   const def = node.def as SourceLike;
-   const byName = new Map<string, FieldLike>();
-   for (const f of (def.fields ?? []) as FieldLike[]) {
-      const n = fieldNameOf(f);
-      if (n !== undefined) byName.set(n, f);
-   }
-   const joinUsage = map.fieldJoinsOf(sourceID);
-   let entries: ReturnType<typeof collectEntryPointGates>;
-   try {
-      entries = collectEntryPointGates(
-         def as unknown as SourceDef,
-         map.model() as ModelDef,
-         new Set(),
-         true,
-      );
-   } catch {
-      return [];
-   }
-   const through = new Set<string>();
-   for (const entry of entries) {
-      for (const expr of entry.exprs) {
-         for (const id of malloyIdentifiers(expr)) {
-            const f = byName.get(id);
-            if (f && isDimension(f) && fieldReadsThroughJoin(id, joinUsage)) {
-               through.add(id);
-            }
-         }
-      }
-   }
-   return [...through].sort(byCodepoint);
 }
 
 /**

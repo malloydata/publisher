@@ -290,7 +290,7 @@ its rows are read FROM; the gate itself keeps running live, on every query, exac
 above — a materialized entry point is not served frozen with respect to who may see what. What can go
 stale between rebuilds is the row DATA the gate filters on: a row whose access decision changed (say,
 it changed owner) keeps serving to its former owner until the source rebuilds. See
-[materialization.md](materialization.md#the-freshness-contract-for-a-gated-database-persist-source)
+[materialization.md](materialization.md#the-freshness-contract-for-a-gated-database-table)
 for the full contract and how to bound that staleness. The same bar admits the source on every tier:
 a `#@ persist` or a `#(materialize)`, database or
 `storage=`, whose own gate is a row filter, an `#(authorize)` lock (its own or one it inherits from a

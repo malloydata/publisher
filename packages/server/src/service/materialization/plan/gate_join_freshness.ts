@@ -2,12 +2,27 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A stored table read past a row-level gate whose field is computed through
- * a join: the table holds the joined value as of its build, so a change in
- * the joined source (an account moved to another org) reaches the gate only
- * when the table is rebuilt. A freshness window with a live fallback bounds
- * that: past the window the source is answered live. Without one the load
- * warns, and the package still loads.
+ * A stored table read past a row-level gate whose field reads through a join
+ * the table bakes in: the table holds the joined value as of its build, so a
+ * change in the joined source (a carrier moved to another region) reaches
+ * the gate only when the table is rebuilt. A freshness window with a live
+ * fallback bounds that: past the window the source is answered live.
+ * Without one the load warns, and the package still loads.
+ *
+ * A table bakes a join in two ways:
+ *
+ * - `inline=` on `#(materialize)`: an inlined join_one's fields, and the
+ *   dimensions that read one hop through it, are stored columns, and an
+ *   inlined join_many is stored as a pair table; the served copy answers the
+ *   join from them. A gate that reads such a join, by a dotted path
+ *   (`carriers.region`) or through a dimension (`region is carriers.region`,
+ *   or `r2 is upper(region)` over one), reads the stored value. A join the
+ *   table does not inline is read live at every query, so a gate through it
+ *   is never stale.
+ * - a query upstream: a column a query-shaped source computed through a join
+ *   (`q is f -> { select: region is carriers.region }`), on the table's
+ *   source or a source it extends, is the query's output as of the build.
+ *   This holds for a v1 `#@ persist` as for a `#(materialize)` table.
  *
  * Every database table plan admitted is judged
  * (`databaseSourceEligibility`): plan never builds a table over a gated
@@ -16,18 +31,19 @@
  * or query's table are left out: none is read past such a gate today.
  */
 
+import type { ModelDef, SourceDef } from "@malloydata/malloy";
 import type { components } from "../../../api";
+import { collectEntryPointGates } from "../../gate_classification";
+import { fieldNameReads } from "../../governance/ir/source_graph";
+import { malloyPaths } from "../../query_text";
 import type { DatabaseSourceEligibility } from "../domain/package_plan";
 import {
    isPersistedResultSourceID,
    type MaterializePlan,
 } from "../domain/table_plans";
 import type { BuildPlan } from "../domain/types";
-import type { SourceMap } from "../text/source_map";
-import {
-   declaredBaseFreshness,
-   gateFieldsReadThroughJoin,
-} from "./rollup_plan";
+import type { FieldJoinReads, SourceMap } from "../text/source_map";
+import { declaredBaseFreshness } from "./rollup_plan";
 
 type ApiPackageWarning = NonNullable<
    components["schemas"]["Package"]["warnings"]
@@ -37,32 +53,155 @@ type ApiPackageWarning = NonNullable<
 export const GATE_FIELD_THROUGH_JOIN_NO_FRESHNESS_CODE =
    "gate-field-through-join-no-freshness";
 
+interface GateField {
+   name?: unknown;
+   as?: unknown;
+   type?: unknown;
+   e?: unknown;
+   join?: unknown;
+   expressionType?: unknown;
+}
+
+const fieldNameOf = (f: GateField): string | undefined =>
+   typeof f.as === "string"
+      ? f.as
+      : typeof f.name === "string"
+        ? f.name
+        : undefined;
+
+const isJoinField = (f: GateField | undefined): boolean =>
+   f?.join === "one" || f?.join === "many" || f?.join === "cross";
+
+const isDimensionField = (f: GateField): boolean =>
+   !isJoinField(f) &&
+   f.type !== "turtle" &&
+   f.expressionType !== "aggregate" &&
+   f.expressionType !== "ungrouped_aggregate" &&
+   f.expressionType !== "analytic";
+
+/** One admitted database table: the author's source, and the joins it inlines. */
+interface AdmittedTable {
+   sourceID: string;
+   inline: readonly string[];
+}
+
 /**
- * The author's sourceIDs of the database tables plan admitted: a
- * `#(materialize)` table under the source it materializes, a v1
- * `#@ persist` source as itself. A rollup, a persisted view's or query's
- * table and a `storage=` table are left out.
+ * The database tables plan admitted: a `#(materialize)` table under the
+ * source it materializes, with its `inline=`; a v1 `#@ persist` source as
+ * itself, inlining nothing. A rollup, a persisted view's or query's table
+ * and a `storage=` table are left out.
  */
 function admittedDatabaseTables(
    eligibility: DatabaseSourceEligibility | undefined,
    plan: BuildPlan | null,
    materializePlans: Readonly<Record<string, MaterializePlan>>,
-): string[] {
-   const out: string[] = [];
+): AdmittedTable[] {
+   const out: AdmittedTable[] = [];
    for (const [id, source] of Object.entries(plan?.sources ?? {})) {
       if (source.preaggregate || isPersistedResultSourceID(id)) continue;
       if (source.annotationFields?.storage?.trim()) continue;
       if (!eligibility?.eligibleEntityIds.has(source.sourceEntityId)) continue;
-      out.push(materializePlans[id]?.sourceID ?? id);
+      const materialized = materializePlans[id];
+      out.push({
+         sourceID: materialized?.sourceID ?? id,
+         inline: materialized?.inline ?? [],
+      });
    }
    return out;
 }
 
 /**
- * One warning per database table read past a gate whose field is computed
- * through a join, with no freshness window falling back to live. `maps` are
- * the package's models, each with its source map; a source is judged in the
- * first model that declares it.
+ * The fields the row-level gates of declaration `sourceID` read through a
+ * join its table bakes in (see the file comment), walked as the governor
+ * walks the gates (`collectEntryPointGates`: own, inherited, a derivation's
+ * base): a dotted path through an inlined join under its path, a dimension
+ * under its name. `inline` is the table's `inline=`. Empty for an ungated
+ * source, and for a gate the walk cannot read, which no table is read past.
+ */
+export function gateFieldsBakedThroughJoin(
+   map: SourceMap,
+   sourceID: string,
+   inline: readonly string[],
+): string[] {
+   const node = map.node(sourceID);
+   if (!node) return [];
+   const def = node.def as { fields?: unknown[] };
+   let entries: ReturnType<typeof collectEntryPointGates>;
+   try {
+      entries = collectEntryPointGates(
+         def as unknown as SourceDef,
+         map.model() as ModelDef,
+         new Set(),
+         true,
+      );
+   } catch {
+      return [];
+   }
+   const byName = new Map<string, GateField>();
+   for (const f of (def.fields ?? []) as GateField[]) {
+      const n = fieldNameOf(f);
+      if (n !== undefined) byName.set(n, f);
+   }
+   const joinUsage = map.fieldJoinsOf(sourceID);
+   const inlined = inline.map((entry) => entry.split("."));
+   // A join path (`["items", "options"]`) the table stores: a prefix of an
+   // `inline=` entry.
+   const stored = (joins: readonly string[]): boolean =>
+      inlined.some(
+         (entry) =>
+            joins.length <= entry.length &&
+            joins.every((j, i) => j === entry[i]),
+      );
+   // A dimension that reads one hop through an inlined join is stored, or
+   // computed at read from the join's stored columns; one that reaches past
+   // the join (two hops) keeps the join live in the served copy.
+   const readsStored = (reads: FieldJoinReads | undefined): boolean =>
+      reads === undefined
+         ? inlined.length > 0
+         : !reads.nested && [...reads.joins].some((j) => stored([j]));
+
+   const memo = new Map<string, boolean>();
+   const baked = (name: string): boolean => {
+      const known = memo.get(name);
+      if (known !== undefined) return known;
+      memo.set(name, false);
+      const f = byName.get(name);
+      let result = false;
+      if (f && isDimensionField(f)) {
+         if (f.e === undefined) {
+            result = map.columnComputedThroughJoin(sourceID, name);
+         } else {
+            result =
+               readsStored(joinUsage.get(name)) ||
+               (fieldNameReads(f) ?? []).some(
+                  (read) => read !== name && baked(read),
+               );
+         }
+      }
+      memo.set(name, result);
+      return result;
+   };
+
+   const through = new Set<string>();
+   for (const entry of entries) {
+      for (const expr of entry.exprs) {
+         for (const path of malloyPaths(expr)) {
+            if (path.length > 1 && isJoinField(byName.get(path[0]))) {
+               if (stored(path.slice(0, -1))) through.add(path.join("."));
+            } else if (baked(path[0])) {
+               through.add(path[0]);
+            }
+         }
+      }
+   }
+   return [...through].sort();
+}
+
+/**
+ * One warning per database table read past a gate whose field reads through
+ * a join the table bakes in, with no freshness window falling back to live.
+ * `maps` are the package's models, each with its source map; a source is
+ * judged in the first model that declares it.
  */
 export function gateJoinFreshnessWarnings(
    eligibility: DatabaseSourceEligibility | undefined,
@@ -72,7 +211,7 @@ export function gateJoinFreshnessWarnings(
 ): ApiPackageWarning[] {
    const warnings: ApiPackageWarning[] = [];
    const seen = new Set<string>();
-   for (const sourceID of admittedDatabaseTables(
+   for (const { sourceID, inline } of admittedDatabaseTables(
       eligibility,
       plan,
       materializePlans,
@@ -87,7 +226,7 @@ export function gateJoinFreshnessWarnings(
       if (freshness?.window !== undefined && freshness.fallback === "live") {
          continue;
       }
-      const fields = gateFieldsReadThroughJoin(map, sourceID);
+      const fields = gateFieldsBakedThroughJoin(map, sourceID, inline);
       if (fields.length === 0) continue;
       const name = node.name ?? sourceID.split("@")[0];
       warnings.push({
@@ -98,8 +237,9 @@ export function gateJoinFreshnessWarnings(
          message:
             `\`${name}\` is answered from its stored table past its row-level ` +
             `gate, and the gate reads ${fields.map((f) => `\`${f}\``).join(", ")}, ` +
-            `computed through a join: the table holds the joined value as of ` +
-            `its last build, so a change in the joined source reaches the ` +
+            `whose value the table stores through a join (an inline= join, or ` +
+            `a query that computed it): the table holds the joined value as ` +
+            `of its last build, so a change in the joined source reaches the ` +
             `gate only when the table is rebuilt. Declare ` +
             `freshness.window="<how stale it may be>" freshness.fallback="live" ` +
             `on its materialization, so a table past that window is answered ` +

@@ -546,7 +546,7 @@ compile would cost every sibling source in the model its joins, dimensions and m
 
 **A revoked grant stays visible until the grant table rebuilds.** Here the frozen row data _is_ the
 access decision, so the grant table's freshness is the revocation latency — and the
-[gated-source staleness rules](#the-freshness-contract-for-a-gated-database-persist-source) apply to it in full:
+[gated-source staleness rules](#the-freshness-contract-for-a-gated-database-table) apply to it in full:
 
 - **Give the grant table a freshness window with `fallback="live"`.** A window is the only control
   that bounds revocation: once the table ages past it, the sources joining it are withheld and
@@ -632,7 +632,7 @@ retired key, and a package that carries it fails the publish and the load (`pers
 directory per value; that was a layout and never isolation, since every stripped term is re-applied
 at read either way, so removing it costs scan time and changes no caller's answer.
 
-### The freshness contract for a gated database persist source
+### The freshness contract for a gated database table
 
 Admitting a proven row-level gate applies unconditionally. The refusal it relaxes never fired at
 _load_: it fires inside the build path (`deriveSelfInstructions` / `executeInstructedBuild`), so a
@@ -690,21 +690,39 @@ reports `refresh: delta` and an advancing `coveredThrough`, so the cadence reads
 A gated source with neither a freshness window nor a full-rebuild cadence is a source whose
 revocations have no bound at all.
 
-**A gate field computed through a join warns without a live fallback.** When the gate reads a
-dimension computed through a join (`dimension: org is account.org_id`, gated on `org`), the stored
-table holds that joined value as of its build, so moving an account to another org reaches the gate
-only when the table is rebuilt, however current the account table is. A database table over such a
-source that does not declare `freshness.window` with `freshness.fallback="live"` loads with the
-package warning `gate-field-through-join-no-freshness`, naming the source and the gate fields. It is
-a warning only: the package publishes, loads and builds as before. Declare the window on its
-materialization to clear it, so a table past the window is answered live:
+#### A gate field read through a join the table stores
+
+When the gate reads a joined value that the stored table holds, the table holds it as of its build:
+moving a carrier to another region reaches the gate only when the table is rebuilt, however current
+the carriers table is. A table holds a joined value in two cases.
+
+- **An `inline=` join.** `#(materialize) inline=["carriers"]` stores the inlined join's fields, and
+  the dimensions that read one hop through it, as columns of the table, and the served copy answers
+  the join from them. A gate that reads that join reads the stored value, whether by a dotted path
+  (`carriers.region in $REGIONS`) or through a dimension (`dimension: region is carriers.region`, or
+  one over it such as `dimension: loud is upper(region)`). A gate cannot read through a join_many,
+  so a pair table never meets this.
+- **A query that computed it.** A query-shaped source (`source: s is flights -> { select: id, region
+  is carriers.region }`), or a source that extends one, stores the query's output, joined values
+  included. This holds for a v1 `#@ persist` as for a `#(materialize)` source.
+
+A join the table does not inline is read live at every query, so a gate through it is never stale:
+without `inline=`, a `#(materialize)` table stores the source's own columns only, and
+`carriers.region`, or a dimension over it, is read from `carriers` at query time. Nor is a dimension
+that reaches two hops past an inlined join (`c.owners.region`), which keeps the join live in the
+served copy.
+
+A database table in either case that does not declare `freshness.window` with
+`freshness.fallback="live"` loads with the package warning `gate-field-through-join-no-freshness`,
+naming the source and the gate fields. It is a warning only: the package publishes, loads and builds
+as before. Declare the window on its materialization to clear it, so a table past the window is
+answered live:
 
 ```malloy
-#(access_filter) org in $GROUPS
-#(materialize) freshness.window="1h" freshness.fallback="live"
-source: orders is orders_raw extend {
-  join_one: account is accounts on account_id = account.id
-  dimension: org is account.org_id
+#(access_filter) carriers.region in $REGIONS
+#(materialize) inline=["carriers"] freshness.window="1h" freshness.fallback="live"
+source: flights is flights_raw extend {
+  join_one: carriers with carrier
 }
 ```
 
