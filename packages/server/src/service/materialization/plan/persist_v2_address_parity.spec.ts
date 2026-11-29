@@ -602,8 +602,10 @@ describe("#@ persist address parity over the hammer corpus", () => {
             const namesChecked = new Set<string>();
             for await (const model of releasingEach(models)) {
                const stem = stemOf(model);
-               const recorded = recordedPersist(stem);
-               if (!recorded) continue;
+               // A model with no goldens recorded no persist source (v1 did
+               // not compile it, or it has none): any source it now plans in
+               // its own file is reported below as planned, not recorded.
+               const recorded = recordedPersist(stem) ?? new Map();
                let compiled: Awaited<ReturnType<typeof planCorpusModel>>;
                try {
                   compiled = await planCorpusModel(model, root);

@@ -8,7 +8,7 @@
  * takes.
  *
  * The measure grammar (`plan/rollup_measure_grammar.ts`) and the rollup
- * synthesis (`plan/preaggregation_synthesis.ts`) produce them; the rollup
+ * leg (`plan/rollup_plan.ts`) produce them; the rollup
  * companion's writer (`text/read_text.ts`) and the rollup leg read them.
  *
  * Types only.

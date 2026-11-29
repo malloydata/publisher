@@ -1240,8 +1240,7 @@ export class InstructedBuild {
          });
          // A manifest travels without its build plan, so this is the only
          // signal that a table belongs to a rollup in no model file; served
-         // as an ordinary binding it would be silently dropped (see
-         // preaggregation_serve_bindings).
+         // as an ordinary binding it would be silently dropped.
          if (compiled.tables[persistSource.sourceID]?.rollup) {
             built = { ...built, origin: "rollup" as const };
          }

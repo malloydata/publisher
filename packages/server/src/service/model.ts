@@ -433,9 +433,8 @@ export class Model {
    /** Sources already reported as served live for a name clash. */
    private readonly shadowedSourcesLogged = new Set<string>();
    /**
-    * The `#@ persist` view leg: a router candidate only when
-    * `materialize.enabled` is on and a source this model sees persists a
-    * view.
+    * The `#@ persist` view leg: a router candidate only when a source this
+    * model sees persists a view.
     */
    private persistedViews = new PersistedViewServe({
       modelPath: () => this.modelPath,
@@ -447,8 +446,8 @@ export class Model {
       planModelPersistedQueries,
    });
    /**
-    * The `#@ persist` named-query leg: a router candidate only when
-    * `materialize.enabled` is on and this model sees a persisted query.
+    * The `#@ persist` named-query leg: a router candidate only when this
+    * model sees a persisted query.
     */
    private persistedQueries = new PersistedQueryServe(
       {
@@ -471,9 +470,8 @@ export class Model {
       | Parameters<ServedCopyServe["setContext"]>
       | undefined;
    /**
-    * The rollup leg: a router candidate when this model sees a rollup; a
-    * `#(rollup)` one is read only with `materialize.enabled` on, a v1
-    * `#@ preaggregate` one either way.
+    * The rollup leg: a router candidate when this model sees a rollup,
+    * `#(rollup)` or its synonym `#@ preaggregate`.
     */
    private rollupVariants = new RollupVariantServe({
       modelPath: () => this.modelPath,

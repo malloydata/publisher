@@ -95,8 +95,7 @@ export function plannedModelDefOf(source: {
 
 /**
  * A compiled field's access modifier when it is not public, or undefined. Fails
- * closed, as `isHidden` in preaggregation_synthesis.ts does: a modifier it does
- * not know reads as private. The one reader of `accessModifier` for P3: the
+ * closed: a modifier it does not know reads as private. The one reader of `accessModifier` for P3: the
  * plan, the build copy's selectable set and the bind guard's access proof.
  */
 export function hiddenAccess(field: {

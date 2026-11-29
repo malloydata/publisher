@@ -424,7 +424,7 @@ describe("flags", () => {
             JSON.stringify({ materialize: { enabled: false } }),
          );
          const warnings = Settings.load({
-            argv: ["--no-materialize-enabled"],
+            argv: ["--no-materialize-enabled", "--materialize-enabled=false"],
             env: { PUBLISHER_MATERIALIZE: "false" },
             cwd: dir,
          }).warnings.map((warning) => warning.message);
@@ -433,6 +433,7 @@ describe("flags", () => {
          expect(warnings).toEqual([
             `PUBLISHER_MATERIALIZE ${why}`,
             `--no-materialize-enabled ${why}`,
+            `--materialize-enabled=false ${why}`,
             `"materialize.enabled" in ${path.join(dir, "publisher.config.json")} ${why}`,
          ]);
       } finally {

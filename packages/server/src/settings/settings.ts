@@ -420,7 +420,7 @@ class Loader {
                name.startsWith("-") &&
                name !== "--help" &&
                name !== "-h" &&
-               !RETIRED_SETTINGS.some((r) => r.flags.includes(name))
+               !RETIRED_SETTINGS.some((r) => r.flags.some(namesFlag(name)))
             ) {
                this.unknownFlags.push(name);
             }
@@ -481,14 +481,9 @@ class Loader {
    }
 
    /**
-    * A key the file holds that no setting reads: a typo (`adminApiEnable`), or
-    * a launch setting, which the file cannot give. Checked at the top level and
-    * in each section that holds settings; a structured setting's own keys are
-    * its parser's to check.
-    */
-   /**
     * Each name of a removed setting that is still set, as a variable, a flag
-    * or a file key: ignored, and said so, rather than dropped in silence.
+    * (alone or as `--flag=value`) or a file key: ignored, and said so, rather
+    * than dropped in silence.
     */
    private warnAboutRetired(): void {
       const fileHas = (key: string): boolean => {
@@ -504,7 +499,9 @@ class Loader {
       for (const retired of RETIRED_SETTINGS) {
          const names = [
             ...retired.env.filter((name) => this.env[name] !== undefined),
-            ...retired.flags.filter((flag) => this.argv.includes(flag)),
+            ...this.argv.filter((arg) =>
+               retired.flags.some((flag) => namesFlag(arg)(flag)),
+            ),
             ...(fileHas(retired.file)
                ? [
                     `"${retired.file}" in ${this.configPath ?? PUBLISHER_CONFIG_NAME}`,
@@ -519,6 +516,12 @@ class Loader {
       }
    }
 
+   /**
+    * A key the file holds that no setting reads: a typo (`adminApiEnable`), or
+    * a launch setting, which the file cannot give. Checked at the top level and
+    * in each section that holds settings; a structured setting's own keys are
+    * its parser's to check.
+    */
    private warnAboutFileKeys(): void {
       const read = this.registry.flatMap((entry) =>
          this.filePaths(entry).map(({ path }) => path),
@@ -1150,3 +1153,8 @@ function valueAt(
 
 /** How a source reads in a message; re-exported for the config code's notices. */
 export { describeSource };
+
+/** Whether a command-line argument names `flag`: alone, or as `flag=value`. */
+function namesFlag(arg: string): (flag: string) => boolean {
+   return (flag) => arg === flag || arg.startsWith(`${flag}=`);
+}
