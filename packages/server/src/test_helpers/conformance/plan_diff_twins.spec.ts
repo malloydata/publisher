@@ -222,6 +222,29 @@ describe("E11's base twin: a base that failed only on the dropped rules", () => 
          preaggregateMeasures: ["orders.total"],
       });
       expect(strippedBaseRows(empty, onlyRollup)).toEqual([]);
+      // A rollup's placement advisory, raised on its base, is the rollup
+      // twin's too.
+      const advised = snapshot({
+         ...onlyRollup,
+         sources: {
+            "r@<pkg>/m.malloy": source({
+               name: "orders__rollup__region__1",
+               origin: "rollup",
+               rollupOf: { base: "orders", grain: ["region"] },
+            }),
+         },
+         findings: [
+            ...onlyRollup.findings,
+            {
+               code: "materialization-storage-mode",
+               subject: "orders",
+               message:
+                  'Measures of `orders` pre-aggregated at grain (region) declare storage="lake"',
+               tier: "warn",
+            },
+         ],
+      });
+      expect(strippedBaseRows(empty, advised)).toEqual([]);
       expect(strippedBaseRows(empty, candidate).map((r) => r.sourceID)).toEqual(
          ["q@<pkg>/m.malloy"],
       );

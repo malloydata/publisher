@@ -1403,8 +1403,19 @@ export function strippedBaseRows(
       ),
    );
    const measures = new Set(candidate.preaggregateMeasures ?? []);
+   // A rollup's placement advisory is raised on its base, worded by the
+   // measures pre-aggregated there.
+   const rollupBases = new Set(
+      Object.values(candidate.sources)
+         .map((src) => src.rollupOf?.base)
+         .filter((b): b is string => b !== undefined),
+   );
    const preaggregateFinding = (f: SnapshotFinding) =>
-      raisedByPreaggregate(f, measures) || rollups.has(subjectOf(f));
+      raisedByPreaggregate(f, measures) ||
+      rollups.has(subjectOf(f)) ||
+      (STORAGE_ADVISORIES.has(f.code) &&
+         rollupBases.has(subjectOf(f)) &&
+         /pre-aggregated|rollup/i.test(f.message));
    const findingOf = (r: DiffRow) =>
       /^finding on the (?:base|candidate) only: \[([a-z0-9-]+)\]/.exec(
          r.detail,
