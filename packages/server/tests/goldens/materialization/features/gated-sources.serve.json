@@ -115,7 +115,7 @@
           "mode": "local",
           "origin": "rollup",
           "tableId": "39eda9310e4be81c33824b2ad31f408ba67139cd58a825e6023c8abbd56e0d60",
-          "tableSql": "SELECT \n   base.\"status\" as \"status\",\n   COALESCE(SUM(base.\"total__partial\"),0) as \"total\"\nFROM \"by_column__rollup__region_status__5f704d70\" as base\nWHERE ((base.\"region\"='north'))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:347897d5a836f94e",
           "tier": "database"
         },
         "warnings": []
@@ -216,7 +216,7 @@
           "mode": "local",
           "origin": "rollup",
           "tableId": "938641dc81f1620e036cdeb2408fe5eb9c87bb833bf074a38a84d1ae3406ec20",
-          "tableSql": "SELECT \n   base.\"status\" as \"status\",\n   COALESCE(SUM(base.\"total__partial\"),0) as \"total\"\nFROM \"by_lock__rollup__status__eb4380b4\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:cde8d1c6e73cfb63",
           "tier": "database"
         },
         "warnings": []
@@ -336,7 +336,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb",
-          "tableSql": "SELECT \n   base.\"status\" as \"status\",\n   COUNT(1) as \"n\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"pkg__m__gated_mat__p402c0026\" as base\nWHERE ((base.\"region\"='south'))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:fe47ef03e70aa0e5",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -438,7 +438,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COUNT(1) as \"n\"\nFROM \"lake\".\"pkg__m__gated_mat__p402c0026\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:f009f007e8934c86",
           "tier": "storage",
           "via": "served_copy"
         },

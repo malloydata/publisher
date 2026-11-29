@@ -259,6 +259,20 @@ describe("a simulation's reads", () => {
       expect(ran).toBe(false);
    });
 
+   it("count as started only with their full per-read time", async () => {
+      const hang = () => new Promise<never>(() => {});
+      // Cut short by the budget's remainder: not started, so asked again.
+      expect(await new ReadBudget(20, 15_000).run(hang)).toEqual({
+         timedOut: true,
+         started: false,
+      });
+      // Its full per-read time, and still out of time: started, so kept.
+      expect(await new ReadBudget(60_000, 20).run(hang)).toEqual({
+         timedOut: true,
+         started: true,
+      });
+   });
+
    it("say a string whose collation did not read is not knowable, apart from the ones that did", async () => {
       const facts = await simulationFacts(
          {
@@ -366,6 +380,38 @@ describe("a key count that ran out of time", () => {
       // An explicit reload (reload_package) clears it: counted again.
       cache.clear();
       await predictKeys({ ...TABLE, tier: "database" }, plan, timed());
+      expect(calls).toBe(2);
+   });
+
+   it("is asked again when the budget's remainder cut it short of its per-read time", async () => {
+      let calls = 0;
+      const plan = runPlan(
+         {
+            dialectName: "duckdb",
+            runSQL: () => {
+               calls++;
+               // The first count hangs; the next one answers.
+               return calls === 1
+                  ? new Promise(() => {})
+                  : Promise.resolve({ rows: [{ found: 0 }], totalRows: 1 });
+            },
+         },
+         { rollup: { keyCheck: { keyColumn: "region", sql: "SELECT 1" } } },
+      );
+      const cache = new SimulationCache();
+      const short = await predictKeys({ ...TABLE, tier: "database" }, plan, {
+         ...context(cache),
+         // 20 ms of the budget left, against a 15-second per-read limit.
+         budget: new ReadBudget(20, 15_000),
+      });
+      expect(short).toEqual([{ contractKey: "rollup:region", unread: true }]);
+      expect(calls).toBe(1);
+      const next = await predictKeys(
+         { ...TABLE, tier: "database" },
+         plan,
+         context(cache),
+      );
+      expect(next[0]?.check).toEqual({ unique: true, level: "rollup" });
       expect(calls).toBe(2);
    });
 

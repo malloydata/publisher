@@ -110,7 +110,7 @@
           "mode": "local",
           "origin": "rollup",
           "tableId": "63ab64738419e7bc208520ea3386607248fa4a63e035a05092114b5fbc7085f7",
-          "tableSql": "SELECT \n   base.\"m\" as \"m\",\n   COALESCE(SUM(base.\"total__partial\"),0) as \"total\"\nFROM \"orders__rollup__m_region__75e7c0f9\" as base\nGROUP BY 1\nORDER BY 1 desc NULLS LAST\n",
+          "tableSql": "sha256:0c29782a9f0b5c8b",
           "tier": "database"
         },
         "warnings": []
@@ -559,7 +559,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb",
-          "tableSql": "SELECT \n   DATE_TRUNC('day', base.\"created_at\") as \"created_day\",\n   COUNT(1) as \"n\"\nFROM \"lake\".\"pkg__m__mat__pf7132ec0\" as base\nGROUP BY 1\nORDER BY 1 desc NULLS LAST\n",
+          "tableSql": "sha256:13cd77046aace262",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -654,7 +654,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb",
-          "tableSql": "SELECT \n   ((DATE_TRUNC('day', (base.\"created_at\")::TIMESTAMPTZ AT TIME ZONE 'America/Los_Angeles')) AT TIME ZONE 'America/Los_Angeles')::TIMESTAMP as \"created_day\",\n   COUNT(1) as \"n\"\nFROM \"lake\".\"pkg__m__mat__pf7132ec0\" as base\nGROUP BY 1\nORDER BY 1 desc NULLS LAST\n",
+          "tableSql": "sha256:6cee5e7a05021c02",
           "tier": "storage",
           "via": "served_copy"
         },

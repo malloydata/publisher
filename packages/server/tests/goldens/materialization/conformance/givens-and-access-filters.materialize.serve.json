@@ -97,7 +97,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "2b69286cf457bf6f154b27617edc214250de12c556ee4d57f1384435ad553a5e",
-          "tableSql": "SELECT \n   base.\"status\" as \"status\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"pkg__m__scoped__p120e595f\" as base\nWHERE base.\"region\"='north'\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:fb6011f2e4b19741",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -187,7 +187,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "2b69286cf457bf6f154b27617edc214250de12c556ee4d57f1384435ad553a5e",
-          "tableSql": "SELECT \n   base.\"status\" as \"status\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"pkg__m__scoped__p120e595f\" as base\nWHERE base.\"region\"='east'\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:eaf2ddc9a912fa2f",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -283,7 +283,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "2b69286cf457bf6f154b27617edc214250de12c556ee4d57f1384435ad553a5e",
-          "tableSql": "SELECT \n   base.\"status\" as \"status\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"pkg__m__scoped__p120e595f\" as base\nWHERE (base.\"region\"='south')\nAND ((base.\"region\" IN ('south','west')))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:f2da608c931588ec",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -377,7 +377,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"pkg__m__gated__p67e34ed4\" as base\nWHERE (base.\"region\" IN ('north','east'))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:b587733aeadc9586",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -471,7 +471,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"pkg__m__gated__p67e34ed4\" as base\nWHERE (base.\"region\" IN ('west'))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:5d7652e2708e1f7a",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -567,7 +567,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "2b69286cf457bf6f154b27617edc214250de12c556ee4d57f1384435ad553a5e",
-          "tableSql": "SELECT \n   base.\"status\" as \"status\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"pkg__m__scoped__p120e595f\" as base\nWHERE (base.\"region\"='west')\nAND ((base.\"region\" IN ('west')))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:c39d09da9df56542",
           "tier": "storage",
           "via": "served_copy"
         },
