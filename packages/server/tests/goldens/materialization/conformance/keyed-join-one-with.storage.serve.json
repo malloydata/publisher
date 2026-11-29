@@ -91,8 +91,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee",
+          "tableSql": "SELECT \n   c_0.\"segment\" as \"segment\",\n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"amount\"),0) as \"t\"\nFROM \"lake\".\"order_facts\" as base\n LEFT JOIN \"lake\".\"cust\" AS c_0\n  ON (CAST(c_0.\"id\" AS HUGEINT))=(CAST(base.\"customer_id\" AS HUGEINT))\nGROUP BY 1,2\nORDER BY 3 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },

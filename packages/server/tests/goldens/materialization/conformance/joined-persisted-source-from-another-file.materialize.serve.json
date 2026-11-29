@@ -85,8 +85,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "ced04b2336c2cf76901620ecf674c5152d408fad1d03e7774cd61f272389778e",
+          "tableSql": "SELECT \n   c_0.\"segment\" as \"segment\",\n   COALESCE(SUM(base.\"amount\"),0) as \"t\"\nFROM \"lake\".\"pkg__facts__order_facts__pea8a5646\" as base\n LEFT JOIN \"lake\".\"pkg__dims__customer_dim__p36674383\" AS c_0\n  ON (CAST(base.\"customer_id\" AS HUGEINT))=(CAST(c_0.\"id\" AS HUGEINT))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -158,8 +161,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "ced04b2336c2cf76901620ecf674c5152d408fad1d03e7774cd61f272389778e",
+          "tableSql": "SELECT \n   c_0.\"segment\" as \"segment\",\n   COALESCE(SUM(base.\"amount\"),0) as \"t\"\nFROM \"lake\".\"pkg__facts__order_facts__pea8a5646\" as base\n LEFT JOIN \"lake\".\"pkg__dims__customer_dim__p36674383\" AS c_0\n  ON (CAST(base.\"customer_id\" AS HUGEINT))=(CAST(c_0.\"id\" AS HUGEINT))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -225,8 +231,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "bf4286a91b893ea3bbeb2399ae99134474169fa1ea85a6dec9df7b2e2c845f59",
+          "tableSql": "SELECT \n   base.\"segment\" as \"segment\",\n   COUNT(1) as \"n\"\nFROM \"lake\".\"pkg__dims__customer_dim__p36674383\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },

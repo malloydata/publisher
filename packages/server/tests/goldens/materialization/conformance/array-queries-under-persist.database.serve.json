@@ -88,8 +88,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "131306c8b9be0ddadfbb34a5dbe0b7554c1d3ebf27c2c572eac40b1caccd1031",
+          "tableSql": "SELECT \n   base.\"g\" as \"g\",\n   COALESCE(SUM(base.\"t\"),0) as \"total\"\nFROM \"cart_totals\" as base\nGROUP BY 1\nORDER BY 1 ASC NULLS LAST\n",
           "tier": "database",
           "via": "served_copy"
         },
@@ -173,8 +176,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "e12bf1e1b807417625a7648c73111597f4d49379378e6807b8a8bb105f5ae6a4",
+          "tableSql": "SELECT \n   base.\"id\" as \"id\",\n   COALESCE(LIST_SUM(LIST_TRANSFORM(base.\"items\", __items_element_0 -> __items_element_0.\"price\")), 0) as \"s\"\nFROM \"cart_rows\" as base\nORDER BY 1 ASC NULLS LAST\n",
           "tier": "database",
           "via": "served_copy"
         },

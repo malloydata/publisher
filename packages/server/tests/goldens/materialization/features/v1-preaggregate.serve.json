@@ -78,8 +78,11 @@
         },
         "servedBy": {
           "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "rollup",
           "tableId": "63ab64738419e7bc208520ea3386607248fa4a63e035a05092114b5fbc7085f7",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total__partial\"),0) as \"total\"\nFROM \"orders__rollup__m_region__75e7c0f9\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "database"
         },
         "warnings": []
@@ -150,8 +153,11 @@
         },
         "servedBy": {
           "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "rollup",
           "tableId": "63ab64738419e7bc208520ea3386607248fa4a63e035a05092114b5fbc7085f7",
+          "tableSql": "SELECT \n   base.\"m\" as \"m\",\n   COALESCE(SUM(base.\"total__partial\"),0) as \"total\"\nFROM \"orders__rollup__m_region__75e7c0f9\" as base\nGROUP BY 1\nORDER BY 1 desc NULLS LAST\n",
           "tier": "database"
         },
         "warnings": []
