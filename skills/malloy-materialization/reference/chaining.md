@@ -24,38 +24,19 @@ The downstream need not name the upstream directly. Non-materialized sources bet
 3. **Every join on the path must land on a stored table.** An intermediate that joins a source nothing materializes - a `join_cross: sp is species_live` where only `species_base` is stored - reaches the warehouse, and the downstream is refused (no engine reads both the lake and the warehouse), never recomputed from the warehouse with the upstream inlined. The annotation-only fixes come first: materialize the joined source too (`#(materialize)` on it, in the same destination), or build the downstream in the warehouse with no `storage=` (and on the upstreams it reads). Re-pointing the join at a stored sibling changes the model's shape: a tier-2 change (`reference/estimating.md`), shown as its own diff and approved on its own.
 4. **A chained build runs in the destination's engine, under its memory bound.** The rows are read from the lake and rolled up in DuckDB with the build session's `memory_limit`. A grouped rollup fits; a self-join or a wide hash aggregate over a large fact may not, and fails with DuckDB's `Out of Memory Error` on every attempt. Such a source belongs in the warehouse: keep its input unmaterialized so it is built there and only its result is copied in. Placement is a cost decision the build does not make for you.
 
-## The named-base rule, for a string Publisher cannot trace
+## The named-base rule, for a string Publisher cannot trace (legacy `#@ persist` chains)
 
-The destination compares strings byte for byte (`reference/storage.md` § Collation), so Publisher checks that each string a downstream groups, orders or filters compares there as it does live. Today it can follow such a string only to a **named** stored upstream: a field declared in an inline `extend` between the two is not followed, and the downstream is refused `upstream_table_unusable` ("could not be followed to the stored table of an upstream it reads").
+The destination compares strings byte for byte (`reference/storage.md` § Collation), so Publisher checks that each string a chained downstream groups, orders or filters compares there as it does live. This rule is about legacy chains written with v1 `#@ persist`: a `#(materialize) storage=` downstream over an extend of a `#(materialize)` base is built from the warehouse, not over the base's table, so none of this applies to it.
 
-```malloy
-// Builds: the downstream reads a NAMED stored base.
-#(materialize) storage="lake"
-source: orders_base is warehouse.table('sales.orders') extend {
-  dimension: region_name is upper(region)
-}
+For a `#@ persist storage=` downstream over a `#@ persist` stored source, string reads are followed to the stored upstream's columns through a named base, or through the fields, `where:`s and joins an inline extend of the stored source declares. So `(orders_base extend { dimension: r is lower(region_name) }) -> { group_by: r … }` is judged exactly as the same extend declared as a named source. Each string is judged by the column it reads, whatever the downstream names it.
 
-#(materialize) storage="lake"
-source: orders_by_region is orders_base -> {
-  group_by: region_name
-  aggregate: order_count is count()
-}
-```
+A read that cannot be traced is refused (`upstream_table_unusable`) with "the base its strings are read on is not named". The fix depends on why:
 
-```malloy
-// Refused today: the same downstream over an inline extend of the stored base.
-#(materialize) storage="lake"
-source: orders_by_region is (orders_base extend { dimension: r is lower(region_name) }) -> {
-  group_by: r
-  aggregate: order_count is count()
-}
-```
+- **An unnamed query, or a base more than one source declares:** declare the base as a named source and build over it.
+- **A string read through a join to a source not stored in this downstream's destination** (stored nowhere, in another destination, or in its warehouse): join a source stored in the same destination.
+- **Raw SQL** (a `sql_` function or a `name!(…)` call) in what the extend declares, or in a source it joins: no chained build carries raw SQL, named base or not, so the downstream answers live. Write the expression in Malloy instead.
 
-The remedy is to declare the field on a named stored source and read that, as in the first example. **That is a shape change**: it adds or moves a field, or extracts a named base the model did not have. Show the diff and get explicit approval for it on its own, after the annotation-only options (`reference/estimating.md`): building the chain in the warehouse with no `storage=`, or leaving the downstream unmaterialized.
-
-A queued planner fix will follow a field an inline `extend` declares through its expression to the named upstream's columns. After it, the rule, and its approval, cover only the reads the planner still cannot trace; read the refusal's message before proposing the change.
-
-<!-- PENDING: the `chainedStringReads` planner fix (following an inline extend's field to the named upstream) ships in the same release, after the persist flip (#2085). Once it merges, the "Refused today" example above builds and should be replaced with a read the planner still cannot trace, or the section narrowed. -->
+Each of those fixes changes the model's shape (it extracts a named base, re-points a join, or rewrites an expression): show the diff and get explicit approval for it on its own, after the annotation-only options (`reference/estimating.md`): building the chain in the warehouse with no `storage=`, leaving the downstream unmaterialized, or migrating the chain root-first to `#(materialize)`. Read the refusal's message before proposing anything: it names which case applies.
 
 ## What the build does when it cannot reuse
 
