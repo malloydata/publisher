@@ -51,6 +51,12 @@ const rows = (collate: string) => `duckdb.sql("""
   FROM (VALUES (1, 'apple'), (2, 'Apple'), (3, 'banana')) AS t(id, v)
 """)`;
 
+/** `v` nested in 40 `concat`s: deeper than the traceability check reads. */
+const DEEP = Array.from({ length: 40 }).reduce<string>(
+   (e) => `concat(${e}, '')`,
+   "v",
+);
+
 const MODEL = `##! experimental.sql_functions
 source: nocase is ${rows(" COLLATE NOCASE")} -> { select: id, v }
 source: nocase_group is nocase -> { group_by: v; aggregate: n is count() }
@@ -100,6 +106,10 @@ source: sql_where_inline is bytes extend { where: sql_boolean("\${v} = 'apple'")
 }
 source: join_inline is bytes extend { join_one: u is unstored on id = u.id } -> {
   group_by: t is u.tag
+}
+source: deep_inline is bytes extend { dimension: w is ${DEEP} } -> { group_by: w }
+source: join_elsewhere_inline is bytes extend { join_one: o is nocase on id = o.id } -> {
+  group_by: t is o.v
 }
 source: joined_sql_inline is bytes extend {
   join_one: t is bytes extend { dimension: q is sql_string("v") } on id = t.id
@@ -257,14 +267,33 @@ describe("chainBuildStringReads over a DuckDB source", () => {
       expect(INLINE_RAW_SQL).not.toContain("by name");
    });
 
-   it("refuses a string read through an inline extend's join to an unstored source, saying to join a stored one", async () => {
+   it("refuses a string read through an inline extend's join to an unstored source, saying to join one stored in its destination", async () => {
       expect(await readsOf("join_inline")).toEqual({
          refused: inlineUnstoredJoin("t"),
       });
       expect(inlineUnstoredJoin("t")).toContain(
-         "it reads 't' through a join its inline `extend` declares to a source nothing stores",
+         "it reads 't' through a join its inline `extend` declares to a source not stored in this downstream's destination",
       );
-      expect(inlineUnstoredJoin("t")).toContain("join a stored source instead");
+      expect(inlineUnstoredJoin("t")).toContain(
+         "join a source stored in the same destination instead",
+      );
+   });
+
+   it("refuses a string read through a join to a source stored in another destination the same way", async () => {
+      // `nocase` is stored, but not in this build's destination: the plan
+      // hands only the upstreams stored there.
+      const ids = [...(await storedIDs())];
+      const [, bytesID] = ids;
+      expect(
+         await chainBuildStringReads(load, {
+            downstream: "join_elsewhere_inline",
+            stored: [bytesID],
+         }),
+      ).toEqual({ refused: inlineUnstoredJoin("t") });
+   });
+
+   it("refuses an inline extend too deep to trace as untraced, never as raw SQL", async () => {
+      expect(await readsOf("deep_inline")).toEqual({ refused: UNNAMED_BASE });
    });
 
    it("refuses a query over a base with no name of its own, saying to name it", async () => {

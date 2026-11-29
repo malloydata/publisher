@@ -1089,7 +1089,7 @@ the upstream and why. Each answers live until the model changes:
   two of the table's columns could be the one read and compare differently, the weaker decides. A
   read that cannot be followed there is refused. Raw SQL (a `sql_` function, a `name!(…)` call)
   is never built over a stored table, named base or not. A string read through a join to a source
-  nothing stores needs the join pointed at a stored source. A query over an unnamed query, or over
+  not stored in the downstream's destination needs the join pointed at a source stored there. A query over an unnamed query, or over
   a base more than one source declares, needs that base declared as a named source. This holds
   for a `#@ persist` downstream over a `#@ persist` base. A `#(materialize)` downstream over an
   extend of a `#(materialize)` base is built from the warehouse instead, not over the base's

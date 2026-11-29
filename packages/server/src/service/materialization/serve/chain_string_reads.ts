@@ -35,13 +35,16 @@ export const INLINE_RAW_SQL =
 
 /**
  * The refusal of a downstream over an inline `extend` that reads a string
- * (`name`) through a join it declares to a source nothing stores.
+ * (`name`) through a join it declares to a source not stored in the
+ * downstream's destination: stored nowhere, in another destination, or in
+ * its own warehouse.
  */
 export function inlineUnstoredJoin(name: string): string {
    return (
       `it reads '${name}' through a join its inline \`extend\` declares ` +
-      `to a source nothing stores, which no stored table can stand in ` +
-      `for; join a stored source instead`
+      `to a source not stored in this downstream's destination, which no ` +
+      `table there can stand in for; join a source stored in the same ` +
+      `destination instead`
    );
 }
 

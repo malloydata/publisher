@@ -1396,7 +1396,7 @@ function tracedDeclaration(
    nodes: ReadonlySet<string>,
    depth: number,
 ): boolean {
-   if (depth > 16) return false;
+   if (depth > 16) return capTraced(nodes);
    if (
       !tracedExpression(d?.e, nodes) ||
       !tracedExpression(d?.onExpression, nodes)
@@ -1423,13 +1423,21 @@ const UNTRACED_NODES = new Set([
 /** Raw SQL: a `sql_` function, a `name!(...)` call. */
 const RAW_SQL_NODES = new Set(["genericSQLExpr"]);
 
+/**
+ * What a declaration too deep to read through counts as: untraced, but not
+ * raw SQL, which is only ever said of SQL actually found.
+ */
+function capTraced(nodes: ReadonlySet<string>): boolean {
+   return nodes === RAW_SQL_NODES;
+}
+
 /** Whether an expression holds none of `nodes`. */
 function tracedExpression(
    e: unknown,
    nodes: ReadonlySet<string>,
    depth = 0,
 ): boolean {
-   if (depth > 64) return false;
+   if (depth > 64) return capTraced(nodes);
    if (Array.isArray(e)) {
       return e.every((x) => tracedExpression(x, nodes, depth + 1));
    }

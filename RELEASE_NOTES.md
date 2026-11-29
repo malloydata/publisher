@@ -27,7 +27,7 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 
 **A read that cannot be traced is still refused, `upstream_table_unusable`, and the message now names the remedy for its case:**
 - raw SQL (a `sql_` function, a `name!(…)` call) in a field, `where:` or join the inline extend declares, or in the source such a join joins. Raw SQL is never built over a stored upstream's table, named base or not, so such a downstream answers live;
-- a string the downstream reads through a join the extend declares to a source nothing stores. Point the join at a stored source;
+- a string the downstream reads through a join the extend declares to a source not stored in this downstream's destination (stored nowhere, in another destination, or in its warehouse). Join a source stored in the same destination;
 - a query over an unnamed query, or over a base more than one source declares. Declare that base as a named source and build over it.
 
 **[fix] A string a stored downstream compares is judged by the column it reads.** When the downstream gave that value the name of another column of its upstream's table, the check could judge it by that other column. It now judges each string only by the names its upstream's table holds it under. Where two such columns disagree, it takes the weaker, so the downstream is refused and answers live. Raw SQL that names no field, and so may read a column the check cannot see, is now refused too. This applies to named bases as well as inline extends.

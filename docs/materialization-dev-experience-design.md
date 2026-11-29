@@ -479,8 +479,8 @@ string the downstream groups, orders or filters compares there as it does live, 
 stored upstream's column through a named base, or through the fields an inline extend of a stored
 base declares, and judges it only by the names the upstream's table holds its column under. A read
 it cannot follow there is refused. A named base is the remedy only for a query over an unnamed query
-or over a base more than one source declares. A string read through a join to a source nothing
-stores needs the join pointed at a stored source. Raw SQL (a `sql_` function, a `name!(…)` call) is
+or over a base more than one source declares. A string read through a join to a source not
+stored in the downstream's destination needs the join pointed at a source stored there. Raw SQL (a `sql_` function, a `name!(…)` call) is
 never built over a stored table, named base or not. The shapes below are the ones
 `stacked_storage_inline_extend_collation.component.spec.ts` builds against Postgres: a `#@ persist`
 downstream over a `#@ persist` base. A `#(materialize)` downstream over an extend of a
