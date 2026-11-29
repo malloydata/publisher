@@ -16,7 +16,10 @@
  * unbound parameter is never stored, so one the base planned (a database
  * `#@ persist` query whose query does not read it) or left out (a rollup
  * whose companion failed) is refused `free_parameter`, with its finding,
- * and the refusal's message is reworded. Every other
+ * and the refusal's message is reworded. E14 is another: a source the base
+ * dropped silently as `unkeyable` (an extension of a bound invocation of a
+ * source that reads the parameter it binds) is refused by name,
+ * `bound_invocation_unkeyable`, with its warning. Every other
  * difference is a bug until shown otherwise: a moved address, compiler key,
  * SQL, table name or edge; a changed refusal reason; a new or missing
  * finding; a plan or load that fails on one side only.
@@ -51,6 +54,7 @@ export const DIFF_CLASSES = [
    "E11_preaggregate_judged_as_rollup",
    "E12_incremental_judged_on_refused",
    "E13_unbound_parameter_refused",
+   "E14_unkeyable_refused_by_name",
    "unexpected",
 ] as const;
 
@@ -180,7 +184,8 @@ export function diffPlans(
          // v2 base too.
          if (
             row.class === "unexpected" ||
-            row.class === "E13_unbound_parameter_refused"
+            row.class === "E13_unbound_parameter_refused" ||
+            row.class === "E14_unkeyable_refused_by_name"
          ) {
             continue;
          }
@@ -530,7 +535,10 @@ function diffSource(
                         b[fact] == null &&
                         readsOnlySqlUpstreams(c[fact], candidate)
                       ? "E8_sql_upstream_stored"
-                      : "unexpected",
+                      : fact === "tableName" &&
+                          namesUnderivedOnBase(base, candidate)
+                        ? "E14_unkeyable_refused_by_name"
+                        : "unexpected",
             detail: `${fact} moved: ${short(b[fact])} -> ${short(c[fact])}`,
             full: `${fact} moved: ${whole(b[fact])} -> ${whole(c[fact])}`,
          });
@@ -654,6 +662,55 @@ function unboundParameterFinding(
    );
 }
 
+/** A rollup omission's source name (`<source>__rollup__…@…`), else its own name. */
+function omittedName(sourceID: string): string {
+   return /^([^@]+?)__rollup__/.exec(sourceID)?.[1] ?? splitLabel(sourceID)[0];
+}
+
+/**
+ * E14's table names: the base's self-instructed run derived no table name at
+ * all (an unkeyable source in its run plan made the derivation throw), and
+ * E14 holds for a source. Then every name the candidate derives is new.
+ */
+function namesUnderivedOnBase(
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+): boolean {
+   return (
+      Object.values(base.sources).every((s) => s.tableName === undefined) &&
+      unkeyableRefusedByName(base, candidate).size > 0
+   );
+}
+
+/**
+ * The source names E14 holds for: each the candidate refuses
+ * `bound_invocation_unkeyable` that the base omitted `unkeyable` (by its
+ * sourceID, or a rollup's by its source's name), never one the base planned
+ * or did not know.
+ */
+function unkeyableRefusedByName(
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+): Set<string> {
+   // A rollup over such a source was left out as its companion failed.
+   const omitted = new Set(
+      base.omittedSources
+         .filter(
+            (o) =>
+               o.reason === "unkeyable" ||
+               (o.reason === "rollup_companion_failed" &&
+                  o.sourceID.includes("__rollup__")),
+         )
+         .map((o) => omittedName(o.sourceID)),
+   );
+   return new Set(
+      Object.values(candidate.refused)
+         .filter((r) => r.reason === "bound_invocation_unkeyable")
+         .map((r) => r.name.split(".")[0])
+         .filter((name) => omitted.has(name)),
+   );
+}
+
 function diffRefusals(
    base: PlanSnapshot,
    candidate: PlanSnapshot,
@@ -689,6 +746,18 @@ function diffRefusals(
             c.reason === "generated_build_failed")
             ? namedSqlUpstream(candidate, c.message)
             : undefined;
+      if (
+         c.reason === "bound_invocation_unkeyable" &&
+         unkeyableRefusedByName(base, candidate).has(c.name.split(".")[0])
+      ) {
+         rows.push({
+            sourceID: id,
+            class: "E14_unkeyable_refused_by_name",
+            detail:
+               "omitted unkeyable on the base, refused bound_invocation_unkeyable on the candidate",
+         });
+         continue;
+      }
       if (
          c.reason === "free_parameter" &&
          declaresUnboundParameter(c.name.split(".")[0], base, candidate)
@@ -742,6 +811,19 @@ function diffOmissions(
             class: "E4_omission_code_renamed",
             detail:
                "v1_build_companion_failed is reported as persist_companion_failed",
+         });
+         continue;
+      }
+      if (
+         !now &&
+         (reason === "unkeyable" || reason === "rollup_companion_failed") &&
+         unkeyableRefusedByName(base, candidate).has(omittedName(label(k)))
+      ) {
+         rows.push({
+            sourceID: label(k),
+            class: "E14_unkeyable_refused_by_name",
+            detail:
+               "omitted unkeyable on the base, refused bound_invocation_unkeyable by name on the candidate",
          });
          continue;
       }
@@ -1014,6 +1096,17 @@ function diffFindings(
             sourceID: subjectOf(f),
             class: "E13_unbound_parameter_refused",
             detail: `its [${f.code}] warning comes with its free_parameter refusal`,
+         });
+         continue;
+      }
+      if (
+         /bound invocation/.test(f.message) &&
+         unkeyableRefusedByName(base, candidate).has(subjectOf(f).split(".")[0])
+      ) {
+         rows.push({
+            sourceID: subjectOf(f),
+            class: "E14_unkeyable_refused_by_name",
+            detail: `its [${f.code}] warning comes with its bound_invocation_unkeyable refusal`,
          });
          continue;
       }

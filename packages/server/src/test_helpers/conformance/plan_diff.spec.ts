@@ -110,8 +110,137 @@ describe("diffPlans", () => {
          "E11_preaggregate_judged_as_rollup",
          "E12_incremental_judged_on_refused",
          "E13_unbound_parameter_refused",
+         "E14_unkeyable_refused_by_name",
          "unexpected",
       ]);
+   });
+
+   describe("E14: a source dropped silently as unkeyable, now refused by name", () => {
+      const ID = "e@<pkg>/m.malloy";
+      const message =
+         '#(materialize) on source "e" is not built, so the source is served live: it extends a bound invocation of a source that reads the parameter it binds';
+      const candidate = snapshot({
+         persistLeg: "v2",
+         refused: {
+            [ID]: {
+               name: "e",
+               reason: "bound_invocation_unkeyable",
+               tier: "database",
+               message,
+            },
+         },
+         findings: [
+            {
+               code: "materialize-not-built",
+               subject: "e",
+               message,
+               tier: "warn",
+            } as SnapshotFinding,
+         ],
+      });
+
+      it("its omission, its refusal and its warning, from a v2 base", () => {
+         const rows = diffAny(
+            snapshot({
+               persistLeg: "v2",
+               omittedSources: [{ sourceID: ID, reason: "unkeyable" }],
+            }),
+            candidate,
+         );
+         expect(classes(rows)).toEqual([
+            "E14_unkeyable_refused_by_name",
+            "E14_unkeyable_refused_by_name",
+            "E14_unkeyable_refused_by_name",
+         ]);
+         expect(onlyExpected(rows)).toBe(true);
+      });
+
+      it("a rollup the base left out as its companion failed, and the table names a base that could derive none now derives", () => {
+         const rollup =
+            "r__rollup__b__12345678@<pkg>/m.malloy.preaggregate.malloy";
+         const rows = diffAny(
+            snapshot({
+               persistLeg: "v2",
+               sources: {
+                  "base@<pkg>/m.malloy": source({
+                     name: "base",
+                     tableName: undefined,
+                  }),
+               },
+               omittedSources: [
+                  { sourceID: ID, reason: "unkeyable" },
+                  { sourceID: rollup, reason: "rollup_companion_failed" },
+               ],
+            }),
+            snapshot({
+               ...candidate,
+               refused: {
+                  ...candidate.refused,
+                  "r.total@<pkg>/m.malloy": {
+                     name: "r.total",
+                     reason: "bound_invocation_unkeyable",
+                     message,
+                  },
+               },
+            }),
+         );
+         expect(onlyExpected(rows)).toBe(true);
+         expect(
+            rows.filter((r) => r.sourceID === "base@<pkg>/m.malloy"),
+         ).toEqual([
+            expect.objectContaining({
+               class: "E14_unkeyable_refused_by_name",
+               detail: expect.stringContaining("tableName moved"),
+            }),
+         ]);
+      });
+
+      it("a table name that moves while the base derived others is unexpected", () => {
+         const rows = diffAny(
+            snapshot({
+               persistLeg: "v2",
+               sources: {
+                  "base@<pkg>/m.malloy": source({ name: "base" }),
+                  "o@<pkg>/m.malloy": source({
+                     name: "o",
+                     tableName: undefined,
+                  }),
+               },
+               omittedSources: [{ sourceID: ID, reason: "unkeyable" }],
+            }),
+            snapshot({
+               ...candidate,
+               sources: {
+                  "base@<pkg>/m.malloy": source({ name: "base" }),
+                  "o@<pkg>/m.malloy": source({ name: "o" }),
+               },
+            }),
+         );
+         expect(
+            rows
+               .filter((r) => r.sourceID === "o@<pkg>/m.malloy")
+               .map((r) => r.class),
+         ).toEqual(["unexpected"]);
+      });
+
+      it("a source the base planned, or omitted for another reason, refused so is unexpected", () => {
+         for (const base of [
+            snapshot({
+               persistLeg: "v2",
+               sources: {
+                  "base@<pkg>/m.malloy": source({ name: "base" }),
+                  [ID]: source({ name: "e" }),
+               },
+            }),
+            snapshot({
+               persistLeg: "v2",
+               omittedSources: [{ sourceID: ID, reason: "projection_failed" }],
+            }),
+         ]) {
+            const rows = diffAny(base, candidate);
+            expect(rows.every((r) => r.class === "unexpected")).toBe(true);
+         }
+      });
    });
 
    describe("E13: a source with an unbound parameter, now refused free_parameter", () => {

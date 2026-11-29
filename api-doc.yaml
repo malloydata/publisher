@@ -11898,12 +11898,20 @@ components:
               upstream_unread,
               upstream_table_unusable,
               container_not_found,
+              bound_invocation_unkeyable,
             ]
           description: >-
             The bounded refusal reason; `message` says the specifics.
 
 
-            On every mechanism: `free_parameter`; a row-level gate the
+            On every mechanism: `free_parameter` (the source declares a
+            parameter left unbound: a source with one is never stored,
+            whether or not its rows read it); `bound_invocation_unkeyable`
+            (the source extends a bound invocation of a source that reads
+            the parameter it binds, `s(x is 50) extend { … }`, whose build
+            cannot be keyed: write it as a query source over the invocation,
+            `s(x is 50) -> { select: * } extend { … }`, which is stored); a
+            row-level gate the
             table could not keep, named by the gate's kind, `access_filter`
             for a row filter (`#(access_filter)`, any of the gates that
             refused it) and `authorize` for a lock (`#(authorize)`);

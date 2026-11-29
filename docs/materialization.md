@@ -1092,6 +1092,8 @@ The code says which outcome it is:
 
 **A source with an unbound parameter is never stored.** A source that declares a parameter with no value (`source: s(x::number) is …`) is refused `free_parameter` on every mechanism and tier (database and `storage=` `#@ persist`, `#(materialize)`, a `#(rollup)` of it), whether or not its rows read the parameter, and its queries are answered live. A source whose parameters are all bound (`source: east is s(x is 1) -> { select: * }`) is an ordinary source.
 
+**An extension of a bound invocation of a source that reads its parameter is refused by name.** `#(materialize)` or a `#(rollup)` on `source: e is s(x is 50) extend { … }`, where `s` reads `x` (a `where: amount > x`, a field), cannot be keyed as a stored relation. It is refused `bound_invocation_unkeyable` on both tiers, with the mechanism's `*-not-built` warning and a `refused` serve verdict, and its queries are answered live. Write it as a query source over the invocation, `source: e is s(x is 50) -> { select: * } extend { … }`, which is stored, or persist that query shape with `#@ persist`. An extension of a call whose source reads no parameter (`ignores_x(x is 50) extend { … }`) is stored as before.
+
 Warnings about the deployment rather than one item carry codes of their own, such as `materialization-destination-missing`.
 
 Renamed and retired codes:

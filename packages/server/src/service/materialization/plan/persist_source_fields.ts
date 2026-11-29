@@ -122,3 +122,58 @@ export function unboundParameterReason(
       `parameter is not stored. Bind it (\`${sourceName}(${bound})\`) to store it`
    );
 }
+
+/** Max IR depth {@link readsBoundArgument} walks: a hang backstop. */
+const MAX_ARGUMENT_WALK_DEPTH = 200;
+
+/**
+ * Whether a compiled source extends a bound invocation of a source that
+ * reads the parameter it binds (`source: e is s(x is 50) extend { … }`, `s`
+ * reading `x` in a `where:` or a field): its definition carries the call's
+ * `arguments` and a `{ node: "parameter" }` reference outside them. Malloy
+ * cannot key such a source's build as a stored relation. A query source over
+ * the invocation (`s(x is 50) -> { … }`) carries the call inside its query,
+ * not at its top level, and is not one; nor is an extension of a call whose
+ * source reads no parameter. Fail closed: a definition too deep to read is
+ * one.
+ */
+export function readsBoundArgument(def: unknown): boolean {
+   if (def === null || typeof def !== "object") return false;
+   const args = (def as { arguments?: unknown }).arguments;
+   if (
+      args === null ||
+      typeof args !== "object" ||
+      Object.keys(args as object).length === 0
+   ) {
+      return false;
+   }
+   const seen = new WeakSet<object>();
+   const reads = (node: unknown, depth: number, top: boolean): boolean => {
+      if (node === null || typeof node !== "object" || seen.has(node)) {
+         return false;
+      }
+      if (depth > MAX_ARGUMENT_WALK_DEPTH) return true;
+      seen.add(node);
+      if ((node as { node?: unknown }).node === "parameter") return true;
+      return Object.entries(node).some(
+         ([key, value]) =>
+            !(top && (key === "arguments" || key === "parameters")) &&
+            reads(value, depth + 1, false),
+      );
+   };
+   return reads(def, 0, true);
+}
+
+/**
+ * Why a source {@link readsBoundArgument} is not stored, on every mechanism,
+ * with what stores it instead.
+ */
+export function boundInvocationReason(sourceName: string): string {
+   return (
+      `it extends a bound invocation of a source that reads the parameter ` +
+      `it binds, which cannot be keyed as a stored relation, so it is not ` +
+      `stored. Write it as a query source over the invocation ` +
+      `(\`source: ${sourceName} is s(x is …) -> { select: * } extend { … }\`), ` +
+      `which is stored, or persist that query shape with #@ persist`
+   );
+}

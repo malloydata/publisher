@@ -47,6 +47,8 @@ import {
    tableNameProblem,
 } from "./persist_annotation_validation";
 import {
+   boundInvocationReason,
+   readsBoundArgument,
    unboundParameterNamesOf,
    unboundParameterReason,
 } from "./persist_source_fields";
@@ -1328,7 +1330,8 @@ function planSource(
    // An unbound parameter refuses the source, but only once every stage that
    // can find the declaration invalid has run: an invalid declaration fails
    // the load whatever else refuses it.
-   const free = freeParameterRefusal(name, def);
+   const free =
+      freeParameterRefusal(name, def) ?? boundInvocationRefusal(name, def, ctx);
    // A refused source has no build source to judge its incremental
    // declaration by later, so its keys as written are judged here.
    const incoherent = free ? incoherentIncrementalOf(declaration) : undefined;
@@ -1566,6 +1569,37 @@ function freeParameterRefusal(
    if (unbound.length === 0) return undefined;
    return new Declined(unboundParameterReason(name, unbound), {
       refused: "free_parameter",
+   });
+}
+
+/**
+ * The refusal of a source that extends a bound invocation of a source that
+ * reads the parameter it binds (`bound_invocation_unkeyable`): Malloy
+ * cannot key its build, which was dropped from the plan with no warning
+ * (`unkeyable`). Refused by name instead, so it reads as every refusal.
+ */
+function boundInvocationRefusal(
+   name: string,
+   def: PlannedDef,
+   ctx: Pick<PlanContext, "map">,
+): Declined | undefined {
+   if (!readsBoundArgument(def)) return undefined;
+   // Over a #(materialize) parent refused for its unbound parameter, the
+   // parent's refusal explains it (upstream_table_unusable, never built from
+   // raw), as before.
+   const model = ctx.map.model() as Parameters<
+      typeof materializedWithFreeParameter
+   >[0];
+   if (
+      ctx.map
+         .chainOf(def)
+         .slice(1)
+         .some((id) => materializedWithFreeParameter(model, id))
+   ) {
+      return undefined;
+   }
+   return new Declined(boundInvocationReason(name), {
+      refused: "bound_invocation_unkeyable",
    });
 }
 

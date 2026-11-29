@@ -124,6 +124,8 @@ import {
 } from "../../annotation_reader";
 import type { RefusedReason } from "../domain/types";
 import {
+   boundInvocationReason,
+   readsBoundArgument,
    unboundParameterNamesOf,
    unboundParameterReason,
 } from "./persist_source_fields";
@@ -999,6 +1001,8 @@ interface RollupFacts {
     * one is never rolled up.
     */
    unboundParameters: string[];
+   /** The base extends a bound invocation it cannot be keyed over (readsBoundArgument). */
+   readsBoundArgument: boolean;
    unservable(
       reason: RefusedReason,
       decl: Declaration,
@@ -1150,6 +1154,7 @@ function rollupFactsOf(
       dialect: typeof def.dialect === "string" ? def.dialect : undefined,
       compositeRowFilter: rowFilterOnComposite(def, map.model()),
       unboundParameters: unboundParametersOf(def),
+      readsBoundArgument: readsBoundArgument(def),
       unservable,
    };
 }
@@ -1202,6 +1207,13 @@ function declarationRefusal(
          "free_parameter",
          decl,
          unboundParameterReason(sourceName, facts.unboundParameters),
+      );
+   }
+   if (facts.readsBoundArgument) {
+      return unservable(
+         "bound_invocation_unkeyable",
+         decl,
+         boundInvocationReason(sourceName),
       );
    }
    const timeRead = facts.windowed
