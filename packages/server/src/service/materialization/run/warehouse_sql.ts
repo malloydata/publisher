@@ -1919,6 +1919,21 @@ export function builtCollationIdentityReads(
 }
 
 /**
+ * Whether {@link describedNativeTypeReads} reads a dialect's native types: a
+ * connector that describes without running (`describesWithoutRunning`) and
+ * whose statement for it is written here (the DuckDB and Postgres catalog
+ * families; BigQuery's dry run names Malloy's types only).
+ */
+export function readsDescribedNativeTypes(dialect: string): boolean {
+   const capabilities = capabilitiesOf(dialect);
+   return (
+      capabilities.describesWithoutRunning &&
+      (capabilities.containerCatalog === "duckdb_schemas" ||
+         capabilities.containerCatalog === "pg_namespace")
+   );
+}
+
+/**
  * The native type of each of `columns` of `sql` as the warehouse types the
  * statement's output, read without running it or creating anything: DuckDB
  * describes the SELECT (`DESCRIBE`, planned, never executed); Postgres types
@@ -1937,6 +1952,7 @@ export function describedNativeTypeReads(
         typesOf(rows: Record<string, unknown>[]): Map<string, string>;
      }
    | undefined {
+   if (!readsDescribedNativeTypes(dialect)) return undefined;
    const catalog = capabilitiesOf(dialect).containerCatalog;
    if (catalog === "duckdb_schemas") {
       return {

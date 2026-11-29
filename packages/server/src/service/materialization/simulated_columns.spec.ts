@@ -179,3 +179,49 @@ describe("the contract and observed columns of one prediction", () => {
       }
    });
 });
+
+describe("a contract over reads that did not answer", () => {
+   const columns = predictStoredColumns({
+      tier: "database",
+      dialect: "postgres",
+      fields: [
+         { name: "amount", type: "number", numberType: "float" },
+         { name: "region", type: "string" },
+      ],
+      declared: new Map([
+         ["amount", "number"],
+         ["region", "string"],
+      ]),
+   });
+   const collations = predictedCollations({ tier: "database", columns });
+
+   it("records a string whose collation read failed as unread, never a read none", () => {
+      const contract = simulatedContract({
+         tier: "database",
+         sourceDialect: "postgres",
+         columns,
+         collations,
+         producer: "test",
+         collationsUnread: new Set(["region"]),
+      });
+      const region = contract.columns.find((c) => c.name === "region");
+      expect(region).toMatchObject({ compare: "none", compareFrom: "unread" });
+   });
+
+   it("never records a guessed native type gate-exact", () => {
+      const contract = simulatedContract({
+         tier: "database",
+         sourceDialect: "postgres",
+         columns,
+         collations,
+         producer: "test",
+         typesGuessed: new Set(["amount"]),
+      });
+      expect(contract.columns.find((c) => c.name === "amount")?.gateExact).toBe(
+         false,
+      );
+      expect(contract.columns.find((c) => c.name === "region")?.gateExact).toBe(
+         true,
+      );
+   });
+});

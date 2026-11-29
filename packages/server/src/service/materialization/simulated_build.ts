@@ -44,6 +44,10 @@ import {
 } from "./run/column_contract_capture";
 import { capabilitiesOf } from "./domain/dialect";
 import {
+   readsCollations,
+   readsDescribedNativeTypes,
+} from "./run/warehouse_sql";
+import {
    buildSQLOf,
    compileRunPlan,
    projectToStoredColumns,
@@ -151,11 +155,19 @@ export class SimulationCache {
       this.reads.set(address, read);
    }
 
-   /** A value kept under `key`, made by `make` when it is not kept yet. */
-   async memo<T>(key: string, make: () => Promise<T>): Promise<T> {
+   /**
+    * A value kept under `key`, made by `make` when it is not kept yet; one
+    * `keep` refuses (a read that failed or ran out of time) is made again
+    * next time.
+    */
+   async memo<T>(
+      key: string,
+      make: () => Promise<T>,
+      keep: (value: T) => boolean = () => true,
+   ): Promise<T> {
       if (this.values.has(key)) return this.values.get(key) as T;
       const value = await make();
-      this.values.set(key, value);
+      if (keep(value)) this.values.set(key, value);
       return value;
    }
 
@@ -184,6 +196,12 @@ interface SimulateBuildRequest {
    packageName: string;
    packagePath: string;
    cache: SimulationCache;
+   /**
+    * Whether a storage destination's catalog does not exist locally (no
+    * build created it), so its tables cannot be re-rooted onto and are
+    * answered live: such a table says so in a fact.
+    */
+   destinationCatalogMissing?: (destinationName: string) => Promise<boolean>;
    /** The simulated build's time; now when absent. */
    now?: Date;
 }
@@ -279,9 +297,9 @@ function declaredFields(source: PersistSource): readonly unknown[] {
 
 /**
  * The build SQL's output as the warehouse describes it, without running it
- * or creating anything. Only on a connector known to (DuckDB's `DESCRIBE`,
- * Postgres's `LIMIT 0`, BigQuery's dry run), which are the connectors
- * whose collations are read; elsewhere a describe may run the statement
+ * or creating anything. Only on a connector known to
+ * (`describesWithoutRunning`: DuckDB's `DESCRIBE`, Postgres's `LIMIT 0`,
+ * BigQuery's dry run); elsewhere a describe may run the statement
  * (MySQL's `CREATE TEMPORARY TABLE … AS`) or create an object (a Snowflake
  * or Databricks temporary view), so it is not asked, and the columns are
  * predicted from the declared output. Throws a failed describe, for the
@@ -292,7 +310,7 @@ async function describedFields(
    connectionName: string,
    sql: string,
 ): Promise<readonly unknown[] | undefined> {
-   if (capabilitiesOf(connection.dialectName).stringCollation === undefined) {
+   if (!capabilitiesOf(connection.dialectName).describesWithoutRunning) {
       return undefined;
    }
    const read = await connection.fetchSchemaForSQLStruct(
@@ -358,15 +376,18 @@ async function noted<T>(
    budget: ReadBudget,
    note: () => (code: string) => void,
    read: (signal: AbortSignal) => Promise<T>,
+   failed: { any: boolean },
 ): Promise<T | undefined> {
    try {
       const bounded = await budget.run(read);
       if ("timedOut" in bounded) {
+         failed.any = true;
          note()(TIMED_OUT);
          return undefined;
       }
       return bounded.value;
    } catch (err) {
+      failed.any = true;
       note()(errorCodeOf(err));
       return undefined;
    }
@@ -391,24 +412,49 @@ async function tableReads(
    let natives: ReadonlyMap<string, string> | undefined;
    let live: ReadonlyMap<string, Collation> | undefined;
    let identities: ReadonlyMap<string, string | null> | undefined;
+   // A read that failed or ran out of time is not kept: a later save reads
+   // it again, so each save makes progress through a large package.
+   const failed = { any: false };
    if (connection) {
       const name = planned.source.connectionName;
-      fields = await noted(context.budget, noteOf("describe"), () =>
-         describedFields(connection, name, readSQL),
+      // A describe is one catalog statement, a collation read one `WHERE
+      // false` statement; Malloy's describe takes no signal, so a describe
+      // past its time is abandoned, never waited on.
+      fields = await noted(
+         context.budget,
+         noteOf("describe"),
+         () => describedFields(connection, name, readSQL),
+         failed,
       );
       const names = columnNames(fields ?? declaredFields(planned.source));
       if (fields) {
-         natives = await noted(context.budget, noteOf("describe"), (signal) =>
-            describedNativeTypes(connection, readSQL, names.all, signal),
+         natives = await noted(
+            context.budget,
+            noteOf("describe"),
+            (signal) =>
+               describedNativeTypes(connection, readSQL, names.all, signal),
+            failed,
          );
       }
       if (planned.tier === "database") {
-         identities = await noted(context.budget, noteOf("collations"), () =>
-            builtCollationIdentities(connection, readSQL, names.strings),
+         identities = await noted(
+            context.budget,
+            noteOf("collations"),
+            (signal) =>
+               builtCollationIdentities(
+                  connection,
+                  readSQL,
+                  names.strings,
+                  signal,
+               ),
+            failed,
          );
       }
-      live = await noted(context.budget, noteOf("collations"), () =>
-         liveCollationsOf(connection, readSQL)(names.strings),
+      live = await noted(
+         context.budget,
+         noteOf("collations"),
+         () => liveCollationsOf(connection, readSQL)(names.strings),
+         failed,
       );
    }
    const read: CachedRead = {
@@ -418,7 +464,7 @@ async function tableReads(
       ...(natives ? { natives } : {}),
       ...(identities ? { identities } : {}),
    };
-   context.cache.keep(planned.address, read);
+   if (!failed.any) context.cache.keep(planned.address, read);
    return read;
 }
 
@@ -435,6 +481,7 @@ async function simulateTable(
       packagePath: string;
       note: (note: SimulationNote) => void;
       budget: ReadBudget;
+      destinationCatalogMissing?: (destinationName: string) => Promise<boolean>;
    },
 ): Promise<SimulatedTable> {
    const { runPlan, sql, builtAt } = context;
@@ -447,11 +494,18 @@ async function simulateTable(
       connection,
       context,
    );
-   const method: PredictionMethod = reads.fields ? "described" : "declared";
    const upstreamTypes = upstreamTypesOf(
       runPlan.tables[planned.sourceID]?.columnOrigins,
       runPlan.upstreamSchemas,
    );
+   // Described, but the native types that keep a decimal or a float4 did
+   // not read: the types are Malloy's guesses, said as `declared`.
+   const typesGuessed =
+      reads.fields !== undefined &&
+      readsDescribedNativeTypes(dialect) &&
+      reads.natives === undefined;
+   const method: PredictionMethod =
+      reads.fields && !typesGuessed ? "described" : "declared";
    const columns = predictStoredColumns({
       tier: planned.tier,
       dialect,
@@ -463,10 +517,18 @@ async function simulateTable(
          ...(upstreamTypes ? { upstream: upstreamTypes } : {}),
       },
    });
+   // A database table's strings, on an engine whose collations are read,
+   // whose read did not answer: unread, never a read `none`.
+   const collationsUnread =
+      planned.tier === "database" &&
+      readsCollations(dialect) &&
+      (capabilitiesOf(dialect).stringCollation === "column"
+         ? reads.identities === undefined
+         : reads.live === undefined);
    const collations = predictedCollations({
       tier: planned.tier,
       columns,
-      ...(reads.live ? { live: reads.live } : {}),
+      ...(reads.live && !collationsUnread ? { live: reads.live } : {}),
       ...(reads.identities ? { identities: reads.identities } : {}),
    });
    const base = {
@@ -495,6 +557,16 @@ async function simulateTable(
    };
    const keys = await predictKeys(base, runPlan, context);
    const facts = await simulationFacts(base, source, keys, context);
+   if (
+      planned.destinationName &&
+      (await context.destinationCatalogMissing?.(planned.destinationName))
+   ) {
+      facts.push({
+         fact: "destination",
+         value: `no catalog of storage destination "${planned.destinationName}" exists locally, so the served copy cannot re-root onto this table and its queries are reported answered live; against a destination whose catalog exists (the host's), it may serve`,
+         basis: "not_knowable_locally",
+      });
+   }
    const contract = simulatedContract({
       tier: planned.tier,
       sourceDialect: dialect,
@@ -502,6 +574,22 @@ async function simulateTable(
       collations,
       ...(reads.live ? { live: reads.live } : {}),
       upstreamTypes,
+      ...(collationsUnread
+         ? {
+              collationsUnread: new Set(
+                 columns.filter((c) => c.isString).map((c) => c.name),
+              ),
+           }
+         : {}),
+      ...(typesGuessed
+         ? {
+              typesGuessed: new Set(
+                 columns
+                    .filter((c) => !upstreamTypes?.has(c.name))
+                    .map((c) => c.name),
+              ),
+           }
+         : {}),
       keys: Object.fromEntries(
          keys.flatMap((k) => (k.check ? [[k.contractKey, k.check]] : [])),
       ),
@@ -601,6 +689,9 @@ export async function simulateBuild(
          packagePath: request.packagePath,
          note,
          budget,
+         ...(request.destinationCatalogMissing
+            ? { destinationCatalogMissing: request.destinationCatalogMissing }
+            : {}),
       });
       tables.set(p.address, table);
       entries[p.address] = table.entry;

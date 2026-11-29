@@ -78,7 +78,11 @@ interface PredictedTable {
 
 /** Where predictions are kept until an explicit reload. */
 interface Memo {
-   memo<T>(key: string, make: () => Promise<T>): Promise<T>;
+   memo<T>(
+      key: string,
+      make: () => Promise<T>,
+      keep?: (value: T) => boolean,
+   ): Promise<T>;
 }
 
 /**
@@ -372,6 +376,8 @@ export async function predictKeys(
                   code,
                }),
             ),
+         // A count that did not run is asked again next time.
+         (counted) => counted !== "unread",
       );
       out.push(
          counted === "unread"
@@ -410,34 +416,38 @@ async function baseTableStats(
       if (!connection)
          return `connection ${read.connectionName} is not available`;
       const statsKey = upstreamTableKey(read);
-      const stats = await cache.memo(`stats\u0000${statsKey}`, async () => {
-         try {
-            const bounded = await budget.run((signal) =>
-               readTableStats({
-                  connection,
-                  tablePath: read.table,
-                  countRows: true,
-                  signal,
-               }),
-            );
-            if ("timedOut" in bounded) {
+      const stats = await cache.memo(
+         `stats\u0000${statsKey}`,
+         async () => {
+            try {
+               const bounded = await budget.run((signal) =>
+                  readTableStats({
+                     connection,
+                     tablePath: read.table,
+                     countRows: true,
+                     signal,
+                  }),
+               );
+               if ("timedOut" in bounded) {
+                  note({
+                     step: "stats",
+                     sourceName: table.sourceName,
+                     code: TIMED_OUT,
+                  });
+                  return undefined;
+               }
+               return bounded.value;
+            } catch (err) {
                note({
                   step: "stats",
                   sourceName: table.sourceName,
-                  code: TIMED_OUT,
+                  code: errorCodeOf(err),
                });
                return undefined;
             }
-            return bounded.value;
-         } catch (err) {
-            note({
-               step: "stats",
-               sourceName: table.sourceName,
-               code: errorCodeOf(err),
-            });
-            return undefined;
-         }
-      });
+         },
+         (read) => read !== undefined,
+      );
       if (!stats) return `the stats of ${read.table} could not be read`;
       if (stats.status !== "answered") {
          return stats.reason ?? `the stats of ${read.table} are not answered`;
@@ -480,7 +490,14 @@ function summedFact(
 
 /** The `storedTypes` fact: the predicted columns, at most forty named. */
 function storedTypesFact(table: PredictedTable): Fact {
-   const named = table.columns.slice(0, 40).map((c) => `${c.name} ${c.type}`);
+   // As the engine holding the table names them: a database table's in its
+   // warehouse's own spelling.
+   const named = table.columns
+      .slice(0, 40)
+      .map(
+         (c) =>
+            `${c.name} ${table.tier === "database" ? c.nativeType : c.type}`,
+      );
    const more = table.columns.length - named.length;
    return {
       fact: "storedTypes",

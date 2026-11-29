@@ -296,3 +296,36 @@ describe("a simulation's reads", () => {
       ]);
    });
 });
+
+describe("a key count that did not run", () => {
+   it("is not kept: the next simulation counts it again", async () => {
+      let calls = 0;
+      const plan = runPlan(
+         {
+            dialectName: "duckdb",
+            runSQL: async () => {
+               calls++;
+               if (calls === 1) throw new Error("the warehouse was busy");
+               return { rows: [{ found: 0 }], totalRows: 1 };
+            },
+         },
+         { rollup: { keyCheck: { keyColumn: "region", sql: "SELECT 1" } } },
+      );
+      const cache = new SimulationCache();
+      const first = await predictKeys(
+         { ...TABLE, tier: "database" },
+         plan,
+         context(cache),
+      );
+      expect(first).toEqual([{ contractKey: "rollup:region", unread: true }]);
+      const second = await predictKeys(
+         { ...TABLE, tier: "database" },
+         plan,
+         context(cache),
+      );
+      expect(second[0]?.check).toEqual({ unique: true, level: "rollup" });
+      // Now kept.
+      await predictKeys({ ...TABLE, tier: "database" }, plan, context(cache));
+      expect(calls).toBe(2);
+   });
+});

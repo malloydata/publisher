@@ -361,7 +361,39 @@ export function simulatedContract(args: {
    upstreamTypes?: ReadonlyMap<string, { dialect: string; nativeType: string }>;
    keys?: ColumnContract["keys"];
    producer: string;
+   /**
+    * The string columns whose collation read did not answer (it failed or
+    * ran out of time): recorded `compare: none, compareFrom: unread`, as a
+    * build records a read that failed, which a rebuild may read.
+    */
+   collationsUnread?: ReadonlySet<string>;
+   /**
+    * The columns whose native type was guessed from their Malloy type, the
+    * warehouse's own read having failed: never recorded gate-exact, since
+    * the guess may name a wider type than the column holds.
+    */
+   typesGuessed?: ReadonlySet<string>;
 }): ColumnContract {
+   const contract = derivedContract(args);
+   const unread = args.collationsUnread;
+   const guessed = args.typesGuessed;
+   if (!unread?.size && !guessed?.size) return contract;
+   return {
+      ...contract,
+      columns: contract.columns.map((c) => ({
+         ...c,
+         ...(unread?.has(c.name)
+            ? { compare: "none" as const, compareFrom: "unread" as const }
+            : {}),
+         ...(guessed?.has(c.name) ? { gateExact: false } : {}),
+      })),
+   };
+}
+
+/** {@link simulatedContract}'s contract, as the contract writer derives it. */
+function derivedContract(
+   args: Parameters<typeof simulatedContract>[0],
+): ColumnContract {
    const dialect = holdingDialect(args.tier, args.sourceDialect);
    return deriveContract({
       tier: args.tier,

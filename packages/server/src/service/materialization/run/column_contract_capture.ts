@@ -369,13 +369,14 @@ export async function describedNativeTypes(
  * The collation identity each of `columns` of `sql` would hold in a
  * database table built from it (`builtCollationIdentityReads`), read without
  * running it: what a simulated database table's contract and its bind read
- * name its strings by. Undefined when the dialect's are not read this way or
- * the read fails.
+ * name its strings by. Undefined when the dialect's are not read this way;
+ * throws when the read fails, for the caller to note.
  */
 export async function builtCollationIdentities(
    connection: ReadConnection,
    sql: string,
    columns: readonly string[],
+   abortSignal?: AbortSignal,
 ): Promise<Map<string, string | null> | undefined> {
    const read = builtCollationIdentityReads(
       connection.dialectName,
@@ -383,19 +384,18 @@ export async function builtCollationIdentities(
       columns,
    );
    if (!read) return undefined;
-   try {
-      const result = await runAsInternalStatement(read.statement, () =>
-         connection.runSQL(read.statement, { rowLimit: 1 }),
-      );
-      const row = result.rows[0] as { row?: unknown } | undefined;
-      const value =
-         row && typeof row.row === "object" && row.row !== null
-            ? (row.row as Record<string, unknown>)
-            : (row as Record<string, unknown> | undefined);
-      return read.identities(value);
-   } catch {
-      return undefined;
-   }
+   const result = await runAsInternalStatement(read.statement, () =>
+      connection.runSQL(read.statement, {
+         rowLimit: 1,
+         ...(abortSignal ? { abortSignal } : {}),
+      }),
+   );
+   const row = result.rows[0] as { row?: unknown } | undefined;
+   const value =
+      row && typeof row.row === "object" && row.row !== null
+         ? (row.row as Record<string, unknown>)
+         : (row as Record<string, unknown> | undefined);
+   return read.identities(value);
 }
 
 /**

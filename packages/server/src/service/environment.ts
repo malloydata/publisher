@@ -75,6 +75,7 @@ import { pathToFileURL } from "url";
 import {
    buildEnvironmentMalloyConfig,
    EnvironmentMalloyConfig,
+   isCatalogNotCreatedYet,
    InternalConnection,
 } from "./connection";
 import {
@@ -2525,12 +2526,27 @@ export class Environment {
          this.simulationCaches.set(packageName, cache);
       }
       try {
+         const missing = new Map<string, Promise<boolean>>();
          const build = await simulateBuild({
             pkg,
             environmentName: this.environmentName,
             packageName,
             packagePath: pkg.getPackagePath(),
             cache,
+            // A lookup attaches read-only and never creates a catalog.
+            destinationCatalogMissing: (name) => {
+               let known = missing.get(name);
+               if (!known) {
+                  known = this.getStorageDestinationMalloyConfig()
+                     .connections.lookupConnection(name)
+                     .then(
+                        () => false,
+                        (err) => isCatalogNotCreatedYet(err),
+                     );
+                  missing.set(name, known);
+               }
+               return known;
+            },
          });
          for (const n of build.notes) {
             logger.info(
