@@ -449,7 +449,9 @@ inlined-delete table that does not read, makes it an estimate with a
 `bytes` are the live data and delete files' sizes, and `lastModified` is the
 latest snapshot that wrote or retired any of the table's files or inlined rows,
 or created it: every row change, and also a compaction or a flush of inlined
-rows.
+rows. After snapshot expiry (`ducklake_expire_snapshots`) it may be null, or
+earlier than the true last write: a term whose snapshot is gone is dropped,
+never replaced by a later snapshot that may be another table's.
 
 | Connection                   | Collations                                                                                          | Stats                                                                                                                                    |
 | ---------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |

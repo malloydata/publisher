@@ -7,7 +7,10 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { recordConnectionType } from "../../connection_type";
-import { inlinedSnapshotColumns } from "./ducklake_table_stats";
+import {
+   inlinedSnapshotColumns,
+   postgresLiteral,
+} from "./ducklake_table_stats";
 import { readTableStats, statsCountRows } from "./table_metadata_read";
 
 /**
@@ -154,12 +157,43 @@ describe("DuckLake stats from the catalog (stubbed)", () => {
       expect(sent.some((s) => s.includes("ducklake_snapshot_changes"))).toBe(
          false,
       );
-      // The last modification is the latest of every snapshot read, here
-      // the inlined rows' 5, unless the newest file's writer is later.
+      // The last modification is the latest surviving snapshot of every
+      // term read (creation 1, files 3, inlined rows 5), or the newest
+      // file's writer, taken only when the snapshot just before it survives
+      // and had not yet passed the file's id.
       const last = sent.find((s) => s.includes("snapshot_time"));
-      expect(last).toContain("greatest(5, coalesce(");
-      expect(last).toContain("next_file_id > 4");
-      expect(last).toContain("snapshot_id >= 3");
+      expect(last).toContain("snapshot_id IN (1, 3, 5)");
+      expect(last).toContain("w.next_file_id > 4");
+      expect(last).toContain("p.snapshot_id = w.snapshot_id - 1");
+      expect(last).toContain("p.next_file_id <= 4");
+      expect(last).toContain("w.snapshot_id >= 3");
+      expect(last).toContain("ORDER BY snapshot_id DESC LIMIT 1");
+   });
+
+   it("writes a Postgres literal that reads the same whatever standard_conforming_strings is", async () => {
+      // a\'b: the backslash and the quote are each doubled, in an E string.
+      expect(postgresLiteral("a\\'b")).toBe("E'a\\\\''b'");
+      const { connection, sent } = stubLake([
+         [/duckdb_views\(\)/, [{ tables: 1, views: 0 }]],
+         [
+            /type = 'ducklake'/,
+            [{ database_name: "lake", schema_name: "s\\'x", table_name: "t" }],
+         ],
+         [/ducklake_settings/, [{ catalog_type: "postgres" }]],
+         [/s\.schema_name = /, [{ table_id: 7, created: 1, format: "1.0" }]],
+         files(),
+         ...REST,
+      ]);
+      await readTableStats({
+         connection,
+         connectionType: "ducklake",
+         tablePath: "main.t",
+      });
+      const tableRead = sent.find((s) => s.includes("s.schema_name = "));
+      // Postgres receives E's\\''x'; postgres_query's own DuckDB literal
+      // doubles each quote of it again.
+      expect(tableRead).toContain(`s.schema_name = E''s\\\\''''x''`);
+      expect(tableRead).toContain(`t.table_name = E''t''`);
    });
 
    it("runs each metadata statement in Postgres whole on a Postgres catalog", async () => {
@@ -589,6 +623,35 @@ describe("DuckLake stats from a real catalog", () => {
          tablePath: "lake.main.v",
       });
       expect(stats).toMatchObject({ status: "unsupported" });
+   });
+
+   it("never borrows another table's snapshot after snapshot expiry", async () => {
+      await duckdb.runSQL(
+         "CREATE TABLE lake.main.expiring AS SELECT range AS i FROM range(100)",
+      );
+      await duckdb.runSQL(
+         "CREATE TABLE lake.main.later AS SELECT range AS i FROM range(100)",
+      );
+      await duckdb.runSQL("DELETE FROM lake.main.later WHERE i < 10");
+      await duckdb.runSQL(
+         "CALL ducklake_expire_snapshots('lake', older_than => now())",
+      );
+      const expiring = await readTableStats({
+         connection: duckdb,
+         connectionType: "ducklake",
+         tablePath: "lake.main.expiring",
+      });
+      const later = await readTableStats({
+         connection: duckdb,
+         connectionType: "ducklake",
+         tablePath: "lake.main.later",
+      });
+      expect(expiring).toMatchObject({ status: "answered", rowCount: 100 });
+      expect(later).toMatchObject({ status: "answered", rowCount: 90 });
+      expect(typeof later.lastModified).toBe("string");
+      // The snapshot that wrote `expiring` is gone; the surviving later
+      // commit is `later`'s, which must not be reported as `expiring`'s.
+      expect(expiring.lastModified).not.toBe(later.lastModified);
    });
 
    it("answers unsupported when the configured metadata schema is not the catalog's", async () => {

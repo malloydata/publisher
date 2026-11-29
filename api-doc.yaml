@@ -11037,7 +11037,7 @@ components:
         lastModified:
           type: ["string", "null"]
           format: date-time
-          description: When the table's data last changed; null when the catalog does not record it.
+          description: When the table's data last changed; null when the catalog does not record it. On DuckLake, the latest snapshot that wrote or retired the table's storage (a compaction or a flush included); it may be null, or earlier than the true last write, after snapshot expiry.
 
     Column:
       type: object

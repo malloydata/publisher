@@ -48,6 +48,14 @@
  * does a rewrite of the table's storage that changes no row: a compaction,
  * and a flush of inlined rows into files.
  *
+ * Snapshot expiry (`ducklake_expire_snapshots`) deletes snapshots, and a
+ * term whose snapshot is gone is dropped, never replaced by a later one: the
+ * answer is the latest term that survives, so it may be earlier than the
+ * true last write, or null when none survives. The newest file's writer is
+ * taken only when the snapshot just before it (snapshot ids are consecutive)
+ * survives and had not yet passed the file's id; otherwise the first later
+ * survivor would be some other commit, perhaps another table's.
+ *
  * Every read names the table by its id as a constant, so a Postgres catalog
  * gets it as a filter. On a Postgres catalog each statement runs in Postgres
  * whole (`postgres_query` on the metadata catalog DuckLake attached), since
@@ -110,7 +118,22 @@ export function catalogTypeSql(catalog: string): string {
  */
 export interface MetadataReader {
    ref(table: string): string;
+   /** A string literal the engine the statement runs in reads. */
+   lit(value: string): string;
    run(sql: string): Promise<Record<string, unknown>[]>;
+}
+
+/**
+ * A Postgres string literal that reads the same whatever
+ * `standard_conforming_strings` is: an escape string, `\` and `'` doubled.
+ */
+export function postgresLiteral(value: string): string {
+   return `E'${value.replace(/\\/g, "\\\\").replace(/'/g, "''")}'`;
+}
+
+/** A DuckDB string literal, where a backslash is never an escape. */
+function duckdbLiteral(value: string): string {
+   return `'${value.replace(/'/g, "''")}'`;
 }
 
 /**
@@ -132,6 +155,7 @@ export function metadataReader(
             metadataSchema
                ? `${quoteIdentifier(metadataSchema, "postgres")}.${quoteIdentifier(table, "postgres")}`
                : quoteIdentifier(table, "postgres"),
+         lit: postgresLiteral,
          run: (sql) =>
             rows(
                `SELECT * FROM postgres_query('${escapeSQL(database)}', '${escapeSQL(sql)}')`,
@@ -141,13 +165,9 @@ export function metadataReader(
    const meta = metadataCatalogRef(catalog, metadataSchema);
    return {
       ref: (table) => `${meta}.${quoteIdentifier(table, "duckdb")}`,
+      lit: duckdbLiteral,
       run: rows,
    };
-}
-
-/** A string literal both engines read. */
-function lit(value: string): string {
-   return `'${value.replace(/'/g, "''")}'`;
 }
 
 /**
@@ -164,7 +184,7 @@ export function tableIdSql(
       `(SELECT min(c.begin_snapshot) FROM ${m.ref("ducklake_table")} c WHERE c.table_id = t.table_id) AS created, ` +
       `(SELECT value FROM ${m.ref("ducklake_metadata")} WHERE key = 'version' AND scope IS NULL) AS format ` +
       `FROM ${m.ref("ducklake_table")} t JOIN ${m.ref("ducklake_schema")} s ON s.schema_id = t.schema_id ` +
-      `WHERE s.schema_name = ${lit(schema)} AND t.table_name = ${lit(table)} ` +
+      `WHERE s.schema_name = ${m.lit(schema)} AND t.table_name = ${m.lit(table)} ` +
       "AND s.end_snapshot IS NULL AND t.end_snapshot IS NULL"
    );
 }
@@ -260,21 +280,32 @@ export function inlinedDeletesSql(m: MetadataReader, id: number): string {
 }
 
 /**
- * The time of snapshot `latest`, or of the snapshot that wrote file
- * `newestFile` when that one is later: the first snapshot, from the one the
- * file began in, whose `next_file_id` is past it.
+ * The time of the latest of the snapshots `terms` that survives, or of the
+ * snapshot that wrote file `newestFile` when that one is later: the first
+ * snapshot, from the one the file began in, whose `next_file_id` is past it,
+ * taken only when the snapshot just before it survives and is not.
  */
 export function lastModifiedSql(
    m: MetadataReader,
-   latest: number,
+   terms: readonly number[],
    newestFile: { id: number; begin: number } | undefined,
 ): string {
    const snapshots = m.ref("ducklake_snapshot");
-   const writer = newestFile
-      ? `coalesce((SELECT snapshot_id FROM ${snapshots} WHERE snapshot_id >= ${newestFile.begin} ` +
-        `AND next_file_id > ${newestFile.id} ORDER BY snapshot_id LIMIT 1), ${latest})`
-      : `${latest}`;
-   return `SELECT snapshot_time FROM ${snapshots} WHERE snapshot_id = greatest(${latest}, ${writer})`;
+   const candidates = [
+      ...(terms.length > 0 ? [`snapshot_id IN (${terms.join(", ")})`] : []),
+      ...(newestFile
+         ? [
+              `snapshot_id = (SELECT w.snapshot_id FROM ${snapshots} w ` +
+                 `JOIN ${snapshots} p ON p.snapshot_id = w.snapshot_id - 1 ` +
+                 `WHERE w.snapshot_id >= ${newestFile.begin} AND w.next_file_id > ${newestFile.id} ` +
+                 `AND p.next_file_id <= ${newestFile.id} ORDER BY w.snapshot_id LIMIT 1)`,
+           ]
+         : []),
+   ];
+   return (
+      `SELECT snapshot_time FROM ${snapshots} WHERE ${candidates.length > 0 ? candidates.join(" OR ") : "false"} ` +
+      "ORDER BY snapshot_id DESC LIMIT 1"
+   );
 }
 
 /** Whether `error` is the catalog's "no such table" for `table`. */
@@ -349,10 +380,10 @@ export async function readDuckLakeTableStats(
             "The DuckLake catalog does not record the row count of every data file",
       };
    }
-   let latest = Math.max(
-      integer(table?.created) ?? 0,
-      integer(files?.files_snapshot) ?? 0,
-   );
+   // Every snapshot a term names; the latest that survives expiry answers.
+   const terms = [table?.created, files?.files_snapshot]
+      .map(integer)
+      .filter((n): n is number => n !== undefined);
    let inlined = 0;
    try {
       const tables = (await m.run(inlinedTablesSql(m, id))).map((r) =>
@@ -361,7 +392,8 @@ export async function readDuckLakeTableStats(
       if (tables.length > 0) {
          const [row] = await m.run(inlinedRowsSql(m, tables, table?.format));
          inlined = count(row, "n");
-         latest = Math.max(latest, integer(row?.s) ?? 0);
+         const at = integer(row?.s);
+         if (at !== undefined) terms.push(at);
       }
    } catch (error) {
       return unread("inlined rows", error);
@@ -374,7 +406,8 @@ export async function readDuckLakeTableStats(
    try {
       const [row] = await m.run(inlinedDeletesSql(m, id));
       inlinedDeletes = count(row, "n");
-      latest = Math.max(latest, integer(row?.s) ?? 0);
+      const at = integer(row?.s);
+      if (at !== undefined) terms.push(at);
    } catch (error) {
       if (!noSuchTable(error, inlinedDeleteTable(id))) {
          logger.warn("DuckLake inlined deletes did not read", {
@@ -390,7 +423,7 @@ export async function readDuckLakeTableStats(
       const [row] = await m.run(
          lastModifiedSql(
             m,
-            latest,
+            terms,
             newestId !== undefined && newestBegin !== undefined
                ? { id: newestId, begin: newestBegin }
                : undefined,
