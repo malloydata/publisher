@@ -38,6 +38,7 @@ on:
       - "packages/server/src/service/query_metadata.ts"
       - "packages/server/tests/integration/statement_usage/**"
       # Raw SQL on a Postgres connection returns its rows.
+      - "packages/server/src/stream_helpers.ts"
       - "packages/server/tests/integration/connection_sql/**"
       # Materialization: the manifest's read-cost value, each dialect's
       # catalog read of a database table's column types, and the specs that
@@ -95,6 +96,7 @@ on:
       - "packages/server/src/service/query_metadata.ts"
       - "packages/server/tests/integration/statement_usage/**"
       # Raw SQL on a Postgres connection returns its rows.
+      - "packages/server/src/stream_helpers.ts"
       - "packages/server/tests/integration/connection_sql/**"
       # Materialization: the manifest's read-cost value, each dialect's
       # catalog read of a database table's column types, and the specs that

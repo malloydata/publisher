@@ -10,7 +10,11 @@ import { describe, expect, it } from "bun:test";
 
 import { PayloadTooLargeError } from "./errors";
 import { PUBLISHER_QUERY_TIMEOUT_REASON } from "./query_timeout";
-import { isStreamingConnection, streamSqlWithBudget } from "./stream_helpers";
+import {
+   isStreamingConnection,
+   streamSqlWithBudget,
+   UnreadableRowError,
+} from "./stream_helpers";
 
 /**
  * Build a fake StreamingConnection backed by a fixed row array. The
@@ -307,5 +311,21 @@ describe("streamSqlWithBudget", () => {
             { maxRows: 10, maxBytes: 1_000 },
          ),
       ).rejects.toBe(PUBLISHER_QUERY_TIMEOUT_REASON);
+   });
+
+   it("refuses a row the driver yields as undefined by name", async () => {
+      // Malloy's Postgres driver yields `row.row`, which is undefined for a
+      // statement whose rows have no `row` column (SHOW, EXPLAIN).
+      const conn = fakeStreamingConnection({
+         rows: [undefined as unknown as QueryRecord],
+      });
+      for (const budget of [
+         { maxRows: 10, maxBytes: 1_000 },
+         { maxRows: 0, maxBytes: 0 },
+      ]) {
+         await expect(
+            streamSqlWithBudget(conn, "SHOW search_path", {}, budget),
+         ).rejects.toBeInstanceOf(UnreadableRowError);
+      }
    });
 });
