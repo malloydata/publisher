@@ -16,7 +16,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "customers_blocks@<pkg>/m.malloy": "pair",
       "customers_path@<pkg>/m.malloy": "pair",

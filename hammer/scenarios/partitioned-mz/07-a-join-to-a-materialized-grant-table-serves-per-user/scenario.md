@@ -30,8 +30,6 @@ inline refinement, and a target that is not materialized into storage.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.pvj_opps
 
 Opp 1 is unrestricted. Opps 2 and 3 are restricted in org 1; opp 4 is org 2's.

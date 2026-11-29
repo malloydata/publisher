@@ -13,3 +13,17 @@ SELECT
    base."order_id" as "order_id",
    base."org_id" as "org_id"
 FROM (SELECT order_id, org_id, amount FROM public.pws_orders) as base
+
+-- generated files
+
+-- ==== <hammer>/pws/pws.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+source: raw is orders_pg.sql('SELECT order_id, org_id, amount FROM public.pws_orders')
+
+                                               
+source: orders is raw -> { select: * }
+
+#@ persist name="pws_orders" partition="org_id"
+source: orders__persist is orders

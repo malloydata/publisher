@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, describe, expect, it } from "bun:test";
+import fs from "fs";
+import os from "os";
 import path from "path";
 import { PROBES } from "../test_helpers/settings_probes";
 import { withSettings } from "../test_helpers/settings_env";
@@ -13,6 +15,7 @@ import {
    Settings,
    type SettingKey,
 } from ".";
+import { namesOf } from "./settings";
 import {
    BooleanType,
    EnumType,
@@ -49,6 +52,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    useBundledDefault: "PUBLISHER_USE_BUNDLED_DEFAULT",
    initializeStorage: "PUBLISHER_INITIALIZE_STORAGE",
    watchEnvironments: "PUBLISHER_WATCH_ENVIRONMENTS",
+   check: "PUBLISHER_CHECK",
+   checkFailOnWarnings: "PUBLISHER_CHECK_FAIL_ON_WARNINGS",
    "mcp.port": "PUBLISHER_MCP_PORT",
    "mcp.host": "PUBLISHER_MCP_HOST",
    "mcp.corsOrigins": "PUBLISHER_MCP_CORS_ORIGINS",
@@ -90,13 +95,9 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "duckdb.tempDirectory": "PUBLISHER_DUCKDB_TEMP_DIRECTORY",
    "ducklake.rowGroupSizeBytes": "PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES",
    "ducklake.targetFileSizeBytes": "PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES",
-   "persist.storageMode": "PUBLISHER_PERSIST_STORAGE_MODE",
    "persist.addressIncludesDestination":
       "PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION",
-   "persist.collisionEnforcementEnabled":
-      "PUBLISHER_PERSIST_COLLISION_ENFORCEMENT_ENABLED",
-   "materialize.enabled": "PUBLISHER_MATERIALIZE_ENABLED",
-   "materialize.gatedSources": "PUBLISHER_MATERIALIZE_GATED_SOURCES",
+   "materialize.simulate": "PUBLISHER_MATERIALIZE_SIMULATE",
    "materialization.schedulerEnabled":
       "PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED",
    "materialization.schedulerIntervalMs":
@@ -158,6 +159,8 @@ const DESIGN_FLAGS: Partial<Record<SettingKey, string>> = {
    config: "--config",
    initializeStorage: "--initialize-storage",
    watchEnvironments: "--watch-environments",
+   check: "--check",
+   checkFailOnWarnings: "--check-fail-on-warnings",
    "mcp.port": "--mcp-port",
    "mcp.configFileEnabled": "--mcp-config-file-enabled",
    "mcp.includeHiddenFilesAndSources": "--mcp-include-hidden-files-and-sources",
@@ -215,8 +218,9 @@ describe("the registry", () => {
          if (entry.secret || entry.noFlag) {
             expect(entry.aliases.flags ?? []).toEqual([]);
          }
-         if (entry.kind === "launch") {
+         if (entry.kind === "launch" || entry.fileForbidden) {
             expect(entry.aliases.file ?? []).toEqual([]);
+            expect(namesOf(entry).file, entry.key).toEqual([]);
          }
          if (entry.kind === "structured") {
             expect(entry.aliases.env ?? []).toEqual([]);
@@ -290,8 +294,8 @@ describe("settings.get", () => {
       withSettings({}, () => {
          const port: number = settings.get("mcp.port");
          const adminPort: number | undefined = settings.get("admin.port");
-         const mode: "off" | "write-only" | "on" = settings.get(
-            "persist.storageMode",
+         const mode: "on-demand" | "local-only" = settings.get(
+            "duckdb.extensionFetchPolicy",
          );
          // @ts-expect-error an admin port may be unset
          const strict: number = settings.get("admin.port");
@@ -300,7 +304,7 @@ describe("settings.get", () => {
          expect([port, adminPort, mode, strict]).toEqual([
             4040,
             undefined,
-            "off",
+            "on-demand",
             undefined,
          ]);
       });
@@ -410,6 +414,63 @@ describe("flags", () => {
          "Unknown flag --mcp_prot, so it is ignored. Did you mean --mcp-port?",
          "Unknown flag --server-root, so it is ignored.",
       ]);
+   });
+
+   it("warns that a removed setting is ignored, by each name still set, and not as unknown", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      try {
+         fs.writeFileSync(
+            path.join(dir, "publisher.config.json"),
+            JSON.stringify({ materialize: { enabled: false } }),
+         );
+         const warnings = Settings.load({
+            argv: ["--no-materialize-enabled", "--materialize-enabled=false"],
+            env: { PUBLISHER_MATERIALIZE: "false" },
+            cwd: dir,
+         }).warnings.map((warning) => warning.message);
+         const why =
+            "is ignored: materialize.enabled was removed, and materialization v2 is always on (see the release notes).";
+         expect(warnings).toEqual([
+            `PUBLISHER_MATERIALIZE ${why}`,
+            `--no-materialize-enabled ${why}`,
+            `--materialize-enabled=false ${why}`,
+            `"materialize.enabled" in ${path.join(dir, "publisher.config.json")} ${why}`,
+         ]);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("warns about each setting retired with storage serving, collision enforcement and gated sources", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      try {
+         fs.writeFileSync(
+            path.join(dir, "publisher.config.json"),
+            JSON.stringify({ persist: { collisionEnforcementEnabled: false } }),
+         );
+         const warnings = Settings.load({
+            argv: [
+               "--persist-storage-mode",
+               "on",
+               "--materialize-gated-sources",
+            ],
+            // Set as the retired variables a deployment may still carry.
+            env: Object.fromEntries([
+               ["PERSIST_STORAGE_MODE", "on"],
+               ["PERSIST_COLLISION_ENFORCE", "false"],
+            ]),
+            cwd: dir,
+         }).warnings.map((warning) => warning.message);
+         expect(warnings).toEqual([
+            "PERSIST_STORAGE_MODE is ignored: persist.storageMode was removed, and a storage= source is always built into its destination and served from it (see the release notes).",
+            "--persist-storage-mode is ignored: persist.storageMode was removed, and a storage= source is always built into its destination and served from it (see the release notes).",
+            "PERSIST_COLLISION_ENFORCE is ignored: persist.collisionEnforcementEnabled was removed, and two persist sources resolving to the same table always fail the publish and the load (see the release notes).",
+            `"persist.collisionEnforcementEnabled" in ${path.join(dir, "publisher.config.json")} is ignored: persist.collisionEnforcementEnabled was removed, and two persist sources resolving to the same table always fail the publish and the load (see the release notes).`,
+            "--materialize-gated-sources is ignored: materialize.gatedSources was removed, and it stays off until a security review: a stored table answers past a row-level gate only under its source's own gate (see the release notes).",
+         ]);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
    });
 
    it("warns about a flag given without its value", () => {
@@ -565,6 +626,24 @@ describe("step 1's rules", () => {
       expect(message).toEndWith(
          "is a variable or a flag only (PUBLISHER_ROOT, --root).",
       );
+   });
+
+   it("ignores a setting the file must not carry, says so, and reads it from a variable", () => {
+      const [message] = warningsFor({
+         file: { materialize: { simulate: true } },
+      });
+      expect(message).toEndWith(
+         "is a variable or a flag only (PUBLISHER_MATERIALIZE_SIMULATE, --materialize-simulate).",
+      );
+      withSettings({ file: { materialize: { simulate: true } } }, () => {
+         expect(settings.get("materialize.simulate")).toBe(false);
+      });
+      withSettings({ env: { PUBLISHER_MATERIALIZE_SIMULATE: "true" } }, () => {
+         expect(settings.get("materialize.simulate")).toBe(true);
+      });
+      withSettings({ argv: ["--materialize-simulate"] }, () => {
+         expect(settings.get("materialize.simulate")).toBe(true);
+      });
    });
 
    it("leaves a structured setting's own keys to its parser", () => {
@@ -786,7 +865,9 @@ describe("step 2: the derived names", () => {
    });
 
    it("reads every setting but a launch setting from its key in the file", () => {
-      for (const entry of named.filter((entry) => entry.kind !== "launch")) {
+      for (const entry of named.filter(
+         (entry) => entry.kind !== "launch" && !entry.fileForbidden,
+      )) {
          const { json, value } = sample(entry);
          const file: Record<string, unknown> = {};
          let node = file;
@@ -840,7 +921,9 @@ describe("step 2: the derived names", () => {
                });
             }
          }
-         if (entry.kind === "launch" || entry.secret) continue;
+         if (entry.kind === "launch" || entry.fileForbidden || entry.secret) {
+            continue;
+         }
          const file: Record<string, unknown> = {};
          let node = file;
          const parts = entry.key.split(".");

@@ -31,7 +31,7 @@ ORDER BY 1 desc NULLS LAST
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/ujp/ujp.malloy
 -- connection: orders_pg
--- reads: daily@<hammer>/ujp/ujp.malloy, counts@<hammer>/ujp/ujp.malloy
+-- reads: counts@<hammer>/ujp/ujp.malloy, daily@<hammer>/ujp/ujp.malloy
 -- sourceEntityId: 6296e0159a81ea1436716846404c383f0d729e331a186229bbea5e9755e0e784
 -- compiler key: 6296e0159a81ea1436716846404c383f0d729e331a186229bbea5e9755e0e784 (the sourceEntityId)
 -- build SQL:
@@ -50,3 +50,67 @@ FROM __stage0 as base
 SELECT 
    COALESCE(SUM(base."total_amount"),0) as "grand_total"
 FROM built.daily as base
+
+-- generated files
+
+-- ==== <hammer>/ujp/ujp.malloy (text 1 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.ujp_orders')
+
+                            
+source: counts is orders -> {
+  group_by: order_date
+  aggregate: order_count is count()
+}
+
+                           
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+}
+
+                                         
+source: rollup is daily extend {
+  join_one: c is counts on order_date = c.order_date
+} -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+#@ persist name="ujp_counts"
+source: counts__persist is counts
+
+#@ persist name="ujp_daily"
+source: daily__persist is daily
+
+#@ persist name="ujp_rollup" storage=lake
+source: rollup__persist is rollup
+
+-- ==== <hammer>/ujp/ujp.malloy (text 2 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.ujp_orders')
+
+#@ persist name="ujp_counts"
+source: counts is orders -> {
+  group_by: order_date
+  aggregate: order_count is count()
+}
+
+#@ persist name="ujp_daily"
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+}
+
+                                         
+source: rollup is daily extend {
+  join_one: c is counts on order_date = c.order_date
+} -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+#@ persist name="ujp_rollup" storage=lake
+source: rollup__persist is rollup

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { logger } from "../logger";
+import { settings } from "../settings";
 import { lazyCounter } from "../telemetry";
 import { ResourceRepository } from "./DatabaseInterface";
 import { DuckDBConnection } from "./duckdb/DuckDBConnection";
@@ -106,6 +107,17 @@ export class StorageManager {
       this.connection = connection;
       this.repository = createDuckDBRepository(connection);
 
+      // Skipped under simulated materialization (`materialize.simulate`),
+      // which makes no materialization write: the runs a previous server
+      // left stay as they are for a server started without it to settle.
+      // Read from the settings rather than service/simulation, which the
+      // storage layer does not import.
+      if (settings.get("materialize.simulate")) {
+         logger.info(
+            "Interrupted materialization runs left unsettled: simulated materialization is on",
+         );
+         return;
+      }
       // Not fatal: the store works without it. A failed sweep leaves the
       // interrupted runs holding their build slots, which refuses builds of
       // those packages until a later restart's sweep settles them; failing

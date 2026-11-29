@@ -491,6 +491,36 @@ describe("withAccessRecord", () => {
 });
 
 describe("accessPathOf", () => {
+   it("keeps how the table came to be and what the answer was measured on, never its SQL", () => {
+      expect(
+         accessPathOf({
+            servedBy: {
+               kind: "materialized",
+               tableId: "abc",
+               mode: "simulated",
+               measuredOn: "live",
+               ...({ tableSql: "SELECT secret FROM t" } as object),
+            },
+            considered: [],
+         }),
+      ).toEqual({
+         servedBy: {
+            kind: "materialized",
+            tableId: "abc",
+            mode: "simulated",
+            measuredOn: "live",
+         },
+         considered: [],
+      });
+      // An unknown value is dropped, as every coded field's is.
+      expect(
+         accessPathOf({
+            servedBy: { kind: "materialized", mode: "x", measuredOn: "y" },
+            considered: [],
+         })?.servedBy,
+      ).toEqual({ kind: "materialized" });
+   });
+
    it("keeps which table answered and each table considered, and nothing else", () => {
       const path = accessPathOf({
          servedBy: { kind: "materialized", tableId: "abc123" },

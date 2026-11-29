@@ -47,3 +47,62 @@ FROM built.daily as base
 WHERE base."total">60
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/pvd/pvd.malloy (text 1 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.pvd_orders')
+source: regions is orders_pg.table('public.pvd_regions')
+
+                                        
+source: daily is orders -> {
+  group_by: order_date, region_id
+  aggregate: total is amount.sum()
+} extend {
+  where: total > 60
+  join_one: r is regions on region_id = r.id
+  dimension: big is total > 150
+  view: by_region is { group_by: r.name; aggregate: total.sum() }
+}
+
+                                         
+source: rollup is daily -> {
+  group_by: big
+  aggregate: grand is total.sum()
+}
+
+#@ persist name="pvd_daily" storage=lake
+source: daily__persist is daily
+
+#@ persist name="pvd_rollup" storage=lake
+source: rollup__persist is rollup
+
+-- ==== <hammer>/pvd/pvd.malloy (text 2 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.pvd_orders')
+source: regions is orders_pg.table('public.pvd_regions')
+
+#@ persist name="pvd_daily" storage=lake
+source: daily is orders -> {
+  group_by: order_date, region_id
+  aggregate: total is amount.sum()
+} extend {
+  where: total > 60
+  join_one: r is regions on region_id = r.id
+  dimension: big is total > 150
+  view: by_region is { group_by: r.name; aggregate: total.sum() }
+}
+
+                                         
+source: rollup is daily -> {
+  group_by: big
+  aggregate: grand is total.sum()
+}
+
+#@ persist name="pvd_rollup" storage=lake
+source: rollup__persist is rollup

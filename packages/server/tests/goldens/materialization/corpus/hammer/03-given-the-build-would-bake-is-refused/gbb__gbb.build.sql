@@ -14,3 +14,21 @@ SELECT
    base."org_id" as "org_id"
 FROM (SELECT order_id, org_id, amount FROM public.gbb_orders) as base
 WHERE base."org_id"=1
+
+-- generated files
+
+-- ==== <hammer>/gbb/gbb.malloy
+##! experimental.persistence
+##! experimental.persistence
+##! experimental.givens
+
+given:
+  ORG_ID :: number is 1
+
+source: raw is orders_pg.sql('SELECT order_id, org_id, amount FROM public.gbb_orders')
+
+                                         
+source: orders is raw -> { where: org_id = $ORG_ID; select: * }
+
+#@ persist name="gbb_orders" storage=lake
+source: orders__persist is orders

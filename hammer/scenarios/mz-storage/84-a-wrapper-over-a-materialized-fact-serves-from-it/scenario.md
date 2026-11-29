@@ -26,8 +26,6 @@ other wrappers, and the fact's view, keep the tier.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.wmf_orders
 
 | order_id:int | org_id:int | region_id:int | amount:num |

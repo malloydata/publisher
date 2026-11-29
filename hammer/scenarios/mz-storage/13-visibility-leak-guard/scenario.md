@@ -22,8 +22,6 @@ Public fields route; the hidden column is refused.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.vis_orders
 
 | order_id:int | order_date:date | region:text | amount:num |

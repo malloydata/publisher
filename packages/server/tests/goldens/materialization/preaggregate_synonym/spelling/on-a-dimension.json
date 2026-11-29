@@ -1,0 +1,15 @@
+{
+  "rollups": [],
+  "refused": [],
+  "gate": [
+    "m.malloy: #@ preaggregate is on \"cat\" of source \"orders\", which is not a measure; it goes on the measure to store, and the dimensions to store it at go in its grain=[…]. [rollup-not-a-measure]"
+  ],
+  "findings": [
+    {
+      "code": "rollup-not-a-measure",
+      "subject": "orders.cat",
+      "tier": "malformed",
+      "message": "#@ preaggregate is on \"cat\" of source \"orders\", which is not a measure; it goes on the measure to store, and the dimensions to store it at go in its grain=[…]"
+    }
+  ]
+}

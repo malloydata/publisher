@@ -114,7 +114,7 @@ describe("P2-21: twins built in the database tier and with storage=", () => {
    });
 
    it("get distinct addresses; only the storage= twin moves", () => {
-      withSettings({ PERSIST_STORAGE_MODE: "on" });
+      withSettings({});
       const { at, plain, tableFolds } = plan();
       expect(plain("col_a")).toBe(plain("twin_a"));
       expect(at("twin_a")).not.toBe(at("col_a"));
@@ -130,16 +130,8 @@ describe("P2-21: twins built in the database tier and with storage=", () => {
       }
    });
 
-   it("move nothing while storage= is off (both build in the database tier)", () => {
-      withSettings({ PERSIST_STORAGE_MODE: "off" });
-      const { at, tableFolds } = plan();
-      expect(tableFolds).toEqual({});
-      expect(at("twin_a")).toBe(at("col_a"));
-   });
-
    it("are already apart when the destination is in every address (P12)", () => {
       withSettings({
-         PERSIST_STORAGE_MODE: "on",
          PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION: "true",
       });
       const { at, plain, tableFolds } = plan();
@@ -194,7 +186,7 @@ describe("P2-21: twins that declare one name=", () => {
    });
 
    it("keep the database twin's address; only the storage= twin moves", () => {
-      withSettings({ PERSIST_STORAGE_MODE: "on" });
+      withSettings({});
       const { at, plain, tableFolds } = plan(named);
       expect(at("twin_a")).not.toBe(at("col_a"));
       expect(at("col_a")).toBe(plain("col_a"));

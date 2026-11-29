@@ -24,7 +24,7 @@
  *   each needs the stored column to keep its source's collation;
  * - a row filter declared on a composite, which live refuses every caller of.
  *
- * Pure: the switches and every fact are inputs. The collation probes run
+ * Pure: every fact is an input. The collation probes run
  * SQL, so their answers are asked for only when a rule needs one: a verdict
  * `needs_probe` names the probe, and the caller (the admission shell,
  * `serve/read_admission.ts`) runs it and asks again with its answer.
@@ -34,9 +34,7 @@ import {
    answerKeepsGates,
    GATE_LEGS,
    gateColumnsExact,
-   type GateSwitches,
    legMayPassGate,
-   SERVING_GATE_CONTEXT,
    type TableRead,
 } from "./gate_policy";
 import type { Leg } from "./vocabulary";
@@ -186,11 +184,9 @@ function gateLegOf(leg: Leg): GateLeg | undefined {
  * attempt): the gate policy's row for it. A leg with no row (the query leg)
  * never is: the policy fails closed.
  */
-export function mayAttempt(leg: Leg, s: GateSwitches): boolean {
+export function mayAttempt(leg: Leg): boolean {
    const gateLeg = gateLegOf(leg);
-   return (
-      gateLeg !== undefined && legMayPassGate(gateLeg, s, SERVING_GATE_CONTEXT)
-   );
+   return gateLeg !== undefined && legMayPassGate(gateLeg);
 }
 
 /**
@@ -216,13 +212,12 @@ function storesGateColumnZoned(tables: readonly TableRead[]): boolean {
 export function keepsGatesWhenReadExact(
    leg: Leg,
    tables: readonly TableRead[],
-   s: GateSwitches,
 ): boolean {
    const gateLeg = gateLegOf(leg);
    return (
       gateLeg !== undefined &&
       !storesGateColumnZoned(tables) &&
-      answerKeepsGates(gateLeg, tables, s, SERVING_GATE_CONTEXT)
+      answerKeepsGates(gateLeg, tables)
    );
 }
 
@@ -381,7 +376,6 @@ export function admitRead(
    leg: Leg,
    tables: readonly TableRead[],
    facts: ReadFacts,
-   s: GateSwitches,
 ): AdmissionVerdict {
    // First, whatever else holds: a table stored as of its build holds the
    // rows its build saw, so an access decision (a gate, or a given that
@@ -411,10 +405,7 @@ export function admitRead(
    if (gateLegOf(leg) === undefined || facts.compositeRowFilter) return notKept;
    const outcome = comparisonRefusal("scope", tables, facts);
    if ("probe" in outcome) return needs(outcome.probe);
-   if (
-      outcome.refusal !== undefined ||
-      !keepsGatesWhenReadExact(leg, tables, s)
-   ) {
+   if (outcome.refusal !== undefined || !keepsGatesWhenReadExact(leg, tables)) {
       return notKept;
    }
    return { admit: true, pastEntryPointGate: true };

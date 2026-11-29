@@ -20,7 +20,6 @@
  */
 
 import type { ModelDef, QueryMaterializer } from "@malloydata/malloy";
-import { gateSwitches, getPersistStorageMode } from "../config";
 import {
    type CollationLookup,
    observeAdmission,
@@ -61,7 +60,6 @@ import {
    LIVE_ANSWER,
    type QueryFacts,
 } from "./materialization/serve/leg";
-import { storageServes } from "./materialization/domain/placement";
 import { originOfTable } from "./materialization/domain/table_plans";
 import {
    readPreparedQuery,
@@ -122,7 +120,7 @@ function logSkip(kind: LegKind, modelPath: string, err: unknown): void {
 /**
  * The router's candidates for one query: one per leg, in the legs' order.
  * Read admission (`serve/read_admission.ts`, deciding by the pure
- * `admitRead`), its switches read once for the query, decides whether a leg
+ * `admitRead`), decides whether a leg
  * may be tried past an entry-point gate (R3: the leg compiles the author's
  * own text, gates included, so `govern()` grafts and proves the gate on it),
  * and whether the answer it produced is used: before the gate, by the row
@@ -134,12 +132,7 @@ export function variantsOf(
    pinned: Pinned,
    args: { modelPath: string; collation?: CollationLookup },
 ): Variant<LegAnswer>[] {
-   const admission = new ReadAdmission(
-      facts,
-      gateSwitches(),
-      pinned.snapshot,
-      args.collation,
-   );
+   const admission = new ReadAdmission(facts, pinned.snapshot, args.collation);
    return legs.map((leg) => ({
       kind: leg.kind,
       applicable: leg.applies(facts, pinned),
@@ -395,11 +388,9 @@ export async function queryPathFor(
             ].map(toTable),
          },
          rollups: variantRollups.map((r) => ({ ...r, variant: true })),
-         // Every `storage=` source carries a package warning when the tier
-         // is off or write-only (see storageWarnings).
-         storageWarned: !storageServes(getPersistStorageMode()),
          considered: answer.considered,
          storageTablesRead: routed?.tablesRead?.map(toTable),
+         sqlEmbedReach: host.servedCopy.ownSqlEmbedReach(struct, modelDef),
          ...(answer.leg === "rollup"
             ? {
                  rollupTablesRead: answer.answer.shapeBindings

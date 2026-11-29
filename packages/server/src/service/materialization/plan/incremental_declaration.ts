@@ -156,6 +156,117 @@ function readKey(
 }
 
 /**
+ * An incremental declaration's keys as written, read off its tag alone, with
+ * no compiled source: the mode, which keys are present, the malformed values,
+ * and the names it gives, unresolved. Enough to judge the declaration's own
+ * coherence (`incrementalDeclarationRejections`) on a source that has no
+ * build source to resolve names against, such as one with an unbound
+ * parameter.
+ */
+interface WrittenIncrementalKeys
+   extends Pick<
+      IncrementalDeclaration,
+      | "refresh"
+      | "incremental"
+      | "invalidRefresh"
+      | "declaredWatermark"
+      | "declaredMergeKey"
+      | "declaredLookback"
+      | "malformed"
+   > {
+   /** `watermark=` as written, when it is one usable string. */
+   watermarkName?: string;
+   /** `merge_key=` split on commas, empty and repeated entries left out. */
+   mergeKeyNames: string[];
+   lookback?: { text: string; seconds?: number };
+}
+
+/**
+ * {@link WrittenIncrementalKeys} of `tag`. `refresh` is the scalar map's
+ * value where it has one (it is authoritative); `watermarkList` reads a list
+ * of watermarks as declared and well-formed, as a pair table writes it.
+ */
+export function writtenIncrementalKeys(
+   tag: Tag | undefined,
+   options: { refresh?: string; watermarkList?: boolean } = {},
+): WrittenIncrementalKeys {
+   const malformed: MalformedValue[] = [];
+   const readRefresh = readKey(tag, "refresh");
+   if (readRefresh.malformed) malformed.push(readRefresh.malformed);
+   const refresh = options.refresh ?? readRefresh.text;
+   const invalidRefresh =
+      refresh !== undefined &&
+      !(REFRESH_MODES as readonly string[]).includes(refresh)
+         ? refresh
+         : undefined;
+
+   const listed =
+      options.watermarkList === true && tag?.array("watermark") !== undefined;
+   const readWatermark: ReturnType<typeof readKey> = listed
+      ? { declared: true }
+      : readKey(tag, "watermark");
+   if (readWatermark.malformed) malformed.push(readWatermark.malformed);
+
+   const readMergeKey = readKey(tag, "merge_key");
+   if (readMergeKey.malformed) malformed.push(readMergeKey.malformed);
+   const mergeKeyNames: string[] = [];
+   if (readMergeKey.text !== undefined) {
+      for (const piece of readMergeKey.text.split(",")) {
+         const name = piece.trim();
+         if (name.length === 0) {
+            // `merge_key="id,,region"` would otherwise silently narrow row identity.
+            if (
+               !malformed.some(
+                  (m) => m.key === "merge_key" && m.problem === "empty-entry",
+               )
+            ) {
+               malformed.push({ key: "merge_key", problem: "empty-entry" });
+            }
+            continue;
+         }
+         if (mergeKeyNames.includes(name)) {
+            malformed.push({
+               key: "merge_key",
+               problem: "duplicate",
+               detail: name,
+            });
+            continue;
+         }
+         mergeKeyNames.push(name);
+      }
+   }
+
+   const readLookback = readKey(tag, "lookback");
+   if (readLookback.malformed) malformed.push(readLookback.malformed);
+   const seconds =
+      readLookback.text === undefined
+         ? undefined
+         : durationSeconds(readLookback.text);
+
+   return {
+      refresh,
+      incremental: refresh === "incremental",
+      invalidRefresh,
+      declaredWatermark: readWatermark.declared,
+      declaredMergeKey: readMergeKey.declared,
+      declaredLookback: readLookback.declared,
+      malformed,
+      ...(readWatermark.text !== undefined
+         ? { watermarkName: readWatermark.text }
+         : {}),
+      mergeKeyNames,
+      ...(readLookback.text !== undefined
+         ? {
+              lookback: {
+                 text: readLookback.text,
+                 ...(seconds !== undefined ? { seconds } : {}),
+              },
+           }
+         : {}),
+   };
+}
+
+/**
  * Turn a source's persist-tag strings into a gate-ready declaration. Pure: runs
  * no query and decides nothing — the gate composes every rejection from the
  * result (see `incrementalPolicyRejections`).
@@ -182,73 +293,26 @@ export function resolveIncrementalDeclaration(
          term.columns.some((name) => !columns.has(name)),
       );
    const { aggregates, analytics } = queryDefinitionFieldKinds(source);
-   const malformed: MalformedValue[] = [];
-
    // The scalar map is authoritative; the raw read reports an array value as
    // malformed rather than as an unrecognized mode.
-   const rawRefresh = readKey(tag, "refresh");
-   if (rawRefresh.malformed) malformed.push(rawRefresh.malformed);
-   const refresh = annotationFields.refresh ?? rawRefresh.text;
-   const incremental = refresh === "incremental";
-   const invalidRefresh =
-      refresh !== undefined &&
-      !(REFRESH_MODES as readonly string[]).includes(refresh)
-         ? refresh
-         : undefined;
-
-   const rawWatermark = readKey(tag, "watermark");
-   if (rawWatermark.malformed) malformed.push(rawWatermark.malformed);
+   const written = writtenIncrementalKeys(tag, {
+      ...(annotationFields.refresh !== undefined
+         ? { refresh: annotationFields.refresh }
+         : {}),
+   });
+   const { refresh, incremental, invalidRefresh, malformed, lookback } =
+      written;
    const watermark =
-      rawWatermark.text === undefined
+      written.watermarkName === undefined
          ? undefined
-         : resolveName(rawWatermark.text, columns, aggregates);
+         : resolveName(written.watermarkName, columns, aggregates);
    const watermarkOrderable =
       watermark !== undefined &&
       watermark.kind !== "unresolved" &&
       ORDERABLE_TYPES.has(watermark.malloyType);
-
-   const rawMergeKey = readKey(tag, "merge_key");
-   if (rawMergeKey.malformed) malformed.push(rawMergeKey.malformed);
-   const mergeKeys: ResolvedName[] = [];
-   if (rawMergeKey.text !== undefined) {
-      const seen = new Set<string>();
-      for (const piece of rawMergeKey.text.split(",")) {
-         const name = piece.trim();
-         if (name.length === 0) {
-            // `merge_key="id,,region"` would otherwise silently narrow row identity.
-            if (
-               !malformed.some(
-                  (m) => m.key === "merge_key" && m.problem === "empty-entry",
-               )
-            ) {
-               malformed.push({ key: "merge_key", problem: "empty-entry" });
-            }
-            continue;
-         }
-         if (seen.has(name)) {
-            malformed.push({
-               key: "merge_key",
-               problem: "duplicate",
-               detail: name,
-            });
-            continue;
-         }
-         seen.add(name);
-         mergeKeys.push(resolveName(name, columns, aggregates));
-      }
-   }
-
-   const rawLookback = readKey(tag, "lookback");
-   if (rawLookback.malformed) malformed.push(rawLookback.malformed);
-   const lookback =
-      rawLookback.text === undefined
-         ? undefined
-         : {
-              text: rawLookback.text,
-              ...(durationSeconds(rawLookback.text) !== undefined
-                 ? { seconds: durationSeconds(rawLookback.text) }
-                 : {}),
-           };
+   const mergeKeys = written.mergeKeyNames.map((name) =>
+      resolveName(name, columns, aggregates),
+   );
 
    const watermarkInMergeKeys =
       watermark !== undefined &&
@@ -277,9 +341,9 @@ export function resolveIncrementalDeclaration(
       refresh,
       incremental,
       invalidRefresh,
-      declaredWatermark: rawWatermark.declared,
-      declaredMergeKey: rawMergeKey.declared,
-      declaredLookback: rawLookback.declared,
+      declaredWatermark: written.declaredWatermark,
+      declaredMergeKey: written.declaredMergeKey,
+      declaredLookback: written.declaredLookback,
       ...(lookback ? { lookback } : {}),
       watermark,
       watermarkOrderable,

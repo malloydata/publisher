@@ -9,7 +9,7 @@ This skill turns the signals the open-source Publisher already records (the mate
 
 > **Recommendations only. Never change a model, schedule, or scope without the user's explicit go-ahead.** Present the findings and the proposed edits, then apply them only when asked. Persisting the wrong source wastes storage and rebuild time; unpersisting a hot one makes queries slow. Let the user decide.
 
-Assumes the `malloy-pub` CLI is on PATH and points at the server (`--url` or `MALLOY_PUBLISHER_URL`). Substitute the real environment and package for `<env>` / `<pkg>`.
+Assumes the `malloy-pub` CLI is on PATH (`npm i -g @malloy-publisher/cli`, or prefix each command with `npx @malloy-publisher/cli@latest` in place of `malloy-pub`) and points at the server (`--url` or `MALLOY_PUBLISHER_URL`). Substitute the real environment and package for `<env>` / `<pkg>`.
 
 ## Step 1: Take inventory
 
@@ -74,7 +74,7 @@ Frame each recommendation with the evidence from Step 2 (the run IDs, timings, b
   malloy-pub materialize --environment <env> --package <pkg> --wait --timeout 900
   ```
 
-  (`--wait` gives up after 120 s by default and exits non-zero while the build continues; raise `--timeout` for a real build.)
+  (`--wait` gives up after 900 s by default and exits non-zero while the build continues; raise `--timeout` for a longer build. When the run settles it prints one line per materialized item, and exits 2 if an item it built is answered live for a reason that is not by design.)
 
 - **Remove a persist source:** delete the `#@ persist` annotation, rebuild, delete the old runs, then drop the old table yourself:
 

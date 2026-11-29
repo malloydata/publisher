@@ -5,7 +5,7 @@
 // exercised through the real Model.runQuery against a real in-memory
 // DuckDB. The ORIGINAL source returns 0; the serve binding points at a table
 // returning 60 — so the value observed proves whether the query was routed
-// through the served copy (60) or served live from the original model (0). This pins the mode gate, the binding gate, and the safe fallback.
+// through the served copy (60) or served live from the original model (0). This pins the binding gate and the safe fallback.
 import { unrecordedAudit } from "./access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
@@ -30,15 +30,10 @@ const mz = materializationFixture();
 /** Puts back the settings the current test installed. */
 let restoreSettings: (() => void) | undefined;
 
-/**
- * Install PERSIST_STORAGE_MODE=`mode` for this test, before its model is built;
- * every other setting is at its default.
- */
-function setStorageMode(mode: string): void {
+/** Install the default settings for this test, before its model is built. */
+function useDefaultSettings(): void {
    restoreSettings?.();
-   restoreSettings = installSettings({
-      env: { PERSIST_STORAGE_MODE: mode },
-   }).restore;
+   restoreSettings = installSettings({}).restore;
 }
 
 afterEach(() => {
@@ -136,34 +131,20 @@ async function runTotal(model: Model): Promise<number> {
 
 describe("storage= serve routing (end-to-end)", () => {
    it("mode=on + a binding routes the query to the materialized table", async () => {
-      setStorageMode("on");
+      useDefaultSettings();
       const model = await buildModel();
       model.setServeBindings([BINDING]);
       expect(await runTotal(model)).toBe(60);
    });
 
-   it("mode=off serves live even with a binding present (kill switch)", async () => {
-      setStorageMode("off");
-      const model = await buildModel();
-      model.setServeBindings([BINDING]);
-      expect(await runTotal(model)).toBe(0);
-   });
-
-   it("mode=write-only serves live (build-only rung)", async () => {
-      setStorageMode("write-only");
-      const model = await buildModel();
-      model.setServeBindings([BINDING]);
-      expect(await runTotal(model)).toBe(0);
-   });
-
    it("mode=on with no bindings serves live", async () => {
-      setStorageMode("on");
+      useDefaultSettings();
       const model = await buildModel();
       expect(await runTotal(model)).toBe(0);
    });
 
    it("falls back to live when the serve shape cannot compile (bad connection)", async () => {
-      setStorageMode("on");
+      useDefaultSettings();
       const model = await buildModel();
       // A binding on a destination the config doesn't have — the serve-shape
       // compile throws, and the query must still succeed, served live.
@@ -177,7 +158,7 @@ describe("storage= serve routing (end-to-end)", () => {
       // That source has no field list here, so its narrowed schema is empty — the
       // serve shape must simply omit it, not emit an empty `type: {}` that fails
       // the whole shape model and drops storage serving for X too.
-      setStorageMode("on");
+      useDefaultSettings();
       const model = await buildModel();
       model.setServeBindings([
          BINDING,
@@ -202,7 +183,7 @@ describe("storage= serve routing (end-to-end)", () => {
       // compile with "Reference to undefined object" and served live — silently,
       // since the rows are still correct. The physical column stays "TOTAL";
       // DuckDB resolves the author-cased declaration against it.
-      setStorageMode("on");
+      useDefaultSettings();
       const model = await buildModel({
          storageSQL: 'CREATE OR REPLACE TABLE mz_real AS SELECT 60 AS "TOTAL"',
       });
@@ -218,7 +199,7 @@ describe("storage= serve routing (end-to-end)", () => {
       // case-sensitive — yet it fell back too, because the whole SOURCE had left
       // the shape. A fix that only reconciled field references would pass the test
       // above and still fail this one.
-      setStorageMode("on");
+      useDefaultSettings();
       const model = await buildModel({
          storageSQL:
             'CREATE OR REPLACE TABLE mz_real AS SELECT 60 AS "TOTAL" UNION ALL SELECT 7',
@@ -242,7 +223,7 @@ describe("storage= serve routing (end-to-end)", () => {
       // match must widen which PHYSICAL column can match an author field without
       // widening the set of author fields. `secret` is except:-ed, so "SECRET" has
       // nothing public to match and stays out of the shape.
-      setStorageMode("on");
+      useDefaultSettings();
       const model = await buildModel({
          originalText:
             `source: X is duckdb.sql("SELECT 0 AS total, 'live' AS secret") ` +
@@ -289,7 +270,7 @@ describe("storage= serve routing (end-to-end)", () => {
       // returned 1 while reporting `servedFrom: storage` — wrong rows, no warning,
       // which is worse than any fallback. The assertion is the value, because the
       // shape compiling is not the property that matters.
-      setStorageMode("on");
+      useDefaultSettings();
       const model = await buildModel({
          originalText:
             `source: X is duckdb.sql("SELECT 1 AS total, 2 AS other") extend {\n` +
@@ -328,7 +309,7 @@ describe("storage= serve routing (end-to-end)", () => {
    });
 
    it("does not serve an except:-hidden column from storage (vector A)", async () => {
-      setStorageMode("on");
+      useDefaultSettings();
       // X hides `secret` via except:, but the built table still carries it (the
       // build's getSQL projected it) and the binding schema captured it.
       const model = await buildModel({
@@ -370,7 +351,7 @@ describe("storage= serve routing (end-to-end)", () => {
 // that name.
 describe("storage= serve bindings match on source identity", () => {
    it("routes when the binding names the model's own source", async () => {
-      setStorageMode("on");
+      useDefaultSettings();
       const model = await buildModel();
       model.setServeBindings([
          { ...BINDING, sourceIDs: [sourceIDIn("X", "m.malloy")] },
@@ -379,7 +360,7 @@ describe("storage= serve bindings match on source identity", () => {
    });
 
    it("serves live when the model's source of that name is another one", async () => {
-      setStorageMode("on");
+      useDefaultSettings();
       const model = await buildModel();
       model.setServeBindings([
          { ...BINDING, sourceIDs: [sourceIDIn("X", "other.malloy")] },
@@ -388,14 +369,14 @@ describe("storage= serve bindings match on source identity", () => {
    });
 
    it("still routes a binding with no sourceIDs, by name, as before", async () => {
-      setStorageMode("on");
+      useDefaultSettings();
       const model = await buildModel();
       model.setServeBindings([BINDING]);
       expect(await runTotal(model)).toBe(60);
    });
 
    it("routes the materialized source through a model that imports it", async () => {
-      setStorageMode("on");
+      useDefaultSettings();
       const model = await buildModel({
          files: { "importer.malloy": `import "m.malloy"` },
          entry: "importer.malloy",
@@ -408,7 +389,7 @@ describe("storage= serve bindings match on source identity", () => {
    });
 
    it("serves a same-named source in another model live, even with overlapping columns", async () => {
-      setStorageMode("on");
+      useDefaultSettings();
       // `other.malloy` declares its own X with a `total` column, so schema
       // narrowing alone would serve it from m.malloy's table.
       const model = await buildModel({
@@ -424,7 +405,7 @@ describe("storage= serve bindings match on source identity", () => {
    });
 
    it("serves live a same-named source the model reaches only through an import", async () => {
-      setStorageMode("on");
+      useDefaultSettings();
       // `report.malloy` imports only `weekly`, so `X` (other.malloy's own, not
       // the persisted one) is a hidden dependency: in `sourceRegistry`, not in
       // `contents`. The serve shape rebinds hidden dependencies too.
@@ -455,7 +436,7 @@ source: weekly is X -> { aggregate: total is total.sum() }`,
       // The serve shape matched such a binding by name and served the wrong
       // table (the defect sourceIDs fix). The served copy resolves it to this
       // model's own X, whose `extra` the stored table lacks, so it declines.
-      setStorageMode("on");
+      useDefaultSettings();
       const model = await buildModel({
          files: {
             "other.malloy": `source: X is duckdb.sql("SELECT 0 AS total, 1 AS extra")`,

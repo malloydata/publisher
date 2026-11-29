@@ -10,10 +10,7 @@ import type {
    ResourceRepository,
 } from "../../../storage/DatabaseInterface";
 import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
-import {
-   installSettings,
-   MATERIALIZATION_ON,
-} from "../../../test_helpers/settings_env";
+import { installSettings } from "../../../test_helpers/settings_env";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 import {
    openTempStorage,
@@ -64,7 +61,6 @@ describe("a persisted named query's table name", () => {
    beforeEach(async () => {
       restoreSettings = installSettings({
          env: {
-            ...MATERIALIZATION_ON,
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
          },
       }).restore;

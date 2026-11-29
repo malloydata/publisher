@@ -43,6 +43,17 @@ stands in front of Publisher and does all of the following:
    untrusted callers.
 4. Blocks the routes a gated package's callers must not use:
    - raw SQL against a connection;
+   - a connection's table stats route (`…/connections/{connectionName}/schemas/{schemaName}/tables/{tablePath}/stats`,
+     on every prefix, from the release that adds it). It returns no row value, but it describes
+     the size of any table the connection can read, the model's gates aside. On DuckDB and
+     MotherDuck the row count is counted from the table, so that answer writes an access record
+     with `decision: "ungated"`, as raw SQL's does. On DuckLake it is read from the catalog's
+     metadata and writes none. The table read's `include=collations` adds only the
+     columns' types and collations, and is allowed or blocked with the table read itself;
+   - the MCP `search_database_schema` tool given a `tableName`, which returns the same stats for
+     that table (exact DuckLake and BigQuery row counts and bytes, Postgres and Snowflake catalog
+     figures; never a counted DuckDB or MotherDuck one), the model's gates aside, as the stats
+     route does;
    - `/compile` at `file` or `package` scope, and the MCP `compile_model` tool at the same scopes;
    - the `x-publisher-bypass-authorize` header;
    - the operator write routes: creating, updating or deleting an environment or package, writing a
@@ -314,7 +325,7 @@ a source that should not answer schema questions to outsiders wants a lock as we
   a `storage=` destination, with every row, and the gate is re-applied each time Publisher reads
   the table. Only reads through Publisher are gated. Anyone who reads the table directly reads
   every row: in the author's own warehouse for a database table, in the destination for a
-  `storage=` one ([materialization.md](materialization.md#the-served-copy-materialization-v2-publisher_materialize)).
+  `storage=` one ([materialization.md](materialization.md#the-served-copy-materialization-v2)).
   Tables are named predictably, by package and source. So **never configure a storage
   destination's catalog, schema, data path or DuckDB file as an environment connection that models
   can name**: through it, any package could read another package's gated rows by table name.

@@ -12,7 +12,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "enriched@<pkg>/m.malloy": "materialize"
     },

@@ -5,21 +5,17 @@ SPDX-License-Identifier: MIT
 
 # Moving from v1 materialization to `#(materialize)` and `#(rollup)`
 
-> **On by default.** `#(materialize)` and `#(rollup)` are materialization v2's annotations.
-> Publisher reads them with `PUBLISHER_MATERIALIZE` on (`materialize.enabled`), which is the
-> default; the setting is removed one release after that default ships
-> ([the plan](materialization-v2-plan.md), decision 9). With the switch set `false`,
-> Publisher ignores both and answers the source live: a `#(materialize)` source gets no warning and
-> no serve verdict, and a `#(rollup)` line is an `annotation-near-miss` warning. A `#(materialize)`
-> source is served from its own warehouse or from a `storage=` destination,
-> which also needs `PERSIST_STORAGE_MODE=on`. Nothing on this page is required: every v1 annotation keeps working as
-> [materialization.md](materialization.md) describes it, with the switch on or off.
+> **Always on.** `#(materialize)` and `#(rollup)` are materialization v2's annotations, and
+> every server reads them. A `#(materialize)`
+> source is served from its own warehouse or from a `storage=` destination.
+> Nothing on this page is required: every v1 annotation keeps working as
+> [materialization.md](materialization.md) describes it.
 
 This page is the recipe for moving a package from v1 materialization (`#@ persist`,
 `#@ preaggregate`) to v2. It maps each v1 spelling to its v2 spelling, with before and after Malloy,
 and says what changes, what stays the same, and how to check the result. Each section says whether
-the v2 form works on `main` today. "Works" means it was checked against `main` with both switches
-on: a package loaded, built into a DuckLake destination from a Postgres warehouse, and queried, with
+the v2 form works on `main` today. "Works" means it was checked against `main` with the storage
+tier on: a package loaded, built into a DuckLake destination from a Postgres warehouse, and queried, with
 each answer compared to live. The database form, which landed after that check, was checked on a
 DuckDB warehouse: built, served with `via: "served_copy"`, and compared to live.
 
@@ -31,7 +27,7 @@ DuckDB warehouse: built, served with `via: "served_copy"`, and compared to live.
 | `#@ persist name="t"` with no `storage=` (database) | [`#(materialize) name="t"`](#database-build-into-the-sources-own-warehouse) | Works; keep `name=` to keep the table's name ([below](#a-v1-source-with-name)) |
 | `#@ persist … refresh="incremental" watermark="col"` | [the same keys on `#(materialize)`](#incremental-refresh) | Works |
 | `#@ preaggregate grain="a, b"` on a measure | [`#(rollup) grain=["a", "b"]`](#preaggregate), one line per grain | Works |
-| `#@ persist` on a view | [unchanged](#persist-on-a-view) | Works; built only with the switch on |
+| `#@ persist` on a view | [unchanged](#persist-on-a-view) | Works |
 | `#@ -persist` on a reader | [unchanged](#persist-opt-out) | Works |
 
 ## What is deprecated, and when
@@ -45,26 +41,22 @@ no future in v2:
 | v1 form           | Why                                           | v2 form                            |
 | ----------------- | --------------------------------------------- | ---------------------------------- |
 | `#@ preaggregate` | Renamed onto the `#(…)` routes Publisher owns | [`#(rollup)`](#preaggregate) |
-| `#(rollup)` | `#(rollup)`'s former name, read the same for one release with a `deprecated-preaggregate-annotation` warning; both on one measure fail the load (`rollup-invalid`) | [`#(rollup)`](#preaggregate) |
+| `#(preaggregate)` | `#(rollup)`'s former name, a deprecated synonym read exactly as `#(rollup)`, with a `deprecated-preaggregate-annotation` warning; both on one measure fail the load (`rollup-invalid`) | [`#(rollup)`](#preaggregate) |
 
-It follows the Publisher v1 plan's rule for a deprecated form: a package warning through 0.x,
-refused at 1.0.0, and the reader removed in 1.1. Its warning, `deprecated-preaggregate-annotation`,
-comes one per measure that declares `#@ preaggregate`, naming the source (`subject`) and the file
-that declares it (`model`). Today it shows only with `PUBLISHER_MATERIALIZE` on, where
-`#(rollup)` is read, built and served; it starts for everyone in the release that ships v2's
-annotations. A source that extends or imports an annotated one is not reported again. The warning
-does not change what the package builds or serves: `#@ preaggregate` keeps working, and its rollups
-still build and serve.
+`#@ preaggregate` is a deprecated synonym of `#(rollup)`, not a retired form: it is not refused at
+1.0.0, and keeps its reader. Its warning, `deprecated-preaggregate-annotation`, comes one per
+`#@ preaggregate` line on a measure, naming the source (`subject`), the file that declares it
+(`model`), and the exact `#(rollup)` line it is read and built as, such as
+``it is read and built exactly as `#(rollup) grain=["category", "order_day"]` ``. A source that
+extends or imports an annotated one is not reported again. The warning does not change what the
+package builds or serves: `#@ preaggregate` keeps working, and its rollups still build and serve.
 
 ## The recipe
 
-1. **Run a server with the switch on**, somewhere other than production:
-   `PUBLISHER_MATERIALIZE` on (the default; do not set it `false`), and for a `storage=` source also `PERSIST_STORAGE_MODE=on` with the
+1. **Run a server**, somewhere other than production: for a `storage=` source, with the
    storage destination it names configured
    ([storage destinations](connections.md#storage-destinations)). A database `#(materialize)`
-   needs no storage tier. Both are read at startup. A server with the switch off ignores every v2 annotation, and says nothing
-   about a `#(materialize)` it ignores, so check this first: a server with it off lists
-   `materialize.enabled=false from PUBLISHER_MATERIALIZE` among the settings its startup log says it was given.
+   needs no storage tier.
 2. **Find the v1 annotations.** `grep -rn -e '#@ *persist' -e '#@ *preaggregate' --include='*.malloy' .`
    lists them. Leave `#@ -persist` lines and `#@ persist` on views as they are.
 3. **Rewrite each one** by the sections below. Move a source at a time if the package is large: v1
@@ -118,17 +110,17 @@ still build and serve.
 | Code | What it means | What to do |
 | --- | --- | --- |
 | `materialize-not-built` | Publisher cannot build this valid `#(materialize)` source; the message names why, and its record in the build plan's `refusedSources` carries the reason (a database BigQuery source with no dataset-qualified `name=`, a refused `inline=`, an incremental source on a dialect without a bounded range, and so on). Severity `warn`; it serves live. | Fix what it names, or keep the v1 form. |
-| `rollup-not-built` | Publisher cannot build this valid rollup (a read-only dialect, a table name another rollup holds, a base scoped by a given, a row-level gate on a v1 rollup's base, the `storage=` gate); the message names the base, the grain and why. Its measures serve live. Every rollup refused alone carries this code; the reason (`access_filter`, `time_zone`, `hidden_field` and the like) is on its record in the build plan's `refusedSources`. | Fix what it names. |
+| `rollup-not-built` | Publisher cannot build this valid rollup (a read-only dialect, a table name another rollup holds, a base scoped by a given, the `storage=` gate); the message names the base, the grain and why. Its measures serve live. Every rollup refused alone carries this code; the reason (`access_filter`, `time_zone`, `hidden_field` and the like) is on its record in the build plan's `refusedSources`. | Fix what it names. |
 | `materialize-unknown-key`, `materialize-unparseable` | The line cannot be read as written. The publish and the load fail. | Fix the key or the quoting. |
 | `materialize-retired-key` | The line carries a key that is no longer read, `partition=`. The publish and the load fail. | Remove the key. |
 | `materialize-invalid` | A value is wrong as written: an empty, non-text or `@env.` `storage=`, both `#(materialize)` and the source's own `#@ persist`, an `inline=` that is not a list of joins of the source, a carried key of the wrong shape, a list `watermark=` off an incremental pair table, an unsafe or reserved `name=`, an invalid incremental declaration. The publish and the load fail. | Fix the value it names. |
-| `materialization-table-collision` | Two different sources' `name=` puts them on one table in one destination (a source with no `name=` takes a readable name of its own, so it never collides). The publish and the load fail, unless `PERSIST_COLLISION_ENFORCE=false`, which refuses both alone as `materialize-not-built`. | Give each source its own `name=`. |
+| `materialization-table-collision` | Two different sources' `name=` puts them on one table in one destination (a source with no `name=` takes a readable name of its own, so it never collides). The publish and the load fail. | Give each source its own `name=`. |
 | `materialization-near-miss` | A misspelled route, such as `#(materialise)`. The publish and the load fail. | Fix the spelling. |
 | `served-copy-not-served` | The table is built, but the served copy cannot answer from it; the message and the `reason` field name why. | See [a base with measures, views or joins](#a-base-with-measures-views-or-joins) and [known limitations](#known-limitations-you-may-hit). |
 | `database-native-type-missing` | (`stored-native-schema-missing` before 0.15, repeated under that code through 0.16.) A database table is bound with no recorded warehouse type for a big-integer column (a table built before Publisher recorded them). On BigQuery the column is read as `INT64` and serves; elsewhere a query that reads it is answered live. | Run a full rebuild of the source; it records the types. |
 | `table-kept` | A source's table was renamed or moved, and its old table is kept rather than dropped: it is at an author's exact `name=`, which Publisher never drops; in a storage destination that is no longer configured; or left by a `storage=` or tier move under the name the source is served under now, which may be the very table served. The newest run lists it in `metadata.keptTables`. | For an author's `name=`: once nothing reads it, check that no remaining run, of any version, names a table with that name in any place, then drop it yourself through its connection. For a destination no longer configured: if it was renamed rather than removed, the table may still be served under the new name, so check before dropping it. For a table left under the served name (`may_be_served`): it may be the table served now; check whether its place and the served one are one before doing anything with it. Publisher never drops it. To clear the warning, delete the runs that built it (a delete is record-only); the next auto-run stops listing it. On Snowflake and MySQL, where a run never takes a kept table as gone, that is also how to clear the warning for a table dropped by hand. See [the rename rule](materialization.md#the-rename-rule). |
 | `materialize-pair-full-refresh` | An incremental pair table rebuilds in full; the message names why. | Name a watermark field on each side of the join. |
-| `persist-view-not-built` | A persisted view cannot be built. | See [persisted views](materialization.md#persisted-views-materialization-v2-publisher_materialize). |
+| `persist-view-not-built` | A persisted view cannot be built. | See [persisted views](materialization.md#persisted-views-materialization-v2). |
 | `deprecated-preaggregate-annotation` | A measure still uses `#@ preaggregate`. | Rewrite it as `#(rollup)`. |
 
 A run can also refuse one source before writing anything, in the run's `failures` rather than as a
@@ -143,11 +135,11 @@ another `name=`, or drop the other table if nothing needs it.
 computed or not (its private and internal ones too), with the source's `where:` applied. v1 stores
 whatever the `#@ persist` source's own query produces. The served copy then reads that table under
 the source's own name, so its extensions, views, joins, named queries and importing files are
-unchanged ([the served copy](materialization.md#the-served-copy-materialization-v2-publisher_materialize)).
+unchanged ([the served copy](materialization.md#the-served-copy-materialization-v2)).
 
-- **No `##! experimental.persistence` in your file**, for either spelling. A `#(materialize)`
-  source's flag lives in the build source Publisher generates; since the v1 cutover a v1 file
-  without the flag is planned from a build copy that carries it, with every address unchanged.
+- **No `##! experimental.persistence` in your file**, for either spelling. Publisher plans
+  `#(materialize)` and `#@ persist` sources itself, through build sources it generates, so a file
+  needs the flag for neither; a v1 file that carries it is planned the same, every address unchanged.
 - **Both are served by the served copy.** Since the v1 cutover, a v1 `#@ persist` table, database
   or `storage=`, is read by the served copy, and a v1 `#@ preaggregate` rollup by the rollup leg,
   exactly as their v2 spellings are; the storage serve shape, the pre-aggregation composite and the
@@ -157,7 +149,7 @@ unchanged ([the served copy](materialization.md#the-served-copy-materialization-
   is built. A source that extends or renames it is not a second table: it reads the materialized
   source's table through the served copy, as its own text says. To give an extension a table of its
   own, put `#(materialize)` on it too
-  ([extension tables](materialization.md#the-served-copy-materialization-v2-publisher_materialize)).
+  ([extension tables](materialization.md#the-served-copy-materialization-v2)).
 - **One annotation per source.** A source that carries both `#(materialize)` and its own
   `#@ persist` fails the publish and the load, as `materialize-invalid`.
 - **A valid declaration Publisher cannot build serves live, with a warning.** The package loads.
@@ -202,7 +194,7 @@ unchanged ([the served copy](materialization.md#the-served-copy-materialization-
 
 ### `storage=`: build into a destination and serve from it
 
-**Works**, with `PERSIST_STORAGE_MODE=on`. When a query is answered from the table, the path
+**Works.** When a query is answered from the table, the path
 report's `servedBy` carries `via: "served_copy"`.
 
 ```malloy
@@ -239,13 +231,16 @@ Publisher ([what a `storage=` table holds](materialization.md#where-a-table-is-b
 
 ### A base with measures, views or joins
 
-The v2 example above serves from its table only when `orders` declares no measure, view or join. If
-it does, `east_orders` inherits fields its stored table does not carry, so the served copy leaves it
-as written: the table is built, the serve verdict reads `live` with reason `served_copy`, the package
-warns `served-copy-not-served` ("This source inherits fields … that its stored table does not
-carry"), and every query is answered live. This is the trap a migration hits most, because a v1
-query-shaped source (`orders -> { select: * }`) never inherited its base's measures in the first
-place. Either of these serves it:
+When `orders` declares a measure, view or join, `east_orders` inherits fields its stored table does
+not carry. The served copy writes `orders`' `extend` block again over the table, so the source is
+still served from it, through its own file and every file that imports it, when `east_orders`
+names `orders` by its own name, declared in the same file or in a file it imports whole. It cannot
+when the base comes in under another name or by a selective import (`import { o is orders } from
+…`), or the base's block reads a name its own file imports (a join to an imported source). Then the
+served copy leaves the source as written: the table is built, the serve verdict reads `live` with
+reason `served_copy`, the package warns `served-copy-not-served` ("This source inherits fields …
+that its stored table does not carry"), and every query is answered live. Import the base's file
+whole, or use either of these:
 
 ```malloy
 // Keep the query shape: its output carries no measures,
@@ -270,11 +265,11 @@ source: east_orders_b is orders_base extend {
 
 Or materialize the base as well: an extension of a `#(materialize)` source keeps its parent's
 measures, views and joins, and has a table of its own
-([extension tables](materialization.md#the-served-copy-materialization-v2-publisher_materialize)).
+([extension tables](materialization.md#the-served-copy-materialization-v2)).
 
 ### Database: build into the source's own warehouse
 
-**Works**, with `PUBLISHER_MATERIALIZE` only: no storage tier. A `#(materialize)` source without
+**Works**, with no storage tier. A `#(materialize)` source without
 `storage=` is built into its own warehouse, and the served copy answers it from that table on the
 source's own connection, with everything it does for `storage=` (stored computed dimensions,
 `inline=`, private and internal fields, terms re-applied at read, extension tables, gates). A column
@@ -346,7 +341,7 @@ source: region_totals is orders -> {
 }
 ```
 
-You do not have to move a query-shaped v1 source. With the switch on, a query-shaped `#@ persist
+You do not have to move a query-shaped v1 source. A query-shaped `#@ persist
 storage=` source is also served through the served copy, as written.
 
 <a id="incremental-refresh"></a>
@@ -425,7 +420,7 @@ which is all the served copy keeps. A given-reading `where:` or dimension the so
 base, in the same file or another, refuses the source (`materialize-not-built`, or
 `inherited_where_with_given` for a v1 `#@ persist`), and it serves live under the term; move it onto
 the materialized source itself to serve it from a table
-([materialization.md](materialization.md#the-served-copy-materialization-v2-publisher_materialize)). A
+([materialization.md](materialization.md#the-served-copy-materialization-v2)). A
 `where:` that reads its given through a dimension (`where: is_mine`) is refused, as in v1.
 
 ### A rolling window: a current-time `where:`
@@ -436,7 +431,7 @@ than a moving cut-off (`ts < now - 30 days`) is left out of the build, so the ta
 and is re-applied at every read; a two-sided window builds its lower bound and leaves its upper bound
 out. Other shapes that read `now` (an `or`, a bound `and`ed with another condition) leave the source
 unbuilt, and it serves live. The rules are in
-[materialization.md](materialization.md#the-served-copy-materialization-v2-publisher_materialize).
+[materialization.md](materialization.md#the-served-copy-materialization-v2).
 
 ```malloy
 #(materialize) storage="lake" refresh="full"
@@ -479,21 +474,20 @@ source: orders_lines is orders extend {
 through which a given is read (its joined source's `where:`, `on`, fields or own joins read one) is
 refused for that source (`materialize-not-built`), since its stored columns would hold one caller's
 rows; reference it instead. v1 has no equivalent of `inline=`, so there is nothing to migrate here; the limits are in
-[materialization.md](materialization.md#the-served-copy-materialization-v2-publisher_materialize) and
+[materialization.md](materialization.md#the-served-copy-materialization-v2) and
 the [known limitations](#known-limitations-you-may-hit) below.
 
 ### A source with a row-level gate
 
 **As v1, on both tiers.** A `#(materialize)` source, database or `storage=`, whose own
 `#(authorize)` or `#(access_filter)` compiles to a row filter or a lock is built and served from the
-served copy with the gate grafted on and proven, exactly as a v1 `#@ persist` on the same tier is,
-with `PUBLISHER_MATERIALIZE_GATED_SOURCES` on or off. With it off, an answer is read past the gate
-only when every table it reads is in the database tier or a `storage=` table admitted past its own source's
+served copy with the gate grafted on and proven, exactly as a v1 `#@ persist` on the same tier is.
+An answer is read past the gate only when every table it reads is in the database tier or a `storage=` table admitted past its own source's
 gate. A `storage=` table holds every caller's rows, ungated, in the destination, readable by anyone
 with direct access to it. This is allowed ahead of the managed tier's security review, so the two
 tiers behave the same. A row filter the source inherits, a gate it reaches through
-a join, and a gate over a source whose build would substitute a given are refused on both tiers,
-either way. The switch stays off until that review. A gate holds only behind the gateway that sets
+a join, and a gate over a source whose build would substitute a given are refused on both tiers.
+Serving gated sources more broadly stays off until that review. A gate holds only behind the gateway that sets
 the givens from a verified identity
 ([operating model](security-posture.md#operating-model-a-microservice-behind-your-gateway)).
 
@@ -501,10 +495,9 @@ the givens from a verified identity
 
 ### `#@ persist` on a view
 
-**No rewrite.** `#@ persist` on a view is the v2 spelling too. With `PUBLISHER_MATERIALIZE` on, the
+**No rewrite.** `#@ persist` on a view is the v2 spelling too. The
 view's result is built and answers a query only when the query calls the view exactly
 (`run: sales -> by_category`) or starts from it; the path report reads `servedBy.kind: "view"`.
-With the switch off, Publisher does not build it.
 
 ```malloy
 source: sales is orders extend {
@@ -518,7 +511,7 @@ source: sales is orders extend {
 
 A refinement (`run: sales -> by_category + { limit: 2 }`) is answered live and reports the view's
 table skipped with `SHAPE_MISMATCH`. The rules are in
-[persisted views](materialization.md#persisted-views-materialization-v2-publisher_materialize).
+[persisted views](materialization.md#persisted-views-materialization-v2).
 
 <a id="persist-opt-out"></a>
 
@@ -551,9 +544,10 @@ source: east_fresh is east_orders extend { dimension: region_upper is upper(regi
 
 ### `#@ preaggregate`
 
-**Works, and deprecated.** With `PUBLISHER_MATERIALIZE` on, write `#(rollup)` on the measure;
-`#@ preaggregate` keeps working, with a deprecation warning while the switch is on. The grain is a
-list, and each line is still one rollup, so a measure with two grains keeps two lines:
+**Works, and deprecated.** Write `#(rollup)` on the measure;
+`#@ preaggregate` keeps working, as a synonym, with a deprecation warning that names each line's
+exact rewrite. The grain is a list, and each line is still one rollup, so a measure with two grains
+keeps two lines:
 
 ```malloy
 // v1
@@ -575,22 +569,26 @@ source: sales is orders extend {
 `name="x.<table>"`, whose container places the table where `namespace=` did and whose leaf
 starts its name (`x.<table>__p<hash>`; one or the other of `name=` and `storage=`, never both). A `#(rollup)` with neither now takes its base's
 `name=` container, as `#@ preaggregate` always has. A query the rollup
-answers reports `servedBy.kind: "rollup"`. What differs from `#@ preaggregate`:
+answers reports `servedBy.kind: "rollup"`.
 
-- **Keys are closed.** `grain=[…]` is required. Any other key, a grain that is not a list of the
-  source's own dimensions, or the annotation on anything but a measure refuses a publish.
-- **Measures are read from their text.** Sums, counts, mins and maxes, filtered or not, and
-  expressions of them. `avg`, a distinct count, `stddev`, `all()` and `exclude()` refuse a publish;
-  text Publisher does not read with certainty is a warning, and the measure serves live.
-- **It belongs to the source that writes it.** An extension or an import does not repeat it.
-- **It answers more.** A `#(rollup)` rollup answers named views, extensions of its source,
-  queries that reach its source through a join (database rollups only), and join-level
-  `max`/`min`. With `PUBLISHER_MATERIALIZE_GATED_SOURCES` on as well, a database one also answers
-  a gated entry point whose gates read only grain dimensions, the gate grafted and proven on the
-  rollup.
-- **A new table.** A v2 rollup's table is not the v1 rollup's, so it builds once after the move.
+Each `#@ preaggregate` line is read as the `#(rollup)` line it means (`grain="a, b"` as
+`grain=["a", "b"]`, and `#@ -preaggregate` clearing the lines above it on that measure), by
+`#(rollup)`'s own reader, so the two share one key set, one set of grain and measure rules, and
+one set of codes and messages; moving a line to `#(rollup)` plans the same rollup and builds the
+same table. No rule is kept for the `#@ preaggregate` spelling alone: a line plans, refuses and
+fails the load exactly as its `#(rollup)` line does. Four rules releases before this one applied
+to `#@ preaggregate` only are gone, so a package that hit one may now load or build differently:
 
-[preaggregation.md](preaggregation.md#rollup-materialization-v2-behind-publisher_materialize)
+- a grain that reaches through a join (`grain="customer.region"`) no longer fails the load: like
+  a `#(rollup)` grain, it may name a one-hop join path;
+- measures at one grain that place it in different destinations or containers no longer fail the
+  load: each placement is its own table, as under `#(rollup)`;
+- a `storage=` destination with a quote or backslash no longer fails the load;
+- a source with a fan-out join (`join_many`, `join_cross`) no longer has every `#@ preaggregate`
+  rollup refused: only a measure that aggregates through the fan-out join is, as under
+  `#(rollup)`, and the rest are built.
+
+[preaggregation.md](preaggregation.md#rollup-materialization-v2)
 has the full list.
 
 ## What is not migrated
@@ -612,7 +610,7 @@ source again (#1763). One case below can still differ from live when the data br
 
 | What you wrote | What happens | Plan |
 | --- | --- | --- |
-| `#(materialize)` over a base that declares a measure, view or join | Built, never read: `served-copy-not-served`, answered live. See [above](#a-base-with-measures-views-or-joins). | The served copy's call 2 |
+| `#(materialize)` over a base that declares a measure, view or join, imported under another name or selectively, or whose block reads a name its file imports | Built, never read: `served-copy-not-served`, answered live. See [above](#a-base-with-measures-views-or-joins). | The served copy's call 2 |
 | A database `#(materialize)` on BigQuery with no dataset-qualified `name=` | Not built: `materialize-not-built` (reason `needs_qualified_name`) | Not built either: `persist-not-built`, or `rollup-not-built` for a rollup, refused at plan with the same reason |
 | An extension table whose parent is in another file | Served, but built from the warehouse rather than over the parent's table, so its build scans the warehouse | P10 (same-file only) |
 | `inline=` on a path through a join_one | Not built: `materialize-not-built` | Row 9 |
@@ -621,7 +619,7 @@ source again (#1763). One case below can still differ from live when the data br
 | A dimension, or a `where:` term, that reads a given and is not written on the materialized source itself (a base in this file or another, a materialized parent) | The source is refused and serves live | Row 5 |
 | A query with its own `timezone:` over a stored truncation or rolling window | Answered live | Row 7 |
 | A hidden stored column beside your own `rename:` of a stored column, or a pair table's renames | Answered live (in the second case, the whole model's served copy) | Row 30 |
-| A query on a gated entry point, over a rollup, without `PUBLISHER_MATERIALIZE_GATED_SOURCES`, over a `storage=` rollup, or through a gate that reads a field outside the grain or through a join | Answered live (`ROW_LEVEL_GATE`); a rollup no gated query could read is not built (`rollup-not-built`, reason `access_filter`) | Rows 1 and 43 |
+| A query on a gated entry point, over a rollup whose base inherits its row filter, or through a gate that reads a field outside the grain or through a join | Answered live (`ROW_LEVEL_GATE`); a rollup no gated query could read is not built (`rollup-not-built`, reason `access_filter`) | Rows 1 and 43 |
 | A query through a join to a joined source's `#(rollup) storage=` rollup | Answered live (`CROSS_CONNECTION`) | Row 26 |
 | A `count()` through a join_many, against a joined source's rollup | Answered live (`COUNT_SEMANTICS`) until Publisher's Malloy carries the fix | Row 25 |
 | A query through a join that fans out across a grain dimension it neither groups nor fixes, against the joined source's rollup | Answered live (`GRAIN_TOO_COARSE`), as for the rollup's own source | — |
@@ -661,11 +659,11 @@ it. The build plan, the manifest and reuse all key on it.
   incremental source re-seeds. A table at a `name=` is rebuilt in place, and so is a default-named
   table (its readable name in Publisher's own builds). Host-orchestrated builds are not checked or
   renamed: a table the host instructed under a generational name is the host's to reclaim.
-- **Set the switch the same on every worker.** `PUBLISHER_MATERIALIZE` and
-  `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` are read at startup. Workers that disagree plan
+- **Set the switch the same on every worker.**
+  `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` is read at startup. Workers that disagree plan
   different sources or compute different addresses for one source.
 - **Read warning codes as open strings.** This page names `deprecated-preaggregate-annotation`
-  (with the switch on), `materialize-not-built`, `materialize-pair-full-refresh`,
+  , `materialize-not-built`, `materialize-pair-full-refresh`,
   `served-copy-not-served`, `persist-view-not-built` and `rollup-not-built`, beside
   `materialization-destination-missing` and `materialization-connection-cannot-hold-table`. The
   load-failure codes (`materialize-invalid`, `materialize-unknown-key`, `materialize-unparseable`,
@@ -675,9 +673,8 @@ it. The build plan, the manifest and reuse all key on it.
 - **A rolling window deletes as well as appends.** An incremental refresh of a source with a
   rolling window deletes the rows below the new cut-off in the same transaction.
 - **No `name=` view.** A run that names a `#(materialize)` table by generation makes no view at
-  `name=`. One an earlier release made carries the comment `malloy-publisher:name-view …`; a sweeper
-  must not drop it as an orphan table, and Publisher drops this package's own only with the table it
-  provably reads
-  ([leftover `name=` views](materialization.md#the-name-view-materialization-v2-publisher_materialize)).
+  `name=`. One an earlier release made carries the comment `malloy-publisher:name-view …`; Publisher no
+  longer drops or replaces it, so drop it by hand once nothing reads it
+  ([leftover `name=` views](materialization.md#the-name-view-materialization-v2)).
   Generations and promote arrive in phase 5. See
   [the plan's control-plane contract](materialization-v2-plan.md#ownership).

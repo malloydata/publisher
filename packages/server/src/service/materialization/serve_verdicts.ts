@@ -7,19 +7,21 @@
  * anything is built (a preview), the tables the path report treats as live,
  * and the entry-point index both read.
  *
- * Effects: logs a verdict that cannot be computed, and reports none.
+ * Effects: logs a verdict that cannot be computed, and reports none; counts
+ * and warns once about each bound source a served copy leaves unserved for no
+ * named reason (`not_rerooted`).
  */
 
 import { isRollupOrigin, originOf } from "./domain/table_plans";
 import { isSourceDef, type SourceDef } from "@malloydata/malloy";
-import { gateSwitches, getPersistStorageMode } from "../../config";
 import { logger } from "../../logger";
+import { recordNotRerooted } from "../../materialization_metrics";
 import { errorCodeOf } from "../../error_code";
 import type { Model } from "../model";
 import { collectEntryPointGates } from "../gate_classification";
 import { structsReachedFrom } from "../governance/ir/source_graph";
-import { keepsGatesWhenReadExact, mayAttempt } from "./domain/admission";
-import type { GateSwitches, TableRead } from "./domain/gate_policy";
+import { keepsGatesWhenReadExact } from "./domain/admission";
+import type { TableRead } from "./domain/gate_policy";
 import { type Binding, pin, type Snapshot } from "./domain/binding";
 import { storageTablePath } from "./domain/storage_table_path";
 import type { FreshnessManifest } from "./domain/types";
@@ -31,7 +33,7 @@ import {
    deriveDatabaseServeBindings,
    keptTableAddresses,
    ungatedTableAddresses,
-   v1StoredColumnsOf,
+   persistStoredColumnsOf,
 } from "./serve/bind";
 import {
    type LiveTableVerdict,
@@ -91,6 +93,8 @@ export interface DeploymentFacts {
 interface ServeVerdictsHost {
    readonly plan: PlanLifecycle;
    packageName(): string;
+   /** The environment that holds the package, for the logs; absent when none does. */
+   environmentName?(): string | undefined;
    models(): Map<string, Model>;
    publishedSurface():
       | { modelPath: string; names: string[]; queries?: string[] }[]
@@ -164,6 +168,13 @@ export class ServeVerdicts {
     * debug.
     */
    private verdictFailureWarnedFor: object | undefined;
+   /**
+    * Each source signalled `not_rerooted`, with the compiles of the served
+    * copies that left it (each model's, by {@link copyGeneration}): a status
+    * poll or a query reads the verdicts again and again, and only a new
+    * compile of a copy that leaves it decides it again.
+    */
+   private readonly notRerootedSignalled = new Map<string, string>();
 
    constructor(private readonly host: ServeVerdictsHost) {}
 
@@ -232,6 +243,13 @@ export class ServeVerdicts {
       const catalog: MaterializedTableCatalog = {
          planned,
          bound: bound ?? {},
+         ...(plan.buildPlan
+            ? {
+                 refused: new Set(
+                    Object.keys(plan.buildPlan.refusedSources ?? {}),
+                 ),
+              }
+            : {}),
          ...(liveVerdicts
             ? {
                  liveVerdicts: liveVerdicts.byTable,
@@ -286,9 +304,9 @@ export class ServeVerdicts {
       }
       const verdicts = this.verdicts(views);
       try {
-         return await this.withCutoverPaths(verdicts);
+         return await this.withServePaths(verdicts);
       } catch (error) {
-         logger.warn("Could not preview the v1 cutover's serve paths", {
+         logger.warn("Could not preview the serve paths", {
             packageName: packageName(),
             code: errorCodeOf(error),
          });
@@ -374,7 +392,6 @@ export class ServeVerdicts {
                  ),
               }
             : { tier };
-      const switches = gateSwitches();
       // Pinned now: freshness is read once, as a query reads it.
       const pinned = pin(host.snapshot(), new Date());
       const reads = (
@@ -385,9 +402,8 @@ export class ServeVerdicts {
          sourceID !== undefined
             ? ids.has(sourceID)
             : [...ids].some((id) => id.startsWith(`${sourceName}@`));
-      return computeServeVerdicts({
+      const verdicts = computeServeVerdicts({
          plan: buildPlan,
-         storageMode: getPersistStorageMode(),
          reachable: (sourceID, sourceName) =>
             index?.reached === undefined ||
             reads(index.reached, sourceID, sourceName),
@@ -409,7 +425,6 @@ export class ServeVerdicts {
                        table: tableRead(sourceID, tier),
                     }
                   : { rollup: false, table: tableRead(sourceID, tier) },
-               switches,
             ),
          refusedAtBind: (sourceID, source, tier) =>
             this.refusedAtBind(sourceID, source, tier),
@@ -458,6 +473,46 @@ export class ServeVerdicts {
          connectionCanHoldTable: (name) =>
             host.deploymentFacts()?.connectionCanHoldTable(name),
       });
+      this.signalNotRerooted(verdicts, servedCopy.compiled);
+      return verdicts;
+   }
+
+   /**
+    * A bound source a model's served copy holds and leaves as written with no
+    * `served-copy-not-served` reason (`not_rerooted`) is a Publisher defect,
+    * not an author's mistake: counted, and warned with the models that leave
+    * it, once per source per compile of the copies that leave it.
+    */
+   private signalNotRerooted(
+      verdicts: readonly ServeVerdict[],
+      compiled: readonly CompiledServedCopy[],
+   ): void {
+      for (const v of verdicts) {
+         const models = (v.notServedIn ?? [])
+            .filter((n) => n.reasons.includes("not_rerooted"))
+            .map((n) => n.model);
+         if (models.length === 0) continue;
+         const generation = models
+            .map((model) => {
+               const copy = compiled.find((c) => c.modelPath === model);
+               return `${model}#${copy ? copyGeneration(copy.problems) : "-"}`;
+            })
+            .join("|");
+         if (this.notRerootedSignalled.get(v.sourceID) === generation) continue;
+         this.notRerootedSignalled.set(v.sourceID, generation);
+         recordNotRerooted(v.tier);
+         logger.warn(
+            "A bound materialized source is not re-rooted on its table, for no named reason, so its queries in those models are answered live. This is a Publisher defect",
+            {
+               environmentName: this.host.environmentName?.(),
+               packageName: this.host.packageName(),
+               sourceName: v.sourceName,
+               models,
+               tier: v.tier,
+               reason: "not_rerooted",
+            },
+         );
+      }
    }
 
    /** {@link declaredMaterializeMemo}'s read. */
@@ -494,7 +549,6 @@ export class ServeVerdicts {
          host.storageBindings(),
          plan.sourceEligibility,
          plan.databaseSourceEligibility,
-         getPersistStorageMode(),
          models,
          // Read live, not replaced wholesale, so they key the memo by what
          // they answer for this plan.
@@ -609,12 +663,12 @@ export class ServeVerdicts {
    }
 
    /**
-    * Each verdict's serve path for v1 and v2 declarations: the served copy
+    * Each verdict's serve path, for every kind of declaration: the served copy
     * compiled over bindings declared from the plan's output columns names the
     * sources it re-roots; a rollup is the rollup leg's. Nothing is built or
     * read.
     */
-   private async withCutoverPaths(
+   private async withServePaths(
       verdicts: ServeVerdict[],
    ): Promise<ServeVerdict[]> {
       const host = this.host;
@@ -630,8 +684,8 @@ export class ServeVerdicts {
             connectionName: source.connectionName,
          };
       }
-      const v1Schema = (sourceID: string) =>
-         v1StoredColumnsOf(host.declarationOf(sourceID));
+      const persistSchema = (sourceID: string) =>
+         persistStoredColumnsOf(host.declarationOf(sourceID));
       // A v1 `storage=` table stores the persisted query's own output (before
       // an extend block's `rename:` or `except:`, nests included), as the
       // bind will read it; a `#(materialize)` plan's columns are its own.
@@ -639,7 +693,7 @@ export class ServeVerdicts {
          ...this.previewStorageBindings().map((b) => {
             const sourceID = b.sourceIDs?.[0];
             if (!sourceID || plan.materializePlans[sourceID]) return b;
-            const schema = v1Schema(sourceID);
+            const schema = persistSchema(sourceID);
             return schema?.length ? { ...b, schema } : b;
          }),
          ...deriveDatabaseServeBindings({
@@ -648,8 +702,8 @@ export class ServeVerdicts {
             materializePlans: plan.materializePlans,
             eligible: (sourceID) =>
                !!eligible?.has(sources[sourceID]?.sourceEntityId ?? ""),
-            v1Schema,
-            notV1: (sourceID) => viewBuilds.has(sourceID),
+            persistSchema,
+            notPersist: (sourceID) => viewBuilds.has(sourceID),
          }).map((b) => previewNativeSchema(b, sources)),
       ];
       const rerooted = new Set<string>();
@@ -679,11 +733,6 @@ export class ServeVerdicts {
             servePath: path.path,
             ...(path.reason !== undefined
                ? { servePathReason: path.reason }
-               : {}),
-            // Deprecated names of the same two fields, emitted for one release.
-            cutoverPath: path.path,
-            ...(path.reason !== undefined
-               ? { cutoverReason: path.reason }
                : {}),
          };
       });
@@ -797,14 +846,25 @@ export class ServeVerdicts {
          const gated = (struct: SourceDef): boolean =>
             collectEntryPointGates(struct, modelDef, new Set(), true).length >
             0;
+         // A stored base this model reaches only through a file it does not
+         // import (a source it names is declared over it there) is reached.
+         const declared = model.declaredAncestors();
+         const withDeclared = (ids: Set<string>): Set<string> => {
+            for (const [ancestor, descendants] of declared) {
+               if (descendants.some((d) => ids.has(d))) ids.add(ancestor);
+            }
+            return ids;
+         };
          for (const name of names) {
             const entry = modelDef.contents?.[name];
             if (!entry || !isSourceDef(entry)) continue;
             roots.push({
                gated: gated(entry),
-               ids: reachableSourceIDs(
-                  structsReachedFrom([entry], modelDef),
-                  modelDef,
+               ids: withDeclared(
+                  reachableSourceIDs(
+                     structsReachedFrom([entry], modelDef),
+                     modelDef,
+                  ),
                ),
             });
          }
@@ -830,7 +890,10 @@ export class ServeVerdicts {
                   ids.add(id);
                }
             }
-            roots.push({ gated: !!source && gated(source), ids });
+            roots.push({
+               gated: !!source && gated(source),
+               ids: withDeclared(ids),
+            });
          }
       }
       const reached =
@@ -932,6 +995,21 @@ function sourceMapOf(model: Model): SourceMap {
       sourceMaps.set(model, map);
    }
    return map;
+}
+
+/**
+ * Which compile of a model's served copy left `problems`, as a number: each
+ * compile records its own problems array, so its identity names the compile.
+ */
+const copyGenerations = new WeakMap<object, number>();
+let lastCopyGeneration = 0;
+function copyGeneration(problems: readonly ServedCopyProblem[]): number {
+   let generation = copyGenerations.get(problems);
+   if (generation === undefined) {
+      generation = ++lastCopyGeneration;
+      copyGenerations.set(problems, generation);
+   }
+   return generation;
 }
 
 /** One model's compiled served copy, as the verdicts read it. */
@@ -1135,17 +1213,14 @@ export function verdictKeepsGate(
    source:
       | { rollup: true; keptAtPlan: boolean; table: TableRead }
       | { rollup: false; table: TableRead },
-   switches: GateSwitches,
 ): boolean {
    if (source.rollup) {
       // The variant proven at plan, and the rollup's own table read past
       // the gate as the router judges it (its tier, marks, and the stored
       // types of the columns the gate reads).
       return (
-         mayAttempt("rollup", switches) &&
-         source.keptAtPlan &&
-         keepsGatesWhenReadExact("rollup", [source.table], switches)
+         source.keptAtPlan && keepsGatesWhenReadExact("rollup", [source.table])
       );
    }
-   return keepsGatesWhenReadExact("served", [source.table], switches);
+   return keepsGatesWhenReadExact("served", [source.table]);
 }

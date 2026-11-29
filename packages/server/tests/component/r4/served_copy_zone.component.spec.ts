@@ -31,7 +31,6 @@
 
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { logger } from "../../../src/logger";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -277,7 +276,6 @@ const ZONE_DECLINE = /another (time )?zone than/;
 for (const tier of ["database", "storage"] as const) {
    describe(`R4: a served-copy table is read in the zone it was built in, or answered live [${tier}]`, () => {
       let fixture: R4Fixture;
-      useMaterializationOn();
       beforeAll(async () => {
          fixture = await buildScenario({
             files: { "m.malloy": modelFor(tier), "base.malloy": baseModel },

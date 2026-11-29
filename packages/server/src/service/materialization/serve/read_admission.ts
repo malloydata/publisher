@@ -40,7 +40,7 @@ import {
 } from "../domain/admission";
 import type { Binding, Snapshot } from "../domain/binding";
 import type { ColumnContract } from "../domain/column_contract";
-import type { GateSwitches, TableRead } from "../domain/gate_policy";
+import type { TableRead } from "../domain/gate_policy";
 import { LegDecline } from "../domain/leg_decline";
 import {
    gateColumnsExactOf,
@@ -50,6 +50,10 @@ import {
 import type { GateReads, ProbedTable } from "./gate_reads_types";
 import { type CollationLookup, collationLookup } from "./admission_lookup";
 import type { LegAnswer, LegKind, QueryFacts } from "./leg";
+import {
+   exactNumberType,
+   givensRenderAsDouble,
+} from "../domain/number_given_literal";
 import { type ResultReads, resultReadsOfQuery } from "./result_reads";
 import { type QueryWalkSite, reportQueryWalk } from "./query_walks";
 
@@ -103,7 +107,6 @@ export class ReadAdmission {
 
    constructor(
       private readonly query: QueryFacts,
-      private readonly switches: GateSwitches,
       /** The bind the query was pinned to (its serving snapshot). */
       private readonly bind?: object,
       private readonly collation: CollationLookup = collationLookup,
@@ -113,7 +116,7 @@ export class ReadAdmission {
 
    /** Whether `leg` may be tried past an entry-point gate at all. */
    mayAttempt(leg: LegKind): boolean {
-      return mayAttempt(leg, this.switches);
+      return mayAttempt(leg);
    }
 
    /**
@@ -170,7 +173,7 @@ export class ReadAdmission {
          probes: g.probes,
       };
       for (;;) {
-         const verdict = admitRead(leg, g.tables, facts, this.switches);
+         const verdict = admitRead(leg, g.tables, facts);
          if (verdict.admit !== "needs_probe") {
             return {
                verdict,
@@ -273,6 +276,7 @@ export class ReadAdmission {
          tables,
          readsOf,
          (this.bind as Snapshot | undefined)?.contracts,
+         this.givens,
       );
    }
 
@@ -640,11 +644,20 @@ function storedSourceIDs(tables: readonly TableRead[]): Set<string> {
  * its build recorded it exact. Fail closed: a `storage=` table with no
  * contract, or whose gates cannot be read or name a column no table read
  * holds, keeps no gate.
+ *
+ * A `storage=` table whose gates read an exact number column (a `DECIMAL`,
+ * an integer) keeps no gate either when the caller's value of a given the
+ * gates compare (every given, when the rows are also scoped by a `where:`)
+ * would be written as a literal the destination reads as a double
+ * (`givensRenderAsDouble`, domain/number_given_literal.ts): the column would
+ * be compared as a double there, which no warehouse's live comparison is
+ * guaranteed to match, so the query answers live.
  */
 async function withRecordedGateColumns(
    tables: readonly TableRead[],
    readsOf: () => Promise<GateReads | undefined>,
    contracts: ReadonlyMap<string, ColumnContract> | undefined,
+   givens?: Readonly<Record<string, unknown>>,
 ): Promise<readonly TableRead[]> {
    const contractOf = (t: TableRead) => {
       const handle = (t as { virtualHandle?: unknown }).virtualHandle;
@@ -662,6 +675,18 @@ async function withRecordedGateColumns(
    const reads = await readsOf();
    const { types, exact } = gateColumnsExactOf(reads, storage.map(contractOf));
    const held = new Set((reads?.columns ?? []).flat());
+   // The caller's values of the givens the gates compare (every given when
+   // the reads do not name them).
+   const gateGivens =
+      reads?.givenNames === undefined
+         ? givens
+         : Object.fromEntries(
+              Object.entries(givens ?? {}).filter(([name]) =>
+                 reads.givenNames!.has(name),
+              ),
+           );
+   const doubleNumberGiven =
+      givensRenderAsDouble(gateGivens) || reads?.doubleLiteral === true;
    const readsNoColumn =
       reads !== undefined &&
       !reads.unresolved &&
@@ -670,12 +695,16 @@ async function withRecordedGateColumns(
    return tables.map((t) => {
       if (t.tier === "storage") {
          const i = storage.indexOf(t);
+         const comparedAsDouble =
+            doubleNumberGiven && (types[i] ?? []).some(exactNumberType);
          return {
             ...t,
             gateColumnTypes: types[i],
-            ...(exact[i] !== undefined
-               ? { gateColumnsExactRecorded: exact[i] }
-               : {}),
+            ...(comparedAsDouble
+               ? { gateColumnsExactRecorded: false }
+               : exact[i] !== undefined
+                 ? { gateColumnsExactRecorded: exact[i] }
+                 : {}),
             ...(readsNoColumn ? { gatesReadNoColumn: true } : {}),
          };
       }

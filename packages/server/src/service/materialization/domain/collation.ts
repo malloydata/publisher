@@ -68,6 +68,15 @@ export const PG_COLLATION_COLUMNS =
 export const PG_COLLATION_IDENTITY = `CASE WHEN c.collname = 'default' AND c.collnamespace = 'pg_catalog'::regnamespace THEN concat_ws('|', 'db', coalesce(to_jsonb(d) ->> 'datlocprovider', ''), d.datcollate, d.datctype, coalesce(to_jsonb(d) ->> 'daticulocale', ''), coalesce(to_jsonb(d) ->> 'datlocale', ''), coalesce(to_jsonb(d) ->> 'daticurules', ''), coalesce(to_jsonb(d) ->> 'datcollversion', '')) ELSE concat_ws('|', 'coll', c.collprovider, c.collisdeterministic::text, coalesce(c.collcollate, ''), coalesce(c.collctype, ''), coalesce(to_jsonb(c) ->> 'colliculocale', ''), coalesce(to_jsonb(c) ->> 'colllocale', ''), coalesce(to_jsonb(c) ->> 'collicurules', ''), coalesce(to_jsonb(c) ->> 'collversion', '')) END`;
 
 /**
+ * The FROM of a read of the database's default collation: `pg_collation c`
+ * at its `default` row (in `pg_catalog`, so a user collation named
+ * `default` is not read) and `pg_database d` at the current database, which
+ * {@link PG_COLLATION_IDENTITY} and {@link PG_COLLATION_COLUMNS} read.
+ */
+export const PG_DEFAULT_COLLATION_FROM =
+   "FROM pg_collation c, pg_database d WHERE c.collname = 'default' AND c.collnamespace = 'pg_catalog'::regnamespace AND d.datname = current_database()";
+
+/**
  * One table's column collations as a catalog read finds them: each named
  * column's identity (null: it has none, not a string), and what a column
  * the read did not name holds (`otherwise`; null: unknown).
@@ -140,13 +149,140 @@ function unquoted(name: string): string {
 }
 
 /**
- * A BigQuery column's `collation_name` as an identity: an empty or absent
- * one compares bytes (`binary`), any other reads `bigquery:<name>`.
+ * The `collation_name` values BigQuery's `INFORMATION_SCHEMA` gives a column
+ * with no collation, upper-cased and trimmed: the literal string `'NULL'`
+ * (what it reports for an uncollated column), and the empty string. A real
+ * NULL reads the same. One list, read by {@link bigqueryNamesNoCollation}
+ * and {@link bigqueryCollatedSql}, so a build's contract capture and the
+ * serve side's catalog reads agree on which columns are collated.
+ */
+const BQ_NO_COLLATION = ["", "NULL"] as const;
+
+/** Whether a BigQuery `collation_name` names no collation ({@link BQ_NO_COLLATION}). */
+export function bigqueryNamesNoCollation(name: unknown): boolean {
+   return (
+      typeof name !== "string" ||
+      (BQ_NO_COLLATION as readonly string[]).includes(name.trim().toUpperCase())
+   );
+}
+
+/**
+ * {@link bigqueryNamesNoCollation}'s negation as a BigQuery SQL predicate over
+ * `column`: true where it names a collation.
+ */
+export function bigqueryCollatedSql(column: string): string {
+   return `UPPER(TRIM(COALESCE(${column}, ''))) NOT IN (${BQ_NO_COLLATION.map((v) => `'${v}'`).join(", ")})`;
+}
+
+/**
+ * A BigQuery column's `collation_name` as an identity: one that names no
+ * collation ({@link bigqueryNamesNoCollation}) compares bytes (`binary`),
+ * any other reads `bigquery:<name>`.
  */
 export function bigqueryColumnCollation(name: unknown): string {
-   return typeof name === "string" && name.trim() !== ""
-      ? `bigquery:${name.trim()}`
-      : BINARY_COLLATION;
+   return bigqueryNamesNoCollation(name)
+      ? BINARY_COLLATION
+      : `bigquery:${(name as string).trim()}`;
+}
+
+/** A field of a BigQuery `tables.get` schema, as far as its type is read. */
+interface BigQueryTableGetField {
+   name?: string;
+   type?: string;
+   mode?: string;
+   collation?: string;
+   maxLength?: string;
+   precision?: string;
+   scale?: string;
+   rangeElementType?: { type?: string };
+   fields?: BigQueryTableGetField[];
+}
+
+/** The `tables.get` legacy type names, in the names `INFORMATION_SCHEMA` reports. */
+const BQ_STANDARD_TYPES: Readonly<Record<string, string>> = {
+   INTEGER: "INT64",
+   FLOAT: "FLOAT64",
+   BOOLEAN: "BOOL",
+   RECORD: "STRUCT",
+};
+
+/**
+ * A `tables.get` field's type as `INFORMATION_SCHEMA.COLUMNS.data_type`
+ * spells it: standard names (`INT64`, not `INTEGER`), a parameterized
+ * `STRING(10)` or `NUMERIC(10, 2)`, a record as `STRUCT<name TYPE, ...>`,
+ * a range as `RANGE<DATE>`, and a repeated field as `ARRAY<...>`.
+ */
+function bigqueryFieldType(field: BigQueryTableGetField): string {
+   const raw = (field.type ?? "").toUpperCase();
+   let type = BQ_STANDARD_TYPES[raw] ?? raw;
+   if (type === "RANGE") {
+      const element = (field.rangeElementType?.type ?? "").toUpperCase();
+      type = `RANGE<${BQ_STANDARD_TYPES[element] ?? element}>`;
+   } else if (type === "STRUCT") {
+      type = `STRUCT<${(field.fields ?? [])
+         .map((f) => `${f.name ?? ""} ${bigqueryFieldType(f)}`)
+         .join(", ")}>`;
+   } else if (field.precision !== undefined) {
+      type +=
+         field.scale !== undefined
+            ? `(${field.precision}, ${field.scale})`
+            : `(${field.precision})`;
+   } else if (field.maxLength !== undefined) {
+      type += `(${field.maxLength})`;
+   }
+   return field.mode?.toUpperCase() === "REPEATED" ? `ARRAY<${type}>` : type;
+}
+
+/**
+ * A BigQuery `tables.get` answer read as a catalog read reads the table:
+ * each top-level column with its type ({@link bigqueryFieldType}), its
+ * collations as `INFORMATION_SCHEMA.COLUMNS.collation_name` gives them
+ * ({@link bigqueryColumnCollation}), and the table's default collation.
+ * The same identities, so a build may read either.
+ */
+export function bigqueryTableGetColumns(resource: {
+   defaultCollation?: string;
+   schema?: { fields?: BigQueryTableGetField[] };
+}): {
+   columns: { name: string; nativeType: string }[];
+   collations: TableCollations;
+   defaultCollation: string;
+} {
+   const fields = (resource.schema?.fields ?? []).filter(
+      (f) => typeof f.name === "string" && f.name !== "",
+   );
+   return {
+      columns: fields.map((f) => ({
+         name: f.name as string,
+         nativeType: bigqueryFieldType(f),
+      })),
+      collations: {
+         byColumn: new Map(
+            fields.map((f) => [
+               f.name as string,
+               bigqueryColumnCollation(f.collation),
+            ]),
+         ),
+         otherwise: null,
+      },
+      defaultCollation: bigqueryColumnCollation(resource.defaultCollation),
+   };
+}
+
+/**
+ * A collation identity as a contract records it, read back canonically: a
+ * `bigquery:` identity that names no collation (`bigquery:NULL`, which builds
+ * of 0.18.0 to 0.18.2 recorded for every uncollated BigQuery string column
+ * from the catalog's literal `'NULL'`) is `binary`, which is what such a
+ * column compares as and what a capture records for it now. Any other
+ * identity is itself.
+ */
+export function canonicalCollation(identity: string): string {
+   const prefix = "bigquery:";
+   return identity.startsWith(prefix) &&
+      bigqueryNamesNoCollation(identity.slice(prefix.length))
+      ? BINARY_COLLATION
+      : identity;
 }
 
 /**
@@ -168,3 +304,83 @@ export function postgresColumnCollation(
  */
 export const DUCKDB_COLLATE_DEFINITIONS =
    "SELECT (SELECT count(*) FROM duckdb_tables() WHERE NOT internal AND sql ILIKE '%collate%') + (SELECT count(*) FROM duckdb_views() WHERE NOT internal AND sql ILIKE '%collate%') + (SELECT count(*) FROM duckdb_functions() WHERE NOT internal AND function_type IN ('macro', 'table_macro') AND (macro_definition IS NULL OR macro_definition ILIKE '%collate%')) AS n";
+
+/**
+ * Why a build's catalog read did not prove its strings byte-exact, when it
+ * did not: a read that failed or saw too little. Bounded, so a log line
+ * carries one of these and never a driver's text.
+ */
+export type BigQueryBuildUnreadReason =
+   /** The build's SQL names a COLLATE, which no catalog read accounts for. */
+   | "collate_in_sql"
+   /** The connection names no project to read the catalog of. */
+   | "no_job_project"
+   /** A table the source reads is on another connection. */
+   | "table_on_other_connection"
+   /** A table path that names no one table (a wildcard, too many segments). */
+   | "table_unplaceable"
+   /** The project-wide read of the tables' types failed or was denied. */
+   | "table_types_unread"
+   /** The project-wide read did not list a table the source reads. */
+   | "table_not_listed"
+   /** A project's regions or collated datasets could not be read. */
+   | "project_unread"
+   /** A project holds a collated dataset, so an unplaced read may be collated. */
+   | "project_collated"
+   /** A dataset's own catalog read failed or was denied. */
+   | "dataset_unread"
+   /** A dataset's own read did not list the table, or not as a table. */
+   | "dataset_table_not_listed"
+   /** A read threw where none of the above names it. */
+   | "read_failed";
+
+/**
+ * Whether a BigQuery build's unproved read is one a rebuild may complete: a
+ * read of the catalog that failed or did not list a table the build reads.
+ * A project-wide read the caller was refused (`projectReadDenied`, a
+ * dataset-scoped account) fails the same on every build until a grant, so
+ * the reasons it causes (`project_unread`: author SQL or a view, proved only
+ * project-wide; `table_types_unread`: more datasets than are read one by
+ * one) are settled, as is any reason no read can change (a `COLLATE` in the
+ * SQL, a table no read can place, a project that holds a collated dataset,
+ * no project to read).
+ */
+export function bigqueryUnreadMayRead(unread: BigQueryBuildUnread): boolean {
+   switch (unread.reason) {
+      case "table_types_unread":
+      case "project_unread":
+         return unread.projectReadDenied !== true;
+      case "table_not_listed":
+      case "dataset_unread":
+      case "dataset_table_not_listed":
+      case "read_failed":
+         return true;
+      case "collate_in_sql":
+      case "no_job_project":
+      case "table_on_other_connection":
+      case "table_unplaceable":
+      case "project_collated":
+         return false;
+   }
+}
+
+/**
+ * Where a BigQuery build's failed catalog read was looking, never a
+ * credential or a driver's text: the project (the connection's own when the
+ * read failed before reaching one), the connection's location (absent: each
+ * dataset's location was to be read), and the dataset and table it reached.
+ */
+export interface BigQueryBuildUnread {
+   reason: BigQueryBuildUnreadReason;
+   project?: string;
+   location?: string;
+   dataset?: string;
+   table?: string;
+   /** The catalog's type for a table read as other than a table. */
+   tableType?: string;
+   /**
+    * This unread's project was refused the project-wide read for want of a
+    * permission (a permission reason, not a bare 403 or a rate limit).
+    */
+   projectReadDenied?: true;
+}

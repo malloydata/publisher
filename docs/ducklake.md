@@ -242,11 +242,6 @@ curl -s -X POST $A/catalogs -H 'Content-Type: application/json' \
 curl -s -X PUT $A/catalogs/sales/schemas/main/tables/orders -H 'Content-Type: application/json' \
   -d '{"source": {"uri": "/srv/lake/sales/uploads/orders.csv", "format": "csv"}}'
 
-# Copy a table from another catalog of the same catalog database (a migration), rewritten
-# into this catalog's own files; a missing source answers 404 SOURCE_NOT_FOUND.
-curl -s -X PUT $A/catalogs/sales/schemas/main/tables/orders_2025 -H 'Content-Type: application/json' \
-  -d '{"source": {"catalog": "sales_2025", "schema": "main", "table": "orders"}}'
-
 # Create a schema (201 created, 200 existed; `If-None-Match: *` refuses one that exists with
 # 412 SCHEMA_EXISTS). Lowercase names only; `main`, `memory`, `information_schema`,
 # `pg_catalog`, `temp` and `system` answer 400 SCHEMA_RESERVED. A load may not target `main`
@@ -287,20 +282,11 @@ location its session can read, and rewrites the bytes as the catalog's own Parqu
 transaction, so an encrypted catalog stays encrypted and a reader sees the old table or the new one. The
 rows never stay in the catalog database, even in a catalog that records a `dataInliningRowLimit`: the
 write's inlined rows are flushed to Parquet straight after it.
-A copy reads a table of another catalog in the same catalog database, attached read-only as that
-catalog's owner, or of the same catalog, and writes it the same way; the configured role must be able to
-act as both owners (otherwise `409 CATALOG_OWNER_UNSUPPORTED`). A copy from an encrypted catalog into an
-unencrypted one is refused, since it would write the rows unencrypted. A copy keeps the source table's
-partition spec (one a since-retired `partition=` build wrote, or any `SET PARTITIONED BY`) and writes
-its rows in partition order, on one thread at a low flush threshold, so the copy prunes files the way the
-source did; a partitioned table copied onto
-itself, under any spelling of its name (DuckDB matches names case-insensitively), is refused, since the
-rewrite would empty it before reading it. A table PUT of an object that is missing, is not the format it
+A table PUT of an object that is missing, is not the format it
 claims or holds a value its column cannot is `422 OBJECT_UNREADABLE`, as a load's is: the request is
 well-formed but the named data cannot be applied, so correct the object rather than retry.
-`GET …/tables/{table}` reports a
-table's spec as `partitionedBy`, empty for an unpartitioned table, so a migration can check a copy against
-its source.
+`GET …/tables/{table}` reports a table's partition spec as `partitionedBy` (one a since-retired
+`partition=` build wrote, or any `SET PARTITIONED BY`), empty for an unpartitioned table.
 
 **Loads.** A table PUT defines a table from one file: whatever the file holds becomes the table. A load
 (`POST …/tables/{table}/loads`) applies rows to a table under a contract, for a pipeline that delivers a
@@ -336,8 +322,9 @@ stream in batches:
 - `Idempotency-Key` (optional, at most 255 characters) makes the retry of a load that committed safe even
   after other loads committed. A load that repeats a key an earlier committed load of this table was sent
   under, with the same body (`key` and `objects` in the order sent), writes nothing and answers that
-  load's `201`, `Location` and body again, after flushing any rows the table holds inlined (so a retry
-  still heals a load that failed after its commit). The same key with a different body is `409
+  load's `201`, `Location` and body again, after checking that the files the load wrote are still in
+  storage and flushing any rows the table holds inlined (so a retry still heals a load that failed
+  after its commit; if the files are gone it answers `424 LOAD_FILES_LOST`, below). The same key with a different body is `409
   IDEMPOTENCY_KEY_REUSED`. A key belongs to its table and does not outlive a table DELETE or a PUT that
   replaces it; the server keeps only its SHA-256.
   The key replays a load that committed, for as long as its snapshot is kept. A load that changed nothing
@@ -368,12 +355,30 @@ stream in batches:
   missing, is not Parquet, or holds a value its column cannot is `422 OBJECT_UNREADABLE`; a storage
   failure is a `500` to retry.
 - One load of a table runs at a time across every replica (a Postgres advisory lock in the catalog
-  database), and one load or copy runs at a time per server. Either busy is `503 LOAD_BUSY`, never
+  database), and one load or table PUT runs at a time per server. Either busy is `503 LOAD_BUSY`, never
   queued: retry. A load whose lock connection is lost before it commits rolls back and answers the same;
   the lock is checked just before the commit, which narrows the window in which a lost lock goes
   unnoticed but does not close it. The lock is a session advisory lock, so the catalog database
   connection must be a session-mode one: a transaction-mode pooler such as PgBouncer does not hold it,
   and two loads of a table could then run together.
+- A load first ends any connection an earlier load of the table left open on the catalog database
+  (`pg_terminate_backend(pid, timeout)`, found by the `application_name` Publisher gives each table's
+  load sessions), so a commit that was in doubt is final before the load reads. One that will not end
+  is `503 LOAD_BUSY`: retry. This needs **PostgreSQL 14 or later** for the catalog database, and the lock's
+  connection and the DuckLake connection to log in as the same role. Publisher sets the
+  `application_name` of every catalog session it opens for the admin API (an `application_name` in
+  `catalogDatabase` is replaced), so a pooler between Publisher and the catalog database must not
+  rewrite it (PgBouncer's `application_name_add_host`, for one).
+- A retry after a `500` is safe: a load never commits its rows twice, even when the reply to its commit
+  was lost and the retry arrives while that commit is still in doubt. A load whose commit or flush may
+  have gone through answers by what committed. The commit's reply being lost has a known cost: DuckLake
+  then deletes the files the commit wrote (DuckLake issue 1985) although the catalog database kept the
+  snapshot, so the table reads nothing but an error. That is `424 LOAD_FILES_LOST`, with the `id` and
+  `snapshotId` of the load that committed in `detail` when known, and so is every later load of the
+  table, and a retry with the same `Idempotency-Key`, until the table is rebuilt: `DELETE` it, then load
+  it again from its sources (a retry does not cure it). `GET …/loads/{id}` still shows that load as committed. Do not expire
+  snapshots before its `snapshotId` until the rebuild. Any other failure after a commit that cannot be
+  confirmed is a plain `500`, which a retry handles.
 - The load reads the table inside the transaction that writes it, so a load that races a table PUT or
   DELETE of the same table (or a schema drop) on another replica is refused when it commits, `409
   LOAD_CONFLICT`: nothing is written, retry. A schema dropped before that transaction begins is a `404
@@ -436,8 +441,8 @@ it. No build creates the schema: the catalog's owner does, and a build into a de
 Publisher builds the schema a storage destination builds into (`destinationSchema`, or `main` when it
 sets none), so the admin API refuses a table PUT or a load there with `409 SCHEMA_IS_DESTINATION`, naming
 the destination: a table a person wrote there would feed the rebuild of an incompatible table and could
-be served as the build's. A table DELETE there is still allowed, which is how a build table is dropped,
-and a copy may still read its source from it. A destination that builds into `main` therefore makes
+be served as the build's. A table DELETE there is still allowed, which is how a build table is dropped.
+A destination that builds into `main` therefore makes
 `main` read-only to a table PUT, so give a destination that shares a catalog with people's tables a
 `destinationSchema`. Only the storage destinations of the environments this server serves count, so an
 admin-only listener (`servingApiEnabled: false`), which loads no environments, refuses nothing, and a
@@ -483,30 +488,55 @@ source carrying an `.sql()` source or a `sql_*` expression anywhere beneath it i
 DuckLake source was before, and so is a table read from a file or URL (`lake.table('/x.csv')`),
 which that session would read with the destination's storage credential. Such a source is refused when
 the package loads (`persist-not-built`, reason `storage_source_unsupported`) and answered live, rather
-than failing its build. On a connection configured `managed` the same holds with no `storage=` too: a
+than failing its build. A build from a `managed` connection also reads only what that connection could
+read itself, since the destination's credential reaches the whole catalog: base tables, never a view
+(whose body is not held to the connection's scope), each made only of data and delete files under the
+storage prefixes the connection's storage secret was built with when it attached (`main` and the
+`readableSchemas` that existed then; a catalog writer can register any file into a table with
+`ducklake_add_data_files`). A file path is matched
+byte for byte against prefixes that end in `/`, so `main_evil/` never passes for `main/`, and a path with a
+`.` or `..` segment, a backslash or a percent escape fails. An unmanaged connection reads the whole catalog
+itself, so its build may read a view. The check runs in the build's own transaction, so the build reads the
+catalog as the check saw it. A served copy that reads a managed connection's tables through the
+destination, to serve a join across the one catalog, holds to the same rule and checks it again before
+every query it answers, failing closed; it reuses a check's verdict while the catalog's snapshot id is
+unchanged. That check and the query run in separate transactions: a query whose check passed before a
+catalog write that breaks the rule committed, and whose own read begins after it, reads what the write
+made, once. Every query in flight across each such write can, and only a writer with catalog write access
+(the host or orchestrator) can make one. Any query checked after the commit answers live. On a connection configured `managed` the same holds with no `storage=` too: a
 managed catalog's tables are built inside it, so a `#@ persist`, `#(materialize)` or rollup over author
 SQL there is refused at load whatever it declares. A chained build (a
 downstream stacked on its stored parents in the destination) runs on the same kind of session and follows
 the same rule: a downstream carrying author SQL is recomputed from raw instead of stacked on its parents.
 
 **Meter it.** Each statement on a storage destination or a `managed` connection, and each admin-API load
-or copy, emits one log record, `statement_usage`, and increments `publisher_statement_usage_total`. The
+or table PUT, emits one log record, `statement_usage`, and increments `publisher_statement_usage_total`. The
 record names no sink; a log collector maps it. Its fields, each left out when the statement has none:
 
 | Field | What it holds |
 |---|---|
 | `statement_id` | A UUID of the record's own, so a collector that delivers a record twice can count it once. |
-| `environment` | The environment the statement ran in; empty for an admin load or copy. |
-| `connection` | The connection or storage destination, by the name the environment gives it; the catalog's name for an admin load or copy. |
+| `environment` | The environment the statement ran in; empty for an admin load or table PUT. |
+| `connection` | The connection or storage destination, by the name the environment gives it; the catalog's name for an admin load or table PUT. |
 | `catalog` | The DuckLake catalog the statement ran on: the connection's `catalog.metadataSchema`, which is also the catalog's name on the admin API. It names the same catalog whatever a connection is called. |
-| `surface` | `serve` (a model query or a notebook cell), `sql` (raw SQL on a `managed` connection), `build`, `load` or `copy`. |
+| `surface` | `serve` (a model query or a notebook cell), `sql` (raw SQL on a `managed` connection), `build` or `load` (an admin load or table PUT). |
 | `package` | The package served or built. |
 | `duration_ms` | Wall-clock milliseconds the statement ran. |
 | `rows` | Rows returned or written, when the result reports a count. |
-| `bytes_out` | UTF-8 bytes of the statement's result as Publisher serialized it for the caller, in the shape asked for: a model query's `result` (`serve`, full or compact; MCP's `execute_query` asks for compact), a notebook cell's `result`, raw SQL's `data` (`sql`). The envelope around it (the HTTP response's other fields, an MCP answer's metadata) is not counted. For Publisher's own MCP `execute_query`, it is the compact result the query returned to the tool, before the tool wraps it and trims rows to fit its size budget: the agent can receive fewer bytes than it counts. Absent on a build, a load or a copy, on a failed statement, and when a row or byte cap refused the result. The record of a statement that answered goes out once its result is serialized; `duration_ms` is still the statement's own. |
+| `bytes_out` | UTF-8 bytes of the statement's result as Publisher serialized it for the caller, in the shape asked for: a model query's `result` (`serve`, full or compact; MCP's `execute_query` asks for compact), a notebook cell's `result`, raw SQL's `data` (`sql`). The envelope around it (the HTTP response's other fields, an MCP answer's metadata) is not counted. For Publisher's own MCP `execute_query`, it is the compact result the query returned to the tool, before the tool wraps it and trims rows to fit its size budget: the agent can receive fewer bytes than it counts. Absent on a build or a load, on a failed statement, and when a row or byte cap refused the result. The record of a statement that answered goes out once its result is serialized; `duration_ms` is still the statement's own. |
 | `status` | `ok` or `error`. On `serve` or `sql`, `ok` without `bytes_out` means the statement ran but its result was never returned: a row or byte cap refused it (the caller got a 413), or a later step failed. A collector that counts completed answers should not count those. |
 | `threads` | The `duckdb.threads` setting: the thread count a DuckDB instance of the process opens with. Left out under `off`, and when the cap could not be applied (a `@malloydata/db-duckdb` release that changed the internals Publisher patches, which Publisher logs at startup); a connection that sets its own `threads` is not reflected. |
 | `worker` | The host name of the process that ran it: the pod's name in Kubernetes. |
+
+A read served from a storage destination (a served copy of a materialized source, a stored rollup, a
+persisted view or a persisted query) is recorded with `surface: "serve"` under the destination: `connection`
+is the destination's configured name, never the internal name a served copy reads it under, and `catalog` is
+the destination's own `catalog.metadataSchema`, the catalog its attach was built from. A `managed`
+connection that shares the destination's name is not recorded for that read too: each statement is
+recorded once, under the one source it ran on. A query that runs more than one statement (a stored run that
+fails and is answered live) records each one: the stored statement under the destination, the live one under
+its connection when that connection is `managed`. A table served from the source warehouse (the database
+tier) runs on that connection and is recorded only when the connection is `managed`.
 
 A same-catalog build and a chained build are recorded; a passthrough build is not, since its time is
 mostly the source warehouse's. Raw SQL on a `managed` connection is recorded when it runs; one refused

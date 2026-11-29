@@ -27,8 +27,6 @@ the source and sees the new row.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.pv_orders
 
 | order_id:int | category:text | qty:int | amount:num |

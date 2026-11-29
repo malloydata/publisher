@@ -136,6 +136,14 @@ interface MaterializationPackage extends BuildPlanPackage {
     */
    setUnprovenGenerations?(list: readonly UnprovenGeneration[]): void;
    /**
+    * A run's outcome, for the materialization summary: the addresses it
+    * built, and the failures it reports, by sourceEntityId.
+    */
+   noteRunOutcome?(
+      built: Iterable<string>,
+      failures: Readonly<Record<string, { reason: string }>>,
+   ): void;
+   /**
     * The physical names of the database tables this copy is bound to now,
     * as the bind wrote them (possibly quoted): a caller's drop refuses any of
     * them (Reclaimer.dropConnectionTable).
@@ -192,7 +200,7 @@ export interface MaterializationEnvironment {
     * Whether the package serves a model older than its files, because its
     * last reload did not compile (a `stale: true` load error).
     */
-   getStaleCompileErrors(): ReadonlyMap<string, unknown>;
+   getRefusedReloads(): ReadonlyMap<string, unknown>;
    withPackageLock<T>(packageName: string, fn: () => Promise<T>): Promise<T>;
    /**
     * Whether a compiled copy of the package is in memory; never loads it
