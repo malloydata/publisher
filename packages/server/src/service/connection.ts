@@ -1302,6 +1302,24 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
       }) as unknown as Client;
    }
 
+   /**
+    * One session from this connection's pool, held across several statements:
+    * the one exception to `maxUses: 1` (a session per query), for the
+    * collation reads of a package load (`serve/collation/catalog_io.ts`). It
+    * counts against the pool limit and waits like a query does. `waiting()`
+    * is how many queries are queued for a session now, so the holder can give
+    * its session back to them between statements. Give it back with
+    * `client.release(true)`, which destroys it.
+    */
+   public async heldSession(): Promise<{
+      client: PoolClient;
+      waiting: () => number;
+   }> {
+      const pool = await this.getPool();
+      const client = await this.withTlsHint(() => pool.connect());
+      return { client, waiting: () => pool.waitingCount };
+   }
+
    // The base class runs every pool checkout through withTlsHint, so this is
    // where a query that gave up waiting for a free session is reclassified.
    protected async withTlsHint<T>(op: () => Promise<T>): Promise<T> {
