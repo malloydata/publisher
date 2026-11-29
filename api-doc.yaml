@@ -1699,7 +1699,12 @@ paths:
         424 refusal, or 200 with the package as it would load, its `warnings` included, plus the
         `location` it was loaded from. The 200 also carries what a publish would build and serve:
         the `buildPlan`, and `serveVerdicts`, each materialized source's serve verdict with each
-        stored source's named views compiled against a compile-only served copy (no table is built). With package versioning on, the tree's `publisher.json`
+        stored source's named views compiled against a compile-only served copy (no table is built),
+        and `materializationSummary`, one line per materialized item as the publish would leave
+        it, in the shape a package's serving state carries. Since the dry run builds and binds
+        nothing, no item is `built` and none `serves`: each is `awaiting_build` (with `serves`
+        `after_build`, or `live` and the reason it would answer live), `not_buildable`, or
+        `refused` with its reason. With package versioning on, the tree's `publisher.json`
         must declare a valid version, as a versioned publish requires (400
         `MANIFEST_VERSION_MISSING` or `MANIFEST_VERSION_INVALID`), and the 200 names it as
         `versionId`. Version lifecycle checks (a version that already exists, `latest`) are not
@@ -6290,10 +6295,12 @@ components:
           readOnly: true
           $ref: "#/components/schemas/MaterializationSummary"
           description: >-
-            Set only on the response of a reload (`?reload=true`), when the
-            package materializes anything: each materialized item, with its
-            tier, destination, state, whether queries are answered from it,
-            and why not. Ignored on create and update requests.
+            Set only on the response of a reload (`?reload=true`) or a dry-run
+            publish (`?dryRun=true`), when the package materializes anything:
+            each materialized item, with its tier, destination, state, whether
+            queries are answered from it, and why not. A dry run builds and
+            binds nothing, so none of its items is `built` or `serves`.
+            Ignored on create and update requests.
         warnings:
           type: array
           readOnly: true

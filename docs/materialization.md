@@ -1403,7 +1403,8 @@ both are read from the environment on every package read, so configuring the des
 warning with no reload. The other `live` reasons already carry warnings of their own.
 
 **Preview before publishing.** `POST …/packages?dryRun=true` answers the same verdicts, plus the
-`buildPlan`, for a package that is not published. For a source stored with `storage=` it also
+`buildPlan` and the [materialization summary](#the-materialization-summary), for a package that
+is not published. For a source stored with `storage=` it also
 compiles each named view against the model's served copy, with the source re-rooted on a table
 declared from the plan's output columns, which needs no built table, and lists it under `views` as
 `serves` or `live` with the compile error. Use it to learn what a change builds and serves without
@@ -1442,13 +1443,14 @@ a source that declares `#(materialize)`): the guard reads the run target's own d
 A source's fate is spread over the plan's refusals, the last build's failures, the bound tables and
 its serve verdict. The **materialization summary** joins them into one row per `#(materialize)` or
 `#@ persist` source, `#@ persist` view or named query, and `#(rollup)` rollup. It is computed from the
-verdicts above, never apart from them, and reported in four places:
+verdicts above, never apart from them, and reported in five places:
 
 | Where                                                                           | Field                                                 | What it holds                                                                                                                                                                         |
 | ------------------------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--check`                                                                       | a `note:` line per item                               | See [check mode](configuration.md#check-mode-for-ci).                                                                                                                                 |
 | `compile_model` at scope `package`; `POST …/models/{path}/compile` with `package` | `materializationSummary`                              | The rows of the draft the compile plans, before a save. `serves` is `not_judged`: a compile binds nothing. `built` and `failed` read the served package's tables at the same address. |
 | `reload_package`; `GET …/packages/{pkg}?reload=true`                              | `materializationSummary`                              | The rows of the package as reloaded, with each verdict.                                                                                                                               |
+| `POST …/packages?dryRun=true`                                                    | `materializationSummary`                              | The rows of the tree as the publish would leave it, judged by the dry run's verdicts. A dry run builds and binds nothing, so no row is `built` or `serves`.                            |
 | `get_status`; `GET /api/v0/status`                                              | `materialization` (MCP), `materializationDigest` (REST) | Counts by state, and the items not answered from a table, with reason codes.                                                                                                          |
 
 A `materializationSummary` is `{ mode, counts, items }`. `counts` has `built`, `awaiting_build`,
