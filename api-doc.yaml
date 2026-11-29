@@ -844,7 +844,10 @@ paths:
         partitions summed, or a materialized view too); a view, an index or
         an external table answers `unsupported`. On DuckDB and MotherDuck the
         row count is counted, and that answer writes an access record with
-        `decision: "ungated"`. A DuckLake connection reads its catalog's
+        `decision: "ungated"`. A caller that declines the count (the MCP
+        `search_database_schema` tool) is answered DuckDB's row-group
+        estimate instead: `method` `catalog`, with a `rowCountBand`, and no
+        access record. A DuckLake connection reads its catalog's
         metadata tables and never counts: `method` `catalog`, no access
         record. Every stats read holds a query slot while it runs, a DuckLake
         one included, since it loads the catalog's shared metadata database.
@@ -11081,7 +11084,10 @@ components:
             the table's current pages, and the statistics collector's live-row
             count). DuckLake, where its catalog leaves deletes unaccounted:
             `high` is `rowCount`, which counts them as nothing, and `low` takes
-            off the most they could remove. It is not a confidence interval.
+            off the most they could remove. DuckDB and MotherDuck, where the
+            count is declined: `high` is `rowCount`, DuckDB's `estimated_size`
+            (the rows its row groups hold, which a delete does not lower),
+            and `low` is 0. It is not a confidence interval.
           required:
             - low
             - high

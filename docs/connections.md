@@ -423,7 +423,9 @@ one of DuckDB's own relations.
   the spread of `reltuples`, that value scaled to the table's current pages, and
   the statistics collector's live-row count; on DuckLake, where the catalog
   leaves deletes unaccounted, `rowCount` (those deletes counted as nothing) down
-  to the most they could remove. It is not a confidence interval.
+  to the most they could remove; on DuckDB and MotherDuck where the count is
+  declined (`search_database_schema`), DuckDB's `estimated_size`, which no
+  delete lowers, down to 0. It is not a confidence interval.
 - **`status: "unsupported"`** with a `reason` answers what the connection
   cannot give: another dialect, or a relation with no size of its own (a view,
   an index, an external table). There is no separate capabilities call.
@@ -457,7 +459,7 @@ never replaced by a later snapshot that may be another table's.
 | ---------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | Postgres                     | `pg_attribute` types and collations; the database default; not for an index or a sequence          | `reltuples` (banded), total relation size, a partitioned table's partitions summed; a table, partitioned table or materialized view only |
 | BigQuery                     | the dataset's `INFORMATION_SCHEMA`; the table's default collation                                   | the dataset's `__TABLES__`: exact rows, bytes, last modified; not for a view or an external table                                        |
-| DuckDB, MotherDuck           | `DESCRIBE` and the table's definition; the session's default; a table the catalog lists             | `count(*)` (`method: "counted"`) of a table the catalog lists                                                                            |
+| DuckDB, MotherDuck           | `DESCRIBE` and the table's definition; the session's default; a table the catalog lists             | `count(*)` (`method: "counted"`) of a table the catalog lists; declined, `estimated_size` (`method: "catalog"`, banded from 0)           |
 | DuckLake                     | as DuckDB                                                                                           | the catalog's metadata tables (`method: "catalog"`): live rows net of deletes, file bytes, last row change; never a count                |
 | Snowflake                    | `information_schema.columns` types; `collationUnsupported`                                          | `INFORMATION_SCHEMA.TABLES` `ROW_COUNT`, `BYTES`, `LAST_ALTERED`, for a base table                                                       |
 | `publisher` proxy            | the remote's table read with `include=collations`, `method: "host"`                                 | the remote's stats route, `method: "host"`                                                                                               |

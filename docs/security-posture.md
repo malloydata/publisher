@@ -52,8 +52,8 @@ stands in front of Publisher and does all of the following:
      columns' types and collations, and is allowed or blocked with the table read itself;
    - the MCP `search_database_schema` tool given a `tableName`, which returns the same stats for
      that table (exact DuckLake and BigQuery row counts and bytes, Postgres and Snowflake catalog
-     figures; never a counted DuckDB or MotherDuck one), the model's gates aside, as the stats
-     route does;
+     figures, DuckDB's row-group estimate for a DuckDB or MotherDuck table; never a counted one),
+     the model's gates aside, as the stats route does;
    - `/compile` at `file` or `package` scope, and the MCP `compile_model` tool at the same scopes;
    - the `x-publisher-bypass-authorize` header;
    - the operator write routes: creating, updating or deleting an environment or package, writing a
