@@ -89,7 +89,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee",
-          "tableSql": "SELECT \n   c_0.\"segment\" as \"segment\",\n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"amount\"),0) as \"t\"\nFROM \"order_facts\" as base\n LEFT JOIN \"cust\" AS c_0\n  ON (CAST(c_0.\"id\" AS BIGINT))=(CAST(base.\"customer_id\" AS BIGINT))\nGROUP BY 1,2\nORDER BY 3 desc NULLS LAST\n",
+          "tableSql": "sha256:bf9d7ccaa6e0cafc",
           "tier": "database",
           "via": "served_copy"
         },
@@ -174,7 +174,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e",
-          "tableSql": "SELECT \n   c_0.\"segment\" as \"segment\",\n   COALESCE(SUM(base.\"amount\"),0) as \"t\"\nFROM (\n  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,\n         region, status,\n         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,\n         CAST(order_date AS DATE) AS order_date,\n         CAST(created_at AS TIMESTAMP) AS created_at,\n         CAST(\"order\" AS BIGINT) AS \"order\"\n  FROM read_csv('data/orders.csv', header=true, all_varchar=true)\n) as base\n LEFT JOIN \"cust\" AS c_0\n  ON (CAST(c_0.\"id\" AS BIGINT))=base.\"customer_id\"\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:c3f79be11994065e",
           "tier": "database",
           "via": "served_copy"
         },

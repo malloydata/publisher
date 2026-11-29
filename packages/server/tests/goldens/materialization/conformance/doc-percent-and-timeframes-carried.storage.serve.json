@@ -78,7 +78,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc",
-          "tableSql": "WITH __stage0 AS (\n  SELECT\n    group_set,\n    CASE WHEN group_set=1 THEN\n      DATE_TRUNC('month', base.\"order_month\")\n      END as \"order_month__1\",\n    CASE WHEN group_set=1 THEN\n      COALESCE(SUM(base.\"total\"),0)\n      END*1.0/MAX(CASE WHEN group_set=0 THEN\n      COALESCE(SUM(base.\"total\"),0)\n      END) OVER () as \"share__1\"\n  FROM \"lake\".\"monthly\" as base\n  CROSS JOIN (SELECT UNNEST(GENERATE_SERIES(0,1,1)) as group_set  ) as group_set\n  GROUP BY 1,2\n)\nSELECT\n  \"order_month__1\" as \"order_month\",\n  MAX(CASE WHEN group_set=1 THEN \"share__1\" END) as \"share\"\nFROM __stage0\nWHERE group_set NOT IN (0)\nGROUP BY 1\nORDER BY 1 desc NULLS LAST\n",
+          "tableSql": "sha256:b310f912435c5b1b",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -160,7 +160,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc",
-          "tableSql": "SELECT \n   DATE_TRUNC('hour', base.\"created_hour\") as \"created_hour\",\n   (DATE_TRUNC('week', (base.\"order_week\" + INTERVAL '1' DAY)) - INTERVAL '1' DAY) as \"order_week\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"lake\".\"monthly\" as base\nGROUP BY 1,2\nORDER BY 1 desc NULLS LAST\n",
+          "tableSql": "sha256:b5441c0bbf5d1ccd",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -246,7 +246,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"lake\".\"monthly\" as base\nWHERE ((DATE_TRUNC('month', base.\"order_month\"))>=DATE '2025-01-01') and ((DATE_TRUNC('month', base.\"order_month\"))<DATE '2025-02-01')\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:a91fcda31e134ed4",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -320,7 +320,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   base.\"discount_rate\" as \"discount_rate\"\nFROM \"lake\".\"monthly\" as base\nORDER BY 1 ASC NULLS LAST,2 ASC NULLS LAST\n",
+          "tableSql": "sha256:f0ae9cdb73dff4f7",
           "tier": "storage",
           "via": "served_copy"
         },

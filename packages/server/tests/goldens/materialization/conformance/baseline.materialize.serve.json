@@ -84,7 +84,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "9bb02ad5a6d9a5376a2b6505820469260321bc0737501bc008f516da04b133b3",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   base.\"big\" as \"big\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\"\nFROM \"lake\".\"pkg__m__daily__p72bdb935\" as base\nGROUP BY 1,2\nORDER BY 3 desc NULLS LAST\n",
+          "tableSql": "sha256:3e464d15f6b2d98a",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -160,7 +160,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "9bb02ad5a6d9a5376a2b6505820469260321bc0737501bc008f516da04b133b3",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\"\nFROM \"lake\".\"pkg__m__daily__p72bdb935\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:610d73da0bb64247",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -236,7 +236,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "9bb02ad5a6d9a5376a2b6505820469260321bc0737501bc008f516da04b133b3",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   AVG(base.\"total\") as \"avg_total\"\nFROM \"lake\".\"pkg__m__daily__p72bdb935\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:ed51bcb7bd5c6510",
           "tier": "storage",
           "via": "served_copy"
         },

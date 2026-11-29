@@ -76,7 +76,7 @@
           "mode": "local",
           "origin": "rollup",
           "tableId": "b906e0e0262575336fd7818bd022af2ec363e5c343e122a47563845a657351bd",
-          "tableSql": "SELECT \n   base.\"g\" as \"g\",\n   COALESCE(SUM(base.\"total__partial\"),0) as \"total\"\nFROM \"lake\".\"listed__rollup__g__ab53ae01\" as base\nGROUP BY 1\nORDER BY 1 ASC NULLS LAST\n",
+          "tableSql": "sha256:7b01e256a8adfe23",
           "tier": "storage"
         },
         "warnings": []

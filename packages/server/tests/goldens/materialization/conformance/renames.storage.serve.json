@@ -78,7 +78,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "610a61e5c5ec7535205405f43a14d7dc85aa4f8bde6e4f35f3cb2ba1073294e5",
-          "tableSql": "SELECT \n   base.\"order_date\" as \"order_day\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\"\nFROM \"lake\".\"daily_r\" as base\nGROUP BY 1\nORDER BY 1 desc NULLS LAST\n",
+          "tableSql": "sha256:03635f7602857f04",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -154,7 +154,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "610a61e5c5ec7535205405f43a14d7dc85aa4f8bde6e4f35f3cb2ba1073294e5",
-          "tableSql": "SELECT \n   base.\"area\" as \"zone\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\"\nFROM \"lake\".\"daily_r\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:c1712161ba378f10",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -236,7 +236,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "610a61e5c5ec7535205405f43a14d7dc85aa4f8bde6e4f35f3cb2ba1073294e5",
-          "tableSql": "SELECT \n   base.\"area\" as \"territory\",\n   DATE_TRUNC('month', base.\"order_date\") as \"day_month\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\"\nFROM \"lake\".\"daily_r\" as base\nGROUP BY 1,2\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:d6ba53bdcf06fcdd",
           "tier": "storage",
           "via": "served_copy"
         },

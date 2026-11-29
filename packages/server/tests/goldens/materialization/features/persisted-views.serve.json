@@ -105,7 +105,7 @@
           "mode": "local",
           "origin": "view",
           "tableId": "2fbc1e225d9431d76c336dc2997792c7d30e8ee6ca6c0a0aa793502eb420db5a",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   max(base.\"n\") as \"n\",\n   max(base.\"total\") as \"total\"\nFROM \"lake\".\"pkg__m__orders_by_region_view__p79bf1f02\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:3934b28adabbb4bd",
           "tier": "storage"
         },
         "warnings": []
@@ -180,7 +180,7 @@
           "mode": "local",
           "origin": "view",
           "tableId": "5581630f251fc69bee0819ff474a90427bd2332f845afe9236e0fc1b1bcee5e4",
-          "tableSql": "SELECT \n   base.\"status\" as \"status\",\n   max(base.\"n\") as \"n\"\nFROM \"orders_by_status\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:d2609a7c885427fa",
           "tier": "database"
         },
         "warnings": []
@@ -255,7 +255,7 @@
           "mode": "local",
           "origin": "view",
           "tableId": "b3fc9bd92fd43c859fd061bf8bd1333035de41bb7a77730d0fc9aa70cba70d88",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   base.\"n\" as \"n\"\nFROM \"lake\".\"pkg__m__orders_two_stage_view__pdcce4840\" as base\n",
+          "tableSql": "sha256:8b9cc2c2e528744b",
           "tier": "storage"
         },
         "warnings": []
@@ -340,7 +340,7 @@
           "mode": "local",
           "origin": "view",
           "tableId": "00eaeafe019005432a365f1f947144998fe8a0f11656a6fd56c848514a06b7c1",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   max(base.\"n\") as \"n\"\nFROM \"lake\".\"pkg__m__orders_recent_view__p1fa44e6d\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:c290a301dcf86d85",
           "tier": "storage"
         },
         "warnings": []
