@@ -5300,8 +5300,11 @@ components:
             describes it, never run), `declared` (the build source's declared
             output), `catalog`, `estimated` or `counted` (the table stats
             route's methods), `build_sql` (read off the build SQL without
-            running it), `aggregate` (one `count()` against
-            `count(distinct key)` per key), `address` (the content address).
+            running it), `aggregate` (one aggregate per key check: the
+            `COUNT(*)` of the rows the build's own check SQL finds, or, for a
+            `storage=` table's own key, `count()` against `count(distinct
+            key)` over the rows its build SQL selects; only counts come back),
+            `address` (the content address).
             Metadata is read with the author's own credentials. An open
             string.
         band:

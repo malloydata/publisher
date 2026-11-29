@@ -2003,11 +2003,11 @@ everything a build makes but the data:
 
 - **the build SQL**, rendered over the database tables the run would build before it;
 - **the column schema**, from the build's own stored-type rules over the build SQL's output as the
-  warehouse describes it without running it (a `DESCRIBE`, or Postgres's `LIMIT 0`): a database
-  table as its `CREATE TABLE AS` would hold it, a `storage=` table as DuckDB would store it, each
-  declared `string`, `boolean` and `date` cast as the build casts it. When the warehouse cannot
-  describe the SQL, the build source's declared output is used, and the `storedTypes` fact says
-  `method: declared`;
+  warehouse types it, read without running it: a database table as its `CREATE TABLE AS` would hold
+  it, a `storage=` table as DuckDB would store it, each declared `string`, `boolean` and `date` cast
+  as the build casts it. A column that is a plain copy of a warehouse column keeps that column's
+  catalog type, modifier and all (`numeric(10,2)`). When the output cannot be described, the build
+  source's declared output is used, and the `storedTypes` fact says `method: declared`;
 - **the column contract**, from the real contract writer, with each string column's collation read
   off the build SQL (`WHERE false`) as a build's contract capture reads it;
 - **the key checks** a build records on its contract, predicted (below);
@@ -2016,7 +2016,21 @@ everything a build makes but the data:
 
 Nothing is written: no table, no ledger row, no run record, no manifest commit. The reads are the
 metadata reads a bind and a contract capture make, plus one aggregate per key check, on your own
-connections.
+connections. Every read is made over the build SQL with each stored upstream **inlined**, so a
+chained table (a `#(materialize)` extension, a `#@ persist` over a persist) is read in full, and no
+read reaches a table at a name a build would write, neither the placeholder simulation never
+creates nor a table an earlier local run left there. Each read is bounded (15 seconds, and 2
+minutes for all of one package's), so a reload never holds a package's load on a slow warehouse; a
+read that fails or runs out of time is logged by its code and its fact says `not_knowable_locally`.
+
+What is read, by connector:
+
+| Connector | Columns | Native types | Collations |
+| --- | --- | --- | --- |
+| DuckDB (and MotherDuck) | `DESCRIBE` of the SELECT, planned, never run | the same `DESCRIBE` | the instance's `default_collation` and `COLLATE` definitions |
+| Postgres | the row descriptor of a `LIMIT 0` | `pg_typeof` of each column of an all-NULL row joined to the SELECT `WHERE false` (no modifier: `numeric`, not `numeric(10,2)`, unless the column is a plain copy) | `pg_collation_for` under `WHERE false` |
+| BigQuery | a dry run | the dry run's schema, as Malloy reads it | the dataset's `INFORMATION_SCHEMA` |
+| MySQL, Snowflake, Databricks, Trino, SQL Server, others | not described: their connector may run the statement (MySQL's `CREATE TEMPORARY TABLE … AS`) or create an object (a temporary view), so the declared output is used | the declared output's | not read: `not_knowable_locally` |
 
 **Binding and serving.** The simulated entries bind as a run's manifest does. Every read of a
 simulated table's columns (the bind's, a rebind from the catalog, a retry's) answers its prediction,
@@ -2024,7 +2038,10 @@ so the bind holds each table to its contract as it would a built one, and the se
 onto the placeholder tables. A query routed to a simulated table is answered from live: the routed
 SQL is prepared, never run, and the query is governed again on the author's own source, with the
 same gates as live, and run there. It is not a failure: no warning, no failure metric, and no drift
-report. `servedFrom` stays the routed answer's, so it names the tier that would have answered.
+report. `servedFrom` stays the routed answer's, so it names the tier that would have answered:
+**a consumer that tells a stored hit from a live answer must read `mode` and `measuredOn`**, never
+`servedFrom` alone. An index query on a source whose table is simulated is refused
+(`INDEX_SOURCE_UNBUILT`), as it is when no table is built, since none exists.
 
 | Where | What says it is simulated |
 | --- | --- |
@@ -2032,7 +2049,7 @@ report. `servedFrom` stays the routed answer's, so it names the tier that would 
 | The materialization summary, `/status` digest and status entry | `mode: "simulated"`; each item's `table` and `builtAt` facts are `predicted` |
 | The access record | `mode: "simulated"` and `path.servedBy.mode`/`measuredOn` (never the SQL) |
 | The workload log | the record as above; its `served_from` column is null, so a simulated answer is never counted as a stored hit |
-| Query metrics | `malloy.materialization.mode: simulated`, `malloy.model.query.measured_on: live` beside `served_from` |
+| Query metrics | `malloy.materialization.mode: simulated` and `malloy.model.query.measured_on: live`, with no `served_from`, so a dashboard of stored hits never counts one |
 
 `path.servedBy.tableSql` and `measuredOn` are given in every mode: on a server that builds, a stored
 answer is `measuredOn: "table"` and one that fell back to live `measuredOn: "live"`. A latency or cost
@@ -2044,12 +2061,17 @@ measured on `live` is never the table's.
 | Fact | Basis | How |
 | --- | --- | --- |
 | `storedTypes` | `predicted` | the stored-type rules over the described build SQL (`method: described`), or the declared output (`declared`) |
-| `collation` | `exact` | read off the build SQL (`build_sql`); `not_knowable_locally` on a dialect whose collations are not read (Snowflake, MySQL, Trino, ...) |
+| `collation` | `exact` | read off the build SQL (`build_sql`); a column whose read did not answer, and every column on a dialect whose collations are not read (Snowflake, MySQL, Trino, ...), is a second fact, `not_knowable_locally` |
 | `rowCount`, `bytes` | `predicted`, an upper bound | the table stats of the tables the build reads, summed; `not_knowable_locally` when it reads none Publisher can name (inline SQL) |
-| `keyUniqueness` | `predicted` | one aggregate per key check (`aggregate`) |
+| `keyUniqueness` | `predicted` | one aggregate per key check (`aggregate`); `not_knowable_locally` when it failed or ran out of time |
 | `buildCost` | `predicted`, an upper bound | the bytes the build reads |
 | `reuse` | `predicted` | the content address: no host table is visible locally, so a rebuild |
 | `freshness`, `limits`, `sameCatalog`, `managed` | `not_knowable_locally` | they depend on the host's build times, limits and connection configs |
+
+**The facts are package metadata.** Row counts, bytes, key verdicts and stored types describe the
+package's tables, as a summary and `/status` do; no row-level gate applies to them, any more than
+to the rest of the summary. Like every surface, they are for a caller behind the gateway that may
+read the package ([the operating model](security-posture.md#operating-model-a-microservice-behind-your-gateway)).
 
 **Key checks are predicted, and only counts come back.** A served copy's pair leaves, and rollups
 whose join reads need a key unique, read verdicts only a build records. Simulation predicts each
@@ -2063,7 +2085,8 @@ column) as it reads a build's.
 
 **Watch mode.** A save that compiles re-runs the plan, the simulated build and the bind. A save that
 does not compile keeps the previous simulation serving, and the package is `stale: true` until a
-save compiles. Only packages watch mode mounts in place are simulated, and only the first watched
+save compiles. Only packages watch mode mounts in place are simulated (one with a
+`manifestLocation` serves live, as its `simulation-manifest-bound` warning says), and only the first watched
 environment recompiles on a save; a second is simulated at load and on `reload_package`. A
 published version plans as it does without simulation, and binds nothing. What simulation reads of
 the warehouse (column metadata, collations, stats, key counts) is cached in memory by table address,
@@ -2077,9 +2100,13 @@ permission change is seen, as it is for models.
   since gates apply at the entry point, but such a denial is a prediction the host may not repeat.
 - **Build SQL is `unvalidated`.** It is compiled and planned, never run, so a warehouse-side failure
   (a permission, a dialect gap, a statement limit) first shows in a real build.
-- **Stored types are predicted.** A warehouse that answers a type the description does not name (a
-  DuckDB `sum` of integers is a 128-bit integer, which a build stores as `DECIMAL(38,0)`) can differ
-  from the prediction; every such type serves the same Malloy type.
+- **Stored types are predicted.** A Postgres `numeric` with no modifier, which a `storage=` build
+  stores as the `DECIMAL(38,s)` that holds the values it reads, is predicted `DECIMAL(38,0)`: the
+  scale is set by the data. A computed Postgres column's modifier is not read (`pg_typeof`). Each
+  serves the same Malloy type.
+- **A destination whose catalog no build has created** (a DuckLake lake nothing has written) cannot
+  be attached, so its `storage=` tables are bound but the served copy cannot re-root onto them, and
+  their queries are reported answered live. Against an existing lake, they serve as predicted.
 - **`persist.addressIncludesDestination` is read locally.** Hosted cells pin it `false`; a local
   server with it on predicts addresses, physical names and reuse that differ from the host's.
 
