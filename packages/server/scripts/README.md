@@ -62,9 +62,18 @@ two unrelated sources that compile to one address never pass as E1.
 fact names the staged package as `<pkg>`, a base's snapshot included (one from
 before string reads were normalized is rewritten as it is read). A string read
 with no `held` names (one from before #2092) compares as holding its `names`,
-so only a `held` that differs from them moves. Without
-`--json` the same rows print as a Markdown table under a line naming both
-releases. Log lines go to stderr.
+so only a `held` that differs from them moves.
+
+One limitation remains: a source's `sourceEntityId` and `compilerKey` hash
+the stage path, which is a new temp directory on every run. A row whose digest
+includes an address (a `sourceEntityId moved` or `compilerKey moved` row, or a
+detail or finding that quotes an address) therefore gets a different digest
+every run, and cannot be allowlisted if it is ever `unexpected`. The planned
+follow-up is for `diffPlans` to replace each address and compiler key in the
+digest input with a stable token, such as `addr(<sourceID>)`.
+
+Without `--json` the same rows print as a Markdown table under a line naming
+both releases. Log lines go to stderr.
 
 **Classes.** Each difference is one of the changes the native `#@ persist`
 planner is expected to make, or `unexpected`:
