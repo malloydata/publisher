@@ -7,7 +7,11 @@ import * as os from "os";
 import * as path from "path";
 import sinon from "sinon";
 
-import { PackageNotFoundError, ServiceUnavailableError } from "../errors";
+import {
+   ModelCompilationError,
+   PackageNotFoundError,
+   ServiceUnavailableError,
+} from "../errors";
 import { Environment } from "./environment";
 import { Package } from "./package";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
@@ -477,7 +481,7 @@ describe("Package.status: serving and loading", () => {
          env.installPackage("pkg", (stagingPath) =>
             copyDir(broken, stagingPath),
          ),
-      ).rejects.toThrow();
+      ).rejects.toBeInstanceOf(ModelCompilationError);
       expect(env.describePackageStatus("pkg")).toEqual({
          serving: false,
          loading: false,
@@ -494,7 +498,7 @@ describe("Package.status: serving and loading", () => {
          env.installPackage("pkg", (stagingPath) =>
             copyDir(broken, stagingPath),
          ),
-      ).rejects.toThrow();
+      ).rejects.toBeInstanceOf(ModelCompilationError);
       expect(env.describePackageStatus("pkg")).toEqual({
          serving: true,
          loading: false,

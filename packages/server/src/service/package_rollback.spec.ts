@@ -6,7 +6,7 @@ import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 
-import { BadRequestError } from "../errors";
+import { BadRequestError, ModelCompilationError } from "../errors";
 import { Environment } from "./environment";
 import { writePackageFiles } from "../test_helpers/temp_package";
 
@@ -111,7 +111,7 @@ describe("publish-validation rollback (real Environment)", () => {
          env.installPackage("pkg", (stagingPath) =>
             copyDir(badFixture, stagingPath),
          ),
-      ).rejects.toThrow();
+      ).rejects.toBeInstanceOf(ModelCompilationError);
 
       // The previous (good) tree is still the one on disk — the rejected tree
       // was rolled back, not swapped in.
