@@ -1298,7 +1298,7 @@ function declarationRefusal(
       return unservable(
          gate.reason.base,
          decl,
-         "the source's row-level gate (`#(access_filter)` or `#(authorize)`) is inherited from a source it extends, and a rollup keeps only its base's own gate unless PUBLISHER_MATERIALIZE_GATED_SOURCES is on, so its table would cost a build no query reads",
+         `the source's row-level gate (\`#(access_filter)\` or \`#(authorize)\`) ${notOwnGate(gate)}, and a rollup keeps only its base's own gate unless PUBLISHER_MATERIALIZE_GATED_SOURCES is on, so its table would cost a build no query reads`,
       );
    }
    // A gate on a source the base joins is not the base's to graft: the
@@ -1836,6 +1836,10 @@ function gateFieldNames(
    joinGated: boolean;
    /** Every gate is the base's own: none inherited, none from a derivation. */
    own: boolean;
+   /** Every gate note is the base's own statement's, none inherited. */
+   declaredHere: boolean;
+   /** A gate is a self-contained one (read off a derivation's own source). */
+   selfContained: boolean;
    /**
     * Every gate, own or inherited, is an `#(authorize)` lock whose text reads
     * only givens and literals: no identifier names a field, and no word but
@@ -1913,7 +1917,30 @@ function gateFieldNames(
          unkeepable.size === 0 &&
          entries.every((e) => !e.selfContained && e.struct !== undefined) &&
          gateNotesDeclaredBy(def, scope),
+      declaredHere: gateNotesDeclaredBy(def, scope),
+      selfContained: entries.some((e) => e.selfContained),
    };
+}
+
+/**
+ * Why a declared gate is not the base's own, in the words of its case: it is
+ * inherited; it reads something a rollup's rows cannot re-apply (a field
+ * through a join, a measure, a row filter on a derivation's base); or it is
+ * read off a source the base derives from.
+ */
+function notOwnGate(gate: {
+   declaredHere: boolean;
+   unkeepable: readonly string[];
+   selfContained: boolean;
+}): string {
+   if (!gate.declaredHere) return "is inherited from a source it extends";
+   if (gate.unkeepable.length > 0) {
+      return `is the source's own but reads ${gate.unkeepable.map((u) => (u.startsWith("(") ? u.slice(1, -1) : `\`${u}\``)).join(", ")}, through a join or otherwise than as one of its own dimensions`;
+   }
+   if (gate.selfContained) {
+      return "is read off a source it derives from (`->`), not declared on the source itself";
+   }
+   return "is not one the source declares itself";
 }
 
 /**
