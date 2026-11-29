@@ -24,7 +24,7 @@
  * is refused alone; its siblings are still appended. Each appended
  * build source's lines are returned, so the compile's diagnostics can be
  * traced to the source they cost; a companion line is the author's moved
- * down by {@link PERSIST_COMPANION_LINE_SHIFT}.
+ * down one line by the flag line.
  *
  * Pure: the caller hands it the blanked author text. Every name and value is
  * written through `malloy_text`; the author's own `#@` lines are copied
@@ -82,9 +82,6 @@ interface PersistCompanionText {
 
 /** The flag line the companion opens with, which shifts every line by one. */
 const FLAG_LINE = "##! experimental.persistence";
-
-/** How many lines the flag line moves the author's text down. */
-export const PERSIST_COMPANION_LINE_SHIFT = 1;
 
 /**
  * The build source the companion declares for an author's source: its name

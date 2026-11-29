@@ -10,7 +10,6 @@
 
 import { describe, expect, it } from "bun:test";
 import { admitRead, type ReadFacts } from "./domain/admission";
-import { DEPLOYED_GATE_SWITCHES } from "./domain/gate_policy";
 
 const OPEN: ReadFacts = {
    pastEntryPointGate: false,
@@ -23,27 +22,25 @@ const DATABASE = [{ tier: "database" as const }];
 describe("admitRead over a table stored as of its build", () => {
    for (const leg of ["served", "rollup", "view", "query"] as const) {
       it(`declines an access decision's ${leg} answer, and admits any other`, () => {
-         const s = DEPLOYED_GATE_SWITCHES;
          for (const facts of [
             { ...OPEN, readsAsOfBuild: true, readsAccess: true },
             { ...OPEN, readsAsOfBuild: true },
             { ...OPEN, readsAsOfBuild: true, pastEntryPointGate: true },
          ]) {
-            expect(admitRead(leg, DATABASE, facts, s)).toMatchObject({
+            expect(admitRead(leg, DATABASE, facts)).toMatchObject({
                admit: false,
                reason: "as_of_build_access",
             });
          }
          expect(
-            admitRead(
-               leg,
-               DATABASE,
-               { ...OPEN, readsAsOfBuild: true, readsAccess: false },
-               s,
-            ),
+            admitRead(leg, DATABASE, {
+               ...OPEN,
+               readsAsOfBuild: true,
+               readsAccess: false,
+            }),
          ).toEqual({ admit: true, pastEntryPointGate: false });
          expect(
-            admitRead(leg, DATABASE, { ...OPEN, readsAccess: true }, s),
+            admitRead(leg, DATABASE, { ...OPEN, readsAccess: true }),
          ).toEqual({ admit: true, pastEntryPointGate: false });
       });
    }

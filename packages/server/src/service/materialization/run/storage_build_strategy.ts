@@ -39,7 +39,7 @@ import { errorCodeOf } from "../../../error_code";
 import {
    recordStoredColumnTypeMismatch,
    recordChainedStorageBuild,
-   recordStoredTypeFallback,
+   recordBuildColumnsLeftOut,
    recordEligibilityRefused,
 } from "../../../materialization_metrics";
 import { errMessage } from "../../../utils";
@@ -236,12 +236,6 @@ export interface StorageBuildRequest {
     * ({@link upstreamReuseFromManifest}).
     */
    baseReuse?: Pick<ManifestEntry, "upstreamReuse">;
-   /**
-    * Statements that drop this package's own leftover `name=` view at the
-    * name, run first in the transaction that creates the table
-    * (leftover_name_views.ts), so a failed build leaves the view.
-    */
-   replacesView?: string[];
    /** See SourceBuildOptions.storedBase. */
    storedBase?: StoredRollupBase;
    /** See SourceBuildOptions.storedInDestination. */
@@ -342,9 +336,6 @@ async function buildFromWarehouse(
             environmentPath: environment.getEnvironmentPath(),
             queryMetadata,
             incremental: refresh,
-            ...(params.replacesView
-               ? { replacesView: params.replacesView }
-               : {}),
             ...(params.signal ? { signal: params.signal } : {}),
          });
       // A same-catalog build reads and writes only the store, so its seconds
@@ -852,27 +843,22 @@ export class StorageBuildStrategy
    /**
     * Drop the table on an isolated read-write session on its destination
     * (see {@link dropStorageTable}), and in the same session its backup
-    * name, which an earlier release's `name=` view replacement used.
+    * name, which an earlier release's build could leave after a crash.
     */
    async drop(site: StorageSite, table: DroppedTable): Promise<void> {
-      try {
-         await dropStorageTable({
-            destinationName: site.destinationName,
-            destinationConnection: site.destinationConnection,
-            physicalTableName: table.physicalTableName,
-            environmentPath: site.environmentPath,
-            ...(table.leftoversOf !== undefined
-               ? {
-                    alsoDrop: [
-                       `${table.physicalTableName}${backupSuffix(table.leftoversOf)}`,
-                    ],
-                 }
-               : {}),
-         });
-      } catch (err) {
-         if (!table.onDropFailed) throw err;
-         await table.onDropFailed(err);
-      }
+      await dropStorageTable({
+         destinationName: site.destinationName,
+         destinationConnection: site.destinationConnection,
+         physicalTableName: table.physicalTableName,
+         environmentPath: site.environmentPath,
+         ...(table.leftoversOf !== undefined
+            ? {
+                 alsoDrop: [
+                    `${table.physicalTableName}${backupSuffix(table.leftoversOf)}`,
+                 ],
+              }
+            : {}),
+      });
    }
 
    /**
@@ -1252,7 +1238,6 @@ export class StorageBuildStrategy
                        environment,
                        physicalTableName,
                        planFacts,
-                       params.replacesView,
                        ctx.stackedRefresh,
                     )
                   : (
@@ -1270,9 +1255,6 @@ export class StorageBuildStrategy
                           instruction.sourceEntityId,
                        lift,
                        {
-                          ...(params.replacesView
-                             ? { replacesView: params.replacesView }
-                             : {}),
                           ...(params.stringReads
                              ? { stringReads: params.stringReads }
                              : {}),
@@ -1391,9 +1373,6 @@ export class StorageBuildStrategy
                   virtualMap: text.virtualMap,
                   physicalTableName,
                   environmentPath: environment.getEnvironmentPath(),
-                  ...(params.replacesView
-                     ? { replacesView: params.replacesView }
-                     : {}),
                }),
          );
          recordChainedStorageBuild("parent_reuse");
@@ -1427,9 +1406,8 @@ export class StorageBuildStrategy
       rootAddress: string,
       lift: ReturnType<typeof authorModelLiftContext>,
       /** See StorageBuildRequest's fields of the same names. */
-      options: { replacesView?: string[]; stringReads?: StringReads } = {},
+      options: { stringReads?: StringReads } = {},
    ): Promise<StorageBuildResult> {
-      const { replacesView } = options;
       const { upstreams, currentEntries } = storedUpstreamsIn(
          destinationName,
          builtEntries,
@@ -1504,7 +1482,6 @@ export class StorageBuildStrategy
                ),
                physicalTableName,
                environmentPath: environment.getEnvironmentPath(),
-               ...(replacesView ? { replacesView } : {}),
             }),
          );
       }
@@ -1597,7 +1574,6 @@ export class StorageBuildStrategy
                virtualMap: text.virtualMap,
                physicalTableName,
                environmentPath: environment.getEnvironmentPath(),
-               ...(replacesView ? { replacesView } : {}),
             }),
          );
       } catch (err) {
@@ -1721,9 +1697,6 @@ export class StorageBuildStrategy
             virtualMap: new Map([[stored.connection, handles]]),
             physicalTableName: ctx.physicalTableName,
             environmentPath: environment.getEnvironmentPath(),
-            ...(params.replacesView
-               ? { replacesView: params.replacesView }
-               : {}),
          }),
       );
    }
@@ -1748,8 +1721,6 @@ export class StorageBuildStrategy
       environment: BuildEnvironment,
       physicalTableName: string,
       planFacts: ChainedPlanFacts,
-      /** See StorageBuildRequest.replacesView. */
-      replacesView?: string[],
       /** An incremental extension's delta over the parent's table. */
       incremental?: StackedIncrementalRefresh,
    ): Promise<StorageBuildResult> {
@@ -1845,7 +1816,6 @@ export class StorageBuildStrategy
                ]),
                physicalTableName,
                environmentPath: environment.getEnvironmentPath(),
-               ...(replacesView ? { replacesView } : {}),
                ...(parentDestination !== destinationName
                   ? {
                        readOnly: [
@@ -1998,7 +1968,7 @@ function reportLeftOutColumns(
    if (leftOut.length === 0) return;
    for (const c of leftOut) {
       const mapped = duckdbTypeToMalloyType(c.type);
-      recordStoredTypeFallback(
+      recordBuildColumnsLeftOut(
          "unmapped" in mapped ? mapped.unmapped : "unrecognized",
       );
    }

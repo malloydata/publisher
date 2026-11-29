@@ -67,6 +67,39 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 
 **[new] `servedFrom` and a compact `path` in the MCP `execute_query` result.** An agent can now see whether a materialized table answered its query, which one, and why not when none did. `servedFrom` carries the same value the REST query route returns (`database`, `storage`, `live_fallback`, or `null` for a live answer). `path.servedBy` names what answered: its `kind`, and for a stored answer its `tier`, `tableId` and `via`, plus the package's materialization `mode` (e.g. `local` or `published`; `simulated` under simulation). A live answer that had a table to try adds `path.firstSkip`: the skipped table's reason (the queried source's own table when one was skipped, else the first) (`NOT_BUILT`, `STALE`, `ROW_LEVEL_GATE`, ...), its verdict `code` when it has one, and a short message. `servedFrom` and `path` are cut from what REST already returns for the same request, and `mode` from the package's materialization summary, so they cost no extra work per query and carry no candidate list, no SQL and no storage path. A query a gate denies is still a plain denial, with no path. The full report stays on the REST route (`path`).
 
+## [Unreleased] — (BREAKING) retired materialization wire values, renamed metrics, the admin table copy and the `name=` view cleanup
+
+The enum values removed below have not been produced since 0.15 or earlier, so a client that treats those enums as open sets needs no change for them. Two fields that were still sent, `ServeVerdict.cutoverPath` and `cutoverReason` (deprecated since 0.15.0), are now gone: a client that reads them must read `servePath` and `servePathReason`. A client that matches the removed values by name, or a dashboard that queries the renamed metrics, must change.
+
+**[breaking] Two deprecated fields, and enum values no release has produced since 0.15, are gone from `api-doc.yaml`.**
+
+- `OmittedSource.reason`: `v1_build_companion_failed` and `persist_annotation_unparseable`. A companion that fails reports `persist_companion_failed`, as it has since the native planner.
+- `ServeVerdict.cutoverPath` and `ServeVerdict.cutoverReason`, deprecated since 0.15.0 and sent until now. Read `servePath` and `servePathReason`, which carry the same values. The warning "Could not preview the v1 cutover's serve paths" now reads "Could not preview the serve paths".
+- `SkipReason` (the path report and `publisher_query_route_total{reason}`): `WARNED`, `CONTRACT` and `RUN_FAILED`, unproduced since 0.15. They have been reported as `NOT_SERVED` (or `OPTED_OUT` for `#@ -persist`), `ROW_LEVEL_GATE` and `READ_FAILED`, respectively.
+- `RefusedSource.reason`: `dynamic_projection`, `dynamic_join` and `dynamic_joined_where`.
+
+**[breaking] Metrics renamed, and one label value changed.** Update dashboard and alert queries:
+
+| Before | Now |
+| --- | --- |
+| `publisher_query_route_total{leg="materialized"}`, `publisher_query_route_duration_ms{leg="materialized"}` | `leg="served"` (the legs are `view`, `query`, `rollup`, `served` and `live`) |
+| `publisher_materialization_upstream_recompute_total{reason, build, outcome}` | `publisher_materialization_upstream_read_unchecked_total{build}`: a build read a stored upstream's table whose columns could not be checked. The dropped `reason` and `outcome` labels each had one value. |
+| `publisher_storage_serve_shape_type_fallback_total{kind}` | `publisher_storage_build_columns_left_out_total{kind}`: a storage build left a column out of its source's declaration because no Malloy type declares it faithfully. It counts at build time, as it always did. |
+
+`publisher_storage_chained_build_total{outcome}` no longer lists `inline_fallback` and `strict_shape_fallback`, which nothing produced; its outcomes are `parent_reuse`, `strict_refused` and `infra_failure`.
+
+**[breaking] The admin API's table copy is retired.** `PUT /catalogs/{catalogName}/schemas/{schemaName}/tables/{tableName}` (`put-table`, on the admin listener) takes an object source (`{uri, format, options}`) only. A table source, `source: {catalog, schema, table}`, which copied a table with its `partition=` spec, now answers `400 INVALID_REQUEST`. The error reason `SOURCE_NOT_FOUND`, which only the copy produced, is gone, and so is the `surface` value `copy` on the `statement_usage` log record and `publisher_statement_usage_total`. `GET …/tables/{tableName}` still reports an existing table's `partitionedBy`.
+
+**[change] Views that 0.13-era `name=` builds left behind are no longer dropped automatically.** Publisher used to drop or replace a view marked `malloy-publisher:name-view` when it rebuilt or reclaimed the table at that name. It now treats such a view like any other object holding the name: a `name=` build there is refused (`table-owned-elsewhere`) and its queries answer live, a version reclaim leaves the view in place, so the drop of the table it names fails and is logged as owed (on DuckDB and on Postgres alike; the table's staging and backup names are still dropped), and a caller's `drop-materialized-table` of that name is refused. Drop such a view by hand once nothing reads it.
+
+**When you upgrade:**
+
+- Rename the two metrics, and change `leg="materialized"` to `leg="served"`, in dashboards and alerts.
+- Read `servePath` and `servePathReason` instead of `cutoverPath` and `cutoverReason`.
+- Drop any matching on the removed `SkipReason`, `OmittedSource.reason` and `RefusedSource.reason` values.
+- Load admin tables from objects; a table-to-table copy is no longer offered.
+- Drop any leftover `name=` views by hand.
+
 ## [Unreleased] — materialization coverage: five legs brought into line
 
 **[change] A source with an unbound parameter is never stored, on any mechanism.** A source that declares a parameter with no value (`source: s(x::number) is …`) is refused `free_parameter` under database and `storage=` `#@ persist`, `#(materialize)` on both tiers, and `#(rollup)`, whether or not its rows read the parameter, and every query on it is answered live. The package still loads. A source whose parameters are all bound (`source: east is s(x is 1) -> { … }`), or bound by its defaults, is an ordinary source and is unaffected, even when it shares a database table address with a refused source: the refusal is that source's alone. The refusal now reads "it declares unbound parameter(s) 'x'; a source with an unbound parameter is not stored. Bind it (`s(x is …)`) to store it".
