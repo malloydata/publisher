@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Where an emitted access record goes besides the log: the workload log's
- * local store, when it is on (workload_log_store.ts). A leaf, so the record
- * module needs nothing from the store that reads it.
+ * Where an emitted access record goes besides the log: nothing in
+ * production; a spec installs a sink to read the records it emits. A leaf,
+ * so the record module needs nothing from what reads it.
  */
 
 /** What takes each emitted record; it must never throw. */

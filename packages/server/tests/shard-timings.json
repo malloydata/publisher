@@ -614,7 +614,6 @@
     "src/service/versions/version_publish_same_id_race.spec.ts": 421,
     "src/service/versions/version_service.spec.ts": 218,
     "src/service/versions/version_store.spec.ts": 22,
-    "src/service/workload_log_store.spec.ts": 689,
     "src/service/workload_shape.spec.ts": 48,
     "src/settings/contract.spec.ts": 668,
     "src/settings/errors.spec.ts": 13,
@@ -805,7 +804,6 @@
     "tests/component/storage_column_type_signal.component.spec.ts": 1456,
     "tests/component/storage_rename_extend.component.spec.ts": 1681,
     "tests/component/storage_source_connection.component.spec.ts": 186,
-    "tests/component/theme.controller.component.spec.ts": 389,
-    "tests/component/workload_log.component.spec.ts": 217
+    "tests/component/theme.controller.component.spec.ts": 389
   }
 }

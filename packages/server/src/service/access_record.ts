@@ -464,8 +464,8 @@ export interface AccessRecord extends Partial<QueryAccessSummary> {
    /**
     * `simulated`: the table `servedFrom` names was predicted by simulated
     * materialization and never built, so the rows, latency and cost came
-    * from live. Such an answer is never a stored hit; the workload log's
-    * `served_from` column holds null for it. Absent otherwise.
+    * from live. Such an answer is never a stored hit, so a workload analysis
+    * reading the log must not count it as one. Absent otherwise.
     */
    mode?: "simulated";
    executionTimeMs?: number;
@@ -499,7 +499,7 @@ export interface AccessRecord extends Partial<QueryAccessSummary> {
  */
 export function emitAccessRecord(record: AccessRecord): void {
    logger.info("Access record", record);
-   // The workload log's local store, when it is on; it never throws.
+   // A sink a spec installs to read the records; it never throws.
    accessRecordSink()?.add(record);
    const span = trace.getActiveSpan();
    if (!span) return;

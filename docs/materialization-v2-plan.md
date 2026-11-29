@@ -1666,7 +1666,7 @@ All 41 requirements land in Publisher, with C1, C3, T1 and T2 shared with the co
 | C2 derived tables pinned to upstream | Derived fingerprints include the upstream build id; needs the control plane's #5967 fix first. | v1 plan |
 | C3 as-of reads | Per-warehouse as-of in the build SQL, falling back to the build window. | v1 plan |
 | C4 as-of on every table | Recorded in the manifest; shown in D1; spread logged in T1. | v1 plan |
-| T1 workload log | Shape, path report and cost added to the access record; an opt-in local store in OSS, Credible's store at scale. | 2 |
+| T1 workload log | Shape, path report and cost added to the access record; Credible's store, built from the access-record log line (the opt-in local store in OSS was removed). | 2 |
 | T2 table statistics | From the manifest, build records and path reports. | 6 (its inputs land in 2) |
 | T3 what-if | The router over a proposed catalog. | 6 |
 | T4 cost estimation | Count queries, column widths, dry runs (Telemetry and cost estimation). | 6 |

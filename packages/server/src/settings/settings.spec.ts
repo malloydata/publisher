@@ -111,9 +111,6 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "shutdown.drainDurationSeconds": "PUBLISHER_SHUTDOWN_DRAIN_DURATION_SECONDS",
    "shutdown.gracefulCloseTimeoutSeconds":
       "PUBLISHER_SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS",
-   "workloadLog.store": "PUBLISHER_WORKLOAD_LOG_STORE",
-   "workloadLog.retentionDays": "PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS",
-   "workloadLog.maxRows": "PUBLISHER_WORKLOAD_LOG_MAX_ROWS",
    "retrieval.embedding.apiKey": "PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY",
    "retrieval.embedding.model": "PUBLISHER_RETRIEVAL_EMBEDDING_MODEL",
    "retrieval.embedding.baseUrl": "PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL",
@@ -591,6 +588,33 @@ describe("flags", () => {
          expect(settings.source("port").kind).toBe("default");
       } finally {
          Settings.install(undefined);
+      }
+   });
+
+   it("warns that the workload log store's settings are ignored, by each name, without failing", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      const file = path.join(dir, "publisher.config.json");
+      try {
+         fs.writeFileSync(
+            file,
+            JSON.stringify({
+               workloadLog: { retentionDays: 7, maxRows: null },
+            }),
+         );
+         const loaded = Settings.load({
+            argv: ["--workload-log-max-rows", "5"],
+            env: { PUBLISHER_WORKLOAD_LOG_STORE: "on" },
+            cwd: dir,
+         });
+         const why = (key: string) =>
+            `is ignored: ${key} was removed, and Publisher keeps no local copy of the access records; they go to the log only (see the release notes).`;
+         expect(loaded.warnings.map((warning) => warning.message)).toEqual([
+            `PUBLISHER_WORKLOAD_LOG_STORE ${why("workloadLog.store")}`,
+            `"workloadLog.retentionDays" in ${file} ${why("workloadLog.retentionDays")}`,
+            `--workload-log-max-rows ${why("workloadLog.maxRows")}`,
+         ]);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
       }
    });
 

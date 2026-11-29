@@ -93,11 +93,6 @@
     "drainDurationSeconds": 0,
     "gracefulCloseTimeoutSeconds": 0
   },
-  "workloadLog": {
-    "store": "off",
-    "retentionDays": 30,
-    "maxRows": 1000000
-  },
   "retrieval": {
     "llm": {
       "provider": null,
