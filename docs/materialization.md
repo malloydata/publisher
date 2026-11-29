@@ -713,7 +713,8 @@ that reaches two hops past an inlined join (`c.owners.region`), which keeps the 
 served copy.
 
 A database table in either case whose freshness has no `freshness.window` that falls back to live
-(`freshness.fallback="live"`, or no fallback, which answers live too) loads with the package warning
+(`freshness.fallback="live"`, `"fail"`, or no fallback, all of which answer live past the window;
+only `"stale_ok"` reads the stale table) loads with the package warning
 `gate-field-through-join-no-freshness`,
 naming the source and the gate fields. It is a warning only: the package publishes, loads and builds
 as before. Declare the window on its materialization to clear it, so a table past the window is
