@@ -145,7 +145,7 @@ describe("index queries on a source that declares a stored table", () => {
 
    beforeAll(async () => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+         env: {},
       }).restore;
       await freshLoadPool();
       loader = await loadFixture(FILES);
@@ -368,43 +368,5 @@ describe("index queries on a source that declares a stored table", () => {
          const ext = await run("run: mm_ext -> { index: * }", "index");
          expect("error" in ext).toBe(false);
       });
-   });
-});
-
-describe("index queries with materialization v2 off", () => {
-   let restore: () => void;
-   let loader: Awaited<ReturnType<typeof loadFixture>> | undefined;
-
-   beforeAll(async () => {
-      // PUBLISHER_MATERIALIZE=false reads `#(materialize)` as not written,
-      // and the plan is what it was without it: nothing is declared.
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "false" },
-      }).restore;
-      await freshLoadPool();
-      loader = await loadFixture({
-         "ev.csv": EV,
-         "m.malloy": `#(materialize) storage=lake
-source: mm is duckdb.table('ev.csv') extend { measure: n is count() }
-`,
-      });
-   }, 600_000);
-
-   afterAll(async () => {
-      await loader?.dispose().catch(() => {});
-      restore?.();
-      await freshLoadPool();
-   });
-
-   it("(d) answers an index query on a #(materialize) source live, as before", async () => {
-      const result = await loader!.pkg.getModel("m.malloy")!.runQuery(
-         unrecordedAudit(),
-         {
-            query: "run: mm -> { index: * }",
-            queryMetadataInput: { queryClass: "index" },
-         },
-         QueryPrivileges.none,
-      );
-      expect(result.path?.servedBy?.kind ?? "live").toBe("live");
    });
 });

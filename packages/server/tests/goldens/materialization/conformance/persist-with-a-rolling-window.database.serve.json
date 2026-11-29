@@ -94,172 +94,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "107d1dd8522aeeba7588cf8afc6b8843d802c6e5edde9a26b5176861e3394e7e",
-          "tier": "database",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "a window in the persisted query",
-      "servedBy": "materialized",
-      "servedFrom": "database",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "region"
-          },
-          {
-            "classifications": [],
-            "path": "total"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "region"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "04d2a98201e089a9",
-          "kind": "reduce",
-          "measures": [
-            "total"
-          ],
-          "source": "recent_read",
-          "stages": 1
-        },
-        "source": "recent_read"
-      },
-      "equalToLive": true,
-      "malloy": "run: recent_read -> { group_by: region; aggregate: total }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "b8e1660417d152c47e6402d43cac5b3445a682feaa4410edbedb9791919eaee3"
-          }
-        ],
-        "notConsidered": [
-          {
-            "built": true,
-            "kind": "materialized",
-            "origin": "persist",
-            "relationship": "sibling",
-            "sourceName": "recent_body",
-            "tableId": "107d1dd8522aeeba7588cf8afc6b8843d802c6e5edde9a26b5176861e3394e7e"
-          }
-        ],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "region"
-          ],
-          "measures": [
-            "total"
-          ],
-          "sourceName": "recent_read"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "b8e1660417d152c47e6402d43cac5b3445a682feaa4410edbedb9791919eaee3",
-          "tier": "database",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "a window in the extend block",
-      "servedBy": "materialized",
-      "servedFrom": "database",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "region"
-          },
-          {
-            "classifications": [],
-            "path": "total"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "region"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "eef28b83601f6089",
-          "kind": "reduce",
-          "measures": [
-            "total"
-          ],
-          "source": "recent_body",
-          "stages": 1
-        },
-        "source": "recent_body"
-      },
-      "equalToLive": true,
-      "malloy": "run: recent_body -> { group_by: region; aggregate: total }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "107d1dd8522aeeba7588cf8afc6b8843d802c6e5edde9a26b5176861e3394e7e"
-          }
-        ],
-        "notConsidered": [
-          {
-            "built": true,
-            "kind": "materialized",
-            "origin": "persist",
-            "relationship": "sibling",
-            "sourceName": "recent_read",
-            "tableId": "b8e1660417d152c47e6402d43cac5b3445a682feaa4410edbedb9791919eaee3"
-          }
-        ],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "region"
-          ],
-          "measures": [
-            "total"
-          ],
-          "sourceName": "recent_body"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "107d1dd8522aeeba7588cf8afc6b8843d802c6e5edde9a26b5176861e3394e7e",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"recent_body\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "database",
           "via": "served_copy"
         },
@@ -340,8 +179,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "b8e1660417d152c47e6402d43cac5b3445a682feaa4410edbedb9791919eaee3",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"recent_read\" as base\nWHERE base.\"created_at\">=((LOCALTIMESTAMP - INTERVAL (3650) day))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "database",
           "via": "served_copy"
         },

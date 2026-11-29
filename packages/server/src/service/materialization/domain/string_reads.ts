@@ -35,13 +35,34 @@ type StringReadNeed = "exact" | "equality";
 /**
  * One string a build compares: the stored upstream whose table holds its
  * column, by sourceID (undefined when the read reaches none, which
- * refuses), and the names that column may go by there.
+ * refuses), every name the value goes by on its way to the read (the last
+ * names it in a refusal), and `held`, the names its upstream's table may
+ * hold the column under: those it went by where the read reached that
+ * table, never a name given to it downstream.
  */
 export type StringRead = {
    upstream: string | undefined;
    names: readonly string[];
+   /** Absent (a plan recorded before it was): every one of `names`. */
+   held?: readonly string[];
    need: StringReadNeed;
 };
+
+/** The names `read`'s upstream's table may hold its column under. */
+function heldNames(read: StringRead): readonly string[] {
+   return read.held ?? read.names;
+}
+
+const COMPARE_STRENGTH: Record<string, number> = {
+   none: 0,
+   equality: 1,
+   exact: 2,
+};
+
+/** The weaker of two compares. */
+function weaker<T extends string>(a: T, b: T): T {
+   return (COMPARE_STRENGTH[b] ?? 0) < (COMPARE_STRENGTH[a] ?? 0) ? b : a;
+}
 
 /**
  * Every string a build compares; or why it is refused, decided at plan: its
@@ -141,7 +162,7 @@ export function stringReadsVerdict(
                `stored table of an upstream it reads`,
          };
       }
-      const recorded = recordedColumn(read.names, contract);
+      const recorded = recordedColumn(heldNames(read), contract);
       const compare = recorded?.compare ?? "none";
       if (MEETS[read.need].has(compare)) continue;
       if (
@@ -197,19 +218,29 @@ function unreadRefusal(unread: readonly UnreadStringRead[]): string {
 }
 
 /**
- * The stored column a read names in its upstream's contract: the first
- * name the contract lists (a read names its column by every name it goes
- * by on the way to the table), else undefined (compared `none`).
+ * The stored column a read names in its upstream's contract, by the names
+ * the table may hold it under ({@link heldNames}): of the columns the
+ * contract lists under any of them, the one compared weakest, so two
+ * columns that could be the one read and disagree are judged as the
+ * weaker (fail closed). Undefined when the contract lists none (compared
+ * `none`).
  */
 function recordedColumn(
    names: readonly string[],
    contract: ColumnContract,
 ): { name: string; compare: string } | undefined {
-   for (const name of [...names].reverse()) {
+   let weakest: { name: string; compare: string } | undefined;
+   for (const name of names) {
       const column = contractColumn(contract, name);
-      if ("nativeType" in column) return column;
+      if (!("nativeType" in column)) continue;
+      if (
+         weakest === undefined ||
+         weaker(weakest.compare, column.compare) !== weakest.compare
+      ) {
+         weakest = column;
+      }
    }
-   return undefined;
+   return weakest;
 }
 
 /**
@@ -254,11 +285,16 @@ export function unboundStringReadsRefusal(
             `read yet`
          );
       }
-      const live = [...read.names]
-         .reverse()
+      // Of the fields its source may compare it as, the weakest (fail
+      // closed); none listed reads `none`.
+      const compares = heldNames(read)
          .map((n) => capability.fields.get(n))
-         .find((c) => c !== undefined);
-      const compare = liveCompare(live);
+         .filter((c) => c !== undefined)
+         .map(liveCompare);
+      const compare =
+         compares.length === 0
+            ? liveCompare(undefined)
+            : compares.reduce(weaker);
       if (!MEETS[read.need].has(compare)) {
          return (
             `it ${verb} '${name}' from '${upstream.name}', whose table is not ` +

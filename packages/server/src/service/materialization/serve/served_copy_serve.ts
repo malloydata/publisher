@@ -8,8 +8,7 @@
  *
  * It reads a source's own table, `#(materialize)` or v1 `#@ persist`
  * (never a rollup's or a persisted view's): a `storage=` table only while
- * the host has storage destinations to serve from
- * (`PERSIST_STORAGE_MODE=on`), a database one always.
+ * the host has storage destinations to serve from, a database one always.
  *
  * The served copy compiles in a runtime whose connections are the package's
  * own plus each storage destination under a per-process alias
@@ -402,9 +401,8 @@ interface ServedCopyHost {
       read: SameCatalogTables,
    ): Promise<boolean>;
    /**
-    * The storage destinations, while the storage tier serves
-    * (`PERSIST_STORAGE_MODE=on`); undefined otherwise, when only database
-    * tables are read.
+    * The storage destinations, when the host has any; undefined otherwise,
+    * when only database tables are read.
     */
    serveDestinationConfig(): (() => MalloyConfig) | undefined;
    /**
@@ -652,8 +650,7 @@ export class ServedCopyServe {
    /**
     * Whether the served copy may read a binding: a source's own table (never
     * a rollup's or a persisted view's); a storage table only while the host
-    * has storage destinations to serve from (`PERSIST_STORAGE_MODE=on`); a
-    * database table always, on its own connection.
+    * has storage destinations to serve from; a database table always, on its own connection.
     */
    private usable(b: Binding): boolean {
       if (b.kind !== "persist" && b.kind !== "materialize") return false;
@@ -1573,7 +1570,7 @@ export class ServedCopyServe {
          if (!stored) return undefined;
          ({ columns, columnsLeftOut, inlinedJoins } = stored);
       } else {
-         const stored = v1ColumnsOf(subject);
+         const stored = persistColumnsOf(subject);
          if (!stored) return undefined;
          ({ columns, columnsLeftOut } = stored);
       }
@@ -1944,7 +1941,10 @@ export class ServedCopyServe {
       );
       const needed =
          confirmed.some(
-            (a) => this.materializePlans[a.sourceID] !== undefined,
+            (a) =>
+               this.materializePlans[a.sourceID] !== undefined ||
+               // A `#@ persist` parent its table was built over.
+               a.sourceID === plan.buildsOver?.sourceID,
          ) ||
          // A base the re-root replaces declares a measure, view or join
          // the source inherits; only its block, written again over the
@@ -4019,7 +4019,7 @@ function materializedColumnsOf(
    // A stored column whose type is not live's (the upstream column's type
    // changed under the same content address, or the table was altered): read
    // through a faithful cast, else left out so only a query reading it
-   // answers live, as a v1 table's is (v1ColumnsOf). Never declared as the
+   // answers live, as a v1 table's is (persistColumnsOf). Never declared as the
    // stored type, which would answer a number as text.
    const typePlan = materializedReadPlan(
       plan.columns.flatMap((c) => {
@@ -4312,7 +4312,7 @@ function driftsFromLive(storedType: string, field: unknown): boolean {
  * cast on read or left out (`columnsLeftOut`) where its stored type is not
  * the field's. Undefined, with a `column_types` problem, when none is left.
  */
-function v1ColumnsOf(
+function persistColumnsOf(
    subject: RerootSubject,
 ): { columns: ServedColumn[]; columnsLeftOut: string[] } | undefined {
    const { binding, node, sourceName, def, fieldsByName, timeframeOf } =
@@ -4333,7 +4333,7 @@ function v1ColumnsOf(
    // compiles and removes it again. Should the text not remove it, the access
    // check below finds a public field the author's source lacks and leaves
    // the source as written.
-   const narrowed = v1StoredColumns(binding.schema, def.fields);
+   const narrowed = persistStoredColumns(binding.schema, def.fields);
    // A column the served copy cannot read as its declared type: cast on read
    // when a cast is faithful, else left out so only a query reading it
    // answers live.
@@ -5388,7 +5388,7 @@ export function storedColumnsWithAccess(
  * names ({@link storedColumnsWithAccess}), then each one none names. The one
  * list the served copy re-roots on and the type warning checks.
  */
-export function v1StoredColumns(
+export function persistStoredColumns(
    schema: readonly { name: string; type: string }[],
    fields: readonly unknown[] | undefined,
 ): { name: string; type: string }[] {

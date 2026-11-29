@@ -15,7 +15,6 @@ import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import { afterEach, describe, expect, it } from "bun:test";
 import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
 import { sourcesIn } from "../../../test_helpers/materialization_test_fixtures";
-import { useMaterializationOn } from "../../../test_helpers/settings_env";
 import { compilePackageBuildPlan } from "../plan/build_plan_compile";
 import { compilerBuildId, planAddresses } from "../plan/addressing";
 import type { ManifestEntry } from "../domain/types";
@@ -25,7 +24,6 @@ import { deriveSelfInstructions } from "./run_instructions";
 import { buildSource } from "./source_build";
 
 const packages = tempBuildPlanPackages();
-useMaterializationOn({ each: true });
 afterEach(async () => {
    await packages.cleanup();
 });

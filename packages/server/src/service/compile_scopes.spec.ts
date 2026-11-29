@@ -226,6 +226,63 @@ source: tracks is base_source extend {
 
    // -- scope "package": the dry-run --------------------------------------
 
+   it("reports a parameter default the load refuses (424) at file and package scope, and at append", async () => {
+      const withDefault = (def: string, flag = true) =>
+         `${flag ? "##! experimental { parameters givens }\n" : ""}given: REG :: string is 'east'
+${BASE_MODEL}
+source: q(p::number is ${def}) is base_source -> { group_by: id }
+`;
+      for (const [def, words] of [
+         ["1 + 1", "has a computed default"],
+         ["-1", "has the default -1, a negated number"],
+      ] as const) {
+         const file = await compile("base.malloy", withDefault(def), "file");
+         const pkgScope = await compile(
+            "base.malloy",
+            withDefault(def),
+            "package",
+         );
+         for (const [scope, { problems }] of [
+            ["file", file],
+            ["package", pkgScope],
+         ] as const) {
+            const hit = problems.filter(
+               (p) =>
+                  p.severity === "error" &&
+                  p.message.includes(`Parameter 'p' of source 'q' ${words}`),
+            );
+            expect(hit.length, `${scope} ${def}`).toBeGreaterThan(0);
+         }
+         expect(
+            file.problems.some(
+               (p) => p.code === "parameter-default-not-literal",
+            ),
+         ).toBe(true);
+      }
+      // Append text may set no `##!` flag, so a parameter there compiles only
+      // in a model that already turns parameters on; there, it is reported
+      // the same way.
+      await fs.writeFile(
+         path.join(rootDir, "env", "pkg", "flagged.malloy"),
+         `##! experimental { parameters }\n${BASE_MODEL.replace("base_source", "flagged_source")}\n`,
+      );
+      const appended = await compile(
+         "flagged.malloy",
+         "source: q2(p::number is -2) is flagged_source -> { group_by: id }",
+         "append",
+      );
+      expect(
+         appended.problems.filter(
+            (p) => p.code === "parameter-default-not-literal",
+         ),
+      ).toHaveLength(1);
+      // A literal default is not reported.
+      const literal = await compile("base.malloy", withDefault("2"), "file");
+      expect(literal.problems.filter((p) => p.severity === "error")).toEqual(
+         [],
+      );
+   });
+
    it("package: catches cross-file breakage that file scope cannot see", async () => {
       // Rename base_source in the edit. The edited file is self-consistent, so
       // file scope is clean — but tracks.malloy imports the OLD name, so the
@@ -305,6 +362,7 @@ source: events is duckdb.sql("select 1 as id") -> { select: id }
             kind: "persist",
             // Package-relative, as every compile answer names a file.
             sourceID: "events@base.malloy",
+            sourceEntityId: expect.any(String),
             modelPath: "base.malloy",
             tier: "database",
             destination: "duckdb",

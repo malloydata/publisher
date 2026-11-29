@@ -43,6 +43,7 @@ malloy-pub create connection --environment my-environment --file connections.jso
 # Materializations (build a package's persisted sources)
 malloy-pub list materialization --environment my-environment --package my-package
 malloy-pub materialize --environment my-environment --package my-package --wait
+malloy-pub materialize --environment my-environment --package my-package --source orders --wait
 malloy-pub get materialization <id> --environment my-environment --package my-package
 malloy-pub stop-materialization <id> --environment my-environment --package my-package
 malloy-pub delete materialization <id> --environment my-environment --package my-package
@@ -92,7 +93,12 @@ Resource (CRUD) verbs:
 
 Action commands:
 
-- `malloy-pub materialize --environment <env> --package <pkg> [--force-refresh] [--auto-load-manifest] [--wait] [--timeout <seconds>] [--poll-interval <seconds>]` - Create and start a materialization build. With `--wait`, poll until it reaches a terminal state and exit non-zero if it fails, is cancelled, or times out; otherwise it returns the id so you can check status with `get materialization`. `--wait` defaults to a 120-second timeout and a 2-second poll interval; raise `--timeout` for long builds.
+- `malloy-pub materialize --environment <env> --package <pkg> [--force-refresh] [--reseed] [--source <name>]... [--wait] [--timeout <seconds>] [--poll-interval <seconds>]` - Create and start a materialization build. `--source <name>` builds only that persist source; repeat it to name several (sent as the build request's `sourceNames`; omit it to build every source). Without `--wait` it returns the id so you can check status with `get materialization`. With `--wait`, it polls until the run settles, then prints the package's materialization summary as the server computes it, one line per item: what it is, where its table lives, its state, whether queries are answered from it, and the reason and fix when it is not. It exits:
+  - `0`: built, and every item it built is served from its table;
+  - `2`: built but not served: the run's manifest did not load into the package, or an item the run's manifest names (narrowed to `--source` when given) is answered live for a reason that is not by design (the summary's line for it says why). `unreachable` and `row_level_gate` are by design and do not count;
+  - `1`: the build failed, was cancelled or refused, or `--wait` timed out (the build keeps running).
+
+  `--wait` defaults to a 900-second timeout and a 2-second poll interval; raise `--timeout` for longer builds.
 - `malloy-pub stop-materialization <id> --environment <env> --package <pkg>` - Stop a pending or running materialization.
 - `malloy-pub reload-manifest --environment <env> --package <pkg>` - Reload the build manifest and recompile the package's models.
 

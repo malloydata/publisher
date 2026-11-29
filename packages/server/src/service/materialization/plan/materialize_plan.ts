@@ -34,17 +34,25 @@ import {
 } from "./build_file_generator";
 import {
    readNotes,
-   declares,
-   notesDeclarePersist,
    placementOf,
+   persistAnnotationFields,
+   tableOwnerOf,
    EMPTY_STORAGE_REASON,
    type RouteTag,
 } from "./declaration";
+import { incrementalDeclarationRejections } from "./incremental_policy";
+import { writtenIncrementalKeys } from "./incremental_declaration";
 import {
    ENV_REFERENCE_REASON,
    tableNameProblem,
 } from "./persist_annotation_validation";
-import { unboundParameterNamesOf } from "./persist_source_fields";
+import {
+   boundInvocationReason,
+   readsBoundArgument,
+   unkeyableInChain,
+   unboundParameterNamesOf,
+   unboundParameterReason,
+} from "./persist_source_fields";
 import { declaredNotes } from "../../governance/ir/declared_notes";
 import {
    routeOfNote,
@@ -55,9 +63,9 @@ import {
    nearestKey,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
-import { Annotations } from "@malloydata/malloy";
-import { sameNotePosition } from "../../annotations";
+import { Annotations, isAtomic } from "@malloydata/malloy";
 import { hiddenAccess } from "../../governance/ir/compiled_model";
+import { persistBuildSourceName } from "../text/persist_companion";
 import {
    SourceMap,
    type FieldJoinReads,
@@ -74,6 +82,7 @@ import {
    type InlineUniquenessCheck,
    type ChainMode,
    type StoredParent,
+   type PersistRerootParent,
 } from "../domain/table_plans";
 import { UPSTREAM_TABLE_UNUSABLE_REASON } from "./downstream_upstreams";
 import { pairLeafContractKeys } from "./pair_reroot";
@@ -187,8 +196,7 @@ export interface MaterializeRefusal {
     * `malformed`: the declaration is invalid (it does not parse, has an
     * unknown or retired key, a bad value or a contradictory combination), so
     * the finding is `malformed` under this code and fails the publish and the
-    * load; `whenRelaxed` is its refusal where the deployment refuses it alone
-    * instead (a collision under `PERSIST_COLLISION_ENFORCE=false`).
+    * load; `whenRelaxed` is the refusal record it carries.
     * `refused`: a valid declaration Publisher cannot build, its reason and
     * tier in `refusedSources`.
     */
@@ -248,55 +256,6 @@ function readMaterializeDeclaration(
          .map((entry) => entry.message),
       readsEnv: log.some((entry) => entry.code === "env-reference-dropped"),
    };
-}
-
-/** Whether the source carries its own `#@ persist` (not an inherited one). */
-function declaresOwnPersist(
-   def: SourceDefLike,
-   contents: Readonly<Record<string, unknown>>,
-): boolean {
-   return notesDeclarePersist(declaredNotes(def, contents));
-}
-
-/**
- * Whether the source is persisted through a `#@ persist` it INHERITS (it
- * extends or renames a persisted source, here or in an imported file) rather
- * than declares, and the source that declares it when this model holds it.
- * Read as Malloy reads it: the whole annotation chain decides whether the
- * source persists, and {@link declaredNotes} decides which of those notes its
- * own statement wrote. Undefined when it does not persist, or persists by its
- * own annotation (see {@link declaresOwnPersist}).
- */
-function inheritedPersist(
-   def: SourceDefLike,
-   contents: Readonly<Record<string, unknown>>,
-): { from?: string } | undefined {
-   const chain = new Annotations(
-      (def.annotations ?? {}) as ConstructorParameters<typeof Annotations>[0],
-   );
-   if (!declares(chain, "@", "persist")) return undefined;
-   const own = declaredNotes(def, contents);
-   const inherited = chain
-      .forRoute("@")
-      .filter(
-         (note) =>
-            !own.some(
-               (o) => o.at && note.at && sameNotePosition(o.at, note.at),
-            ),
-      );
-   if (inherited.length === 0) return undefined;
-   for (const [name, object] of Object.entries(contents)) {
-      if (object === def || !object || typeof object !== "object") continue;
-      const other = object as SourceDefLike;
-      if (!declaresOwnPersist(other, contents)) continue;
-      const declares = declaredNotes(other, contents).some((o) =>
-         inherited.some(
-            (note) => o.at && note.at && sameNotePosition(o.at, note.at),
-         ),
-      );
-      if (declares) return { from: name };
-   }
-   return {};
 }
 
 /**
@@ -1291,19 +1250,17 @@ export function planModelMaterialize(
       }
    }
    const unbuilt = new Map(
-      refused
-         .filter(
-            (r) =>
-               "refused" in r.outcome &&
-               r.outcome.refused.reason === "free_parameter",
-         )
-         .flatMap((r) =>
-            r.sourceID === undefined
-               ? []
-               : [[r.sourceID, r.sourceName] as const],
-         ),
+      refused.flatMap((r) => {
+         const why =
+            "refused" in r.outcome
+               ? UNBUILT_BY_REASON[r.outcome.refused.reason]
+               : undefined;
+         return r.sourceID === undefined || why === undefined
+            ? []
+            : [[r.sourceID, { name: r.sourceName, why }] as const];
+      }),
    );
-   const chained = chainExtensionTables(plans, map, unbuilt);
+   const chained = chainExtensionTables(plans, map, ctx.contents, unbuilt);
    refused.push(...chained.refused);
    return { plans: chained.plans, refused };
 }
@@ -1372,7 +1329,12 @@ function planSource(
    // An unbound parameter refuses the source, but only once every stage that
    // can find the declaration invalid has run: an invalid declaration fails
    // the load whatever else refuses it.
-   const free = freeParameterRefusal(def);
+   const free =
+      freeParameterRefusal(name, def) ?? boundInvocationRefusal(name, def, ctx);
+   // A refused source has no build source to judge its incremental
+   // declaration by later, so its keys as written are judged here.
+   const incoherent = free ? incoherentIncrementalOf(declaration) : undefined;
+   if (incoherent) return incoherent;
    const declined = (d: Declined): Declined =>
       free && !("malformed" in d.outcome) ? free : d;
    const inlined = inlinedJoinsOf(def, declaration, ctx.map);
@@ -1501,26 +1463,16 @@ function materializeDeclarationOf(
          malformed: MATERIALIZE_INVALID_CODE,
       });
    }
-   if (declaresOwnPersist(def, contents)) {
+   if (tableOwnerOf(def, contents) === "both") {
       return new Declined(
          "the source also carries its own #@ persist; declare one or the other",
          { malformed: MATERIALIZE_INVALID_CODE },
       );
    }
-   // A source that inherits `#@ persist` is already its base's table under
-   // v1 (an extension is its base's table): the plan holds it under its
-   // own sourceID, so a generated build source presented as it would
-   // overwrite that entry and read itself in the build graph.
-   const inherited = inheritedPersist(def, contents);
-   if (inherited) {
-      return new Declined(
-         // malloy-text: a refusal for a person, not Malloy
-         `the source inherits #@ persist from ${inherited.from ? `\`${inherited.from}\`` : "the source it is built on"}, ` +
-            "so it is already stored as that source's table; put #(materialize) on a " +
-            "source that does not inherit #@ persist, or drop the #@ persist",
-         { refused: "inherited_persist" },
-      );
-   }
+   // A source whose `#@ persist` cannot be attributed to its own statement
+   // or to a source it is built on: the persist leg refuses it alone
+   // (`inherited_persist`), so it is not this leg's to plan.
+   if (tableOwnerOf(def, contents) === "ambiguous") return undefined;
    return declaration;
 }
 
@@ -1573,13 +1525,36 @@ function invalidValuesOf(declaration: ReadDeclaration): Declined | undefined {
 }
 
 /**
+ * Why a declaration's incremental keys, as written, are incoherent (a refresh
+ * mode that is not one, a malformed value, or a broken link of merge_key ⇒
+ * watermark ⇒ incremental), as a malformed decline; undefined when they are
+ * not. Read off the tag alone, for a source refused before it has a build
+ * source to resolve the names against.
+ */
+function incoherentIncrementalOf(
+   declaration: ReadDeclaration,
+): Declined | undefined {
+   const rejections = incrementalDeclarationRejections(
+      "it",
+      writtenIncrementalKeys(declaration.tag, { watermarkList: true }),
+   );
+   if (rejections.length === 0) return undefined;
+   return new Declined(rejections.join(" ").replace(/\.$/, ""), {
+      malformed: MATERIALIZE_INVALID_CODE,
+   });
+}
+
+/**
  * The refusal of a source with a parameter left unbound (`free_parameter`):
  * a parameterized source is a template instantiated per query, so there is
  * no single relation to store. Fail-closed: a parameter surface that cannot
  * be read refuses it too. A valid declaration that cannot be built, so it is
  * refused, never malformed.
  */
-function freeParameterRefusal(def: PlannedDef): Declined | undefined {
+function freeParameterRefusal(
+   name: string,
+   def: PlannedDef,
+): Declined | undefined {
    let unbound: string[];
    try {
       unbound = unboundParameterNamesOf(def);
@@ -1591,14 +1566,52 @@ function freeParameterRefusal(def: PlannedDef): Declined | undefined {
       );
    }
    if (unbound.length === 0) return undefined;
+   return new Declined(unboundParameterReason(name, unbound), {
+      refused: "free_parameter",
+   });
+}
+
+/**
+ * The refusal of a source that extends a bound invocation of a source that
+ * reads the parameter it binds (`bound_invocation_unkeyable`): Malloy
+ * cannot key its build, which was dropped from the plan with no warning
+ * (`unkeyable`). Refused by name instead, so it reads as every refusal.
+ */
+function boundInvocationRefusal(
+   name: string,
+   def: PlannedDef,
+   ctx: Pick<PlanContext, "map">,
+): Declined | undefined {
+   const at =
+      typeof def.sourceID === "string"
+         ? unkeyableInChain(ctx.map, def.sourceID)
+         : readsBoundArgument(def)
+           ? def.sourceID
+           : undefined;
+   if (at === undefined) return undefined;
+   // Over a #(materialize) parent refused for its unbound parameter or its
+   // own unkeyable build, the parent's refusal explains it
+   // (upstream_table_unusable, never built from raw): chainExtensionTables.
+   const model = ctx.map.model() as Parameters<
+      typeof materializedUnbuiltReason
+   >[0];
+   if (
+      ctx.map
+         .chainOf(def)
+         .slice(1)
+         .some((id) => materializedUnbuiltReason(model, id) !== undefined)
+   ) {
+      return undefined;
+   }
+   const via =
+      at === def.sourceID
+         ? ""
+         : `it extends '${ctx.map.node(at)?.name ?? at}', which `;
    return new Declined(
-      `it has unbound parameter(s) ${unbound.map((p) => `'${p}'`).join(", ")}: ` +
-         "a source with a free parameter is a template instantiated per query, " +
-         "so there is no single relation to store; store a query source over " +
-         "a bound invocation instead, such as " +
-         "`source: s1 is s(x is 1) -> { select: * }`, under #(materialize) " +
-         "or #@ persist",
-      { refused: "free_parameter" },
+      via
+         ? `${via}${boundInvocationReason(name).replace(/^it /, "")}`
+         : boundInvocationReason(name),
+      { refused: "bound_invocation_unkeyable" },
    );
 }
 
@@ -2115,12 +2128,13 @@ const INCREMENTAL_KEYS = ["refresh", "watermark", "merge_key", "lookback"];
 function chainExtensionTables(
    plans: MaterializePlan[],
    map: SourceMap,
+   contents: Readonly<Record<string, unknown>>,
    /**
-    * The `#(materialize)` sources refused for an unbound parameter, by
-    * sourceID: no table is built for one, so an extension of it is refused
-    * too, never built over the raw chain.
+    * The `#(materialize)` sources refused for an unbound parameter or an
+    * unkeyable build, by sourceID, with why: no table is built for one, so
+    * an extension of it is refused too, never built over the raw chain.
     */
-   unbuilt: ReadonlyMap<string, string> = new Map(),
+   unbuilt: ReadonlyMap<string, { name: string; why: string }> = new Map(),
 ): { plans: MaterializePlan[]; refused: MaterializeRefusal[] } {
    const byID = new Map(plans.map((p) => [p.sourceID, p]));
    const declarationOfID = (sourceID: string) =>
@@ -2128,8 +2142,9 @@ function chainExtensionTables(
    const refused: MaterializeRefusal[] = [];
    for (const plan of plans) {
       let node = map.node(plan.sourceID);
-      let parent: MaterializePlan | undefined;
-      let unbuiltParent: string | undefined;
+      let parent: StoredParent | undefined;
+      let persistParent: PersistRerootParent | undefined;
+      let unbuiltParent: { name: string; why: string } | undefined;
       // The sources from the extension up to just below the parent.
       const below: string[] = [];
       for (let hops = 0; node && hops < 64 && !parent; hops++) {
@@ -2140,14 +2155,21 @@ function chainExtensionTables(
          below.push(node.sourceID);
          unbuiltParent = unbuilt.get(base.sourceID);
          if (unbuiltParent !== undefined) break;
-         parent = byID.get(base.sourceID);
+         const planned = byID.get(base.sourceID);
+         const persisted = planned
+            ? undefined
+            : persistParentOf(map.node(base.sourceID)?.def, contents);
+         parent = planned ? storedParentOf(planned) : persisted?.stored;
+         persistParent = persisted?.reroot;
          node = map.node(base.sourceID);
       }
       if (unbuiltParent !== undefined) {
-         refused.push(extensionRefusal(plan, unbuiltParent, UNBUILT_PARENT));
+         refused.push(
+            extensionRefusal(plan, unbuiltParent.name, unbuiltParent.why),
+         );
          continue;
       }
-      if (!parent || parent === plan) continue;
+      if (!parent || parent.sourceID === plan.sourceID) continue;
       const declaration = declarationOfID(parent.sourceID);
       const path = below.reverse().map(declarationOfID);
       if (
@@ -2156,7 +2178,7 @@ function chainExtensionTables(
       ) {
          continue;
       }
-      const verdict = chainVerdict(plan, storedParentOf(parent));
+      const verdict = chainVerdict(plan, parent);
       if ("refuse" in verdict) {
          refused.push(
             extensionRefusal(plan, parent.sourceName, verdict.refuse),
@@ -2169,6 +2191,7 @@ function chainExtensionTables(
          declaration,
          mode: verdict.link,
          path: path as TermUse[],
+         ...(persistParent ? { persistParent } : {}),
       };
    }
    // A given-reading term inherited by a source with no materialized parent
@@ -2199,24 +2222,31 @@ function chainExtensionTables(
 }
 
 /**
- * Whether the source `sourceID` of `modelDef` declares `#(materialize)` and
- * has a parameter left unbound, so it is refused `free_parameter` and builds
- * no table (an unreadable parameter surface counts as unbound).
+ * Why the source `sourceID` of `modelDef`, which declares `#(materialize)`,
+ * builds no table that an extension of it could build over: it has a
+ * parameter left unbound (an unreadable parameter surface counts as
+ * unbound), or its build cannot be keyed (readsBoundArgument). Undefined
+ * when it is not such a source.
  */
-export function materializedWithFreeParameter(
+export function materializedUnbuiltReason(
    modelDef: { contents?: unknown; sourceRegistry?: unknown },
    sourceID: string,
-): boolean {
+): string | undefined {
    const map = SourceMap.of(modelDef);
    const def = map.node(sourceID)?.def as PlannedDef | undefined;
-   if (!def) return false;
+   if (!def) return undefined;
    const contents = (modelDef.contents ?? {}) as Record<string, unknown>;
    try {
-      if (readMaterializeDeclaration(def, contents) === undefined) return false;
+      if (readMaterializeDeclaration(def, contents) === undefined) {
+         return undefined;
+      }
    } catch {
-      return false;
+      return undefined;
    }
-   return freeParameterRefusal(def) !== undefined;
+   if (freeParameterRefusal("", def) !== undefined) return UNBUILT_PARENT;
+   return unkeyableInChain(map, sourceID) !== undefined
+      ? UNKEYABLE_PARENT
+      : undefined;
 }
 
 /**
@@ -2225,6 +2255,19 @@ export function materializedWithFreeParameter(
  */
 export const UNBUILT_PARENT =
    "whose table is not built because it has an unbound parameter";
+
+/**
+ * Why an extension of a `#(materialize)` parent refused
+ * `bound_invocation_unkeyable` is refused: the parent has no table.
+ */
+export const UNKEYABLE_PARENT =
+   "whose table is not built because it extends a bound invocation that cannot be keyed";
+
+/** The parent refusals an extension is refused over, with why. */
+const UNBUILT_BY_REASON: Partial<Record<string, string>> = {
+   free_parameter: UNBUILT_PARENT,
+   bound_invocation_unkeyable: UNKEYABLE_PARENT,
+};
 
 /**
  * Whether an extension's plan links to its stored parent's table, and how
@@ -2267,6 +2310,85 @@ export function storedParentOf(plan: MaterializePlan): StoredParent {
       givenTerms: givenReadTerms(plan).map((t) => t.code),
       leftOutTerms: leftOutWindowTerms(plan.readTimeTerms),
       ...(pairParent ? { pair: { leafKeys: pairLeafContractKeys(plan) } } : {}),
+   };
+}
+
+/**
+ * The {@link StoredParent} a `#@ persist` parent gives the chain rules, and
+ * how a stored chain re-roots it, when `def` is a source the persist leg
+ * owns (the one ownership rule); undefined otherwise. Its table holds its
+ * query's output: the fields its `extend` blocks add are computed at read,
+ * so they are no column of it. It builds its query whole, so it leaves no
+ * term out and reads no given at build, and it is never a pair table.
+ */
+export function persistParentOf(
+   def: unknown,
+   contents: Readonly<Record<string, unknown>>,
+): { stored: StoredParent; reroot: PersistRerootParent } | undefined {
+   const source = def as
+      | (SourceDefLike & {
+           name?: unknown;
+           sourceID?: unknown;
+           type?: unknown;
+           fields?: unknown;
+        })
+      | undefined;
+   if (!source || typeof source.sourceID !== "string") return undefined;
+   if (tableOwnerOf(source, contents) !== "persist") return undefined;
+   const at = splitSourceID(source.sourceID);
+   if (!at) return undefined;
+   const fields = new Annotations(
+      (source.annotations ?? {}) as ConstructorParameters<
+         typeof Annotations
+      >[0],
+   );
+   const declared = persistAnnotationFields(fields);
+   const columnTypes = (
+      Array.isArray(source.fields) ? source.fields : []
+   ).flatMap((f: unknown) => {
+      const field = f as {
+         name?: unknown;
+         as?: unknown;
+         e?: unknown;
+         type?: unknown;
+      };
+      const name = typeof field.as === "string" ? field.as : field.name;
+      if (typeof name !== "string" || field.e !== undefined) return [];
+      if (!isAtomic(f as Parameters<typeof isAtomic>[0])) return [];
+      return [{ name, type: String(field.type) }];
+   });
+   const columns: MaterializeColumn[] = columnTypes.map(({ name }) => ({
+      dimension: name,
+      column: name,
+      computed: false,
+   }));
+   const incremental = INCREMENTAL_KEYS.some((k) => k in declared);
+   const mergeKey = declared.merge_key?.trim() || undefined;
+   const storage = declared.storage?.trim() || undefined;
+   return {
+      stored: {
+         sourceID: source.sourceID,
+         sourceName: at.name,
+         ...(storage !== undefined ? { storage } : {}),
+         columns,
+         ...(incremental
+            ? {
+                 incremental: {
+                    ...(declared.watermark !== undefined
+                       ? { watermark: declared.watermark }
+                       : {}),
+                    ...(mergeKey !== undefined ? { mergeKey } : {}),
+                 },
+              }
+            : {}),
+         givenTerms: [],
+         leftOutTerms: [],
+      },
+      reroot: {
+         buildSourceName: persistBuildSourceName(at.name),
+         columns,
+         columnTypes,
+      },
    };
 }
 
@@ -2588,7 +2710,7 @@ export function chainReachesPersisted(
       if (!def) return false;
       if (
          declaresMaterialize(map, contents, sourceID) ||
-         declaresOwnPersist(def, contents)
+         tableOwnerOf(def, contents) === "persist"
       ) {
          return true;
       }

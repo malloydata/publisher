@@ -8,8 +8,7 @@
       }
     ],
     "verdicts": [
-      "daily:serves",
-      "daily_ext:serves"
+      "daily:serves"
     ],
     "warnings": []
   },
@@ -81,233 +80,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "b5f87ec0aa79359dd819028840930acbc84c500ea8364a54bb7f54c323188829",
-          "tier": "database",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "group by a stored dimension",
-      "servedBy": "materialized",
-      "servedFrom": "database",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "grand"
-          },
-          {
-            "classifications": [],
-            "path": "region"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "region"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "98b991832c4bd851",
-          "kind": "reduce",
-          "measures": [
-            "grand"
-          ],
-          "source": "daily",
-          "stages": 1
-        },
-        "source": "daily"
-      },
-      "equalToLive": true,
-      "malloy": "run: daily -> by_region",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "b5f87ec0aa79359dd819028840930acbc84c500ea8364a54bb7f54c323188829"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "region"
-          ],
-          "measures": [
-            "grand"
-          ],
-          "sourceName": "daily"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "b5f87ec0aa79359dd819028840930acbc84c500ea8364a54bb7f54c323188829",
-          "tier": "database",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "a declared view",
-      "servedBy": "materialized",
-      "servedFrom": "database",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "avg_total"
-          },
-          {
-            "classifications": [],
-            "path": "region"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "region"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "bb87794751d4c00c",
-          "kind": "reduce",
-          "measures": [
-            "avg_total"
-          ],
-          "source": "daily_ext",
-          "stages": 1
-        },
-        "source": "daily_ext"
-      },
-      "equalToLive": true,
-      "malloy": "run: daily_ext -> { group_by: region; aggregate: avg_total }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "b5f87ec0aa79359dd819028840930acbc84c500ea8364a54bb7f54c323188829"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "region"
-          ],
-          "measures": [
-            "avg_total"
-          ],
-          "sourceName": "daily_ext"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "b5f87ec0aa79359dd819028840930acbc84c500ea8364a54bb7f54c323188829",
-          "tier": "database",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "an extension's measure",
-      "servedBy": "materialized",
-      "servedFrom": "database",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "big"
-          },
-          {
-            "classifications": [],
-            "path": "grand"
-          },
-          {
-            "classifications": [],
-            "path": "region"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "big",
-            "region"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "2802c4065c3f3b21",
-          "kind": "reduce",
-          "measures": [
-            "grand"
-          ],
-          "source": "daily",
-          "stages": 1
-        },
-        "source": "daily"
-      },
-      "equalToLive": true,
-      "malloy": "run: daily -> { group_by: region, big; aggregate: grand }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "b5f87ec0aa79359dd819028840930acbc84c500ea8364a54bb7f54c323188829"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "region",
-            "big"
-          ],
-          "measures": [
-            "grand"
-          ],
-          "sourceName": "daily"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "b5f87ec0aa79359dd819028840930acbc84c500ea8364a54bb7f54c323188829",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   base.\"total\">300 as \"big\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\"\nFROM \"daily\" as base\nGROUP BY 1,2\nORDER BY 3 desc NULLS LAST\n",
           "tier": "database",
           "via": "served_copy"
         },
@@ -379,8 +156,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "b5f87ec0aa79359dd819028840930acbc84c500ea8364a54bb7f54c323188829",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\"\nFROM \"daily\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "database",
           "via": "served_copy"
         },
@@ -452,8 +232,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "b5f87ec0aa79359dd819028840930acbc84c500ea8364a54bb7f54c323188829",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   AVG(base.\"total\") as \"avg_total\"\nFROM \"daily\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "database",
           "via": "served_copy"
         },

@@ -85,283 +85,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "ced04b2336c2cf76901620ecf674c5152d408fad1d03e7774cd61f272389778e",
-          "tier": "storage",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "a persisted fact through its join, from the index",
-      "servedBy": "materialized",
-      "servedFrom": "storage",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "amount"
-          },
-          {
-            "classifications": [],
-            "path": "c.segment"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "c.segment"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "0790216f407a606b",
-          "kind": "reduce",
-          "measures": [
-            "aggregate:sum(amount)"
-          ],
-          "source": "order_facts",
-          "stages": 1
-        },
-        "source": "order_facts"
-      },
-      "equalToLive": true,
-      "malloy": "run: order_facts -> { group_by: c.segment; aggregate: t is amount.sum() }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "materialize",
-            "outcome": "used",
-            "tableId": "ced04b2336c2cf76901620ecf674c5152d408fad1d03e7774cd61f272389778e"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "c.segment"
-          ],
-          "measures": [
-            "amount"
-          ],
-          "sourceName": "order_facts"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "materialize",
-          "tableId": "ced04b2336c2cf76901620ecf674c5152d408fad1d03e7774cd61f272389778e",
-          "tier": "storage",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "a persisted fact through its join, in its own file",
-      "servedBy": "materialized",
-      "servedFrom": "storage",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "segment"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "segment"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "73a9c070f3543680",
-          "kind": "reduce",
-          "measures": [
-            "aggregate:count()"
-          ],
-          "source": "customer_dim",
-          "stages": 1
-        },
-        "source": "customer_dim"
-      },
-      "equalToLive": true,
-      "malloy": "run: customer_dim -> { group_by: segment; aggregate: n is count() }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "materialize",
-            "outcome": "used",
-            "tableId": "bf4286a91b893ea3bbeb2399ae99134474169fa1ea85a6dec9df7b2e2c845f59"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "segment"
-          ],
-          "measures": [],
-          "sourceName": "customer_dim"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "materialize",
-          "tableId": "bf4286a91b893ea3bbeb2399ae99134474169fa1ea85a6dec9df7b2e2c845f59",
-          "tier": "storage",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "the joined source directly, in its own file",
-      "servedBy": "materialized",
-      "servedFrom": "storage",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "amount"
-          },
-          {
-            "classifications": [],
-            "path": "c.segment"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "c.segment"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "e99c95f5faad2508",
-          "kind": "reduce",
-          "measures": [
-            "aggregate:sum(amount)"
-          ],
-          "source": "orders_j",
-          "stages": 1
-        },
-        "source": "orders_j"
-      },
-      "equalToLive": true,
-      "malloy": "run: orders_j -> { group_by: c.segment; aggregate: t is amount.sum() }",
-      "path": {
-        "considered": [],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "c.segment"
-          ],
-          "measures": [
-            "amount"
-          ],
-          "sourceName": "orders_j"
-        },
-        "servedBy": {
-          "kind": "live"
-        },
-        "warnings": []
-      },
-      "query": "a warehouse source joining it",
-      "servedBy": "live",
-      "servedFrom": null,
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "amount"
-          },
-          {
-            "classifications": [],
-            "path": "c.segment"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "c.segment"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "0790216f407a606b",
-          "kind": "reduce",
-          "measures": [
-            "aggregate:sum(amount)"
-          ],
-          "source": "order_facts",
-          "stages": 1
-        },
-        "source": "order_facts"
-      },
-      "equalToLive": true,
-      "malloy": "run: order_facts -> { group_by: c.segment; aggregate: t is amount.sum() }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "materialize",
-            "outcome": "used",
-            "tableId": "ced04b2336c2cf76901620ecf674c5152d408fad1d03e7774cd61f272389778e"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "c.segment"
-          ],
-          "measures": [
-            "amount"
-          ],
-          "sourceName": "order_facts"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "materialize",
-          "tableId": "ced04b2336c2cf76901620ecf674c5152d408fad1d03e7774cd61f272389778e",
+          "tableSql": "SELECT \n   c_0.\"segment\" as \"segment\",\n   COALESCE(SUM(base.\"amount\"),0) as \"t\"\nFROM \"lake\".\"pkg__facts__order_facts__pea8a5646\" as base\n LEFT JOIN \"lake\".\"pkg__dims__customer_dim__p36674383\" AS c_0\n  ON (CAST(base.\"customer_id\" AS HUGEINT))=(CAST(c_0.\"id\" AS HUGEINT))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -433,8 +161,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "ced04b2336c2cf76901620ecf674c5152d408fad1d03e7774cd61f272389778e",
+          "tableSql": "SELECT \n   c_0.\"segment\" as \"segment\",\n   COALESCE(SUM(base.\"amount\"),0) as \"t\"\nFROM \"lake\".\"pkg__facts__order_facts__pea8a5646\" as base\n LEFT JOIN \"lake\".\"pkg__dims__customer_dim__p36674383\" AS c_0\n  ON (CAST(base.\"customer_id\" AS HUGEINT))=(CAST(c_0.\"id\" AS HUGEINT))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -500,8 +231,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "bf4286a91b893ea3bbeb2399ae99134474169fa1ea85a6dec9df7b2e2c845f59",
+          "tableSql": "SELECT \n   base.\"segment\" as \"segment\",\n   COUNT(1) as \"n\"\nFROM \"lake\".\"pkg__dims__customer_dim__p36674383\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },

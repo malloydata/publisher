@@ -393,6 +393,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/SimulationActive"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -786,6 +788,24 @@ paths:
           required: true
           schema:
             $ref: "#/components/schemas/PathPattern"
+        - name: include
+          in: query
+          description: |
+            Extra parts of the table to read. `collations` adds each column's
+            `nativeType` and `collation`, and the table's `defaultCollation`
+            (or `collationUnsupported`), `method` and `asOf`, read from the
+            connection's catalog after the table itself. Absent, the response
+            is exactly the plain table and no extra catalog read runs. A value
+            that is not one of the listed parts is a 400; so is a repeated
+            parameter.
+          required: false
+          style: form
+          explode: false
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [collations]
       responses:
         "200":
           description: Table information
@@ -793,6 +813,78 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Table"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "424":
+          $ref: "#/components/responses/ConnectionUnavailable"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "502":
+          $ref: "#/components/responses/DatabaseUnreachable"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /environments/{environmentName}/connections/{connectionName}/schemas/{schemaName}/tables/{tablePath}/stats:
+    get:
+      tags:
+        - connections
+      operationId: get-table-stats
+      summary: Read a table's row count, bytes and last modification
+      description: |
+        Reads a table's size from the connection's catalog: its row count,
+        bytes and last modification time, each null where the catalog does not
+        record it. `method` says how the numbers were read; `rowCountBand`
+        appears only where the row count is an estimate (Postgres
+        `reltuples`; DuckLake where its catalog leaves deletes unaccounted).
+        Only a table has stats (on Postgres a partitioned table, its
+        partitions summed, or a materialized view too); a view, an index or
+        an external table answers `unsupported`. On DuckDB and MotherDuck the
+        row count is counted, and that answer writes an access record with
+        `decision: "ungated"`. A DuckLake connection reads its catalog's
+        metadata tables and never counts: `method` `catalog`, no access
+        record. Every stats read holds a query slot while it runs, a DuckLake
+        one included, since it loads the catalog's shared metadata database.
+        Metadata only: no field holds a row value. Answered for
+        Postgres, BigQuery, DuckDB, MotherDuck, DuckLake and Snowflake
+        connections; any other answers `status` `unsupported`. A `publisher`
+        proxy connection forwards the request and relays the answer with
+        `method` `host`.
+      parameters:
+        - name: environmentName
+          in: path
+          description: Name of the environment
+          required: true
+          schema:
+            $ref: "#/components/schemas/IdentifierPattern"
+        - name: connectionName
+          in: path
+          description: Name of the connection
+          required: true
+          schema:
+            $ref: "#/components/schemas/IdentifierPattern"
+        - name: schemaName
+          in: path
+          description: Name of the schema
+          required: true
+          schema:
+            $ref: "#/components/schemas/IdentifierPattern"
+        - name: tablePath
+          in: path
+          description: The table, as a listing's `resource` names it, or bare (then qualified by schemaName)
+          required: true
+          schema:
+            $ref: "#/components/schemas/PathPattern"
+      responses:
+        "200":
+          description: The answer, or `status` `unsupported` with a `reason` when this connection cannot give it
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TableStats"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -1198,6 +1290,24 @@ paths:
           schema:
             $ref: "#/components/schemas/PathPattern"
         - $ref: "#/components/parameters/versionId"
+        - name: include
+          in: query
+          description: |
+            Extra parts of the table to read. `collations` adds each column's
+            `nativeType` and `collation`, and the table's `defaultCollation`
+            (or `collationUnsupported`), `method` and `asOf`, read from the
+            connection's catalog after the table itself. Absent, the response
+            is exactly the plain table and no extra catalog read runs. A value
+            that is not one of the listed parts is a 400; so is a repeated
+            parameter.
+          required: false
+          style: form
+          explode: false
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [collations]
       responses:
         "200":
           description: Table information
@@ -1205,6 +1315,87 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Table"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/Gone"
+        "424":
+          $ref: "#/components/responses/ConnectionUnavailable"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "502":
+          $ref: "#/components/responses/DatabaseUnreachable"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /environments/{environmentName}/packages/{packageName}/connections/{connectionName}/schemas/{schemaName}/tables/{tablePath}/stats:
+    get:
+      tags:
+        - connections
+      operationId: get-table-stats-in-package
+      summary: Read a table's row count, bytes and last modification (per-package)
+      description: |
+        Reads a table's size from the connection's catalog: its row count,
+        bytes and last modification time, each null where the catalog does not
+        record it. `method` says how the numbers were read; `rowCountBand`
+        appears only where the row count is an estimate (Postgres
+        `reltuples`; DuckLake where its catalog leaves deletes unaccounted).
+        Only a table has stats (on Postgres a partitioned table, its
+        partitions summed, or a materialized view too); a view, an index or
+        an external table answers `unsupported`. On DuckDB and MotherDuck the
+        row count is counted, and that answer writes an access record with
+        `decision: "ungated"`. A DuckLake connection reads its catalog's
+        metadata tables and never counts: `method` `catalog`, no access
+        record. Every stats read holds a query slot while it runs, a DuckLake
+        one included, since it loads the catalog's shared metadata database.
+        Metadata only: no field holds a row value. Answered for
+        Postgres, BigQuery, DuckDB, MotherDuck, DuckLake and Snowflake
+        connections; any other answers `status` `unsupported`. A `publisher`
+        proxy connection forwards the request and relays the answer with
+        `method` `host`.
+      parameters:
+        - name: environmentName
+          in: path
+          description: Name of the environment
+          required: true
+          schema:
+            $ref: "#/components/schemas/IdentifierPattern"
+        - name: packageName
+          in: path
+          description: Name of the package whose connection context to use
+          required: true
+          schema:
+            $ref: "#/components/schemas/IdentifierPattern"
+        - name: connectionName
+          in: path
+          description: Name of the connection
+          required: true
+          schema:
+            $ref: "#/components/schemas/IdentifierPattern"
+        - name: schemaName
+          in: path
+          description: Name of the schema
+          required: true
+          schema:
+            $ref: "#/components/schemas/IdentifierPattern"
+        - name: tablePath
+          in: path
+          description: The table, as a listing's `resource` names it, or bare (then qualified by schemaName)
+          required: true
+          schema:
+            $ref: "#/components/schemas/PathPattern"
+        - $ref: "#/components/parameters/versionId"
+      responses:
+        "200":
+          description: The answer, or `status` `unsupported` with a `reason` when this connection cannot give it
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TableStats"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -1508,7 +1699,12 @@ paths:
         424 refusal, or 200 with the package as it would load, its `warnings` included, plus the
         `location` it was loaded from. The 200 also carries what a publish would build and serve:
         the `buildPlan`, and `serveVerdicts`, each materialized source's serve verdict with each
-        stored source's named views compiled against a compile-only served copy (no table is built). With package versioning on, the tree's `publisher.json`
+        stored source's named views compiled against a compile-only served copy (no table is built),
+        and `materializationSummary`, one line per materialized item as the publish would leave
+        it, in the shape a package's serving state carries. Since the dry run builds and binds
+        nothing, no item is `built` and none `serves`: each is `awaiting_build` (with `serves`
+        `after_build`, or `live` and the reason it would answer live), `not_buildable`, or
+        `refused` with its reason. With package versioning on, the tree's `publisher.json`
         must declare a valid version, as a versioned publish requires (400
         `MANIFEST_VERSION_MISSING` or `MANIFEST_VERSION_INVALID`), and the 200 names it as
         `versionId`. Version lifecycle checks (a version that already exists, `latest`) are not
@@ -1831,6 +2027,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/SimulationActive"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -2101,6 +2299,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/SimulationActive"
         "410":
           $ref: "#/components/responses/Gone"
         "422":
@@ -3594,6 +3794,21 @@ paths:
           description: Watch mode started successfully.
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: >-
+            Simulated materialization is on (`PUBLISHER_MATERIALIZE_SIMULATE`),
+            which refuses a watch-mode change until the server restarts without
+            it. Like this deprecated route's other failures, the body is the
+            legacy `{ "error": "<message>" }`, not `Error`, so it carries no
+            `reason`.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error:
+                    type: string
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -3619,6 +3834,21 @@ paths:
           description: Watch mode stopped successfully.
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: >-
+            Simulated materialization is on (`PUBLISHER_MATERIALIZE_SIMULATE`),
+            which refuses a watch-mode change until the server restarts without
+            it. Like this deprecated route's other failures, the body is the
+            legacy `{ "error": "<message>" }`, not `Error`, so it carries no
+            `reason`.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error:
+                    type: string
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -3699,6 +3929,7 @@ paths:
             serve). `reason:
             BUILD_PLAN_UNAVAILABLE`: the package's build plan could not be
             derived, or it serves an older model than its files.
+            `reason: SIMULATION_ACTIVE`: the server runs simulated materialization, which makes no materialization write (see `SimulationActive`).
           content:
             application/json:
               schema:
@@ -3812,7 +4043,9 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Materialization cannot transition to the requested state
+          description: >-
+            Materialization cannot transition to the requested state.
+            `reason: SIMULATION_ACTIVE`: the server runs simulated materialization, which makes no materialization write (see `SimulationActive`).
           content:
             application/json:
               schema:
@@ -3849,7 +4082,9 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Materialization cannot be deleted while it is active
+          description: >-
+            Materialization cannot be deleted while it is active.
+            `reason: SIMULATION_ACTIVE`: the server runs simulated materialization, which makes no materialization write (see `SimulationActive`).
           content:
             application/json:
               schema:
@@ -3970,6 +4205,7 @@ paths:
             (`MATERIALIZATION_CONFLICT`), the table is in use (`TABLE_IN_USE`),
             it is another's (`TABLE_OWNED_ELSEWHERE`), or it cannot be proven
             this package's (`TABLE_OWNERSHIP_UNVERIFIED`).
+            `reason: SIMULATION_ACTIVE`: the server runs simulated materialization, which makes no materialization write (see `SimulationActive`).
           content:
             application/json:
               schema:
@@ -4054,6 +4290,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/SimulationActive"
         "500":
           $ref: "#/components/responses/InternalServerError"
 
@@ -4109,6 +4347,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/SimulationActive"
         "500":
           $ref: "#/components/responses/InternalServerError"
 
@@ -4184,6 +4424,18 @@ components:
             that declares a stored table of its own, with no ready table of it
             bound. Retry once the table is built; `unbuiltReason` says why it
             is not ready.
+          * SIMULATION_ACTIVE: the server runs simulated materialization, and
+            the request is a materialization write (see `SimulationActive`).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    SimulationActive:
+      description: |
+        `reason: SIMULATION_ACTIVE`. The server runs simulated materialization
+        (`PUBLISHER_MATERIALIZE_SIMULATE`), an authoring mode that makes no
+        materialization write, and this request would make one. It fails the
+        same way until the server restarts without simulation.
       content:
         application/json:
           schema:
@@ -5008,9 +5260,11 @@ components:
         for another. `local`: an unversioned package (a watched one, or one
         installed in place) whose tables this server builds itself.
         `published`: a published version, or a package whose tables a host's
-        manifest bound. `simulated` and `draft` are reserved for a later
-        release and not produced yet. A client must accept a value it does not
-        know.
+        manifest bound. `simulated`: a package simulated materialization
+        serves, its tables predicted and never built, every query routed to
+        one answered from live.
+        `draft` is reserved for a later release. A client must accept a value
+        it does not know.
 
     MaterializationStateCounts:
       type: object
@@ -5032,22 +5286,52 @@ components:
       type: object
       description: >-
         One fact about an item's table, and how it is known. `basis` is
-        `exact` for a fact read off a table that exists; `predicted` and
-        `not_knowable_locally` are reserved for facts a later release
-        predicts without building.
+        `exact` for a fact read off a table that exists, or off column
+        metadata; `predicted` for one simulated materialization predicts
+        without building; `not_knowable_locally` for one that depends on what
+        only the host knows (its build times, limits, catalogs), for which
+        `value` says why.
       required: [fact, value, basis]
       properties:
         fact:
           type: string
           description: >-
             Which fact: `table` (the physical table a query reads, present
-            once built) or `builtAt` (when that table was built). An open
+            once built) or `builtAt` (when that table was built). Under
+            simulated materialization also `storedTypes`, `collation`,
+            `rowCount`, `bytes`, `keyUniqueness`, `freshness`, `limits`,
+            `sameCatalog`, `managed`, `buildCost` and `reuse`. An open
             string: a client must skip a fact it does not know.
         value:
           type: string
         basis:
           type: string
           enum: [exact, predicted, not_knowable_locally]
+        method:
+          type: string
+          description: >-
+            How the fact was obtained, where that is more than reading a
+            built table: `described` (the build SQL's output as the warehouse
+            describes it, never run), `declared` (the build source's declared
+            output), `catalog`, `estimated` or `counted` (the table stats
+            route's methods), `build_sql` (read off the build SQL without
+            running it), `aggregate` (one aggregate per key check: the
+            `COUNT(*)` of the rows the build's own check SQL finds, or, for a
+            `storage=` table's own key, `count()` against `count(distinct
+            key)` over the rows its build SQL selects; only counts come back),
+            `address` (the content address).
+            Metadata is read with the author's own credentials. An open
+            string.
+        band:
+          type: object
+          description: >-
+            Where a fact is approximate, its spread; an upper bound sets
+            only `high`.
+          properties:
+            low:
+              type: string
+            high:
+              type: string
 
     MaterializationItem:
       type: object
@@ -5083,6 +5367,13 @@ components:
             `sourceName@modelPath`, package-relative: the `BuildPlan.sources`
             key with its file URL read relative to the package, so it names no
             place the server keeps files.
+        sourceEntityId:
+          type: string
+          description: >-
+            The content address its table is built under: the key of a build
+            manifest's `entries` and `failures`, so a run's manifest can be
+            matched to its items. Absent for an item the plan never addressed
+            (a refused one).
         modelPath:
           type: string
           description: The package-relative model that declares it.
@@ -5108,10 +5399,8 @@ components:
             and planned, no table is bound yet, and a build would make one.
             `not_buildable`: it is planned, but a build skips it here for
             `reason` (`destination_missing`, `connection_cannot_hold_table`,
-            `materialization_off`, `upstream_unread`, or `storage_mode` while
-            `PERSIST_STORAGE_MODE` is `off`), so it is answered live until
-            that changes. Under `write-only` a storage item is built and
-            answered live: `awaiting_build`, then `built`, with `serves: live`.
+            `materialization_off` or `upstream_unread`), so it is answered
+            live until that changes.
             `refused`: it is valid and the plan or the bind does not build or
             serve it here, for `reason`. `failed`: this server's last build of
             it failed, for `reason` (an older table may still be bound and
@@ -5172,6 +5461,13 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/MaterializationItem"
+        hiddenItems:
+          type: integer
+          description: >-
+            Set only on `GET …/packages/{packageName}/status`: the items
+            `items` leaves out because they are not on the package's
+            published surface, by the rule `MaterializationDigest.hiddenNotServed`
+            follows. Counted, never named; `counts` still counts them.
 
     MaterializationDigest:
       type: object
@@ -5278,8 +5574,7 @@ components:
           type: string
           description: >-
             For a `live` verdict, why: `refused` (the plan refused to build it),
-            `storage_mode` (`storage=` while `PERSIST_STORAGE_MODE` is not
-            `on`), `unreachable` (no source on the package's published surface
+            `unreachable` (no source on the package's published surface
             reads it), `row_level_gate` (every query through it carries an
             `#(authorize)` or `#(access_filter)` gate its table cannot keep
             yet, on either tier), `stale` (its table is past its freshness
@@ -5290,10 +5585,10 @@ components:
             `connection_cannot_hold_table` (database, on a connection whose
             type creates no tables), `types_unrecorded` (retained, no longer
             produced: an entry with no recorded types reads
-            `contract_missing` now), `materialization_off` (a `#(materialize)`
-            source, which only the served copy reads, and the served copy is
-            off: `PUBLISHER_MATERIALIZE`, and for `storage=`
-            `PERSIST_STORAGE_MODE`), `served_copy` (a source the served copy
+            `contract_missing` now), `materialization_off` (a
+            `#(materialize)` source, which only the served copy reads, in a
+            package none of whose model files has a served copy: every one
+            is a notebook or a report), `served_copy` (a source the served copy
             reads, `#(materialize)` or `#@ persist`, whose table is bound and
             built, but no model's served copy re-roots it, so its queries are
             answered live; `notServedIn` says where and why),
@@ -5612,8 +5907,7 @@ components:
 
             `bound` reports that the bind ran to completion, NOT that any query
             routes to a materialized table: an entry whose source fails the
-            eligibility gate is dropped, and the storage tier serves live under a
-            `PERSIST_STORAGE_MODE` that is not `on`. Read `manifestEntryCount`
+            eligibility gate is dropped. Read `manifestEntryCount`
             and `storageServeBindings` for what actually bound.
 
             An EMPTY manifest is a bind like any other: it is fetched and applied,
@@ -5687,10 +5981,7 @@ components:
             `storage=` destination via the virtual-source transform (distinct
             from the same-connection manifest binding above — a storage source is
             read cross-connection from its destination, not substituted in the
-            manifest). Present only when at least one source is bound. Whether a
-            query actually routes to these tables additionally depends on
-            `PERSIST_STORAGE_MODE=on`; under `off`/`write-only` the bindings may
-            be present but the serve path still runs live (see `warnings`).
+            manifest). Present only when at least one source is bound.
 
             Like `boundManifestUri`, this describes whatever is CURRENTLY bound
             rather than the configured manifest: after a failed rebind it goes on
@@ -5719,14 +6010,25 @@ components:
 
 
             A `live` verdict is the package-level form of a live fallback
-            that is otherwise visible only per query: a source built into
-            storage while `PERSIST_STORAGE_MODE` is off, one no published
+            that is otherwise visible only per query: a source no published
             source reaches, one under a row-level gate the storage tier cannot
             keep. `POST …/packages?dryRun=true` answers the same verdicts for a
             package before it is published, with each stored source's named
             views checked as well.
           items:
             $ref: "#/components/schemas/ServeVerdict"
+        materializationSummary:
+          readOnly: true
+          $ref: "#/components/schemas/MaterializationSummary"
+          description: >-
+            Server-computed, read-only: each materialized item of the loaded
+            copy on the package's published surface, with its tier,
+            destination, state, whether queries are answered from it, and why
+            not, as a reload's response carries it. An item off that surface
+            is counted in `hiddenItems`, never named, as the `/status` digest
+            counts it. Recomputed on every read, like `serveVerdicts`. Absent
+            when the package materializes nothing or no copy is loaded.
+            `malloy-pub materialize --wait` prints it when a run settles.
 
     PackageStatusEntry:
       description: |
@@ -5818,8 +6120,9 @@ components:
             Set on a loaded copy that materializes anything: counts of its
             materialized items by state, and the ones not answered from a
             table, with reason codes. Recomputed at most every few seconds.
-            The full rows are on the reload response and `compile` at scope
-            `package` (`materializationSummary`).
+            The full rows are on the reload response, `compile` at scope
+            `package`, and `GET …/packages/{packageName}/status`
+            (`materializationSummary`).
 
     ServerStatusEnvironment:
       type: object
@@ -5992,10 +6295,12 @@ components:
           readOnly: true
           $ref: "#/components/schemas/MaterializationSummary"
           description: >-
-            Set only on the response of a reload (`?reload=true`), when the
-            package materializes anything: each materialized item, with its
-            tier, destination, state, whether queries are answered from it,
-            and why not. Ignored on create and update requests.
+            Set only on the response of a reload (`?reload=true`) or a dry-run
+            publish (`?dryRun=true`), when the package materializes anything:
+            each materialized item, with its tier, destination, state, whether
+            queries are answered from it, and why not. A dry run builds and
+            binds nothing, so none of its items is `built` or `serves`.
+            Ignored on create and update requests.
         warnings:
           type: array
           readOnly: true
@@ -6227,9 +6532,10 @@ components:
                   `deprecated-preaggregate-annotation`: a measure declaring
                   `#@ preaggregate` or the deprecated alias `#(preaggregate)`,
                   whose v2 spelling is `#(rollup)`; the message names the
-                  spelling it found (one per measure, `model` its file, `subject` the source and the
-                  message the measure; `warn`; only while
-                  `PUBLISHER_MATERIALIZE` is on).
+                  spelling it found (one per `#@ preaggregate` line, naming the
+                  `#(rollup)` line it is read as, or one per measure for
+                  `#(preaggregate)`; `model` its file, `subject` the source and
+                  the message the measure; `warn`).
                   `deprecated-rollup-namespace`: a rollup line placed with
                   `namespace=`, the deprecated spelling of its `name=`
                   container; still read, in that container under the readable
@@ -6274,8 +6580,7 @@ components:
                   a measure, a grain naming no dimension, a measure no rollup
                   can merge);
                   `materialization-table-collision` (two sources whose
-                  `name=` puts them on one table; under
-                  `PERSIST_COLLISION_ENFORCE=false` a refusal instead); and
+                  `name=` puts them on one table); and
                   `materialization-near-miss` (a misspelled materialization
                   route or directive, such as `#(materialise)` or
                   `#@ persits`). `preaggregate-malformed` is retained and no
@@ -6319,10 +6624,6 @@ components:
                   `inherited_where_with_given` or
                   `given_where_over_unstored_field`, `unreadable_measure`,
                   `join_not_in_grain` and `partial_name_collision`.
-                  `materialization-storage-mode`: a `storage=` source the
-                  deployment's `PERSIST_STORAGE_MODE` (`off` or `write-only`)
-                  does not serve from storage (`subject` the source, or a
-                  rollup's base; `reason` `storage_mode`; `warn`).
                   `materialization-unreachable`,
                   `materialization-destination-missing` and
                   `materialization-connection-cannot-hold-table`: a source
@@ -6421,6 +6722,9 @@ components:
                   later delta reads (its manifest entry's `lateRows`); it is
                   carried until the source is rebuilt in full (one per source;
                   `warn`).
+                  `simulation-manifest-bound`: a package or version whose
+                  `manifestLocation` simulated materialization left unbound,
+                  its manifest never fetched, so it serves live (`warn`).
                   `rollup-join-one-key-repeated`: a bound rollup whose last
                   build found the key of a `join_one` it reads repeated, so a
                   query reading that join beside other aggregates is answered
@@ -6543,8 +6847,7 @@ components:
                   `model-recompile-failed`; the unread reason on
                   `database-table-unread` and `storage-table-unread`; the kept table's reason on
                   `table-kept`; the serve verdict's reason on a
-                  `materialization-*` verdict warning; `storage_mode` on
-                  `materialization-storage-mode`; the rule a cell breaks on
+                  `materialization-*` verdict warning; the rule a cell breaks on
                   `malloynb-cell-refused` (`off_surface`, `caller_annotation`,
                   `required_filter`, `restricted_mode`, `compile_error`). Always snake_case. An open
                   string; absent on a finding that has none.
@@ -9136,17 +9439,15 @@ components:
           type: string
           description: >-
             The serve verdict's reason (`ServeVerdict.reason`): `refused` (the
-            package refuses to serve it), `storage_mode` (built into storage,
-            but the server's PERSIST_STORAGE_MODE routes no query to it),
-            `unreachable` (no published source reaches it), `row_level_gate`
+            package refuses to serve it), `unreachable` (no published source reaches it), `row_level_gate`
             (every published entry point over it carries a gate it cannot keep
             yet), `stale` (past its freshness window, with a fallback that does
             not serve stale), `shadowed` (its storage table is bound to another
             source of the same name), `destination_missing` (`storage=` names
             a destination the environment does not configure),
             `connection_cannot_hold_table` (its connection creates no tables),
-            `materialization_off` (only the served copy reads it, and the
-            served copy is off), `served_copy` (only the served copy reads
+            `materialization_off` (only the served copy reads it, and no
+            model file of the package has a served copy), `served_copy` (only the served copy reads
             it, and the served copy does not re-root it), `incompatible` (the
             table no longer matches the column contract its build recorded) or
             `contract_missing` (its build recorded no usable contract); a
@@ -9240,9 +9541,30 @@ components:
           description: >-
             How a `materialized` table was read, when it was not today's serve
             shape: `served_copy` means the model's served copy answered (the
-            author's own files with each stored source re-rooted on its table,
-            behind `PUBLISHER_MATERIALIZE`). An open string; absent
+            author's own files with each stored source re-rooted on its
+            table). An open string; absent
             otherwise.
+        mode:
+          $ref: "#/components/schemas/MaterializationMode"
+        tableSql:
+          type: string
+          description: >-
+            The SQL that reads the table that answered, in every mode. Under
+            simulated materialization it is what would have run, since the
+            table does not exist and the rows came from live. Given only in
+            the full response, beside the result's own `sql`: a
+            `compactJson` response carries no SQL, so it leaves this out.
+            Absent too when `kind` is `live`, or when the SQL could not be
+            prepared.
+        measuredOn:
+          type: string
+          enum: [table, live]
+          description: >-
+            What the query's rows, latency and cost were measured on: `table`,
+            the table that answered; `live`, the warehouse (a simulated
+            table, or a stored run that fell back to live). A latency or cost
+            measured on `live` is never the table's. Absent when `kind` is
+            `live`.
 
     QueryPathCandidate:
       type: object
@@ -10422,6 +10744,28 @@ components:
             Never set on BigQuery, whose listing reads each table's whole
             schema: a table whose read failed there is listed with no
             columns.
+        method:
+          $ref: "#/components/schemas/MetadataMethod"
+        asOf:
+          type: string
+          format: date-time
+          description: With `include=collations`, when the collations were read.
+        defaultCollation:
+          type: ["string", "null"]
+          description: |
+            With `include=collations`: the collation a string compares under
+            when its column declares none, as a collation identity (`binary`
+            for byte order). Postgres: the database's default; DuckDB and
+            DuckLake: the session's `default_collation`; BigQuery: the table's
+            `default_collation_name`, which it took from its dataset. Null when
+            it could not be read. Absent when `collationUnsupported` is set.
+        collationUnsupported:
+          type: string
+          description: |
+            With `include=collations`: why collations are not reported (the
+            connection has no collation reader, the relation is not one the
+            catalog lists, or the read failed). Columns then carry no
+            `collation`; the rest of the table answers.
 
     TemporaryTable:
       type: object
@@ -10628,6 +10972,19 @@ components:
             publisher.json included), and the package or version serves what
             it served before. The message carries the cause.
 
+            SIMULATION_ACTIVE, on a 409, means the server runs simulated
+            materialization (`PUBLISHER_MATERIALIZE_SIMULATE`), an authoring
+            mode that makes no materialization write. It refuses a
+            materialization create, stop or delete, a materialized table
+            drop, a storage destination's table drop and file cleanup, a
+            version delete or archive, the delete of an environment or of a
+            package that has versions, run records or incremental-ledger
+            rows, a publish of a version whose id a deleted version left run
+            records under, a watch-mode change, and a manifest binding
+            (`update-package` or `create-package` with a `manifestLocation`,
+            `set-package-version-manifest`). It fails the same way until the
+            server restarts without simulation.
+
             MANIFEST_NOT_FOUND, on a 400 from the same routes, means nothing
             is at the `manifestLocation` (no such file, object or bucket),
             and MANIFEST_INVALID, on a 422, that what is there does not parse
@@ -10683,7 +11040,8 @@ components:
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED,
             PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,
             VERSION_IS_LAST_ACTIVE, VERSION_BUILDING, VERSION_ID_INVALID,
-            VERSION_NOT_LATEST, VERSION_NOT_FOUND, VERSION_ARCHIVED.
+            VERSION_NOT_LATEST, VERSION_NOT_FOUND, VERSION_ARCHIVED,
+            SIMULATION_ACTIVE.
         problems:
           type: array
           description: |
@@ -10699,6 +11057,74 @@ components:
       required:
         - message
 
+    MetadataMethod:
+      type: string
+      enum: [catalog, counted, sampled, history, host]
+      description: |
+        How a connection metadata answer was read: `catalog`, from the
+        warehouse's catalog or metadata tables; `counted`, by an aggregate
+        `count(*)` over the table; `sampled`, from a sample; `history`, from
+        query history; `host`, relayed from the remote connection a
+        `publisher` proxy names, which read it with its own credentials.
+
+    TableStats:
+      type: object
+      description: |
+        A table's size, or `status` `unsupported` with a `reason`. Every
+        answer carries `method` and `asOf`. No field holds a row value.
+      required:
+        - status
+        - resource
+        - method
+        - asOf
+      properties:
+        status:
+          type: string
+          enum: [answered, unsupported]
+        reason:
+          type: string
+          description: Why this connection cannot answer. Present only when `status` is `unsupported`.
+        resource:
+          type: string
+          description: The table read, as its path was resolved.
+        method:
+          $ref: "#/components/schemas/MetadataMethod"
+        asOf:
+          type: string
+          format: date-time
+          description: When the answer was read.
+        rowCount:
+          type: ["integer", "null"]
+          format: int64
+          description: The table's rows; null when the catalog does not record them.
+        rowCountBand:
+          type: object
+          description: |
+            Present only when `rowCount` is an estimate. Postgres: the spread
+            of the catalog's own estimates (`reltuples`, that value scaled to
+            the table's current pages, and the statistics collector's live-row
+            count). DuckLake, where its catalog leaves deletes unaccounted:
+            `high` is `rowCount`, which counts them as nothing, and `low` takes
+            off the most they could remove. It is not a confidence interval.
+          required:
+            - low
+            - high
+          properties:
+            low:
+              type: integer
+              format: int64
+            high:
+              type: integer
+              format: int64
+        bytes:
+          type: ["integer", "null"]
+          format: int64
+          description: The table's stored bytes (Postgres, its total relation size with indexes and TOAST; DuckLake, its live data and delete files); null when not recorded.
+        lastModified:
+          type: ["string", "null"]
+          format: date-time
+          description: When the table's data last changed; null when the catalog does not record it. On DuckLake, the latest snapshot that wrote or retired the table's storage (a compaction or a flush included); it may be null, or earlier than the true last write, after snapshot expiry.
+
     Column:
       type: object
       description: Database column definition
@@ -10709,6 +11135,23 @@ components:
         type:
           type: string
           description: Data type of the column
+        nativeType:
+          type: string
+          description: |
+            With `include=collations`: the column's type as the warehouse's
+            catalog names it (`character varying(20)`, `STRING`, `VARCHAR`).
+            Unlike `type`, always the warehouse's own name.
+        collation:
+          type: ["string", "null"]
+          description: |
+            With `include=collations`: the column's collation identity, as a
+            materialization's column contract records it: `binary` for byte
+            order, else the engine's identity (`postgres:…`,
+            `bigquery:und:ci`, `duckdb:nocase`). Null for a column that is not
+            a string. A record's members carry neither field.
+        storedAsDouble:
+          type: boolean
+          description: With `include=collations`, present and true on a DuckLake 128-bit integer column, whose files hold it as a DOUBLE.
 
     TableDescription:
       type: object
@@ -11553,12 +11996,24 @@ components:
               upstream_unread,
               upstream_table_unusable,
               container_not_found,
+              bound_invocation_unkeyable,
+              address_unresolved,
             ]
           description: >-
             The bounded refusal reason; `message` says the specifics.
 
 
-            On every mechanism: `free_parameter`; a row-level gate the
+            On every mechanism: `free_parameter` (the source declares a
+            parameter left unbound: a source with one is never stored,
+            whether or not its rows read it); `bound_invocation_unkeyable`
+            (the source extends a bound invocation of a source that reads
+            the parameter it binds, `s(x is 50) extend { … }`, whose build
+            cannot be keyed: write it as a query source over the invocation,
+            `s(x is 50) -> { select: * } extend { … }`, which is stored);
+            `address_unresolved` (a run's own refusal of a source whose
+            build Malloy could not key, so its content address could not be
+            resolved, of any other shape: it alone is not built,
+            and the rest of the package is); a row-level gate the
             table could not keep, named by the gate's kind, `access_filter`
             for a row filter (`#(access_filter)`, any of the gates that
             refused it) and `authorize` for a lock (`#(authorize)`);
@@ -11598,10 +12053,9 @@ components:
             catalog, which runs only SQL Malloy generated: a `storage=` source
             on a DuckLake connection, or a source of any tier on a connection
             configured `managed`);
-            `table_name_collision` (under `PERSIST_COLLISION_ENFORCE=false`, a
-            declaration whose `name=` puts it on one table with another, so
-            neither is built; by default such a package does not load; a run
-            also records it in its `metadata.refusedSources` for a source
+            `table_name_collision` (a declaration whose `name=` puts it on one
+            table with another, so neither is built; a package that declares
+            one does not load; a run also records it in its `metadata.refusedSources` for a source
             whose readable table name another source's table already takes in
             that run); `current_time` (the build reads the current time, `now`,
             or keeps rows older than a moving cut-off it cannot leave out, so
@@ -11640,8 +12094,8 @@ components:
             the container; `storage=` declarations are never checked).
 
 
-            A persisted view or named query: `materialization_off` (persisted
-            named queries are built only with `PUBLISHER_MATERIALIZE` on),
+            A persisted view or named query: `materialization_off` (retained,
+            no longer produced: materialization v2 is always on),
             `multi_line_annotation` (its `#@` line spans more than one line),
             `build_name_collision` (its generated build source's name is one
             the model, or another persisted view, already takes),
@@ -13190,6 +13644,15 @@ components:
             manifest travels without its build plan, and a consumer holding only
             the manifest otherwise cannot tell why it holds a table for a source
             that does not appear in the package.
+        mode:
+          type: string
+          enum: [simulated]
+          description: >-
+            `simulated`: an entry simulated materialization predicted, for a
+            table it never creates. Its address, physical name, schema and
+            contract are those a build would record, and `builtAt` is the
+            simulated build's time. Absent on an entry a build wrote. Never
+            stored, and never on a manifest a run commits.
         materializedTableId:
           type: string
           description: Echoes the caller-assigned id from the BuildInstruction.

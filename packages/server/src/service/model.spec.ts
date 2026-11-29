@@ -1087,7 +1087,7 @@ describe("service/model", () => {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             queries: opts.queries as any,
          });
-         setEnv({ PERSIST_STORAGE_MODE: "on" });
+         setEnv({});
          model.setServeBindings(
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             (opts.packageBindings ?? opts.shapeBindings) as any,

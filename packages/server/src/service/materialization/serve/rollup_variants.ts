@@ -71,7 +71,7 @@
  * redeclares the run target over the rollup IN AN OVERLAY OF ITS OWN
  * DECLARING FILE (`declaring_file_variant.ts`), so it keeps the author's
  * `sourceID` and carries the run target's entry-point gates as note lines.
- * With `materialize.gatedSources` on, or under own-gate keeping with it off for
+ * Under own-gate keeping (gated sources stay off) for
  * a database rollup or for an entry point whose gates are locks reading no
  * column on either tier (the gate policy, `domain/gate_policy.ts`), the router
  * lets the leg past a gated entry point; a rollup then answers only when it was
@@ -88,9 +88,8 @@
  * it) and proven by `joinGraft`.
  *
  * Rollups are offered in the plan's order, cheapest read first (coarsest,
- * then database before `storage=`); the first that answers is used. A
- * `#(rollup)` rollup is read only with `materialize.enabled` on; a v1
- * `#@ preaggregate` one is read either way.
+ * then database before `storage=`); the first that answers is used,
+ * `#(rollup)` and its synonym `#@ preaggregate` alike.
  */
 
 import { VariantCompileCache } from "./variant_compile_cache";
@@ -144,7 +143,8 @@ import {
    sourceFieldJoinReads,
    type QueryLevelFacts,
 } from "../../governance/ir/prepared_query";
-import { packageFiles } from "../text/package_files";
+import { servedPackageFiles } from "../text/package_files";
+import { compiledTextsOf } from "../../../utils";
 import { fieldPathsIn } from "./gate_paths";
 import { entryGates, gateIdentifiers } from "./gate_reads";
 import {
@@ -193,7 +193,6 @@ import {
    storedColumnReadPlan,
    storedTypeServesAs,
 } from "../stored_column_types";
-import { gateSwitches, getMaterializeEnabled } from "../../../config";
 import { boundTablePath, buildVirtualMap, sqlReadsTable } from "./bindings";
 import {
    type Binding,
@@ -206,6 +205,7 @@ import {
    storageLookupOf,
    underCompilerKeys,
 } from "../domain/binding";
+import { freshTwinReadsDatabase } from "../domain/placement";
 import type { ServedCopyJoinBasis } from "./served_copy_serve";
 import {
    isDeclineOf,
@@ -246,7 +246,6 @@ interface RollupVariantHost {
       node: SourceNode,
       ctx: {
          packageRelativeSourceID(sourceID: string): string;
-         readsRollupDeclarations?: boolean;
       },
    ): { plans: RollupVariantPlan[] };
    /**
@@ -426,11 +425,6 @@ export class RollupVariantServe {
    private warnedFailures = new WeakSet<CompiledVariant>();
    private planMemo?: {
       modelDef: unknown;
-      /**
-       * The switches the plans were read under ({@link planSwitches}): a
-       * plan read with one is not the plan with the other.
-       */
-      switches: string;
       byBase: Map<string, RollupVariantPlan[]>;
       /** Each source's join branches, by its `sourceID`. */
       joinBranches?: Map<string, ReturnType<typeof joinRollupBranches>>;
@@ -465,9 +459,8 @@ export class RollupVariantServe {
    /** Every rollup a source this model can see declares, by base `sourceID`. */
    private plansByBase(): Map<string, RollupVariantPlan[]> {
       const modelDef = this.host.modelDef();
-      const switches = planSwitches();
       const memo = this.planMemo;
-      if (memo && memo.modelDef === modelDef && memo.switches === switches) {
+      if (memo && memo.modelDef === modelDef) {
          return memo.byBase;
       }
       const byBase = new Map<string, RollupVariantPlan[]>();
@@ -478,16 +471,12 @@ export class RollupVariantServe {
             const { plans } = this.host.planSourceRollups(map, node, {
                packageRelativeSourceID: (id) =>
                   packageRelativeSourceID(packagePath, id),
-               // v1 `#@ preaggregate` rollups are always routed;
-               // `#(rollup)` ones only with the materialize switch on.
-               readsRollupDeclarations: getMaterializeEnabled(),
             });
             if (plans.length > 0) byBase.set(node.sourceID, plans);
          }
       }
       const built: NonNullable<typeof this.planMemo> = {
          modelDef,
-         switches,
          byBase,
       };
       this.planMemo = built;
@@ -1850,9 +1839,10 @@ export class RollupVariantServe {
     * The rollup's storage table at the pin, or undefined when it is read in
     * the source's own database. Keyed by the rollup's own `sourceID`, never
     * by its name; the binding decides the tier (storageLookupOf). While no
-    * storage destination is read (`PERSIST_STORAGE_MODE` write-only or off),
-    * a database table bound beside a storage one answers, as `on`'s rules
-    * would with the storage tier removed.
+    * storage destination is configured, a database table bound beside a
+    * storage one answers, as with the storage tier removed; and a stale
+    * storage table gives way to a fresh database twin, as on the served copy
+    * (freshTwinReadsDatabase).
     */
    private storageLookup(
       plan: RollupVariantPlan,
@@ -1865,14 +1855,21 @@ export class RollupVariantServe {
          "rollup",
          plan.storage !== undefined,
       );
-      if (!lookup || this.host.serveDestinationConfig()) return lookup;
+      if (!lookup) return lookup;
       const planned = sourceID
          ? this.host.catalog()?.planned.get(sourceID)
          : undefined;
-      return planned &&
-         Object.hasOwn(pinned.snapshot.entries, planned.sourceEntityId)
-         ? undefined
-         : lookup;
+      const entityId = planned?.sourceEntityId;
+      if (!this.host.serveDestinationConfig()) {
+         return entityId !== undefined &&
+            Object.hasOwn(pinned.snapshot.entries, entityId)
+            ? undefined
+            : lookup;
+      }
+      const databaseFresh =
+         entityId !== undefined &&
+         Object.hasOwn(pinned.compilerManifest.entries, entityId);
+      return freshTwinReadsDatabase(lookup, databaseFresh) ? undefined : lookup;
    }
 
    /** The rollup's table at the pin: a fresh storage binding, or a planned database one. */
@@ -2144,7 +2141,12 @@ export class RollupVariantServe {
       }
       const { localName } = use;
       // The package's own files, read only when a file is read.
-      const authorFiles = packageFiles(packagePath, modelPath, packageConfig);
+      const authorFiles = servedPackageFiles(
+         packagePath,
+         modelPath,
+         packageConfig,
+         compiledTextsOf(this.host.modelDef()),
+      );
       const overlay = new Map<string, string>();
       // The rollup with its merged measures, then the author's source with
       // the join re-pointed at it.
@@ -2212,10 +2214,11 @@ ${sourceOverRollup(read.plan, use, servedName, "")}`;
          declaration,
       );
       overlay.set(queryModelURL.href, modelText);
-      const { materializer, model, runtime } = await packageFiles(
+      const { materializer, model, runtime } = await servedPackageFiles(
          packagePath,
          modelPath,
          config,
+         compiledTextsOf(this.host.modelDef()),
       ).compile(queryModelURL, overlay);
       // Its model and runtime: where `govern()` grafts the query source's
       // gates when the branch answers past them.
@@ -2275,10 +2278,11 @@ ${imports}
 ${declaration}
 `,
       );
-      const { materializer, model, runtime } = await packageFiles(
+      const { materializer, model, runtime } = await servedPackageFiles(
          ctx.packagePath,
          ctx.modelPath,
          basis.config,
+         compiledTextsOf(this.host.modelDef()),
       ).compile(ctx.queryModelURL, overlay);
       return {
          materializer,
@@ -2547,10 +2551,11 @@ ${gates}${over}`;
       url: string,
    ): Promise<string | undefined> {
       try {
-         return await packageFiles(
+         return await servedPackageFiles(
             ctx.packagePath,
             ctx.modelPath,
             ctx.packageConfig,
+            compiledTextsOf(this.host.modelDef()),
          ).read(url);
       } catch {
          return undefined;
@@ -3824,16 +3829,6 @@ function checkCoverage(
       }
    };
    visit(levels, new Set());
-}
-
-/**
- * The switches {@link planSourceRollups} reads, as a memo key: `#(rollup)`
- * with `PUBLISHER_MATERIALIZE` (`readsRollupDeclarations`), and whether a gated base's rollup
- * is read.
- */
-function planSwitches(): string {
-   const s = gateSwitches();
-   return [s.materialize, s.gatedSources].join("/");
 }
 
 /**

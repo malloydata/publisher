@@ -248,14 +248,7 @@ for (const tier of tiers) {
       let fixture: R4Fixture;
       let cleanup: (() => Promise<void>) | undefined;
       beforeAll(async () => {
-         // The storage tier is off: a database table needs none.
-         restore = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: "off",
-               PUBLISHER_MATERIALIZE: "true",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-            },
-         }).restore;
+         restore = installSettings({ env: {} }).restore;
          const scenario = await tier.scenario();
          cleanup = scenario.cleanup;
          fixture = await buildScenario(scenario);
@@ -392,14 +385,8 @@ source: gated is orders_raw extend {
    const QUERY = "run: gated -> { group_by: status; aggregate: total, n }";
    const CALLERS = [["north"], ["north", "east"], ["nowhere"]];
 
-   async function loaded(gatedSources: "true" | "false") {
-      const restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "off",
-            PUBLISHER_MATERIALIZE: "true",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: gatedSources,
-         },
-      }).restore;
+   async function loaded() {
+      const restore = installSettings({ env: {} }).restore;
       // The plan (and its eligibility) is computed in a load worker, which
       // reads its settings at spawn.
       await freshLoadPool();
@@ -422,8 +409,11 @@ source: gated is orders_raw extend {
    });
 
    it("serves a gated database source from the served copy, the gate grafted, for each caller equal to live", async () => {
-      const { fixture, live, restore } = await loaded("true");
+      const { fixture, live, restore } = await loaded();
       try {
+         // The entry point's own row-level gate is kept on a database table
+         // (G3): the table stays in the warehouse and the gate is grafted and
+         // proven at read.
          expect(fixture.built).toEqual([{ name: "gated", tier: "database" }]);
          expect(fixture.verdicts).toEqual(["gated:serves"]);
          // A database bind alone (no storage bind after it) reaches the
@@ -468,33 +458,9 @@ source: gated is orders_raw extend {
       }
    });
 
-   it("with gated serving off, serves the gated database table under G3, as v1 database", async () => {
-      const { fixture, live, restore } = await loaded("false");
-      try {
-         // The entry point's own row-level gate is kept on a database
-         // table without the switch (G3): the table stays in the warehouse
-         // and the gate is grafted and proven at read.
-         expect(fixture.built).toEqual([{ name: "gated", tier: "database" }]);
-         expect(fixture.verdicts).toEqual(["gated:serves"]);
-         const model = fixture.pkg.getModel("m.malloy") as unknown as {
-            servedCopy: { hasBindings(): boolean };
-         };
-         expect(model.servedCopy.hasBindings()).toBe(true);
-         for (const [i, REGIONS] of CALLERS.entries()) {
-            const outcome = await fixture.run("m.malloy", QUERY, { REGIONS });
-            if ("error" in outcome) throw new Error(outcome.error);
-            expect(outcome.answer.via).toBe("served_copy");
-            expect(rowDifference(live[i], outcome.answer.rows)).toBeUndefined();
-         }
-      } finally {
-         await fixture.dispose();
-         restore();
-      }
-   });
-
    it("binds a v1 database #@ persist on the served copy, which answers it (the v1 cutover, G1)", async () => {
       const restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "off", PUBLISHER_MATERIALIZE: "true" },
+         env: {},
       }).restore;
       await freshLoadPool();
       const loader = await loadFixture({
@@ -532,52 +498,5 @@ source: v1 is orders_raw -> {
          await fixture.dispose();
          restore();
       }
-   });
-});
-
-describe("a storage= table while the storage tier does not serve", () => {
-   let restore: () => void;
-   let fixture: R4Fixture;
-   beforeAll(async () => {
-      restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "write-only",
-            PUBLISHER_MATERIALIZE: "true",
-         },
-      }).restore;
-      fixture = await buildScenario({
-         files: {
-            "m.malloy": `source: ev is duckdb.table('flights')
-
-#(materialize) storage="lake"
-source: stored is ev extend { measure: n is count() }
-
-#(materialize) name="coloc_tbl"
-source: coloc is ev extend { measure: n is count() }
-`,
-         },
-         seedSql: seed(""),
-         materialize: true,
-      });
-   });
-   afterAll(async () => {
-      restore();
-      await disposeScenarios();
-   });
-
-   it("is not read by the served copy, which reads the database table and warns of nothing", async () => {
-      expect(await fixture.servedCopyProblems()).toEqual([]);
-      const stored = await fixture.run({
-         name: "stored",
-         malloy: "run: stored -> { aggregate: n }",
-      });
-      expect(stored.servedVia).toBeUndefined();
-      expect(rowDifference(stored.live, stored.served)).toBeUndefined();
-      const coloc = await fixture.run({
-         name: "coloc",
-         malloy: "run: coloc -> { aggregate: n }",
-      });
-      expect(coloc.servedVia).toBe("served_copy");
-      expect(rowDifference(coloc.live, coloc.served)).toBeUndefined();
    });
 });

@@ -54,6 +54,8 @@ import type {
 import type { InlineUniquenessCheck } from "../domain/table_plans";
 import { pairLeafContractKeys } from "../domain/table_plans";
 import {
+   assertKeyable,
+   assertNoUnboundParameter,
    assertPlacementNamed,
    assertTierEligible,
    buildSQLOf,
@@ -85,7 +87,6 @@ import {
    recordKeyCheck,
    recordManifestBindDegraded,
 } from "../../../materialization_metrics";
-import { getPersistStorageMode } from "../../../config";
 import { withSpan } from "../../../telemetry";
 import { errMessage } from "../../../utils";
 import {
@@ -176,6 +177,7 @@ import {
    reportSourceFailed,
    reportSourceRefused,
 } from "./run_telemetry";
+import { splitSourceID } from "../domain/table_plans";
 
 /** The tiers a key check runs through, where its table lives. */
 const DATABASE = new DatabaseTier();
@@ -1088,10 +1090,8 @@ export class InstructedBuild {
       // One physical table, written once. A base and its extension (`#@
       // persist` is inherited) compile to the same address, and a source used
       // across models appears in several builds. Only the same-content case is
-      // decided here; DIFFERENT definitions on one table were reported (and
-      // refused unless PERSIST_COLLISION_ENFORCE=false) by
-      // assertNoTableCollisions, so reaching here means the deployment opted
-      // out, to warn and write anyway.
+      // decided here; DIFFERENT definitions on one table were reported and
+      // refused by assertNoTableCollisions.
       const target = tableKey(
          instructedTable(instruction, graphConnectionName),
          tableNamesFoldCase(
@@ -1239,8 +1239,7 @@ export class InstructedBuild {
          });
          // A manifest travels without its build plan, so this is the only
          // signal that a table belongs to a rollup in no model file; served
-         // as an ordinary binding it would be silently dropped (see
-         // preaggregation_serve_bindings).
+         // as an ordinary binding it would be silently dropped.
          if (compiled.tables[persistSource.sourceID]?.rollup) {
             built = { ...built, origin: "rollup" as const };
          }
@@ -1327,14 +1326,16 @@ export class InstructedBuild {
          // storage gate the plan uses, so no path into a storage build is
          // ungated; host-supplied ones are gated too, not trusted. Skipped
          // when the mode is off: the destination refusal owns that.
-         const storage =
-            instructionTier(instruction, getPersistStorageMode()) === "storage";
+         const storage = instructionTier(instruction) === "storage";
          // Every other instruction (database, or any build while the mode is
          // off) takes the database gate, unless auto-run already cleared the
          // source for this tier. Never both: the storage gate already runs
          // the same IR walk.
-         // Its own placement, never a sibling's (assertPlacementNamed).
+         // Its own placement and parameters, never a sibling's
+         // (assertPlacementNamed, assertNoUnboundParameter).
          assertPlacementNamed(persistSource);
+         assertNoUnboundParameter(persistSource);
+         assertKeyable(persistSource);
          const cleared = run.clearedTiers?.get(persistSource.sourceID);
          if (storage ? cleared !== "storage" : cleared === undefined) {
             assertTierEligible(
@@ -1669,7 +1670,11 @@ function recordUnresolvedInstructions(
             kind: buildKindOf(run.compiled, instruction.sourceID),
             tier,
             sourceEntityId: key,
-            sourceName: instruction.sourceID?.split("@")[0] ?? key,
+            sourceName:
+               (instruction.sourceID !== undefined
+                  ? (splitSourceID(instruction.sourceID)?.name ??
+                    instruction.sourceID)
+                  : undefined) ?? key,
             method: "full",
             ...(instruction.destination
                ? { destination: instruction.destination }
@@ -2625,10 +2630,13 @@ async function overStoredBaseSource(
    const { compiled } = run;
    const table = compiled.tables[persistSource.sourceID];
    if (table?.kind !== "rollup" || !table.overStoredBase) return undefined;
-   // The table it reads: its base's, or that of the `#(materialize)` source
-   // its base extends, which its compile re-roots.
+   // The table it reads: its base's, that of the `#(materialize)` source its
+   // base extends, which its compile re-roots, or that of the `#@ persist`
+   // source a base that only inherits it is a chain over (its upstream).
    const baseID =
-      table.overStoredBase.rerootedSourceID ?? table.rollup.baseSourceID;
+      table.overStoredBase.rerootedSourceID ??
+      table.overStoredBase.upstreamSourceIDs?.[0] ??
+      table.rollup.baseSourceID;
    const base = baseID === undefined ? undefined : compiled.tables[baseID];
    if (!base || (base.kind !== "persist" && base.kind !== "materialize")) {
       return undefined;
@@ -2719,7 +2727,11 @@ async function storedRollupBase(
    if (table?.kind !== "rollup" || !table.storedBase) return undefined;
    const destination = gated.instruction.destination;
    if (!destination) return undefined;
-   const base = compiled.tables[table.storedBase.baseSourceID];
+   // An extension that only inherits `#@ persist` reads its owner's table.
+   const base =
+      compiled.tables[
+         table.storedBase.tableSourceID ?? table.storedBase.baseSourceID
+      ];
    // A `#@ persist` base, or a `#(materialize)` base's plain table (a pair
    // table holds a row per pair, never the base's rows).
    if (!base || (base.kind !== "persist" && base.kind !== "materialize")) {
@@ -2802,7 +2814,12 @@ async function storedRollupBase(
    }
    return {
       baseSourceID: table.storedBase.baseSourceID,
-      baseName: base.source.name,
+      // Bound under the base's own name: an inheriting extension's, when it
+      // reads its owner's table.
+      baseName:
+         table.storedBase.tableSourceID !== undefined
+            ? table.rollup.baseSourceName
+            : base.source.name,
       address,
       entry: entry!,
       companion: table.storedBase.companion,
@@ -2914,11 +2931,12 @@ function upstreamTypesOption(
    return upstreamTypes ? { upstreamTypes } : {};
 }
 
-/** A view's or query's proven build in its destination, as a build option. */
+/** A view's, query's or `#@ persist` source's proven build in its destination, as a build option. */
 function storedInDestinationOf(
    table: InstructedRun["compiled"]["tables"][string] | undefined,
 ): { storedInDestination?: StoredInDestination } {
-   return table?.kind === "view" && table.storedInDestination
+   return (table?.kind === "view" || table?.kind === "persist") &&
+      table.storedInDestination
       ? { storedInDestination: table.storedInDestination }
       : {};
 }

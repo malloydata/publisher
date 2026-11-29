@@ -94,427 +94,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1",
-          "tier": "storage",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "a joined dimension, storage=",
-      "servedBy": "materialized",
-      "servedFrom": "storage",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "customer_region"
-          },
-          {
-            "classifications": [],
-            "path": "customers_ordering"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "customer_region"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "946ffc53deac7f05",
-          "kind": "reduce",
-          "measures": [
-            "customers_ordering"
-          ],
-          "source": "orders_wide",
-          "stages": 1
-        },
-        "source": "orders_wide"
-      },
-      "equalToLive": true,
-      "malloy": "run: orders_wide -> { group_by: customer_region; aggregate: customers_ordering }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "materialize",
-            "outcome": "used",
-            "tableId": "e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1"
-          }
-        ],
-        "notConsidered": [
-          {
-            "built": true,
-            "kind": "materialized",
-            "origin": "materialize",
-            "relationship": "sibling",
-            "sourceName": "orders_wide_local",
-            "tableId": "af106e366ef6b6a3cc9c6879b9ee78042dd3107bb9cbc7a746ad4a9f07863223"
-          }
-        ],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "customer_region"
-          ],
-          "measures": [
-            "customers_ordering"
-          ],
-          "sourceName": "orders_wide"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "materialize",
-          "tableId": "e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1",
-          "tier": "storage",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "a dimension reading the join",
-      "servedBy": "materialized",
-      "servedFrom": "storage",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "customers.segment"
-          },
-          {
-            "classifications": [],
-            "path": "order_count"
-          },
-          {
-            "classifications": [],
-            "path": "total"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "customers.segment"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "22d8b94e225af28a",
-          "kind": "reduce",
-          "measures": [
-            "order_count",
-            "total"
-          ],
-          "source": "orders_wide",
-          "stages": 1
-        },
-        "source": "orders_wide"
-      },
-      "equalToLive": true,
-      "malloy": "run: orders_wide -> by_segment",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "materialize",
-            "outcome": "used",
-            "tableId": "e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1"
-          }
-        ],
-        "notConsidered": [
-          {
-            "built": true,
-            "kind": "materialized",
-            "origin": "materialize",
-            "relationship": "sibling",
-            "sourceName": "orders_wide_local",
-            "tableId": "af106e366ef6b6a3cc9c6879b9ee78042dd3107bb9cbc7a746ad4a9f07863223"
-          }
-        ],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "customers.segment"
-          ],
-          "measures": [
-            "order_count",
-            "total"
-          ],
-          "sourceName": "orders_wide"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "materialize",
-          "tableId": "e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1",
-          "tier": "storage",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "a declared view",
-      "servedBy": "materialized",
-      "servedFrom": "storage",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "customers.customer_count"
-          },
-          {
-            "classifications": [],
-            "path": "region"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "region"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "4d654908c61a9526",
-          "kind": "reduce",
-          "measures": [
-            "customers.customer_count"
-          ],
-          "source": "orders_wide",
-          "stages": 1
-        },
-        "source": "orders_wide"
-      },
-      "equalToLive": true,
-      "malloy": "run: orders_wide -> { group_by: region; aggregate: customers.customer_count }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "materialize",
-            "outcome": "skipped",
-            "reason": "MISSING_FIELD",
-            "tableId": "e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1"
-          }
-        ],
-        "notConsidered": [
-          {
-            "built": true,
-            "kind": "materialized",
-            "origin": "materialize",
-            "relationship": "sibling",
-            "sourceName": "orders_wide_local",
-            "tableId": "af106e366ef6b6a3cc9c6879b9ee78042dd3107bb9cbc7a746ad4a9f07863223"
-          }
-        ],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "region"
-          ],
-          "measures": [
-            "customers.customer_count"
-          ],
-          "sourceName": "orders_wide"
-        },
-        "servedBy": {
-          "kind": "live"
-        },
-        "warnings": []
-      },
-      "query": "the joined source's own measure",
-      "servedBy": "live",
-      "servedFrom": null,
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "customers.loud_name"
-          },
-          {
-            "classifications": [],
-            "path": "total"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "customers.loud_name"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "41b0528b5b6dc773",
-          "kind": "reduce",
-          "measures": [
-            "total"
-          ],
-          "source": "orders_wide_local",
-          "stages": 1
-        },
-        "source": "orders_wide_local"
-      },
-      "equalToLive": true,
-      "malloy": "run: orders_wide_local -> { group_by: customers.loud_name; aggregate: total }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "materialize",
-            "outcome": "used",
-            "tableId": "af106e366ef6b6a3cc9c6879b9ee78042dd3107bb9cbc7a746ad4a9f07863223"
-          }
-        ],
-        "notConsidered": [
-          {
-            "built": true,
-            "kind": "materialized",
-            "origin": "materialize",
-            "relationship": "sibling",
-            "sourceName": "orders_wide",
-            "tableId": "e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1"
-          }
-        ],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "customers.loud_name"
-          ],
-          "measures": [
-            "total"
-          ],
-          "sourceName": "orders_wide_local"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "materialize",
-          "tableId": "af106e366ef6b6a3cc9c6879b9ee78042dd3107bb9cbc7a746ad4a9f07863223",
-          "tier": "database",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "a joined dimension, database",
-      "servedBy": "materialized",
-      "servedFrom": "database",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "customers.segment"
-          },
-          {
-            "classifications": [],
-            "path": "order_count"
-          },
-          {
-            "classifications": [],
-            "path": "total"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "customers.segment"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "22d8b94e225af28a",
-          "kind": "reduce",
-          "measures": [
-            "order_count",
-            "total"
-          ],
-          "source": "orders_wide",
-          "stages": 1
-        },
-        "source": "orders_wide"
-      },
-      "equalToLive": true,
-      "malloy": "run: orders_wide -> { group_by: customers.segment; aggregate: order_count, total }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "materialize",
-            "outcome": "used",
-            "tableId": "e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1"
-          }
-        ],
-        "notConsidered": [
-          {
-            "built": true,
-            "kind": "materialized",
-            "origin": "materialize",
-            "relationship": "sibling",
-            "sourceName": "orders_wide_local",
-            "tableId": "af106e366ef6b6a3cc9c6879b9ee78042dd3107bb9cbc7a746ad4a9f07863223"
-          }
-        ],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "customers.segment"
-          ],
-          "measures": [
-            "order_count",
-            "total"
-          ],
-          "sourceName": "orders_wide"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "materialize",
-          "tableId": "e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1",
+          "tableSql": "SELECT \n   {\"id\":CAST(base.\"customers__id\" AS HUGEINT),\"name\":base.\"customers__name\",\"segment\":base.\"customers__segment\",\"home_region\":base.\"customers__home_region\",\"signup_date\":base.\"customers__signup_date\",\"loud_name\":base.\"customers__loud_name\"}.\"segment\" as \"segment\",\n   COUNT(1) as \"order_count\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"pkg__m__orders_wide__pf7d855b2\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -595,8 +179,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1",
+          "tableSql": "SELECT \n   base.\"customer_region\" as \"customer_region\",\n   count(distinct {\"id\":CAST(base.\"customers__id\" AS HUGEINT),\"name\":base.\"customers__name\",\"segment\":base.\"customers__segment\",\"home_region\":base.\"customers__home_region\",\"signup_date\":base.\"customers__signup_date\",\"loud_name\":base.\"customers__loud_name\"}.\"id\") as \"customers_ordering\"\nFROM \"lake\".\"pkg__m__orders_wide__pf7d855b2\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -683,8 +270,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1",
+          "tableSql": "SELECT \n   {\"id\":CAST(base.\"customers__id\" AS HUGEINT),\"name\":base.\"customers__name\",\"segment\":base.\"customers__segment\",\"home_region\":base.\"customers__home_region\",\"signup_date\":base.\"customers__signup_date\",\"loud_name\":base.\"customers__loud_name\"}.\"segment\" as \"segment\",\n   COUNT(1) as \"order_count\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"pkg__m__orders_wide__pf7d855b2\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -844,8 +434,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "af106e366ef6b6a3cc9c6879b9ee78042dd3107bb9cbc7a746ad4a9f07863223",
+          "tableSql": "SELECT \n   {\"id\":CAST(base.\"customers__id\" AS BIGINT),\"name\":base.\"customers__name\",\"segment\":base.\"customers__segment\",\"home_region\":base.\"customers__home_region\",\"signup_date\":base.\"customers__signup_date\",\"loud_name\":base.\"customers__loud_name\"}.\"loud_name\" as \"loud_name\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"orders_wide_local\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "database",
           "via": "served_copy"
         },

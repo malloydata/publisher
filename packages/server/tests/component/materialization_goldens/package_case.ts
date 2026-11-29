@@ -8,7 +8,7 @@
  * `Package.create` in the load worker, the package's own build plan and
  * bindings), its plan compiled again on this thread to read the internals,
  * every planned table built and bound, and a fixed query set run live, then
- * served with the materialize switch off and on.
+ * served.
  *
  * It writes up to four goldens under `<area>/<case>`:
  *
@@ -73,8 +73,8 @@ export interface GoldenCase {
    entry: string;
    queries: GoldenQuery[];
    /**
-    * Settings beyond the harness's (`PERSIST_STORAGE_MODE=on` and the
-    * materialize switch), such as `PUBLISHER_MATERIALIZE_GATED_SOURCES`.
+    * Settings beyond the harness's, such as
+    * `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION`.
     * A case with any loads in a load pool of its own.
     */
    env?: Record<string, string>;
@@ -86,14 +86,12 @@ export type CaseGoldens = Record<
    string | undefined
 >;
 
-const SWITCHES: Switch[] = ["off", "on"];
+const SWITCHES: Switch[] = ["on"];
 
-/** Install the case's settings with the materialize switch as given; returns the restore. */
-function settingsFor(c: GoldenCase, materialize: Switch): () => void {
+/** Install the case's settings; returns the restore. */
+function settingsFor(c: GoldenCase): () => void {
    return installSettings({
       env: {
-         PERSIST_STORAGE_MODE: "on",
-         PUBLISHER_MATERIALIZE: materialize === "on" ? "true" : "false",
          ...c.env,
       },
    }).restore;
@@ -121,7 +119,7 @@ export async function runCase(c: GoldenCase): Promise<CaseGoldens> {
             model: q.model ?? c.entry,
             givens: q.givens as Record<string, GivenValue> | undefined,
          })),
-         settings: (pass) => settingsFor(c, pass ?? "on"),
+         settings: () => settingsFor(c),
          passes: SWITCHES,
          // A load worker reads its settings at spawn: a case with settings
          // of its own plans in a pool made under them, and the next case's

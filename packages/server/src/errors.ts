@@ -8,6 +8,7 @@ import type { EligibilityRefusalReason } from "./materialization_metrics";
 import type { InheritedFilterReason } from "./service/inherited_filter_reasons";
 import {
    causeChain,
+   hasDeterministicMarker,
    isConnectionFailure,
    isCredentialRejection,
    objectStoreRefusalUrl,
@@ -177,6 +178,9 @@ export type ErrorReason =
    // 409: a create-only report write found a file at the path; another name
    // may be free.
    | "FILE_EXISTS"
+   // 409: simulated materialization is on (`materialize.simulate`), so the
+   // server makes no materialization write; a restart without it does.
+   | "SIMULATION_ACTIVE"
    // 502: the database answered with fewer rows than it reported, and no row
    // limit cut them (a BigQuery results page cut at its byte size).
    | "RESULT_TRUNCATED"
@@ -900,6 +904,21 @@ export class ConnectionPoolExhaustedError extends ConnectionError {
 }
 
 /**
+ * The phrase every {@link ConnectionPoolExhaustedError} message carries, which
+ * a schema read reports only as text: {@link databaseBusyMarker} matches it.
+ */
+const NO_FREE_DATABASE_SESSION = "has no free database session";
+
+/** The message a {@link ConnectionPoolExhaustedError} for connection `name` carries. */
+export function noFreeDatabaseSessionMessage(
+   name: string,
+   max: number,
+   waitSeconds: number,
+): string {
+   return `Connection '${name}' ${NO_FREE_DATABASE_SESSION}: this server opens at most ${max} at a time for it, and none came free within ${waitSeconds} s. Retry once fewer queries are running on this connection.`;
+}
+
+/**
  * The database answered, but a row does not fit the schema Malloy declared for
  * the result, so the result could not be built (Malloy's wrapper threw on a
  * value of the wrong type). A 502 like any other database-side failure: the
@@ -1389,6 +1408,26 @@ export class FrozenConfigError extends Error {
 }
 
 /**
+ * A materialization write refused because simulated materialization is on
+ * (`materialize.simulate`): 409 `SIMULATION_ACTIVE`. A simulating server is an
+ * authoring server and makes no materialization write on any path, so the
+ * request fails the same way until the server restarts without it.
+ */
+export class SimulationActiveError extends Error {
+   get kind(): "simulation_active" {
+      return "simulation_active";
+   }
+
+   /** `action` names the write as a gerund phrase ("deleting a version"). */
+   constructor(readonly action: string) {
+      super(
+         `${action.charAt(0).toUpperCase()}${action.slice(1)} is refused while simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE): this server makes no materialization write. To make it, restart the server with --no-materialize-simulate.`,
+      );
+      this.name = "SimulationActiveError";
+   }
+}
+
+/**
  * A request refused access to a source (403, `reason: ACCESS_DENIED`): an
  * unsatisfied `#(authorize)`, or a gate that could not apply at all. An
  * `#(access_filter)` matching no row is not this; that is a 200 with empty
@@ -1803,6 +1842,104 @@ export class ServiceUnavailableError extends Error {
 }
 
 /**
+ * A package load read a table or SQL schema while its database was reachable
+ * but had no room for the read (every session this server may open was busy,
+ * or the database refused for lack of memory, connections or time), so the
+ * load stopped there: a 503 to retry later, never a compile error, since the
+ * package itself may be fine.
+ */
+export class DatabaseBusyError extends ServiceUnavailableError {
+   override get kind(): "database_busy" {
+      return "database_busy";
+   }
+
+   readonly connectionName: string;
+
+   constructor(connectionName: string, detail: string) {
+      super(
+         `Connection '${connectionName}' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: ${detail}`,
+      );
+      this.name = "DatabaseBusyError";
+      this.connectionName = connectionName;
+   }
+}
+
+/**
+ * How a database's own message starts when it is reachable but has no
+ * capacity for a read right now, each a condition a later attempt can clear.
+ * A missing table, a refused credential or bad SQL is not here: those are the
+ * package's or the connection's to fix, and still fail the load as before.
+ * Matched only at the start of the driver's message, so a name or SQL that a
+ * deterministic error quotes (`relation "…" does not exist`) never matches.
+ */
+const DATABASE_BUSY_MARKERS = [
+   // Postgres: the lock table filled up under concurrent reads.
+   "out of shared memory",
+   // Postgres: the connection's statement_timeout cancelled the read.
+   "canceling statement due to statement timeout",
+   // Postgres: max_connections reached, or the role's own connection limit.
+   "sorry, too many clients already",
+   "remaining connection slots are reserved",
+   "too many connections for role",
+   "too many connections for database",
+   // Postgres 57P03: the server is starting up, shutting down or recovering
+   // (a hot standby not yet consistent included), and accepts no session now.
+   "the database system is starting up",
+   "the database system is shutting down",
+   "the database system is in recovery mode",
+   "the database system is not yet accepting connections",
+   "the database system is not accepting connections",
+   // PgBouncer: its max_client_conn reached.
+   "no more connections allowed",
+   // MySQL: max_connections reached.
+   "Too many connections",
+] as const;
+
+/**
+ * A busy message that starts with a name, so a fixed start cannot match it:
+ * MySQL's 1203 (the server-wide `max_user_connections`) and 1226 (the same
+ * limit granted to one account, `WITH MAX_USER_CONNECTIONS`).
+ */
+const MYSQL_USER_CONNECTIONS =
+   /^User \S+ (already has more than|has exceeded the) 'max_user_connections' (active connections|resource)/;
+
+/**
+ * This server's own per-connection session cap, as a
+ * {@link ConnectionPoolExhaustedError} words it ({@link noFreeDatabaseSessionMessage}).
+ */
+const SESSION_CAP = new RegExp(
+   `^Connection '[^']*' ${NO_FREE_DATABASE_SESSION}`,
+);
+
+/**
+ * What a schema read puts in front of the driver's message: Postgres's table
+ * read (`Error fetching schema for <path>: `) and a `.sql()` source's read
+ * (`Invalid SQL, `). Stripped before the markers are matched at the start.
+ */
+const SCHEMA_READ_PREFIXES = [
+   /^Error fetching schema for [^:]*: /,
+   /^Invalid SQL, /,
+];
+
+/** The marker `message` carries when its database was busy, or undefined. */
+export function databaseBusyMarker(
+   message: string | undefined,
+): string | undefined {
+   if (!message || hasDeterministicMarker(message)) return undefined;
+   let driverMessage = message;
+   for (const prefix of SCHEMA_READ_PREFIXES) {
+      driverMessage = driverMessage.replace(prefix, "");
+   }
+   if (SESSION_CAP.test(driverMessage)) return NO_FREE_DATABASE_SESSION;
+   if (MYSQL_USER_CONNECTIONS.test(driverMessage)) {
+      return "max_user_connections";
+   }
+   return DATABASE_BUSY_MARKERS.find((marker) =>
+      driverMessage.startsWith(marker),
+   );
+}
+
+/**
  * The memory governor refused to admit a new compiled copy of a package: a
  * 503 the caller answers by placing the package elsewhere, not a fault.
  */
@@ -1908,7 +2045,10 @@ type ConnectionKind =
    | "result_shape";
 type NotQueryableKind = "not_queryable" | "off_surface";
 type PackageAdmissionKind = "package_admission_refused" | "dry_run_capacity";
-type ServiceUnavailableKind = "service_unavailable" | PackageAdmissionKind;
+type ServiceUnavailableKind =
+   | "service_unavailable"
+   | "database_busy"
+   | PackageAdmissionKind;
 type PayloadTooLargeKind = "payload_too_large" | "response_unserializable";
 
 /** Each kind's error type: a class of this module, or a foreign error the mappers recognize. */
@@ -1961,6 +2101,7 @@ interface ErrorByKind {
    publisher_config: PublisherConfigError;
    server_configuration: ServerConfigurationError;
    frozen_config: FrozenConfigError;
+   simulation_active: SimulationActiveError;
    access_denied: AccessDeniedError;
    query_compile: QueryCompileError;
    not_queryable: NotQueryableError;
@@ -1978,6 +2119,7 @@ interface ErrorByKind {
    write_verify: WriteVerifyError;
    invalid_state_transition: InvalidStateTransitionError;
    service_unavailable: ServiceUnavailableError;
+   database_busy: DatabaseBusyError;
    package_admission_refused: PackageAdmissionRefusedError;
    dry_run_capacity: DryRunCapacityError;
    payload_too_large: PayloadTooLargeError;
@@ -2056,6 +2198,7 @@ const ERROR_CLASSES: {
    publisher_config: PublisherConfigError,
    server_configuration: ServerConfigurationError,
    frozen_config: FrozenConfigError,
+   simulation_active: SimulationActiveError,
    access_denied: AccessDeniedError,
    query_compile: QueryCompileError,
    not_queryable: NotQueryableError,
@@ -2073,6 +2216,7 @@ const ERROR_CLASSES: {
    write_verify: WriteVerifyError,
    invalid_state_transition: InvalidStateTransitionError,
    service_unavailable: ServiceUnavailableError,
+   database_busy: DatabaseBusyError,
    package_admission_refused: PackageAdmissionRefusedError,
    dry_run_capacity: DryRunCapacityError,
    payload_too_large: PayloadTooLargeError,
@@ -2311,6 +2455,17 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: { advice: "internal" },
    },
    frozen_config: { status: 403, mcp: { advice: "internal" } },
+   simulation_active: {
+      status: 409,
+      reason: "SIMULATION_ACTIVE",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient: the server runs simulated materialization, which makes no materialization write, so retrying fails the same way.",
+            "Simulation is for authoring; a real build, drop or manifest binding needs a server started without it (--no-materialize-simulate).",
+         ],
+      },
+   },
    access_denied: {
       status: 403,
       // Every gate 403, a gate that could not be decided included: the caller
@@ -2593,6 +2748,20 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: { advice: "internal" },
    },
    service_unavailable: BACK_PRESSURE,
+   // A 503 like the others, but the room that ran out is the database's, not
+   // this server's, so the hints point there. Its message names the
+   // connection and the database's own words.
+   database_busy: {
+      status: 503,
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
+            "If this persists, reduce the load on that database, or raise PUBLISHER_POSTGRES_POOL_MAX when the message says this server opened all the sessions it may.",
+         ],
+      },
+      mcpSetup: "resource",
+   },
    package_admission_refused: BACK_PRESSURE,
    dry_run_capacity: BACK_PRESSURE,
    payload_too_large: TOO_LARGE,

@@ -35,3 +35,11 @@ export {
    planChainBuildText,
 } from "./serve/served_copy_serve";
 export { bigqueryBuildCompareBinary } from "./serve/collation/bigquery_build";
+export { SimulationCache, simulateBuild } from "./simulated_build";
+export {
+   readColumnCollations,
+   readTableStats,
+   statsCountRows,
+   type ColumnCollations,
+   type TableStats,
+} from "./run/table_metadata_read";

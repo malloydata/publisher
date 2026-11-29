@@ -33,12 +33,12 @@ import {
 import { afterAll, describe, expect, it } from "bun:test";
 import {
    addressSQL,
-   addressText,
    buildSQLOf,
    compilerBuildId,
    computeSourceEntityId,
    plannedSources,
 } from "./materialization/plan/build_plan";
+import { addressText } from "./materialization/plan/addressing";
 import {
    closeCorpus,
    type CorpusModel,
@@ -241,9 +241,8 @@ describe("build-target addresses over the repo's persist corpus", () => {
                   restore();
                }
             };
-            const off = addressUnder({ PERSIST_STORAGE_MODE: "on" });
+            const off = addressUnder({});
             const on = addressUnder({
-               PERSIST_STORAGE_MODE: "on",
                PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION: "true",
             });
             sources.forEach((source, i) => {

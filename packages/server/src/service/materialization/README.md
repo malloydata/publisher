@@ -50,9 +50,11 @@ history-comment rules H1 and H2, `layer_rules.spec.ts` (H3: each README
 lists its directory's modules; H4: every export has an importer; and five
 ratchets), and the rule specs beside it (`*_rule.spec.ts`): among them, no
 log call carries an error's text (`never_log_rule.spec.ts`), and the facade's
-public surface is listed (`facade_surface.spec.ts`). Each starts from the
-violations the tree had when it was added, listed with the step that removes
-it in `packages/server/materialization_allowlists.mjs`, and only shrinks. The
+public surface is listed (`facade_surface.spec.ts`), so a member added or
+removed is a reviewed change; that list has grown, and nothing makes it
+shrink. Each of the others starts from the violations the tree had when it
+was added, listed with the step that removes it in
+`packages/server/materialization_allowlists.mjs`, and only shrinks. The
 import rules are enforced, not yet fully true: `run/run_plan.ts` is the one
 door from `run/` into `plan/`, and the edges from outside the module that
 still bypass `index.ts` are listed there too.
@@ -76,6 +78,9 @@ still bypass `index.ts` are listed there too.
 | `package_warnings.ts`        | The package warnings and publish rejections materialization raises, as pure functions                                                                                                                                                                                   | the facade                                                     |
 | `materialization_summary.ts` | One row per materialized item (refusals, failures, bound tables and serve verdicts joined), and the `/status` digest cut from it, as pure functions                                                                                                                     | the facade, `compile_source.ts`                                |
 | `host.ts`                    | What the module needs from the rest of the server, as interfaces it owns (the host port)                                                                                                                                                                                | the service, the facade                                        |
+| `simulated_build.ts`         | Simulated materialization's build: a run taken up to execution (plan, instructions, build SQL, predicted columns, contract, manifest entry) with nothing written                                                                                                        | `environment.ts`, through `index.ts`                           |
+| `simulated_columns.ts`       | The columns, collations and contract a simulated table is predicted to hold, from the build's stored-type rules                                                                                                                                                         | `simulated_build.ts`                                           |
+| `simulation_facts.ts`        | What simulation states of each table it predicts (basis, method, band) and its predicted key checks                                                                                                                                                                     | `simulated_build.ts`                                           |
 | `stored_column_types.ts`     | A stored column's type against the type Malloy declares, both directions                                                                                                                                                                                                | the `storage=` build, the served copy                          |
 | `subselect.ts`               | `FROM (<select>) AS <alias>`, safe for any SELECT a build produces                                                                                                                                                                                                      | `stored_column_types.ts`, the build session                    |
 

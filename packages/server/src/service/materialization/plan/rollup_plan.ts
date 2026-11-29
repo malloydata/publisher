@@ -20,7 +20,7 @@
  *       aggregate: flight_count__partial is count()
  *     }
  *
- * and Malloy's own persistence planner builds on v1's pipeline. The serve side
+ * and Malloy's own persistence planner builds it. The serve side
  * (serve/rollup_variants.ts) offers it to the router as a variant.
  *
  * - **On the measure.** A declaration belongs to the source that wrote it:
@@ -83,17 +83,17 @@ import {
    timezoneOf,
 } from "../../governance/ir/compiled_model";
 import type { ModelDef, SourceDef } from "@malloydata/malloy";
-import { gateSwitches } from "../../../config";
-import { tableKeepsGates } from "../domain/gate_policy";
+import { DEPLOYED_GATE_SWITCHES, tableKeepsGates } from "../domain/gate_policy";
 import {
    gateRefusalReason,
    type GateRefusalReason,
 } from "../domain/gate_refusal";
 import { byReadCost } from "../domain/read_cost";
-import { readPreaggregateAnnotation } from "./preaggregation_annotation";
-import { basePersistNamespace, hasFanoutJoin } from "./rollup_base";
+import { preaggregateLines } from "./preaggregate_synonym";
+import { basePersistNamespace } from "./rollup_base";
 import { rowFilterOnComposite } from "../../composite_row_filter";
 import { collectEntryPointGates } from "../../gate_classification";
+import { rowFilterFieldsRedefined } from "../../filter_binding_guard";
 import { createHash } from "node:crypto";
 import {
    ownLevelNotes,
@@ -122,6 +122,12 @@ import {
    type RefusalKey,
 } from "../../annotation_reader";
 import type { RefusedReason } from "../domain/types";
+import {
+   boundInvocationReason,
+   unkeyableInChain,
+   unboundParameterNamesOf,
+   unboundParameterReason,
+} from "./persist_source_fields";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { storedMalloyType } from "../stored_column_types";
 import {
@@ -191,16 +197,13 @@ import { grainColumnOf, grainPathOf } from "../domain/rollup_grain";
 /** The route `#(rollup)` is on. */
 const ROLLUP_ROUTE = "rollup";
 
-/** `#(preaggregate)`, `#(rollup)`'s deprecated spelling, read the same for one release. */
+/** `#(preaggregate)`, a deprecated synonym of `#(rollup)`, read exactly as it. */
 const ROLLUP_ALIAS_ROUTE = "preaggregate";
 
 /** Whether a note is on the rollup route, under either spelling. */
 function isRollupRoute(route: string | undefined): boolean {
    return route === ROLLUP_ROUTE || route === ROLLUP_ALIAS_ROUTE;
 }
-
-/** A v1 `#@ preaggregate` (or `#@ -preaggregate`) line. */
-const V1_PREAGGREGATE_NOTE = /^\s*#@\s*-?preaggregate\b/;
 
 /**
  * A source that may read a rollup through a join keyed on its declared
@@ -225,8 +228,7 @@ export interface ParentKeyNeed {
 /**
  * Whether a rollup at `placement` over a gated base may be read past its
  * base's gate (and so is worth building), by the gate policy: on either
- * tier, under `materialize.gatedSources` or, with it off, under own-gate
- * keeping when every gate is the base's `own`, or a lock reading no row field.
+ * tier, under own-gate keeping (gated sources stay off) when every gate is the base's `own`, or a lock reading no row field.
  */
 function rollupsServeGatedBases(
    placement: { storage?: string },
@@ -237,11 +239,11 @@ function rollupsServeGatedBases(
       {
          kind: "rollup",
          tier: placement.storage === undefined ? "database" : "storage",
-         v1: false,
+         declaredByPersist: false,
          baseGateProven: true,
          gate: baseGateOf(own, lockOnly),
       },
-      gateSwitches(),
+      DEPLOYED_GATE_SWITCHES,
    );
 }
 
@@ -302,14 +304,14 @@ export function rollupGateEnforcedAtRead(plan: unknown): boolean {
             (plan as { storage?: unknown }).storage === undefined
                ? "database"
                : "storage",
-         v1: !variant,
+         declaredByPersist: !variant,
          baseGateProven: variant && plan.baseGated === true,
          gate: baseGateOf(
             variant && plan.baseGateOwn === true,
             variant && plan.baseGateLocksOnly === true,
          ),
       },
-      gateSwitches(),
+      DEPLOYED_GATE_SWITCHES,
    );
 }
 
@@ -478,11 +480,6 @@ interface Declaration {
    prefix?: string;
    /** Its `freshness` group (freshness_declaration.ts). */
    freshness?: DeclaredFreshness;
-   /**
-    * Read from a v1 `#@ preaggregate` line: a finding v1's
-    * own validation already reports with the same code is not reported again.
-    */
-   v1?: true;
 }
 
 /**
@@ -647,13 +644,6 @@ interface RollupPlanContext {
     * declarations. Absent: they are.
     */
    readsPreaggregateLines?: boolean;
-   /**
-    * Whether `#(rollup)` declarations are read. Absent: they are. A
-    * caller that plans v1 rollups whatever the switch passes
-    * `getMaterializeEnabled()`, so `#(rollup)` stays unread with its
-    * switch off.
-    */
-   readsRollupDeclarations?: boolean;
 }
 
 /**
@@ -694,7 +684,6 @@ export function planSourceRollups(
    const decomposed = new Map<string, ReturnType<typeof decomposeMeasure>>();
    for (const decl of declarations) {
       const declined = declarationRefusal(decl, facts, ctx);
-      if (declined === "skip") continue;
       if (declined) {
          refused.push(declined);
          continue;
@@ -706,10 +695,6 @@ export function planSourceRollups(
             measureAggregates(def, decl.measure),
          );
          decomposed.set(decl.measure, d);
-      }
-      // v1's validation fails the load for its own non-additive measure.
-      if (decl.v1 && isMeasureRefusal(d) && d.kind === "not_mergeable") {
-         continue;
       }
       const measure = rollupMeasureOf(decl, d, facts);
       if ("tier" in measure) {
@@ -734,10 +719,9 @@ export function planSourceRollups(
    }
 
    // One table has one freshness: measures at one grain and placement that
-   // declare different ones are malformed, and the rollup is not planned. A
-   // conflict among v1 lines alone is v1 validation's to report
-   // (`conflicting_freshness`); one that a `#(rollup)` takes part in,
-   // which v1 validation does not see, is reported here.
+   // declare different ones are malformed, and the rollup is not planned.
+   // Every such conflict is reported here, whether `#(rollup)` measures,
+   // `#@ preaggregate` lines or both declare it.
    const plans: RollupVariantPlan[] = [];
    const baseFreshness = declaredBaseFreshness(def);
    for (const group of groups.values()) {
@@ -745,14 +729,12 @@ export function planSourceRollups(
          group.declarations.map((d) => d.freshness),
       );
       if ("conflict" in merged) {
-         if (!group.declarations.every((d) => d.v1)) {
-            refused.push({
-               tier: "malformed",
-               code: ROLLUP_INVALID_CODE,
-               message: `rollups of source "${sourceName}" declare a different freshness.${merged.conflict}= on measures at the grain [${group.decl.grain.join(", ")}]; one grain is one rollup table, so give every measure at it the same one`,
-               sourceName,
-            });
-         }
+         refused.push({
+            tier: "malformed",
+            code: ROLLUP_INVALID_CODE,
+            message: `rollups of source "${sourceName}" declare a different freshness.${merged.conflict}= on measures at the grain [${group.decl.grain.join(", ")}]; one grain is one rollup table, so give every measure at it the same one`,
+            sourceName,
+         });
          continue;
       }
       // One table has one name: measures at one grain and placement that
@@ -809,15 +791,12 @@ function rollupDeclarationsOf(
    const fields = (def.fields ?? []) as FieldLike[];
    const sources = scopeOf(map);
    const declarations: Declaration[] = [];
-   // `#(rollup)` is read unless the caller reads only v1's lines below
-   // (`readsRollupDeclarations: false`).
-   const readsRollupDeclarations = ctx.readsRollupDeclarations ?? true;
    // One placement rule for both spellings: a grain with no container of its
    // own (and no storage=) is created beside its base's database `name=`,
    // and a deprecated `namespace=` is read with a warning naming `name=`.
    const inherited = basePersistNamespace(
       { annotations: def.annotations },
-      { materialize: readsRollupDeclarations },
+      { materialize: true },
    );
    const deprecationWarned = new Set<string>();
    const placed = (decl: Declaration): Declaration => {
@@ -840,19 +819,13 @@ function rollupDeclarationsOf(
          ? { ...decl, namespace: inherited }
          : decl;
    };
-   for (const field of readsRollupDeclarations ? fields : []) {
+   for (const field of fields) {
       const name = fieldNameOf(field);
       if (name === undefined) continue;
       const notes = declaredRollupNotes(def, field, sources);
       if (notes.length === 0) continue;
       if (!isMeasure(field)) {
-         refused.push({
-            tier: "malformed",
-            code: "rollup-not-a-measure",
-            message: `#(rollup) is on "${name}" of source "${sourceName}", which is not a measure; it goes on the measure to store, and the dimensions to store it at go in its grain=[…]`,
-            sourceName,
-            measure: name,
-         });
+         refused.push(notAMeasure("#(rollup)", name, sourceName));
          continue;
       }
       const aliased = notes.filter(
@@ -874,7 +847,7 @@ function rollupDeclarationsOf(
          refused.push({
             tier: "deprecated",
             code: DEPRECATED_PREAGGREGATE_ANNOTATION_CODE,
-            message: `Measure "${name}" of source "${sourceName}" is annotated #(preaggregate), the deprecated spelling of #(rollup), which takes the same keys; it is read as #(rollup) for one release. Write #(rollup).`,
+            message: `Measure "${name}" of source "${sourceName}" is annotated #(preaggregate), a deprecated synonym of #(rollup) that takes the same keys and is read exactly as #(rollup). Write #(rollup).`,
             sourceName,
             measure: name,
          });
@@ -885,58 +858,38 @@ function rollupDeclarationsOf(
          else declarations.push(placed(read));
       }
    }
-   // A measure's own v1 `#@ preaggregate` lines, read by v1's own reader (a
-   // grain per line, `#@ -preaggregate` clearing those above it, `storage=`
-   // and `name=` bound to their line), are this leg's declarations too,
-   // so a v1 rollup is planned, built (under the `#(rollup)` rollup's
-   // table name) and served here. A line v1 reports as unusable is left to
-   // v1's own validation. A source with a fan-out join has its v1 rollups
-   // refused alone (`base_source_has_fanout_join`, which v1's validation
-   // reports): none is planned, so its measures answer live.
-   if ((ctx.readsPreaggregateLines ?? true) && !hasFanoutJoin({ fields })) {
+   // A measure's own `#@ preaggregate` lines, `#(rollup)`'s synonym: each is
+   // read as the `#(rollup)` line it means (preaggregate_synonym.ts), by this
+   // route's own reader, so it plans, refuses and fails the load exactly as
+   // that line would.
+   if (ctx.readsPreaggregateLines ?? true) {
       for (const field of fields) {
          const name = fieldNameOf(field);
-         if (name === undefined || !isMeasure(field)) continue;
-         const notes = declaredFieldNotes(
-            def as NotedSourceDef,
-            field,
-            sources,
-         ).filter((n) => V1_PREAGGREGATE_NOTE.test(n.text));
-         if (notes.length === 0) continue;
-         const read = readPreaggregateAnnotation({
-            name,
-            annotations: { notes },
-         });
-         for (const grain of read.grains) {
-            declarations.push(
-               placed({
-                  measure: name,
-                  grain: grain.dimensions,
-                  v1: true,
-                  ...(grain.freshness !== undefined
-                     ? { freshness: grain.freshness }
-                     : {}),
-                  ...(grain.storage !== undefined
-                     ? { storage: grain.storage }
-                     : {}),
-                  ...(grain.namespace !== undefined
-                     ? { namespace: grain.namespace }
-                     : {}),
-                  ...(grain.deprecatedNamespace
-                     ? { deprecatedNamespace: true }
-                     : {}),
-                  ...(grain.prefix !== undefined
-                     ? { prefix: grain.prefix }
-                     : {}),
-               }),
-            );
+         if (name === undefined) continue;
+         const lines = preaggregateLines(
+            declaredFieldNotes(def as NotedSourceDef, field, sources),
+         );
+         if (lines.length === 0) continue;
+         if (!isMeasure(field)) {
+            refused.push(notAMeasure(PREAGGREGATE_SPELLING, name, sourceName));
+            continue;
          }
+         for (const line of lines) {
+            const read = readDeclaration(line.note, name, sourceName);
+            if ("tier" in read) refused.push(read);
+            else declarations.push(placed(read));
+         }
+      }
+      if (preaggregateLines(ownLevelNotes(def.annotations)).length > 0) {
+         refused.push(
+            notAMeasure(PREAGGREGATE_SPELLING, undefined, sourceName),
+         );
       }
    }
    // A source-level declaration names no measure.
-   const sourceNotes = (
-      readsRollupDeclarations ? ownLevelNotes(def.annotations) : []
-   ).filter((note) => isRollupRoute(routeOfNote(note.text)));
+   const sourceNotes = ownLevelNotes(def.annotations).filter((note) =>
+      isRollupRoute(routeOfNote(note.text)),
+   );
    if (new Set(sourceNotes.map((note) => routeOfNote(note.text))).size > 1) {
       refused.push({
          tier: "malformed",
@@ -946,14 +899,46 @@ function rollupDeclarationsOf(
       });
    }
    for (const note of sourceNotes) {
-      refused.push({
-         tier: "malformed",
-         code: "rollup-not-a-measure",
-         message: `${routeOfNote(note.text) === ROLLUP_ALIAS_ROUTE ? "#(preaggregate)" : "#(rollup)"} is on source "${sourceName}"; it goes on a measure, with the dimensions to store it at in its grain=[…]`,
-         sourceName,
-      });
+      refused.push(
+         notAMeasure(
+            routeOfNote(note.text) === ROLLUP_ALIAS_ROUTE
+               ? "#(preaggregate)"
+               : "#(rollup)",
+            undefined,
+            sourceName,
+         ),
+      );
    }
    return { declarations, refused };
+}
+
+/** How a `#@ preaggregate` line is named in a message. */
+const PREAGGREGATE_SPELLING = "#@ preaggregate";
+
+/**
+ * A rollup declaration written on a field that is not a measure (`field`),
+ * or on the source itself (no `field`), as the malformed refusal it is, in
+ * the spelling its author wrote.
+ */
+function notAMeasure(
+   spelling: string,
+   field: string | undefined,
+   sourceName: string,
+): RollupRefusal {
+   return field === undefined
+      ? {
+           tier: "malformed",
+           code: "rollup-not-a-measure",
+           message: `${spelling} is on source "${sourceName}"; it goes on a measure, with the dimensions to store it at in its grain=[…]`,
+           sourceName,
+        }
+      : {
+           tier: "malformed",
+           code: "rollup-not-a-measure",
+           message: `${spelling} is on "${field}" of source "${sourceName}", which is not a measure; it goes on the measure to store, and the dimensions to store it at go in its grain=[…]`,
+           sourceName,
+           measure: field,
+        };
 }
 
 /** What deciding each of a source's rollup declarations reads. */
@@ -1009,6 +994,13 @@ interface RollupFacts {
    joinsRead(path: readonly string[]): string[] | undefined;
    /** The base's dialect. */
    dialect: string | undefined;
+   /**
+    * The base's unbound parameters (unreadable: one named so). A base with
+    * one is never rolled up.
+    */
+   unboundParameters: string[];
+   /** The base extends a bound invocation it cannot be keyed over (readsBoundArgument). */
+   readsBoundArgument: boolean;
    unservable(
       reason: RefusedReason,
       decl: Declaration,
@@ -1159,13 +1151,26 @@ function rollupFactsOf(
       joinsRead,
       dialect: typeof def.dialect === "string" ? def.dialect : undefined,
       compositeRowFilter: rowFilterOnComposite(def, map.model()),
+      unboundParameters: unboundParametersOf(def),
+      readsBoundArgument: unkeyableInChain(map, node.sourceID) !== undefined,
       unservable,
    };
 }
 
 /**
- * Why `decl` is not built, as a refusal; `skip` for one v1's own validation
- * already reports; undefined when it may be built. Checked in order: a hidden
+ * {@link RollupFacts.unboundParameters} of a base. Fail-closed: a parameter
+ * surface that cannot be read reads as one unbound parameter.
+ */
+function unboundParametersOf(def: unknown): string[] {
+   try {
+      return unboundParameterNamesOf(def);
+   } catch {
+      return ["(unreadable)"];
+   }
+}
+
+/**
+ * Why `decl` is not built, as a refusal; undefined when it may be built. Checked in order: a hidden
  * measure, a grain that is not the source's dimensions, the current time, the
  * source's own time zone, a hidden grain dimension, a `storage=` grain no
  * stored read declares, and the source's gates.
@@ -1174,12 +1179,10 @@ function declarationRefusal(
    decl: Declaration,
    facts: RollupFacts,
    ctx: RollupPlanContext,
-): RollupRefusal | "skip" | undefined {
+): RollupRefusal | undefined {
    const { byName, sourceName, unservable, gate, timeFields, zone } = facts;
    const field = byName.get(decl.measure) as FieldLike;
    if (isHidden(field)) {
-      // v1's validation warns for its own line (preaggregate-hidden-field).
-      if (decl.v1) return "skip";
       return unservable(
          "hidden_field",
          decl,
@@ -1188,8 +1191,6 @@ function declarationRefusal(
    }
    const grainProblem = grainProblemOf(decl.grain, facts);
    if (grainProblem) {
-      // v1's validation fails the load for its own line, in its words.
-      if (decl.v1) return "skip";
       return {
          tier: "malformed",
          code: "rollup-unknown-grain",
@@ -1197,6 +1198,21 @@ function declarationRefusal(
          sourceName,
          measure: decl.measure,
       };
+   }
+   // A source with an unbound parameter is never stored, read or not.
+   if (facts.unboundParameters.length > 0) {
+      return unservable(
+         "free_parameter",
+         decl,
+         unboundParameterReason(sourceName, facts.unboundParameters),
+      );
+   }
+   if (facts.readsBoundArgument) {
+      return unservable(
+         "bound_invocation_unkeyable",
+         decl,
+         boundInvocationReason(sourceName),
+      );
    }
    const timeRead = facts.windowed
       ? "the source's rows read the current time (a `where:` with `now` or a relative time filter such as `f'last 7 days'`, a rolling window)"
@@ -1322,7 +1338,7 @@ function declarationRefusal(
       return unservable(
          gate.reason.base,
          decl,
-         "the source's row-level gate (`#(access_filter)` or `#(authorize)`) is inherited from a source it extends, and a rollup keeps only its base's own gate unless PUBLISHER_MATERIALIZE_GATED_SOURCES is on, so its table would cost a build no query reads",
+         `the source's row-level gate (\`#(access_filter)\` or \`#(authorize)\`) ${notOwnGate(gate)}, and a rollup keeps only its base's own gate, so its table would cost a build no query reads`,
       );
    }
    // A gate on a source the base joins is not the base's to graft: the
@@ -1839,6 +1855,21 @@ function reaggregateOf(leaf: AggregateLeaf | undefined): Reaggregate {
 }
 
 /**
+ * Whether field `id` of a source reads through a join (`joinUsage`, the
+ * source map's `fieldJoinsOf`): a joined source's value, a nested one, or one
+ * whose reach is unknown. The judgement of a gate field computed through a
+ * join, which a rollup's grain cannot keep.
+ */
+function fieldReadsThroughJoin(
+   id: string,
+   joinUsage: ReturnType<SourceMap["fieldJoinsOf"]>,
+): boolean {
+   if (!joinUsage.has(id)) return false;
+   const usage = joinUsage.get(id);
+   return usage === undefined || usage.nested || usage.joins.size > 0;
+}
+
+/**
  * The base's field names its row-level gates read, as the governor walks
  * them (`collectEntryPointGates`: own, inherited, a derivation's base), so
  * the build and the read-time proof walk the same gates. `unkeepable` holds
@@ -1860,6 +1891,10 @@ function gateFieldNames(
    joinGated: boolean;
    /** Every gate is the base's own: none inherited, none from a derivation. */
    own: boolean;
+   /** Every gate note is the base's own statement's, none inherited. */
+   declaredHere: boolean;
+   /** A gate is a self-contained one (read off a derivation's own source). */
+   selfContained: boolean;
    /**
     * Every gate, own or inherited, is an `#(authorize)` lock whose text reads
     * only givens and literals: no identifier names a field, and no word but
@@ -1909,13 +1944,33 @@ function gateFieldNames(
          for (const id of malloyIdentifiers(expr)) {
             const f = byName.get(id);
             if (!f) continue;
-            const usage = joinUsage.get(id);
-            const throughJoin =
-               joinUsage.has(id) &&
-               (usage === undefined || usage.nested || usage.joins.size > 0);
-            if (isDimension(f) && !throughJoin) dimensions.add(id);
-            else unkeepable.add(id);
+            if (isDimension(f) && !fieldReadsThroughJoin(id, joinUsage)) {
+               dimensions.add(id);
+            } else {
+               unkeepable.add(id);
+            }
          }
+      }
+   }
+   // A row filter the base inherits reads its fields by name. When the base's
+   // `extend` chain redefines, renames away or excepts and re-adds one of
+   // them, the filter reads a different column on the base than where it was
+   // written, which live refuses (`redefined_field`); on the rollup's variant
+   // the name is a plain stored column, so no rollup may keep it.
+   const filterIds = entries
+      .filter((e) => canonicalAuthorizeRoute(e.route) !== AUTHORIZE_ROUTE)
+      .flatMap((e) => e.exprs.flatMap((expr) => malloyIdentifiers(expr)));
+   if (filterIds.length > 0 && !gateNotesDeclaredBy(def, scope)) {
+      const redefined = rowFilterFieldsRedefined(
+         def as unknown as SourceDef,
+         modelDef as ModelDef,
+         [...new Set(filterIds)],
+      );
+      if (redefined === undefined) {
+         unkeepable.add("(a row filter whose declaring source was not found)");
+      }
+      for (const id of redefined ?? []) {
+         unkeepable.add(`(\`${id}\`, which the source redefines)`);
       }
    }
    const joinedRoutes = ((def.fields ?? []) as FieldLike[]).flatMap((f) =>
@@ -1937,7 +1992,31 @@ function gateFieldNames(
          unkeepable.size === 0 &&
          entries.every((e) => !e.selfContained && e.struct !== undefined) &&
          gateNotesDeclaredBy(def, scope),
+      declaredHere: gateNotesDeclaredBy(def, scope),
+      selfContained: entries.some((e) => e.selfContained),
    };
+}
+
+/**
+ * Why a declared gate is not the base's own, in the words of its case: it is
+ * inherited; it reads something a rollup's rows cannot re-apply (a field
+ * through a join, a measure, a row filter on a derivation's base); or it is
+ * read off a source the base derives from.
+ */
+function notOwnGate(gate: {
+   declaredHere: boolean;
+   unkeepable: readonly string[];
+   selfContained: boolean;
+}): string {
+   if (!gate.declaredHere) return "is inherited from a source it extends";
+   if (gate.unkeepable.length > 0) {
+      // malloy-text: field names quoted in a refusal message, not generated Malloy
+      return `is the source's own but reads ${gate.unkeepable.map((u) => (u.startsWith("(") ? u.slice(1, -1) : `\`${u}\``)).join(", ")}, through a join or otherwise than as one of its own dimensions`;
+   }
+   if (gate.selfContained) {
+      return "is read off a source it derives from (`->`), not declared on the source itself";
+   }
+   return "is not one the source declares itself";
 }
 
 /**

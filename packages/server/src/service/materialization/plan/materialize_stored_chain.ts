@@ -18,7 +18,11 @@
  * Pure: text in, text out.
  */
 
-import type { MaterializePlan, StoredChain } from "../domain/table_plans";
+import type {
+   MaterializePlan,
+   RerootParent,
+   StoredChain,
+} from "../domain/table_plans";
 import {
    copyEdits,
    ownAndParentEdits,
@@ -51,7 +55,7 @@ import { buildSourceBody, importAlias } from "./build_file_generator";
 export function storedChainText(
    text: string,
    plan: MaterializePlan,
-   parent: MaterializePlan,
+   parent: RerootParent,
    options: {
       liftAccess?: boolean;
       /**

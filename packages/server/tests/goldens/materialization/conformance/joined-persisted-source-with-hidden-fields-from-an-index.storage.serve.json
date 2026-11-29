@@ -85,160 +85,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee",
-          "tier": "storage",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "a measure over the joined source's internal column, from the index",
-      "servedBy": "materialized",
-      "servedFrom": "storage",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "segment"
-          },
-          {
-            "classifications": [],
-            "path": "west_n"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "segment"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "3fa46cbf319de5b2",
-          "kind": "reduce",
-          "measures": [
-            "west_n"
-          ],
-          "source": "customer_dim",
-          "stages": 1
-        },
-        "source": "customer_dim"
-      },
-      "equalToLive": true,
-      "malloy": "run: customer_dim -> { group_by: segment; aggregate: west_n }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "segment"
-          ],
-          "measures": [
-            "west_n"
-          ],
-          "sourceName": "customer_dim"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e",
-          "tier": "storage",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "the joined source's measure, in its own file",
-      "servedBy": "materialized",
-      "servedFrom": "storage",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "amount"
-          },
-          {
-            "classifications": [],
-            "path": "c.segment"
-          },
-          {
-            "classifications": [],
-            "path": "c.west_n"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "c.segment"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "4bbba08dfc6b32dc",
-          "kind": "reduce",
-          "measures": [
-            "aggregate:sum(amount)",
-            "c.west_n"
-          ],
-          "source": "order_facts",
-          "stages": 1
-        },
-        "source": "order_facts"
-      },
-      "equalToLive": true,
-      "malloy": "run: order_facts -> { group_by: c.segment; aggregate: w is c.west_n, t is amount.sum() }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "c.segment"
-          ],
-          "measures": [
-            "c.west_n",
-            "amount"
-          ],
-          "sourceName": "order_facts"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee",
+          "tableSql": "SELECT \n   c_0.\"segment\" as \"segment\",\n   ((COUNT(DISTINCT CASE WHEN c_0.\"home_region\"='west' THEN (CAST(c_0.\"id\" AS HUGEINT)) END))+0) as \"w\",\n   COALESCE(SUM(base.\"amount\"),0) as \"t\"\nFROM \"lake\".\"order_facts\" as base\n LEFT JOIN \"lake\".\"customer_dim\" AS c_0\n  ON (CAST(base.\"customer_id\" AS HUGEINT))=(CAST(c_0.\"id\" AS HUGEINT))\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -310,8 +161,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e",
+          "tableSql": "SELECT \n   base.\"segment\" as \"segment\",\n   (COUNT(CASE WHEN base.\"home_region\"='west' THEN 1 END))+0 as \"west_n\"\nFROM \"lake\".\"customer_dim\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },

@@ -18,7 +18,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -203,7 +202,6 @@ source: s is base -> { select: * }
 for (const t of TYPES) {
    describe(`R4: a storage= table with a ${t.label} column builds and serves equal to live`, () => {
       let fixture: R4Fixture;
-      useMaterializationOn();
       beforeAll(async () => {
          fixture = await buildScenario({
             files: { "m.malloy": MODEL },
@@ -286,7 +284,6 @@ for (const t of TYPES) {
 describe("R4: a stored list or struct whose field live types as sql native is left out per query", () => {
    let fixture: R4Fixture;
    const blob = TYPES.find((t) => t.label === "BLOB") as ExoticType;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": MODEL },
@@ -331,7 +328,6 @@ describe("R4: a stored list or struct whose field live types as sql native is le
  */
 describe("R4: a stored struct holding a field live types as sql native is left out per query", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": MODEL },
@@ -381,7 +377,6 @@ describe("R4: a stored struct holding a field live types as sql native is left o
  */
 describe("R4: a #(materialize) storage= table with a UUID and a zoned timestamp", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
@@ -466,7 +461,6 @@ source: s is duckdb.table('ex') extend {
    "R4: a UUID reached through $label of a #(materialize) storage= table",
    ({ model }) => {
       let fixture: R4Fixture;
-      useMaterializationOn();
       beforeAll(async () => {
          fixture = await buildScenario({
             files: { "m.malloy": model },
@@ -505,7 +499,6 @@ source: s is duckdb.table('ex') extend {
 
 describe("R4: a storage= table whose every column is left out builds, and its source answers live", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {

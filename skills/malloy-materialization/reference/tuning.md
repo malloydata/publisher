@@ -76,7 +76,7 @@ Frame each recommendation with the evidence from Step 2 (the run IDs, timings, b
   malloy-pub materialize --environment <env> --package <pkg> --wait --timeout 900
   ```
 
-  (`--wait` gives up after 120 s by default and exits non-zero while the build continues; raise `--timeout` for a real build. A server in simulation, the default for a scaffolded workspace's `npm start`, answers 409 `SIMULATION_ACTIVE` instead: restart it with `--no-materialize-simulate` for a real build.)
+  (`--wait` gives up after 900 s by default and exits non-zero while the build continues; raise `--timeout` for a longer build. When the run settles it prints one line per materialized item, and exits 2 if an item it built is answered live for a reason that is not by design. A server started with `--materialize-simulate` answers 409 `SIMULATION_ACTIVE` instead: restart it without the flag for a real build.)
 
 - **Remove a materialized source:** delete the `#(materialize)` annotation, rebuild, delete the old runs, then drop the old table yourself:
 

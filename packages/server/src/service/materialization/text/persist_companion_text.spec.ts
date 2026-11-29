@@ -27,7 +27,6 @@ import { overlayKey } from "../../overlay_key";
 import { persistBlankedFiles } from "./persist_blanking";
 import {
    appendedAt,
-   authorLineOf,
    PERSIST_COMPANION_LINE_SHIFT,
    persistBuildSourceName,
    persistCompanionText,
@@ -93,7 +92,7 @@ source: b__persist is b
       ]);
    });
 
-   it("forwards every parameter, with its type and its default", () => {
+   it("forwards each parameter with no default by its type, and leaves a defaulted one to the source", () => {
       const out = persistCompanionText(
          "",
          [
@@ -102,19 +101,20 @@ source: b__persist is b
                notes: ["#@ persist"],
                parameters: [
                   { name: "p", type: "string" },
-                  { name: "n", type: "number", default: 3 },
-                  { name: "s", type: "string", default: "o'b" },
+                  { name: "d", type: "date" },
                ],
             },
+            { sourceName: "r", notes: ["#@ persist"], parameters: [] },
          ],
-         new Set(["q"]),
+         new Set(["q", "r"]),
       );
       expect(out.text).toContain(
-         "source: q__persist(p::string, n::number is 3, s::string is 'o\\'b') is q(p is p, n is n, s is s)",
+         "source: q__persist(p::string, d::date) is q(p is p, d is d)",
       );
+      expect(out.text).toContain("source: r__persist is r");
    });
 
-   it("refuses alone a source whose build name the file takes, whose chain holds a bad line, or whose default cannot be written", () => {
+   it("names a build source the file already takes by the next free suffix, and refuses alone a source whose chain holds a bad line", () => {
       const out = persistCompanionText(
          "",
          [
@@ -123,27 +123,25 @@ source: b__persist is b
             { sourceName: "x", notes: ["#@ persist"] },
             { sourceName: "y", notes: ["#@ persist\n#@ name=z"] },
             { sourceName: "w", notes: ["# doc", "#@ persist"] },
-            {
-               sourceName: "v",
-               notes: ["#@ persist"],
-               parameters: [{ name: "p", type: "date", default: "2024" }],
-            },
          ],
-         new Set(["ok", "x", "x__persist", "y", "w", "v"]),
+         new Set(["ok", "x", "x__persist", "x__persist_2", "y", "w"]),
       );
-      expect(out.appended.map((a) => a.sourceName)).toEqual(["ok"]);
-      expect(out.refused.map((r) => r.sourceName).sort()).toEqual([
-         "v",
-         "w",
-         "x",
-         "y",
+      expect(
+         out.appended.map((a) => [a.sourceName, a.buildSourceName]),
+      ).toEqual([
+         ["ok", "ok__persist"],
+         ["x", "x__persist_3"],
       ]);
+      expect(out.text).toContain("source: x__persist_3 is x");
+      expect(out.refused.map((r) => r.sourceName).sort()).toEqual(["w", "y"]);
    });
 
-   it("names its build sources and maps a line back across the flag", () => {
+   it("names its build sources and shifts the author's lines by the flag", () => {
       expect(persistBuildSourceName("s")).toBe("s__persist");
+      expect(persistBuildSourceName("s", new Set(["s__persist"]))).toBe(
+         "s__persist_2",
+      );
       expect(PERSIST_COMPANION_LINE_SHIFT).toBe(1);
-      expect(authorLineOf(5)).toBe(4);
    });
 });
 

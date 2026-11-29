@@ -13,7 +13,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import { buildScenario, disposeScenarios, type R4Fixture } from "./harness";
 
 const seedSql = [
@@ -40,7 +39,6 @@ source: k is duckdb.table('ev') -> { select: id, amt } extend {
 
 describe("the served copy hands the row-scope check the sources it reads from a table", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({ files: { "m.malloy": model }, seedSql });
    });

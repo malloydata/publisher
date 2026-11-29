@@ -29,6 +29,7 @@ import type { PackageAdmin } from "../service/environment_ports";
 import type { Environment } from "../service/environment";
 import type { Package } from "../service/package";
 import { formatPublishRejections } from "../service/publish_checks";
+import { refuseUnderSimulation } from "../service/simulation";
 import {
    type PackageDryRunOutcome,
    recordPackageDryRun,
@@ -523,7 +524,8 @@ export class PackageController {
     * `POST …/packages?dryRun=true`: what a publish of the tree at `location`
     * would answer, with nothing installed. A 200 is the package as it would
     * load, with the `location` it came from and, with versioning on, the
-    * `versionId` it would publish as. It carries no `latestVersion` or
+    * `versionId` it would publish as, and its build plan, serve verdicts
+    * and materialization summary. It carries no `latestVersion` or
     * `status`: those describe the package being served, which a dry run does
     * not change. Refused on a frozen server like a publish, since it still
     * downloads and loads the caller's content.
@@ -573,14 +575,23 @@ export class PackageController {
                describe: async (pkg, versionId) => {
                   // What a publish would build and serve (#7090): the
                   // verdicts, views checked, and the plan they come from.
-                  const serveVerdicts = await pkg.previewServeVerdicts();
+                  const mz = pkg.materialization();
+                  const serveVerdicts = await mz.previewServeVerdicts();
                   const buildPlan = pkg.getBuildPlan();
+                  // Each item as a publish would leave it, over the same
+                  // verdicts: the staged copy binds nothing, so none reads
+                  // as built or served from a table.
+                  const materializationSummary = mz.materializationSummary(
+                     undefined,
+                     serveVerdicts,
+                  );
                   return {
                      ...pkg.getPackageMetadata(),
                      location: bodyLocation,
                      ...(versionId !== undefined && { versionId }),
                      ...(buildPlan && { buildPlan }),
                      ...(serveVerdicts.length > 0 && { serveVerdicts }),
+                     ...(materializationSummary && { materializationSummary }),
                   };
                },
             },
@@ -607,6 +618,14 @@ export class PackageController {
          throw new BadRequestError("Package name is required");
       }
       const packageName = body.name;
+      // A manifest the request names would be bound (an install applies it
+      // under its lock, past the guard updatePackage applies), so it is
+      // refused before anything is downloaded. A reload re-applies the
+      // manifest the package already names, which binds nothing under
+      // simulation and so is not refused.
+      if (body.manifestLocation) {
+         refuseUnderSimulation("publishing a package with a manifestLocation");
+      }
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
          false,
@@ -814,6 +833,11 @@ export class PackageController {
       recordDeprecatedUsage("package_patch");
       if (this.environmentStore.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
+      }
+      // Before any field applies: a versioned package's description would
+      // otherwise be written ahead of the refused bind.
+      if (body.manifestLocation) {
+         refuseUnderSimulation("binding a package's manifest");
       }
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),

@@ -31,7 +31,6 @@ import {
    recordChainedStorageBuild,
    recordUpstreamReadUnchecked,
 } from "../../../materialization_metrics";
-import { getPersistStorageMode } from "../../../config";
 import { mergeQueryMetadata, type QueryMetadata } from "../../query_metadata";
 import {
    buildSQLOf,
@@ -91,6 +90,7 @@ import {
    type BigQueryBuildUnread,
    bigqueryUnreadMayRead,
 } from "../domain/collation";
+import { splitSourceID } from "../domain/table_plans";
 
 /**
  * The persisted sources `persistSource` reads, from the author's model
@@ -366,8 +366,7 @@ function renderBuildSQL(
    reach: ReturnType<typeof persistedReach>,
    moved: MovedUpstreams,
 ) {
-   const isStorageBuild =
-      instructionTier(instruction, getPersistStorageMode()) === "storage";
+   const isStorageBuild = instructionTier(instruction) === "storage";
    // Warehouse-executed build SQL cannot see a storage upstream's
    // DuckDB/DuckLake table, so storage upstreams are excluded from the build
    // manifest, and a render that reads one inlines it.
@@ -481,7 +480,7 @@ function renderBuildSQL(
    // declare by the author's source it stands for, read from the
    // companion's own name for it or its declared name.
    const presentedMiss = (sourceID: string, name?: string) => {
-      for (const n of [name, sourceID.split("@")[0]]) {
+      for (const n of [name, splitSourceID(sourceID)?.name ?? sourceID]) {
          if (n === undefined) continue;
          const presented = presentedSourceName(n, planFacts);
          if (presented !== n) return presented;

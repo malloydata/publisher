@@ -3,7 +3,6 @@
 
 import { describe, expect, it } from "bun:test";
 import {
-   getPersistStorageMode,
    getVersionPromotionMode,
    isPackageInlineFieldsEnabled,
    isVersioningEnabled,
@@ -76,30 +75,6 @@ describe("versionPromotion setting", () => {
       withSettings({ file: "{ not json" }, () =>
          expect(Settings.current().fileError?.message).toContain(
             "Failed to parse",
-         ),
-      );
-   });
-});
-
-// PERSIST_STORAGE_MODE: blank is off, case is ignored, and a typo throws.
-describe("PERSIST_STORAGE_MODE", () => {
-   it("defaults to off when unset or blank", () => {
-      withSettings({}, () => expect(getPersistStorageMode()).toBe("off"));
-      withSettings({ env: { PERSIST_STORAGE_MODE: "  " } }, () =>
-         expect(getPersistStorageMode()).toBe("off"),
-      );
-   });
-
-   it("ignores case and surrounding space", () => {
-      withSettings({ env: { PERSIST_STORAGE_MODE: " Write-Only " } }, () =>
-         expect(getPersistStorageMode()).toBe("write-only"),
-      );
-   });
-
-   it("refuses a value outside the set", () => {
-      withSettings({ env: { PERSIST_STORAGE_MODE: "read-only" } }, () =>
-         expect(() => getPersistStorageMode()).toThrow(
-            'persist.storageMode from PERSIST_STORAGE_MODE: expected one of "off", "write-only" or "on", got "read-only"',
          ),
       );
    });

@@ -71,150 +71,6 @@
             "outcome": "skipped",
             "reason": "CROSS_CONNECTION",
             "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "region"
-          ],
-          "measures": [
-            "lines.qty_total"
-          ],
-          "sourceName": "orders"
-        },
-        "servedBy": {
-          "kind": "live"
-        },
-        "warnings": []
-      },
-      "query": "the rollup through the join",
-      "servedBy": "live",
-      "servedFrom": null,
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "n"
-          },
-          {
-            "classifications": [],
-            "path": "region"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "region"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "b915fc8915a88324",
-          "kind": "reduce",
-          "measures": [
-            "n"
-          ],
-          "source": "orders",
-          "stages": 1
-        },
-        "source": "orders"
-      },
-      "equalToLive": true,
-      "malloy": "run: orders -> { group_by: region; aggregate: n }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "materialize",
-            "outcome": "used",
-            "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "region"
-          ],
-          "measures": [
-            "n"
-          ],
-          "sourceName": "orders"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "materialize",
-          "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb",
-          "tier": "storage",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "the materialized source alone",
-      "servedBy": "materialized",
-      "servedFrom": "storage",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "lines.qty_total"
-          },
-          {
-            "classifications": [],
-            "path": "region"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "region"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "b77e45aa10a0092b",
-          "kind": "reduce",
-          "measures": [
-            "lines.qty_total"
-          ],
-          "source": "orders",
-          "stages": 1
-        },
-        "source": "orders"
-      },
-      "equalToLive": true,
-      "malloy": "run: orders -> { group_by: region; aggregate: lines.qty_total }",
-      "path": {
-        "considered": [
-          {
-            "detail": "The query uses the join `lines` of `orders` (connection 'duckdb' into storage destination 'lake'), whose joined source is on another connection than the storage destination its table is read from, so it is answered live.",
-            "kind": "materialized",
-            "origin": "materialize",
-            "outcome": "skipped",
-            "reason": "CROSS_CONNECTION",
-            "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb"
           },
           {
             "detail": "the query source's primary key `id` was not checked unique and never NULL when the rollup of `lines` was built, so a row of it could be read once per row that shares it",
@@ -307,8 +163,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COUNT(1) as \"n\"\nFROM \"lake\".\"pkg__m__orders__p87fe6fff\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },

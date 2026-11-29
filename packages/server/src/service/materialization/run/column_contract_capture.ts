@@ -5,11 +5,11 @@
  * A built table's column contract (`ManifestEntry.contract`,
  * `domain/column_contract.ts`), captured once its build wrote it.
  *
- * The stored side is read by the bind's own reads (`readTableColumns`,
- * `readTableCollations`), over the table the build just wrote, through the
- * engine that holds it: the warehouse connection for a database table, a
- * destination session for a `storage=` one. A table straight out of a
- * build therefore reads, at its next bind, as its contract recorded it.
+ * The stored side is read by the bind's own reads (`readOneTable`: its
+ * columns, then its collations), over the table the build just wrote,
+ * through the engine that holds it: the warehouse connection for a database
+ * table, a destination session for a `storage=` one. A table straight out
+ * of a build therefore reads, at its next bind, as its contract recorded it.
  *
  * The live side, for a `storage=` table only: how its source's strings
  * compare where live reads them. Read from the build's own warehouse SQL
@@ -39,9 +39,14 @@ import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
 import type { Tier } from "../domain/vocabulary";
 import { recordContractCapture } from "../../../materialization_metrics";
 import { isStringNativeType } from "../stored_column_types";
-import { readTableCollations, readTableColumns } from "./database_column_read";
+import { readOneTable } from "./database_column_read";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
-import { liveCollationReads, readsCollations } from "./warehouse_sql";
+import {
+   builtCollationIdentityReads,
+   describedNativeTypeReads,
+   liveCollationReads,
+   readsCollations,
+} from "./warehouse_sql";
 import { ContractCaptureFailedError } from "../../../errors";
 
 type ReadConnection = Pick<Connection, "runSQL" | "dialectName">;
@@ -81,26 +86,15 @@ async function storedFacts(
    | { stored: Parameters<typeof deriveContract>[0]["stored"] }
    | { failed: string }
 > {
-   const one = [{ key: "t", connectionName: "c", tableName }];
-   const open = async () => connection;
-   // One after the other: one connection runs one statement at a time.
-   const columns = await readTableColumns({
-      tables: one,
-      connection: open,
-      ...(asDescribed ? { asDescribed } : {}),
-   });
-   const collations = await readTableCollations({
-      tables: one,
-      connection: open,
-   });
-   const read = columns.get("t");
-   if (!read || "unread" in read) {
-      return {
-         failed: `its columns did not read: ${read?.unread ?? "not_read"}`,
-      };
+   const { columns: read, collations: tableCollations } = await readOneTable(
+      connection,
+      tableName,
+      asDescribed,
+   );
+   if ("unread" in read) {
+      return { failed: `its columns did not read: ${read.unread}` };
    }
    const dialect = connection.dialectName;
-   const tableCollations = collations.get("t");
    if (!tableCollations && readsCollations(dialect)) {
       return { failed: "its column collations did not read" };
    }
@@ -346,6 +340,62 @@ export function liveCollationsOf(
       }
       return liveCollations(connection, sql, columns, failsEveryRetry);
    };
+}
+
+/**
+ * The native type of each of `columns` of `sql`, read without running it
+ * (`describedNativeTypeReads`): what a simulated table's columns hold.
+ * Undefined when the dialect's are not read this way; throws when the read
+ * fails, for the caller to note.
+ */
+export async function describedNativeTypes(
+   connection: ReadConnection,
+   sql: string,
+   columns: readonly string[],
+   abortSignal?: AbortSignal,
+): Promise<Map<string, string> | undefined> {
+   const read = describedNativeTypeReads(connection.dialectName, sql, columns);
+   if (!read) return undefined;
+   const result = await runAsInternalStatement(read.statement, () =>
+      connection.runSQL(read.statement, {
+         rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
+         ...(abortSignal ? { abortSignal } : {}),
+      }),
+   );
+   return read.typesOf(result.rows as Record<string, unknown>[]);
+}
+
+/**
+ * The collation identity each of `columns` of `sql` would hold in a
+ * database table built from it (`builtCollationIdentityReads`), read without
+ * running it: what a simulated database table's contract and its bind read
+ * name its strings by. Undefined when the dialect's are not read this way;
+ * throws when the read fails, for the caller to note.
+ */
+export async function builtCollationIdentities(
+   connection: ReadConnection,
+   sql: string,
+   columns: readonly string[],
+   abortSignal?: AbortSignal,
+): Promise<Map<string, string | null> | undefined> {
+   const read = builtCollationIdentityReads(
+      connection.dialectName,
+      sql,
+      columns,
+   );
+   if (!read) return undefined;
+   const result = await runAsInternalStatement(read.statement, () =>
+      connection.runSQL(read.statement, {
+         rowLimit: 1,
+         ...(abortSignal ? { abortSignal } : {}),
+      }),
+   );
+   const row = result.rows[0] as { row?: unknown } | undefined;
+   const value =
+      row && typeof row.row === "object" && row.row !== null
+         ? (row.row as Record<string, unknown>)
+         : (row as Record<string, unknown> | undefined);
+   return read.identities(value);
 }
 
 /**

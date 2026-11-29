@@ -2,44 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * What the rollup planners read off a rollup's base source: whether it joins
- * anything with a fan-out join, and the container its database `name=` lends
- * its rollups. Shared by both rollup readers (`#(rollup)` and
- * `#@ preaggregate`).
+ * What the rollup planner reads off a rollup's base source: the container its
+ * database `name=` lends its rollups, under either spelling (`#(rollup)` and
+ * its synonym `#@ preaggregate`).
  *
  * Pure: takes compiled IR, returns facts, touches no I/O.
  */
 
-import { Annotations, isJoined } from "@malloydata/malloy";
+import { Annotations } from "@malloydata/malloy";
 import { placementOf, readRouteIfAny } from "./declaration";
 import { nameContainer } from "./rollup_container";
-
-/** The shape of a compiled field this module reads. */
-interface JoinLike {
-   join?: string;
-}
-
-/**
- * A join that can multiply rows: `join_many`, `join_cross`, and a repeated record,
- * which the IR also spells `join: "many"`. A `join_one` is excluded because it
- * cannot duplicate a row, which is the whole basis of the restriction.
- *
- * Malloy does not *enforce* the declared cardinality — a `join_one` on a
- * non-unique key really does fan out at the warehouse — so this trusts the model
- * exactly as far as Malloy's own symmetric-aggregate machinery already does.
- */
-export function isFanoutJoin(f: JoinLike): boolean {
-   return isJoined(f as never) && f.join !== "one";
-}
-
-/**
- * Whether a source joins anything with a fan-out join, the case in which its
- * `#@ preaggregate` rollups are refused alone (`base_source_has_fanout_join`):
- * the planners skip them, so nothing is built and the measures answer live.
- */
-export function hasFanoutJoin(source: { fields?: unknown[] }): boolean {
-   return (source.fields ?? []).some((f) => isFanoutJoin(f as JoinLike));
-}
 
 /**
  * The container a rollup inherits from its base's database `name=`: its
@@ -48,9 +20,8 @@ export function hasFanoutJoin(source: { fields?: unknown[] }): boolean {
  * is none to inherit. A rollup of a table belongs beside it, `#(rollup)`
  * and `#@ preaggregate` alike.
  *
- * Read from annotations because synthesis runs before a build plan exists.
- * Unreadable annotations are treated as absent, as in
- * `readPreaggregateAnnotation`.
+ * Read from annotations because the rollup leg runs before a build plan
+ * exists. Unreadable annotations are treated as absent.
  *
  * **A `storage=` base lends nothing — not its destination, and not a container.**
  *

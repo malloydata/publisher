@@ -10,3 +10,20 @@
 -- build SQL:
 SELECT region, CAST(amount AS DOUBLE) AS amount
   FROM read_csv('data/orders.csv', header=true, all_varchar=true)
+
+-- generated files
+
+-- ==== <pkg>/m.malloy
+##! experimental.persistence
+##! experimental { persistence }
+
+                            
+source: raw_direct is duckdb.sql("""
+  SELECT region, CAST(amount AS DOUBLE) AS amount
+  FROM read_csv('data/orders.csv', header=true, all_varchar=true)
+""") extend {
+  measure: total is amount.sum()
+}
+
+#@ persist name="raw_direct"
+source: raw_direct__persist is raw_direct

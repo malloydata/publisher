@@ -5,7 +5,8 @@
  * The package facade's public surface, listed: every public method and
  * getter of `PackageMaterialization`. A name added here is a new door into
  * the module, so it is a reviewed change; a name the class no longer has
- * fails until it is deleted from the list, so the surface only shrinks.
+ * fails until it is deleted from the list. It does not stop the list
+ * growing.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -55,9 +56,11 @@ function publicMembersOf(file: string, className: string): string[] {
 const FACADE_SURFACE = [
    "annotationFindingWarnings",
    "applyLoadBuildPlan",
+   "applySimulation",
    "asOfBuildWarnings",
    "bind",
    "bindCompiled",
+   "gateJoinFreshnessWarnings",
    "incompatibleTables",
    "holdCarriedToContracts",
    "bindingState",
@@ -76,7 +79,6 @@ const FACADE_SURFACE = [
    "forgetKeyUniqueness",
    "formatInvalidAnnotations",
    "formatInvalidPersistencePolicy",
-   "formatInvalidPreaggregatePolicy",
    "getBuildManifestEntries",
    "getBuildPlan",
    "getFreshBuildManifest",
@@ -99,7 +101,9 @@ const FACADE_SURFACE = [
    "markHostOwned",
    "markManifestBindFailed",
    "markManifestBound",
+   "markManifestSkippedUnderSimulation",
    "markServingLive",
+   "markSimulated",
    "materializationDigest",
    "materializationMode",
    "materializationSummary",
@@ -108,7 +112,6 @@ const FACADE_SURFACE = [
    "noteIncrementalCheck",
    "noteRunOutcome",
    "persistRefusalWarnings",
-   "persistenceCollisionRefusals",
    "persistenceCollisionWarnings",
    "persistencePolicyWarnings",
    "plan",
@@ -123,14 +126,16 @@ const FACADE_SURFACE = [
    "repeatedJoinOneKeyWarnings",
    "reportIncompatible",
    "serveVerdicts",
+   "servingSummary",
    "servedCopyWarnings",
    "setDeploymentFacts",
    "setKeptTables",
    "setServeDestinationConfig",
    "setServeDestinationSchema",
    "setUnprovenGenerations",
+   "simulatedBuild",
+   "simulationManifestWarnings",
    "snapshot",
-   "storageWarnings",
    "storedColumnTypeWarnings",
    "unprovenGenerationWarnings",
    "upstreamStringCapability",

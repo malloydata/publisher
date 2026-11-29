@@ -6,7 +6,11 @@ import { components } from "../api";
 import { BadRequestError } from "../errors";
 import { logger } from "../logger";
 import { CONNECTION_DIALECTS } from "./dialects";
-import type { Introspector } from "./dialects/types";
+import type {
+   ApiTableStats,
+   ForwardedCollations,
+   Introspector,
+} from "./dialects/types";
 import {
    assertSafeSqlIdentifier,
    columnsOfSchema,
@@ -387,6 +391,33 @@ export async function listTablesForSchema(
    return connection.type === "bigquery" || connection.type === "publisher"
       ? tables
       : withRecordMembers(tables, malloyConnection);
+}
+
+/**
+ * A table's stats from the server a connection forwards to (the `publisher`
+ * type), or undefined for a direct connection, which Publisher's own catalog
+ * reads answer.
+ */
+export async function forwardedTableStats(
+   connection: ApiConnection,
+   schemaName: string,
+   tablePath: string,
+): Promise<ApiTableStats | undefined> {
+   const forward = introspectorFor(connection).tableStats;
+   return forward ? forward(connection, schemaName, tablePath) : undefined;
+}
+
+/**
+ * A table's columns with their collations from the server a connection
+ * forwards to, or undefined for a direct connection.
+ */
+export async function forwardedTableCollations(
+   connection: ApiConnection,
+   schemaName: string,
+   tablePath: string,
+): Promise<ForwardedCollations | undefined> {
+   const forward = introspectorFor(connection).tableCollations;
+   return forward ? forward(connection, schemaName, tablePath) : undefined;
 }
 
 const AZURE_SUPPORTED_SCHEMES = ["https://", "http://", "abfss://", "az://"];

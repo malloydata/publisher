@@ -1,6 +1,9 @@
 # Materialization developer experience (design)
 
-Status: decided 2026-11-28, not implemented; choices in [Decisions](#decisions-decided-2026-11-28).
+Status: decided 2026-11-28; choices in [Decisions](#decisions-decided-2026-11-28). Step 2's guard
+(part 7) and its core over direct connections (parts 1 to 6) are implemented; predicting a host
+through a `publisher` proxy and its DuckLake lake, and Steps 1, 3 and 4, are not. What works is in
+[materialization.md](materialization.md#simulated-materialization).
 One question is open: the database tier on a DuckLake branch. Phases and dependencies only, no
 estimates. Examples
 follow the authoring rule (#2065): `#(materialize)` for sources, `#@ persist` only for named queries
@@ -464,28 +467,36 @@ annotations approved as a set, and any shape change individually with its diff; 
     restart with `--no-materialize-simulate` for a real local build;
   - one line on the `#@ preaggregate` synonym (#2069): it is read as `#(rollup)` and warns, so write
     `#(rollup)`.
-- `reference/chaining.md`: the named-base rule (below), the remedy for a string read the planner
-  cannot trace. A queued fix has `chainedStringReads` (`mat/plan/build_plan.ts`) follow a field an
-  inline extend declares through its expression to the named upstream's columns (the build side of
-  #2073's `stringPaths` fix); after it, the rule and its shape-change approval cover only reads still
-  untraced.
+- `reference/chaining.md`: the named-base rule (below). The fix has landed: `chainedStringReads`
+  (`mat/plan/build_plan.ts`, through `chainBuildBaseOf` in `mat/serve/result_reads.ts`) follows a
+  field an inline extend declares through its expression to the named upstream's columns (the build
+  side of #2073's `stringPaths` fix), so the rule and its shape-change approval now cover only reads
+  still untraced, and the named-base remedy only an unnamed or ambiguous base.
 - `reference/storage.md`: collation as the destination's byte-exact compare, and what it means for an
   upstream's string columns.
 - One-line pointers in `malloy-model`, `malloy-modeling` and `malloy-source-unreachable` (a slow source
   is not unreachable; tell "Access denied" from `INHERITED_FILTER_UNVERIFIED`, #2070).
 
 **The named-base rule.** The destination compares strings byte for byte. Publisher checks that each
-string the downstream groups, orders or filters compares there as it does live, and today can follow it
-only to a named stored upstream:
+string the downstream groups, orders or filters compares there as it does live, following it to a
+stored upstream's column through a named base, or through the fields an inline extend of a stored
+base declares, and judges it only by the names the upstream's table holds its column under. A read
+it cannot follow there is refused. A named base is the remedy only for a query over an unnamed query
+or over a base more than one source declares. A string read through a join to a source not
+stored in the downstream's destination needs the join pointed at a source stored there. Raw SQL (a `sql_` function, a `name!(…)` call) is
+never built over a stored table, named base or not. The shapes below are the ones
+`stacked_storage_inline_extend_collation.component.spec.ts` builds against Postgres: a `#@ persist`
+downstream over a `#@ persist` base. A `#(materialize)` downstream over an extend of a
+`#(materialize)` base is built from the warehouse instead, unstacked, so the rule does not reach it.
 
 ```malloy
 // Builds: the downstream reads a NAMED stored base.
-#(materialize) storage="lake"
-source: orders_base is warehouse.table('sales.orders') extend {
+#@ persist storage="lake"
+source: orders_base is warehouse.table('sales.orders') -> { select: * } extend {
   dimension: region_name is upper(region)
 }
 
-#(materialize) storage="lake"
+#@ persist storage="lake"
 source: orders_by_region is orders_base -> {
   group_by: region_name
   aggregate: order_count is count()
@@ -493,9 +504,18 @@ source: orders_by_region is orders_base -> {
 ```
 
 ```malloy
-// Refused today: the same downstream over an inline extend of the stored base.
-#(materialize) storage="lake"
+// Builds too: `r` is followed to orders_base.region_name, so to `region`.
+#@ persist storage="lake"
 source: orders_by_region is (orders_base extend { dimension: r is lower(region_name) }) -> {
+  group_by: r
+  aggregate: order_count is count()
+}
+```
+
+```malloy
+// Refused, and answered live: `r` is raw SQL, which no chained build carries, named base or not.
+#@ persist storage="lake"
+source: orders_by_region is (orders_base extend { dimension: r is sql_string("lower(${region_name})") }) -> {
   group_by: r
   aggregate: order_count is count()
 }

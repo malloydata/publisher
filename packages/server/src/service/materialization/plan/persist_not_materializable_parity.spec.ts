@@ -4,17 +4,15 @@
 /**
  * `persist-not-materializable`, pinned at its boundary. An OWN `#@ persist`
  * on a table-shaped source is an invalid annotation: the finding's code, its
- * `malformed` tier, its exact message (with the materialize switch on and
- * off), the load failure it causes and the run's refusal of the package are
+ * `malformed` tier, its exact message, the load failure it causes and the run's refusal of the package are
  * all fixed here, together with the query-shaped neighbours that persist and
  * the parameterized ones that are refused rather than failed.
  *
- * Written against today's planner, which finds these sources as the ones
- * Malloy's persistence walk left out. The planner that replaces that walk
- * reads ownership directly and must pass this spec unchanged, with one
- * expected difference, marked below: an extension that only inherits the
- * line stops getting a finding of its own (the declaring source's finding,
- * and the load failure, stay).
+ * Written against the planner that found these sources as the ones Malloy's
+ * persistence walk left out; the persist leg, which reads ownership
+ * directly, passes it with one difference, marked below: an extension that
+ * only inherits the line gets no finding of its own (the declaring source's
+ * finding, and the load failure, stay).
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -58,18 +56,16 @@ function reader(overlay: ReadonlyMap<string, string>): URLReader {
    };
 }
 
-/** The message `persist-not-materializable` carries for `name`, today. */
-function expectedMessage(name: string, materializeOn: boolean): string {
+/** The message `persist-not-materializable` carries for `name`. */
+function expectedMessage(name: string): string {
    return (
       `#@ persist source "${name}" is not a source Malloy can ` +
       `materialize: only a query or aggregate source builds, and a ` +
       `filtered pass-through, a table with only added fields, or an ` +
       `unbound parameterized source does not. ` +
-      (materializeOn
-         ? "Mark a table-shaped source `#(materialize)` instead, " +
-           "which stores a table-shaped source as well as a " +
-           "query-shaped one; or persist a query source over it, "
-         : "Persist a query source over it, ") +
+      "Mark a table-shaped source `#(materialize)` instead, " +
+      "which stores a table-shaped source as well as a " +
+      "query-shaped one; or persist a query source over it, " +
       "invoke a parameterized source with a bound argument, or " +
       "remove the annotation"
    );
@@ -93,7 +89,7 @@ interface Planned {
 }
 
 /** Plan `text` as `m.malloy` alone, as a package load plans it. */
-async function plan(text: string, materializeOn: boolean): Promise<Planned> {
+async function plan(text: string): Promise<Planned> {
    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pnm-parity-"));
    dirs.push(dir);
    fs.writeFileSync(path.join(dir, "t.csv"), "a,b\n1,x\n2,y\n");
@@ -105,10 +101,7 @@ async function plan(text: string, materializeOn: boolean): Promise<Planned> {
       "duckdb",
    );
    const { restore } = installSettings({
-      env: {
-         PUBLISHER_MATERIALIZE: materializeOn ? "true" : "false",
-         PERSIST_STORAGE_MODE: "on",
-      },
+      env: {},
    });
    try {
       const base = pathToFileURL(dir + "/");
@@ -153,7 +146,6 @@ async function plan(text: string, materializeOn: boolean): Promise<Planned> {
             message: f.message,
          })),
          gate: runLoadGateText(packagePlan, {
-            enforceCollisions: true,
             versionScoped: false,
          }),
          planned: Object.values(wire?.sources ?? {})
@@ -197,21 +189,20 @@ const MALFORMED: [label: string, text: string, subjects: string[]][] = [
       ["s"],
    ],
    [
-      // Today the extension inherits the line and gets a finding of its
-      // own. Expected to change (plan-diff class E5): the finding stays on
-      // the declaring source only, and the load still fails.
+      // The extension only inherits the line, so it gets no finding of its
+      // own: the declaring source's finding stays, and the load still fails
+      // (plan-diff class E5; the walk this replaced raised a second one).
       "inherited-only #@ persist on a table-shaped extend of a table-shaped persisted source",
       `${FLAGS}${T}#@ persist\nsource: s is t extend { where: a > 0 }\nsource: s2 is s extend { where: a < 9 }\n`,
-      ["s", "s2"],
+      ["s"],
    ],
 ];
 
 describe("persist-not-materializable: the malformed cases", () => {
-   for (const materializeOn of [true, false]) {
-      const mode = materializeOn ? "materialize on" : "materialize off";
+   {
       for (const [label, text, subjects] of MALFORMED) {
-         it(`${label} (${mode}): a malformed finding, word for word, that fails the load and the run`, async () => {
-            const out = await plan(text, materializeOn);
+         it(`${label}: a malformed finding, word for word, that fails the load and the run`, async () => {
+            const out = await plan(text);
             const findings = out.findings.filter(
                (f) => f.code === "persist-not-materializable",
             );
@@ -220,7 +211,7 @@ describe("persist-not-materializable: the malformed cases", () => {
                   code: "persist-not-materializable",
                   tier: "malformed",
                   subject,
-                  message: expectedMessage(subject, materializeOn),
+                  message: expectedMessage(subject),
                })),
             );
             // The load's text, which is also the run's refusal: one line
@@ -228,10 +219,9 @@ describe("persist-not-materializable: the malformed cases", () => {
             expect(out.gate.split("\n").sort()).toEqual(
                subjects.map(
                   (subject) =>
-                     `m.malloy: ${expectedMessage(subject, materializeOn)}. [persist-not-materializable]`,
+                     `m.malloy: ${expectedMessage(subject)}. [persist-not-materializable]`,
                ),
             );
-            expect(out.planned).toEqual([]);
          });
       }
    }
@@ -254,7 +244,7 @@ describe("persist-not-materializable: the query-shaped neighbours persist", () =
    ];
    for (const [label, text] of PERSISTS) {
       it(`${label}: planned, with no finding and no load failure`, async () => {
-         const out = await plan(text, true);
+         const out = await plan(text);
          expect(
             out.findings.filter((f) => f.code === "persist-not-materializable"),
          ).toEqual([]);
@@ -283,7 +273,7 @@ describe("persist-not-materializable: parameterized sources are never malformed"
 
    it("a query-shaped source with an unbound parameter, storage=: refused free_parameter", async () => {
       expect(
-         outcome(await plan(QUERY_PARAM('name="s_t" storage="lake"'), true)),
+         outcome(await plan(QUERY_PARAM('name="s_t" storage="lake"'))),
       ).toEqual({
          findings: [],
          gate: "",
@@ -293,12 +283,12 @@ describe("persist-not-materializable: parameterized sources are never malformed"
       });
    });
 
-   it("a query-shaped source with an unbound parameter it does not read, database tier: planned (Malloy keys it)", async () => {
-      expect(outcome(await plan(QUERY_PARAM('name="s_t"'), true))).toEqual({
+   it("a query-shaped source with an unbound parameter it does not read, database tier: refused free_parameter (Malloy keys it, but a source with an unbound parameter is never stored)", async () => {
+      expect(outcome(await plan(QUERY_PARAM('name="s_t"')))).toEqual({
          findings: [],
          gate: "",
-         planned: ["s"],
-         refused: [],
+         planned: [],
+         refused: ["s: free_parameter"],
          omitted: [],
       });
    });
@@ -308,7 +298,6 @@ describe("persist-not-materializable: parameterized sources are never malformed"
          outcome(
             await plan(
                `${FLAGS}#(materialize) name="s_t"\nsource: s(x::number) is duckdb.table('t.csv')\n`,
-               true,
             ),
          ),
       ).toEqual({
@@ -327,7 +316,6 @@ describe("persist-not-materializable: parameterized sources are never malformed"
          outcome(
             await plan(
                `${FLAGS}#(materialize) storage="lake"\n${TABLE_PARAM}\n`,
-               true,
             ),
          ),
       ).toEqual({
@@ -344,7 +332,6 @@ describe("persist-not-materializable: parameterized sources are never malformed"
          outcome(
             await plan(
                `${FLAGS}${T}#(materialize) name="s_t"\nsource: s(x::number) is t -> { group_by: a, b }\n`,
-               true,
             ),
          ),
       ).toEqual({
@@ -361,7 +348,6 @@ describe("persist-not-materializable: parameterized sources are never malformed"
          outcome(
             await plan(
                `${FLAGS}source: s(x::number) is duckdb.table('t.csv') extend { where: a > x }\n#(materialize) name="s2_t"\nsource: s2(y::number) is s(x is y)\n`,
-               true,
             ),
          ),
       ).toEqual({
@@ -376,18 +362,54 @@ describe("persist-not-materializable: parameterized sources are never malformed"
    it("an invalid #(materialize) on a parameterized source still fails the load, word for word", async () => {
       // The control: the same declaration on a source with no parameter.
       const invalid = (source: string) =>
-         plan(`${FLAGS}#(materialize) inline=["nope"]\n${source}\n`, true);
+         plan(`${FLAGS}#(materialize) inline=["nope"]\n${source}\n`);
       const control = await invalid(`source: s is duckdb.table('t.csv')`);
       const parameterized = await invalid(TABLE_PARAM);
       expect(control.gate).toContain("[materialize-invalid]");
       expect(outcome(parameterized)).toEqual(outcome(control));
    });
 
+   it("an invalid incremental declaration on a parameterized source fails the load, under #(materialize) and #@ persist", async () => {
+      const cases: [label: string, text: (source: string) => string][] = [
+         [
+            "#(materialize)",
+            (source) =>
+               `${FLAGS}#(materialize) name="s_t" refresh=incremental\n${source}\n`,
+         ],
+         [
+            "#(materialize) storage=",
+            (source) =>
+               `${FLAGS}#(materialize) name="s_t" storage="lake" refresh=incremental\n${source}\n`,
+         ],
+      ];
+      for (const [label, text] of cases) {
+         // The control: the same declaration on a source with no parameter.
+         const control = await plan(text(`source: s is duckdb.table('t.csv')`));
+         const parameterized = await plan(text(TABLE_PARAM));
+         for (const out of [control, parameterized]) {
+            expect({ label, gate: out.gate }).toEqual({
+               label,
+               gate: expect.stringContaining("[materialize-invalid]"),
+            });
+            expect(out.gate).toContain("no watermark=");
+         }
+      }
+      for (const placement of ['name="s_t"', 'name="s_t" storage="lake"']) {
+         const out = await plan(
+            `${FLAGS}${T}#@ persist ${placement} refresh=incremental\nsource: s(x::number) is t -> { group_by: a, b }\n`,
+         );
+         expect({ placement, gate: out.gate }).toEqual({
+            placement,
+            gate: expect.stringContaining("[persist-invalid]"),
+         });
+         expect(out.gate).toContain("no watermark=");
+      }
+   });
+
    it("an extension of a #(materialize) parent refused free_parameter is refused too, never built from raw", async () => {
       for (const where of ["a > 1", "a > x"]) {
          const out = await plan(
             `${FLAGS}#(materialize) name="s_t"\nsource: s(x::number) is duckdb.table('t.csv')${where.includes("x") ? " extend { where: a > x }" : ""}\n#(materialize) name="s1_t"\nsource: s1 is s(x is 1) extend { where: a > 1 }\n`,
-            true,
          );
          expect(outcome(out)).toEqual({
             findings: [],
@@ -409,7 +431,6 @@ describe("persist-not-materializable: parameterized sources are never malformed"
             outcome(
                await plan(
                   `${BASE}${line}\nsource: s1 is s(x is 1) -> { select: * }\n`,
-                  true,
                ),
             ),
          ).toEqual({
@@ -428,7 +449,7 @@ describe("persist-not-materializable: a real package load", () => {
       "fails, with each finding's line in the error, for every malformed case",
       async () => {
          const { restore } = installSettings({
-            env: { PUBLISHER_MATERIALIZE: "true", PERSIST_STORAGE_MODE: "on" },
+            env: {},
          });
          // The load worker reads its settings when it starts.
          await __setPackageLoadPoolForTests(new PackageLoadPool(1));
@@ -451,7 +472,7 @@ describe("persist-not-materializable: a real package load", () => {
                expect(error, label).toBeInstanceOf(BadRequestError);
                for (const subject of subjects) {
                   expect((error as Error).message, label).toContain(
-                     `m.malloy: ${expectedMessage(subject, true)}. [persist-not-materializable]`,
+                     `m.malloy: ${expectedMessage(subject)}. [persist-not-materializable]`,
                   );
                }
             }

@@ -14,7 +14,7 @@ import { resetMaterializationTelemetryForTesting } from "../../../src/materializ
 let restoreSettings: () => void;
 beforeAll(() => {
    restoreSettings = installSettings({
-      env: { PERSIST_STORAGE_MODE: "on" },
+      env: {},
    }).restore;
 });
 afterAll(async () => {
@@ -62,6 +62,8 @@ source: daily is orders -> {
          tier: "storage",
          tableId: daily,
          via: "served_copy",
+         measuredOn: "table",
+         tableSql: expect.stringContaining("r4_daily_0"),
       });
       expect(path?.considered).toEqual([
          {

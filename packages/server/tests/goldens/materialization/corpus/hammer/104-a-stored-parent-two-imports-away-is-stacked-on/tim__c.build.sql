@@ -74,3 +74,71 @@ FROM __stage1 as base
 SELECT 
    COALESCE(SUM(base."weekly_total"),0) as "grand_total"
 FROM built.weekly as base
+
+-- generated files
+
+-- ==== <hammer>/tim/a.malloy (text 1 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.tim_orders')
+
+                                        
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+}
+
+#@ persist name="tim_daily" storage=lake
+source: daily__persist is daily
+
+-- ==== <hammer>/tim/a.malloy (text 2 of 2)
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.tim_orders')
+
+                                        
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+}
+
+-- ==== <hammer>/tim/b.malloy (text 1 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+import "a.malloy"
+
+                                         
+source: weekly is daily -> {
+  group_by: order_date
+  aggregate: weekly_total is total_amount.sum()
+}
+
+#@ persist name="tim_weekly" storage=lake
+source: weekly__persist is weekly
+
+-- ==== <hammer>/tim/b.malloy (text 2 of 2)
+##! experimental.persistence
+
+import "a.malloy"
+
+                                         
+source: weekly is daily -> {
+  group_by: order_date
+  aggregate: weekly_total is total_amount.sum()
+}
+
+-- ==== <hammer>/tim/c.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+import "b.malloy"
+
+                                          
+source: monthly is weekly -> {
+  aggregate: grand_total is weekly_total.sum()
+}
+
+#@ persist name="tim_monthly" storage=lake
+source: monthly__persist is monthly

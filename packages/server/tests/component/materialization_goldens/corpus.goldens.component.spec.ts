@@ -42,7 +42,6 @@ import {
    materializes,
    releasingEach,
 } from "../../../src/test_helpers/persist_corpus";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    addressesOf,
    GeneratedFiles,
@@ -123,7 +122,6 @@ async function planModel(model: CorpusModel, root: string): Promise<Planned> {
          // stand-in cannot honour (incremental_policy's rule 6), say. The
          // compiled internals below still show what it would have planned.
          ...refusedAloneOf(compiled, outcome),
-         droppedPersistSources: outcome.droppedPersistSources,
          rollupsKeepingGates: outcome.rollupsKeepingGates,
          internal: internalPlans(compiled),
       }),
@@ -147,7 +145,6 @@ const claimed = new Set<string>();
 const planned = new Map<string, Planned>();
 let root: string;
 
-useMaterializationOn();
 beforeAll(async () => {
    root = fs.mkdtempSync(path.join(os.tmpdir(), "mat-goldens-corpus-"));
    const { models } = await hammerModels(materializes);

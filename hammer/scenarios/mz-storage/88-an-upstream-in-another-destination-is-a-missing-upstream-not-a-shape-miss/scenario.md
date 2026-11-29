@@ -26,8 +26,6 @@ A second, isolated destination for `rollup`.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.cxd_orders
 
 | order_id:int | order_date:date | amount:num |

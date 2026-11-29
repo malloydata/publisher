@@ -344,9 +344,20 @@ interface AccessPath {
       tier?: "database" | "storage";
       tableId?: string;
       via?: "served_copy";
+      /**
+       * How that table came to be: `simulated` for a table simulated
+       * materialization predicted, never built, whose rows came from live.
+       * Such an answer is never a stored hit.
+       */
+      mode?: string;
+      /** What the answer was measured on: `table`, or `live`. */
+      measuredOn?: "table" | "live";
    };
    considered: AccessPathCandidate[];
 }
+
+/** The modes a path report's `mode` names; anything else is dropped. */
+const MODES = new Set(["simulated", "local", "draft", "published"]);
 
 /** The mechanisms a path report's `origin` names; anything else is dropped. */
 const ORIGINS = new Set(["persist", "materialize", "view", "query", "rollup"]);
@@ -360,7 +371,7 @@ const ORIGINS = new Set(["persist", "materialize", "view", "query", "rollup"]);
  * common case in a package with nothing materialized: that copy would say no
  * more than `servedFrom` and would add bytes to every record.
  */
-/** The shape of a verdict code the record keeps (`storage_mode`, `unreachable`). */
+/** The shape of a verdict code the record keeps (`destination_missing`, `unreachable`). */
 const SAFE_CODE = /^[a-z_]+$/;
 
 export function accessPathOf(report: {
@@ -370,6 +381,8 @@ export function accessPathOf(report: {
       tier?: string;
       tableId?: string;
       via?: string;
+      mode?: string;
+      measuredOn?: string;
    };
    considered: readonly {
       tableId: string;
@@ -400,6 +413,16 @@ export function accessPathOf(report: {
          // The one value it can take; anything else is dropped.
          ...(report.servedBy.via === "served_copy"
             ? { via: "served_copy" as const }
+            : {}),
+         // Coded values only. The SQL that read the table (`tableSql`) is
+         // left out: a gate's given values are literals in it.
+         ...(report.servedBy.mode !== undefined &&
+         MODES.has(report.servedBy.mode)
+            ? { mode: report.servedBy.mode }
+            : {}),
+         ...(report.servedBy.measuredOn === "table" ||
+         report.servedBy.measuredOn === "live"
+            ? { measuredOn: report.servedBy.measuredOn }
             : {}),
       },
       considered: report.considered.map((c) => ({
@@ -438,6 +461,13 @@ export interface AccessRecord extends Partial<QueryAccessSummary> {
    status: number;
    durationMs: number;
    servedFrom?: string | null;
+   /**
+    * `simulated`: the table `servedFrom` names was predicted by simulated
+    * materialization and never built, so the rows, latency and cost came
+    * from live. Such an answer is never a stored hit; the workload log's
+    * `served_from` column holds null for it. Absent otherwise.
+    */
+   mode?: "simulated";
    executionTimeMs?: number;
    /**
     * Warehouse bytes the query scanned, where the backend reports them inline
@@ -514,6 +544,8 @@ export interface QueryAudit {
    summary?: QueryAccessSummary;
    version?: string;
    servedFrom?: string | null;
+   /** See {@link AccessRecord.mode}. */
+   mode?: "simulated";
    executionTimeMs?: number;
    scannedBytes?: number;
    path?: AccessPath;
@@ -620,6 +652,7 @@ export async function withAccessRecord<T>(
       ...(audit.servedFrom !== undefined
          ? { servedFrom: audit.servedFrom }
          : {}),
+      ...(audit.mode ? { mode: audit.mode } : {}),
       ...(audit.executionTimeMs !== undefined
          ? { executionTimeMs: audit.executionTimeMs }
          : {}),

@@ -46,9 +46,10 @@ import { Worker } from "node:worker_threads";
 import { dirname, join } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 
+import { DatabaseBusyError, databaseBusyMarker } from "../errors";
 import { logger } from "../logger";
 import { recordUnhandledRejection } from "../process_safety";
-import { ImportOutsidePackageError } from "../utils";
+import { ImportOutsidePackageError, errMessage } from "../utils";
 import { Settings, settings } from "../settings";
 import type {
    PackageMaterializationConfig,
@@ -85,7 +86,11 @@ import {
    checkCompileServedCopyResult,
    checkLoadPackageResult,
 } from "./protocol_decode";
-import { connectionTypeOf, managedSchemasOf } from "../service/connection_type";
+import {
+   connectionTypeOf,
+   managedSchemasOf,
+   remoteConnectionTypeOf,
+} from "../service/connection_type";
 import { SchemaRefetches } from "./schema_refetch";
 import { sqlKey } from "@malloydata/malloy";
 
@@ -146,6 +151,26 @@ interface JobContext {
    /** Settles the job with its result message, checked by kind. */
    resolve: (result: LoadPackageResult | CompileServedCopyResult) => void;
    reject: (err: Error) => void;
+   /** A package load, or a served copy's pass (which a busy database never stops early). */
+   kind: "load" | "served-copy";
+   /**
+    * Set once a schema read found a load's database busy: every later request
+    * the worker makes for the job is answered with this at once, so its
+    * compile ends in moments instead of waiting on each table, and the job
+    * then settles with this 503 rather than its result. The caller hears only
+    * then, so its cleanup (closing the package's connections, removing its
+    * directory) never runs while the worker is still reading through them.
+    */
+   databaseBusy?: DatabaseBusyError;
+   /**
+    * A served copy's pass only: each connection a schema read found busy,
+    * with the database's words. A later read on it is answered with those
+    * words as its error, as the database would answer it, without opening a
+    * session; the pass fails as a compile error and is never rejected, since
+    * a rejected pass is compiled again on this thread against the same
+    * database.
+    */
+   busyConnections?: Map<string, string>;
    timeout: ReturnType<typeof setTimeout>;
    /**
     * When a refreshing load was requested, on `performance.now()`: a refetch
@@ -591,6 +616,7 @@ export class PackageLoadPool {
                clearTimeout(timeout);
                qj.reject(err);
             },
+            kind: "served-copy",
             timeout,
          });
          const message: CompileServedCopyRequest = {
@@ -637,6 +663,7 @@ export class PackageLoadPool {
             clearTimeout(timeout);
             qj.reject(err);
          },
+         kind: "load",
          timeout,
          ...(qj.refreshRequestedAt !== undefined
             ? { refreshRequestedAt: qj.refreshRequestedAt }
@@ -878,6 +905,12 @@ export class PackageLoadPool {
       if (!ctx) return;
       this.jobs.delete(msg.requestId);
       pw.inFlight.delete(msg.requestId);
+      if (ctx.databaseBusy) {
+         // The compile drained; its result is incomplete, so the load is the 503.
+         ctx.reject(ctx.databaseBusy);
+         this.tryDispatch();
+         return;
+      }
       // The message is structured-clone data typed only by the union; the
       // job's resolve checks its protocol version and envelope before
       // anything casts into it.
@@ -903,7 +936,8 @@ export class PackageLoadPool {
       if (!ctx) return;
       this.jobs.delete(msg.requestId);
       pw.inFlight.delete(msg.requestId);
-      ctx.reject(deserializeError(msg.error));
+      // A compile the busy answers broke is still the 503.
+      ctx.reject(ctx.databaseBusy ?? deserializeError(msg.error));
       this.tryDispatch();
    }
 
@@ -951,7 +985,57 @@ export class PackageLoadPool {
       if (!ctx) return;
       this.jobs.delete(jobId);
       ctx.pw.inFlight.delete(jobId);
-      ctx.reject(error);
+      ctx.reject(ctx.databaseBusy ?? error);
+   }
+
+   /**
+    * When one of `messages`, a schema read's errors for a load, says its
+    * database is busy: mark the job so every later request for it is answered
+    * at once, and so it settles with a 503 once the worker is done with it.
+    * Without this the compile waits on each of the package's tables in turn
+    * (each up to a session wait, then a compile error), holding the worker for
+    * many minutes, and the load ends as a compile error that reads as a broken
+    * package. A served copy's pass is never marked, since a rejected pass is
+    * compiled again on this thread against the same database: it records the
+    * connection instead ({@link JobContext.busyConnections}). Returns whether
+    * the job is (now) marked.
+    */
+   private noteDatabaseBusy(
+      ctx: JobContext,
+      connectionName: string,
+      messages: readonly (string | undefined)[],
+   ): boolean {
+      if (ctx.databaseBusy) return true;
+      const detail = messages.find((m) => databaseBusyMarker(m) !== undefined);
+      if (detail === undefined) return false;
+      if (ctx.kind !== "load") {
+         if (!ctx.busyConnections?.has(connectionName)) {
+            (ctx.busyConnections ??= new Map()).set(connectionName, detail);
+         }
+         return false;
+      }
+      const error = new DatabaseBusyError(connectionName, detail);
+      ctx.databaseBusy = error;
+      logger.warn(
+         "PackageLoadPool: stopping a load early, its database is busy",
+         {
+            jobId: ctx.jobId,
+            workerId: ctx.pw.id,
+            connection: connectionName,
+            marker: databaseBusyMarker(detail),
+         },
+      );
+      return true;
+   }
+
+   /** The answer to any request for a job already marked by {@link noteDatabaseBusy}. */
+   private busyReply(ctx: JobContext, requestId: string): RpcErrorResponse {
+      return {
+         type: "rpc-error",
+         requestId,
+         ok: false,
+         error: serializeError(ctx.databaseBusy),
+      };
    }
 
    private async handleConnectionMetadata(
@@ -973,11 +1057,16 @@ export class PackageLoadPool {
          });
          return;
       }
+      if (ctx.databaseBusy) {
+         reply(this.busyReply(ctx, msg.requestId));
+         return;
+      }
       try {
          const conn = await ctx.connections.lookupConnection(
             msg.connectionName,
          );
          const schemas = managedSchemasOf(conn);
+         const remoteType = remoteConnectionTypeOf(conn);
          reply({
             type: "connection-metadata-response",
             requestId: msg.requestId,
@@ -986,6 +1075,7 @@ export class PackageLoadPool {
                name: msg.connectionName,
                dialectName: conn.dialectName,
                connectionType: connectionTypeOf(conn),
+               ...(remoteType ? { remoteConnectionType: remoteType } : {}),
                ...(schemas ? { managedSchemas: [...schemas] } : {}),
                digest:
                   typeof conn.getDigest === "function"
@@ -1025,6 +1115,10 @@ export class PackageLoadPool {
             ok: false,
             error: { name: "Error", message: `Unknown jobId ${msg.jobId}` },
          });
+         return;
+      }
+      if (ctx.databaseBusy) {
+         reply(this.busyReply(ctx, msg.requestId));
          return;
       }
       try {
@@ -1074,6 +1168,10 @@ export class PackageLoadPool {
             ok: false,
             error: { name: "Error", message: `Unknown jobId ${msg.jobId}` },
          });
+         return;
+      }
+      if (ctx.databaseBusy) {
+         reply(this.busyReply(ctx, msg.requestId));
          return;
       }
       try {
@@ -1131,10 +1229,38 @@ export class PackageLoadPool {
          });
          return;
       }
+      const busyTables = (detail: string): SchemaForTablesResponse => ({
+         type: "schema-for-tables-response",
+         requestId: msg.requestId,
+         ok: true,
+         schemas: {},
+         errors: Object.fromEntries(
+            Object.keys(msg.tables).map((key) => [key, detail]),
+         ),
+      });
+      if (ctx.databaseBusy) {
+         reply(this.busyReply(ctx, msg.requestId));
+         return;
+      }
+      const knownBusy = ctx.busyConnections?.get(msg.connectionName);
+      if (knownBusy !== undefined) {
+         reply(busyTables(knownBusy));
+         return;
+      }
       try {
          const conn = await ctx.connections.lookupConnection(
             msg.connectionName,
          );
+         // Marked busy while the lookup was pending: do not open a session.
+         if (ctx.databaseBusy) {
+            reply(this.busyReply(ctx, msg.requestId));
+            return;
+         }
+         const busyNow = ctx.busyConnections?.get(msg.connectionName);
+         if (busyNow !== undefined) {
+            reply(busyTables(busyNow));
+            return;
+         }
          const options = buildFetchOptions(msg.options);
          const result =
             options.refreshTimestamp !== undefined &&
@@ -1146,6 +1272,11 @@ export class PackageLoadPool {
                     ctx.refreshRequestedAt,
                  )
                : await conn.fetchSchemaForTables(msg.tables, options);
+         this.noteDatabaseBusy(
+            ctx,
+            msg.connectionName,
+            Object.values(result.errors),
+         );
          reply({
             type: "schema-for-tables-response",
             requestId: msg.requestId,
@@ -1154,6 +1285,7 @@ export class PackageLoadPool {
             errors: result.errors,
          });
       } catch (error) {
+         this.noteDatabaseBusy(ctx, msg.connectionName, [errMessage(error)]);
          reply({
             type: "rpc-error",
             requestId: msg.requestId,
@@ -1233,10 +1365,35 @@ export class PackageLoadPool {
          });
          return;
       }
+      const busySql = (detail: string): SchemaForSqlResponse => ({
+         type: "schema-for-sql-response",
+         requestId: msg.requestId,
+         ok: true,
+         error: detail,
+      });
+      if (ctx.databaseBusy) {
+         reply(this.busyReply(ctx, msg.requestId));
+         return;
+      }
+      const knownBusy = ctx.busyConnections?.get(msg.connectionName);
+      if (knownBusy !== undefined) {
+         reply(busySql(knownBusy));
+         return;
+      }
       try {
          const conn = await ctx.connections.lookupConnection(
             msg.connectionName,
          );
+         // Marked busy while the lookup was pending: do not open a session.
+         if (ctx.databaseBusy) {
+            reply(this.busyReply(ctx, msg.requestId));
+            return;
+         }
+         const busyNow = ctx.busyConnections?.get(msg.connectionName);
+         if (busyNow !== undefined) {
+            reply(busySql(busyNow));
+            return;
+         }
          const sentence = msg.sentence as Parameters<
             InfoConnection["fetchSchemaForSQLStruct"]
          >[0];
@@ -1272,6 +1429,7 @@ export class PackageLoadPool {
          } else {
             result = await conn.fetchSchemaForSQLStruct(sentence, options);
          }
+         this.noteDatabaseBusy(ctx, msg.connectionName, [result.error]);
          if (result.error !== undefined) {
             reply({
                type: "schema-for-sql-response",
@@ -1288,6 +1446,7 @@ export class PackageLoadPool {
             });
          }
       } catch (error) {
+         this.noteDatabaseBusy(ctx, msg.connectionName, [errMessage(error)]);
          reply({
             type: "rpc-error",
             requestId: msg.requestId,
@@ -1312,6 +1471,10 @@ export class PackageLoadPool {
             ok: false,
             error: { name: "Error", message: `Unknown jobId ${msg.jobId}` },
          });
+         return;
+      }
+      if (ctx.databaseBusy) {
+         reply(this.busyReply(ctx, msg.requestId));
          return;
       }
       try {

@@ -1667,29 +1667,6 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES"),
       },
    ],
-   "persist.storageMode": [
-      { name: "unset", expect: value("off") },
-      {
-         name: "PERSIST_STORAGE_MODE",
-         env: { PERSIST_STORAGE_MODE: "on" },
-         expect: value("on"),
-      },
-      {
-         name: "any case",
-         env: { PERSIST_STORAGE_MODE: "Write-Only" },
-         expect: value("write-only"),
-      },
-      {
-         name: "blank",
-         env: { PERSIST_STORAGE_MODE: "" },
-         expect: value("off"),
-      },
-      {
-         name: "an unknown mode",
-         env: { PERSIST_STORAGE_MODE: "always" },
-         expect: fails("PERSIST_STORAGE_MODE"),
-      },
-   ],
    "persist.addressIncludesDestination": [
       { name: "unset", expect: value(false) },
       {
@@ -1703,48 +1680,33 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION"),
       },
    ],
-   "materialize.enabled": [
-      { name: "unset", expect: value(true) },
-      {
-         name: "PUBLISHER_MATERIALIZE",
-         env: { PUBLISHER_MATERIALIZE: "false" },
-         expect: value(false),
-      },
-      {
-         name: "not a boolean",
-         env: { PUBLISHER_MATERIALIZE: "sometimes" },
-         expect: fails("PUBLISHER_MATERIALIZE"),
-      },
-   ],
-   "materialize.gatedSources": [
+   "materialize.simulate": [
       { name: "unset", expect: value(false) },
       {
-         name: "PUBLISHER_MATERIALIZE_GATED_SOURCES",
-         env: { PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" },
+         name: "PUBLISHER_MATERIALIZE_SIMULATE",
+         env: { PUBLISHER_MATERIALIZE_SIMULATE: "true" },
          expect: value(true),
       },
       {
-         name: "not a boolean",
-         env: { PUBLISHER_MATERIALIZE_GATED_SOURCES: "sometimes" },
-         expect: fails("PUBLISHER_MATERIALIZE_GATED_SOURCES"),
+         name: "--materialize-simulate",
+         argv: ["--materialize-simulate"],
+         expect: value(true),
       },
-   ],
-   "persist.collisionEnforcementEnabled": [
-      { name: "unset", expect: value(true) },
       {
-         name: "PERSIST_COLLISION_ENFORCE",
-         env: { PERSIST_COLLISION_ENFORCE: "0" },
+         name: "--no-materialize-simulate over the variable",
+         env: { PUBLISHER_MATERIALIZE_SIMULATE: "true" },
+         argv: ["--no-materialize-simulate"],
          expect: value(false),
       },
       {
-         name: "blank",
-         env: { PERSIST_COLLISION_ENFORCE: "" },
-         expect: value(true),
+         name: "in the file: ignored",
+         file: { materialize: { simulate: true } },
+         expect: warned(false, "it is a variable or a flag only"),
       },
       {
          name: "not a boolean",
-         env: { PERSIST_COLLISION_ENFORCE: "strict" },
-         expect: fails("PERSIST_COLLISION_ENFORCE"),
+         env: { PUBLISHER_MATERIALIZE_SIMULATE: "sometimes" },
+         expect: fails("PUBLISHER_MATERIALIZE_SIMULATE"),
       },
    ],
    "materialization.schedulerEnabled": [

@@ -109,162 +109,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "7faf16dcee23ae32da24c3501e44774f7e91f7c67c06dac0e640e8c9937b12c2",
-          "tier": "storage",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "a none-classed column",
-      "servedBy": "materialized",
-      "servedFrom": "storage",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [
-              "pii"
-            ],
-            "path": "customer_id"
-          },
-          {
-            "classifications": [
-              "none"
-            ],
-            "path": "total"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "customer_id"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "3df58919cc89b012",
-          "kind": "reduce",
-          "measures": [
-            "aggregate:sum(total)"
-          ],
-          "source": "classified",
-          "stages": 1
-        },
-        "source": "classified"
-      },
-      "equalToLive": true,
-      "malloy": "run: classified -> { group_by: customer_id; aggregate: t is total.sum(); order_by: customer_id }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "7faf16dcee23ae32da24c3501e44774f7e91f7c67c06dac0e640e8c9937b12c2"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "customer_id"
-          ],
-          "measures": [
-            "total"
-          ],
-          "sourceName": "classified"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "7faf16dcee23ae32da24c3501e44774f7e91f7c67c06dac0e640e8c9937b12c2",
-          "tier": "storage",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "a pii-classed column",
-      "servedBy": "materialized",
-      "servedFrom": "storage",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [
-              "none"
-            ],
-            "path": "region"
-          },
-          {
-            "classifications": [
-              "none"
-            ],
-            "path": "total"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "region"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "f74b9e2c4932c909",
-          "kind": "reduce",
-          "measures": [
-            "aggregate:sum(total)"
-          ],
-          "source": "classified",
-          "stages": 1
-        },
-        "source": "classified"
-      },
-      "equalToLive": true,
-      "malloy": "run: classified -> { group_by: region; aggregate: t is total.sum() }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "7faf16dcee23ae32da24c3501e44774f7e91f7c67c06dac0e640e8c9937b12c2"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "region"
-          ],
-          "measures": [
-            "total"
-          ],
-          "sourceName": "classified"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "7faf16dcee23ae32da24c3501e44774f7e91f7c67c06dac0e640e8c9937b12c2",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"lake\".\"classified\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -340,8 +189,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "7faf16dcee23ae32da24c3501e44774f7e91f7c67c06dac0e640e8c9937b12c2",
+          "tableSql": "SELECT \n   CAST(base.\"customer_id\" AS HUGEINT) as \"customer_id\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"lake\".\"classified\" as base\nGROUP BY 1\nORDER BY 1 ASC NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },

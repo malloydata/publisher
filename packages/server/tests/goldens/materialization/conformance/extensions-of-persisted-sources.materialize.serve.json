@@ -80,377 +80,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f",
-          "tier": "storage",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "an extension with a where:",
-      "servedBy": "materialized",
-      "servedFrom": "storage",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "grand"
-          },
-          {
-            "classifications": [],
-            "path": "winter"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "winter"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "f00dfdca32171c10",
-          "kind": "reduce",
-          "measures": [
-            "grand"
-          ],
-          "source": "ext2",
-          "stages": 1
-        },
-        "source": "ext2"
-      },
-      "equalToLive": true,
-      "malloy": "run: ext2 -> { group_by: winter; aggregate: grand }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "materialize",
-            "outcome": "used",
-            "tableId": "4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "winter"
-          ],
-          "measures": [
-            "grand"
-          ],
-          "sourceName": "ext2"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "materialize",
-          "tableId": "4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f",
-          "tier": "storage",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "an extension of an extension",
-      "servedBy": "materialized",
-      "servedFrom": "storage",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "g"
-          },
-          {
-            "classifications": [],
-            "path": "winter"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "winter"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "3b67167f590a6dca",
-          "kind": "reduce",
-          "measures": [
-            "aggregate:sum(g)"
-          ],
-          "source": "ext2_rollup",
-          "stages": 1
-        },
-        "source": "ext2_rollup"
-      },
-      "equalToLive": true,
-      "malloy": "run: ext2_rollup -> { group_by: winter; aggregate: t is g.sum() }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "materialize",
-            "outcome": "used",
-            "tableId": "4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "winter"
-          ],
-          "measures": [
-            "g"
-          ],
-          "sourceName": "ext2_rollup"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "materialize",
-          "tableId": "4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f",
-          "tier": "storage",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "a query-shaped source over an extension",
-      "servedBy": "materialized",
-      "servedFrom": "storage",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "grand"
-          },
-          {
-            "classifications": [],
-            "path": "orders"
-          },
-          {
-            "classifications": [],
-            "path": "status"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "status"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "c33dc82b4aac121e",
-          "kind": "reduce",
-          "measures": [
-            "grand",
-            "orders"
-          ],
-          "source": "ext_other",
-          "stages": 1
-        },
-        "source": "ext_other"
-      },
-      "equalToLive": true,
-      "malloy": "run: ext_other -> { group_by: status; aggregate: orders, grand }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "materialize",
-            "outcome": "used",
-            "tableId": "4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "status"
-          ],
-          "measures": [
-            "orders",
-            "grand"
-          ],
-          "sourceName": "ext_other"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "materialize",
-          "tableId": "4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f",
-          "tier": "storage",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "an extension in another file",
-      "servedBy": "materialized",
-      "servedFrom": "storage",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "c.segment"
-          },
-          {
-            "classifications": [],
-            "path": "grand"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "c.segment"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "71d4fd13d7f2d5bd",
-          "kind": "reduce",
-          "measures": [
-            "grand"
-          ],
-          "source": "ext_joined",
-          "stages": 1
-        },
-        "source": "ext_joined"
-      },
-      "equalToLive": true,
-      "malloy": "run: ext_joined -> { group_by: c.segment; aggregate: grand }",
-      "path": {
-        "considered": [
-          {
-            "detail": "The query uses the join `c` of `ext_joined` (connection 'duckdb' into storage destination 'lake'), whose joined source is on another connection than the storage destination its table is read from, so it is answered live.",
-            "kind": "materialized",
-            "origin": "materialize",
-            "outcome": "skipped",
-            "reason": "CROSS_CONNECTION",
-            "tableId": "4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "c.segment"
-          ],
-          "measures": [
-            "grand"
-          ],
-          "sourceName": "ext_joined"
-        },
-        "servedBy": {
-          "kind": "live"
-        },
-        "warnings": []
-      },
-      "query": "an extension joining a warehouse source",
-      "servedBy": "live",
-      "servedFrom": null,
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "grand"
-          },
-          {
-            "classifications": [],
-            "path": "region"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "region"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "9ebe94b54a36dcb4",
-          "kind": "reduce",
-          "measures": [
-            "grand"
-          ],
-          "source": "ext1",
-          "stages": 1
-        },
-        "source": "ext1"
-      },
-      "equalToLive": true,
-      "malloy": "run: ext1 -> { group_by: region; aggregate: grand }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "materialize",
-            "outcome": "used",
-            "tableId": "4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "region"
-          ],
-          "measures": [
-            "grand"
-          ],
-          "sourceName": "ext1"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "materialize",
-          "tableId": "4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\"\nFROM \"lake\".\"pkg__m__base_daily__pcc9f97af\" as base\nWHERE COALESCE(base.\"status\"!='returned',true)\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -522,8 +156,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f",
+          "tableSql": "SELECT \n   ((DATE_TRUNC('month', base.\"order_date\")>=DATE '2025-01-01') and (DATE_TRUNC('month', base.\"order_date\")<DATE '2025-02-01')) or ((DATE_TRUNC('month', base.\"order_date\")>=DATE '2024-12-01') and (DATE_TRUNC('month', base.\"order_date\")<DATE '2025-01-01')) as \"winter\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\"\nFROM \"lake\".\"pkg__m__base_daily__pcc9f97af\" as base\nWHERE COALESCE(base.\"status\"!='returned',true)\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -595,8 +232,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f",
+          "tableSql": "WITH __stage0 AS (\n  SELECT \n     base.\"region\" as \"region\",\n     ((DATE_TRUNC('month', base.\"order_date\")>=DATE '2025-01-01') and (DATE_TRUNC('month', base.\"order_date\")<DATE '2025-02-01')) or ((DATE_TRUNC('month', base.\"order_date\")>=DATE '2024-12-01') and (DATE_TRUNC('month', base.\"order_date\")<DATE '2025-01-01')) as \"winter\",\n     (COALESCE(SUM(base.\"total\"),0)) as \"g\"\n  FROM \"lake\".\"pkg__m__base_daily__pcc9f97af\" as base\n  WHERE COALESCE(base.\"status\"!='returned',true)\n  GROUP BY 1,2\n  ORDER BY 3 desc NULLS LAST\n)\nSELECT \n   base.\"winter\" as \"winter\",\n   COALESCE(SUM(base.\"g\"),0) as \"t\"\nFROM __stage0 as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -674,8 +314,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f",
+          "tableSql": "SELECT \n   base.\"status\" as \"status\",\n   COALESCE(SUM(base.\"n\"),0) as \"orders\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\"\nFROM \"lake\".\"pkg__m__base_daily__pcc9f97af\" as base\nWHERE COALESCE(base.\"status\"!='returned',true)\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },

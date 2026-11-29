@@ -55,7 +55,7 @@ describe("the inherited-filter guard checks an inherited where: against the decl
    let restore: () => void;
    beforeAll(() => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+         env: {},
       }).restore;
    });
    afterAll(async () => {
