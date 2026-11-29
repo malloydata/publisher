@@ -1944,7 +1944,7 @@ describe("a load whose commit or flush outcome is unknown", () => {
       });
       expect(outcome).toBeInstanceOf(CatalogAdminError);
       expect([outcome.status, outcome.reason]).toEqual([
-         500,
+         424,
          "LOAD_FILES_LOST",
       ]);
       expect(Object.keys(outcome.detail).sort()).toEqual(
@@ -2052,7 +2052,7 @@ describe("a load whose commit or flush outcome is unknown", () => {
          check: "missing",
       });
       expect([lost.outcome.status, lost.outcome.reason]).toEqual([
-         500,
+         424,
          "LOAD_FILES_LOST",
       ]);
       expect(lost.outcome.detail.snapshotId).toBe(6);
@@ -2078,7 +2078,7 @@ describe("a load whose commit or flush outcome is unknown", () => {
          check: "missing",
       });
       expect([lost.outcome.status, lost.outcome.reason]).toEqual([
-         500,
+         424,
          "LOAD_FILES_LOST",
       ]);
       expect(lost.outcome.detail).toBeUndefined();
@@ -2117,7 +2117,7 @@ describe("a load whose commit or flush outcome is unknown", () => {
          digest,
       );
       expect([lost.outcome.status, lost.outcome.reason]).toEqual([
-         500,
+         424,
          "LOAD_FILES_LOST",
       ]);
       expect(lost.outcome.detail).toEqual({ id: EARLIER, snapshotId: 9 });
@@ -2167,7 +2167,7 @@ describe("a load whose commit or flush outcome is unknown", () => {
          },
       });
       expect([outcome.status, outcome.reason]).toEqual([
-         500,
+         424,
          "LOAD_FILES_LOST",
       ]);
       expect(outcome.detail).toBeUndefined();

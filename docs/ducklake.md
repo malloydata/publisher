@@ -338,7 +338,7 @@ stream in batches:
   under, with the same body (`key` and `objects` in the order sent), writes nothing and answers that
   load's `201`, `Location` and body again, after checking that the files the load wrote are still in
   storage and flushing any rows the table holds inlined (so a retry still heals a load that failed
-  after its commit; if the files are gone it answers `500 LOAD_FILES_LOST`, below). The same key with a different body is `409
+  after its commit; if the files are gone it answers `424 LOAD_FILES_LOST`, below). The same key with a different body is `409
   IDEMPOTENCY_KEY_REUSED`. A key belongs to its table and does not outlive a table DELETE or a PUT that
   replaces it; the server keeps only its SHA-256.
   The key replays a load that committed, for as long as its snapshot is kept. A load that changed nothing
@@ -387,10 +387,10 @@ stream in batches:
   was lost and the retry arrives while that commit is still in doubt. A load whose commit or flush may
   have gone through answers by what committed. The commit's reply being lost has a known cost: DuckLake
   then deletes the files the commit wrote (DuckLake issue 1985) although the catalog database kept the
-  snapshot, so the table reads nothing but an error. That is `500 LOAD_FILES_LOST`, with the `id` and
+  snapshot, so the table reads nothing but an error. That is `424 LOAD_FILES_LOST`, with the `id` and
   `snapshotId` of the load that committed in `detail` when known, and so is every later load of the
   table, and a retry with the same `Idempotency-Key`, until the table is rebuilt: `DELETE` it, then load
-  it again from its sources. `GET …/loads/{id}` still shows that load as committed. Do not expire
+  it again from its sources (a retry does not cure it). `GET …/loads/{id}` still shows that load as committed. Do not expire
   snapshots before its `snapshotId` until the rebuild. Any other failure after a commit that cannot be
   confirmed is a plain `500`, which a retry handles.
 - The load reads the table inside the transaction that writes it, so a load that races a table PUT or

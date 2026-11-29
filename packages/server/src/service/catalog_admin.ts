@@ -146,7 +146,7 @@ const loadFilesLost = (
          : { error: redactPgSecrets(errMessage(cause)) }),
    });
    return new CatalogAdminError(
-      500,
+      424,
       "LOAD_FILES_LOST",
       `Files the table needs are missing from storage, so reads of it fail${
          load ? `; load ${load.id} committed snapshot ${load.snapshotId}` : ""

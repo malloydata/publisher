@@ -2708,7 +2708,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             expect(error).toBeInstanceOf(CatalogAdminError);
             const lostFiles = error as CatalogAdminError;
             expect([lostFiles.status, lostFiles.reason]).toEqual([
-               500,
+               424,
                "LOAD_FILES_LOST",
             ]);
             return lostFiles;
