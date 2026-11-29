@@ -19,6 +19,7 @@ import {
    hardCloseOutcome,
    hardCloseWhenIdle,
    installDuckDBHardClose,
+   instanceOfHandle,
    isDeadDuckDBInstance,
    isInvalidatedDuckDBConnection,
    onDuckDBInstanceDead,
@@ -288,6 +289,65 @@ async function retire(connection: DuckDBConnection): Promise<void> {
    hardCloseWhenIdle(connection);
 }
 
+/**
+ * A connection opened on `dir`'s instance and dropped, with `transaction` left
+ * open on its handle if asked. `collected()` returns once the wrapper has been
+ * garbage-collected, which is what empties the record's WeakRef.
+ */
+async function orphanIn(dir: string, transaction: boolean) {
+   const connection = await openIn(dir);
+   if (transaction) await connection.runSQL("BEGIN");
+   const probe = failOn(connection, "", () => false);
+   const wrapper = new WeakRef(connection);
+   return {
+      probe,
+      async collected() {
+         for (let round = 0; round < 20 && wrapper.deref(); round++) {
+            await settle();
+            Bun.gc(true);
+         }
+         expect(wrapper.deref()).toBeUndefined();
+      },
+   };
+}
+
+/** Let the closes a death started run to their end. */
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/**
+ * Kill `connection`'s instance with an INTERNAL error while a second statement
+ * on the wrapper is pending (queued by the statement gate when it is loaded,
+ * in flight otherwise) and, where it runs, fails with FATAL once released.
+ * Returns the release, which resolves to how that statement settled.
+ */
+async function dieWithFatalPending(connection: DuckDBConnection) {
+   let releaseDying!: () => void;
+   let releasePending!: () => void;
+   const dyingGate = new Promise<void>((resolve) => (releaseDying = resolve));
+   const pendingGate = new Promise<void>(
+      (resolve) => (releasePending = resolve),
+   );
+   handleOf(connection).run = async (sql: string) => {
+      if (sql.includes("dying")) {
+         await dyingGate;
+         throw new Error(INTERNAL_ERROR);
+      }
+      await pendingGate;
+      throw new Error(INVALIDATED_ERROR);
+   };
+   const dying = connection.runSQL("SELECT 'dying'");
+   const pending = connection
+      .runSQL("SELECT 'pending'")
+      .catch((error: unknown) => error);
+   await settle();
+   releaseDying();
+   await expect(dying).rejects.toThrow(/^INTERNAL Error:/);
+   return async () => {
+      releasePending();
+      return pending;
+   };
+}
+
 async function inTempDir(body: (dir: string) => Promise<void>): Promise<void> {
    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hard-close-"));
    try {
@@ -310,19 +370,13 @@ describe("DuckDB instance death", () => {
          expect(isDeadDuckDBInstance(activeDB)).toBe(false);
          expect(isInvalidatedDuckDBConnection(connection)).toBe(false);
 
-         failOn(connection, INTERNAL_ERROR);
-         await expect(connection.runSQL("SELECT 2")).rejects.toThrow(
-            /^INTERNAL Error:/,
-         );
+         const releaseLater = await dieWithFatalPending(connection);
          expect(isDeadDuckDBInstance(activeDB)).toBe(true);
          expect(isInvalidatedDuckDBConnection(connection)).toBe(true);
          expect(dead).toEqual([activeDB]);
 
-         // Every later statement fails with FATAL; the instance dies once.
-         failOn(connection, INVALIDATED_ERROR);
-         await expect(connection.runSQL("SELECT 3")).rejects.toThrow(
-            /^FATAL Error:/,
-         );
+         // The pending statement fails too; the instance still dies once.
+         expect(await releaseLater()).toBeInstanceOf(Error);
          expect(dead).toHaveLength(1);
 
          // A closed wrapper still answers.
@@ -443,44 +497,123 @@ describe("DuckDB instance death", () => {
             reads++;
             throw new Error("options exploded");
          };
-         failOn(connection, INTERNAL_ERROR);
-         await expect(connection.runSQL("SELECT 2")).rejects.toThrow(
-            /^INTERNAL Error:/,
-         );
+         const releaseLater = await dieWithFatalPending(connection);
          expect(isInvalidatedDuckDBConnection(connection)).toBe(true);
-         failOn(connection, INVALIDATED_ERROR);
-         await expect(connection.runSQL("SELECT 3")).rejects.toThrow(
-            /^FATAL Error:/,
-         );
+         expect(await releaseLater()).toBeInstanceOf(Error);
          expect(reads).toBe(1);
          await retire(connection);
       });
    });
 
-   it("a dead instance with no transaction disconnects every handle and resolves deadInstanceClosed", async () => {
+   it("death closes every owned wrapper on the instance, and none on a healthy one", async () => {
       await inTempDir(async (dir) => {
-         const first = await openIn(dir);
-         const second = await openIn(dir);
-         const activeDB = activeDBOf(first);
-         const firstProbe = failOn(first, INTERNAL_ERROR);
-         const secondProbe = failOn(second, "", () => false);
-         await expect(first.runSQL("SELECT 2")).rejects.toThrow();
-         let closed = false;
-         void deadInstanceClosed(activeDB).then(() => (closed = true));
+         const healthyDir = fs.mkdtempSync(
+            path.join(os.tmpdir(), "hard-close-"),
+         );
+         try {
+            const first = await openIn(dir);
+            const second = await openIn(dir);
+            const third = await openIn(dir);
+            const healthy = await openIn(healthyDir);
+            const healthyPeer = await openIn(healthyDir);
+            const activeDB = activeDBOf(first);
+            const dying = [first, second, third];
+            const probes = [
+               failOn(first, INTERNAL_ERROR),
+               failOn(second, "", () => false),
+               failOn(third, "", () => false),
+            ];
+            const healthyProbes = [
+               failOn(healthy, "", () => false),
+               failOn(healthyPeer, "", () => false),
+            ];
+            await expect(first.runSQL("SELECT 2")).rejects.toThrow();
+            await deadInstanceClosed(activeDB);
 
-         await retire(first);
-         expect(hardCloseOutcome(first)).toBe("disconnected");
-         await Promise.resolve();
-         expect(closed).toBe(false);
+            for (const connection of dying) {
+               expect(
+                  (connection as unknown as { closed: boolean }).closed,
+               ).toBe(true);
+               expect(hardCloseOutcome(connection)).toBe("disconnected");
+            }
+            expect(probes.map((probe) => probe.disconnects)).toEqual([1, 1, 1]);
+            expect(abandonedDuckDBInstanceCount()).toBe(0);
 
-         await retire(second);
-         expect(hardCloseOutcome(second)).toBe("disconnected");
+            for (const connection of [healthy, healthyPeer]) {
+               expect(
+                  (connection as unknown as { closed: boolean }).closed,
+               ).toBe(false);
+               expect(hardCloseOutcome(connection)).toBeUndefined();
+            }
+            expect(healthyProbes.map((probe) => probe.disconnects)).toEqual([
+               0, 0,
+            ]);
+            expect((await healthy.runSQL("SELECT 4 AS n")).rows).toEqual([
+               { n: 4 },
+            ]);
+            await retire(healthy);
+            await retire(healthyPeer);
+         } finally {
+            fs.rmSync(healthyDir, { recursive: true, force: true });
+         }
+      });
+   });
+
+   it("the failing wrapper is closed, and disconnected only after its other statements drain", async () => {
+      await inTempDir(async (dir) => {
+         const failing = await openIn(dir);
+         const activeDB = activeDBOf(failing);
+         const handle = handleOf(failing);
+         const events: string[] = [];
+         const disconnect = handle.disconnectSync.bind(handle);
+         handle.disconnectSync = () => {
+            events.push("disconnect");
+            disconnect();
+         };
+         const run = handle.run.bind(handle);
+         let releaseDying!: () => void;
+         let releaseOther!: () => void;
+         const dyingGate = new Promise<void>(
+            (resolve) => (releaseDying = resolve),
+         );
+         const otherGate = new Promise<void>(
+            (resolve) => (releaseOther = resolve),
+         );
+         handle.run = async (sql: string) => {
+            if (sql.includes("dying")) {
+               await dyingGate;
+               throw new Error(INTERNAL_ERROR);
+            }
+            events.push("other starts");
+            await otherGate;
+            events.push("other ends");
+            return run("SELECT 1 AS n");
+         };
+         // The statement gate, when loaded, queues the second behind the first.
+         const dying = failing.runSQL("SELECT 'dying'");
+         const other = failing.runSQL("SELECT 'other'").catch(() => {});
+         await settle();
+
+         releaseDying();
+         await expect(dying).rejects.toThrow(/^INTERNAL Error:/);
+         await settle();
+         expect((failing as unknown as { closed: boolean }).closed).toBe(true);
+         // A statement already running keeps the handle connected.
+         if (events.includes("other starts")) {
+            expect(events).not.toContain("disconnect");
+            expect(hardCloseOutcome(failing)).toBe("deferred");
+         }
+
+         releaseOther();
+         await other;
          await deadInstanceClosed(activeDB);
-         expect(closed).toBe(true);
-         expect([firstProbe.disconnects, secondProbe.disconnects]).toEqual([
-            1, 1,
-         ]);
-         expect(abandonedDuckDBInstanceCount()).toBe(0);
+         expect(hardCloseOutcome(failing)).toBe("disconnected");
+         expect(events.filter((event) => event === "disconnect")).toHaveLength(
+            1,
+         );
+         expect(events.indexOf("disconnect")).toBeGreaterThan(
+            events.lastIndexOf("other ends"),
+         );
       });
    });
 
@@ -508,21 +641,16 @@ describe("DuckDB instance death", () => {
          ).rejects.toThrow(/^INTERNAL Error:/);
          expect(isDeadDuckDBInstance(activeDB)).toBe(true);
 
-         await failing.close();
-         await queued.close();
-         await sibling.close();
-         hardCloseWhenIdle(queued);
-         expect(hardCloseOutcome(queued)).toBe("deferred");
-         hardCloseWhenIdle(failing);
+         // The death closed every wrapper: the failing one and the idle sibling hold off, the queued one waits to drain.
+         await settle();
          expect(hardCloseOutcome(failing)).toBe("abandoned");
+         expect(hardCloseOutcome(sibling)).toBe("abandoned");
+         expect(hardCloseOutcome(queued)).toBe("deferred");
          expect(abandonedDuckDBInstanceCount()).toBe(1);
 
-         // The queued disconnect and a sibling both hold off.
          held.release();
          await inFlight;
          expect(hardCloseOutcome(queued)).toBe("abandoned");
-         hardCloseWhenIdle(sibling);
-         expect(hardCloseOutcome(sibling)).toBe("abandoned");
          expect(abandonedDuckDBInstanceCount()).toBe(1);
          expect(
             failingProbe.disconnects +
@@ -669,12 +797,13 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          hardCloseWhenIdle(retired);
          expect(hardCloseOutcome(retired)).toBe("deferred");
 
+         const activeDB = activeDBOf(sibling);
          failOn(sibling, INTERNAL_ERROR);
          await expect(sibling.runSQL("SELECT 2")).rejects.toThrow();
-         expect(isDeadDuckDBInstance(activeDBOf(sibling))).toBe(true);
+         expect(isDeadDuckDBInstance(activeDB)).toBe(true);
 
          // The sibling drains first, while the retired handle still holds a transaction.
-         await retire(sibling);
+         await settle();
          expect(hardCloseOutcome(sibling)).toBe("abandoned");
 
          held.release();
@@ -714,25 +843,113 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          const activeDB = activeDBOf(first);
          failOn(first, INTERNAL_ERROR);
          const secondProbe = failOn(second, "", () => false);
-         await expect(first.runSQL("SELECT 2")).rejects.toThrow();
          const handle = handleOf(first);
          const real = handle.disconnectSync;
          handle.disconnectSync = () => {
             throw new Error("disconnect exploded");
          };
+         await expect(first.runSQL("SELECT 2")).rejects.toThrow();
          let closed = false;
          void deadInstanceClosed(activeDB).then(() => (closed = true));
 
-         await retire(first);
+         await settle();
          expect(hardCloseOutcome(first)).toBe("failed");
          expect(abandonedDuckDBInstanceCount()).toBe(1);
-         await retire(second);
          expect(hardCloseOutcome(second)).toBe("abandoned");
          await Promise.resolve();
          expect(closed).toBe(false);
          expect(secondProbe.disconnects).toBe(0);
          real.call(handle);
          secondProbe.disconnect();
+      });
+   });
+
+   it("an orphaned handle with no transaction is disconnected at death", async () => {
+      await inTempDir(async (dir) => {
+         const failing = await openIn(dir);
+         const activeDB = activeDBOf(failing);
+         const orphan = await orphanIn(dir, false);
+         const failingProbe = failOn(failing, INTERNAL_ERROR);
+         await orphan.collected();
+
+         await expect(failing.runSQL("SELECT 2")).rejects.toThrow();
+         await deadInstanceClosed(activeDB);
+         expect(orphan.probe.disconnects).toBe(1);
+         expect(failingProbe.disconnects).toBe(1);
+         expect(abandonedDuckDBInstanceCount()).toBe(0);
+      });
+   });
+
+   it("an orphaned handle that may hold a transaction abandons the instance", async () => {
+      await inTempDir(async (dir) => {
+         const failing = await openIn(dir);
+         const orphan = await orphanIn(dir, true);
+         const failingProbe = failOn(failing, INTERNAL_ERROR);
+         await orphan.collected();
+
+         await expect(failing.runSQL("SELECT 2")).rejects.toThrow();
+         await settle();
+         expect(abandonedDuckDBInstanceCount()).toBe(1);
+         expect(hardCloseOutcome(failing)).toBe("abandoned");
+         expect(orphan.probe.disconnects + failingProbe.disconnects).toBe(0);
+         // No real invalidation happened, so the transaction can go.
+         orphan.probe.disconnect();
+         failingProbe.disconnect();
+      });
+   });
+
+   it("binds nothing while hard close is off", async () => {
+      await inTempDir(async (dir) => {
+         const connection = await openIn(dir);
+         expect(instanceOfHandle(handleOf(connection))).toBeDefined();
+         await retire(connection);
+      });
+
+      // A second copy of the module, installed against a db-duckdb with an unaudited member.
+      const proto = DuckDBConnection.prototype as unknown as Record<
+         string,
+         unknown
+      >;
+      proto.unauditedMember = () => {};
+      try {
+         const specifier = "./duckdb_hard_close.ts?internals-mismatch";
+         const off = (await import(
+            specifier
+         )) as typeof import("./duckdb_hard_close");
+         off.installDuckDBHardClose();
+         const handle = {};
+         off.bindDuckDBHandle({} as never, handle, {
+            instance: { closeSync() {} },
+            connections: [handle],
+         });
+         expect(off.instanceOfHandle(handle)).toBeUndefined();
+      } finally {
+         delete proto.unauditedMember;
+      }
+   });
+
+   it("a handle that failed to disconnect on a healthy instance abandons it when it dies", async () => {
+      await inTempDir(async (dir) => {
+         const stuck = await openIn(dir);
+         const failing = await openIn(dir);
+         const stuckHandle = handleOf(stuck);
+         const real = stuckHandle.disconnectSync;
+         stuckHandle.disconnectSync = () => {
+            throw new Error("disconnect exploded");
+         };
+         const failingProbe = failOn(failing, INTERNAL_ERROR);
+
+         await retire(stuck);
+         expect(hardCloseOutcome(stuck)).toBe("failed");
+         expect(abandonedDuckDBInstanceCount()).toBe(0);
+
+         await expect(failing.runSQL("SELECT 2")).rejects.toThrow();
+         await settle();
+         expect(hardCloseOutcome(failing)).toBe("abandoned");
+         expect(abandonedDuckDBInstanceCount()).toBe(1);
+         expect(failingProbe.disconnects).toBe(0);
+         real.call(stuckHandle);
+         failingProbe.disconnect();
       });
    });
 
@@ -801,7 +1018,7 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
                failOn(lastSibling, "", () => false).disconnect,
             );
             await expect(failing.runSQL("BEGIN; COMMIT")).rejects.toThrow();
-            await retire(failing);
+            await settle();
             expect(hardCloseOutcome(failing)).toBe("abandoned");
             expect(abandonedDuckDBInstanceCount()).toBe(abandoned);
             expect(livenessFault()).toBe(false);
@@ -816,14 +1033,14 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          // A disconnect that fails abandons its instance too.
          const fifth = await openIn(newDir());
          failOn(fifth, INTERNAL_ERROR);
-         await expect(fifth.runSQL("SELECT 2")).rejects.toThrow();
          const handle = handleOf(fifth);
          const real = handle.disconnectSync;
          handle.disconnectSync = () => {
             throw new Error("disconnect exploded");
          };
          freed.push(() => real.call(handle));
-         await retire(fifth);
+         await expect(fifth.runSQL("SELECT 2")).rejects.toThrow();
+         await settle();
          expect(hardCloseOutcome(fifth)).toBe("failed");
          expect(abandonedDuckDBInstanceCount()).toBe(5);
          expect(livenessFault()).toBe(true);

@@ -40,6 +40,8 @@
  * of its handles every one is disconnected, but disconnecting (or collecting)
  * a handle with an open DuckLake transaction on an invalidated instance aborts
  * the process, so such an instance is abandoned, its handles held for good.
+ * The death also closes every wrapper still bound to the instance, so it
+ * drains at once instead of waiting for each holder's release.
  *
  * Callers say which connections Publisher owns ({@link ownDuckDBConnection})
  * and release them through {@link closeMalloyConfig} or
@@ -290,6 +292,8 @@ export function transactionEffect(sql: string): TransactionEffect {
 const handleInstance = new WeakMap<object, DuckDBActiveInstance>();
 /** The instance each wrapper was last bound to; still readable once `close()` has nulled its handle. */
 const wrapperInstance = new WeakMap<object, DuckDBActiveInstance>();
+/** Handles whose `disconnectSync` threw: nothing will disconnect them, and their native state is unknown. */
+const failedDisconnects = new WeakSet<object>();
 /** Whether a handle may hold an open transaction, as its statements last said. */
 const mayHoldTransaction = new WeakMap<object, boolean>();
 /** Wrappers opened with database invalidation off: a fatal error fails the statement and the instance lives. */
@@ -332,6 +336,16 @@ function forgetHandle(handle: object): void {
    if (instance) boundHandles.get(instance)?.delete(handle);
 }
 
+function recordHandle(
+   instance: DuckDBActiveInstance,
+   handle: object,
+   wrapper: object,
+): void {
+   let bound = boundHandles.get(instance);
+   if (!bound) boundHandles.set(instance, (bound = new Map()));
+   bound.set(handle, new WeakRef(wrapper));
+}
+
 /**
  * Tie a handle to the shared instance it opened on, and its wrapper to that
  * instance. Called when a connection's open settles with a live instance.
@@ -341,11 +355,11 @@ export function bindDuckDBHandle(
    handle: object,
    activeDB: DuckDBActiveInstance,
 ): void {
+   // With detection off nothing reads the record, and it would hold every handle strongly.
+   if (!available) return;
    handleInstance.set(handle, activeDB);
    wrapperInstance.set(wrapper, activeDB);
-   let bound = boundHandles.get(activeDB);
-   if (!bound) boundHandles.set(activeDB, (bound = new Map()));
-   bound.set(handle, new WeakRef(wrapper));
+   recordHandle(activeDB, handle, wrapper);
    // A connect that joined an instance already dead still has to be held.
    pinned.get(activeDB)?.handles.add(handle);
 }
@@ -437,9 +451,10 @@ function markInstanceDead(
    }
    deadInstances.add(instance);
    // The record holds real handles only (a pending connect's placeholder never enters it), retired mid-call ones included.
-   pinDeadInstance(instance, [
+   const holders = [...(boundHandles.get(instance) ?? [])];
+   const dead = pinDeadInstance(instance, [
       handle,
-      ...(boundHandles.get(instance)?.keys() ?? []),
+      ...holders.map(([held]) => held),
    ]);
    for (const listener of [...deathListeners]) {
       try {
@@ -459,6 +474,54 @@ function markInstanceDead(
       instanceId: ++deathSequence,
       fatalType: fatalErrorType(error),
    });
+   // Last: closing runs the detach and disconnect paths, which must find the instance dead and every handle pinned.
+   closeHolders(dead, holders);
+}
+
+/** Close every wrapper still on a dead instance, so it drains instead of waiting for each holder's release. */
+function closeHolders(
+   dead: DeadInstance,
+   holders: Array<[object, WeakRef<object>]>,
+): void {
+   for (const [handle, ref] of holders) {
+      const wrapper = ref.deref() as DuckDBConnection | undefined;
+      if (wrapper) {
+         // A failed close must never reach the failing statement's own error path.
+         wrapper
+            .close()
+            .then(() => hardCloseWhenIdle(wrapper))
+            .catch((closeError: unknown) =>
+               logger.warn(
+                  "Failed to close a connection on a dead DuckDB instance",
+                  {
+                     connection: wrapper.name,
+                     error:
+                        closeError instanceof Error
+                           ? closeError.message
+                           : String(closeError),
+                  },
+               ),
+            );
+      } else {
+         disconnectOrphan(dead, handle as NativeConnection);
+      }
+   }
+}
+
+/** A handle whose wrapper was collected has nothing in flight (a call keeps its wrapper reachable), so it goes here unless the instance must be abandoned. */
+function disconnectOrphan(dead: DeadInstance, handle: NativeConnection): void {
+   if (mustAbandon(dead)) return;
+   try {
+      handle.disconnectSync();
+      forgetHandle(handle);
+      releaseDeadHandle(dead, handle);
+   } catch (error) {
+      failedDisconnects.add(handle);
+      abandon(dead);
+      logger.warn("Failed to disconnect an orphaned DuckDB handle", {
+         error: error instanceof Error ? error.message : String(error),
+      });
+   }
 }
 
 function transactionSucceeded(
@@ -537,12 +600,14 @@ function abandon(dead: DeadInstance): void {
    }
 }
 
-/** Whether any handle left on a dead instance may hold a transaction; once true, it stays true. */
+/** Whether any handle left on a dead instance may hold a transaction, or failed to disconnect; once true, it stays true. */
 function mustAbandon(dead: DeadInstance): boolean {
    if (
       !dead.abandoned &&
       [...dead.handles].some(
-         (candidate) => mayHoldTransaction.get(candidate) === true,
+         (candidate) =>
+            mayHoldTransaction.get(candidate) === true ||
+            failedDisconnects.has(candidate),
       )
    ) {
       abandon(dead);
@@ -716,8 +781,14 @@ export function hardCloseWhenIdle(connection: DuckDBConnection): void {
          if (dead) releaseDeadHandle(dead, handle);
       } catch (error) {
          outcomes.set(connection, "failed");
+         failedDisconnects.add(handle);
          // Its native state is unknown: reopening the instance's file could open it twice.
          if (dead) abandon(dead);
+         else {
+            // Back into the record (detach took it out), so a later death abandons the instance.
+            const instance = handleInstance.get(handle);
+            if (instance) recordHandle(instance, handle, connection);
+         }
          logger.warn("Failed to disconnect a retired DuckDB connection", {
             connection: connection.name,
             error: error instanceof Error ? error.message : String(error),
