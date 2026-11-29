@@ -6,11 +6,9 @@
 // destination attached, whichever mode it was attached in, and reads its own
 // warehouse through its handle.
 //
-// DuckDB's ATTACH OR REPLACE replaces a same-named read-only attach without
-// an error, so a source attached under its connection's name could take the
-// destination's place in a session that held the destination read-only. No
-// session does today (only a build federates, on a read-write attach), and the
-// fresh alias keeps it so.
+// A source attached under its connection's name contended with the
+// destination for one name in the session; the private alias removes the
+// contention in every attach mode.
 //
 // Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a server the test may create and
 // drop databases on.
@@ -111,14 +109,15 @@ describe.skipIf(!PG_URL)(
                   "postgres",
                   { name: SHARED, postgresConnection: source },
                );
-               expect(federated.handle.toLowerCase()).not.toBe(SHARED);
                const attached = rowsOf(
                   await runInternalSQL(
                      session,
                      "SELECT database_name, type FROM duckdb_databases() WHERE NOT internal ORDER BY database_name",
                   ),
                ).map((r) => [r.database_name, r.type]);
+               // The destination first, so a replaced one is what fails.
                expect(attached).toContainEqual([SHARED, "ducklake"]);
+               expect(federated.handle.toLowerCase()).not.toBe(SHARED);
                expect(attached).toContainEqual([federated.handle, "postgres"]);
                expect(
                   rowsOf(

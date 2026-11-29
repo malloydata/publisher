@@ -1269,7 +1269,7 @@ export async function buildSourceIntoStorage(params: {
                   ? showAliasAsConnection(
                        e,
                        federated.privateAlias,
-                       sourceConnection.name ?? "source",
+                       sourceConnection.name ?? "src",
                     )
                   : e;
             } finally {
