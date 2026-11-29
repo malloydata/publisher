@@ -271,9 +271,25 @@ describe("persist-not-materializable: parameterized sources are never malformed"
       omitted: out.omitted,
    });
 
-   it("a query-shaped source with an unbound parameter, storage=: refused free_parameter", async () => {
+   it("a query-shaped source with an unbound parameter it does not read, storage=: planned, as on the database tier", async () => {
       expect(
          outcome(await plan(QUERY_PARAM('name="s_t" storage="lake"'))),
+      ).toEqual({
+         findings: [],
+         gate: "",
+         planned: ["s"],
+         refused: [],
+         omitted: [],
+      });
+   });
+
+   it("a query-shaped source whose own field reads an unbound parameter, storage=: refused free_parameter", async () => {
+      expect(
+         outcome(
+            await plan(
+               `${FLAGS}${T}#@ persist name="s_t" storage="lake"\nsource: s(x::number) is t -> { group_by: a, b } extend { dimension: over is a > x }\n`,
+            ),
+         ),
       ).toEqual({
          findings: [],
          gate: "",
@@ -293,11 +309,27 @@ describe("persist-not-materializable: parameterized sources are never malformed"
       });
    });
 
-   it("#(materialize) on an unbound parameterized table source: refused free_parameter, not malformed", async () => {
+   it("#(materialize) on a table source with an unbound parameter it does not read: planned, not malformed", async () => {
       expect(
          outcome(
             await plan(
                `${FLAGS}#(materialize) name="s_t"\nsource: s(x::number) is duckdb.table('t.csv')\n`,
+            ),
+         ),
+      ).toEqual({
+         findings: [],
+         gate: "",
+         planned: ["s"],
+         refused: [],
+         omitted: [],
+      });
+   });
+
+   it("#(materialize) on a table source whose where: reads an unbound parameter: refused free_parameter, not malformed", async () => {
+      expect(
+         outcome(
+            await plan(
+               `${FLAGS}#(materialize) name="s_t"\nsource: s(x::number) is duckdb.table('t.csv') extend { where: a > x }\n`,
             ),
          ),
       ).toEqual({
@@ -311,7 +343,7 @@ describe("persist-not-materializable: parameterized sources are never malformed"
 
    const TABLE_PARAM = `source: s(x::number) is duckdb.table('t.csv')`;
 
-   it("#(materialize) storage= on an unbound parameterized table source: refused free_parameter", async () => {
+   it("#(materialize) storage= on a table source with an unbound parameter it does not read: planned", async () => {
       expect(
          outcome(
             await plan(
@@ -321,13 +353,13 @@ describe("persist-not-materializable: parameterized sources are never malformed"
       ).toEqual({
          findings: [],
          gate: "",
-         planned: [],
-         refused: ["s: free_parameter"],
+         planned: ["s"],
+         refused: [],
          omitted: [],
       });
    });
 
-   it("#(materialize) on a query-shaped source with an unbound parameter it does not read: refused free_parameter", async () => {
+   it("#(materialize) on a query-shaped source with an unbound parameter it does not read: planned", async () => {
       expect(
          outcome(
             await plan(
@@ -337,13 +369,13 @@ describe("persist-not-materializable: parameterized sources are never malformed"
       ).toEqual({
          findings: [],
          gate: "",
-         planned: [],
-         refused: ["s: free_parameter"],
+         planned: ["s"],
+         refused: [],
          omitted: [],
       });
    });
 
-   it("#(materialize) on an extension that forwards a parameter: refused free_parameter", async () => {
+   it("#(materialize) on an extension that forwards a parameter its base reads: refused free_parameter", async () => {
       expect(
          outcome(
             await plan(
@@ -355,6 +387,25 @@ describe("persist-not-materializable: parameterized sources are never malformed"
          gate: "",
          planned: [],
          refused: ["s2: free_parameter"],
+         omitted: [],
+      });
+   });
+
+   it("#(materialize) on a parameter forwarded through two extensions: refused when the first source reads it (fail closed), planned when none does", async () => {
+      const chain = (where: string) =>
+         `${FLAGS}source: s(x::number) is duckdb.table('t.csv')${where}\nsource: s2(y::number) is s(x is y)\n#(materialize) name="s3_t"\nsource: s3(z::number) is s2(y is z)\n`;
+      expect(outcome(await plan(chain(" extend { where: a > x }")))).toEqual({
+         findings: [],
+         gate: "",
+         planned: [],
+         refused: ["s3: free_parameter"],
+         omitted: [],
+      });
+      expect(outcome(await plan(chain("")))).toEqual({
+         findings: [],
+         gate: "",
+         planned: ["s3"],
+         refused: [],
          omitted: [],
       });
    });
@@ -406,19 +457,23 @@ describe("persist-not-materializable: parameterized sources are never malformed"
       }
    });
 
-   it("an extension of a #(materialize) parent refused free_parameter is refused too, never built from raw", async () => {
-      for (const where of ["a > 1", "a > x"]) {
-         const out = await plan(
-            `${FLAGS}#(materialize) name="s_t"\nsource: s(x::number) is duckdb.table('t.csv')${where.includes("x") ? " extend { where: a > x }" : ""}\n#(materialize) name="s1_t"\nsource: s1 is s(x is 1) extend { where: a > 1 }\n`,
-         );
-         expect(outcome(out)).toEqual({
-            findings: [],
-            gate: "",
-            planned: [],
-            refused: ["s1: upstream_table_unusable", "s: free_parameter"],
-            omitted: [],
-         });
-      }
+   it("an extension of a #(materialize) parent refused free_parameter is refused too, never built from raw; over a parent that reads none, both are planned", async () => {
+      const text = (parentWhere: string) =>
+         `${FLAGS}#(materialize) name="s_t"\nsource: s(x::number) is duckdb.table('t.csv')${parentWhere}\n#(materialize) name="s1_t"\nsource: s1 is s(x is 1) extend { where: a > 1 }\n`;
+      expect(outcome(await plan(text(" extend { where: a > x }")))).toEqual({
+         findings: [],
+         gate: "",
+         planned: [],
+         refused: ["s1: upstream_table_unusable", "s: free_parameter"],
+         omitted: [],
+      });
+      expect(outcome(await plan(text("")))).toEqual({
+         findings: [],
+         gate: "",
+         planned: ["s", "s1"],
+         refused: [],
+         omitted: [],
+      });
    });
 
    it("the advised form, a query source over a bound invocation, plans under #(materialize) and #@ persist", async () => {

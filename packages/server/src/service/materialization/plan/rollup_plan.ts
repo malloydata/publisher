@@ -123,6 +123,10 @@ import {
    type RefusalKey,
 } from "../../annotation_reader";
 import type { RefusedReason } from "../domain/types";
+import {
+   unboundParameterNamesOf,
+   unboundParametersReadOf,
+} from "./persist_source_fields";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { storedMalloyType } from "../stored_column_types";
 import {
@@ -990,6 +994,11 @@ interface RollupFacts {
    joinsRead(path: readonly string[]): string[] | undefined;
    /** The base's dialect. */
    dialect: string | undefined;
+   /**
+    * The base's unbound parameters: the ones its rows read, and the ones
+    * they do not (`unboundParametersReadOf`). Unreadable: every one read.
+    */
+   parameters: { read: string[]; unread: string[] };
    unservable(
       reason: RefusedReason,
       decl: Declaration,
@@ -1140,8 +1149,23 @@ function rollupFactsOf(
       joinsRead,
       dialect: typeof def.dialect === "string" ? def.dialect : undefined,
       compositeRowFilter: rowFilterOnComposite(def, map.model()),
+      parameters: baseParametersOf(def),
       unservable,
    };
+}
+
+/**
+ * {@link RollupFacts.parameters} of a base. Fail-closed: a parameter surface
+ * that cannot be read reads as one parameter its rows read.
+ */
+function baseParametersOf(def: unknown): RollupFacts["parameters"] {
+   try {
+      const unbound = unboundParameterNamesOf(def);
+      const read = unboundParametersReadOf(def);
+      return { read, unread: unbound.filter((p) => !read.includes(p)) };
+   } catch {
+      return { read: ["(unreadable)"], unread: [] };
+   }
 }
 
 /**
@@ -1173,6 +1197,16 @@ function declarationRefusal(
          sourceName,
          measure: decl.measure,
       };
+   }
+   // A base whose rows read an unbound parameter is a template instantiated
+   // per query, so a rollup of it has no single relation to store; one it
+   // does not read leaves it one relation, built with the parameter `null`.
+   if (facts.parameters.read.length > 0) {
+      return unservable(
+         "free_parameter",
+         decl,
+         `the source reads unbound parameter(s) ${facts.parameters.read.map((p) => `'${p}'`).join(", ")}, so it is a template instantiated per query, with no single relation to roll up`,
+      );
    }
    const timeRead = facts.windowed
       ? "the source's rows read the current time (a `where:` with `now` or a relative time filter such as `f'last 7 days'`, a rolling window)"
@@ -1737,6 +1771,9 @@ function rollupPlanOf(
       })),
       rollupMeasures: sorted,
       baseGated: gate.declared,
+      ...(facts.parameters.unread.length > 0
+         ? { unreadParameters: facts.parameters.unread }
+         : {}),
       ...(gate.declared && gate.own ? { baseGateOwn: true as const } : {}),
       ...(gate.declared && lockOnlyAt(decl, facts)
          ? { baseGateLocksOnly: true as const }
@@ -2199,7 +2236,14 @@ export function rollupKeyCheckQuery(
 ): string | undefined {
    const [key, ...rest] = plan.grainDimensions;
    // A path grain is never a join's key column: no join reads it as one.
-   if (key === undefined || rest.length > 0 || grainPathOf(key)) {
+   // Nor is a base's unread parameter passed here: such a rollup is never
+   // known unique, so no join reads it.
+   if (
+      key === undefined ||
+      rest.length > 0 ||
+      grainPathOf(key) ||
+      (plan.unreadParameters ?? []).length > 0
+   ) {
       return undefined;
    }
    // malloy-text: keyCheckPipeline writes its names through identifier

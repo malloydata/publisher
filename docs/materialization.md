@@ -169,7 +169,7 @@ follow the same rule ([the served copy](#the-served-copy-materialization-v2), un
   does a database table. The table holds every caller's rows, ungated, at rest in the destination,
   where anyone with direct access to the destination reads them all; this is allowed ahead of the
   managed tier's security review, so the two tiers behave the same. A
-  gate reachable only through a join, a row filter the source inherits, an unbound parameter and a
+  gate reachable only through a join, a row filter the source inherits, an unbound parameter it reads and a
   given the build would substitute are refused at build time, as before (see
   [§ Tenant-scoped sources](#tenant-scoped-sources-where-a-given-may-sit) below and
   [persist-storage-tutorial.md § Eligibility refusals](persist-storage-tutorial.md#eligibility-refusals-refused-at-build-time)).

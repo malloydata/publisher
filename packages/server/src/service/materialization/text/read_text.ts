@@ -227,6 +227,20 @@ function persistLine(plan: RollupVariantPlan): string {
 }
 
 /** One rollup's build source. */
+/**
+ * The arguments a rollup's build passes its base's unbound parameters, none
+ * of which the base reads (`unreadParameters`): each `null`. Empty when it
+ * has none.
+ */
+export function unreadArguments(
+   plan: Pick<RollupVariantPlan, "unreadParameters">,
+): string {
+   const names = plan.unreadParameters ?? [];
+   return names.length > 0
+      ? `(${names.map((n) => `${identifier(n)} is null`).join(", ")})`
+      : "";
+}
+
 function emitRollupBuildSource(plan: RollupVariantPlan): string {
    // A path grain (`account.region`) is grouped under its stored column's
    // name, `account__region`, read through the join.
@@ -248,7 +262,7 @@ function emitRollupBuildSource(plan: RollupVariantPlan): string {
    // A grain an `internal` gate field is in reads it through
    // `include { public: * }`, which lifts the fields the base hides from a
    // query; the SQL, and so the table's address, is the same.
-   const base = identifier(rollupBaseAlias(plan.baseDeclaredName));
+   const base = `${identifier(rollupBaseAlias(plan.baseDeclaredName))}${unreadArguments(plan)}`;
    const from =
       (plan.internalGrain ?? []).length > 0
          ? `${base} include { public: * }`
@@ -405,9 +419,19 @@ export function generateRollupBuildFile(
       .join("\n");
    // `include { public: * }` (an internal gate field in a grain) needs the
    // access-modifier flag; the SQL, and so every table's address, is the same.
-   const flags = plans.some((p) => (p.internalGrain ?? []).length > 0)
-      ? "##! experimental { access_modifiers persistence }"
-      : "##! experimental.persistence";
+   const flagNames = [
+      ...(plans.some((p) => (p.internalGrain ?? []).length > 0)
+         ? ["access_modifiers"]
+         : []),
+      "persistence",
+      ...(plans.some((p) => (p.unreadParameters ?? []).length > 0)
+         ? ["parameters"]
+         : []),
+   ];
+   const flags =
+      flagNames.length > 1
+         ? `##! experimental { ${flagNames.join(" ")} }`
+         : "##! experimental.persistence";
    return `${flags}
 ${imports}
 

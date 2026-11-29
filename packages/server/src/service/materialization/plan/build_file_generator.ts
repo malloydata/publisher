@@ -392,6 +392,18 @@ export function buildSourceBody(plan: MaterializePlan): string {
    return `${where}${plan.pair ? pairBody(plan.pair, select) : `  select:\n${select}`}`;
 }
 
+/**
+ * The arguments a build passes the source's unbound parameters, none of which
+ * it reads (`unreadParameters`): each `null`, so the source's one relation
+ * compiles. Empty when it has none.
+ */
+function unreadArguments(plan: MaterializePlan): string {
+   const names = plan.unreadParameters ?? [];
+   return names.length > 0
+      ? `(${names.map((n) => `${identifier(n)} is null`).join(", ")})`
+      : "";
+}
+
 /** One generated build source. */
 function emitBuildSource(plan: MaterializePlan): string {
    const given = givenReadTerms(plan);
@@ -403,7 +415,7 @@ function emitBuildSource(plan: MaterializePlan): string {
       return `${persistLine(plan)}\nsource: ${identifier(plan.buildSourceName)} is ${pairBlocksSource(plan, plan.pairBlocks)}${readTime}`;
    }
    const body = buildSourceBody(plan);
-   const head = `source: ${identifier(plan.buildSourceName)} is ${identifier(importAlias(plan))} -> {`;
+   const head = `source: ${identifier(plan.buildSourceName)} is ${identifier(importAlias(plan))}${unreadArguments(plan)} -> {`;
    return `${persistLine(plan)}\n${head}\n${body}\n}${readTime}`;
 }
 
@@ -499,7 +511,7 @@ function pairBlocksSource(
               parent,
            )}`
          : "";
-      return `%{ ${identifier(importAlias(plan))} -> {
+      return `%{ ${identifier(importAlias(plan))}${unreadArguments(plan)} -> {
   group_by:
 ${listed}
   calculate:
@@ -822,9 +834,17 @@ export function generateBuildFile(
             .join(", ")} } from ${stringLiteral(from)}`,
       );
    }
+   const flags = [
+      "persistence",
+      ...(givensByPath.size > 0 ? ["givens"] : []),
+      // A build passes an unread parameter its argument.
+      ...(plans.some((p) => (p.unreadParameters ?? []).length > 0)
+         ? ["parameters"]
+         : []),
+   ];
    const flag =
-      givensByPath.size > 0
-         ? "##! experimental { persistence givens }"
+      flags.length > 1
+         ? `##! experimental { ${flags.join(" ")} }`
          : "##! experimental.persistence";
    return `${flag}
 ${imports.join("\n")}

@@ -358,6 +358,12 @@ export interface MaterializePlan {
     */
    persist: Record<string, string>;
    /**
+    * The source's unbound parameters, none of which it reads: the build
+    * passes each as `null`, which leaves its one relation unchanged. Absent
+    * when it has none.
+    */
+   unreadParameters?: string[];
+   /**
     * The source's read-time `where:` terms: the ones the served copy applies
     * again over the stored table at every read. Absent when it has none.
     */
@@ -690,6 +696,12 @@ export interface RollupVariantPlan extends RollupPlan {
     * one, or a v1 `#@ preaggregate` line read as one.
     */
    variant: true;
+   /**
+    * The base's unbound parameters, none of which it reads: the build and
+    * the serving variant pass each as `null`, which leaves its one relation
+    * unchanged. Absent when it has none.
+    */
+   unreadParameters?: string[];
    baseSourceID: string;
    /** The base's declared name (its name in its declaring file). */
    baseDeclaredName: string;

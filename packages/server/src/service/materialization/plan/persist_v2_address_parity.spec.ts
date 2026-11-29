@@ -299,9 +299,10 @@ function factsMoved(
    sharersAtAddress: readonly unknown[] = [],
 ): string[] {
    const facts = want.facts;
-   // Refused in v1, so out of its wire plan: it must be out of this one too.
+   // Refused in v1, so out of its wire plan: it must be out of this one too,
+   // but for a deliberate departure, planned at the address v1 recorded.
    if (!facts) {
-      return planned.wire
+      return planned.wire && !PLANNED_SINCE_V1.has(`${stem} ${sourceID}`)
          ? [`${stem} ${sourceID}: in the wire plan, refused in v1's`]
          : [];
    }
@@ -544,6 +545,16 @@ function sharingIDOf(
    for (const [sourceID, r] of recorded) if (r === s) return sourceID;
    return "";
 }
+
+/**
+ * The corpus's sources v1 refused that this plans on purpose, each at the
+ * address and compiler key v1 recorded (compared above): a `storage=`
+ * `#@ persist` source whose query reads none of its unbound parameters,
+ * which has one relation, as the database tier has always planned it.
+ */
+const PLANNED_SINCE_V1 = new Set([
+   "hammer/128-a-parameterized-persist-source-plans-with-its-defaults/ppd__ppd by_region_unbound@<hammer>/ppd/ppd.malloy",
+]);
 
 /**
  * The corpus's inherited-only extensions (E1), each a `<stem> <sourceID>`

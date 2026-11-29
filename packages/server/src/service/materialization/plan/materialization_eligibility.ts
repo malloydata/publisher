@@ -41,7 +41,7 @@ import {
    declaresEmptyStorage,
    deriveAnnotationFields,
    deriveColumns,
-   unboundParameterNamesOf,
+   unboundParametersReadOf,
 } from "./persist_source_fields";
 import {
    isPersistedResultSourceID,
@@ -127,10 +127,12 @@ export function assertMaterializationEligible(
 
    assertStorageBuildReadsConnection(persistSource, options.connectionTypes);
 
-   // Fail closed: an unreadable parameter surface is a refusal.
+   // Fail closed: an unreadable parameter surface is a refusal. A
+   // parameter the source does not read leaves it one relation, which is
+   // stored as the database tier stores it.
    let unbound: string[];
    try {
-      unbound = unboundParameterNamesOf(sourceDefOf(persistSource));
+      unbound = unboundParametersReadOf(sourceDefOf(persistSource));
    } catch (err) {
       throw new MaterializationEligibilityError({
          reason: "free_parameter",
@@ -148,9 +150,9 @@ export function assertMaterializationEligible(
          reason: "free_parameter",
          message:
             `Source '${sourceName}' cannot be materialized into a storage ` +
-            `destination: it has unbound parameter(s) ` +
-            `${unbound.map((p) => `'${p}'`).join(", ")}. A source with a free ` +
-            `parameter is a template instantiated per query, so there is no ` +
+            `destination: it reads unbound parameter(s) ` +
+            `${unbound.map((p) => `'${p}'`).join(", ")}. A source that reads a ` +
+            `free parameter is a template instantiated per query, so there is no ` +
             `single relation to materialize. Bind the parameter to a constant, ` +
             `or drop 'storage=' to serve it live from the source warehouse.`,
       });

@@ -104,3 +104,73 @@ export function unboundParameterNamesOf(def: unknown): string[] {
    }
    return unbound;
 }
+
+/** Max IR depth {@link unboundParametersReadOf} walks: a hang backstop. */
+const MAX_PARAMETER_WALK_DEPTH = 200;
+
+/**
+ * The names a `{ node: "parameter" }` reference anywhere in `tree` reads,
+ * skipping `skip`'s keys at the top level only. Throws past the depth limit.
+ */
+function parameterReferences(
+   tree: unknown,
+   skip: ReadonlySet<string>,
+): Set<string> {
+   const names = new Set<string>();
+   const seen = new WeakSet<object>();
+   const walk = (node: unknown, depth: number, top: boolean): void => {
+      if (node === null || typeof node !== "object") return;
+      if (seen.has(node)) return;
+      if (depth > MAX_PARAMETER_WALK_DEPTH) {
+         throw new Error("the source is nested too deeply to read");
+      }
+      seen.add(node);
+      const n = node as { node?: unknown; path?: unknown };
+      if (n.node === "parameter" && Array.isArray(n.path)) {
+         const [name] = n.path as unknown[];
+         if (typeof name === "string") names.add(name);
+      }
+      for (const [key, value] of Object.entries(node)) {
+         if (top && skip.has(key)) continue;
+         walk(value, depth + 1, false);
+      }
+   };
+   walk(tree, 0, true);
+   return names;
+}
+
+/**
+ * The unbound parameters of a compiled source ({@link unboundParameterNamesOf})
+ * that it reads: one a reference anywhere in its definition reads (a `where:`,
+ * a field, a join, a query stage), or one it forwards as an argument
+ * (`s2(y::number) is s(x is y)`) to a parameter it reads. A parameter it
+ * reads in no way leaves it one relation, which can be stored: Malloy keys a
+ * query-shaped source with one the same way. Fail-closed: a reference to a
+ * parameter that is neither its own nor an argument it passes (one forwarded
+ * through more than one level, whose path the definition does not keep)
+ * reads every unbound parameter, and an unreadable definition throws (the
+ * caller refuses).
+ */
+export function unboundParametersReadOf(def: unknown): string[] {
+   const unbound = unboundParameterNamesOf(def);
+   if (unbound.length === 0) return [];
+   const d = def as { arguments?: unknown; parameters?: unknown };
+   const args =
+      d.arguments !== null && typeof d.arguments === "object"
+         ? (d.arguments as Record<string, unknown>)
+         : {};
+   const read = parameterReferences(def, new Set(["parameters", "arguments"]));
+   const own = new Set(Object.keys((d.parameters ?? {}) as object));
+   const passed = new Set(Object.keys(args));
+   if ([...read].some((name) => !own.has(name) && !passed.has(name))) {
+      return unbound;
+   }
+   return unbound.filter(
+      (p) =>
+         read.has(p) ||
+         Object.entries(args).some(
+            ([name, arg]) =>
+               read.has(name) && parameterReferences(arg, new Set()).has(p),
+         ),
+   );
+}
