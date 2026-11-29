@@ -2445,14 +2445,14 @@
       "status": 409,
       "json": {
         "code": 409,
-        "message": "Refused: creating a materialization is a materialization write, and simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE), so this server makes none. To build or change real tables, restart it with --no-materialize-simulate.",
+        "message": "Creating a materialization is refused while simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE): this server makes no materialization write. To make it, restart the server with --no-materialize-simulate.",
         "reason": "SIMULATION_ACTIVE"
       },
       "logged": false,
       "logs": []
     },
     "mcp": {
-      "message": "Refused: creating a materialization is a materialization write, and simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE), so this server makes none. To build or change real tables, restart it with --no-materialize-simulate.",
+      "message": "Creating a materialization is refused while simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE): this server makes no materialization write. To make it, restart the server with --no-materialize-simulate.",
       "suggestions": [
         "This is not transient: the server runs simulated materialization, which makes no materialization write, so retrying fails the same way.",
         "Simulation is for authoring; a real build, drop or manifest binding needs a server started without it (--no-materialize-simulate)."
@@ -2461,7 +2461,7 @@
       "logs": []
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: Refused: creating a materialization is a materialization write, and simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE), so this server makes none. To build or change real tables, restart it with --no-materialize-simulate.",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Creating a materialization is refused while simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE): this server makes no materialization write. To make it, restart the server with --no-materialize-simulate.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."

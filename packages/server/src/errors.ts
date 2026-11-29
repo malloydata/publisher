@@ -1402,9 +1402,10 @@ export class SimulationActiveError extends Error {
       return "simulation_active";
    }
 
+   /** `action` names the write as a gerund phrase ("deleting a version"). */
    constructor(readonly action: string) {
       super(
-         `Refused: ${action} is a materialization write, and simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE), so this server makes none. To build or change real tables, restart it with --no-materialize-simulate.`,
+         `${action.charAt(0).toUpperCase()}${action.slice(1)} is refused while simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE): this server makes no materialization write. To make it, restart the server with --no-materialize-simulate.`,
       );
       this.name = "SimulationActiveError";
    }

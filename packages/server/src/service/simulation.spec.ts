@@ -174,6 +174,14 @@ describe("a watch-mode start that fails, simulation on", () => {
    });
 });
 
+describe("the refusal's message", () => {
+   it("reads as a sentence for every action", () => {
+      expect(new SimulationActiveError("deleting a version").message).toMatch(
+         /^Deleting a version is refused while simulated materialization is on /,
+      );
+   });
+});
+
 describe("a proxy destination", () => {
    it("is an entry of type publisher, and nothing else", () => {
       expect(isProxyDestination({ type: "publisher" })).toBe(true);
