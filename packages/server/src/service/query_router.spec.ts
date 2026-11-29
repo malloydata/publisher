@@ -274,7 +274,7 @@ describe("routeQuery metrics", () => {
       // Unexplained, as the path report reads it.
       expect(
          await count({
-            leg: "materialized",
+            leg: "served",
             outcome: "skipped",
             reason: "MISSING_FIELD",
          }),
@@ -315,11 +315,11 @@ describe("routeQuery metrics", () => {
       );
       recordVariantRouting(decision.considered, true);
       expect(
-         await count({ leg: "materialized", outcome: "used", reason: "NONE" }),
+         await count({ leg: "served", outcome: "used", reason: "NONE" }),
       ).toBe(0);
       expect(
          await count({
-            leg: "materialized",
+            leg: "served",
             outcome: "fallback",
             reason: "READ_FAILED",
          }),

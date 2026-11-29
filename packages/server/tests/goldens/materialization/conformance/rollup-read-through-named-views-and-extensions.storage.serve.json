@@ -93,7 +93,7 @@
           "mode": "local",
           "origin": "rollup",
           "tableId": "f59e28dc263a95a93f57a37ddad239cafd219f8863304c4da1c005bc52e8ec18",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total__partial\"),0) as \"total\",\n   COALESCE(SUM(base.\"n__partial\"),0) as \"n\"\nFROM \"lake\".\"orders__rollup__region__d4f76546\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:e79ec476a2c7872f",
           "tier": "storage"
         },
         "warnings": []
@@ -174,7 +174,7 @@
           "mode": "local",
           "origin": "rollup",
           "tableId": "f59e28dc263a95a93f57a37ddad239cafd219f8863304c4da1c005bc52e8ec18",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total__partial\"),0) as \"total\",\n   COALESCE(SUM(base.\"n__partial\"),0) as \"n\"\nFROM \"lake\".\"orders__rollup__region__d4f76546\" as base\nGROUP BY 1\nORDER BY 1 ASC NULLS LAST\n",
+          "tableSql": "sha256:6952d3dc38db7ee7",
           "tier": "storage"
         },
         "warnings": []
@@ -249,7 +249,7 @@
           "mode": "local",
           "origin": "rollup",
           "tableId": "f59e28dc263a95a93f57a37ddad239cafd219f8863304c4da1c005bc52e8ec18",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total__partial\"),0) as \"total\"\nFROM \"lake\".\"orders__rollup__region__d4f76546\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:294c4a881f476fb0",
           "tier": "storage"
         },
         "warnings": []
@@ -330,7 +330,7 @@
           "mode": "local",
           "origin": "rollup",
           "tableId": "f59e28dc263a95a93f57a37ddad239cafd219f8863304c4da1c005bc52e8ec18",
-          "tableSql": "SELECT \n   UPPER(base.\"region\") as \"zone\",\n   COALESCE(SUM(base.\"total__partial\"),0) as \"total\",\n   COALESCE(SUM(base.\"n__partial\"),0) as \"n\"\nFROM \"lake\".\"orders__rollup__region__d4f76546\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:b7937d896a32549f",
           "tier": "storage"
         },
         "warnings": []

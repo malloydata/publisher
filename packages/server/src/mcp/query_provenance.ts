@@ -74,10 +74,6 @@ const SKIP_MESSAGES: Record<SkipReason, string> = {
    STALE: "It is past its freshness window.",
    READ_FAILED:
       "Reading it failed at run time, so the query was answered live.",
-   WARNED: "Its table answers no query.",
-   CONTRACT:
-      "Answering from it would bypass a row-level gate on the queried source.",
-   RUN_FAILED: "Reading it failed at run time, so the query was answered live.",
 };
 
 function shortened(text: string): string {

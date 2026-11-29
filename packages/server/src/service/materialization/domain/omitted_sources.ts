@@ -40,9 +40,7 @@ export type OmittedSourceReason =
    | "rollup_companion_blanking_failed"
    | "materialize_companion_failed"
    | "persisted_view_companion_failed"
-   | "v1_build_companion_failed"
-   | "persist_companion_failed"
-   | "persist_annotation_unparseable";
+   | "persist_companion_failed";
 
 /**
  * One entry per source a failed companion file would have planned

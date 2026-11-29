@@ -98,7 +98,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1",
-          "tableSql": "SELECT \n   {\"id\":CAST(base.\"customers__id\" AS HUGEINT),\"name\":base.\"customers__name\",\"segment\":base.\"customers__segment\",\"home_region\":base.\"customers__home_region\",\"signup_date\":base.\"customers__signup_date\",\"loud_name\":base.\"customers__loud_name\"}.\"segment\" as \"segment\",\n   COUNT(1) as \"order_count\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"pkg__m__orders_wide__pf7d855b2\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:2986e64b34bef57d",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -183,7 +183,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1",
-          "tableSql": "SELECT \n   base.\"customer_region\" as \"customer_region\",\n   count(distinct {\"id\":CAST(base.\"customers__id\" AS HUGEINT),\"name\":base.\"customers__name\",\"segment\":base.\"customers__segment\",\"home_region\":base.\"customers__home_region\",\"signup_date\":base.\"customers__signup_date\",\"loud_name\":base.\"customers__loud_name\"}.\"id\") as \"customers_ordering\"\nFROM \"lake\".\"pkg__m__orders_wide__pf7d855b2\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:a8b66cec623637ca",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -274,7 +274,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1",
-          "tableSql": "SELECT \n   {\"id\":CAST(base.\"customers__id\" AS HUGEINT),\"name\":base.\"customers__name\",\"segment\":base.\"customers__segment\",\"home_region\":base.\"customers__home_region\",\"signup_date\":base.\"customers__signup_date\",\"loud_name\":base.\"customers__loud_name\"}.\"segment\" as \"segment\",\n   COUNT(1) as \"order_count\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"pkg__m__orders_wide__pf7d855b2\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:2986e64b34bef57d",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -438,7 +438,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "af106e366ef6b6a3cc9c6879b9ee78042dd3107bb9cbc7a746ad4a9f07863223",
-          "tableSql": "SELECT \n   {\"id\":CAST(base.\"customers__id\" AS BIGINT),\"name\":base.\"customers__name\",\"segment\":base.\"customers__segment\",\"home_region\":base.\"customers__home_region\",\"signup_date\":base.\"customers__signup_date\",\"loud_name\":base.\"customers__loud_name\"}.\"loud_name\" as \"loud_name\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"orders_wide_local\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:fc366e4ba96a0ef2",
           "tier": "database",
           "via": "served_copy"
         },

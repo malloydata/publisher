@@ -92,7 +92,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "b8c77013015fb5c71865cb71ce01dce1056f7ae465d383a91776c24f2ca6e286",
-          "tableSql": "SELECT \n   base.\"g\" as \"g\",\n   COALESCE(SUM(base.\"t\"),0) as \"total\"\nFROM \"lake\".\"pkg__m__cart_totals__p119d7bac\" as base\nGROUP BY 1\nORDER BY 1 ASC NULLS LAST\n",
+          "tableSql": "sha256:abb78b2b04334b25",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -180,7 +180,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "94337d64da6f769f74675d99ec9a24e277d11f5b4659313035fad98e3123a032",
-          "tableSql": "SELECT \n   base.\"id\" as \"id\",\n   COALESCE(LIST_SUM(LIST_TRANSFORM(base.\"items\", __items_element_0 -> __items_element_0.\"price\")), 0) as \"s\"\nFROM \"lake\".\"pkg__m__cart_rows__pf7050205\" as base\nORDER BY 1 ASC NULLS LAST\n",
+          "tableSql": "sha256:fdbebf96ec72df83",
           "tier": "storage",
           "via": "served_copy"
         },

@@ -25,9 +25,21 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 
 **[new] `npm create @malloy-publisher/malloy-package` now writes a start that simulates materialization.** The generated `npm start` and `reset` scripts carry `--materialize-simulate` beside `--watch-env`, so an author sees each `#(materialize)` source's predicted plan, verdict and path report (`mode: "simulated"`) before publishing, with rows answered live and no table written. See [simulated materialization](docs/materialization.md#simulated-materialization). **To turn it off:** `npm start -- --no-materialize-simulate` (the last flag wins), or remove the flag from the script. **Who is affected:** newly scaffolded workspaces only. An existing workspace's `package.json` is left as it is, and the scaffolder still adopts a start script written without the flag. A server pinned from before the setting reads the flag as unknown, warns, and starts as before.
 
+## [Unreleased] — a storage build works when a connection and a storage destination share a name
+
+**[fix] A `storage=` build no longer fails, and can no longer collide, when a connection and a storage destination share a name.** Connection names and storage destination names are separate namespaces, so one environment may hold a Postgres connection `lake` and a DuckLake destination `lake`. A `storage=` build over that connection attached its warehouse in the build session under the connection's name, beside the destination attached under its own, so the two contended for one name: the build failed with "Database "lake" is already attached" (or "already exists"), every source over the connection was left unbuilt, and its queries were answered live. Only the order and modes of the two attaches kept the collision from substituting one database for the other; no shipped path reached that case, but nothing ruled it out. The build now attaches the warehouse under a fresh internal name no configuration can choose, with an attach that can never replace an existing one, and messages still name the connection. **Who is affected:** deployments with a Postgres connection and a storage destination of the same name; BigQuery and Snowflake sources attach nothing and were unaffected. **What to do:** nothing; run the build again.
+
+## [Unreleased] — reads served from a storage destination are metered
+
+**[metering] A read served from a storage destination now logs a `statement_usage` record.** A model query answered from a `storage=` table (a served copy of a materialized source, a stored rollup, a persisted view or a persisted query) runs on the storage destination, and until now logged no `statement_usage` record at all: its statement carries an internal name for the destination, which metering matched to neither a connection nor a destination. It now logs one record per statement, with `connection` set to the destination's configured name (never the internal one), `catalog` set to the DuckLake catalog the destination attaches (its `catalog.metadataSchema`), and `surface: "serve"`. A served read is recorded once, under the destination, even where a `managed` connection shares the destination's name. When a query runs more than one statement (a stored run that fails and is answered live), each statement is recorded once under the source it ran on: the stored one under the destination, the live one under its connection only when that connection is `managed`. Unchanged: live queries on `managed` and unmanaged connections, raw SQL, admin loads and copies, builds, and tables served from a warehouse (the database tier). **Who is affected:** deployments that bill or report from `statement_usage` will see new `serve` records for storage-served reads. A collector that counts `surface: "serve"` per destination now includes them.
+
+## [Unreleased] — `--check` annotations name files with `/` on Windows
+
+**[server] On a Windows runner, `--check`'s GitHub annotations (`::error file=…`) now write the file with `/` separators**, so they attach to the file in the pull request; the human-readable problem lines keep the native `\`.
+
 ## [Unreleased] — statement metering keeps a connection apart from a same-named storage destination
 
-**[fix] An unmanaged connection is no longer metered because a storage destination shares its name.** A connection and a storage destination may share a name, and statement metering looked the name up in both. A live query through an unmanaged connection whose name a storage destination also used logged a `statement_usage` record, carrying the destination's catalog, as if the statement had run on the destination. A name that is a connection is now decided by that connection alone: it is metered only when the connection is `managed`, with its own catalog. Affected: deployments where an unmanaged connection and a storage destination share a name. A managed connection, and a name that is not a connection, are metered as before. Known gap, unchanged by this fix: reads served from a storage destination are not metered today, pending a decision.
+**[fix] An unmanaged connection is no longer metered because a storage destination shares its name.** A connection and a storage destination may share a name, and statement metering looked the name up in both. A live query through an unmanaged connection whose name a storage destination also used logged a `statement_usage` record, carrying the destination's catalog, as if the statement had run on the destination. A name that is a connection is now decided by that connection alone: it is metered only when the connection is `managed`, with its own catalog. Affected: deployments where an unmanaged connection and a storage destination share a name. A managed connection, and a name that is not a connection, are metered as before.
 
 ## [Unreleased] — a dry-run publish carries the materialization summary
 
@@ -58,6 +70,39 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 ## [Unreleased] — MCP `execute_query` says where an answer came from
 
 **[new] `servedFrom` and a compact `path` in the MCP `execute_query` result.** An agent can now see whether a materialized table answered its query, which one, and why not when none did. `servedFrom` carries the same value the REST query route returns (`database`, `storage`, `live_fallback`, or `null` for a live answer). `path.servedBy` names what answered: its `kind`, and for a stored answer its `tier`, `tableId` and `via`, plus the package's materialization `mode` (e.g. `local` or `published`; `simulated` under simulation). A live answer that had a table to try adds `path.firstSkip`: the skipped table's reason (the queried source's own table when one was skipped, else the first) (`NOT_BUILT`, `STALE`, `ROW_LEVEL_GATE`, ...), its verdict `code` when it has one, and a short message. `servedFrom` and `path` are cut from what REST already returns for the same request, and `mode` from the package's materialization summary, so they cost no extra work per query and carry no candidate list, no SQL and no storage path. A query a gate denies is still a plain denial, with no path. The full report stays on the REST route (`path`).
+
+## [Unreleased] — (BREAKING) retired materialization wire values, renamed metrics, the admin table copy and the `name=` view cleanup
+
+The enum values removed below have not been produced since 0.15 or earlier, so a client that treats those enums as open sets needs no change for them. Two fields that were still sent, `ServeVerdict.cutoverPath` and `cutoverReason` (deprecated since 0.15.0), are now gone: a client that reads them must read `servePath` and `servePathReason`. A client that matches the removed values by name, or a dashboard that queries the renamed metrics, must change.
+
+**[breaking] Two deprecated fields, and enum values no release has produced since 0.15, are gone from `api-doc.yaml`.**
+
+- `OmittedSource.reason`: `v1_build_companion_failed` and `persist_annotation_unparseable`. A companion that fails reports `persist_companion_failed`, as it has since the native planner.
+- `ServeVerdict.cutoverPath` and `ServeVerdict.cutoverReason`, deprecated since 0.15.0 and sent until now. Read `servePath` and `servePathReason`, which carry the same values. The warning "Could not preview the v1 cutover's serve paths" now reads "Could not preview the serve paths".
+- `SkipReason` (the path report and `publisher_query_route_total{reason}`): `WARNED`, `CONTRACT` and `RUN_FAILED`, unproduced since 0.15. They have been reported as `NOT_SERVED` (or `OPTED_OUT` for `#@ -persist`), `ROW_LEVEL_GATE` and `READ_FAILED`, respectively.
+- `RefusedSource.reason`: `dynamic_projection`, `dynamic_join` and `dynamic_joined_where`.
+
+**[breaking] Metrics renamed, and one label value changed.** Update dashboard and alert queries:
+
+| Before | Now |
+| --- | --- |
+| `publisher_query_route_total{leg="materialized"}`, `publisher_query_route_duration_ms{leg="materialized"}` | `leg="served"` (the legs are `view`, `query`, `rollup`, `served` and `live`) |
+| `publisher_materialization_upstream_recompute_total{reason, build, outcome}` | `publisher_materialization_upstream_read_unchecked_total{build}`: a build read a stored upstream's table whose columns could not be checked. The dropped `reason` and `outcome` labels each had one value. |
+| `publisher_storage_serve_shape_type_fallback_total{kind}` | `publisher_storage_build_columns_left_out_total{kind}`: a storage build left a column out of its source's declaration because no Malloy type declares it faithfully. It counts at build time, as it always did. |
+
+`publisher_storage_chained_build_total{outcome}` no longer lists `inline_fallback` and `strict_shape_fallback`, which nothing produced; its outcomes are `parent_reuse`, `strict_refused` and `infra_failure`.
+
+**[breaking] The admin API's table copy is retired.** `PUT /catalogs/{catalogName}/schemas/{schemaName}/tables/{tableName}` (`put-table`, on the admin listener) takes an object source (`{uri, format, options}`) only. A table source, `source: {catalog, schema, table}`, which copied a table with its `partition=` spec, now answers `400 INVALID_REQUEST`. The error reason `SOURCE_NOT_FOUND`, which only the copy produced, is gone, and so is the `surface` value `copy` on the `statement_usage` log record and `publisher_statement_usage_total`. `GET …/tables/{tableName}` still reports an existing table's `partitionedBy`.
+
+**[change] Views that 0.13-era `name=` builds left behind are no longer dropped automatically.** Publisher used to drop or replace a view marked `malloy-publisher:name-view` when it rebuilt or reclaimed the table at that name. It now treats such a view like any other object holding the name: a `name=` build there is refused (`table-owned-elsewhere`) and its queries answer live, a version reclaim leaves the view in place, so the drop of the table it names fails and is logged as owed (on DuckDB and on Postgres alike; the table's staging and backup names are still dropped), and a caller's `drop-materialized-table` of that name is refused. Drop such a view by hand once nothing reads it.
+
+**When you upgrade:**
+
+- Rename the two metrics, and change `leg="materialized"` to `leg="served"`, in dashboards and alerts.
+- Read `servePath` and `servePathReason` instead of `cutoverPath` and `cutoverReason`.
+- Drop any matching on the removed `SkipReason`, `OmittedSource.reason` and `RefusedSource.reason` values.
+- Load admin tables from objects; a table-to-table copy is no longer offered.
+- Drop any leftover `name=` views by hand.
 
 ## [Unreleased] — materialization coverage: five legs brought into line
 
