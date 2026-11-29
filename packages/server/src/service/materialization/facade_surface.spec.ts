@@ -5,7 +5,8 @@
  * The package facade's public surface, listed: every public method and
  * getter of `PackageMaterialization`. A name added here is a new door into
  * the module, so it is a reviewed change; a name the class no longer has
- * fails until it is deleted from the list, so the surface only shrinks.
+ * fails until it is deleted from the list. It does not stop the list
+ * growing.
  */
 
 import { describe, expect, it } from "bun:test";

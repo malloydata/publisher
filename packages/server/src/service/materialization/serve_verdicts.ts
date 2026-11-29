@@ -14,7 +14,6 @@
 
 import { isRollupOrigin, originOf } from "./domain/table_plans";
 import { isSourceDef, type SourceDef } from "@malloydata/malloy";
-import { gateSwitches } from "../../config";
 import { logger } from "../../logger";
 import { recordNotRerooted } from "../../materialization_metrics";
 import { errorCodeOf } from "../../error_code";
@@ -22,7 +21,11 @@ import type { Model } from "../model";
 import { collectEntryPointGates } from "../gate_classification";
 import { structsReachedFrom } from "../governance/ir/source_graph";
 import { keepsGatesWhenReadExact, mayAttempt } from "./domain/admission";
-import type { GateSwitches, TableRead } from "./domain/gate_policy";
+import {
+   DEPLOYED_GATE_SWITCHES,
+   type GateSwitches,
+   type TableRead,
+} from "./domain/gate_policy";
 import { type Binding, pin, type Snapshot } from "./domain/binding";
 import { storageTablePath } from "./domain/storage_table_path";
 import type { FreshnessManifest } from "./domain/types";
@@ -34,7 +37,7 @@ import {
    deriveDatabaseServeBindings,
    keptTableAddresses,
    ungatedTableAddresses,
-   v1StoredColumnsOf,
+   persistStoredColumnsOf,
 } from "./serve/bind";
 import {
    type LiveTableVerdict,
@@ -305,7 +308,7 @@ export class ServeVerdicts {
       }
       const verdicts = this.verdicts(views);
       try {
-         return await this.withCutoverPaths(verdicts);
+         return await this.withServePaths(verdicts);
       } catch (error) {
          logger.warn("Could not preview the v1 cutover's serve paths", {
             packageName: packageName(),
@@ -393,7 +396,7 @@ export class ServeVerdicts {
                  ),
               }
             : { tier };
-      const switches = gateSwitches();
+      const switches = DEPLOYED_GATE_SWITCHES;
       // Pinned now: freshness is read once, as a query reads it.
       const pinned = pin(host.snapshot(), new Date());
       const reads = (
@@ -666,12 +669,12 @@ export class ServeVerdicts {
    }
 
    /**
-    * Each verdict's serve path for v1 and v2 declarations: the served copy
+    * Each verdict's serve path, for every kind of declaration: the served copy
     * compiled over bindings declared from the plan's output columns names the
     * sources it re-roots; a rollup is the rollup leg's. Nothing is built or
     * read.
     */
-   private async withCutoverPaths(
+   private async withServePaths(
       verdicts: ServeVerdict[],
    ): Promise<ServeVerdict[]> {
       const host = this.host;
@@ -687,8 +690,8 @@ export class ServeVerdicts {
             connectionName: source.connectionName,
          };
       }
-      const v1Schema = (sourceID: string) =>
-         v1StoredColumnsOf(host.declarationOf(sourceID));
+      const persistSchema = (sourceID: string) =>
+         persistStoredColumnsOf(host.declarationOf(sourceID));
       // A v1 `storage=` table stores the persisted query's own output (before
       // an extend block's `rename:` or `except:`, nests included), as the
       // bind will read it; a `#(materialize)` plan's columns are its own.
@@ -696,7 +699,7 @@ export class ServeVerdicts {
          ...this.previewStorageBindings().map((b) => {
             const sourceID = b.sourceIDs?.[0];
             if (!sourceID || plan.materializePlans[sourceID]) return b;
-            const schema = v1Schema(sourceID);
+            const schema = persistSchema(sourceID);
             return schema?.length ? { ...b, schema } : b;
          }),
          ...deriveDatabaseServeBindings({
@@ -705,8 +708,8 @@ export class ServeVerdicts {
             materializePlans: plan.materializePlans,
             eligible: (sourceID) =>
                !!eligible?.has(sources[sourceID]?.sourceEntityId ?? ""),
-            v1Schema,
-            notV1: (sourceID) => viewBuilds.has(sourceID),
+            persistSchema,
+            notPersist: (sourceID) => viewBuilds.has(sourceID),
          }).map((b) => previewNativeSchema(b, sources)),
       ];
       const rerooted = new Set<string>();

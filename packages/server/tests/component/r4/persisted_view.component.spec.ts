@@ -377,7 +377,11 @@ describe("R4: a persisted view answers only on the source whose statement annota
 
 // A row-level gate on a JOINED source the view reads is not the entry
 // point's: gates are never walked through joins (docs/row-level-access.md),
-// so live reads every row too, and the view's table answers, equal to live.
+// so live reads every row too, and a view's table bound for it answers, equal
+// to live. This harness builds the table without the build plan's tier
+// check; the package's own plan refuses it, as every mechanism refuses a
+// frozen table over a gate it reaches
+// (persisted_result_joined_gate.component.spec.ts).
 const joinGatedModel = `##! experimental { givens }
 given: TENANT :: string is ""
 

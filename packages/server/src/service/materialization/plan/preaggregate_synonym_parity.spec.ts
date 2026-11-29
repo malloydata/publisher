@@ -34,6 +34,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { pathToFileURL } from "url";
 import {
    addressesOf,
    planCorpusModel,
@@ -600,11 +601,13 @@ source: orders_more is orders extend { dimension: big is amount > 100 }`,
 
 /** What one model's plan pins, its sourceIDs relative to `root`. */
 function pinned(compiled: FinishedBuildPlan, root: string): Pinned {
-   const roots = [root, fs.realpathSync(root)].map((r) =>
-      r.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-   );
+   // Each root as `pathToFileURL` spells it, the form a sourceID's URL takes
+   // on every platform (`file:///D:/…` on Windows, not `file://D:\…`).
+   const roots = [root, fs.realpathSync(root), fs.realpathSync.native(root)]
+      .flatMap((r) => [`file://${r}`, pathToFileURL(r).href])
+      .map((r) => r.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
    const label = (text: string) =>
-      text.replace(new RegExp(`file://(?:${roots.join("|")})`, "g"), "<root>");
+      text.replace(new RegExp(`(?:${roots.join("|")})`, "g"), "<root>");
    const addressing = new Map(
       addressesOf(compiled).map((a) => [a.sourceID, a]),
    );

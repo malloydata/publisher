@@ -32,6 +32,7 @@ import {
    recordContractCapture,
    recordIncompatibleDetected,
    recordKeyCheck,
+   recordBindRenamedEntries,
    recordManifestBindDegraded,
    recordQueryRoute,
    recordQueryRouteDuration,
@@ -444,6 +445,8 @@ const EMISSIONS: Record<string, () => void> = {
    publisher_served_copy_bind_total: () => recordSourceBound(),
    publisher_materialization_manifest_bind_degraded_total: () =>
       recordManifestBindDegraded(),
+   publisher_materialization_bind_renamed_entries_total: () =>
+      recordBindRenamedEntries(1),
    publisher_materialization_duplicate_target_skipped_total: () =>
       recordDuplicateTargetSkipped(),
    publisher_materialization_shared_address_instructions_total: () =>

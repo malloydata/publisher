@@ -110,7 +110,7 @@ package builds or serves: `#@ preaggregate` keeps working, and its rollups still
 | Code | What it means | What to do |
 | --- | --- | --- |
 | `materialize-not-built` | Publisher cannot build this valid `#(materialize)` source; the message names why, and its record in the build plan's `refusedSources` carries the reason (a database BigQuery source with no dataset-qualified `name=`, a refused `inline=`, an incremental source on a dialect without a bounded range, and so on). Severity `warn`; it serves live. | Fix what it names, or keep the v1 form. |
-| `rollup-not-built` | Publisher cannot build this valid rollup (a read-only dialect, a table name another rollup holds, a base scoped by a given, a row-level gate on a v1 rollup's base, the `storage=` gate); the message names the base, the grain and why. Its measures serve live. Every rollup refused alone carries this code; the reason (`access_filter`, `time_zone`, `hidden_field` and the like) is on its record in the build plan's `refusedSources`. | Fix what it names. |
+| `rollup-not-built` | Publisher cannot build this valid rollup (a read-only dialect, a table name another rollup holds, a base scoped by a given, the `storage=` gate); the message names the base, the grain and why. Its measures serve live. Every rollup refused alone carries this code; the reason (`access_filter`, `time_zone`, `hidden_field` and the like) is on its record in the build plan's `refusedSources`. | Fix what it names. |
 | `materialize-unknown-key`, `materialize-unparseable` | The line cannot be read as written. The publish and the load fail. | Fix the key or the quoting. |
 | `materialize-retired-key` | The line carries a key that is no longer read, `partition=`. The publish and the load fail. | Remove the key. |
 | `materialize-invalid` | A value is wrong as written: an empty, non-text or `@env.` `storage=`, both `#(materialize)` and the source's own `#@ persist`, an `inline=` that is not a list of joins of the source, a carried key of the wrong shape, a list `watermark=` off an incremental pair table, an unsafe or reserved `name=`, an invalid incremental declaration. The publish and the load fail. | Fix the value it names. |
@@ -137,9 +137,9 @@ whatever the `#@ persist` source's own query produces. The served copy then read
 the source's own name, so its extensions, views, joins, named queries and importing files are
 unchanged ([the served copy](materialization.md#the-served-copy-materialization-v2)).
 
-- **No `##! experimental.persistence` in your file**, for either spelling. A `#(materialize)`
-  source's flag lives in the build source Publisher generates; since the v1 cutover a v1 file
-  without the flag is planned from a build copy that carries it, with every address unchanged.
+- **No `##! experimental.persistence` in your file**, for either spelling. Publisher plans
+  `#(materialize)` and `#@ persist` sources itself, through build sources it generates, so a file
+  needs the flag for neither; a v1 file that carries it is planned the same, every address unchanged.
 - **Both are served by the served copy.** Since the v1 cutover, a v1 `#@ persist` table, database
   or `storage=`, is read by the served copy, and a v1 `#@ preaggregate` rollup by the rollup leg,
   exactly as their v2 spellings are; the storage serve shape, the pre-aggregation composite and the

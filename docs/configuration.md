@@ -913,6 +913,7 @@ source, model, table, destination, connection or query.
 | `publisher_materialization_auto_load_total{outcome}` | Counter | An auto-run binding its new manifest to the package: `success` or `failure` (the tables were built and are not served until the next reload). |
 | `publisher_materialization_connection_digest_skipped_total` | Counter | Connection digests left out of a build plan because the connection did not resolve. |
 | `publisher_materialization_manifest_bind_degraded_total` | Counter | Manifest entries bound with an unquoted table path because their connection could not be resolved. |
+| `publisher_materialization_bind_renamed_entries_total` | Counter | Manifest entries the bind read under another source's name, because the source each names has left the plan (an extension once planned at its base's address). Counted per entry per bind. While it stays at zero, no manifest still needs the rename. |
 | `publisher_materialization_duplicate_target_skipped_total` | Counter | Sources skipped because the table they name was already built in the run. |
 | `publisher_materialization_shared_address_instructions_total` | Counter | Content addresses a host instructed into more than one table. Wasteful, not wrong. |
 | `publisher_materialization_table_collision_total` | Counter | Two definitions writing one table. Always refused before any write. Alert on it. |

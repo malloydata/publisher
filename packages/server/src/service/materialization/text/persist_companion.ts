@@ -23,8 +23,8 @@
  * leaves free. A source whose chain holds a line that is not one `#@` line
  * is refused alone; its siblings are still appended. Each appended
  * build source's lines are returned, so the compile's diagnostics can be
- * traced to the source they cost, and a companion line maps back to the
- * author's by {@link authorLineOf}.
+ * traced to the source they cost; a companion line is the author's moved
+ * down by {@link PERSIST_COMPANION_LINE_SHIFT}.
  *
  * Pure: the caller hands it the blanked author text. Every name and value is
  * written through `malloy_text`; the author's own `#@` lines are copied
@@ -100,11 +100,6 @@ export function persistBuildSourceName(
    for (let n = 2; ; n++) {
       if (!taken.has(`${base}_${n}`)) return `${base}_${n}`;
    }
-}
-
-/** The author's line (zero-based) a line of the companion's text came from. */
-export function authorLineOf(companionLine: number): number {
-   return companionLine - PERSIST_COMPANION_LINE_SHIFT;
 }
 
 /** Why `note` cannot be copied above a build source, or undefined. */

@@ -10,7 +10,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { admitRead, type ReadFacts } from "./domain/admission";
-import { gateSwitches } from "../../config";
+import { DEPLOYED_GATE_SWITCHES } from "./domain/gate_policy";
 
 const OPEN: ReadFacts = {
    pastEntryPointGate: false,
@@ -23,7 +23,7 @@ const DATABASE = [{ tier: "database" as const }];
 describe("admitRead over a table stored as of its build", () => {
    for (const leg of ["served", "rollup", "view", "query"] as const) {
       it(`declines an access decision's ${leg} answer, and admits any other`, () => {
-         const s = gateSwitches();
+         const s = DEPLOYED_GATE_SWITCHES;
          for (const facts of [
             { ...OPEN, readsAsOfBuild: true, readsAccess: true },
             { ...OPEN, readsAsOfBuild: true },
