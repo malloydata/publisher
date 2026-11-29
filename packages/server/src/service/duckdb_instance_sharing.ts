@@ -39,7 +39,11 @@ import * as fs from "fs";
 import * as path from "path";
 import { getDuckDBThreads } from "../config";
 import { logger } from "../logger";
-import { hardCloseIfAwaitingHandle } from "./duckdb_hard_close";
+import {
+   bindDuckDBHandle,
+   dbDuckDBBindingFieldsMatch,
+   hardCloseIfAwaitingHandle,
+} from "./duckdb_hard_close";
 import {
    differsOnlyInLockedSetup,
    isInstanceLocked,
@@ -370,8 +374,11 @@ export function installDuckDBInstanceSharing(): void {
          // instance between connections with the same share key, so a joining
          // connection needs the same pin as a file's.
          const cached = DuckDBConnection.activeDBs[this.shareKey];
-         if (!cached) return init.call(this);
-         return pinnedWhile(cached, () => init.call(this)).then(() => {});
+         return (
+            cached
+               ? pinnedWhile(cached, () => init.call(this))
+               : init.call(this)
+         ).then(() => bindHandle(this));
       }
 
       const pending = pendingOpens.get(file);
@@ -423,6 +430,7 @@ export function installDuckDBInstanceSharing(): void {
             : init.call(this).then(() => true)
       ).then((live) => {
          if (!live) return;
+         bindHandle(this);
          const activeDB = DuckDBConnection.activeDBs[this.shareKey];
          if (activeDB && !this.setupError) {
             openFiles.set(file, { instanceKey, activeDB });
@@ -477,6 +485,22 @@ export function installDuckDBInstanceSharing(): void {
       if (!activeDB || activeDB.connections.length > 0) return;
       dropAliases(activeDB);
    };
+}
+
+/**
+ * Tie the handle a connection's open produced to the instance it joined, so a
+ * fatal error on the handle marks that instance and no other
+ * (duckdb_hard_close.ts). Nothing to bind when the open failed or its instance
+ * was already released.
+ */
+function bindHandle(connection: DuckDBConnectionInternals): void {
+   const wrapper = connection as unknown as DuckDBConnection;
+   const handle = connection.connection;
+   if (!handle || !dbDuckDBBindingFieldsMatch(wrapper)) return;
+   const activeDB = DuckDBConnection.activeDBs[connection.shareKey];
+   if (activeDB?.connections.includes(handle as never)) {
+      bindDuckDBHandle(wrapper, handle, activeDB);
+   }
 }
 
 /**

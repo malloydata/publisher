@@ -3,20 +3,31 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { SingleConnectionRuntime } from "@malloydata/malloy";
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import * as lockdown from "./duckdb_lockdown";
 import {
+   abandonedDuckDBInstanceCount,
+   dbDuckDBBindingFieldsMatch,
    dbDuckDBHardCloseInternalsMatch,
+   deadInstanceClosed,
    hardCloseOwnedDuckDBConnections,
    hardCloseOutcome,
    hardCloseWhenIdle,
    installDuckDBHardClose,
+   isDeadDuckDBInstance,
+   isInvalidatedDuckDBConnection,
+   onDuckDBInstanceDead,
    ownDuckDBConnection,
+   resetDuckDBDeathForTests,
+   transactionEffect,
 } from "./duckdb_hard_close";
+import { installDuckDBInstanceSharing } from "./duckdb_instance_sharing";
 
+installDuckDBInstanceSharing();
 installDuckDBHardClose();
 
 /** This process's OS thread count, or undefined where it cannot be read. */
@@ -197,5 +208,427 @@ describe("DuckDB hard close", () => {
       } finally {
          fs.rmSync(dir, { recursive: true, force: true });
       }
+   });
+});
+
+const INTERNAL_ERROR =
+   "INTERNAL Error: Attempted to dereference shared_ptr that is NULL!";
+const INVALIDATED_ERROR =
+   "FATAL Error: Failed: database has been invalidated because of a previous fatal error. The database must be restarted prior to being used again.";
+
+/** The node-api handle, as far as these tests drive it. */
+type Handle = {
+   run(sql: string): Promise<unknown>;
+   stream(sql: string): Promise<unknown>;
+   disconnectSync(): void;
+};
+const handleOf = (connection: DuckDBConnection) =>
+   (connection as unknown as { connection: Handle }).connection;
+const activeDBOf = (connection: DuckDBConnection) =>
+   DuckDBConnection.activeDBs[
+      (connection as unknown as { shareKey: string }).shareKey
+   ];
+
+/** A connection on the instance of `dir` (one share key per directory), opened. */
+async function openIn(dir: string): Promise<DuckDBConnection> {
+   const connection = new DuckDBConnection({
+      name: "duckdb",
+      databasePath: ":memory:",
+      workingDirectory: dir,
+      threads: 2,
+   });
+   await connection.runSQL("SELECT 1");
+   return connection;
+}
+
+/**
+ * Make a statement on `connection`'s native handle fail with `message`, the
+ * way DuckDB does, where `when` accepts its text. Returns the real
+ * `disconnectSync` and a count of the disconnects the handle was asked for.
+ */
+function failOn(
+   connection: DuckDBConnection,
+   message: string,
+   when: (sql: string) => boolean = () => true,
+) {
+   const handle = handleOf(connection);
+   const run = handle.run.bind(handle);
+   const stream = handle.stream.bind(handle);
+   const disconnect = handle.disconnectSync.bind(handle);
+   const probe = { disconnects: 0, disconnect };
+   handle.run = (sql: string) =>
+      when(sql) ? Promise.reject(new Error(message)) : run(sql);
+   handle.stream = (sql: string) =>
+      when(sql) ? Promise.reject(new Error(message)) : stream(sql);
+   handle.disconnectSync = () => {
+      probe.disconnects++;
+      disconnect();
+   };
+   return probe;
+}
+
+/** A statement on `connection` that stays in flight until `release` is called. */
+function holdStatement(connection: DuckDBConnection, outcome: () => unknown) {
+   let release!: () => void;
+   const gate = new Promise<void>((resolve) => (release = resolve));
+   let entered!: () => void;
+   const started = new Promise<void>((resolve) => (entered = resolve));
+   handleOf(connection).run = async () => {
+      entered();
+      await gate;
+      return outcome();
+   };
+   return { release, started };
+}
+
+/** Retire a connection and hard-close it. */
+async function retire(connection: DuckDBConnection): Promise<void> {
+   await connection.close();
+   hardCloseWhenIdle(connection);
+}
+
+async function inTempDir(body: (dir: string) => Promise<void>): Promise<void> {
+   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hard-close-"));
+   try {
+      await body(dir);
+   } finally {
+      resetDuckDBDeathForTests();
+      fs.rmSync(dir, { recursive: true, force: true });
+   }
+}
+
+describe("DuckDB instance death", () => {
+   it("an INTERNAL error kills the handle's bound instance once and notifies listeners", async () => {
+      await inTempDir(async (dir) => {
+         const connection = await openIn(dir);
+         const activeDB = activeDBOf(connection);
+         const dead: unknown[] = [];
+         const unsubscribe = onDuckDBInstanceDead((instance) =>
+            dead.push(instance),
+         );
+         expect(isDeadDuckDBInstance(activeDB)).toBe(false);
+         expect(isInvalidatedDuckDBConnection(connection)).toBe(false);
+
+         failOn(connection, INTERNAL_ERROR);
+         await expect(connection.runSQL("SELECT 2")).rejects.toThrow(
+            /^INTERNAL Error:/,
+         );
+         expect(isDeadDuckDBInstance(activeDB)).toBe(true);
+         expect(isInvalidatedDuckDBConnection(connection)).toBe(true);
+         expect(dead).toEqual([activeDB]);
+
+         // Every later statement fails with FATAL; the instance dies once.
+         failOn(connection, INVALIDATED_ERROR);
+         await expect(connection.runSQL("SELECT 3")).rejects.toThrow(
+            /^FATAL Error:/,
+         );
+         expect(dead).toHaveLength(1);
+
+         // A closed wrapper still answers.
+         await retire(connection);
+         expect(isInvalidatedDuckDBConnection(connection)).toBe(true);
+
+         // An unsubscribed listener hears nothing more.
+         unsubscribe();
+         const next = await openIn(dir);
+         failOn(next, INTERNAL_ERROR);
+         await expect(next.runSQL("SELECT 2")).rejects.toThrow();
+         expect(isInvalidatedDuckDBConnection(next)).toBe(true);
+         expect(dead).toHaveLength(1);
+         await retire(next);
+      });
+   });
+
+   it("an INTERNAL error mid-stream kills the instance", async () => {
+      await inTempDir(async (dir) => {
+         const connection = await openIn(dir);
+         failOn(connection, INTERNAL_ERROR);
+         await expect(
+            (async () => {
+               for await (const row of connection.runSQLStream("SELECT 1")) {
+                  void row;
+               }
+            })(),
+         ).rejects.toThrow(/^INTERNAL Error:/);
+         expect(isInvalidatedDuckDBConnection(connection)).toBe(true);
+         await retire(connection);
+      });
+   });
+
+   it("a retired wrapper's FATAL on the dead instance never marks the fresh instance under the same share key", async () => {
+      await inTempDir(async (dir) => {
+         const old = await openIn(dir);
+         const sibling = await openIn(dir);
+         const first = activeDBOf(old);
+         expect(activeDBOf(sibling)).toBe(first);
+
+         // A statement already running on `old` when the instance dies.
+         const held = holdStatement(old, () => {
+            throw new Error(INVALIDATED_ERROR);
+         });
+         const settled = old
+            .runSQL("SELECT 9")
+            .catch((error: unknown) => error);
+         await held.started;
+
+         failOn(sibling, INTERNAL_ERROR);
+         await expect(sibling.runSQL("SELECT 2")).rejects.toThrow();
+         expect(isDeadDuckDBInstance(first)).toBe(true);
+         await old.close();
+         await sibling.close();
+
+         const fresh = await openIn(dir);
+         const second = activeDBOf(fresh);
+         expect(second).not.toBe(first);
+
+         held.release();
+         expect(await settled).toBeInstanceOf(Error);
+         expect(isDeadDuckDBInstance(second)).toBe(false);
+         expect(isInvalidatedDuckDBConnection(fresh)).toBe(false);
+
+         hardCloseWhenIdle(old);
+         hardCloseWhenIdle(sibling);
+         await retire(fresh);
+      });
+   });
+
+   it("a Binder error kills nothing", async () => {
+      await inTempDir(async (dir) => {
+         const connection = await openIn(dir);
+         failOn(connection, "Binder Error: Referenced column not found");
+         await expect(connection.runSQL("SELECT nope")).rejects.toThrow(
+            /Binder Error/,
+         );
+         expect(isInvalidatedDuckDBConnection(connection)).toBe(false);
+         await retire(connection);
+      });
+   });
+
+   it("an isolated session's INTERNAL error kills nothing", async () => {
+      type Options = { buildInstanceOptions(): Record<string, string> };
+      class IsolatedLike extends DuckDBConnection {}
+      const base = DuckDBConnection.prototype as unknown as Options;
+      (IsolatedLike.prototype as unknown as Options).buildInstanceOptions =
+         function (this: DuckDBConnection) {
+            return {
+               ...base.buildInstanceOptions.call(this),
+               disable_database_invalidation: "true",
+            };
+         };
+      await inTempDir(async (dir) => {
+         const connection = new IsolatedLike({
+            name: "duckdb",
+            databasePath: ":memory:",
+            workingDirectory: dir,
+            threads: 2,
+         });
+         await connection.runSQL("SELECT 1");
+         failOn(connection, INTERNAL_ERROR);
+         await expect(connection.runSQL("SELECT 2")).rejects.toThrow(
+            /^INTERNAL Error:/,
+         );
+         expect(isInvalidatedDuckDBConnection(connection)).toBe(false);
+         await retire(connection);
+      });
+   });
+
+   it("a throwing buildInstanceOptions does not mask the original error", async () => {
+      await inTempDir(async (dir) => {
+         const connection = await openIn(dir);
+         let reads = 0;
+         (
+            connection as unknown as { buildInstanceOptions(): never }
+         ).buildInstanceOptions = () => {
+            reads++;
+            throw new Error("options exploded");
+         };
+         failOn(connection, INTERNAL_ERROR);
+         await expect(connection.runSQL("SELECT 2")).rejects.toThrow(
+            /^INTERNAL Error:/,
+         );
+         expect(isInvalidatedDuckDBConnection(connection)).toBe(true);
+         failOn(connection, INVALIDATED_ERROR);
+         await expect(connection.runSQL("SELECT 3")).rejects.toThrow(
+            /^FATAL Error:/,
+         );
+         expect(reads).toBe(1);
+         await retire(connection);
+      });
+   });
+
+   it("a dead instance with no transaction disconnects every handle and resolves deadInstanceClosed", async () => {
+      await inTempDir(async (dir) => {
+         const first = await openIn(dir);
+         const second = await openIn(dir);
+         const activeDB = activeDBOf(first);
+         const firstProbe = failOn(first, INTERNAL_ERROR);
+         const secondProbe = failOn(second, "", () => false);
+         await expect(first.runSQL("SELECT 2")).rejects.toThrow();
+         let closed = false;
+         void deadInstanceClosed(activeDB).then(() => (closed = true));
+
+         await retire(first);
+         expect(hardCloseOutcome(first)).toBe("disconnected");
+         await Promise.resolve();
+         expect(closed).toBe(false);
+
+         await retire(second);
+         expect(hardCloseOutcome(second)).toBe("disconnected");
+         await deadInstanceClosed(activeDB);
+         expect(closed).toBe(true);
+         expect([firstProbe.disconnects, secondProbe.disconnects]).toEqual([
+            1, 1,
+         ]);
+         expect(abandonedDuckDBInstanceCount()).toBe(0);
+      });
+   });
+
+   it("a dead instance where a handle failed inside BEGIN…COMMIT is abandoned", async () => {
+      await inTempDir(async (dir) => {
+         const failing = await openIn(dir);
+         const queued = await openIn(dir);
+         const sibling = await openIn(dir);
+         const activeDB = activeDBOf(failing);
+         const failingProbe = failOn(failing, INTERNAL_ERROR, (sql) =>
+            sql.includes("COMMIT"),
+         );
+         const siblingProbe = failOn(sibling, "", () => false);
+         const queuedProbe = failOn(queued, "", () => false);
+
+         // A call still running on `queued` when the instance dies.
+         const held = holdStatement(queued, () => ({
+            getRowObjectsJson: async () => [],
+         }));
+         const inFlight = queued.runSQL("SELECT 5");
+         await held.started;
+
+         await expect(
+            failing.runSQL("BEGIN; SELECT 1; COMMIT"),
+         ).rejects.toThrow(/^INTERNAL Error:/);
+         expect(isDeadDuckDBInstance(activeDB)).toBe(true);
+
+         await failing.close();
+         await queued.close();
+         await sibling.close();
+         hardCloseWhenIdle(queued);
+         expect(hardCloseOutcome(queued)).toBe("deferred");
+         hardCloseWhenIdle(failing);
+         expect(hardCloseOutcome(failing)).toBe("abandoned");
+         expect(abandonedDuckDBInstanceCount()).toBe(1);
+
+         // The queued disconnect and a sibling both hold off.
+         held.release();
+         await inFlight;
+         expect(hardCloseOutcome(queued)).toBe("abandoned");
+         hardCloseWhenIdle(sibling);
+         expect(hardCloseOutcome(sibling)).toBe("abandoned");
+         expect(abandonedDuckDBInstanceCount()).toBe(1);
+         expect(
+            failingProbe.disconnects +
+               queuedProbe.disconnects +
+               siblingProbe.disconnects,
+         ).toBe(0);
+         // No real transaction was ever opened, so the test can free them.
+         for (const probe of [failingProbe, queuedProbe, siblingProbe]) {
+            probe.disconnect();
+         }
+      });
+   });
+
+   it("a successful BEGIN…COMMIT script leaves no transaction", async () => {
+      await inTempDir(async (dir) => {
+         const connection = await openIn(dir);
+         await connection.runSQL("BEGIN; SELECT 1; COMMIT");
+         const probe = failOn(connection, INTERNAL_ERROR);
+         await expect(connection.runSQL("SELECT 2")).rejects.toThrow();
+         await retire(connection);
+         expect(hardCloseOutcome(connection)).toBe("disconnected");
+         expect(probe.disconnects).toBe(1);
+         expect(abandonedDuckDBInstanceCount()).toBe(0);
+      });
+   });
+
+   it('CASE … END and a quoted "begin" column are not transaction verbs', async () => {
+      const none = { effect: "none", opened: false } as const;
+      expect(
+         transactionEffect(
+            'SELECT 1 AS "begin"; SELECT CASE WHEN true THEN 1 END AS n',
+         ),
+      ).toEqual(none);
+      expect(transactionEffect("SELECT CASE WHEN true THEN 1 END")).toEqual(
+         none,
+      );
+      expect(transactionEffect("-- tag\nBEGIN TRANSACTION")).toEqual({
+         effect: "opens",
+         opened: true,
+      });
+      expect(transactionEffect("BEGIN; SELECT 1; COMMIT")).toEqual({
+         effect: "closes",
+         opened: true,
+      });
+      expect(transactionEffect("start transaction;rollback")).toEqual({
+         effect: "closes",
+         opened: true,
+      });
+      expect(transactionEffect("END")).toEqual({
+         effect: "closes",
+         opened: false,
+      });
+
+      await inTempDir(async (dir) => {
+         const connection = await openIn(dir);
+         await connection.runSQL(
+            'SELECT 1 AS "begin"; SELECT CASE WHEN true THEN 1 END AS n',
+         );
+         const probe = failOn(connection, INTERNAL_ERROR);
+         await expect(connection.runSQL("SELECT 2")).rejects.toThrow();
+         await retire(connection);
+         expect(hardCloseOutcome(connection)).toBe("disconnected");
+         expect(probe.disconnects).toBe(1);
+      });
+   });
+
+   it('a single statement without a transaction verb or ";" is never lexed', async () => {
+      await inTempDir(async (dir) => {
+         const connection = await openIn(dir);
+         const lexer = spyOn(lockdown, "tokenizeDuckDBSQL");
+         try {
+            await connection.runSQL(
+               "-- tag\nSELECT CASE WHEN true THEN 1 END AS n",
+            );
+            for await (const row of connection.runSQLStream(
+               "SELECT CASE WHEN true THEN 1 END AS n",
+            )) {
+               void row;
+            }
+            expect(lexer).not.toHaveBeenCalled();
+            await connection.runSQL("BEGIN");
+            await connection.runSQL("COMMIT");
+            expect(lexer).toHaveBeenCalledTimes(2);
+            await connection.runSQL("SELECT 1; SELECT 2");
+            expect(lexer).toHaveBeenCalledTimes(3);
+         } finally {
+            lexer.mockRestore();
+         }
+         await retire(connection);
+      });
+   });
+
+   it("the member audit fails when shareKey or activeDBs is missing", async () => {
+      await inTempDir(async (dir) => {
+         const connection = await openIn(dir);
+         expect(dbDuckDBBindingFieldsMatch(connection)).toBe(true);
+         expect(dbDuckDBBindingFieldsMatch({})).toBe(false);
+
+         const statics = DuckDBConnection as unknown as { activeDBs: unknown };
+         const real = statics.activeDBs;
+         statics.activeDBs = undefined;
+         try {
+            expect(dbDuckDBBindingFieldsMatch(connection)).toBe(false);
+         } finally {
+            statics.activeDBs = real;
+         }
+         await retire(connection);
+      });
    });
 });
