@@ -17,6 +17,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { tableNamesFoldCase } from "./domain/storage_table_path";
+import { dialectsWith } from "./domain/dialect";
 import {
    incrementalPolicyRejections,
    incrementalUnbuildableReason,
@@ -28,9 +29,6 @@ import {
    swapIntoPlace,
 } from "./run/database_build_strategy";
 import {
-   INCREMENTAL_SOURCE_RANGE_DIALECTS,
-   INCREMENTAL_TARGET_DML_DIALECTS,
-   MERGE_CAPABLE_DIALECTS,
    planIncrementalStep,
    type DeltaTarget,
    type IncrementalLineage,
@@ -340,10 +338,14 @@ async function observe(): Promise<Record<string, Record<Dialect, unknown>>> {
    } as Partial<IncrementalDeclaration>);
    return {
       sourceRangeSet: await per((d) =>
-         INCREMENTAL_SOURCE_RANGE_DIALECTS.has(d),
+         (dialectsWith("incrementalSourceRange") as ReadonlySet<string>).has(d),
       ),
-      targetDmlSet: await per((d) => INCREMENTAL_TARGET_DML_DIALECTS.has(d)),
-      mergeSet: await per((d) => MERGE_CAPABLE_DIALECTS.has(d)),
+      targetDmlSet: await per((d) =>
+         (dialectsWith("incrementalTargetDml") as ReadonlySet<string>).has(d),
+      ),
+      mergeSet: await per((d) =>
+         (dialectsWith("merge") as ReadonlySet<string>).has(d),
+      ),
       lineageAsSource: await per((d) => lineageFor(d, "duckdb")),
       lineageAsTarget: await per((d) => lineageFor("postgres", d)),
       pairLineageAsTarget: await per((d) => lineageFor("postgres", d, pair)),

@@ -8,7 +8,7 @@
  * a real server: each test runs what the capability promises against the
  * engine, through the statements Publisher sends where they exist, and
  * asserts the observation matches `CAPABILITIES.postgres`. A test name here
- * is a probe reference in `domain/dialect_evidence.ts`; renaming one fails
+ * is a probe reference in `test_helpers/dialect_evidence.ts`; renaming one fails
  * `dialect_evidence.spec.ts`.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a server the test may create

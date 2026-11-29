@@ -14,7 +14,7 @@
  * reviewed text.
  */
 
-import type { TableRead } from "./gate_policy";
+import type { TableRead } from "../service/materialization/domain/gate_policy";
 
 // A `storage=` read carries the stored types of its gate columns, as the
 // router lists them, and whether its column contract records every one of

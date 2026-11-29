@@ -19,7 +19,10 @@
  * Data only.
  */
 
-import type { Capabilities, DialectName } from "./dialect";
+import type {
+   Capabilities,
+   DialectName,
+} from "../service/materialization/domain/dialect";
 
 /** What backs one capability cell. */
 export type Evidence =

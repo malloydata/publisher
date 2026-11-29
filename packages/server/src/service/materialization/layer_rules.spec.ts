@@ -8,8 +8,9 @@
  *  - H1 and H2, the documentation lint rules (eslint.config.mjs): they allow
  *    no exceptions.
  *  - H3: each layer's README lists exactly the modules in its directory.
- *  - H4: every export is imported outside its own file, or is a listed test
- *    seam.
+ *  - H4: every export has a production use: a production module imports it,
+ *    or production code in its own module uses it (a spec may then test it
+ *    through the export), or it is a listed test seam.
  *  - The five ratchets: annotation payload reads outside the declaration
  *    reader, reads of the compiler's IR outside governance/ir, clock reads in
  *    serve/ and domain/, a registered dialect spelled as a string literal
@@ -401,22 +402,47 @@ function importedNames(files: string[]): Map<string, Set<string>> {
    return used;
 }
 
-describe("H4: every export has an importer", () => {
-   it("names exactly the seeded exports no other file imports", () => {
-      const everything = [
-         ...walk(SRC_DIR),
-         ...walk(path.join(SERVER_DIR, "tests")),
-         ...walk(path.join(SERVER_DIR, "scripts")),
-      ];
-      const used = importedNames(everything);
+/** Whether `name` appears in `sf` other than where it is declared. */
+function usedInOwnFile(sf: ts.SourceFile, name: string): boolean {
+   let seen = 0;
+   const visit = (n: ts.Node): void => {
+      if (ts.isIdentifier(n) && n.text === name) seen++;
+      ts.forEachChild(n, visit);
+   };
+   visit(sf);
+   return seen > 1;
+}
+
+// H4 counts PRODUCTION uses only: a spec, a test helper and a script are not
+// importers. An export only specs import passes when production code in its
+// own module uses it (a real function, unit-tested through its export) or
+// when it is a listed test seam (MATERIALIZATION_TEST_SEAMS: a hook that
+// exists only for specs). What fails is production code kept alive only by
+// its specs. When the rule moved to production importers, 246 exports had no
+// production importer (not the ~45 the architecture audit estimated): 223
+// were used in their own module and stayed, as unit seams, and 23 had no
+// production use at all; those were deleted, moved to test_helpers/ as spec
+// data, or listed as seams.
+describe("H4: every export has a production use", () => {
+   const production = () =>
+      walk(SRC_DIR).filter(
+         (f) => !isSpec(f) && !srcRel(f).startsWith("test_helpers/"),
+      );
+
+   it("names exactly the seeded exports with no production use", () => {
+      const used = importedNames(production());
+      const seams = lists.MATERIALIZATION_TEST_SEAMS as Record<string, string>;
       const actual: Record<string, true> = {};
       for (const file of mzFiles()) {
          // The module's door re-exports for callers outside it.
          if (srcRel(file) === "service/materialization/index.ts") continue;
          const names = used.get(file) ?? new Set<string>();
          if (names.has("*")) continue;
-         for (const name of exportedNames(parse(file))) {
-            if (!names.has(name)) actual[`${srcRel(file)}#${name}`] = true;
+         const sf = parse(file);
+         for (const name of exportedNames(sf)) {
+            const key = `${srcRel(file)}#${name}`;
+            if (names.has(name) || key in seams) continue;
+            if (!usedInOwnFile(sf, name)) actual[key] = true;
          }
       }
       const listed = lists.MATERIALIZATION_UNIMPORTED_EXPORTS as Record<
@@ -425,6 +451,35 @@ describe("H4: every export has an importer", () => {
       >;
       expectExact("H4", actual, listed);
       for (const step of Object.values(listed)) expect(step).toMatch(STEP);
+   });
+
+   it("lists as test seams only exports that test code imports and production does not", () => {
+      const prod = importedNames(production());
+      // Test code: specs, test helpers and the component suites.
+      const tests = importedNames([
+         ...walk(SRC_DIR).filter(
+            (f) => isSpec(f) || srcRel(f).startsWith("test_helpers/"),
+         ),
+         ...walk(path.join(SERVER_DIR, "tests")),
+      ]);
+      const stale: string[] = [];
+      for (const key of Object.keys(
+         lists.MATERIALIZATION_TEST_SEAMS as Record<string, string>,
+      )) {
+         const [rel, name] = key.split("#");
+         const file = path.join(SRC_DIR, rel);
+         const exported =
+            fs.existsSync(file) && exportedNames(parse(file)).includes(name);
+         if (
+            !exported ||
+            prod.get(file)?.has(name) ||
+            // A dynamic `import()` reads the whole module ("*").
+            !(tests.get(file)?.has(name) || tests.get(file)?.has("*"))
+         ) {
+            stale.push(key);
+         }
+      }
+      expect(stale).toEqual([]);
    });
 });
 

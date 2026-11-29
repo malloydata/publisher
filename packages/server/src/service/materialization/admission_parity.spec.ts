@@ -3,7 +3,7 @@
 
 /**
  * The router and the serve verdict, each held to an oracle neither computes:
- * the gate policy's frozen leg rows (`domain/gate_policy_frozen_rows.ts`),
+ * the gate policy's frozen leg rows (`test_helpers/gate_policy_frozen_rows.ts`),
  * which only the security review changes. For every leg and read the rows
  * name, read with exact facts (every probe answers that the
  * table compares as its source does, no composite row filter):
@@ -22,7 +22,10 @@
 import { describe, expect, it } from "bun:test";
 import { admitRead, type ReadFacts } from "./domain/admission";
 import type { TableRead } from "./domain/gate_policy";
-import { FROZEN_LEG_ROWS, GATE_READS } from "./domain/gate_policy_frozen_rows";
+import {
+   FROZEN_LEG_ROWS,
+   GATE_READS,
+} from "../../test_helpers/gate_policy_frozen_rows";
 import { LEGS, type Tier } from "./domain/vocabulary";
 import { computeServeVerdicts } from "./serve/serve_verdict";
 import { verdictKeepsGate } from "./serve_verdicts";

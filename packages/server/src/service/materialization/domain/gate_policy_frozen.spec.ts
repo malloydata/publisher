@@ -35,7 +35,7 @@ import {
    FROZEN_LEG_ROWS,
    FROZEN_TABLE_ROWS,
    GATE_READS,
-} from "./gate_policy_frozen_rows";
+} from "../../../test_helpers/gate_policy_frozen_rows";
 
 const REVIEW =
    "The gate policy is frozen until the security review (plan question 14): " +

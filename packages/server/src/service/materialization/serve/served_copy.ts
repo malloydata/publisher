@@ -827,7 +827,7 @@ export function buildServedCopy(
  * column the kept text does not define (one an `include` in a replaced base
  * hides, or one it inherits from outside the kept blocks) stays a stored
  * column, and the
- * re-root writes its modifier again ({@link hiddenInclude}). Undefined when
+ * re-root writes its modifier again ({@link accessInclude}). Undefined when
  * the declaration does not lex.
  */
 function keepHiddenDefinitions(
@@ -867,17 +867,13 @@ function keepHiddenDefinitions(
 
 /**
  * The `include { … }` that writes the author's access modifiers again on the
- * stored table's hidden columns, or "" when it has none. Every other
- * column stays public (`public: *`; an `include` makes what it does not list
- * private). It sits just before the author's own `extend`, which reads a
- * field the `include` hides as it read the field on the author's source.
+ * stored table's hidden columns (names and their access, public when absent),
+ * or "" when it has none. Every other column stays public (`public: *`; an
+ * `include` makes what it does not list private). It sits just before the
+ * author's own `extend`, which reads a field the `include` hides as it read
+ * the field on the author's source.
  */
-export function hiddenInclude(columns: readonly ServedColumn[]): string {
-   return accessInclude(columns);
-}
-
-/** {@link hiddenInclude} over names and their access, public when absent. */
-function accessInclude(
+export function accessInclude(
    columns: readonly { name: string; access?: "private" | "internal" }[],
 ): string {
    const byAccess = (access: "private" | "internal") =>

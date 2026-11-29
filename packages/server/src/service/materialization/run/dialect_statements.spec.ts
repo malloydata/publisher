@@ -28,15 +28,12 @@ import {
 import { bigQueryQueryLabelValue } from "./passthrough/bigquery";
 import { DatabaseTier, swapIntoPlace } from "./database_build_strategy";
 import { capturedNativeSchema } from "./database_native_types";
-import { describeDialects } from "../domain/dialect";
+import { describeDialects, dialectsWith } from "../domain/dialect";
 import {
    decodeTablePathSegments,
    deltaScript,
    deltaSelect,
    deltaStatements,
-   INCREMENTAL_SOURCE_RANGE_DIALECTS,
-   INCREMENTAL_TARGET_DML_DIALECTS,
-   MERGE_CAPABLE_DIALECTS,
    pairDeltaStatements,
    lateRowsSql,
    probeMaxWatermark,
@@ -164,9 +161,9 @@ async function statements(): Promise<Record<string, unknown>> {
 
    // The incremental refresh: dialect sets, paths, probes, bounds and DML.
    out.incrementalDialects = {
-      sourceRange: describeDialects(INCREMENTAL_SOURCE_RANGE_DIALECTS),
-      targetDml: describeDialects(INCREMENTAL_TARGET_DML_DIALECTS),
-      merge: describeDialects(MERGE_CAPABLE_DIALECTS),
+      sourceRange: describeDialects(dialectsWith("incrementalSourceRange")),
+      targetDml: describeDialects(dialectsWith("incrementalTargetDml")),
+      merge: describeDialects(dialectsWith("merge")),
    };
    out.decodeTablePathSegments = perDialect((d) => ({
       bare: decodeTablePathSegments(d, "Cat.Sch.Orders") ?? null,
