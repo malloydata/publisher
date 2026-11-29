@@ -6,7 +6,6 @@ import {
    type ReloadTrigger,
 } from "../package_state_metrics";
 import { components } from "../api";
-import { normalizeModelPath } from "../constants";
 import {
    getVersionPromotionMode,
    isPackageInlineFieldsEnabled,
@@ -92,6 +91,28 @@ function requireVersionRules<T>(
 ): T {
    if (!versions) throw new VersionRegistryUnboundError(environmentName);
    return versions;
+}
+
+/**
+ * Refuse a `PATCH …/packages/{pkg}` that names a new `location` for a package
+ * with no versions (one an earlier release installed in place, or a directory
+ * registered without a location). Installing new content from a location is a
+ * publish, and a publish is always an immutable version, so the PATCH no
+ * longer installs over the unversioned slot: 409 PACKAGE_NOT_VERSIONED, naming
+ * the publish that replaces it. A name that is no package answers 404, as any
+ * other PATCH of it does, rather than being installed.
+ */
+async function refuseReinstallInPlace(
+   environment: Environment,
+   packageName: string,
+): Promise<never> {
+   if (!environment.peekPackage(packageName)) {
+      await environment.getPackage(parsePackageName(packageName), false);
+   }
+   throw new PackageVersionError(
+      "PACKAGE_NOT_VERSIONED",
+      `Package ${packageName} has no published versions, and a PATCH no longer installs a new location over it in place. Publish the location as a version instead: give its publisher.json a semantic \`version\` and POST …/packages with {"name": "${packageName}", "location": "<location>"}. Its first publish replaces the unversioned package; to re-fetch the location it was installed from, reload it.`,
+   );
 }
 
 /**
@@ -825,57 +846,24 @@ export class PackageController {
       //
       // Decide against the copy resident once nothing is loading: mid-install
       // the resident copy is about to be replaced, so deciding against it
-      // could double-install an in-flight location or treat a failed install
-      // as installed. A non-string location (null) names nothing to fetch.
+      // could take an in-flight install of the same location for a new one.
+      // A non-string location (null) names nothing to fetch.
       await environment.awaitPackageLoads(packageName);
       const installedFrom = environment
          .peekPackage(packageName)
          ?.getPackageMetadata().location;
-      const reinstall =
+      if (
          typeof body.location === "string" &&
          body.location !== "" &&
-         body.location !== installedFrom;
-      // A change a reload would discard is refused (see admitPatch), judged
-      // under the package lock against the metadata the apply sees: for a
-      // reinstall, the tree it fetches, whose publisher.json is what a reload
-      // keeps, and the package it replaces.
-      let result: ApiPackage;
-      if (reinstall) {
-         // Download to staging without the lock, then swap under it. Explores
-         // are validated inside the swap window so a rejection rolls back to
-         // the previous tree. The rest of the body is applied in the same lock
-         // hold; a bad policy there 400s with the new tree in place.
-         const bodyLocation = body.location as string;
-         const installed = await environment.installPackage(
-            packageName,
-            (stagingPath) =>
-               this.downloadInto(
-                  environmentName,
-                  packageName,
-                  bodyLocation,
-                  stagingPath,
-               ),
-            (pkg) =>
-               formatPublishRejections(
-                  pkg,
-                  body.explores?.map(normalizeModelPath),
-               ),
-            {
-               update: body,
-               admit: (update, fetched, previous) =>
-                  admitPatch(packageName, update, fetched, {
-                     location: bodyLocation,
-                     previous,
-                  }),
-            },
-         );
-         result = installed.getPackageMetadata();
-      } else {
-         result = await environment.updatePackage(packageName, body, {
-            admit: (update, resident) =>
-               admitPatch(packageName, update, resident),
-         });
+         body.location !== installedFrom
+      ) {
+         await refuseReinstallInPlace(environment, packageName);
       }
+      // A change a reload would discard is refused (see admitPatch), judged
+      // under the package lock against the metadata the update applies to.
+      const result = await environment.updatePackage(packageName, body, {
+         admit: (update, resident) => admitPatch(packageName, update, resident),
+      });
       await this.environmentStore.addPackageToDatabase(
          environmentName,
          packageName,

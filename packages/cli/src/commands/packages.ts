@@ -58,8 +58,17 @@ export async function updatePackage(
   packageName: string,
   options: { location?: string; description?: string },
 ): Promise<void> {
+  // The server no longer installs a new location over a package in place: a
+  // location ships as a published version, which `create package` publishes.
+  if (options.location) {
+    throw new Error(
+      "`update package --location` no longer installs a package in place. " +
+        "Publish the location as a version instead: give its publisher.json a " +
+        "semantic `version` and run " +
+        `\`create package --environment ${environmentName} --package ${packageName} --location <location>\`.`,
+    );
+  }
   const updates: any = { name: packageName };
-  if (options.location) updates.location = options.location;
   if (options.description) updates.description = options.description;
 
   await client.updatePackage(environmentName, packageName, updates);

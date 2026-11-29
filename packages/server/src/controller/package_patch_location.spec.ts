@@ -3,11 +3,11 @@
 
 /**
  * A PATCH of a package installed from a location, end to end: the controller
- * over a real `Environment` and `Package.create` on temp dirs. The refusal of
- * a change a reload would discard is judged under the package lock, against
- * the metadata the apply sees, so a reinstall that drops a whole-object echo
- * serves the new tree's own settings, and a PATCH racing another is judged
- * against what the other left.
+ * over a real `Environment` and `Package.create` on temp dirs. A PATCH naming
+ * a new location is refused (a location ships as a published version), and
+ * leaves the installed package serving. The refusal of a change a reload would
+ * discard is judged under the package lock, against the metadata the apply
+ * sees, so a PATCH racing a reload is judged against what the reload left.
  */
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs/promises";
@@ -16,7 +16,7 @@ import * as path from "path";
 import sinon from "sinon";
 
 import type { components } from "../api";
-import { InstalledFromLocationError } from "../errors";
+import { InstalledFromLocationError, PackageVersionError } from "../errors";
 import { Environment } from "../service/environment";
 import type { PackageAdmin } from "../service/environment_ports";
 import { parsePackageName } from "../service/identity";
@@ -105,55 +105,65 @@ describe("PATCH of a package installed from a location", () => {
          await env.getPackage(parsePackageName("pkg"), false)
       ).getPackageMetadata();
 
-   it("accepts the whole package sent back with a new location, and serves the new tree's settings", async () => {
+   it("refuses the whole package sent back with a new location, and keeps V1 serving", async () => {
       const before = await metadata();
       expect(before.description).toBe("Sales");
 
-      await controller.updatePackage("testEnv", "pkg", {
-         ...before,
-         location: V2,
-      } as ApiPackage);
-
-      const after = await metadata();
-      expect(after.location).toBe(V2);
-      // The echoed V1 settings were dropped, not applied over V2's.
-      expect(after.description).toBe("Sales 1.0.1");
-      expect(after.explores).toEqual(["b.malloy"]);
-      expect(after.scope ?? "package").toBe("package");
-   });
-
-   it("refuses a reinstall carrying a value neither tree has, and keeps V1 serving", async () => {
-      await expect(
-         controller.updatePackage("testEnv", "pkg", {
-            name: "pkg",
+      const error = await controller
+         .updatePackage("testEnv", "pkg", {
+            ...before,
             location: V2,
-            description: "Sales, renamed",
-         }),
-      ).rejects.toBeInstanceOf(InstalledFromLocationError);
+         } as ApiPackage)
+         .catch((e: Error) => e);
+
+      expect(error).toBeInstanceOf(PackageVersionError);
+      expect((error as PackageVersionError).reason).toBe(
+         "PACKAGE_NOT_VERSIONED",
+      );
       const after = await metadata();
       expect(after.location).toBe(V1);
       expect(after.description).toBe("Sales");
+      expect(after.explores).toEqual(["a.malloy"]);
    });
 
-   it("judges a PATCH that raced a reinstall against what the reinstall left", async () => {
-      // B reads the package while V1 is resident and sends V1's description
-      // back, an echo then. Before B takes the lock, A reinstalls from V2. B
-      // is judged under the lock, against V2, where "Sales" is a change a
-      // reload from V2 would discard.
+   it("still accepts a PATCH that sends the installed location back", async () => {
+      await controller.updatePackage("testEnv", "pkg", {
+         name: "pkg",
+         location: V1,
+         description: "Sales",
+      });
+      expect((await metadata()).location).toBe(V1);
+   });
+
+   it("still refuses a change a reload would discard", async () => {
+      await expect(
+         controller.updatePackage("testEnv", "pkg", {
+            name: "pkg",
+            description: "Sales, renamed",
+         }),
+      ).rejects.toBeInstanceOf(InstalledFromLocationError);
+      expect((await metadata()).description).toBe("Sales");
+   });
+
+   it("judges a PATCH that raced a reload against what the reload left", async () => {
+      // V1's location now serves V2's tree (a branch that moved). B reads the
+      // package while V1's tree is resident and sends its description back,
+      // an echo then. Before B takes the lock, a reload re-fetches the
+      // location. B is judged under the lock, against the re-fetched tree,
+      // where "Sales" is a change the next reload would discard.
+      trees[V1] = trees[V2];
       let releaseDownload!: () => void;
       downloadGate = new Promise((resolve) => (releaseDownload = resolve));
-      const aDownloading = new Promise<void>(
+      const reloadDownloading = new Promise<void>(
          (resolve) => (downloadStarted = resolve),
       );
-      let patchA: Promise<ApiPackage> | undefined;
+      let reload: Promise<unknown> | undefined;
       const realUpdate = env.updatePackage.bind(env);
       spyOn(env, "updatePackage").mockImplementation(async (...args) => {
-         // B has decided, against V1, and is about to apply: A starts now.
-         patchA = controller.updatePackage("testEnv", "pkg", {
-            name: "pkg",
-            location: V2,
-         });
-         await aDownloading;
+         // B has decided, against V1's tree, and is about to apply: the
+         // reload starts now.
+         reload = controller.reloadPackage("testEnv", "pkg");
+         await reloadDownloading;
          releaseDownload();
          return realUpdate(...args);
       });
@@ -165,10 +175,10 @@ describe("PATCH of a package installed from a location", () => {
 
       const error = await patchB.catch((e: Error) => e);
       expect(error).toBeInstanceOf(InstalledFromLocationError);
-      expect((error as Error).message).toContain(`installed from ${V2}`);
-      await patchA;
+      expect((error as Error).message).toContain(`installed from ${V1}`);
+      await reload;
       const after = await metadata();
-      expect(after.location).toBe(V2);
+      expect(after.location).toBe(V1);
       expect(after.description).toBe("Sales 1.0.1");
    });
 });

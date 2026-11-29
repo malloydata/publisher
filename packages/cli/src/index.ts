@@ -304,7 +304,7 @@ program
   .option("--environment <n>", "Environment name")
   .option("--package <n>", "Package name")
   .option("--readme <text>", "Environment readme")
-  .option("--location <path>", "Location")
+  .option("--location <path>", "Location (environments only)")
   .option("--description <text>", "Description")
   .option("--file <path>", "JSON file (for connections)")
   .option("--json <string>", "JSON string (for connections)")

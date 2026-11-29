@@ -56,6 +56,8 @@ This release is breaking: package versioning is always on, and `packageVersionin
 - **Remove the other retired settings:** `materialization.schedulerMaxFiresPerTick` (`PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK`, `--materialization-scheduler-max-fires-per-tick`; the scheduler now fires at most 10 packages per tick), `retrieval.egress.preset` (`PUBLISHER_RETRIEVAL_EGRESS_PRESET`, `--retrieval-egress-preset`; remove the whole `retrieval.egress` block) and `retrieval.indexing.maxEntities` (remove the whole `retrieval.indexing` block). Each only warns.
 - **If a deployment with versioning off installed a package under a literal `<package>___<semver>` name** (a combined name such as `sales___1.2.0`), that package becomes unreachable under its old name: a request naming it is now read as `<package>` at version `<semver>`, which is not there. Publish its content again as `<package>`, with `"version": "<semver>"` in its `publisher.json` (or under a name without a `___<semver>` suffix), and point callers at it. Delete the old package before upgrading. After the upgrade it cannot be reached or deleted through the API (a `DELETE` of the combined name deletes that version of `<package>`), so one left behind keeps its database row and its folder under `publisher_data/<env>/`, and both need cleaning up by hand.
 
+- **If anything changes a package's content with `PATCH …/packages/{pkg}` and a new `location`** (the CLI's `update package --location` does), switch it to a publish: `POST …/packages` with that `location`, and a semantic `version` in its `publisher.json` (the CLI's `create package`). The `PATCH` is now refused with 409 `PACKAGE_NOT_VERSIONED` on a package with no versions, as it already was on a versioned one.
+
 **After you upgrade**
 
 - **Stop reading `packageVersioning` from `GET /status`**: it is gone, and every server of this release publishes versions. A publish, or a dry run, to an environment whose version registry is not bound (its database row was not written) is refused with `503` naming the environment; it is never installed in place.
@@ -68,6 +70,14 @@ A publish from a location always publishes the immutable version its `publisher.
 - **Remove `PUBLISHER_PACKAGE_VERSIONING`** from the environment and `packageVersioning` from `publisher.config.json`. A server that still sets either starts, and logs a warning that it is ignored; `off` no longer does anything.
 - **`GET /status` no longer has `packageVersioning`.** A client that read it to tell whether a server publishes versions can assume every server of this release does. A client generated from the old `api-doc.yaml` reads the field as absent.
 - A watched environment (`--watch-env`) is unchanged: it mounts its packages in place, with no versions. A package an earlier release installed in place with versioning off keeps serving as it was; its next publish from a location publishes a version.
+
+## [Unreleased] — (BREAKING) a package `PATCH` no longer installs a new `location` in place
+
+**[change] `PATCH …/packages/{pkg}` with a `location` other than the one the package was installed from is refused with 409 `reason` `PACKAGE_NOT_VERSIONED`.** It used to download that location and install it over the package in place. Installing new content from a location is a publish, and a publish is always an immutable version, so the last route that still installed in place goes too. It mattered only for a package with no versions: one an earlier release installed with versioning off, or a directory registered without a location (a versioned package already refused it with `PACKAGE_IS_VERSIONED`). A name that is no package now answers 404, where the `PATCH` used to install it. Nothing of a refused request is applied, and the package keeps serving as it was.
+
+- **To give such a package new content, publish it as a version:** `POST …/packages` with the `location`, and a semantic `version` in its `publisher.json`. Its first publish replaces the unversioned package ([docs/package-versions.md](docs/package-versions.md#publish-a-version)).
+- **The CLI's `update package --location` now stops with that instruction**, naming the `create package` command to run, without calling the server. `update package --description` is unchanged.
+- **Unchanged:** a `PATCH` whose `location` is the installed one (an orchestrator's rebind sends it back with `manifestLocation`) is a metadata update, as before. A reload of a package an earlier release installed from a location still fetches that location again; to stop it, publish the package as a version.
 
 ## [Unreleased] — dead settings removed, and the workload log's local store with them
 

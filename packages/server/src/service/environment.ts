@@ -4348,8 +4348,8 @@ export class Environment {
             ...(options.versionId !== undefined
                ? { versionId: options.versionId }
                : {}),
-            // A publish, a PATCH that reinstalls, a reload from a location
-            // and their dry run are all explicit, so each reads its tables'
+            // A publish, a reload from a location and a publish's dry run
+            // are all explicit, so each reads its tables'
             // columns as the warehouse holds them now.
             refreshSchemas: true,
          },
@@ -5374,7 +5374,8 @@ export class Environment {
          admit?: AdmitUpdate;
          /**
           * Record the body's `location` as the install location. True only
-          * for an install; a PATCH naming a new location is a reinstall.
+          * for an install; a PATCH never names a new location here (the
+          * controller refuses one, PACKAGE_NOT_VERSIONED).
           */
          recordLocation: boolean;
          /** The install already ran the gates under this body's listing, inside its swap. */
