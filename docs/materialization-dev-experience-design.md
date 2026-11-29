@@ -544,8 +544,9 @@ Simulation depends only on the first.
   item that answers `live`.
 - **Dry run on the serving worker (done, already met for hosted cells):** hosted cells run
   `frozenConfig: false` ([the guard](#7-the-guard)), and Credible's control plane already previews on
-  the serving worker: `PackageDryRunService` calls `POST …/packages?dryRun=true` on the workers serving
-  the package's current version (Publisher 0.12.3 or later), for PR package checks. The dry-run
+  the serving worker: `PackageDryRunService` calls `POST …/packages?dryRun=true`, preferring the
+  workers serving the package's current version (any healthy worker at Publisher 0.12.3 or later is a
+  fallback, in rendezvous order, up to `kMaxDryRunAttempts`), for PR package checks. The dry-run
   response now carries `materializationSummary` (#2113). A frozen-worker preview setting is out of
   scope unless a self-hosted user asks; it would need a location allow-list.
 
@@ -666,7 +667,7 @@ estimation tools, the draft-rung constraints. Then:
     `malloy-publish`; the scaffolder writes no workflow entry.
 11. **CLI built but not served:** exit 2.
 12. **Dry run on the serving worker:** done; already met for hosted cells, which run
-    `frozenConfig: false` and preview on the serving worker (see above).
+    `frozenConfig: false` and preview on a worker serving the package when one is available (see above).
 13. **Model shape:** optimize with annotations; a shape change is a last resort, approved individually
     with its diff.
 14. **Key-uniqueness verdicts:** predicted from one aggregate query per key (`count()` against
