@@ -2117,28 +2117,37 @@ export class PackageMaterialization {
          recordSourceBound();
       recordBindRenamedEntries(admitted.renamed);
       // A source the plan refused has no address to match: its entry was
-      // built under a plan that planned it (a run's own, after the warehouse
-      // moved), not from another definition.
-      const refusedByName = new Map(
-         Object.values(this.plan.servingPlan()?.refusedSources ?? {}).map(
-            (r) => [r.name, r.reason] as const,
-         ),
-      );
+      // built under a plan that planned it (a run's own, a host's), not
+      // from another definition. A manifest entry names its source only by
+      // name, so refusals are matched by name, each reason its sourceIDs
+      // give (two models may declare one name).
+      const refusedByName = new Map<string, Set<RefusedReason>>();
+      for (const r of Object.values(
+         this.plan.servingPlan()?.refusedSources ?? {},
+      )) {
+         const reasons = refusedByName.get(r.name) ?? new Set();
+         reasons.add(r.reason);
+         refusedByName.set(r.name, reasons);
+      }
       for (const sourceName of admitted.otherDefinition) {
          // Its own table is missing: the one there is another definition's.
          recordSourceDeclined("missing_table");
-         const refused = refusedByName.get(sourceName);
+         const reasons = [...(refusedByName.get(sourceName) ?? [])];
+         // One reason, or none named when the name's sources disagree.
+         const reason = reasons.length === 1 ? reasons[0] : undefined;
          logger.info(
-            refused !== undefined
-               ? "Serving a source live: its build plan refused it, so its stored table is not served until the plan is derived again"
-               : "Serving a source live: its stored table was built from another definition",
+            reasons.length === 0
+               ? "Serving a source live: its stored table was built from another definition"
+               : reason !== undefined && REREAD_REFUSALS.has(reason)
+                 ? "Serving a source live: its build plan refused it for what it read of the warehouse, so its stored table is not served until the plan is derived again"
+                 : "Serving a source live: its build plan refused it",
             {
                packageName: this.owner.packageName(),
                ...(this.owner.versionId() !== undefined
                   ? { versionId: this.owner.versionId() }
                   : {}),
                sourceName,
-               ...(refused !== undefined ? { reason: refused } : {}),
+               ...(reason !== undefined ? { reason } : {}),
             },
          );
       }
