@@ -64,7 +64,7 @@ async function boot(
       restPort,
       mcpPort,
       config: { frozenConfig: false, environments: [] },
-      env: { PUBLISHER_NO_MCP_CONFIG: undefined },
+      env: { PUBLISHER_MCP_CONFIG_FILE_ENABLED: undefined },
    });
    cleanups.push(work.cleanup, () => server.stop());
    return { server, mcpJson: path.join(workDir, ".mcp.json") };
