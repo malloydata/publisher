@@ -432,9 +432,11 @@ export function duckDBInstanceOf(connection: unknown): object | undefined {
 const instanceIds = new WeakMap<object, number>();
 let lastInstanceId = 0;
 
-/** {@link duckDBInstanceOf}'s number for logs; undefined before it opens. */
-export function duckDBInstanceId(connection: unknown): number | undefined {
-   const instance = duckDBInstanceOf(connection);
+/** {@link duckDBInstanceOf}'s number for logs (or that of an explicit `instance`, such as a dead one); undefined before it opens. */
+export function duckDBInstanceId(
+   connection: unknown,
+   instance: object | undefined = duckDBInstanceOf(connection),
+): number | undefined {
    if (!instance) return undefined;
    let id = instanceIds.get(instance);
    if (id === undefined) {

@@ -167,6 +167,97 @@ describe("concurrent first lookups of a DuckLake destination", () => {
       }
    });
 
+   it("replaces a connection whose instance dies inside the lookup's own catalog check, and looks up once more", async () => {
+      let dying: (() => Promise<void>) | undefined;
+      const { stateOf } = stubDuckLake({
+         beforeCatalogCheck: async () => {
+            const kill = dying;
+            dying = undefined;
+            await kill?.();
+         },
+      });
+      const env = buildEnvironmentMalloyConfig([DESTINATION], root, false, {
+         origin: "storage-destination",
+      });
+      try {
+         const first = (await env.malloyConfig.connections.lookupConnection(
+            "credible",
+         )) as DuckDBConnection;
+         const handle = (
+            first as unknown as { connection: { run(): Promise<unknown> } }
+         ).connection;
+         // The next lookup's check is the first statement to meet the death.
+         dying = async () => {
+            handle.run = () =>
+               Promise.reject(
+                  new Error("INTERNAL Error: shared_ptr that is NULL!"),
+               );
+            await expect(rawSQL(first, "SELECT 1")).rejects.toThrow(
+               /^INTERNAL/,
+            );
+            // Let the death's close of the wrapper land, so the check fails on it.
+            await new Promise<void>((resolve) => setImmediate(resolve));
+         };
+
+         const fresh = (await env.malloyConfig.connections.lookupConnection(
+            "credible",
+         )) as DuckDBConnection;
+
+         expect(isInvalidatedDuckDBConnection(first)).toBe(true);
+         expect(fresh).not.toBe(first);
+         expect(stateOf(fresh).attached.has("credible")).toBe(true);
+      } finally {
+         await env.releaseConnections().catch(() => {});
+         resetDuckDBDeathForTests();
+      }
+   });
+
+   it("replaces a connection whose instance dies while its attach throws, and looks up once more", async () => {
+      const seen: DuckDBConnection[] = [];
+      const proto = DuckDBConnection.prototype as unknown as {
+         runRawSQL(sql: string): Promise<unknown>;
+      };
+      const runRawSQL = proto.runRawSQL;
+      sinon.stub(proto, "runRawSQL").callsFake(function (
+         this: DuckDBConnection,
+         sql: string,
+      ) {
+         seen.push(this);
+         return runRawSQL.call(this, sql);
+      });
+      const { stateOf } = stubDuckLake({
+         beforeSecret: async (n) => {
+            if (n !== 1) return;
+            const handle = (
+               seen[0] as unknown as { connection: { run(): Promise<unknown> } }
+            ).connection;
+            handle.run = () =>
+               Promise.reject(
+                  new Error("INTERNAL Error: shared_ptr that is NULL!"),
+               );
+            await expect(rawSQL(seen[0], "SELECT 1")).rejects.toThrow(
+               /^INTERNAL/,
+            );
+            throw new Error("attach failed");
+         },
+      });
+      const env = buildEnvironmentMalloyConfig([DESTINATION], root, false, {
+         origin: "storage-destination",
+      });
+      try {
+         const fresh = (await env.malloyConfig.connections.lookupConnection(
+            "credible",
+         )) as DuckDBConnection;
+
+         expect(isInvalidatedDuckDBConnection(seen[0])).toBe(true);
+         expect(fresh).not.toBe(seen[0]);
+         expect(stateOf(fresh).attached.has("credible")).toBe(true);
+      } finally {
+         await env.releaseConnections().catch(() => {});
+         resetDuckDBDeathForTests();
+      }
+   });
+
    it("checks a locked instance's catalog once, not on every lookup", async () => {
       const { stateOf } = stubDuckLake({});
       const env = buildEnvironmentMalloyConfig([DESTINATION], root, false, {

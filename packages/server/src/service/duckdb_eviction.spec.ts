@@ -11,6 +11,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { livenessFault, resetLivenessForTests } from "../liveness";
+import { internalErrorToHttpError } from "../errors";
 import { rawSQL } from "../test_helpers/ducklake_fake";
 import { installSettings } from "../test_helpers/settings_env";
 import { buildEnvironmentMalloyConfig } from "./connection";
@@ -28,6 +29,7 @@ import {
 } from "./duckdb_instance_sharing";
 import * as sessionSetup from "./duckdb_session_setup";
 import { Package } from "./package";
+import { mapRunError } from "./query_execution";
 
 const INTERNAL_ERROR =
    "INTERNAL Error: Attempted to dereference shared_ptr that is NULL!";
@@ -41,7 +43,6 @@ const activeDBOf = (connection: DuckDBConnection) =>
    DuckDBConnection.activeDBs[
       (connection as unknown as { shareKey: string }).shareKey
    ];
-const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 /** Fail the next statement the way DuckDB does when it invalidates its instance. */
 async function kill(connection: DuckDBConnection): Promise<void> {
@@ -50,6 +51,46 @@ async function kill(connection: DuckDBConnection): Promise<void> {
       /^INTERNAL Error:/,
    );
 }
+
+/** What the query route answers for `error` raised while a query runs. */
+function answerOf(error: unknown) {
+   let mapped: unknown;
+   try {
+      mapRunError(error, {
+         packageName: "p",
+         modelPath: "m.malloy",
+         failurePrefix: "Query execution failed",
+         passThrough: [],
+         logFailure: () => {},
+      });
+   } catch (thrown) {
+      mapped = thrown;
+   }
+   return internalErrorToHttpError(mapped as Error, { log: false });
+}
+
+describe("the status a query answers for a DuckDB instance's death", () => {
+   it("is a 400 for the fatal statement itself, and a 502 with a server-authored message for every later refusal", () => {
+      expect(answerOf(new Error(INTERNAL_ERROR)).status).toBe(400);
+      for (const error of [
+         new DuckDBInstanceDrainingError("/f.duckdb"),
+         new DuckDBConnectionUnavailableError("plain"),
+         new DuckDBInstanceInvalidatedError("/f.duckdb"),
+      ]) {
+         const answer = answerOf(error);
+         // Never 503, which makes a router rerun the query elsewhere.
+         expect(answer.status).toBe(502);
+         expect(answer.json.message).toBe(error.message);
+         expect(answer.json.message).not.toContain("/f.duckdb");
+      }
+      expect(
+         answerOf(new DuckDBInstanceDrainingError("/f")).json.message,
+      ).toMatch(/Retry shortly/);
+      expect(
+         answerOf(new DuckDBInstanceInvalidatedError("/f")).json.message,
+      ).toMatch(/server restart/);
+   });
+});
 
 /**
  * A second wrapper on `connection`'s instance with a statement in flight,
@@ -63,12 +104,15 @@ async function holdInstance(connection: DuckDBConnection) {
    expect(activeDBOf(sibling)).toBe(activeDBOf(connection));
    let release!: () => void;
    const gate = new Promise<void>((resolve) => (release = resolve));
+   let entered!: () => void;
+   const started = new Promise<void>((resolve) => (entered = resolve));
    handleOf(sibling).run = async () => {
+      entered();
       await gate;
       throw new Error(INVALIDATED_ERROR);
    };
    const pending = rawSQL(sibling, "SELECT 'held'").catch(() => {});
-   await settle();
+   await started;
    return async () => {
       release();
       await pending;
@@ -185,7 +229,8 @@ describe("an environment's DuckDB connection whose instance died", () => {
    });
 
    it("is not served from a wrapper refused as draining once the dead instance has closed", async () => {
-      const env = environment();
+      const reopened: string[] = [];
+      const env = environment((name) => reopened.push(name));
       const first = await opened(env);
       const dead = activeDBOf(first);
       const release = await holdInstance(first);
@@ -195,6 +240,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
       // The replacement opens the file while the dead instance still drains.
       const refused = await opened(env).catch((error: unknown) => error);
       expect(refused).toBeInstanceOf(DuckDBInstanceDrainingError);
+      expect(answerOf(refused).status).toBe(502);
       expect(livenessFault()).toBe(false);
 
       await release();
@@ -206,6 +252,13 @@ describe("an environment's DuckDB connection whose instance died", () => {
       expect((await healed.runSQL("SELECT 2 AS two")).rows).toEqual([
          { two: 2 },
       ]);
+      // One death is reported once, not again for the refused wrapper.
+      expect(reopened).toEqual(["plain"]);
+
+      // The replacement's own death is a new instance, and is reported.
+      await kill(healed);
+      await lookup(env);
+      expect(reopened).toEqual(["plain", "plain"]);
    });
 
    it("is not replaced when its file was abandoned: the lookup keeps answering DuckDBInstanceInvalidatedError", async () => {
@@ -226,6 +279,8 @@ describe("an environment's DuckDB connection whose instance died", () => {
                DuckDBInstanceInvalidatedError,
             );
          }
+         const refused = await opened(env).catch((error: unknown) => error);
+         expect(answerOf(refused).status).toBe(502);
          // Only the dead wrapper was evicted; the refused one stays cached.
          expect(reopened).toEqual(["plain"]);
          expect(livenessFault()).toBe(true);

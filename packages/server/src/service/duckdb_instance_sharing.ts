@@ -38,7 +38,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import * as fs from "fs";
 import * as path from "path";
 import { getDuckDBThreads } from "../config";
-import { ServiceUnavailableError } from "../errors";
+import { ConnectionError } from "../errors";
 import { markUnrecoverable } from "../liveness";
 import { logger } from "../logger";
 import {
@@ -149,44 +149,47 @@ export class DuckDBInstanceSettingsChangedError extends Error {
    }
 }
 
-/** A file's invalidated instance is still draining: retryable (503) until its last connection closes. */
-export class DuckDBInstanceDrainingError extends ServiceUnavailableError {
-   constructor(file: string) {
+// The three errors below are a 502, not a 503: a 503 makes a router rerun the
+// query elsewhere against the same database (errors.ts, ConnectionFailedError).
+
+/** A file's invalidated instance is still draining: retry once its last connection closes. */
+export class DuckDBInstanceDrainingError extends ConnectionError {
+   constructor(readonly file: string) {
       super(
-         `DuckDB database file "${file}" is closed after a fatal error, and ` +
-            `its connections are still draining. It reopens once they ` +
-            `finish: retry.`,
+         "This connection's DuckDB instance is being replaced after an " +
+            "internal error. Retry shortly.",
+         { callerSafe: true },
       );
       this.name = "DuckDBInstanceDrainingError";
    }
 }
 
-/** A DuckDB connection and its replacement were both invalidated by a fatal error: retryable (503). */
-export class DuckDBConnectionUnavailableError extends ServiceUnavailableError {
+/** A DuckDB connection and its replacement were both invalidated by a fatal error. */
+export class DuckDBConnectionUnavailableError extends ConnectionError {
    constructor(readonly connectionName: string) {
       super(
-         `DuckDB connection "${connectionName}" was invalidated by a fatal ` +
-            `error, and its replacement was too. Retry.`,
+         "This connection's DuckDB instance is being replaced after an " +
+            "internal error. Retry shortly.",
+         { callerSafe: true },
       );
       this.name = "DuckDBConnectionUnavailableError";
    }
 }
 
 /** A file's invalidated instance cannot be closed (a transaction may be open), so only a restart reopens it. */
-export class DuckDBInstanceInvalidatedError extends Error {
-   constructor(file: string) {
+export class DuckDBInstanceInvalidatedError extends ConnectionError {
+   constructor(readonly file: string) {
       super(
-         `DuckDB database file "${file}" was invalidated by a fatal error ` +
-            `and cannot be closed while a transaction may be open on it. ` +
-            `Two instances of one file are not supported, so the server must ` +
-            `be restarted.`,
+         "This connection's DuckDB instance was invalidated by an internal " +
+            "error and cannot be recovered without a server restart.",
+         { callerSafe: true },
       );
       this.name = "DuckDBInstanceInvalidatedError";
    }
 }
 
 /** Whether `connection` was refused while its file's dead instance drained: sticky until the wrapper is closed. */
-export function refusedWhileDraining(connection: DuckDBConnection): boolean {
+function refusedWhileDraining(connection: DuckDBConnection): boolean {
    return (
       (connection as unknown as DuckDBConnectionInternals).setupError instanceof
       DuckDBInstanceDrainingError

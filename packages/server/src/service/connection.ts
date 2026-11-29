@@ -1400,16 +1400,11 @@ const missingDuckLakeCatalogs = new WeakMap<object, Set<string>>();
 const reportedDuckLakeInstances = new WeakSet<object>();
 
 function duckLakeInstanceKey(connection: DuckDBConnection): object {
-   // A dead instance has left the share table, so it is read off the wrapper.
-   return (
-      invalidatedInstanceOf(connection)?.instance ??
-      duckDBInstanceOf(connection) ??
-      connection
-   );
+   return duckDBInstanceOf(connection) ?? connection;
 }
 
-/** Why a cached DuckDB wrapper was evicted. */
-type DuckDBEviction = "catalog_missing" | "invalidated";
+/** Why a cached DuckDB wrapper was evicted: its locked instance lost the catalog, died, or refused its open while the dead instance drained. */
+type DuckDBEviction = "catalog_missing" | "invalidated" | "draining";
 
 function duckLakeCatalogChecked(
    connection: DuckDBConnection,
@@ -1731,7 +1726,9 @@ export function buildEnvironmentMalloyConfig(
     * evicted. `catalog_missing` ({@link verifyLockedDuckLake} found `name`
     * missing) throws while another holder keeps the instance, since a reopen
     * would only join it again. `invalidated` is a fatal error's death, which
-    * already closed every other holder.
+    * already closed every other holder. `draining` is a wrapper that never
+    * bound an instance (its open was refused while the dead one drained), so
+    * the death it follows was already reported.
     */
    function evictDuckDB(
       connection: DuckDBConnection,
@@ -1739,7 +1736,13 @@ export function buildEnvironmentMalloyConfig(
       reason: DuckDBEviction,
    ): void {
       if (evictedDuckDBs.has(connection)) return;
-      const instanceKey = duckLakeInstanceKey(connection);
+      const dead = invalidatedInstanceOf(connection)?.instance;
+      const instanceKey =
+         reason === "catalog_missing"
+            ? duckLakeInstanceKey(connection)
+            : reason === "invalidated"
+              ? dead
+              : undefined;
       if (reason === "catalog_missing") {
          const first = noteDuckLakeCatalogMissing(connection, name);
          const context = {
@@ -1771,7 +1774,12 @@ export function buildEnvironmentMalloyConfig(
       } else {
          logger.info(
             "Replacing a DuckDB connection whose instance died, or whose open was refused while the dead instance drained",
-            { connection: name, origin },
+            {
+               connection: name,
+               origin,
+               reason,
+               instance: duckDBInstanceId(connection, dead),
+            },
          );
       }
       if (duckDBCurrent.get(name) === connection) {
@@ -1796,7 +1804,7 @@ export function buildEnvironmentMalloyConfig(
          });
       evictions.add(eviction);
       duckDBClosing.set(connection, eviction);
-      if (!reportedDuckLakeInstances.has(instanceKey)) {
+      if (instanceKey && !reportedDuckLakeInstances.has(instanceKey)) {
          reportedDuckLakeInstances.add(instanceKey);
          onDuckLakeReopened?.(name);
       }
@@ -1838,11 +1846,23 @@ export function buildEnvironmentMalloyConfig(
       for (let attempt = 0; ; attempt++) {
          const connection = await cachedDuckDB(name, metadata);
          if (mustEvictDuckDBConnection(connection)) {
-            evictDuckDB(connection, name, "invalidated");
+            evictDuckDB(
+               connection,
+               name,
+               invalidatedInstanceOf(connection) ? "invalidated" : "draining",
+            );
          } else {
             try {
                await prepare(connection);
+               // A death inside prepare that it swallowed (a failed check says nothing).
+               if (invalidatedInstanceOf(connection)) {
+                  evictDuckDB(connection, name, "invalidated");
+               }
             } catch (error) {
+               // A death inside prepare is answered as one before it.
+               if (invalidatedInstanceOf(connection)) {
+                  evictDuckDB(connection, name, "invalidated");
+               }
                if (
                   attempt === 0 &&
                   evictedDuckDBs.has(connection) &&
@@ -1850,6 +1870,9 @@ export function buildEnvironmentMalloyConfig(
                ) {
                   await duckDBClosing.get(connection);
                   continue;
+               }
+               if (evictedDuckDBs.get(connection) === "invalidated") {
+                  throw new DuckDBConnectionUnavailableError(name);
                }
                throw error;
             }
