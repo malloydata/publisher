@@ -5270,22 +5270,49 @@ components:
       type: object
       description: >-
         One fact about an item's table, and how it is known. `basis` is
-        `exact` for a fact read off a table that exists; `predicted` and
-        `not_knowable_locally` are reserved for facts a later release
-        predicts without building.
+        `exact` for a fact read off a table that exists, or off column
+        metadata; `predicted` for one simulated materialization predicts
+        without building; `not_knowable_locally` for one that depends on what
+        only the host knows (its build times, limits, catalogs), for which
+        `value` says why.
       required: [fact, value, basis]
       properties:
         fact:
           type: string
           description: >-
             Which fact: `table` (the physical table a query reads, present
-            once built) or `builtAt` (when that table was built). An open
+            once built) or `builtAt` (when that table was built). Under
+            simulated materialization also `storedTypes`, `collation`,
+            `rowCount`, `bytes`, `keyUniqueness`, `freshness`, `limits`,
+            `sameCatalog`, `managed`, `buildCost` and `reuse`. An open
             string: a client must skip a fact it does not know.
         value:
           type: string
         basis:
           type: string
           enum: [exact, predicted, not_knowable_locally]
+        method:
+          type: string
+          description: >-
+            How the fact was obtained, where that is more than reading a
+            built table: `described` (the build SQL's output as the warehouse
+            describes it, never run), `declared` (the build source's declared
+            output), `catalog`, `estimated` or `counted` (the table stats
+            route's methods), `build_sql` (read off the build SQL without
+            running it), `aggregate` (one `count()` against
+            `count(distinct key)` per key), `address` (the content address).
+            Metadata is read with the author's own credentials. An open
+            string.
+        band:
+          type: object
+          description: >-
+            Where a fact is approximate, its spread; an upper bound sets
+            only `high`.
+          properties:
+            low:
+              type: string
+            high:
+              type: string
 
     MaterializationItem:
       type: object
@@ -13534,6 +13561,15 @@ components:
             manifest travels without its build plan, and a consumer holding only
             the manifest otherwise cannot tell why it holds a table for a source
             that does not appear in the package.
+        mode:
+          type: string
+          enum: [simulated]
+          description: >-
+            `simulated`: an entry simulated materialization predicted, for a
+            table it never creates. Its address, physical name, schema and
+            contract are those a build would record, and `builtAt` is the
+            simulated build's time. Absent on an entry a build wrote. Never
+            stored, and never on a manifest a run commits.
         materializedTableId:
           type: string
           description: Echoes the caller-assigned id from the BuildInstruction.

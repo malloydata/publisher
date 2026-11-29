@@ -1,0 +1,527 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Simulated materialization's build: a package's run taken up to execution,
+ * every artifact a build emits made except the data. The package's plan is
+ * compiled as a run compiles it, its instructions derived as an auto-run
+ * derives them (the real addresses and physical names), and each table's
+ * build SQL rendered over the database tables the run would build before it.
+ * Its columns are predicted from the build's stored-type rules over the
+ * build SQL's output as the warehouse describes it, never run
+ * (`simulated_columns.ts`); its strings' collations are read off that SQL
+ * the way a build's contract capture reads them (`WHERE false`); its
+ * contract is the real contract writer's over those predictions. Each
+ * table's manifest entry is the one a commit would write, with
+ * `mode: simulated` and `builtAt` set to the simulated build's time.
+ *
+ * Nothing is written: no table, ledger row, run record or manifest commit.
+ * The reads it makes are the metadata reads a bind and a build's contract
+ * capture make, on the author's own connections, cached by table address
+ * until an explicit reload ({@link SimulationCache}).
+ */
+
+import type {
+   Connection as MalloyConnection,
+   PersistSource,
+} from "@malloydata/malloy";
+import type { components } from "../../api";
+import { errorCodeOf } from "../../error_code";
+import { SERVER_VERSION } from "../../version";
+import { exploreOf, outputColumnsOf } from "../governance/ir/compiled_model";
+import { quoteTablePath } from "../quoting";
+import type { Collation, TableCollations } from "./domain/collation";
+import type { ColumnContract } from "./domain/column_contract";
+import { underCompilerKeys } from "./domain/binding";
+import type { ManifestEntry, ObservedColumns } from "./domain/types";
+import { instructionTier } from "./domain/placement";
+import { upstreamTypesOf } from "./domain/upstream_schemas";
+import type { Tier } from "./domain/vocabulary";
+import {
+   builtCollationIdentities,
+   liveCollationsOf,
+} from "./run/column_contract_capture";
+import {
+   buildSQLOf,
+   compileRunPlan,
+   projectToStoredColumns,
+   type RunPlan,
+} from "./run/run_plan";
+import { deriveSelfInstructions } from "./run/run_instructions";
+import {
+   predictedCollations,
+   predictedObservedColumns,
+   predictStoredColumns,
+   type PredictedColumn,
+   type PredictionMethod,
+   simulatedContract,
+} from "./simulated_columns";
+import { persistSourceQueryTimezone } from "./stored_column_types";
+import {
+   predictKeys,
+   type PredictedKey,
+   simulationFacts,
+   type SimulationNote,
+} from "./simulation_facts";
+
+type MaterializationFact = components["schemas"]["MaterializationFact"];
+
+/** One table a simulated build predicts. */
+interface SimulatedTable {
+   /** The table's content address (`sourceEntityId`). */
+   address: string;
+   sourceID: string;
+   sourceName: string;
+   tier: Tier;
+   /** The source's warehouse connection. */
+   connectionName: string;
+   /** The source's warehouse dialect. */
+   dialect: string;
+   /** The storage destination, on the storage tier. */
+   destinationName?: string;
+   physicalTableName: string;
+   /** What a build would run: the CTAS's SELECT, or the destination's read. */
+   buildSQL: string;
+   columns: readonly PredictedColumn[];
+   collations: TableCollations;
+   /** What a bind's read would observe of the table. */
+   observed: ObservedColumns;
+   /** How the columns were predicted. */
+   method: PredictionMethod;
+   /** Each string column's live collation, when the build SQL's were read. */
+   liveCollations?: ReadonlyMap<string, Collation>;
+   /** The key checks a build would record, predicted. */
+   keys: readonly PredictedKey[];
+   /** What simulation states of the table, each with its basis. */
+   facts: readonly MaterializationFact[];
+   contract: ColumnContract;
+   /** The manifest entry a commit would write. */
+   entry: ManifestEntry;
+}
+
+/** What a simulated build of a package predicts. */
+export interface SimulatedBuild {
+   /** The simulated build's time, every entry's `builtAt`. */
+   builtAt: string;
+   /** Each predicted table, by content address. */
+   tables: ReadonlyMap<string, SimulatedTable>;
+   /** The manifest entries a commit would write, by content address. */
+   entries: Record<string, ManifestEntry>;
+   /** The reads it could not make, for the caller to log. */
+   notes: readonly SimulationNote[];
+}
+
+/** What a simulated build read of one table, kept until an explicit reload. */
+interface CachedRead {
+   /** The SQL the read was of: a changed build SQL reads again. */
+   sql: string;
+   fields: readonly unknown[] | undefined;
+   live: ReadonlyMap<string, Collation> | undefined;
+   /** A database table's: each string column's collation identity. */
+   identities?: ReadonlyMap<string, string | null>;
+}
+
+/**
+ * The metadata a simulated build read, by table address, so a save reads
+ * only its new tables; an explicit reload clears it, which is when a
+ * warehouse schema or permission change is seen, as it is for models.
+ */
+export class SimulationCache {
+   private readonly reads = new Map<string, CachedRead>();
+   /** Values other simulation reads keep by address (the key counts). */
+   private readonly values = new Map<string, unknown>();
+
+   read(address: string, sql: string): CachedRead | undefined {
+      const read = this.reads.get(address);
+      return read && read.sql === sql ? read : undefined;
+   }
+
+   keep(address: string, read: CachedRead): void {
+      this.reads.set(address, read);
+   }
+
+   /** A value kept under `key`, made by `make` when it is not kept yet. */
+   async memo<T>(key: string, make: () => Promise<T>): Promise<T> {
+      if (this.values.has(key)) return this.values.get(key) as T;
+      const value = await make();
+      this.values.set(key, value);
+      return value;
+   }
+
+   clear(): void {
+      this.reads.clear();
+      this.values.clear();
+   }
+}
+
+/** What {@link simulateBuild} reads. */
+interface SimulateBuildRequest {
+   /** The package as loaded: its plan is compiled from it, as a run compiles it. */
+   pkg: Parameters<typeof compileRunPlan>[0];
+   environmentName: string;
+   packageName: string;
+   packagePath: string;
+   cache: SimulationCache;
+   /** The simulated build's time; now when absent. */
+   now?: Date;
+}
+
+/** One instruction's table in the compiled plan. */
+interface PlannedInstruction {
+   address: string;
+   sourceID: string;
+   source: PersistSource;
+   tier: Tier;
+   destinationName?: string;
+   physicalTableName: string;
+   materializedTableId: string;
+}
+
+/**
+ * The tables an auto-run would build, each with its compiled source: the
+ * instructions the run derives with no prior run to carry from.
+ */
+function plannedInstructions(
+   runPlan: RunPlan,
+   request: SimulateBuildRequest,
+): PlannedInstruction[] {
+   const { instructions } = deriveSelfInstructions(
+      runPlan,
+      undefined,
+      {},
+      undefined,
+      {
+         environmentName: request.environmentName,
+         packageName: request.packageName,
+         packagePath: request.packagePath,
+      },
+      { forceRefresh: true },
+   );
+   const sourceIDOf = new Map<string, string>();
+   for (const [sourceID, address] of Object.entries(runPlan.addresses ?? {})) {
+      if (typeof address === "string" && runPlan.tables[sourceID]) {
+         if (!sourceIDOf.has(address)) sourceIDOf.set(address, sourceID);
+      }
+   }
+   return instructions.flatMap((instruction) => {
+      const sourceID = sourceIDOf.get(instruction.sourceEntityId);
+      const table = sourceID ? runPlan.tables[sourceID] : undefined;
+      if (!sourceID || !table) return [];
+      return [
+         {
+            address: instruction.sourceEntityId,
+            sourceID,
+            source: table.source,
+            tier: instructionTier(instruction),
+            ...(instruction.destination
+               ? { destinationName: instruction.destination }
+               : {}),
+            physicalTableName: instruction.physicalTableName,
+            materializedTableId: instruction.materializedTableId,
+         },
+      ];
+   });
+}
+
+/** The Malloy type each output column of `source` is declared as. */
+function declaredTypes(source: PersistSource): Map<string, string> {
+   const out = new Map<string, string>();
+   try {
+      for (const [name, type] of outputColumnsOf(source)) {
+         if (name && type) out.set(name, type);
+      }
+   } catch {
+      // A source whose output cannot be read declares nothing.
+   }
+   return out;
+}
+
+/** The build source's declared output fields: the fallback when the warehouse does not describe its SQL. */
+function declaredFields(source: PersistSource): readonly unknown[] {
+   try {
+      const def = exploreOf(source).structDef as { fields?: unknown[] };
+      return (def.fields ?? []).filter((f) => {
+         const x = f as Record<string, unknown>;
+         return (
+            x !== null &&
+            typeof x === "object" &&
+            !("e" in x) &&
+            x.type !== "turtle" &&
+            (!("join" in x) || x.type === "array" || x.type === "record")
+         );
+      });
+   } catch {
+      return [];
+   }
+}
+
+/** The build SQL's output as the warehouse describes it, without running it. */
+async function describedFields(
+   connection: MalloyConnection,
+   connectionName: string,
+   sql: string,
+): Promise<readonly unknown[] | undefined> {
+   const read = await connection.fetchSchemaForSQLStruct(
+      { connection: connectionName, selectStr: sql },
+      { refreshTimestamp: Date.now() },
+   );
+   if ("error" in read && read.error) return undefined;
+   const fields = (read as { structDef?: { fields?: unknown[] } }).structDef
+      ?.fields;
+   return fields && fields.length > 0 ? fields : undefined;
+}
+
+/** The SQL each table's build would run, over the database tables the run builds. */
+function renderedSQL(
+   planned: PlannedInstruction,
+   databaseEntries: Record<string, { tableName: string }>,
+   compilerKeys: Record<string, string> | undefined,
+   runPlan: RunPlan,
+): string {
+   // A warehouse SQL reads no `storage=` table: a storage upstream is
+   // inlined, as a run's warehouse render inlines it.
+   const manifest = underCompilerKeys(
+      { entries: databaseEntries, strict: false },
+      compilerKeys,
+   );
+   const buildSQL = buildSQLOf(
+      planned.source,
+      manifest,
+      runPlan.tables[planned.sourceID]?.target,
+   );
+   return planned.tier === "storage"
+      ? projectToStoredColumns(planned.source, buildSQL)
+      : buildSQL;
+}
+
+/** What one table's metadata reads found, from the cache or read now. */
+async function tableReads(
+   planned: PlannedInstruction,
+   sql: string,
+   connection: MalloyConnection | undefined,
+   cache: SimulationCache,
+   note: (note: SimulationNote) => void,
+): Promise<CachedRead> {
+   const cached = cache.read(planned.address, sql);
+   if (cached) return cached;
+   let fields: readonly unknown[] | undefined;
+   let live: ReadonlyMap<string, Collation> | undefined;
+   let identities: ReadonlyMap<string, string | null> | undefined;
+   if (connection) {
+      try {
+         fields = await describedFields(
+            connection,
+            planned.source.connectionName,
+            sql,
+         );
+      } catch (err) {
+         // Predicted from its declared output instead.
+         note({
+            step: "describe",
+            sourceName: planned.source.name,
+            code: errorCodeOf(err),
+         });
+      }
+      const strings = (fields ?? declaredFields(planned.source)).flatMap(
+         (f) => {
+            const x = f as { name?: unknown; as?: unknown; type?: unknown };
+            const name = x.as ?? x.name;
+            return x.type === "string" && typeof name === "string"
+               ? [name]
+               : [];
+         },
+      );
+      if (planned.tier === "database") {
+         identities = await builtCollationIdentities(connection, sql, strings);
+      }
+      try {
+         live = await liveCollationsOf(connection, sql)(strings);
+      } catch (err) {
+         note({
+            step: "collations",
+            sourceName: planned.source.name,
+            code: errorCodeOf(err),
+         });
+      }
+   }
+   const read: CachedRead = {
+      sql,
+      fields,
+      live,
+      ...(identities ? { identities } : {}),
+   };
+   cache.keep(planned.address, read);
+   return read;
+}
+
+/** One table's prediction, entry included. */
+async function simulateTable(
+   planned: PlannedInstruction,
+   context: {
+      runPlan: RunPlan;
+      sql: string;
+      builtAt: string;
+      cache: SimulationCache;
+      origin: ManifestEntry["origin"] | undefined;
+      packagePath: string;
+      note: (note: SimulationNote) => void;
+   },
+): Promise<SimulatedTable> {
+   const { runPlan, sql, builtAt } = context;
+   const source = planned.source;
+   const connection = runPlan.connections.get(source.connectionName);
+   const dialect = connection?.dialectName ?? source.dialect.name;
+   const reads = await tableReads(
+      planned,
+      sql,
+      connection,
+      context.cache,
+      context.note,
+   );
+   const method: PredictionMethod = reads.fields ? "described" : "declared";
+   const columns = predictStoredColumns({
+      tier: planned.tier,
+      dialect,
+      fields: reads.fields ?? declaredFields(source),
+      declared: declaredTypes(source),
+      queryTimezone: persistSourceQueryTimezone(source),
+   });
+   const collations = predictedCollations({
+      tier: planned.tier,
+      columns,
+      ...(reads.live ? { live: reads.live } : {}),
+      ...(reads.identities ? { identities: reads.identities } : {}),
+   });
+   const base = {
+      address: planned.address,
+      sourceID: planned.sourceID,
+      sourceName: source.name,
+      tier: planned.tier,
+      connectionName: source.connectionName,
+      dialect,
+      ...(planned.destinationName
+         ? { destinationName: planned.destinationName }
+         : {}),
+      physicalTableName: planned.physicalTableName,
+      buildSQL: sql,
+      columns,
+      collations,
+      observed: predictedObservedColumns({
+         tier: planned.tier,
+         sourceDialect: dialect,
+         columns,
+         collations,
+      }),
+      method,
+      ...(reads.live ? { liveCollations: reads.live } : {}),
+   };
+   const keys = await predictKeys(base, runPlan, context);
+   const facts = await simulationFacts(base, source, keys, context);
+   const contract = simulatedContract({
+      tier: planned.tier,
+      sourceDialect: dialect,
+      columns,
+      collations,
+      ...(reads.live ? { live: reads.live } : {}),
+      upstreamTypes: upstreamTypesOf(
+         runPlan.tables[planned.sourceID]?.columnOrigins,
+         runPlan.upstreamSchemas,
+      ),
+      keys: Object.fromEntries(keys.map((k) => [k.contractKey, k.check])),
+      producer: SERVER_VERSION,
+   });
+   const schema = columns.map((c) => ({ name: c.name, type: c.type }));
+   const entry: ManifestEntry = {
+      sourceEntityId: planned.address,
+      sourceName: source.name,
+      ...(context.origin ? { origin: context.origin } : {}),
+      materializedTableId: planned.materializedTableId,
+      physicalTableName: planned.physicalTableName,
+      connectionName: source.connectionName,
+      ...(planned.destinationName
+         ? { storageDestinationName: planned.destinationName }
+         : {}),
+      realization: "COPY",
+      schema,
+      ...(planned.tier === "database"
+         ? {
+              nativeSchema: columns.map((c) => ({
+                 name: c.name,
+                 type: c.nativeType,
+              })),
+           }
+         : {}),
+      rowCount: null,
+      buildDurationMs: null,
+      queryCostBytes: null,
+      contract,
+      builtAt,
+      mode: "simulated",
+   };
+   return { ...base, keys, facts, contract, entry };
+}
+
+/**
+ * Simulate `request.pkg`'s build: every table an auto-run would build, with
+ * its build SQL, address, physical name, predicted columns, predicted key
+ * checks, facts, contract and manifest entry.
+ */
+export async function simulateBuild(
+   request: SimulateBuildRequest,
+): Promise<SimulatedBuild> {
+   const builtAt = (request.now ?? new Date()).toISOString();
+   const { runPlan, packagePlan } = await compileRunPlan(request.pkg);
+   const planned = plannedInstructions(runPlan, request);
+   // Every database table the run builds, under the name its build writes:
+   // a downstream's SQL reads each from its table, as a run in dependency
+   // order reads it.
+   const databaseEntries: Record<string, { tableName: string }> = {};
+   for (const p of planned) {
+      if (p.tier !== "database") continue;
+      const dialect =
+         runPlan.connections.get(p.source.connectionName)?.dialectName ??
+         p.source.dialect.name;
+      databaseEntries[p.address] = {
+         tableName: quoteTablePath(p.physicalTableName, dialect),
+      };
+   }
+   const tables = new Map<string, SimulatedTable>();
+   const entries: Record<string, ManifestEntry> = {};
+   const notes: SimulationNote[] = [];
+   const note = (n: SimulationNote) => notes.push(n);
+   for (const p of planned) {
+      let sql: string;
+      try {
+         sql = renderedSQL(
+            p,
+            databaseEntries,
+            packagePlan.compilerKeys,
+            runPlan,
+         );
+      } catch (err) {
+         // A table whose build would not render is not simulated: its
+         // source answers live, as an unbuilt one does.
+         note({
+            step: "render",
+            sourceName: p.source.name,
+            code: errorCodeOf(err),
+         });
+         continue;
+      }
+      const origin = packagePlan.plan?.sources?.[p.sourceID]?.origin as
+         | ManifestEntry["origin"]
+         | undefined;
+      const table = await simulateTable(p, {
+         runPlan,
+         sql,
+         builtAt,
+         cache: request.cache,
+         origin,
+         packagePath: request.packagePath,
+         note,
+      });
+      tables.set(p.address, table);
+      entries[p.address] = table.entry;
+   }
+   return { builtAt, tables, entries, notes };
+}

@@ -1806,6 +1806,55 @@ export function collationCatalogBatches(
  * Undefined for a dialect whose source collation is not read here: its
  * strings compare unknown. `judge` takes each statement's rows, in order.
  */
+/**
+ * The collation identity each of `columns` of `sql` would hold in a table a
+ * `CREATE TABLE AS` of it wrote in the same database, read without running
+ * it (`WHERE false`): the identity a read of that table's catalog gives
+ * (`PG_COLLATION_IDENTITY`), since the statement keeps each column's
+ * collation. Null for a column with no collation. Undefined for a dialect
+ * whose table collations are not read off a statement this way (DuckDB's
+ * read from a table's definition, where a column with no `COLLATE` is
+ * binary).
+ */
+export function builtCollationIdentityReads(
+   dialect: string,
+   sql: string,
+   columns: readonly string[],
+):
+   | {
+        statement: string;
+        identities(
+           row: Record<string, unknown> | undefined,
+        ): Map<string, string | null>;
+     }
+   | undefined {
+   // Postgres's, the one engine whose collations are per column.
+   if (
+      capabilitiesOf(dialect).stringCollation !== "column" ||
+      columns.length === 0
+   ) {
+      return undefined;
+   }
+   const select = columns
+      .map(
+         (c, i) =>
+            `(SELECT ${PG_COLLATION_IDENTITY} FROM pg_collation c, pg_database d ` +
+            `WHERE c.oid = (pg_collation_for((SELECT b.${quoteIdentifier(c, dialect)} FROM (${sql}) b WHERE false)))::regcollation ` +
+            `AND d.datname = current_database()) AS c${i}`,
+      )
+      .join(", ");
+   return {
+      statement: `SELECT row_to_json(x) AS row FROM (SELECT ${select}) x`,
+      identities: (row) =>
+         new Map(
+            columns.map((c, i) => {
+               const id = row ? field(row, `c${i}`) : undefined;
+               return [c, typeof id === "string" ? id : null];
+            }),
+         ),
+   };
+}
+
 export function liveCollationReads(
    dialect: string,
    sql: string,

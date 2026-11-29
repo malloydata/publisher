@@ -41,7 +41,11 @@ import { recordContractCapture } from "../../../materialization_metrics";
 import { isStringNativeType } from "../stored_column_types";
 import { readOneTable } from "./database_column_read";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
-import { liveCollationReads, readsCollations } from "./warehouse_sql";
+import {
+   builtCollationIdentityReads,
+   liveCollationReads,
+   readsCollations,
+} from "./warehouse_sql";
 import { ContractCaptureFailedError } from "../../../errors";
 
 type ReadConnection = Pick<Connection, "runSQL" | "dialectName">;
@@ -335,6 +339,39 @@ export function liveCollationsOf(
       }
       return liveCollations(connection, sql, columns, failsEveryRetry);
    };
+}
+
+/**
+ * The collation identity each of `columns` of `sql` would hold in a
+ * database table built from it (`builtCollationIdentityReads`), read without
+ * running it: what a simulated database table's contract and its bind read
+ * name its strings by. Undefined when the dialect's are not read this way or
+ * the read fails.
+ */
+export async function builtCollationIdentities(
+   connection: ReadConnection,
+   sql: string,
+   columns: readonly string[],
+): Promise<Map<string, string | null> | undefined> {
+   const read = builtCollationIdentityReads(
+      connection.dialectName,
+      sql,
+      columns,
+   );
+   if (!read) return undefined;
+   try {
+      const result = await runAsInternalStatement(read.statement, () =>
+         connection.runSQL(read.statement, { rowLimit: 1 }),
+      );
+      const row = result.rows[0] as { row?: unknown } | undefined;
+      const value =
+         row && typeof row.row === "object" && row.row !== null
+            ? (row.row as Record<string, unknown>)
+            : (row as Record<string, unknown> | undefined);
+      return read.identities(value);
+   } catch {
+      return undefined;
+   }
 }
 
 /**
