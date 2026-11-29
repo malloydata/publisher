@@ -779,8 +779,14 @@ export function reachPersisted(
             );
             return;
          }
-         // A table or a SQL source: nothing stored stands behind it.
+         // A table or a SQL source: nothing stored stands behind it. One
+         // the build reads through (`d_raw is conn.table('orders') extend {
+         // join_one: cur is crm_current … }`, read by a `->` stage) brings
+         // its joins with it, so a stored source joined there is reached
+         // too. The root's own joins are not followed, as Malloy's walk
+         // never recorded an edge for them.
          reachRaw(label, via);
+         if (!root) followJoins(def.fields, label);
          return;
       }
       follow(base, label);

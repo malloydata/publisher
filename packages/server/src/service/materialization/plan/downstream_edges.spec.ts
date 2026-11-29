@@ -103,6 +103,59 @@ describe("a downstream's dependsOn edges", () => {
          order.indexOf("sv__by_c2__view"),
       );
    });
+
+   // A `#@ persist` source over a `->` stage that reads a join a table or
+   // SQL source declares to a persisted source: the edge to the joined source,
+   // which v1's walk recorded, in its own file or imported from another.
+   const CRM = `##! experimental { persistence }
+source: crm_raw is duckdb.sql("""
+  select * from (values ('a', 'east', 1.5), ('b', 'west', 2.5)) as t(category, region, amount)
+""")
+
+#@ persist name="de_crm_current"
+source: crm_current is crm_raw -> {
+  group_by: category, region
+  aggregate: amt is amount.sum()
+}
+`;
+   const DEALS = `
+source: d_raw is duckdb.sql("""
+  select * from (values ('a', 'east', 3.0)) as t(category, region, amount)
+""") extend {
+  join_one: cur is crm_current on category = cur.category and region = cur.region
+}
+
+source: d11_incl is d_raw -> {
+  group_by: category, region, cur_amt is cur.amt
+  aggregate: amt is amount.sum()
+}
+
+#@ persist name="de_deals11"
+source: deals11 is d11_incl extend { where: amt > 0 }
+`;
+
+   for (const [label, files] of [
+      [
+         "imported from another file",
+         {
+            "crm.malloy": CRM,
+            "deals.malloy": `##! experimental { persistence }\nimport "crm.malloy"\n${DEALS}`,
+         },
+      ],
+      ["in the same file", { "m.malloy": `${CRM}\n${DEALS}` }],
+   ] as const) {
+      it(`names a persisted source joined in by a stage's table or SQL source, ${label}`, async () => {
+         const { c } = await packages.plan(files);
+         expect(edgesByName(c)["deals11"]).toEqual(["crm_current"]);
+         const nameOf = (id: string) => c.tables[id]?.source.name ?? id;
+         const order = sourcesInDependencyOrder(c.builds).map((i) =>
+            nameOf(i.sourceID),
+         );
+         expect(order.indexOf("crm_current")).toBeLessThan(
+            order.indexOf("deals11"),
+         );
+      });
+   }
 });
 
 describe("sourcesInDependencyOrder", () => {

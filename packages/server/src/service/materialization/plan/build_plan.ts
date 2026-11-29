@@ -2482,6 +2482,34 @@ async function persistOverMaterialized(
    };
 }
 
+/**
+ * `reads`' refusal when it is an unstored read (a string compared from the
+ * warehouse, read beside a stored upstream in `source`'s `storage=`
+ * destination) and `source`'s build query, not only a join its read
+ * applies, reaches such an upstream. The source is refused for it whatever
+ * the build's edges say (`refuseUncomparableStrings` gates its string
+ * reads on them): an edge lost across an import or a join must never let
+ * it be built by recomputing that upstream from raw.
+ */
+function unstoredInBuild(
+   source: PersistSource,
+   authorDef: ModelDef,
+   reads: StringReads | undefined,
+): string | undefined {
+   if (!reads || !("refused" in reads) || !reads.unstored) return undefined;
+   const destination = declaredStorage(source)?.trim();
+   const map = SourceMap.of(authorDef);
+   const query = (
+      map.node(source.sourceID)?.def as { query?: unknown } | undefined
+   )?.query;
+   if (!destination || !query) return undefined;
+   return reachedUpstreams(query, authorDef, map).some(
+      (u) => u.storage === destination && u.sourceID !== source.sourceID,
+   )
+      ? reads.refused
+      : undefined;
+}
+
 /** Record one planned persist source's table: its facts, read off the author's source. */
 async function recordPersistTable(
    parts: BuildPlanParts,
@@ -2507,12 +2535,14 @@ async function recordPersistTable(
            ctx.plannedByID,
         );
    const inDestination = ctx.inDestination;
+   const unusable =
+      inDestination && "unusable" in inDestination
+         ? inDestination.unusable
+         : unstoredInBuild(source, ctx.authorDef, stringReads);
    parts.tables[sourceID] = {
       kind: "persist",
       ...(stringReads ? { stringReads } : {}),
-      ...(inDestination && "unusable" in inDestination
-         ? { unusableUpstream: inDestination.unusable }
-         : {}),
+      ...(unusable !== undefined ? { unusableUpstream: unusable } : {}),
       ...(inDestination && !("unusable" in inDestination)
          ? { storedInDestination: inDestination }
          : {}),
