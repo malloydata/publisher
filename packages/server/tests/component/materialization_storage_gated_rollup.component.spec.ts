@@ -322,19 +322,25 @@ describe.skipIf(process.platform === "win32")(
 
       type Answer = { rows?: unknown[]; servedBy?: string; error?: string };
 
+      /** A query names its model with an `x.malloy:` prefix; else m.malloy. */
+      const modelOf = (q: string) =>
+         q.startsWith("x.malloy:") ? "x.malloy" : "m.malloy";
+      const textOf = (q: string) => q.replace(/^x\.malloy:/, "");
+
       async function answer(
          query: string,
          givens?: Record<string, unknown>,
       ): Promise<Answer> {
          const pkg = await env.getPackage(parsePackageName(PKG), false);
          try {
-            const result = await pkg
-               .getModel("m.malloy")!
-               .runQuery(
-                  unrecordedAudit(),
-                  { query, ...(givens ? { givens } : {}) } as never,
-                  QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-               );
+            const result = await pkg.getModel(modelOf(query))!.runQuery(
+               unrecordedAudit(),
+               {
+                  query: textOf(query),
+                  ...(givens ? { givens } : {}),
+               } as never,
+               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+            );
             return {
                rows: plain(result.compactResult as Record<string, unknown>[]),
                servedBy: result.path?.servedBy?.kind ?? "live",
@@ -389,8 +395,79 @@ source: lock_inherited is gated_base extend {
   #(rollup) grain=["category", "region"] storage="${LAKE}"
   measure: total is amount.sum()
 }
+
+// An extension that redefines the field its inherited row filter reads:
+// live refuses every caller (the filter would read another column), so a
+// rollup must too, on either tier.
+source: redef is by_region extend {
+  except: region
+  dimension: region is category
+}
+source: redef_r is by_region extend {
+  except: region
+  dimension: region is category
+  #(rollup) grain=["category", "region"] storage="${LAKE}"
+  measure: t2 is amount.sum()
+}
+#(authorize) 'admin' in $ROLES
+source: redef_r_lock is redef_r extend {}
+source: renamed_r is by_region extend {
+  rename: region_orig is region
+  dimension: region is category
+  #(rollup) grain=["category", "region"] storage="${LAKE}"
+  measure: t4 is amount.sum()
+}
+source: redef_db is by_region extend {
+  except: region
+  dimension: region is category
+  #(rollup) grain=["category", "region"]
+  measure: t3 is amount.sum()
+}
+// A persisted view of such an extension, in the database.
+source: redef_view is by_region extend {
+  except: region
+  dimension: region is category
+  #@ persist
+  view: by_redefined is { group_by: region; aggregate: total }
+}
 `;
 
+      /** Selective imports, an alias, and a rollup declared in another file. */
+      const CROSS_FILE = `##! experimental { persistence givens }
+import { redef, redef_r, REGION, ROLES } from "m.malloy"
+import { by_region is redef } from "m.malloy"
+#(authorize) 'admin' in $ROLES
+source: x_redef_lock is redef extend {}
+#(authorize) 'admin' in $ROLES
+source: x_alias_lock is by_region extend {}
+#(authorize) 'admin' in $ROLES
+source: x_r_lock is redef_r extend {}
+source: x_r2 is redef extend {
+  #(rollup) grain=["category", "region"] storage="${LAKE}"
+  measure: t5 is amount.sum()
+}
+`;
+
+      // Every one denied live, for every caller.
+      const REDEFINED = [
+         ["m.malloy:", "redef", "total"],
+         ["m.malloy:", "redef_r", "t2"],
+         ["m.malloy:", "redef_r_lock", "t2"],
+         ["m.malloy:", "renamed_r", "t4"],
+         ["m.malloy:", "redef_db", "t3"],
+         ["x.malloy:", "x_redef_lock", "total"],
+         ["x.malloy:", "x_alias_lock", "total"],
+         ["x.malloy:", "x_r_lock", "t2"],
+         ["x.malloy:", "x_r2", "t5"],
+      ]
+         .flatMap(([file, s, m]) => {
+            const at = file === "x.malloy:" ? file : "";
+            return [
+               `${at}run: ${s} -> { aggregate: ${m} }`,
+               `${at}run: ${s} -> { group_by: region; aggregate: ${m} }`,
+            ];
+         })
+         .concat(["run: redef_view -> by_redefined"]);
       const byCategory = (s: string) =>
          `run: ${s} -> { group_by: category; aggregate: total; order_by: category }`;
       const QUERIES = [
@@ -410,6 +487,7 @@ source: lock_inherited is gated_base extend {
          "run: lock_ext -> { group_by: region; aggregate: total }",
          byCategory("lock_inherited"),
          "run: lock_inherited -> { aggregate: total }",
+         ...REDEFINED,
       ];
       const CALLERS: Record<string, Record<string, unknown> | undefined> = {
          east: { REGION: "east", CAT: "A", ROLES: ["admin"] },
@@ -429,7 +507,7 @@ source: lock_inherited is gated_base extend {
                },
             }).restore;
             try {
-               await setUp({ "m.malloy": MODEL });
+               await setUp({ "m.malloy": MODEL, "x.malloy": CROSS_FILE });
                const pkg = await env.getPackage(parsePackageName(PKG), false);
                const plan = pkg.getBuildPlan()!;
                const planned = Object.values(plan.sources).map((s) => s.name);
@@ -523,6 +601,14 @@ source: lock_inherited is gated_base extend {
                expect(
                   [...fromRollup].some((k) => k.startsWith("missing given|")),
                ).toBe(false);
+               // A row filter over a field its source redefines: denied live,
+               // so denied served, and never answered from a stored table.
+               for (const q of REDEFINED) {
+                  for (const caller of Object.keys(CALLERS)) {
+                     expect(live.get(`${caller}|${q}`)?.error, q).toBeDefined();
+                     expect(fromRollup.has(`${caller}|${q}`), q).toBe(false);
+                  }
+               }
                // by_inherited is read from the rollup only with the switch on.
                expect(
                   [...fromRollup].some((k) => k.includes("by_inherited")),

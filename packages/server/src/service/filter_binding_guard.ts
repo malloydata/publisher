@@ -1246,6 +1246,37 @@ export function graftedGateRebindByModel(
    return undefined;
 }
 
+/**
+ * The names among `names` that `struct` defines otherwise than the source
+ * that declared its row filter does: the fields an inherited `#(access_filter)`
+ * would read differently on `struct` (an `extend` that redefines, renames
+ * away, or excepts and re-adds one), which live refuses as
+ * `redefined_field`. A name neither defines is not reported. Undefined when
+ * the declaring source cannot be resolved in `modelDef`. A planner asks it
+ * by name before a gate's compiled condition exists, so it refuses what the
+ * governor's proof would deny live.
+ */
+export function rowFilterFieldsRedefined(
+   struct: SourceDef,
+   modelDef: ModelDef,
+   names: readonly string[],
+   resolveSibling?: SiblingModelDefResolver,
+): string[] | undefined {
+   const declaring = findAnnotationDeclaringSource(
+      struct,
+      modelDef,
+      resolveSibling,
+   );
+   if (!declaring) return undefined;
+   if (declaring === struct) return [];
+   return names.filter((name) => {
+      const inDeclaring = declaring.fields?.some((f) => activeName(f) === name);
+      const inStruct = struct.fields?.some((f) => activeName(f) === name);
+      if (!inDeclaring && !inStruct) return false;
+      return !fieldPathIdentical(declaring, struct, [name]);
+   });
+}
+
 /** Duck-typed `DocumentLocation`. */
 export interface DocumentLocationLike {
    url: string;
