@@ -23,11 +23,13 @@
  * whose gate set it cannot prove is denied, so a wrong row is a denial, never
  * a leak.
  *
- * Pure: the switches are read once by the caller's shell (`gateSwitches()`
- * in `config.ts`) and passed in.
+ * Pure: the switches are an input. Every deployment passes the one
+ * constant {@link DEPLOYED_GATE_SWITCHES}; the frozen rows enumerate the
+ * other positions, so they stay pinned until the security review rewrites
+ * the table.
  *
  * Frozen until the security review: gated sources stay off
- * (`gateSwitches()` in `config.ts`), and no new leg, tier or kind
+ * ({@link DEPLOYED_GATE_SWITCHES}), and no new leg, tier or kind
  * may keep its gates, nor a row be loosened, without that review's sign-off.
  * Rows were loosened outside it by maintainer decision, for consistency,
  * ahead of the review: own-gate keeping keeps a source's own row-level gate (an
@@ -68,6 +70,22 @@ export const GATE_SWITCH_KEYS = {
    gatedSources: true,
 } as const satisfies Record<keyof GateSwitches, true>;
 
+/**
+ * The switches every deployment reads gate keeping under: neither is a
+ * setting. `materialize` has no off position. `gatedSources` is off, and its
+ * on path is not safe to re-enable as it stands: a security review found
+ * rollups and persisted views over a source with an inherited row filter skip
+ * that filter's bind proof. Re-enabling needs that fixed first, and the
+ * review's other preconditions met: the view leg refuses a gate field
+ * computed through a join, such a table requires a freshness window with live
+ * fallback, a destination overlapping a connection fails the load, and CI
+ * runs with this forced on.
+ */
+export const DEPLOYED_GATE_SWITCHES: GateSwitches = Object.freeze({
+   materialize: true,
+   gatedSources: false,
+});
+
 /** What a stored table holds, every kind the policy has a row for. */
 export const GATE_KINDS = [
    "persist",
@@ -87,11 +105,11 @@ export interface GatedTable {
    readonly kind: GateKind;
    readonly tier: GateTier;
    /**
-    * A v1 declaration (`#@ persist`), not a v2 one; for a rollup, one the
-    * rollup leg did not plan (a v1 `#@ preaggregate` line is planned as a
-    * variant too, so it is not `v1` here).
+    * Declared with `#@ persist`, not `#(materialize)` or `#(rollup)`; for a
+    * rollup, one the rollup leg planned no variant for (a `#@ preaggregate`
+    * line is planned as a variant too, so it is not one here).
     */
-   readonly v1: boolean;
+   readonly declaredByPersist: boolean;
    /**
     * For a `materialize` or `pair` table: its entry point's gate, as plan
     * classified it against the author's model. For a `rollup`: its base's
@@ -154,7 +172,7 @@ const ROWS: Record<GateKind, Row> = {
    // the whole query on the live entry point, and the rollup holds no row a
    // caller the lock admits would not see live.
    rollup: (t, s) =>
-      !t.v1 &&
+      !t.declaredByPersist &&
       t.baseGateProven === true &&
       (t.gate?.lockOnly === true || s.gatedSources || ownRowLevelGate(t)),
    // A persisted view's gate is decided at the router, per leg.

@@ -11,7 +11,6 @@ import {
    PUBLISHER_CONFIG_NAME,
 } from "./constants";
 import { logger } from "./logger";
-import type { GateSwitches } from "./service/materialization/domain/gate_policy";
 import { defaultOpenAiBaseUrl } from "./retrieval/llm/openai_compatible";
 import {
    describeSource,
@@ -903,25 +902,6 @@ export const getS3CredentialChainPolicy = (): S3CredentialChainPolicy =>
  */
 export const getPersistAddressIncludesDestination = (): boolean =>
    settings.get("persist.addressIncludesDestination");
-
-/**
- * The switches gate keeping reads, passed to the policy
- * (`materialization/domain/gate_policy.ts`).
- */
-export const gateSwitches = (): GateSwitches => ({
-   // Materialization v2 is always on: its switch has no off position, and
-   // the policy's frozen rows keep their `mz=0` half only as history.
-   materialize: true,
-   // Off, and not a setting. The on path is not safe to re-enable as it
-   // stands: a security review found rollups and persisted views over a
-   // source with an inherited row filter skip that filter's bind proof.
-   // Re-enabling needs that fixed first, and the review's other
-   // preconditions met: the view leg refuses a gate field computed through
-   // a join, such a table requires a freshness window with live fallback, a
-   // destination overlapping a connection fails the load, and CI runs with
-   // this forced on.
-   gatedSources: false,
-});
 
 /**
  * Which origins may read a cross-origin response from the MCP endpoint, from

@@ -18,9 +18,9 @@ import {
    resolveQueryMetadata,
    resolvePackageConnections,
    sourceBuildsOf,
-   sourcesInBuildOrder,
    type SourceBuild,
 } from "./materialization/plan/build_plan";
+import { sourcesInBuildOrder } from "./materialization/domain/compiled_build_plan";
 import { computePackageBuildPlan } from "./materialization/plan/build_plan_compile";
 import { MaterializationEligibilityError } from "../errors";
 import {

@@ -115,7 +115,7 @@ import {
    type IncompatibleTable,
    type UnreadTable,
    kindFromPlan,
-   v1StoredColumnsOf,
+   persistStoredColumnsOf,
 } from "./serve/bind";
 import {
    type ContractVerdict,
@@ -2057,9 +2057,9 @@ export class PackageMaterialization {
          materializePlans: this.plan.materializePlans,
          eligible: (sourceID) =>
             !!eligible?.has(sources[sourceID]?.sourceEntityId ?? ""),
-         v1Schema: (sourceID) =>
-            v1StoredColumnsOf(this.declarationLookup(sourceID)),
-         notV1: (sourceID) => viewBuilds.has(sourceID),
+         persistSchema: (sourceID) =>
+            persistStoredColumnsOf(this.declarationLookup(sourceID)),
+         notPersist: (sourceID) => viewBuilds.has(sourceID),
       });
    }
 

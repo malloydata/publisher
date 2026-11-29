@@ -100,10 +100,6 @@ export const MATERIALIZATION_IMPORT_ALLOWLIST = {
    // H6: plan/, serve/, domain/ and text/ read no setting; the shell reads
    // the switches once and passes them down (2q, the domain model's switches).
    "service/materialization/plan/addressing.ts -> config": "2q",
-   "service/materialization/plan/materialization_eligibility.ts -> config":
-      "2q",
-   "service/materialization/plan/rollup_plan.ts -> config": "2q",
-   "service/materialization/serve/rollup_variants.ts -> config": "2q",
    "service/materialization/plan/materialize_compile.ts -> logger": "2o",
    "service/materialization/plan/persist_source_fields.ts -> logger": "2o",
    "service/materialization/plan/rollup_compile.ts -> logger": "2o",
@@ -289,13 +285,6 @@ export const RATCHET_LONG_FUNCTIONS = {};
 /** Switch reads outside config.ts, the facade and the query pipeline, per file. */
 export const RATCHET_SWITCH_READS = {
    "service/materialization/plan/addressing.ts": { count: 1, step: "2q" },
-   "service/materialization/plan/materialization_eligibility.ts": {
-      count: 4,
-      step: "2q",
-   },
-   "service/materialization/plan/rollup_plan.ts": { count: 2, step: "2q" },
-   "service/materialization/serve/rollup_variants.ts": { count: 1, step: "2q" },
-   "service/materialization/serve_verdicts.ts": { count: 1, step: "2q" },
 };
 /**
  * Tier decisions outside domain/placement.ts, per file: a tier read off a

@@ -11,7 +11,7 @@ import {
    deriveDatabaseServeBindings,
    holdStorageToContracts,
    kindFromPlan,
-   v1StoredColumnsOf,
+   persistStoredColumnsOf,
 } from "./bind";
 import type { BuildPlan, ManifestEntry } from "../domain/types";
 import { boundTablePath, buildVirtualMap } from "./bindings";
@@ -299,12 +299,12 @@ describe("deriveDatabaseServeBindings: v1 database #@ persist (the v1 cutover, G
          ...(args.v1 === false
             ? {}
             : {
-                 v1Schema: () => derived,
-                 notV1: (id: string) => id === VIEW,
+                 persistSchema: () => derived,
+                 notPersist: (id: string) => id === VIEW,
               }),
       });
 
-   it("binds nothing for a v1 source without the switch (no v1Schema)", () => {
+   it("binds nothing for a v1 source without the switch (no persistSchema)", () => {
       expect(derive({ v1: false })).toEqual([]);
    });
 
@@ -339,7 +339,7 @@ describe("deriveDatabaseServeBindings: v1 database #@ persist (the v1 cutover, G
    });
 });
 
-describe("v1StoredColumnsOf", () => {
+describe("persistStoredColumnsOf", () => {
    it("reads a query-shaped source's output columns, with the two corrections a v1 table needs", () => {
       const def = {
          dialect: "duckdb",
@@ -361,16 +361,18 @@ describe("v1StoredColumnsOf", () => {
             { name: "c", type: "table", join: "one", fields: [] },
          ],
       };
-      expect(v1StoredColumnsOf(def)).toEqual([
+      expect(persistStoredColumnsOf(def)).toEqual([
          { name: "region", type: "VARCHAR" },
          { name: "total", type: "DOUBLE" },
          { name: "by_status", type: 'STRUCT("status" VARCHAR)[]' },
       ]);
       // Off DuckDB a nest is stored as JSON, which no type: declares.
       expect(
-         v1StoredColumnsOf({ ...def, dialect: "postgres" })?.map((c) => c.name),
+         persistStoredColumnsOf({ ...def, dialect: "postgres" })?.map(
+            (c) => c.name,
+         ),
       ).toEqual(["region", "total"]);
-      expect(v1StoredColumnsOf(undefined)).toBeUndefined();
+      expect(persistStoredColumnsOf(undefined)).toBeUndefined();
    });
 });
 
