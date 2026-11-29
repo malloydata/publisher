@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { QueryController } from "../../controller/query.controller";
 import { QuerySlots } from "../../query_concurrency";
@@ -57,6 +59,35 @@ const MODEL = [
 ].join("\n");
 
 const slots = new QuerySlots();
+
+/** The envelope, path included, carries no `tableSql` and none of its SQL. */
+function expectNoTableSql(envelope: unknown): void {
+   const text = JSON.stringify(envelope);
+   expect(text).not.toContain("tableSql");
+   expect(text).not.toContain("SELECT");
+}
+
+type ToolResult = {
+   isError?: boolean;
+   content: { text?: string; resource?: { text: string } }[];
+};
+
+/** execute_query's handler, registered over `store`. */
+function executeQueryHandler(
+   store: PackageLookup,
+): (params: Record<string, unknown>) => Promise<ToolResult> {
+   let handler!: (params: Record<string, unknown>) => Promise<ToolResult>;
+   registerExecuteQueryTool(
+      {
+         registerTool: (_n: string, _c: unknown, h: typeof handler) => {
+            handler = h;
+         },
+      } as never,
+      store,
+      new QueryUseCase(store, slots),
+   );
+   return handler;
+}
 
 describe("execute_query's servedFrom and path", () => {
    let root: string;
@@ -128,26 +159,11 @@ describe("execute_query's servedFrom and path", () => {
       expect(await committer.rebindLoadedVersions(ENV, PKG)).toBe(true);
    }
 
-   type ToolResult = {
-      isError?: boolean;
-      content: { text?: string; resource?: { text: string } }[];
-   };
-
    async function mcp(
       query: string,
       givens?: Record<string, unknown>,
    ): Promise<ToolResult> {
-      let handler!: (params: Record<string, unknown>) => Promise<ToolResult>;
-      registerExecuteQueryTool(
-         {
-            registerTool: (_n: string, _c: unknown, h: typeof handler) => {
-               handler = h;
-            },
-         } as never,
-         store,
-         new QueryUseCase(store, slots),
-      );
-      return handler({
+      return executeQueryHandler(store)({
          environmentName: ENV,
          packageName: PKG,
          modelPath: "model.malloy",
@@ -156,13 +172,17 @@ describe("execute_query's servedFrom and path", () => {
       });
    }
 
-   async function rest(query: string, givens?: Record<string, never>) {
+   async function rest(
+      query: string,
+      givens?: Record<string, never>,
+      compactJson = true,
+   ) {
       return new QueryController(new QueryUseCase(store, slots)).getQuery({
          environmentName: ENV,
          packageName: PKG,
          modelPath: "model.malloy",
          query,
-         compactJson: true,
+         compactJson,
          givens,
          identity: {},
       });
@@ -206,6 +226,10 @@ describe("execute_query's servedFrom and path", () => {
       ]) {
          expect(text).not.toContain(absent);
       }
+      // REST's full path carries the SQL that read the table; MCP never does.
+      const full = await rest("run: top", undefined, false);
+      expect(full.path?.servedBy.tableSql).toEqual(expect.any(String));
+      expectNoTableSql(envelope);
    });
 
    it("answers live before the build, with the first skip's reason and message", async () => {
@@ -256,5 +280,70 @@ describe("execute_query's servedFrom and path", () => {
       expect(envelope.path).toEqual(
          compactQueryPath(restAnswer.path as ApiQueryPath, "local"),
       );
+   });
+});
+
+describe("execute_query over a simulated table", () => {
+   let rootDir: string;
+   let env: Environment;
+   let store: PackageLookup;
+   let restoreSettings: () => void;
+
+   beforeEach(async () => {
+      rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-simulated-"));
+      const envPath = path.join(rootDir, "env");
+      fs.mkdirSync(envPath);
+      const sourceDir = path.join(rootDir, "src", PKG);
+      writePackageFiles(sourceDir, {
+         "model.malloy": [
+            "##! experimental.persistence",
+            `source: orders is duckdb.sql("SELECT 'east' AS region, 2 AS amount")`,
+            "#(materialize)",
+            "source: orders_m is orders extend { measure: total is amount.sum() }",
+            "",
+         ].join("\n"),
+      });
+      // Mounted in place, as watch mode mounts a package.
+      fs.symlinkSync(sourceDir, path.join(envPath, PKG), "dir");
+      restoreSettings = installSettings({
+         env: { PUBLISHER_MATERIALIZE_SIMULATE: "true" },
+      }).restore;
+      env = await Environment.create(ENV, envPath, [], []);
+      store = { getEnvironment: async () => env };
+   });
+
+   afterEach(async () => {
+      await env.closeAllConnections().catch(() => undefined);
+      restoreSettings();
+      fs.rmSync(rootDir, { recursive: true, force: true });
+   });
+
+   it("never carries the simulated table's SQL, which REST's full path does", async () => {
+      const query = "run: orders_m -> { group_by: region; aggregate: total }";
+      const full = await new QueryController(
+         new QueryUseCase(store, slots),
+      ).getQuery({
+         environmentName: ENV,
+         packageName: PKG,
+         modelPath: "model.malloy",
+         query,
+         compactJson: false,
+         identity: {},
+      });
+      expect(full.path?.servedBy.mode).toBe("simulated");
+      expect(full.path?.servedBy.tableSql).toEqual(expect.any(String));
+
+      const result = await executeQueryHandler(store)({
+         environmentName: ENV,
+         packageName: PKG,
+         modelPath: "model.malloy",
+         query,
+      });
+      expect(result.isError).toBeFalsy();
+      const envelope = JSON.parse(result.content[0].resource!.text);
+      expect(envelope.rows).toEqual([{ region: "east", total: 2 }]);
+      expect(envelope.path.servedBy.mode).toBe("simulated");
+      expect(envelope.path.servedBy.kind).not.toBe("live");
+      expectNoTableSql(envelope);
    });
 });
