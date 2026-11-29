@@ -15,12 +15,8 @@ import {
    materializePlanNamed,
    planPackages,
 } from "../../../test_helpers/materialization_fixture";
-import { pairLeavesOf } from "../domain/table_plans";
-import {
-   pairLeafContractKeys,
-   pairRerootBase,
-   pairRerootJoins,
-} from "./pair_reroot";
+import { pairLeafContractKeys, pairLeavesOf } from "../domain/table_plans";
+import { pairRerootBase, pairRerootJoins } from "./pair_reroot";
 
 const MODEL = `##! experimental { persistence }
 source: opts is duckdb.sql("""select 1 as option_id, 1 as item_id, 0.5 as extra""") extend {

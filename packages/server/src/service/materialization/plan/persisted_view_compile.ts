@@ -81,6 +81,7 @@ import {
    persistedViewCompanionHref,
 } from "../text/read_text";
 import {
+   pairLeafContractKeys,
    splitSourceID,
    type OverStoredBase,
    type PersistedQueryPlan,
@@ -118,7 +119,6 @@ import {
    type StorageOverStored,
 } from "./storage_over_stored";
 import type { RefusedReason } from "../domain/types";
-import { pairLeafContractKeys } from "./pair_reroot";
 import { gateRefusalReason } from "../domain/gate_refusal";
 
 interface GeneratedPersistedViews {

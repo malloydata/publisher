@@ -21,6 +21,14 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — a `storage=` result over a stored pair table in its own destination now builds and serves
+
+**[new] A `storage=` persisted view, named query or `#@ persist` source over a `#(materialize)` pair table in its own destination now builds and serves.** A pair table is a `#(materialize)` source with `inline=` on a join_many, stored one row per pair. A `storage=` view, query or `#@ persist` source over one in the same destination was refused at plan (`upstream_table_unusable`), so its queries answered live. It is now built in the destination from the pair table, with the join put back: one row per parent, and each level of the path a join over the table's own rows. Its counts, sums and averages are live's, through the join or not, a childless parent included, and its queries are answered from its own table. As for a database view over a pair table, the build relies on the pair table's leaf key check. When that check failed or is not recorded, the build is refused `schema_incompatible`, naming the upstream and the check, and its queries answer live; it is never built from raw. Unchanged: a `storage=` view or query over an extension table built on a pair table, and one over a gated pair table, are still refused at plan.
+
+**[fix] Simulated materialization no longer predicts a build over a pair table that a run would refuse.** A persisted view, named query or `#@ persist` source over a pair table, and an extension table over a pair parent, rely on the pair table's leaf key check. Under simulation, when the predicted check finds the key held twice or NULL, or records no result, the downstream's table is no longer predicted and its queries are reported answered live, as after a real run that refused it.
+
+**When you upgrade:** a package with this shape plans one more table per such source, built on the next run, and its queries then answer from it. Nothing else is built or moved.
+
 ## [Unreleased] — the path report gives the real reason a stored answer was declined
 
 **[change] A read-admission decline now carries its own reason, where it said `ROW_LEVEL_GATE` (or `MISSING_FIELD`).** When a stored table could answer a query but its read would not compare as live does, the query answers live, as before; only the reason reported changes. The path report's `reason` and the `reason` label of `publisher_query_route_total` now say why:
