@@ -16,11 +16,9 @@ end to end, on a setting fixed at process start: `PUBLISHER_FROZEN_CONFIG`
 spelled `Yes` makes a publisher refuse a publish through the API, and spelled
 `OFF` lets the same publish through.
 
-Package versioning is off on both publishers: `## Republish` re-publishes in place (`POST /packages` with no location), which a versioned package refuses with `PACKAGE_IS_VERSIONED`. This scenario is about how a boolean setting is read, not versions.
 
 ## Publisher frozen
 
-- PUBLISHER_PACKAGE_VERSIONING: off
 - PUBLISHER_FROZEN_CONFIG: Yes
 
 ## Data orders_pg.sbs_orders
@@ -44,7 +42,6 @@ cites: frozenConfig
 
 ## Publisher open
 
-- PUBLISHER_PACKAGE_VERSIONING: off
 - PUBLISHER_FROZEN_CONFIG: OFF
 
 ## Republish sbs

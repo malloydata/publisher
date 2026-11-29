@@ -127,29 +127,6 @@ export class Rest {
    }
 
    /**
-    * (Re-)publish a package through the author-in-the-loop gate
-    * (POST /environments/:env/packages with `{ name }`, no location — registering
-    * the already-on-disk directory). Unlike startup/reload (fail-safe, warn-only),
-    * this path is strict, so it 4xx's on e.g. a persist-target collision.
-    * Returns the outcome rather than throwing so a
-    * scenario can assert either an accept or a refusal.
-    */
-   async addPackage(
-      pkg: string,
-   ): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
-      const res = await fetch(
-         `${this.baseUrl}/api/v0/environments/${this.env}/packages`,
-         {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ name: pkg }),
-         },
-      );
-      if (res.ok) return { ok: true };
-      return { ok: false, status: res.status, error: await res.text() };
-   }
-
-   /**
     * Publish a package from a directory on this host (POST /packages with a
     * `location`): a versioned publish, of the version in the directory's
     * publisher.json. Returns the

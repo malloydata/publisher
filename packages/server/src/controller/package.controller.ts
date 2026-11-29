@@ -10,7 +10,6 @@ import { normalizeModelPath } from "../constants";
 import {
    getVersionPromotionMode,
    isPackageInlineFieldsEnabled,
-   isVersioningEnabled,
 } from "../config";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import type { HeaderSetter } from "../filter_deprecation";
@@ -22,6 +21,7 @@ import {
    PackageAdmissionRefusedError,
    PackageVersionError,
    BuildPlanUnavailableError,
+   VersionRegistryUnboundError,
 } from "../errors";
 import { logger } from "../logger";
 import type { RetrievalService } from "../retrieval/service";
@@ -81,16 +81,17 @@ function reloadedSummary(pkg: Package): {
 export type PackageReloadMode = "in-place" | "reinstalled" | "unchanged";
 
 /**
- * Say, on a publish from a location with package versioning off, that the
- * package is installed in place as before versions, and that versions will be
- * required. PackageController says it once per package (see
- * warnedVersioningOff), so a package republished routinely does not repeat it.
+ * The environment's version rules, or a 503 naming it. A publish from a
+ * location is always a version, so an environment with none bound (its row
+ * not written yet, or its write failed) refuses it rather than installing in
+ * place.
  */
-export function warnVersioningOff(packageName: string): void {
-   logger.warn(
-      `Package versioning is off, so package ${packageName} is installed in place, replacing the previous publish, as before versions. Versions will be required in a future release: set PUBLISHER_PACKAGE_VERSIONING=on and give publisher.json a semantic "version" (such as "1.0.0") to publish immutable versions.`,
-      { packageName },
-   );
+function requireVersionRules<T>(
+   environmentName: string,
+   versions: T | null,
+): T {
+   if (!versions) throw new VersionRegistryUnboundError(environmentName);
+   return versions;
 }
 
 /**
@@ -127,8 +128,6 @@ export function setPackagePatchDeprecationHeaders(res: HeaderSetter): void {
 export class PackageController {
    private environmentStore: PackageAdmin;
    private retrieval: RetrievalService;
-   /** Packages (`env/pkg`) already warned that versioning is off, this run. */
-   private warnedVersioningOff = new Set<string>();
    /** Packages with versions (`env/pkg`) already warned that their PATCH is deprecated, this run. */
    private warnedPackagePatch = new Set<string>();
 
@@ -523,9 +522,9 @@ export class PackageController {
    /**
     * `POST …/packages?dryRun=true`: what a publish of the tree at `location`
     * would answer, with nothing installed. A 200 is the package as it would
-    * load, with the `location` it came from and, with versioning on, the
-    * `versionId` it would publish as, and its build plan, serve verdicts
-    * and materialization summary. It carries no `latestVersion` or
+    * load, with the `location` it came from, the `versionId` it would
+    * publish as, and its build plan, serve verdicts and materialization
+    * summary. It carries no `latestVersion` or
     * `status`: those describe the package being served, which a dry run does
     * not change. Refused on a frozen server like a publish, since it still
     * downloads and loads the caller's content.
@@ -551,11 +550,9 @@ export class PackageController {
          parseEnvironmentName(environmentName),
          false,
       );
-      const versioned = Boolean(
-         environment.getVersionService() && isVersioningEnabled(),
-      );
+      requireVersionRules(environmentName, environment.getVersionService());
       // The request's own fields, refused as a versioned publish refuses them.
-      if (versioned) versionedPublishFields(body);
+      versionedPublishFields(body);
       const started = performance.now();
       let outcome: PackageDryRunOutcome = "loaded";
       try {
@@ -571,7 +568,7 @@ export class PackageController {
             {
                validate: (loaded) => formatPublishRejections(loaded),
                // A versioned publish refuses a tree with no valid version.
-               readVersion: versioned,
+               readVersion: true,
                describe: async (pkg, versionId) => {
                   // What a publish would build and serve (#7090): the
                   // verdicts, views checked, and the plan they come from.
@@ -648,13 +645,9 @@ export class PackageController {
       // surface. (At startup/reload we fail safe and only warn — see
       // Package.loadViaWorker.) The rollback differs by path so a rejected
       // publish never destroys user content:
-      //   - location, versioning on: a published version. Its tree was
-      //     downloaded into a fresh folder and the checks run before it is
-      //     recorded, so a failure removes only that download.
-      //   - location, versioning off: the tree was just downloaded into a
-      //     fresh canonical, so validation runs inside installPackage's swap
-      //     window and a failure wipes that download (the existing rollback)
-      //     — nothing pre-existing to lose.
+      //   - location: a published version. Its tree was downloaded into a
+      //     fresh folder and the checks run before it is recorded, so a
+      //     failure removes only that download.
       //   - no-location: addPackage registered a *pre-existing* user directory,
       //     so we validate after the fact and `unloadPackage` (evict from
       //     memory, keep the files) rather than delete it.
@@ -672,52 +665,16 @@ export class PackageController {
                   bodyLocation,
                   stagingPath,
                );
-            // Versioning on: the tree is published as the immutable version
-            // its publisher.json declares, and one that declares none is
-            // refused (400).
-            if (versions && isVersioningEnabled()) {
-               return await this.publishVersion(
-                  versions,
-                  packageName,
-                  download,
-                  bodyLocation,
-                  body,
-               );
-            }
-            // Versioning off (PUBLISHER_PACKAGE_VERSIONING=off): installed in
-            // place, as every publish from a location was before versions,
-            // whatever its publisher.json declares. Versions already published
-            // are not replaced.
-            if (versions && (await versions.isVersioned(packageName))) {
-               throw new PackageVersionError(
-                  "PACKAGE_IS_VERSIONED",
-                  `Package ${packageName} has published versions, which are immutable, and package versioning is off, so this publish would replace them. Set PUBLISHER_PACKAGE_VERSIONING=on to publish a new version.`,
-               );
-            }
-            const warnKey = `${environmentName}/${packageName}`;
-            if (!this.warnedVersioningOff.has(warnKey)) {
-               this.warnedVersioningOff.add(warnKey);
-               warnVersioningOff(packageName);
-            }
-            result = await environment.installPackage(
+            // The tree is published as the immutable version its
+            // publisher.json declares, and one that declares none is refused
+            // (400). Never installed in place: an environment whose version
+            // rules are not bound refuses it (503).
+            return await this.publishVersion(
+               requireVersionRules(environmentName, versions),
                packageName,
                download,
-               (pkg) => formatPublishRejections(pkg),
-               // Record the location and bind the manifest under the install's
-               // own lock; the downloaded publisher.json carries neither.
-               // Without the location a later PATCH to it could not be told
-               // from new content; without the manifest the package would
-               // serve live until the drift check reloaded it.
-               {
-                  update: {
-                     location: bodyLocation,
-                     // A null or empty value has nothing to revert and would
-                     // only recompile a second time.
-                     ...(body.manifestLocation
-                        ? { manifestLocation: body.manifestLocation }
-                        : {}),
-                  },
-               },
+               bodyLocation,
+               body,
             );
          } else {
             result = await environment.addPackage(packageName, {
@@ -735,7 +692,9 @@ export class PackageController {
          });
          if (
             answered.status >= 500 &&
-            !(error instanceof PackageAdmissionRefusedError)
+            !(error instanceof PackageAdmissionRefusedError) &&
+            // The environment is not ready, not the package broken.
+            !(error instanceof VersionRegistryUnboundError)
          ) {
             environment.recordPackageAddFailure(
                packageName,

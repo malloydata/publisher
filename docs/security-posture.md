@@ -485,7 +485,7 @@ What it does not cover, so a multi-tenant deployment still has to:
   connection) runs only as a single SELECT, CTEs included, decided by DuckDB's parser: at the
   connection SQL routes, and, for a model, when the package loads (a `.sql()` source must be one
   SELECT and a raw SQL expression one expression of one SELECT, or the package does not load). What still writes inside a connection's roots is the operator's `setupSQL`
-  and Publisher's own work (a `#@ persist` build, a temporary table it creates around a caller's
+  and Publisher's own work (a materialization build, a temporary table it creates around a caller's
   SELECT).
 - **A single SELECT can still change state.** The gate decides by statement shape, so a SELECT
   that calls a function with a side effect is not refused: `checkpoint()`, `nextval()`, or a
@@ -536,7 +536,7 @@ What it does not cover, so a multi-tenant deployment still has to:
   it does not decide which SQL a caller may run. An egress policy denying link-local addresses is
   the network-layer backstop.
 
-**7. With package versioning on, an older version keeps its own governance.** A published
+**7. An older version keeps its own governance.** A published
 version serves its own files, so its own `#(authorize)` gates, row filters and `index.malloy`
 curation. A gate or a hidden source added in a new version does not reach the older ones: a
 request that names an older version with `versionId` is answered under that version's rules

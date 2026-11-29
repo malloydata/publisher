@@ -13,41 +13,39 @@
  * version once the publish commits, or from the copy put back when it fails.
  */
 
-import {
-   afterAll,
-   afterEach,
-   beforeAll,
-   describe,
-   expect,
-   it,
-   spyOn,
-} from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
 import { Package } from "../../../src/service/package";
 import { RestE2EEnv, startRestE2E } from "../../harness/rest_e2e";
-import { installVariables } from "../../../src/test_helpers/settings_env";
+import { parseEnvironmentName } from "../../../src/service/identity";
 
 const ENV_NAME = "versions-first-publish-reads-env";
-const FLAG = "PUBLISHER_PACKAGE_VERSIONING";
 
 let env: (RestE2EEnv & { stop(): Promise<void> }) | undefined;
 let baseUrl = "";
 let root = "";
-/** The variables this suite sets, installed over the process's own settings. */
-const variables: Record<string, string | undefined> = {};
-let restoreSettings: (() => void) | undefined;
-
-/** Give the in-process server `name` at `value`, or unset, as a restart with it would. */
-function setVariable(name: string, value: string | undefined): void {
-   variables[name] = value;
-   restoreSettings?.();
-   restoreSettings = installVariables(variables);
-}
-
-function versioning(on: boolean): void {
-   setVariable(FLAG, on ? "on" : "off");
+/**
+ * Install `location` as `name` in place, with no versions, as an earlier
+ * release with versioning off left a package: a publish today makes a
+ * version, so the environment installs it directly.
+ */
+async function installUnversioned(
+   name: string,
+   location: string,
+): Promise<void> {
+   const { bootMainServer } = await import("../../harness/main_server");
+   const { environmentStore } = await bootMainServer();
+   const environment = await environmentStore.getEnvironment(
+      parseEnvironmentName(ENV_NAME),
+   );
+   await environment.installPackage(
+      name,
+      (staging) => fs.promises.cp(location, staging, { recursive: true }),
+      undefined,
+      { update: { location } },
+   );
 }
 
 /** A package whose query reads its own data.csv, and whose page says `n`. */
@@ -131,7 +129,6 @@ function holdNextCompile(fail = false) {
 
 describe("reads of an unversioned package during its first versioned publish", () => {
    beforeAll(async () => {
-      versioning(false);
       root = fs.realpathSync(
          fs.mkdtempSync(
             path.join(os.tmpdir(), "versions-first-publish-reads-"),
@@ -151,26 +148,20 @@ describe("reads of an unversioned package during its first versioned publish", (
       expect(created.status).toBeLessThan(300);
    }, 180_000);
 
-   afterEach(() => versioning(false));
-
    afterAll(async () => {
       await fetch(`${baseUrl}/api/v0/environments/${ENV_NAME}`, {
          method: "DELETE",
       }).catch(() => undefined);
       await env?.stop();
       fs.rmSync(root, { recursive: true, force: true });
-      restoreSettings?.();
    });
 
    it("a query and a page read inside the hold both answer, from the version", async () => {
       const name = "held";
-      expect(
-         (await publish(name, writePackage("held-0", { name }, 0))).status,
-      ).toBe(200);
+      await installUnversioned(name, writePackage("held-0", { name }, 0));
       expect(await query(name)).toEqual([200, 0]);
       expect(await page(name)).toEqual([200, "page v0"]);
 
-      versioning(true);
       const held = holdNextCompile();
       try {
          const publishing = publish(
@@ -195,12 +186,9 @@ describe("reads of an unversioned package during its first versioned publish", (
 
    it("a query and a page read inside the hold of a publish that fails answer from the copy put back", async () => {
       const name = "failing";
-      expect(
-         (await publish(name, writePackage("failing-0", { name }, 0))).status,
-      ).toBe(200);
+      await installUnversioned(name, writePackage("failing-0", { name }, 0));
       expect(await query(name)).toEqual([200, 0]);
 
-      versioning(true);
       const held = holdNextCompile(true);
       try {
          const publishing = publish(

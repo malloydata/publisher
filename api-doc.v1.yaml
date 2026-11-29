@@ -5291,8 +5291,7 @@ components:
                     - PROVIDER_ERROR
                   description: "`INDEX_COOLDOWN`: the embedding provider is rate-limiting; the server builds again at
                     `retryAt`, or `:reload` starts it sooner. `PROVIDER_ERROR`: the provider failed. (The index has no
-                    entity cap: `retrieval.indexing.maxEntities` no longer does anything, so there is no reason for
-                    exceeding one.)"
+                    entity cap, so there is no reason for exceeding one.)"
                 retryAt:
                   type: string
                   format: date-time
