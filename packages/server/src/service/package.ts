@@ -2636,6 +2636,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * so a poll costs one read. `isStale` and a failure behave as for
     * {@link replanWhereRunPlans}. Resolves true when it re-derived the plan.
     *
+    * `reuse: "pending"` reuses only a check still in flight, never a
+    * finished one: a bind must not admit against a "not found" read from
+    * before the container was created, since nothing rebinds it after.
     * `waitMs` bounds the wait (a request's): past it the call rejects with
     * BuildPlanRefreshingError, a 503 with Retry-After, and the check and
     * any re-derivation carry on.
@@ -2643,6 +2646,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public replanIfContainersAppeared(
       options: {
          isStale?: () => boolean;
+         reuse?: "recent" | "pending";
          waitMs?: number;
       } = {},
    ): Promise<boolean> {
@@ -2662,13 +2666,16 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** {@link replanIfContainersAppeared}'s check, unbounded. */
    private containerCheck(options: {
       isStale?: () => boolean;
+      reuse?: "recent" | "pending";
    }): Promise<boolean> {
       const containers = this.mz.missingContainers();
       if (containers.length === 0) return Promise.resolve(false);
       const last = this.containerRecheck;
       if (
          last &&
-         (last.pending || Date.now() - last.at < CONTAINER_RECHECK_MS)
+         (last.pending ||
+            (options.reuse !== "pending" &&
+               Date.now() - last.at < CONTAINER_RECHECK_MS))
       ) {
          return last.promise;
       }

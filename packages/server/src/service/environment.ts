@@ -3570,7 +3570,7 @@ export class Environment {
          signature,
       }: ReturnType<Environment["splitStoreEntries"]>,
    ): Promise<boolean> {
-      await this.replanIfContainersAppeared(pkg);
+      await this.replanIfContainersAppeared(pkg, { bind: true });
       let reloaded = false;
       if (
          Object.keys(tableNameManifest).length > 0 ||
@@ -4858,17 +4858,20 @@ export class Environment {
     * connection edit's re-derivation is: an unversioned package whose last
     * reload refused its files keeps the plan it has. Before a bind of
     * entries a run elsewhere built (a host's manifest, the store), and before
-    * a host reads or is checked against the plan. `bounded` (a request's)
+    * a host reads or is checked against the plan. `bind` reuses only a
+    * check in flight, never a finished one, so a bind never admits against
+    * a read from before the container was created. `bounded` (a request's)
     * waits at most BUILD_PLAN_REFRESH_WAIT_MS, then rejects with
     * BuildPlanRefreshingError (a 503 with Retry-After); nothing else throws.
     */
    public replanIfContainersAppeared(
       pkg: Package,
-      options: { bounded?: boolean } = {},
+      options: { bind?: boolean; bounded?: boolean } = {},
    ): Promise<boolean> {
       return pkg
          .replanIfContainersAppeared({
             isStale: () => this.servesOlderModel(pkg),
+            ...(options.bind ? { reuse: "pending" as const } : {}),
             ...(options.bounded ? { waitMs: BUILD_PLAN_REFRESH_WAIT_MS } : {}),
          })
          .catch((err: unknown) => {
@@ -4937,7 +4940,7 @@ export class Environment {
                return;
             }
             const { database, storage } = await read();
-            await this.replanIfContainersAppeared(pkg);
+            await this.replanIfContainersAppeared(pkg, { bind: true });
             if (
                Object.keys(database).length > 0 ||
                pkg.materialization().hasBoundTableNameManifest()
@@ -5014,7 +5017,7 @@ export class Environment {
          applying = true;
          // A table the host built once a container this plan refused for
          // was created: the plan must plan it before the bind can admit it.
-         await this.replanIfContainersAppeared(pkg);
+         await this.replanIfContainersAppeared(pkg, { bind: true });
 
          // Storage entries bind without a recompile. Bind when there are any
          // or were any, so vanished entries drop their old bindings. Take both

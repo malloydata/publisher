@@ -254,4 +254,15 @@ describe("F-03: a package load refuses a table whose container does not exist", 
          .catch((e: unknown) => e);
       expect(err).toBeInstanceOf(BuildPlanRefreshingError);
    });
+
+   it("a bind reads the container again rather than reuse a recent not-found", async () => {
+      const pkg = await loaded();
+      // A check from before the schema existed, recent enough to reuse.
+      expect(await env!.replanIfContainersAppeared(pkg)).toBe(false);
+      await createSchema();
+      const derivations = countDerivations(pkg);
+      await env!.rebindPackageFromStore(PKG, async () => ({ database: {} }));
+      expect(derivations.count).toBe(1);
+      expect(refusedNames(pkg)).toEqual([]);
+   });
 });
