@@ -259,7 +259,7 @@ export async function spawnServer(
                  options.restPort === undefined &&
                     portInUseLine(restPort, "--port"),
                  options.mcpPort === undefined &&
-                    portInUseLine(mcpPort, "--mcp_port"),
+                    portInUseLine(mcpPort, "--mcp-port"),
               ].filter((line): line is string => line !== false)
             : [];
       try {

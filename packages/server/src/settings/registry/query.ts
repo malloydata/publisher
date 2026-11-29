@@ -39,7 +39,7 @@ export const query = [
       type: integer({ min: 1 }),
       default: DEFAULT_QUERY_ROW_LIMIT,
       description: "Row limit of a model query that sets none of its own.",
-      notes: "Default `LIMIT` applied to model queries that don't include their own. Always \u2264 `PUBLISHER_MAX_QUERY_ROWS`. `0` is rejected.",
+      notes: "Default `LIMIT` applied to model queries that don't include their own. Always \u2264 `PUBLISHER_QUERY_MAX_ROWS`. `0` is rejected.",
       aliases: { env: ["PUBLISHER_DEFAULT_QUERY_ROW_LIMIT"] },
    }),
    setting({
@@ -84,7 +84,7 @@ export const query = [
       default: 0,
       description:
          "Process RSS ceiling for the memory governor, in bytes; 0 turns the governor off.",
-      notes: "Enables the RSS-based memory governor. When set, the governor samples process RSS every `PUBLISHER_MEMORY_CHECK_INTERVAL_MS` ms and rejects new package loads and queries with HTTP 503 once RSS crosses `PUBLISHER_MEMORY_HIGH_WATER_FRACTION \u00d7 PUBLISHER_MAX_MEMORY_BYTES`, until it drops below `PUBLISHER_MEMORY_LOW_WATER_FRACTION \u00d7`. Unset or `0` disables.",
+      notes: "Enables the RSS-based memory governor. When set, the governor samples process RSS every `PUBLISHER_MEMORY_CHECK_INTERVAL_MS` ms and rejects new package loads and queries with HTTP 503 once RSS crosses `PUBLISHER_MEMORY_HIGH_WATER_FRACTION \u00d7 PUBLISHER_MEMORY_MAX_BYTES`, until it drops below `PUBLISHER_MEMORY_LOW_WATER_FRACTION \u00d7`. Unset or `0` disables.",
       defaultText: "`0` (the governor is off)",
       aliases: { env: ["PUBLISHER_MAX_MEMORY_BYTES"] },
    }),
@@ -94,7 +94,7 @@ export const query = [
       default: 0.8,
       description:
          "Share of {memory.maxBytes} at which new package loads are refused.",
-      notes: "High-water mark (fraction of `PUBLISHER_MAX_MEMORY_BYTES`). Must be in `(0, 1)` and strictly above the low-water mark.",
+      notes: "High-water mark (fraction of `PUBLISHER_MEMORY_MAX_BYTES`). Must be in `(0, 1)` and strictly above the low-water mark.",
       aliases: { env: ["PUBLISHER_MEMORY_HIGH_WATER_FRACTION"] },
    }),
    setting({
@@ -103,7 +103,7 @@ export const query = [
       default: 0.7,
       description:
          "Share of {memory.maxBytes} at which loads are admitted again; below the high-water mark.",
-      notes: "Low-water mark (fraction of `PUBLISHER_MAX_MEMORY_BYTES`). Hysteresis: back-pressure clears when RSS dips below this value.",
+      notes: "Low-water mark (fraction of `PUBLISHER_MEMORY_MAX_BYTES`). Hysteresis: back-pressure clears when RSS dips below this value.",
       aliases: { env: ["PUBLISHER_MEMORY_LOW_WATER_FRACTION"] },
    }),
    setting({

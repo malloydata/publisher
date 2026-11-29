@@ -93,7 +93,7 @@ stands in front of Publisher and does all of the following:
    the [access record](access-record.md) names the caller.
 
 **Headers a gateway must strip.** `x-publisher-bypass-authorize` is the one request header that
-changes what Publisher enforces: carrying the value of `PUBLISHER_BYPASS_AUTHORIZE_SECRET`, it skips
+changes what Publisher enforces: carrying the value of `PUBLISHER_AUTHORIZE_BYPASS_SECRET`, it skips
 `#(authorize)` and `#(access_filter)` on a query or a compile check. Remove it from every inbound
 request at the gateway, so only an internal service behind the gateway (an indexer) can set it. The
 `/api/v1` spec states the same rule in its overview rather than as a parameter or a security scheme,
@@ -259,7 +259,7 @@ Concretely:
   real, and they are the right place to put data policy. They are not end-user authentication:
   a given is whatever the caller sends.
   One request-level exception, and it is load-bearing: `x-publisher-bypass-authorize` carrying
-  the value of `PUBLISHER_BYPASS_AUTHORIZE_SECRET` skips gate evaluation on BOTH routes outright —
+  the value of `PUBLISHER_AUTHORIZE_BYPASS_SECRET` skips gate evaluation on BOTH routes outright —
   the `#(authorize)` lock as well as the `#(access_filter)` filter — for trusted data-management
   callers (indexers). With that variable unset the bypass is refused, so
   the default is closed; a deployment that configures the secret removes the header from every
@@ -435,7 +435,7 @@ them and lists each one's connections. That is deliberate (an agent with no prio
 to start somewhere) and it is correct on a deployment serving one tenant. It is a tenant
 directory on a deployment serving several. The transport defaults now make MCP harder to reach
 (loopback bind, no cross-origin by default), but neither narrows what a caller who does reach it
-can enumerate, and `MCP_HOST=0.0.0.0` is exactly the setting an operator reaches for to use MCP
+can enumerate, and `PUBLISHER_MCP_HOST=0.0.0.0` is exactly the setting an operator reaches for to use MCP
 remotely. Publisher has no tenant model to scope these tools against, so until it has one the
 control is a deployment constraint rather than code: a worker reachable by more than one tenant
 must not expose MCP. The REST surface has no equivalent: every route is addressed under a
@@ -513,7 +513,7 @@ What it does not cover, so a multi-tenant deployment still has to:
   not govern. Egress policy is the control.
 - **The host's credential chain.** An instance whose own setup resolves the host's identity
   (`provider: credential_chain`) can resolve it again; the allowlist still bounds what it can read
-  with it. `S3_CREDENTIAL_CHAIN_POLICY` restricts which connections may use the chain at all.
+  with it. `PUBLISHER_ALLOW_S3_CREDENTIAL_CHAIN` restricts which connections may use the chain at all.
 - **Relative reads in the sandbox** resolve against the process working directory for DuckDB's
   permission check, so the package's top-level names are allowed there too, unless the working
   directory already holds that name. A sandbox may therefore create, but never overwrite or read

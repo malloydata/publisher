@@ -555,7 +555,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          MCP_HOST,
          function (this: import("net").Server) {
             // The bind address, deliberately not resolveClientHost, and the port
-            // read back rather than MCP_PORT: `--mcp_port 0` binds an ephemeral one.
+            // read back rather than MCP_PORT: `--mcp-port 0` binds an ephemeral one.
             const boundPort = logListening(
                "MCP server",
                this,
@@ -606,7 +606,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       );
       mcpServer.on(
          "error",
-         fatalListenError("MCP", MCP_PORT, "--mcp_port", mainServer),
+         fatalListenError("MCP", MCP_PORT, "--mcp-port", mainServer),
       );
 
       longTimeouts(mcpServer);
@@ -624,7 +624,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       if (adminServer) {
          adminServer.on(
             "error",
-            fatalListenError("Admin", ADMIN_PORT!, "--admin_port", mainServer),
+            fatalListenError("Admin", ADMIN_PORT!, "--admin-port", mainServer),
          );
          longTimeouts(adminServer, settings.get("admin.requestTimeoutMs"));
       }
