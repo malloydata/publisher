@@ -22,7 +22,7 @@ import { VersionCache, VersionEvictedDuringLoadError } from "./version_cache";
 import { StagedVersion, VersionStore } from "./version_store";
 import { pathToFileURL } from "url";
 import { readPackageURL } from "../../utils";
-import { refuseUnderSimulation } from "../simulation";
+import { refuseUnderSimulation, simulationActive } from "../simulation";
 
 /** The registry calls the version rules use. */
 export type VersionRegistry = Pick<
@@ -33,6 +33,7 @@ export type VersionRegistry = Pick<
    | "listVersionsByEnvironment"
    | "getVersion"
    | "commitPublish"
+   | "hasRunRecordsClearedByPublish"
    | "setLatestVersion"
    | "setVersionArchiveStatus"
    | "setVersionManifestPath"
@@ -667,6 +668,21 @@ export class VersionService<P = unknown> {
          }
          // An id a delete freed: what that version still owes is reclaimed
          // before this one loads and its row clears the old records.
+         // Simulation skips that reclaim, so the commit would delete records
+         // naming tables nothing else drops: refused instead, while it leaves
+         // a publish that clears nothing alone.
+         if (
+            simulationActive() &&
+            (await this.registry.hasRunRecordsClearedByPublish(
+               this.environmentId,
+               packageName,
+               versionId,
+            ))
+         ) {
+            refuseUnderSimulation(
+               `publishing version ${versionId} of package ${packageName}, whose deleted predecessor of the same id left run records to reclaim,`,
+            );
+         }
          await host.reclaimOwedBy?.(packageName, versionId);
 
          // Only the package's first version moves an unversioned tree aside,
