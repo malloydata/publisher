@@ -10,7 +10,7 @@
  *
  * - it is answered from its own table: `servedBy.tableId` is its own content
  *   address, and its verdict serves, over a named query of a persisted
- *   source and of a plain one alike. Until 0.18.8 the served copy left it as
+ *   source and of a plain one alike. Before this fix the served copy left it as
  *   written for no named reason: its table was built and never read, every
  *   query recomputed it from the table under it, and its verdict pointed at
  *   a `served-copy-not-served` warning that did not exist;

@@ -5522,6 +5522,11 @@ function baseDroppedProblems(
  * re-root's text reading alone does not see it query-shaped. A `->`
  * declaration answers true too, which changes nothing for it.
  */
+// A given read in an intermediate refinement (`y is q extend { where: org_id
+// = $ORG }`) is a filter, so this answers false for it; one read elsewhere
+// (a dimension) is not this flag's to catch: the plan refuses a table built
+// over a given (`reads_given`, `inherited_where_with_given`), and the served
+// copy's field check drops a re-root that loses a field (`fields_not_carried`).
 export function refinesNamedQuery(
    node:
       | { base?: { hop: string; sourceID?: string; def?: unknown } }
