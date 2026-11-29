@@ -213,6 +213,8 @@ interface CarriedHold {
 /** What a {@link PackageMaterialization} reads of the package that holds it. */
 export interface PackageMaterializationOwner {
    packageName(): string;
+   /** The environment that holds the package, for the logs. */
+   environmentName?(): string | undefined;
    versionId(): string | undefined;
    metadata(): ApiPackage;
    /** The models in service now; replaced wholesale on a reload. */
@@ -337,6 +339,19 @@ export class PackageMaterialization {
    /** The snapshot from before a bind that is compiling ({@link servedSnapshot}). */
    private committing: Snapshot | undefined;
    /**
+    * What the serve verdicts read of the bound state, as it stood before the
+    * commit that is compiling: the verdicts describe the tables queries read,
+    * judged by the served copies compiled over them, never new tables against
+    * copies that have not compiled for them yet.
+    */
+   private committingFacts:
+      | {
+           storageBindings: readonly Binding[];
+           databaseEntries: FreshnessManifest | undefined;
+           contractVerdicts: ReadonlyMap<string, ContractVerdict>;
+        }
+      | undefined;
+   /**
     * The commit at the next freshness edge ({@link scheduleLapse}): when a
     * bound table's window lapses, the tables a query reads change with no
     * bind, so the served copy is compiled over them then.
@@ -430,12 +445,18 @@ export class PackageMaterialization {
       this.verdicts = new ServeVerdicts({
          plan: this.plan,
          packageName: () => owner.packageName(),
+         environmentName: () => owner.environmentName?.(),
          models: () => owner.models(),
          publishedSurface: () => owner.publishedSurface(),
-         snapshot: () => this.snapshot(),
-         storageBindings: () => this.storageBindings,
-         databaseEntries: () => this.databaseEntries,
-         contractVerdicts: () => this.contractVerdicts(),
+         snapshot: () => this.servedSnapshot(),
+         storageBindings: () =>
+            this.committingFacts?.storageBindings ?? this.storageBindings,
+         databaseEntries: () =>
+            this.committingFacts
+               ? this.committingFacts.databaseEntries
+               : this.databaseEntries,
+         contractVerdicts: () =>
+            this.committingFacts?.contractVerdicts ?? this.contractVerdicts(),
          deploymentFacts: () => this.deploymentFacts,
          destinationSchema: (name) => this.serveDestinationSchema?.(name),
          declarationOf: this.declarationLookup,
@@ -1147,6 +1168,11 @@ export class PackageMaterialization {
 
    private async commitNow(change: () => void, models?: "installed") {
       const before = this.snapshot();
+      this.committingFacts = {
+         storageBindings: this.storageBindings,
+         databaseEntries: this.databaseEntries,
+         contractVerdicts: this.contractVerdicts(),
+      };
       this.committing = before;
       try {
          change();
@@ -1190,6 +1216,7 @@ export class PackageMaterialization {
          }
       } finally {
          this.committing = undefined;
+         this.committingFacts = undefined;
          this.scheduleLapse();
       }
    }
@@ -2428,6 +2455,7 @@ export class PackageMaterialization {
     */
    materializationSummary(
       draft?: MaterializationSummaryInput["plan"],
+      verdicts?: ServeVerdict[],
    ): MaterializationSummary | undefined {
       const storage = new Map<
          string,
@@ -2448,7 +2476,9 @@ export class PackageMaterialization {
             refusedRollups: this.plan.refusedRollups,
          },
          mode: this.materializationMode(),
-         ...(draft === undefined && { verdicts: this.serveVerdicts() }),
+         ...(draft === undefined && {
+            verdicts: verdicts ?? this.serveVerdicts(),
+         }),
          bound: { database: this.databaseEntries ?? {}, storage },
          failures: this.buildFailures,
          ...(draft === undefined && this.simulation
@@ -2456,6 +2486,25 @@ export class PackageMaterialization {
             : {}),
       });
       return summary && this.callerVisible(summary);
+   }
+
+   /**
+    * {@link materializationSummary} as a package's serving state carries it,
+    * over `verdicts` the caller already computed: only the items `/status`
+    * may name (on the package's published surface), with the rest counted
+    * in `hiddenItems`, as the `/status` digest counts them.
+    */
+   servingSummary(
+      verdicts: ServeVerdict[],
+   ): MaterializationSummary | undefined {
+      const summary = this.materializationSummary(undefined, verdicts);
+      if (!summary) return undefined;
+      const items = summary.items.filter(this.onPublishedSurface());
+      return {
+         ...summary,
+         items,
+         hiddenItems: summary.items.length - items.length,
+      };
    }
 
    /**

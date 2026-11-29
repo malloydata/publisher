@@ -107,9 +107,10 @@ export class QueryController {
                queryRowLimit: rowLimit,
                queryRowLimitSource: rowLimitSource,
                queryCorrelationId,
-               // Reports only the `storage=` tier: a database `#@ persist` hit and
-               // a declined transform both read `null`, like a live query. See the
-               // field's description in `api-doc.yaml`.
+               // The tier that answered (`servedFromOf`): `storage`, `database`
+               // (a database `#@ persist` hit included), `live_fallback`, or
+               // `null` for a live answer. See the field's description in
+               // `api-doc.yaml`.
                servedFrom,
                // What answered and why, every tier included (D1). A compact
                // response stays SQL-free, as it always was: the SQL that read

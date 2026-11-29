@@ -6268,19 +6268,27 @@ function materializationDigestOf(pkg: Package | undefined): {
 }
 
 /**
- * A loaded package's serve verdicts, for its serving state; nothing when it is
- * not loaded or materializes nothing.
+ * A loaded package's serve verdicts and materialization summary, for its
+ * serving state; nothing when it is not loaded or materializes nothing.
  */
 function servingVerdicts(pkg: Package | undefined): {
    serveVerdicts?: ReturnType<PackageMaterialization["serveVerdicts"]>;
+   materializationSummary?: ApiPackageServingState["materializationSummary"];
 } {
    if (!pkg) return {};
    try {
-      const verdicts = pkg.materialization().serveVerdicts();
-      return verdicts.length > 0 ? { serveVerdicts: verdicts } : {};
+      const mz = pkg.materialization();
+      // One verdict pass, read by both.
+      const verdicts = mz.serveVerdicts();
+      const summary = mz.servingSummary(verdicts);
+      return {
+         ...(verdicts.length > 0 && { serveVerdicts: verdicts }),
+         ...(summary && { materializationSummary: summary }),
+      };
    } catch (error) {
       logger.warn("Could not compute serve verdicts", {
-         error: error instanceof Error ? error.message : String(error),
+         packageName: pkg.getPackageName(),
+         code: errorCodeOf(error),
       });
       return {};
    }

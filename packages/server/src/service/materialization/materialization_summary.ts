@@ -268,6 +268,7 @@ function plannedItem(
    return {
       ...identity,
       sourceID,
+      ...(source.sourceEntityId && { sourceEntityId: source.sourceEntityId }),
       ...(source.modelPath && { modelPath: source.modelPath }),
       tier,
       ...(destination && { destination }),
