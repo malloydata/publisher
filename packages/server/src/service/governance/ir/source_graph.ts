@@ -1072,7 +1072,40 @@ export function columnComputedThroughJoin(
       (((d as { fields?: unknown[] } | undefined)?.fields ?? []) as IrField[])
          .filter((f) => fieldName(f) === n)
          .at(-1);
+   // Each answer once per definition, name and side of a query: dimensions
+   // that read each other in a diamond (`a2 is concat(a1, b1)`, `b2 is
+   // concat(b1, a1)`) would otherwise be walked once per path, 2^N of them.
+   // A walk still in progress reads false, which also ends a cycle.
+   const memo = new Map<unknown, Map<string, boolean>>();
+   const readers = new Map<unknown, ReturnType<typeof joinReader>>();
+   const readerOf = (d: unknown) => {
+      let reader = readers.get(d);
+      if (!reader) {
+         reader = joinReader(d);
+         readers.set(d, reader);
+      }
+      return reader;
+   };
    const walk = (
+      d: unknown,
+      n: string,
+      pastQuery: boolean,
+      depth: number,
+   ): boolean => {
+      let byName = memo.get(d);
+      if (!byName) {
+         byName = new Map();
+         memo.set(d, byName);
+      }
+      const key = `${pastQuery ? "q" : "-"}:${n}`;
+      const known = byName.get(key);
+      if (known !== undefined) return known;
+      byName.set(key, false);
+      const result = walkOnce(d, n, pastQuery, depth);
+      byName.set(key, result);
+      return result;
+   };
+   const walkOnce = (
       d: unknown,
       n: string,
       pastQuery: boolean,
@@ -1084,7 +1117,7 @@ export function columnComputedThroughJoin(
       if (f.e !== undefined) {
          // Computed where the source is read, unless a query past it ran it.
          if (!pastQuery) return false;
-         const reads = joinReader(d).visit(n);
+         const reads = readerOf(d).visit(n);
          if (reads === undefined || reads.nested || reads.joins.size > 0) {
             return true;
          }
@@ -1101,8 +1134,18 @@ export function columnComputedThroughJoin(
       ).query?.pipeline;
       if (!Array.isArray(pipeline)) return false;
       // Output `out` of stage `k`: what it reads in the stage before, or, at
-      // the first stage, in the query's input.
+      // the first stage, in the query's input. Memoized like `walk`.
+      const stages = new Map<string, boolean>();
       const stageReadsJoin = (k: number, out: string): boolean => {
+         const key = `${k}:${out}`;
+         const known = stages.get(key);
+         if (known !== undefined) return known;
+         stages.set(key, false);
+         const result = stageOnce(k, out);
+         stages.set(key, result);
+         return result;
+      };
+      const stageOnce = (k: number, out: string): boolean => {
          const fields = pipeline[k]?.queryFields;
          if (!Array.isArray(fields)) return false;
          const qf = (fields as (IrField & { type?: unknown; path?: unknown })[])
