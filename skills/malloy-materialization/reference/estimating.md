@@ -96,7 +96,10 @@ when no annotation can help, and then as a separate proposal.
    before assuming either way. A copy of a source that filters its base (a
    `where:` in an extension) is right only if the filter is fixed in the
    model. One that changes with the caller (a given) needs the unfiltered
-   rows.
+   rows. A stored copy in a storage destination also stops every rollup on a
+   source that joins it from building: Publisher warns `rollup-not-built` at
+   publish and answers those queries live. Do not offer a copy of a joined
+   source and rollups on the source that joins it as one option.
 3. **A persisted view or query** (`#@ persist` on a `view:` or `query:`)
    answers only the exact call, never a refinement, and never one that reads a
    given. A dashboard driven by a filter usually cannot use one.
