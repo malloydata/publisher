@@ -10,14 +10,18 @@
 # is the suite; its header says what it covers and how to read a failure.
 #
 # Credentials:
-#  - BigQuery: BQ_PRESTO_TRINO_KEY, a service-account key this repo already
-#    uses, set up as connection-integration-tests.yml does. It creates a dataset per run in the
-#    key's own project, so it needs bigquery.datasets.create there (and
-#    bigquery.readsessions.create for the storage= tier's Storage Read API
-#    passthrough); the run's first step says which is missing.
-#    If it may not, the repository variable WAREHOUSE_CONFORMANCE_BQ_DATASET
-#    can name a dataset it can create tables in, and the run uses run-prefixed
-#    tables there.
+#  - BigQuery: WAREHOUSE_CONFORMANCE_BQ_KEY, the JSON key (raw or base64) of a
+#    service account used by this workflow alone, held in the two
+#    environments below. It creates a dataset per run in the key's own
+#    project (its `project_id`), so it needs bigquery.datasets.create and
+#    bigquery.jobs.create there, and bigquery.readsessions.create for the
+#    storage= tier's Storage Read API passthrough: roles/bigquery.user on that
+#    project grants all three, and makes the account owner of each dataset it
+#    creates. The run's first step says which is missing.
+#    If it may not create datasets, the repository variable
+#    WAREHOUSE_CONFORMANCE_BQ_DATASET can name one it can create tables in,
+#    and the run uses run-prefixed tables there. The repository variable
+#    WAREHOUSE_CONFORMANCE_BQ_LOCATION sets the datasets' location (default US).
 #  - Snowflake: SNOW_CI_ACCOUNT and SNOW_CI_KEY, new to this repo and shared
 #    with malloydata/malloy's CI: its key-pair user MALLOY_CI with role
 #    MALLOY_CI_ROLE, on the shared warehouse MALLOY_CI_WH.
@@ -38,8 +42,8 @@
 # posted or uploaded.
 #
 # Cost: a few hundred rows in all. Every native BigQuery job carries
-# maximumBytesBilled (1 GiB); the warehouse is shared with Malloy's CI, so the
-# queries stay tiny. Every scratch area is dropped by the run, by the cleanup
+# maximumBytesBilled (1 GiB), and the Snowflake warehouse is shared with
+# Malloy's CI, so the queries stay tiny. Every scratch area is dropped by the run, by the cleanup
 # step below whatever the outcome, and by the next run's sweep once it is a day
 # old; a BigQuery scratch dataset's tables also expire on their own after a day.
 #
@@ -141,6 +145,7 @@ jobs:
       WAREHOUSE_CONFORMANCE_VARIANTS: ${{ inputs.variants }}
       PUBLISHER_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/lake_catalog
       WAREHOUSE_CONFORMANCE_BQ_DATASET: ${{ vars.WAREHOUSE_CONFORMANCE_BQ_DATASET }}
+      WAREHOUSE_CONFORMANCE_BQ_LOCATION: ${{ vars.WAREHOUSE_CONFORMANCE_BQ_LOCATION }}
       # Malloy CI's Snowflake setup (malloydata/malloy db-snowflake.yaml); the
       # account and key are set on the steps that use them.
       SNOWFLAKE_USER: MALLOY_CI
@@ -170,18 +175,18 @@ jobs:
         id: bigquery
         if: matrix.dialect == 'bigquery'
         env:
-          BQ_PRESTO_TRINO_KEY: ${{ secrets.BQ_PRESTO_TRINO_KEY }}
+          WAREHOUSE_CONFORMANCE_BQ_KEY: ${{ secrets.WAREHOUSE_CONFORMANCE_BQ_KEY }}
         run: |
           set -euo pipefail
           umask 077
-          if [ -z "$BQ_PRESTO_TRINO_KEY" ]; then
-            echo "BQ_PRESTO_TRINO_KEY is not available to this run"
+          if [ -z "$WAREHOUSE_CONFORMANCE_BQ_KEY" ]; then
+            echo "WAREHOUSE_CONFORMANCE_BQ_KEY is not available to this run"
             exit 0
           fi
-          if [[ "$BQ_PRESTO_TRINO_KEY" =~ ^[[:space:]]*eyJ ]]; then
-            printf '%s\n' "$BQ_PRESTO_TRINO_KEY" | base64 --decode > "$RUNNER_TEMP/bq-credentials.json"
+          if [[ "$WAREHOUSE_CONFORMANCE_BQ_KEY" =~ ^[[:space:]]*eyJ ]]; then
+            printf '%s\n' "$WAREHOUSE_CONFORMANCE_BQ_KEY" | base64 --decode > "$RUNNER_TEMP/bq-credentials.json"
           else
-            printf '%s\n' "$BQ_PRESTO_TRINO_KEY" > "$RUNNER_TEMP/bq-credentials.json"
+            printf '%s\n' "$WAREHOUSE_CONFORMANCE_BQ_KEY" > "$RUNNER_TEMP/bq-credentials.json"
           fi
           jq . "$RUNNER_TEMP/bq-credentials.json" > /dev/null
           # A base64 secret is masked as stored, not decoded: mask the key's

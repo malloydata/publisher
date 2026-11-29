@@ -130,8 +130,11 @@ Three workflows hold real warehouse credentials, and each should be treated as s
 carrying the `warehouse-conformance` label). The last uploads an artifact from a public repository,
 so it names the `warehouse-conformance` environments for its secrets (main only, or a reviewer's
 approval for a labelled PR), uploads only the spec's scrubbed report, and fails the job rather than
-upload a file holding any piece of either key or the Snowflake account. The environments protect
-nothing until an admin creates both with those rules and moves the `SNOW_CI_*` secrets into them:
+upload a file holding any piece of either key or the Snowflake account. Its BigQuery key is its
+own, `WAREHOUSE_CONFORMANCE_BQ_KEY` (a service account used by this workflow alone), not
+`BQ_PRESTO_TRINO_KEY`. The environments protect
+nothing until an admin creates both with those rules and puts `WAREHOUSE_CONFORMANCE_BQ_KEY` and the
+`SNOW_CI_*` secrets in them:
 until then a job naming a missing environment gets an unprotected one created on the fly, and reads
 the repository and organization secrets as before.
 
