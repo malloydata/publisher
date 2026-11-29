@@ -36,6 +36,7 @@ import {
    parseContract,
 } from "./domain/column_contract";
 import { splitManifestEntries } from "./run/manifest_loader";
+import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
 import {
    type CapabilityUnread,
@@ -212,6 +213,8 @@ interface CarriedHold {
 /** What a {@link PackageMaterialization} reads of the package that holds it. */
 export interface PackageMaterializationOwner {
    packageName(): string;
+   /** The environment that holds the package, for the logs. */
+   environmentName?(): string | undefined;
    versionId(): string | undefined;
    metadata(): ApiPackage;
    /** The models in service now; replaced wholesale on a reload. */
@@ -336,6 +339,19 @@ export class PackageMaterialization {
    /** The snapshot from before a bind that is compiling ({@link servedSnapshot}). */
    private committing: Snapshot | undefined;
    /**
+    * What the serve verdicts read of the bound state, as it stood before the
+    * commit that is compiling: the verdicts describe the tables queries read,
+    * judged by the served copies compiled over them, never new tables against
+    * copies that have not compiled for them yet.
+    */
+   private committingFacts:
+      | {
+           storageBindings: readonly Binding[];
+           databaseEntries: FreshnessManifest | undefined;
+           contractVerdicts: ReadonlyMap<string, ContractVerdict>;
+        }
+      | undefined;
+   /**
     * The commit at the next freshness edge ({@link scheduleLapse}): when a
     * bound table's window lapses, the tables a query reads change with no
     * bind, so the served copy is compiled over them then.
@@ -383,6 +399,11 @@ export class PackageMaterialization {
     */
    private simulated = false;
    /**
+    * The simulated build bound now ({@link applySimulation}): what the
+    * bind's reads answer for its tables, which do not exist.
+    */
+   private simulation: SimulatedBuild | undefined;
+   /**
     * Simulated materialization left this package's `manifestLocation`
     * unbound and unfetched, so it serves live
     * ({@link markManifestSkippedUnderSimulation}).
@@ -424,12 +445,18 @@ export class PackageMaterialization {
       this.verdicts = new ServeVerdicts({
          plan: this.plan,
          packageName: () => owner.packageName(),
+         environmentName: () => owner.environmentName?.(),
          models: () => owner.models(),
          publishedSurface: () => owner.publishedSurface(),
-         snapshot: () => this.snapshot(),
-         storageBindings: () => this.storageBindings,
-         databaseEntries: () => this.databaseEntries,
-         contractVerdicts: () => this.contractVerdicts(),
+         snapshot: () => this.servedSnapshot(),
+         storageBindings: () =>
+            this.committingFacts?.storageBindings ?? this.storageBindings,
+         databaseEntries: () =>
+            this.committingFacts
+               ? this.committingFacts.databaseEntries
+               : this.databaseEntries,
+         contractVerdicts: () =>
+            this.committingFacts?.contractVerdicts ?? this.contractVerdicts(),
          deploymentFacts: () => this.deploymentFacts,
          destinationSchema: (name) => this.serveDestinationSchema?.(name),
          declarationOf: this.declarationLookup,
@@ -790,6 +817,7 @@ export class PackageMaterialization {
          plan.withdrawn,
          plan.compilerKeys,
          this.owner.models(),
+         this.snapshotMode(),
       ];
       const memo = this.snapshotMemo;
       if (memo && memo.key.every((part, i) => part === key[i])) {
@@ -868,6 +896,7 @@ export class PackageMaterialization {
          plan.withdrawn,
          plan.compilerKeys,
          this.servedContracts(bindings, entries),
+         this.snapshotMode(),
       );
       this.snapshotMemo = { key, snapshot, signature };
       return snapshot;
@@ -1022,6 +1051,52 @@ export class PackageMaterialization {
    }
 
    /**
+    * Take `build` as this package's simulated build: from now on the bind's
+    * reads ({@link readDatabaseColumns}, {@link readStorageColumns}) answer
+    * its predicted columns for every table, for the bind, the rebind from
+    * the catalog and the retries alike, and the package's mode is
+    * `simulated`. The caller binds `build`'s entries after.
+    */
+   applySimulation(build: SimulatedBuild): void {
+      this.simulation = build;
+      this.markSimulated();
+   }
+
+   /** Each simulated table's facts, by its content address. */
+   private simulatedFacts(
+      build: SimulatedBuild,
+   ): ReadonlyMap<string, MaterializationSummary["items"][number]["facts"]> {
+      return new Map(
+         [...build.tables].map(([address, table]) => [
+            address,
+            [...table.facts],
+         ]),
+      );
+   }
+
+   /** The simulated build bound now, when simulation serves this package. */
+   simulatedBuild(): SimulatedBuild | undefined {
+      return this.simulation;
+   }
+
+   /**
+    * What a bind's read would observe of each of `ids`' simulated tables:
+    * their predicted columns. An address the simulated build did not
+    * predict reads `not_found`, so it answers live.
+    */
+   private simulatedObserved(
+      build: SimulatedBuild,
+      ids: Iterable<string>,
+   ): ReadonlyMap<string, ObservedColumns> {
+      const out = new Map<string, ObservedColumns>();
+      for (const id of ids) {
+         const table = build.tables.get(id);
+         out.set(id, table ? table.observed : { unread: "not_found" });
+      }
+      return out;
+   }
+
+   /**
     * Record that simulated materialization left this package's
     * `manifestLocation` unbound, its manifest never fetched: it serves live,
     * and says why in a `simulation-manifest-bound` warning.
@@ -1093,6 +1168,11 @@ export class PackageMaterialization {
 
    private async commitNow(change: () => void, models?: "installed") {
       const before = this.snapshot();
+      this.committingFacts = {
+         storageBindings: this.storageBindings,
+         databaseEntries: this.databaseEntries,
+         contractVerdicts: this.contractVerdicts(),
+      };
       this.committing = before;
       try {
          change();
@@ -1136,6 +1216,7 @@ export class PackageMaterialization {
          }
       } finally {
          this.committing = undefined;
+         this.committingFacts = undefined;
          this.scheduleLapse();
       }
    }
@@ -1523,6 +1604,10 @@ export class PackageMaterialization {
    async readDatabaseColumns(
       entries: FreshnessManifest,
    ): Promise<ReadonlyMap<string, ObservedColumns>> {
+      // Simulated tables do not exist: the read answers their prediction.
+      if (this.simulation) {
+         return this.simulatedObserved(this.simulation, Object.keys(entries));
+      }
       const planConnections = new Map<string, string>();
       for (const source of Object.values(this.plan.buildPlan?.sources ?? {})) {
          if (source.sourceEntityId && source.connectionName) {
@@ -1758,6 +1843,10 @@ export class PackageMaterialization {
        */
       site?: StoredTableSite,
    ): Promise<ReadonlyMap<string, ObservedColumns>> {
+      // Simulated tables do not exist: the read answers their prediction.
+      if (this.simulation) {
+         return this.simulatedObserved(this.simulation, Object.keys(entries));
+      }
       if (site) return readStoredEntries(site, entries);
       const config = this.serveDestinationConfig?.();
       const tables = Object.entries(entries).flatMap(([id, entry]) =>
@@ -2346,6 +2435,19 @@ export class PackageMaterialization {
    }
 
    /**
+    * The mode the snapshot carries for every query that pins it: `simulated`
+    * whenever simulation serves this package, so a routed answer's SQL never
+    * runs, else {@link materializationMode}. A test's owner that names no
+    * version leaves the mode unknown, never simulated.
+    */
+   private snapshotMode(): MaterializationSummary["mode"] | undefined {
+      if (this.simulated) return "simulated";
+      return typeof this.owner.versionId === "function"
+         ? this.materializationMode()
+         : undefined;
+   }
+
+   /**
     * One row per materialized item; undefined when it materializes nothing.
     * With `draft`, a plan a compile derived from files not yet served: its
     * items are judged against the tables bound here and this server's build
@@ -2353,6 +2455,7 @@ export class PackageMaterialization {
     */
    materializationSummary(
       draft?: MaterializationSummaryInput["plan"],
+      verdicts?: ServeVerdict[],
    ): MaterializationSummary | undefined {
       const storage = new Map<
          string,
@@ -2373,11 +2476,35 @@ export class PackageMaterialization {
             refusedRollups: this.plan.refusedRollups,
          },
          mode: this.materializationMode(),
-         ...(draft === undefined && { verdicts: this.serveVerdicts() }),
+         ...(draft === undefined && {
+            verdicts: verdicts ?? this.serveVerdicts(),
+         }),
          bound: { database: this.databaseEntries ?? {}, storage },
          failures: this.buildFailures,
+         ...(draft === undefined && this.simulation
+            ? { simulatedFacts: this.simulatedFacts(this.simulation) }
+            : {}),
       });
       return summary && this.callerVisible(summary);
+   }
+
+   /**
+    * {@link materializationSummary} as a package's serving state carries it,
+    * over `verdicts` the caller already computed: only the items `/status`
+    * may name (on the package's published surface), with the rest counted
+    * in `hiddenItems`, as the `/status` digest counts them.
+    */
+   servingSummary(
+      verdicts: ServeVerdict[],
+   ): MaterializationSummary | undefined {
+      const summary = this.materializationSummary(undefined, verdicts);
+      if (!summary) return undefined;
+      const items = summary.items.filter(this.onPublishedSurface());
+      return {
+         ...summary,
+         items,
+         hiddenItems: summary.items.length - items.length,
+      };
    }
 
    /**

@@ -284,6 +284,14 @@ export interface LoadedFixture {
    warnings: { code?: string; subject?: string; message?: string }[];
    /** Each planned source's serve verdict after the bind, `name:verdict[:reason]`. */
    verdicts: string[];
+   /**
+    * Each materialized source whose verdict after the bind neither serves
+    * nor names why: one the build made a table for and the bind never bound,
+    * a `live` verdict with no reason, or a model that leaves it for no named
+    * reason (`not_rerooted`, a Publisher defect). Conservation holds when it
+    * is empty.
+    */
+   unnamedVerdicts: string[];
    /** The plan's sources that were built, by name and tier. */
    built: { name: string; tier: "storage" | "database" }[];
    /** The table each built content address was written to, by sourceEntityId. */
@@ -648,6 +656,38 @@ export async function loadFixture(
                   (v) =>
                      `${v.sourceName}:${v.verdict}${v.reason ? `:${v.reason}` : ""}`,
                );
+         const unnamedVerdictsOf = () => {
+            const verdicts = pkg.materialization().serveVerdicts();
+            // A source the build made a table for and the bind never bound.
+            const unbound = built
+               .filter((b) =>
+                  verdicts.some(
+                     (v) =>
+                        v.sourceName === b.name &&
+                        v.tier === b.tier &&
+                        v.verdict === "awaiting_build",
+                  ),
+               )
+               .map((b) => `${b.name}: built on ${b.tier}, never bound`);
+            const unnamed = verdicts
+               .filter((v) => v.verdict !== "awaiting_build")
+               .flatMap((v) => [
+                  ...(v.verdict === "live" && !v.reason
+                     ? [`${v.sourceName}: live, for no reason`]
+                     : []),
+                  ...(v.notServedIn ?? [])
+                     .filter(
+                        (n) =>
+                           n.reasons.length === 0 ||
+                           n.reasons.includes("not_rerooted"),
+                     )
+                     .map(
+                        (n) =>
+                           `${v.sourceName}: left as written in ${n.model}, for no named reason`,
+                     ),
+               ]);
+            return [...unbound, ...unnamed];
+         };
          const warningsOf = () =>
             (pkg.getPackageMetadata().warnings ?? []).map((w) => ({
                code: (w as { code?: string }).code,
@@ -684,6 +724,7 @@ export async function loadFixture(
             },
             warnings: warningsOf(),
             verdicts: verdictsOf(),
+            unnamedVerdicts: unnamedVerdictsOf(),
             run,
             dispose,
          };

@@ -74,8 +74,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "a8999c602090e6871ad5e0137fc4a5219414160eaee4711736ac1e1a84f96cd9",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\"\nFROM \"lake\".\"pkg__facts__daily__pe2b7dd61\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -147,8 +150,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "a8999c602090e6871ad5e0137fc4a5219414160eaee4711736ac1e1a84f96cd9",
+          "tableSql": "SELECT \n   base.\"status\" as \"status\",\n   COALESCE(SUM(base.\"n\"),0) as \"orders\"\nFROM \"lake\".\"pkg__facts__daily__pe2b7dd61\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -220,8 +226,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "a8999c602090e6871ad5e0137fc4a5219414160eaee4711736ac1e1a84f96cd9",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\"\nFROM \"lake\".\"pkg__facts__daily__pe2b7dd61\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -293,8 +302,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "a8999c602090e6871ad5e0137fc4a5219414160eaee4711736ac1e1a84f96cd9",
+          "tableSql": "SELECT \n   base.\"status\"='returned' as \"is_returned\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\"\nFROM \"lake\".\"pkg__facts__daily__pe2b7dd61\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -366,8 +378,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "a8999c602090e6871ad5e0137fc4a5219414160eaee4711736ac1e1a84f96cd9",
+          "tableSql": "WITH __stage0 AS (\n  SELECT \n     base.\"status\" as \"status\",\n     COALESCE(SUM(base.\"total\"),0) as \"s\"\n  FROM \"lake\".\"pkg__facts__daily__pe2b7dd61\" as base\n  GROUP BY 1\n  ORDER BY 2 desc NULLS LAST\n)\nSELECT \n   base.\"status\" as \"status\",\n   COALESCE(SUM(base.\"s\"),0) as \"t\"\nFROM __stage0 as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },

@@ -80,8 +80,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\"\nFROM \"lake\".\"base_daily\" as base\nWHERE COALESCE(base.\"status\"!='returned',true)\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -153,8 +156,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad",
+          "tableSql": "SELECT \n   ((DATE_TRUNC('month', base.\"order_date\")>=DATE '2025-01-01') and (DATE_TRUNC('month', base.\"order_date\")<DATE '2025-02-01')) or ((DATE_TRUNC('month', base.\"order_date\")>=DATE '2024-12-01') and (DATE_TRUNC('month', base.\"order_date\")<DATE '2025-01-01')) as \"winter\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\"\nFROM \"lake\".\"base_daily\" as base\nWHERE COALESCE(base.\"status\"!='returned',true)\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -226,8 +232,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad",
+          "tableSql": "WITH __stage0 AS (\n  SELECT \n     base.\"region\" as \"region\",\n     ((DATE_TRUNC('month', base.\"order_date\")>=DATE '2025-01-01') and (DATE_TRUNC('month', base.\"order_date\")<DATE '2025-02-01')) or ((DATE_TRUNC('month', base.\"order_date\")>=DATE '2024-12-01') and (DATE_TRUNC('month', base.\"order_date\")<DATE '2025-01-01')) as \"winter\",\n     (COALESCE(SUM(base.\"total\"),0)) as \"g\"\n  FROM \"lake\".\"base_daily\" as base\n  WHERE COALESCE(base.\"status\"!='returned',true)\n  GROUP BY 1,2\n  ORDER BY 3 desc NULLS LAST\n)\nSELECT \n   base.\"winter\" as \"winter\",\n   COALESCE(SUM(base.\"g\"),0) as \"t\"\nFROM __stage0 as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -305,8 +314,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad",
+          "tableSql": "SELECT \n   base.\"status\" as \"status\",\n   COALESCE(SUM(base.\"n\"),0) as \"orders\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\"\nFROM \"lake\".\"base_daily\" as base\nWHERE COALESCE(base.\"status\"!='returned',true)\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },

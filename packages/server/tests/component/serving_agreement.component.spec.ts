@@ -149,6 +149,9 @@ describe("a rollup on a source an index.malloy re-exports", () => {
             origin: "rollup",
             tier: "database",
             tableId: rollupId,
+            mode: "local",
+            measuredOn: "table",
+            tableSql: expect.any(String),
          });
          expect(result.path?.considered).toEqual([
             {
@@ -283,6 +286,9 @@ describe("serving after a connection edit and a rebuild", () => {
          tier: "database",
          tableId: after,
          via: "served_copy",
+         mode: "local",
+         measuredOn: "table",
+         tableSql: expect.stringContaining("built_after"),
       });
       expect(
          pkg
