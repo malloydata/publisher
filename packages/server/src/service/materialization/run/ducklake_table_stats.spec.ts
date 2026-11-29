@@ -6,16 +6,20 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { inlinedEndColumn } from "./ducklake_table_stats";
+import { recordConnectionType } from "../../connection_type";
+import { inlinedSnapshotColumns } from "./ducklake_table_stats";
 import { readTableStats, statsCountRows } from "./table_metadata_read";
 
 /**
  * A DuckLake connection's table stats, read from its catalog's metadata
  * tables and never by counting the table. Stub connections answer the
- * catalog statements for the arithmetic and the failure shapes; a real
- * DuckLake (a DuckDB-file catalog in a temp directory) is checked against
- * `count(*)` through inlined rows, deletes of every kind, a flush and a
- * rewrite. Every statement the read sends is held to name no lake table.
+ * catalog statements for the arithmetic, the failure shapes and the shape of
+ * each statement (the table's id a constant; a Postgres catalog's statements
+ * run in Postgres whole); a real DuckLake (a DuckDB-file catalog in a temp
+ * directory) is checked against `count(*)`, and its last modification
+ * against the catalog's change log, through inlined rows, deletes of every
+ * kind, a flush and a rewrite. Every statement the read sends is held to
+ * name no lake table.
  */
 
 const NOW = () => new Date("2026-11-29T12:00:00.000Z");
@@ -40,49 +44,65 @@ function stubLake(rules: [RegExp, Rows | Error][]) {
    };
 }
 
-/** The rules every stub shares: the table is a DuckLake table `lake.main.t`. */
-const LOCATED: [RegExp, Rows][] = [
-   [/duckdb_views\(\)/, [{ tables: 1, views: 0 }]],
-   [
-      /type = 'ducklake'/,
-      [{ database_name: "lake", schema_name: "main", table_name: "t" }],
-   ],
-];
+/** The table is a DuckLake table `lake.main.t`, id 7, in a catalog of `catalogType`. */
+function located(catalogType = "duckdb"): [RegExp, Rows][] {
+   return [
+      [/duckdb_views\(\)/, [{ tables: 1, views: 0 }]],
+      [
+         /type = 'ducklake'/,
+         [{ database_name: "lake", schema_name: "main", table_name: "t" }],
+      ],
+      [/ducklake_settings/, [{ catalog_type: catalogType }]],
+      [/s\.schema_name = /, [{ table_id: 7, created: 1, format: "1.0" }]],
+   ];
+}
 
-/** A files row of the catalog's summary statement. */
+/** The files row. */
 function files(over: Record<string, unknown> = {}): [RegExp, Rows] {
    return [
-      /WITH tbl AS/,
+      /AS uncounted_files/,
       [
          {
-            table_id: 7,
             uncounted_files: 0,
             file_rows: 1000,
+            data_bytes: 4096,
             deleted: 0,
             unknown_deletes_bound: 0,
-            bytes: 4096,
-            last_modified: "2026-11-28T10:00:00.000Z",
+            delete_bytes: 0,
+            files_snapshot: 3,
+            newest_file: 4,
+            newest_file_begin: 3,
             ...over,
          },
       ],
    ];
 }
 
+const SNAPSHOT_TIME: [RegExp, Rows] = [
+   /snapshot_time/,
+   [{ snapshot_time: "2026-11-28T10:00:00.000Z" }],
+];
+
+/** The usual rest: no inlined data, no inlined deletes, and the snapshot's time. */
+const REST: [RegExp, Rows][] = [
+   [/ducklake_inlined_data_tables/, []],
+   [/ducklake_inlined_delete_7/, [{ n: 0, s: null }]],
+   SNAPSHOT_TIME,
+];
+
 /** No statement counts a table of the lake: only DuckDB's and the catalog's own. */
 function expectNoLakeScan(sent: string[]): void {
    for (const sql of sent) {
       expect(sql).not.toMatch(/FROM\s+"?lake"?\s*\./i);
-      expect(sql).not.toMatch(/count\(\*\)\s+AS\s+n\s+FROM\s+"?lake/i);
    }
 }
 
 describe("DuckLake stats from the catalog (stubbed)", () => {
    it("answers the files' rows exactly when nothing is deleted or inlined", async () => {
       const { connection, sent } = stubLake([
-         ...LOCATED,
-         files(),
-         [/ducklake_inlined_data_tables/, []],
-         [/ducklake_inlined_delete_7/, [{ n: 0 }]],
+         ...located(),
+         files({ delete_bytes: 100 }),
+         ...REST,
       ]);
       const stats = await readTableStats({
          connection,
@@ -96,7 +116,7 @@ describe("DuckLake stats from the catalog (stubbed)", () => {
          method: "catalog",
          asOf: "2026-11-29T12:00:00.000Z",
          rowCount: 1000,
-         bytes: 4096,
+         bytes: 4196,
          lastModified: "2026-11-28T10:00:00.000Z",
       });
       expectNoLakeScan(sent);
@@ -106,16 +126,78 @@ describe("DuckLake stats from the catalog (stubbed)", () => {
       );
    });
 
+   it("names the table by its id as a constant, and never reads the change log", async () => {
+      const { connection, sent } = stubLake([
+         ...located(),
+         files(),
+         [
+            /ducklake_inlined_data_tables/,
+            [{ table_name: "ducklake_inlined_data_7_1" }],
+         ],
+         [/ducklake_inlined_data_7_1/, [{ n: 1, s: 5 }]],
+         [/ducklake_inlined_delete_7/, [{ n: 0, s: null }]],
+         SNAPSHOT_TIME,
+      ]);
+      await readTableStats({
+         connection,
+         connectionType: "ducklake",
+         tablePath: "main.t",
+      });
+      const byId = sent.filter((s) =>
+         /ducklake_(data_file|delete_file|inlined)/.test(s),
+      );
+      expect(byId.length).toBeGreaterThan(0);
+      for (const sql of byId) {
+         expect(sql).toMatch(/table_id = 7|ducklake_inlined_data_7_1/);
+         expect(sql).not.toMatch(/table_id = \(SELECT/);
+      }
+      expect(sent.some((s) => s.includes("ducklake_snapshot_changes"))).toBe(
+         false,
+      );
+      // The last modification is the latest of every snapshot read, here
+      // the inlined rows' 5, unless the newest file's writer is later.
+      const last = sent.find((s) => s.includes("snapshot_time"));
+      expect(last).toContain("greatest(5, coalesce(");
+      expect(last).toContain("next_file_id > 4");
+      expect(last).toContain("snapshot_id >= 3");
+   });
+
+   it("runs each metadata statement in Postgres whole on a Postgres catalog", async () => {
+      const { connection, sent } = stubLake([
+         ...located("postgres"),
+         files(),
+         ...REST,
+      ]);
+      expect(
+         await readTableStats({
+            connection,
+            connectionType: "ducklake",
+            tablePath: "main.t",
+            ducklakeMetadataSchema: "meta",
+         }),
+      ).toMatchObject({ status: "answered", rowCount: 1000 });
+      const metadata = sent.filter((s) => s.includes("ducklake_data_file"));
+      expect(metadata.length).toBeGreaterThan(0);
+      for (const sql of sent.filter((s) => /"?ducklake_[a-z_]+"? /.test(s))) {
+         if (/duckdb_tables|ducklake_settings/.test(sql)) continue;
+         expect(sql).toMatch(
+            /^SELECT \* FROM postgres_query\('__ducklake_metadata_lake', '/,
+         );
+         expect(sql).toContain('"meta"."ducklake_');
+      }
+   });
+
    it("subtracts deletes and inlined deletes, and adds live inlined rows, exactly", async () => {
       const { connection, sent } = stubLake([
-         ...LOCATED,
+         ...located(),
          files({ deleted: 200 }),
          [
             /ducklake_inlined_data_tables/,
             [{ table_name: "ducklake_inlined_data_7_1" }],
          ],
-         [/ducklake_inlined_data_7_1/, [{ n: 5 }]],
-         [/ducklake_inlined_delete_7/, [{ n: 3 }]],
+         [/ducklake_inlined_data_7_1/, [{ n: 5, s: 6 }]],
+         [/ducklake_inlined_delete_7/, [{ n: 3, s: 7 }]],
+         SNAPSHOT_TIME,
       ]);
       const stats = await readTableStats({
          connection,
@@ -129,11 +211,7 @@ describe("DuckLake stats from the catalog (stubbed)", () => {
    });
 
    it("reads the metadata tables in the configured metadata schema", async () => {
-      const { connection, sent } = stubLake([
-         ...LOCATED,
-         files(),
-         [/ducklake_inlined_data_tables/, []],
-      ]);
+      const { connection, sent } = stubLake([...located(), files(), ...REST]);
       await readTableStats({
          connection,
          connectionType: "ducklake",
@@ -145,9 +223,9 @@ describe("DuckLake stats from the catalog (stubbed)", () => {
       ).toBe(true);
    });
 
-   it("reads a catalog with no inlined-delete table as no inlined deletes", async () => {
-      const { connection } = stubLake([
-         ...LOCATED,
+   it("reads a catalog with no inlined-delete table as no inlined deletes, and only that", async () => {
+      const missingTable = stubLake([
+         ...located(),
          files({ deleted: 10 }),
          [/ducklake_inlined_data_tables/, []],
          [
@@ -156,23 +234,44 @@ describe("DuckLake stats from the catalog (stubbed)", () => {
                "Catalog Error: Table with name ducklake_inlined_delete_7 does not exist!",
             ),
          ],
+         SNAPSHOT_TIME,
       ]);
-      const stats = await readTableStats({
-         connection,
+      const exact = await readTableStats({
+         connection: missingTable.connection,
          connectionType: "ducklake",
          tablePath: "main.t",
       });
-      expect(stats).toMatchObject({ status: "answered", rowCount: 990 });
-      expect(stats).not.toHaveProperty("rowCountBand");
+      expect(exact).toMatchObject({ status: "answered", rowCount: 990 });
+      expect(exact).not.toHaveProperty("rowCountBand");
+      // A missing column is not a missing table: the deletes are unaccounted.
+      const missingColumn = stubLake([
+         ...located(),
+         files({ deleted: 10 }),
+         [/ducklake_inlined_data_tables/, []],
+         [
+            /ducklake_inlined_delete_7/,
+            new Error('column "file_id" does not exist'),
+         ],
+         SNAPSHOT_TIME,
+      ]);
+      expect(
+         await readTableStats({
+            connection: missingColumn.connection,
+            connectionType: "ducklake",
+            tablePath: "main.t",
+         }),
+      ).toMatchObject({
+         rowCount: 990,
+         rowCountBand: { low: 0, high: 990 },
+      });
    });
 
    it("answers an estimate with a band where the catalog leaves deletes unaccounted", async () => {
       // A delete file with no delete_count, of a data file of 300 rows.
       const unknownCount = stubLake([
-         ...LOCATED,
+         ...located(),
          files({ deleted: 100, unknown_deletes_bound: 300 }),
-         [/ducklake_inlined_data_tables/, []],
-         [/ducklake_inlined_delete_7/, [{ n: 0 }]],
+         ...REST,
       ]);
       expect(
          await readTableStats({
@@ -188,10 +287,11 @@ describe("DuckLake stats from the catalog (stubbed)", () => {
       });
       // An inlined-delete table that exists and does not read.
       const unreadDeletes = stubLake([
-         ...LOCATED,
+         ...located(),
          files({ deleted: 100 }),
          [/ducklake_inlined_data_tables/, []],
          [/ducklake_inlined_delete_7/, new Error("connection reset")],
+         SNAPSHOT_TIME,
       ]);
       expect(
          await readTableStats({
@@ -205,15 +305,54 @@ describe("DuckLake stats from the catalog (stubbed)", () => {
       });
    });
 
+   it("still answers the rows when the last modification does not read", async () => {
+      const { connection } = stubLake([
+         ...located(),
+         files(),
+         [/ducklake_inlined_data_tables/, []],
+         [/ducklake_inlined_delete_7/, [{ n: 0, s: null }]],
+         [/snapshot_time/, new Error("catalog down")],
+      ]);
+      expect(
+         await readTableStats({
+            connection,
+            connectionType: "ducklake",
+            tablePath: "main.t",
+         }),
+      ).toMatchObject({
+         status: "answered",
+         rowCount: 1000,
+         lastModified: null,
+      });
+   });
+
    it("answers unsupported, and never counts, when the catalog cannot answer", async () => {
+      const base = located();
       const cases: [string, [RegExp, Rows | Error][]][] = [
-         ["unread", [...LOCATED, [/WITH tbl AS/, new Error("catalog down")]]],
-         ["unlisted", [...LOCATED, files({ table_id: null })]],
-         ["uncounted", [...LOCATED, files({ uncounted_files: 1 })]],
+         [
+            "settings unread",
+            [
+               ...base.slice(0, 2),
+               [/ducklake_settings/, new Error("catalog down")],
+            ],
+         ],
+         [
+            "table unread",
+            [
+               ...base.slice(0, 3),
+               [/s\.schema_name = /, new Error("catalog down")],
+            ],
+         ],
+         [
+            "unlisted",
+            [...base.slice(0, 3), [/s\.schema_name = /, [{ table_id: null }]]],
+         ],
+         ["files unread", [...base, [/AS uncounted_files/, new Error("down")]]],
+         ["uncounted", [...base, files({ uncounted_files: 1 })]],
          [
             "inlined unread",
             [
-               ...LOCATED,
+               ...base,
                files(),
                [/ducklake_inlined_data_tables/, new Error("catalog down")],
             ],
@@ -247,14 +386,6 @@ describe("DuckLake stats from the catalog (stubbed)", () => {
       }
    });
 
-   it("names an inlined row's end snapshot as the catalog's format does", () => {
-      expect(inlinedEndColumn("1.0")).toBe("end_snapshot");
-      expect(inlinedEndColumn("0.3")).toBe("end_snapshot");
-      expect(inlinedEndColumn("1.1")).toBe("_ducklake_end_snapshot");
-      expect(inlinedEndColumn("2.0")).toBe("_ducklake_end_snapshot");
-      expect(inlinedEndColumn(null)).toBe("end_snapshot");
-   });
-
    it("answers a view unsupported without reading the catalog's files", async () => {
       const { connection, sent } = stubLake([
          [/duckdb_views\(\)/, [{ tables: 0, views: 1 }]],
@@ -269,15 +400,44 @@ describe("DuckLake stats from the catalog (stubbed)", () => {
          status: "unsupported",
          reason: "Stats are not read for a view",
       });
-      expect(sent.some((s) => s.includes("WITH tbl AS"))).toBe(false);
+      expect(sent.some((s) => s.includes("uncounted_files"))).toBe(false);
+   });
+
+   it("reads the catalog for a connection recorded as DuckLake when the caller names no type", async () => {
+      const { connection, sent } = stubLake([...located(), files(), ...REST]);
+      recordConnectionType(connection as object, "ducklake", {
+         config: {
+            type: "ducklake",
+            ducklakeConnection: { catalog: { metadataSchema: "meta" } },
+         },
+      });
+      expect(
+         await readTableStats({ connection, tablePath: "main.t" }),
+      ).toMatchObject({
+         status: "answered",
+         method: "catalog",
+         rowCount: 1000,
+      });
+      expect(sent.some((s) => /count\(\*\) AS n FROM/.test(s))).toBe(false);
+      // The recorded configuration's metadata schema is read.
+      expect(
+         sent.some((s) => s.includes('"__ducklake_metadata_lake"."meta"')),
+      ).toBe(true);
+   });
+
+   it("names an inlined row's snapshot columns as the catalog's format does", () => {
+      expect(inlinedSnapshotColumns("1.0").end).toBe("end_snapshot");
+      expect(inlinedSnapshotColumns("0.3").begin).toBe("begin_snapshot");
+      expect(inlinedSnapshotColumns("1.1")).toEqual({
+         begin: "_ducklake_begin_snapshot",
+         end: "_ducklake_end_snapshot",
+      });
+      expect(inlinedSnapshotColumns("2.0").end).toBe("_ducklake_end_snapshot");
+      expect(inlinedSnapshotColumns(null).end).toBe("end_snapshot");
    });
 
    it("is read whether or not the caller declines a count, since it never counts", async () => {
-      const { connection } = stubLake([
-         ...LOCATED,
-         files(),
-         [/ducklake_inlined_data_tables/, []],
-      ]);
+      const { connection } = stubLake([...located(), files(), ...REST]);
       expect(
          await readTableStats({
             connection,
@@ -322,6 +482,24 @@ describe("DuckLake stats from a real catalog", () => {
       rmSync(root, { recursive: true, force: true });
    });
 
+   /**
+    * The time of the latest snapshot the catalog's change log records for
+    * `table`: any change naming its id, or its creation. Read here, as a
+    * check; the stats read never reads the change log.
+    */
+   async function loggedLastChange(table: string): Promise<string> {
+      const meta = '"__ducklake_metadata_lake"';
+      const result = await duckdb.runSQL(
+         `WITH t AS (SELECT table_id FROM ${meta}.ducklake_table WHERE table_name = '${table}' AND end_snapshot IS NULL) ` +
+            `SELECT s.snapshot_time AS at FROM ${meta}.ducklake_snapshot s WHERE s.snapshot_id = (SELECT max(id) FROM (` +
+            `SELECT snapshot_id AS id FROM ${meta}.ducklake_snapshot_changes ` +
+            `WHERE regexp_matches(changes_made, '(^|,)[a-z_]+:' || CAST((SELECT table_id FROM t) AS VARCHAR) || '(,|$)') ` +
+            `UNION ALL SELECT min(begin_snapshot) FROM ${meta}.ducklake_table WHERE table_id = (SELECT table_id FROM t)))`,
+      );
+      const at = (result.rows[0] as { at: unknown }).at;
+      return new Date(at instanceof Date ? at : String(at)).toISOString();
+   }
+
    /** The stats answer and the table's own count, side by side. */
    async function both(table: string) {
       sent.length = 0;
@@ -338,10 +516,11 @@ describe("DuckLake stats from a real catalog", () => {
          stats,
          count: Number((counted.rows[0] as { n: unknown }).n),
          scanned,
+         logged: await loggedLastChange(table),
       };
    }
 
-   it("matches count(*) through inserts, deletes of every kind, a flush and a rewrite, without scanning the table", async () => {
+   it("matches count(*) and the change log through inserts, deletes of every kind, a flush and a rewrite, without scanning the table", async () => {
       const steps = [
          "CREATE TABLE lake.main.t AS SELECT range AS i FROM range(1000)",
          // A delete file.
@@ -351,26 +530,31 @@ describe("DuckLake stats from a real catalog", () => {
          // Inlined rows, one then deleted while still inlined.
          "INSERT INTO lake.main.t VALUES (5000), (5001)",
          "DELETE FROM lake.main.t WHERE i = 5000",
-         // A second delete file of the same data file replaces the first.
+         // A second delete file of the same data file replaces the first,
+         // keeping the first one's begin snapshot.
          "DELETE FROM lake.main.t WHERE i BETWEEN 100 AND 199",
+         "DELETE FROM lake.main.t WHERE i BETWEEN 200 AND 209",
          "CALL ducklake_flush_inlined_data('lake')",
          "UPDATE lake.main.t SET i = i + 1 WHERE i < 300",
          "CALL ducklake_rewrite_data_files('lake', 't', delete_threshold => 0)",
+         // Another table's change moves nothing of this one's.
+         "CREATE TABLE lake.main.other AS SELECT range AS i FROM range(50)",
       ];
       for (const step of steps) {
          await duckdb.runSQL(step);
-         const { stats, count, scanned } = await both("t");
+         const { stats, count, scanned, logged } = await both("t");
          expect(stats, step).toMatchObject({
             status: "answered",
             method: "catalog",
             rowCount: count,
+            lastModified: logged,
          });
          expect(stats, step).not.toHaveProperty("rowCountBand");
          expect(typeof stats.bytes, step).toBe("number");
-         expect(typeof stats.lastModified, step).toBe("string");
-         // Only DuckDB's own catalog and the lake's metadata catalog are read.
          for (const sql of scanned) {
+            // Only DuckDB's own catalog and the lake's metadata catalog are read.
             expect(sql, step).not.toMatch(/FROM\s+"?lake"?\s*\.\s*"?main/i);
+            expect(sql, step).not.toContain("ducklake_snapshot_changes");
          }
       }
    });
@@ -385,12 +569,16 @@ describe("DuckLake stats from a real catalog", () => {
          status: "answered",
          rowCount: 3,
          bytes: 0,
+         lastModified: small.logged,
       });
       expect(small.count).toBe(3);
       await duckdb.runSQL("CREATE TABLE lake.main.empty (i INTEGER)");
       const empty = await both("empty");
-      expect(empty.stats).toMatchObject({ status: "answered", rowCount: 0 });
-      expect(typeof empty.stats.lastModified).toBe("string");
+      expect(empty.stats).toMatchObject({
+         status: "answered",
+         rowCount: 0,
+         lastModified: empty.logged,
+      });
    });
 
    it("answers a view unsupported", async () => {

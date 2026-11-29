@@ -846,7 +846,9 @@ paths:
         row count is counted, and that answer writes an access record with
         `decision: "ungated"`. A DuckLake connection reads its catalog's
         metadata tables and never counts: `method` `catalog`, no access
-        record, no query slot. Metadata only: no field holds a row value. Answered for
+        record. Every stats read holds a query slot while it runs, a DuckLake
+        one included, since it loads the catalog's shared metadata database.
+        Metadata only: no field holds a row value. Answered for
         Postgres, BigQuery, DuckDB, MotherDuck, DuckLake and Snowflake
         connections; any other answers `status` `unsupported`. A `publisher`
         proxy connection forwards the request and relays the answer with
@@ -1348,7 +1350,9 @@ paths:
         row count is counted, and that answer writes an access record with
         `decision: "ungated"`. A DuckLake connection reads its catalog's
         metadata tables and never counts: `method` `catalog`, no access
-        record, no query slot. Metadata only: no field holds a row value. Answered for
+        record. Every stats read holds a query slot while it runs, a DuckLake
+        one included, since it loads the catalog's shared metadata database.
+        Metadata only: no field holds a row value. Answered for
         Postgres, BigQuery, DuckDB, MotherDuck, DuckLake and Snowflake
         connections; any other answers `status` `unsupported`. A `publisher`
         proxy connection forwards the request and relays the answer with

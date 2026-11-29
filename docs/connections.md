@@ -436,16 +436,20 @@ and MotherDuck, whose catalogs keep no exact row count, the answer counts the
 table and writes an access record with `decision: "ungated"`, as raw SQL does.
 
 A DuckLake connection never counts the table. It reads its catalog's metadata
-tables, so the answer takes no query slot and writes no access record. The row
-count is exact wherever the catalog accounts for every delete: the live data
+tables, so the answer writes no access record; it still holds a query slot, since
+it loads the metadata database every reader and writer of the lake shares. Each
+read names the table by its id, and on a Postgres catalog runs in Postgres whole,
+so only the totals cross. The row count is exact wherever the catalog accounts for every delete: the live data
 files' `record_count`, less their live delete files' `delete_count`, plus the
 live rows the catalog holds inlined, less its inlined deletes. (DuckLake's own
 `ducklake_table_stats.record_count` counts rows written, which no delete
-lowers, so it is not used.) A delete file with no `delete_count` makes it an
-estimate with a `rowCountBand`. A catalog that cannot give the rows answers
-`unsupported`. `bytes` are the live data and delete files' sizes, and
-`lastModified` is the latest snapshot that inserted into or deleted from the
-table, or its creation.
+lowers, so it is not used.) A delete file with no `delete_count`, or an
+inlined-delete table that does not read, makes it an estimate with a
+`rowCountBand`. A catalog that cannot give the rows answers `unsupported`.
+`bytes` are the live data and delete files' sizes, and `lastModified` is the
+latest snapshot that wrote or retired any of the table's files or inlined rows,
+or created it: every row change, and also a compaction or a flush of inlined
+rows.
 
 | Connection                   | Collations                                                                                          | Stats                                                                                                                                    |
 | ---------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |

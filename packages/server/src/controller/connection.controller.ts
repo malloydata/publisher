@@ -72,7 +72,6 @@ import {
    readColumnCollations,
    readTableStats,
    statsCountRows,
-   statsReadDuckLakeCatalog,
 } from "../service/materialization";
 import type { ForwardedCollations } from "../service/dialects/types";
 import {
@@ -513,7 +512,7 @@ export interface TableMetadataOptions {
    signal?: AbortSignal;
    /**
     * Takes the query slot a stats read holds while it runs (the REST route's
-    * pool), throwing at the cap; a DuckLake catalog read takes none.
+    * pool), throwing at the cap.
     */
    admit?: () => QuerySlotHandle;
 }
@@ -1135,7 +1134,7 @@ export class ConnectionController {
     * Never a row; on a connection whose stats count (DuckDB), the count reads
     * the table, so that answer writes an access record, `ungated` as raw
     * SQL's does. A DuckLake connection reads only its catalog's metadata
-    * tables: no slot, no access record.
+    * tables, so it writes no access record; it holds a slot like the rest.
     */
    public async getTableStats(
       environmentName: string,
@@ -1155,11 +1154,10 @@ export class ConnectionController {
          environment,
          connectionName,
       );
-      // Held from here, as the route's gate held it; a DuckLake catalog read
-      // runs no query, so it takes none.
-      const slot = statsReadDuckLakeCatalog(connection.type)
-         ? undefined
-         : options.admit?.();
+      // Held from here, once the connection is known, for every connection:
+      // a DuckLake catalog read runs no query on the lake, but it loads the
+      // metadata database every reader and writer of the lake shares.
+      const slot = options.admit?.();
       try {
          const forwarded = await withDatabaseAccessClassified(() =>
             forwardedTableStats(connection, schemaName, tablePath),

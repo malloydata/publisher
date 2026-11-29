@@ -236,7 +236,7 @@ describe("ConnectionController metadata operations", () => {
       expect(release.calledAfter(admit)).toBe(true);
    });
 
-   it("answers a DuckLake table from its catalog: no slot, no access record, no count", async () => {
+   it("answers a DuckLake table from its catalog: a slot, no access record, no count", async () => {
       const root = mkdtempSync(join(tmpdir(), "ccm-lake-"));
       const lake = new DuckDBConnection("lake", join(root, "primary.duckdb"));
       try {
@@ -266,7 +266,8 @@ describe("ConnectionController metadata operations", () => {
             { name: "lake", type: "ducklake", ducklakeConnection: {} },
             recording,
          );
-         const admit = sinon.stub().throws(new Error("no slot to give"));
+         const release = sinon.spy();
+         const admit = sinon.stub().returns({ release });
          const stats = await controller.getTableStats(
             "e",
             "lake",
@@ -281,7 +282,9 @@ describe("ConnectionController metadata operations", () => {
             method: "catalog",
             rowCount: 25,
          });
-         expect(admit.called).toBe(false);
+         // It loads the shared metadata database, so it holds a slot.
+         expect(admit.calledOnce).toBe(true);
+         expect(release.calledOnce).toBe(true);
          expect(records).toHaveLength(0);
          expect(sent.length).toBeGreaterThan(0);
          for (const sql of sent) {
@@ -515,6 +518,8 @@ describe.skipIf(!PG_URL)(
          await w.run(
             "CREATE TABLE c.main.orders AS SELECT i AS id FROM range(1, 41) t(i)",
          );
+         // A delete file, which the catalog read subtracts.
+         await w.run("DELETE FROM c.main.orders WHERE id <= 5");
          await w.run("CREATE SCHEMA c.materialized");
          await w.run(
             "CREATE TABLE c.materialized.gated AS SELECT i AS secret_col FROM range(1713) t(i)",
@@ -567,10 +572,11 @@ describe.skipIf(!PG_URL)(
             await controller.getTableStats("e", "lake", "main", "orders"),
          ).toMatchObject({
             status: "answered",
-            // Read from the Postgres catalog's metadata schema, past the
-            // locked instance's gate, never counted.
+            // Read from the Postgres catalog's metadata schema, in Postgres
+            // (postgres_query), past the locked instance's gate, never
+            // counted.
             method: "catalog",
-            rowCount: 40,
+            rowCount: 35,
          });
       });
 

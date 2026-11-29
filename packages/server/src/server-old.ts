@@ -269,7 +269,7 @@ export function registerLegacyRoutes(
                {
                   identity: accessIdentityOf(req.headers),
                   signal: disconnectSignal(res),
-                  // Held for the read, but not for a DuckLake catalog read.
+                  // Held for the read, from the shared pool.
                   admit: () =>
                      querySlots.tryAcquire(req.route?.path ?? req.path),
                },

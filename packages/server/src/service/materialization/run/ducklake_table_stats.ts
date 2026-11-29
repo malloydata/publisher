@@ -5,7 +5,9 @@
  * A DuckLake table's stats, read from its catalog's metadata tables and
  * never from its data files: the stats route's DuckLake answer
  * (`table_metadata_read.ts`). Nothing here scans the table, so the answer
- * takes no query slot and writes no access record.
+ * writes no access record. It still holds a query slot, as every stats read
+ * does: it loads the metadata database every reader and writer of the lake
+ * shares.
  *
  * The row count is the table's live rows, exact where the catalog accounts
  * for every delete:
@@ -35,21 +37,38 @@
  * of the table.
  *
  * Bytes are the live data and delete files' sizes (what `ducklake_table_info`
- * sums); inlined rows have no file. The last modification is the time of the
- * latest snapshot whose changes inserted into or deleted from the table, or
- * of its creation, as `ducklake_snapshot_changes` records them; a compaction
- * or a flush of inlined rows moves rows without changing them.
+ * sums); inlined rows have no file. The last modification is the latest
+ * snapshot that wrote or retired any of the table's storage, or created it:
+ * the begin and end snapshots of its data files, delete files and inlined
+ * rows, the begin snapshots of its inlined deletes, and the snapshot that
+ * wrote its newest file (by file id: DuckLake draws data and delete file ids
+ * from one counter that each snapshot records as `next_file_id`, and a delete
+ * that rewrites a data file's delete file keeps the first delete's
+ * `begin_snapshot` but takes a new id). So every row change moves it, and so
+ * does a rewrite of the table's storage that changes no row: a compaction,
+ * and a flush of inlined rows into files.
+ *
+ * Every read names the table by its id as a constant, so a Postgres catalog
+ * gets it as a filter. On a Postgres catalog each statement runs in Postgres
+ * whole (`postgres_query` on the metadata catalog DuckLake attached), since
+ * DuckDB's scan pushes a comparison to Postgres but not `IS NULL`, nor a
+ * subquery's value: only the aggregates cross. Nothing reads
+ * `ducklake_snapshot_changes`, which holds every change of every table.
  *
  * Written against catalog format 1.0, the one the pinned engine's `ducklake`
  * extension writes (DuckDB 1.5.5, extension d8a1881e) and the range
  * `ducklake_version.ts` admits, and checked against 1.1, which only renames
- * an inlined row's snapshot columns (`end_snapshot` to
- * `_ducklake_end_snapshot`): the catalog's recorded format picks the name.
+ * an inlined row's snapshot columns (`begin_snapshot`, `end_snapshot` to
+ * `_ducklake_begin_snapshot`, `_ducklake_end_snapshot`): the catalog's
+ * recorded format picks the names.
  */
 
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
-import { metadataCatalogRef } from "../../dialects/ducklake_catalog";
+import {
+   METADATA_CATALOG_PREFIX,
+   metadataCatalogRef,
+} from "../../dialects/ducklake_catalog";
 import { escapeSQL } from "../../duckdb_session_setup";
 import { quoteIdentifier } from "../../quoting";
 import {
@@ -65,16 +84,10 @@ export type CatalogRows = (sql: string) => Promise<Record<string, unknown>[]>;
 /** A DuckLake answer: the numbers, or why the catalog cannot give them. */
 export type DuckLakeStats = StatsNumbers | { unsupported: string };
 
-/** The table `parts` names, in a DuckLake catalog the connection attached. */
-interface LakeTable {
-   catalog: string;
-   schema: string;
-   table: string;
-}
-
 /**
  * Where the table `parts` names lives, when it is in a DuckLake catalog the
- * session attached (as DuckDB resolves the name), from DuckDB's own catalog.
+ * session attached (as DuckDB resolves the name), from DuckDB's own catalog,
+ * with the kind of database that catalog keeps its metadata in.
  */
 export function lakeTableSql(parts: readonly string[]): string {
    return (
@@ -84,99 +97,201 @@ export function lakeTableSql(parts: readonly string[]): string {
    );
 }
 
-/** The change kinds of `ducklake_snapshot_changes` that change a table's rows. */
-const ROW_CHANGES =
-   "inserted_into_table|deleted_from_table|inlined_insert|inlined_delete";
+/** The kind of database DuckLake catalog `catalog` keeps its metadata in. */
+export function catalogTypeSql(catalog: string): string {
+   return `SELECT catalog_type FROM ducklake_settings('${escapeSQL(catalog)}')`;
+}
 
 /**
- * One row of what the metadata tables `meta` record of `lake`'s live files:
- * its table id, the files' rows, the deletes of them, the files' bytes, and
- * its last row change's time.
+ * How statements reach one catalog's metadata tables: `ref` names a table,
+ * `run` runs a statement written in the SQL both engines read. On a
+ * Postgres catalog it runs in Postgres whole; on any other, in DuckDB over
+ * the attached metadata catalog.
  */
-export function lakeFilesSql(meta: string, lake: LakeTable): string {
-   const lit = (v: string) => `'${escapeSQL(v)}'`;
+export interface MetadataReader {
+   ref(table: string): string;
+   run(sql: string): Promise<Record<string, unknown>[]>;
+}
+
+/**
+ * The reader of DuckLake catalog `catalog`'s metadata tables, kept in
+ * `metadataSchema` when the connection configures one. That schema is the
+ * connection's own lake's: another lake attached on the connection with a
+ * different metadata schema fails to read, and answers unsupported.
+ */
+export function metadataReader(
+   rows: CatalogRows,
+   catalog: string,
+   catalogType: string,
+   metadataSchema: string | undefined,
+): MetadataReader {
+   if (catalogType === "postgres") {
+      const database = `${METADATA_CATALOG_PREFIX}${catalog}`;
+      return {
+         ref: (table) =>
+            metadataSchema
+               ? `${quoteIdentifier(metadataSchema, "postgres")}.${quoteIdentifier(table, "postgres")}`
+               : quoteIdentifier(table, "postgres"),
+         run: (sql) =>
+            rows(
+               `SELECT * FROM postgres_query('${escapeSQL(database)}', '${escapeSQL(sql)}')`,
+            ),
+      };
+   }
+   const meta = metadataCatalogRef(catalog, metadataSchema);
+   return {
+      ref: (table) => `${meta}.${quoteIdentifier(table, "duckdb")}`,
+      run: rows,
+   };
+}
+
+/** A string literal both engines read. */
+function lit(value: string): string {
+   return `'${value.replace(/'/g, "''")}'`;
+}
+
+/**
+ * The live table `schema`.`table`'s id, its creation snapshot, and the
+ * catalog's format.
+ */
+export function tableIdSql(
+   m: MetadataReader,
+   schema: string,
+   table: string,
+): string {
    return (
-      "WITH tbl AS (" +
-      `SELECT t.table_id FROM ${meta}.ducklake_table t JOIN ${meta}.ducklake_schema s ON s.schema_id = t.schema_id ` +
-      `WHERE s.schema_name = ${lit(lake.schema)} AND t.table_name = ${lit(lake.table)} ` +
-      "AND s.end_snapshot IS NULL AND t.end_snapshot IS NULL), " +
-      "live AS (" +
-      `SELECT data_file_id, record_count, file_size_bytes FROM ${meta}.ducklake_data_file ` +
-      "WHERE table_id = (SELECT table_id FROM tbl) AND end_snapshot IS NULL), " +
-      "dels AS (" +
-      `SELECT d.delete_count, d.file_size_bytes, l.record_count AS file_rows FROM ${meta}.ducklake_delete_file d ` +
-      "JOIN live l ON l.data_file_id = d.data_file_id WHERE d.end_snapshot IS NULL) " +
-      "SELECT (SELECT table_id FROM tbl) AS table_id, " +
-      "(SELECT count(*) FROM live WHERE record_count IS NULL) AS uncounted_files, " +
-      "(SELECT coalesce(sum(record_count), 0) FROM live) AS file_rows, " +
-      "(SELECT coalesce(sum(delete_count), 0) FROM dels) AS deleted, " +
-      "(SELECT coalesce(sum(file_rows), 0) FROM dels WHERE delete_count IS NULL) AS unknown_deletes_bound, " +
-      "(SELECT coalesce(sum(file_size_bytes), 0) FROM live) + (SELECT coalesce(sum(file_size_bytes), 0) FROM dels) AS bytes, " +
-      `(SELECT value FROM ${meta}.ducklake_metadata WHERE key = 'version' AND scope IS NULL) AS format, ` +
-      `(SELECT max(snapshot_time) FROM ${meta}.ducklake_snapshot WHERE snapshot_id = (` +
-      "SELECT max(id) FROM (" +
-      `SELECT snapshot_id AS id FROM ${meta}.ducklake_snapshot_changes ` +
-      `WHERE regexp_matches(changes_made, '(^|,)(${ROW_CHANGES}):' || CAST((SELECT table_id FROM tbl) AS VARCHAR) || '(,|$)') ` +
-      `UNION ALL SELECT min(begin_snapshot) FROM ${meta}.ducklake_table WHERE table_id = (SELECT table_id FROM tbl)` +
-      "))) AS last_modified"
+      "SELECT t.table_id, " +
+      `(SELECT min(c.begin_snapshot) FROM ${m.ref("ducklake_table")} c WHERE c.table_id = t.table_id) AS created, ` +
+      `(SELECT value FROM ${m.ref("ducklake_metadata")} WHERE key = 'version' AND scope IS NULL) AS format ` +
+      `FROM ${m.ref("ducklake_table")} t JOIN ${m.ref("ducklake_schema")} s ON s.schema_id = t.schema_id ` +
+      `WHERE s.schema_name = ${lit(schema)} AND t.table_name = ${lit(table)} ` +
+      "AND s.end_snapshot IS NULL AND t.end_snapshot IS NULL"
    );
 }
 
-/** The inlined-data tables `meta` names for table `tableId`. */
-export function inlinedTablesSql(meta: string, tableId: number): string {
-   return `SELECT table_name FROM ${meta}.ducklake_inlined_data_tables WHERE table_id = ${tableId}`;
+/**
+ * One row of what table `id`'s files record: the live data files' rows and
+ * bytes (and how many record no rows), their live delete files' deletes and
+ * bytes (and the rows of the files whose deletes are not counted), the
+ * latest snapshot any of its files began or ended in, and its newest file id
+ * with the snapshot that file began in.
+ */
+export function filesSql(m: MetadataReader, id: number): string {
+   const df = m.ref("ducklake_data_file");
+   const del = m.ref("ducklake_delete_file");
+   const live = `table_id = ${id} AND end_snapshot IS NULL`;
+   const liveDels =
+      `FROM ${del} d JOIN ${df} f ON f.data_file_id = d.data_file_id ` +
+      `WHERE d.table_id = ${id} AND f.table_id = ${id} AND d.end_snapshot IS NULL AND f.end_snapshot IS NULL`;
+   const snap = (t: string) =>
+      `(SELECT max(greatest(begin_snapshot, coalesce(end_snapshot, begin_snapshot))) FROM ${t} WHERE table_id = ${id})`;
+   const newest =
+      `(SELECT data_file_id AS id, begin_snapshot FROM ${df} WHERE table_id = ${id} ` +
+      `UNION ALL SELECT delete_file_id, begin_snapshot FROM ${del} WHERE table_id = ${id}) n`;
+   return (
+      "SELECT " +
+      `(SELECT count(*) FROM ${df} WHERE ${live} AND record_count IS NULL) AS uncounted_files, ` +
+      `(SELECT coalesce(sum(record_count), 0) FROM ${df} WHERE ${live}) AS file_rows, ` +
+      `(SELECT coalesce(sum(file_size_bytes), 0) FROM ${df} WHERE ${live}) AS data_bytes, ` +
+      `(SELECT coalesce(sum(d.delete_count), 0) ${liveDels}) AS deleted, ` +
+      `(SELECT coalesce(sum(f.record_count), 0) ${liveDels} AND d.delete_count IS NULL) AS unknown_deletes_bound, ` +
+      `(SELECT coalesce(sum(d.file_size_bytes), 0) ${liveDels}) AS delete_bytes, ` +
+      `greatest(${snap(df)}, ${snap(del)}) AS files_snapshot, ` +
+      `(SELECT max(id) FROM ${newest}) AS newest_file, ` +
+      `(SELECT begin_snapshot FROM ${newest} ORDER BY id DESC LIMIT 1) AS newest_file_begin`
+   );
+}
+
+/** The inlined-data tables of table `id`. */
+export function inlinedTablesSql(m: MetadataReader, id: number): string {
+   return `SELECT table_name FROM ${m.ref("ducklake_inlined_data_tables")} WHERE table_id = ${id}`;
 }
 
 /**
- * The column an inlined row's end snapshot is in, by the catalog's format:
- * 1.1 prefixed it (`_ducklake_end_snapshot`) so it cannot meet a column of
- * the table's own.
+ * An inlined row's snapshot columns, by the catalog's format: 1.1 prefixed
+ * them (`_ducklake_begin_snapshot`) so they cannot meet a column of the
+ * table's own.
  */
-export function inlinedEndColumn(format: unknown): string {
+export function inlinedSnapshotColumns(format: unknown): {
+   begin: string;
+   end: string;
+} {
    const [major, minor] = String(format ?? "")
       .split(".")
       .map(Number);
    return major > 1 || (major === 1 && minor >= 1)
-      ? "_ducklake_end_snapshot"
-      : "end_snapshot";
+      ? { begin: "_ducklake_begin_snapshot", end: "_ducklake_end_snapshot" }
+      : { begin: "begin_snapshot", end: "end_snapshot" };
 }
 
-/** The live rows of the inlined-data tables `tables`, one sum. */
+/** The live rows of the inlined-data tables `tables`, and their latest snapshot. */
 export function inlinedRowsSql(
-   meta: string,
+   m: MetadataReader,
    tables: readonly string[],
-   endColumn: string,
+   format: unknown,
 ): string {
+   const { begin, end } = inlinedSnapshotColumns(format);
+   const b = `"${begin}"`;
+   const e = `"${end}"`;
    return (
-      "SELECT coalesce(sum(n), 0) AS n FROM (" +
+      "SELECT coalesce(sum(n), 0) AS n, max(s) AS s FROM (" +
       tables
          .map(
             (t) =>
-               `SELECT count(*) AS n FROM ${meta}.${quoteIdentifier(t, "duckdb")} WHERE ${quoteIdentifier(endColumn, "duckdb")} IS NULL`,
+               `SELECT sum(CASE WHEN ${e} IS NULL THEN 1 ELSE 0 END) AS n, ` +
+               `max(greatest(${b}, coalesce(${e}, ${b}))) AS s FROM ${m.ref(t)}`,
          )
          .join(" UNION ALL ") +
-      ")"
+      ") x"
    );
 }
 
-/** The inlined deletes of rows of table `tableId`'s live data files. */
-export function inlinedDeletesSql(meta: string, tableId: number): string {
+/** The inlined-delete table of table `id`. */
+function inlinedDeleteTable(id: number): string {
+   return `ducklake_inlined_delete_${id}`;
+}
+
+/** The inlined deletes of rows of table `id`'s live data files, and their latest snapshot. */
+export function inlinedDeletesSql(m: MetadataReader, id: number): string {
    return (
-      `SELECT count(*) AS n FROM ${meta}.${quoteIdentifier(`ducklake_inlined_delete_${tableId}`, "duckdb")} ` +
-      `WHERE file_id IN (SELECT data_file_id FROM ${meta}.ducklake_data_file WHERE table_id = ${tableId} AND end_snapshot IS NULL)`
+      `SELECT count(*) AS n, max(begin_snapshot) AS s FROM ${m.ref(inlinedDeleteTable(id))} ` +
+      `WHERE file_id IN (SELECT data_file_id FROM ${m.ref("ducklake_data_file")} WHERE table_id = ${id} AND end_snapshot IS NULL)`
    );
 }
 
-/** Whether `error` is a catalog's "no such table". */
-function noSuchTable(error: unknown): boolean {
-   return /does not exist/i.test(
-      error instanceof Error ? error.message : String(error),
-   );
+/**
+ * The time of snapshot `latest`, or of the snapshot that wrote file
+ * `newestFile` when that one is later: the first snapshot, from the one the
+ * file began in, whose `next_file_id` is past it.
+ */
+export function lastModifiedSql(
+   m: MetadataReader,
+   latest: number,
+   newestFile: { id: number; begin: number } | undefined,
+): string {
+   const snapshots = m.ref("ducklake_snapshot");
+   const writer = newestFile
+      ? `coalesce((SELECT snapshot_id FROM ${snapshots} WHERE snapshot_id >= ${newestFile.begin} ` +
+        `AND next_file_id > ${newestFile.id} ORDER BY snapshot_id LIMIT 1), ${latest})`
+      : `${latest}`;
+   return `SELECT snapshot_time FROM ${snapshots} WHERE snapshot_id = greatest(${latest}, ${writer})`;
+}
+
+/** Whether `error` is the catalog's "no such table" for `table`. */
+function noSuchTable(error: unknown, table: string): boolean {
+   const message = error instanceof Error ? error.message : String(error);
+   return /does not exist/i.test(message) && message.includes(table);
 }
 
 /** A number the catalog's read gave, 0 when it gave none. */
 function count(row: Record<string, unknown> | undefined, key: string): number {
    return catalogNumber(row?.[key]) ?? 0;
+}
+
+/** A safe integer the catalog's read gave, or undefined. */
+function integer(value: unknown): number | undefined {
+   const n = catalogNumber(value);
+   return n !== null && Number.isSafeInteger(n) ? n : undefined;
 }
 
 /**
@@ -194,12 +309,7 @@ export async function readDuckLakeTableStats(
    if (more.length > 0) {
       return { unsupported: "The table name matches more than one table" };
    }
-   const lake: LakeTable = {
-      catalog: String(located.database_name),
-      schema: String(located.schema_name),
-      table: String(located.table_name),
-   };
-   const meta = metadataCatalogRef(lake.catalog, metadataSchema);
+   const catalog = String(located.database_name);
    const unread = (what: string, error: unknown) => {
       logger.warn("DuckLake catalog stats did not read", {
          read: what,
@@ -207,15 +317,31 @@ export async function readDuckLakeTableStats(
       });
       return { unsupported: "The DuckLake catalog's metadata did not read" };
    };
+   let m: MetadataReader;
+   let table: Record<string, unknown> | undefined;
+   try {
+      const [settings] = await rows(catalogTypeSql(catalog));
+      m = metadataReader(
+         rows,
+         catalog,
+         String(settings?.catalog_type ?? ""),
+         metadataSchema,
+      );
+      [table] = await m.run(
+         tableIdSql(m, String(located.schema_name), String(located.table_name)),
+      );
+   } catch (error) {
+      return unread("table", error);
+   }
+   const id = integer(table?.table_id);
+   if (id === undefined) {
+      return { unsupported: "The DuckLake catalog does not list this table" };
+   }
    let files: Record<string, unknown> | undefined;
    try {
-      [files] = await rows(lakeFilesSql(meta, lake));
+      [files] = await m.run(filesSql(m, id));
    } catch (error) {
       return unread("files", error);
-   }
-   const tableId = catalogNumber(files?.table_id);
-   if (tableId === null || !Number.isSafeInteger(tableId)) {
-      return { unsupported: "The DuckLake catalog does not list this table" };
    }
    if (count(files, "uncounted_files") > 0) {
       return {
@@ -223,20 +349,19 @@ export async function readDuckLakeTableStats(
             "The DuckLake catalog does not record the row count of every data file",
       };
    }
+   let latest = Math.max(
+      integer(table?.created) ?? 0,
+      integer(files?.files_snapshot) ?? 0,
+   );
    let inlined = 0;
    try {
-      const tables = (await rows(inlinedTablesSql(meta, tableId))).map((r) =>
+      const tables = (await m.run(inlinedTablesSql(m, id))).map((r) =>
          String(r.table_name),
       );
       if (tables.length > 0) {
-         inlined = count(
-            (
-               await rows(
-                  inlinedRowsSql(meta, tables, inlinedEndColumn(files?.format)),
-               )
-            )[0],
-            "n",
-         );
+         const [row] = await m.run(inlinedRowsSql(m, tables, table?.format));
+         inlined = count(row, "n");
+         latest = Math.max(latest, integer(row?.s) ?? 0);
       }
    } catch (error) {
       return unread("inlined rows", error);
@@ -247,17 +372,36 @@ export async function readDuckLakeTableStats(
    // What the deletes left unaccounted could remove.
    let unaccounted = count(files, "unknown_deletes_bound");
    try {
-      inlinedDeletes = count(
-         (await rows(inlinedDeletesSql(meta, tableId)))[0],
-         "n",
-      );
+      const [row] = await m.run(inlinedDeletesSql(m, id));
+      inlinedDeletes = count(row, "n");
+      latest = Math.max(latest, integer(row?.s) ?? 0);
    } catch (error) {
-      if (!noSuchTable(error)) {
+      if (!noSuchTable(error, inlinedDeleteTable(id))) {
          logger.warn("DuckLake inlined deletes did not read", {
             code: errorCodeOf(error),
          });
          unaccounted = fileRows - deleted;
       }
+   }
+   const newestId = integer(files?.newest_file);
+   const newestBegin = integer(files?.newest_file_begin);
+   let lastModified: string | null = null;
+   try {
+      const [row] = await m.run(
+         lastModifiedSql(
+            m,
+            latest,
+            newestId !== undefined && newestBegin !== undefined
+               ? { id: newestId, begin: newestBegin }
+               : undefined,
+         ),
+      );
+      lastModified = catalogInstant(row?.snapshot_time);
+   } catch (error) {
+      // The rows still answer; only when they last changed is unread.
+      logger.warn("DuckLake last modification did not read", {
+         code: errorCodeOf(error),
+      });
    }
    const rowCount = Math.max(0, fileRows - deleted + inlined - inlinedDeletes);
    return {
@@ -270,7 +414,7 @@ export async function readDuckLakeTableStats(
               },
            }
          : {}),
-      bytes: catalogNumber(files?.bytes),
-      lastModified: catalogInstant(files?.last_modified),
+      bytes: count(files, "data_bytes") + count(files, "delete_bytes"),
+      lastModified,
    };
 }

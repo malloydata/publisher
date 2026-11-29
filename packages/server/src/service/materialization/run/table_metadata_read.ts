@@ -41,7 +41,7 @@ import { errorCodeOf } from "../../../error_code";
 import { BadRequestError, TableNotFoundError } from "../../../errors";
 import { logger } from "../../../logger";
 import { bigqueryTableGet } from "../../bigquery_table_get";
-import { connectionTypeOf } from "../../connection_type";
+import { connectionConfigOf, connectionTypeOf } from "../../connection_type";
 import {
    refusedOnLockedInstance,
    runAsInternalStatement,
@@ -172,8 +172,8 @@ function readsPerDataset(dialect: string): boolean {
 
 /**
  * Whether a connection's stats read only its DuckLake catalog's metadata
- * (a `ducklake` connection), never the table: no query slot, no access
- * record, and never a count.
+ * (a `ducklake` connection), never the table: no access record, and never a
+ * count.
  */
 export function statsReadDuckLakeCatalog(connectionType?: string): boolean {
    return connectionType === "ducklake";
@@ -408,7 +408,13 @@ export async function readTableStats(
       return unsupported(request, dialectNotRead(request, "Table stats"));
    }
    const { parts } = resolvedTable(request);
-   if (statsReadDuckLakeCatalog(request.connectionType)) {
+   // The type recorded with the connection when the caller names none, so a
+   // DuckLake table is never counted for want of it.
+   if (
+      statsReadDuckLakeCatalog(
+         request.connectionType ?? connectionTypeOf(request.connection),
+      )
+   ) {
       return duckLakeStats(request, parts);
    }
    const read = tableStatsRead(dialect, parts);
@@ -486,7 +492,7 @@ async function duckLakeStats(
    const found = await readDuckLakeTableStats(
       (sql) => catalogRows(request.connection, sql, request.signal),
       parts,
-      request.ducklakeMetadataSchema,
+      request.ducklakeMetadataSchema ?? recordedMetadataSchema(request),
    );
    if (found === undefined) {
       return unsupported(
@@ -502,6 +508,16 @@ async function duckLakeStats(
       method: "catalog",
       ...found,
    };
+}
+
+/** The metadata schema recorded with a DuckLake connection's configuration. */
+function recordedMetadataSchema(
+   request: TableMetadataRequest,
+): string | undefined {
+   const config = connectionConfigOf(request.connection) as
+      | { ducklakeConnection?: { catalog?: { metadataSchema?: string } } }
+      | undefined;
+   return config?.ducklakeConnection?.catalog?.metadataSchema;
 }
 
 /** The `tables.get` types whose row counts are their own. */
