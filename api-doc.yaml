@@ -5730,10 +5730,13 @@ components:
             not hold, and reading no re-rooted base), `fields_not_carried`,
             `column_types`, `classification_not_kept`, `pair_join_not_found`,
             `pair_not_compiled`, `definition_not_parsed`, `compile_failed`,
-            `no_declaration`, `reroot_not_compiled`. `not_rerooted` alone when
-            no warning names one (also `servePathReason`'s value for that
-            case). Never empty. An open set: treat an unknown value as
-            `not_rerooted`.
+            `no_declaration`, `reroot_not_compiled`. With no warning naming
+            one, either `through_base` alone (a refinement left as written by
+            design, which reads the re-rooted source it refines by name, so
+            that source's table answers its queries and its own is unread) or
+            `not_rerooted` alone (no reason at all, a Publisher defect; also
+            `servePathReason`'s value for that case). Never empty. An open
+            set: treat an unknown value as `not_rerooted`.
     ViewServeVerdict:
       type: object
       required: [view, verdict]

@@ -1033,7 +1033,10 @@ interface CompiledServedCopy {
  * not read that table. Every model that holds it (its compiled model
  * declares or imports it, or a warning names it) and does not read it is
  * listed, with every `served-copy-not-served` reason it gives for the source
- * (its own, and its whole copy's), most actionable first. When no model
+ * (its own, and its whole copy's), most actionable first; with none, either
+ * `through_base` (a refinement left as written by design, read through a
+ * re-rooted base that does not share its table) or `not_rerooted` (no reason
+ * at all: a Publisher defect). When no model
  * holds it and none reads it, the declaring model is listed, `not_rerooted`.
  */
 function servedCopyOutcomeOf(
@@ -1065,7 +1068,14 @@ function servedCopyOutcomeOf(
       const reasons = byActionability([...own, ...whole].map((p) => p.reason));
       notServedIn.push({
          model: copy.modelPath,
-         reasons: reasons.length > 0 ? reasons : ["not_rerooted"],
+         // Left as written by design, reading a re-rooted base by name
+         // (`through_base`): its own table is unread, and that is no defect.
+         reasons:
+            reasons.length > 0
+               ? reasons
+               : copy.throughBase.has(sourceID)
+                 ? ["through_base"]
+                 : ["not_rerooted"],
       });
    }
    if (!serves && notServedIn.length === 0 && declaredIn !== undefined) {

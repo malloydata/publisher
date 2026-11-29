@@ -104,6 +104,27 @@ source: user_sessions is _recent extend {
 `;
 
 /**
+ * A refinement read through a re-rooted base, by design: `sessions_by_user`
+ * is left as written and reads `user_sessions`'s table by name.
+ */
+const THROUGH_BASE = `##! experimental.persistence
+${EVENTS}
+
+#@ persist name="user_sessions"
+source: user_sessions is events -> {
+  group_by: user_id, d
+  aggregate: n is count()
+} extend {
+  measure: total is n.sum()
+}
+
+#@ persist name="sessions_by_user"
+source: sessions_by_user is user_sessions extend {
+  measure: users is count(user_id)
+}
+`;
+
+/**
  * A refinement whose base the copy drops after the prep: `mid` reads a
  * filtering base, so it is refused at the first pass, and `dn`, decided at
  * the prep to read `mid`'s table by name, reads it as written instead.
@@ -141,6 +162,8 @@ const TABLES: Record<string, string> = {
    engaged_events:
       "SELECT 1 AS user_id, DATE '2024-01-01' AS d UNION ALL SELECT 2, DATE '2024-01-08'",
    user_sessions:
+      "SELECT 1 AS user_id, DATE '2024-01-01' AS d, 100::BIGINT AS n UNION ALL SELECT 2, DATE '2024-01-08', 100::BIGINT",
+   sessions_by_user:
       "SELECT 1 AS user_id, DATE '2024-01-01' AS d, 100::BIGINT AS n UNION ALL SELECT 2, DATE '2024-01-08', 100::BIGINT",
    mid: "SELECT 1 AS user_id, DATE '2024-01-01' AS d UNION ALL SELECT 2, DATE '2024-01-08'",
    dn: "SELECT 1 AS user_id, DATE '2024-01-01' AS d UNION ALL SELECT 2, DATE '2024-01-08'",
@@ -356,6 +379,24 @@ describe("a persist declared as a refinement of a named query", () => {
 });
 
 describe("a persisted refinement the served copy leaves as written", () => {
+   it("read through a re-rooted base, by design: `through_base`, not a defect", async () => {
+      const { pkg } = await publishAndBind(THROUGH_BASE);
+      expect(verdictOf(pkg, "user_sessions").verdict).toBe("serves");
+      const verdict = verdictOf(pkg, "sessions_by_user");
+      // Its model and the importer read it through the base alike.
+      expect(verdict.notServedIn?.map((n) => n.model)).toContain(MODEL_PATH);
+      for (const n of verdict.notServedIn ?? []) {
+         expect([n.model, n.reasons]).toEqual([n.model, ["through_base"]]);
+      }
+      expect(verdict.message).not.toContain("Publisher defect");
+      expect(verdict.message).toContain("by design");
+      expect(
+         servedCopyWarnings(pkg).filter(
+            (w) => w.subject === "sessions_by_user",
+         ),
+      ).toEqual([]);
+   }, 300_000);
+
    it("whose base a later pass dropped: says so, rather than nothing", async () => {
       const { pkg } = await publishAndBind(BASE_DROPPED);
       const reasonsOf = (name: string) =>

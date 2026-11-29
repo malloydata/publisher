@@ -162,8 +162,10 @@ export interface NotServedIn {
    model: string;
    /**
     * Every `served-copy-not-served` reason for the source in that model (on
-    * the source, or on the model's whole copy), most actionable first;
-    * `not_rerooted` alone when no warning names one.
+    * the source, or on the model's whole copy), most actionable first.
+    * With no warning naming one, `through_base` alone (a refinement left as
+    * written by design, read through the re-rooted source it refines) or
+    * `not_rerooted` alone (no reason at all: a Publisher defect).
     */
    reasons: string[];
 }
@@ -791,14 +793,16 @@ function boundVerdict(
               ...where,
            }
          : notServedAny();
-   // Every model leaving it says only `not_rerooted`: no warning exists to
-   // point at.
-   const unnamed =
-      copy !== undefined &&
-      copy.notServedIn.length > 0 &&
-      copy.notServedIn.every((n) =>
-         n.reasons.every((r) => r === "not_rerooted"),
-      );
+   // What the models leaving it say: reasons a warning names; `through_base`,
+   // a refinement left as written by design that reads its re-rooted base
+   // by name; or `not_rerooted`, no reason at all (a Publisher defect). Only
+   // the first has a warning to point at.
+   const given = (copy?.notServedIn ?? []).flatMap((n) => n.reasons);
+   const byDesign = given.includes("through_base");
+   const unexplained = given.includes("not_rerooted");
+   const warned =
+      given.length === 0 ||
+      given.some((r) => r !== "through_base" && r !== "not_rerooted");
    const notServedAny = (): ServeVerdict => ({
       ...live(
          "served_copy",
@@ -809,24 +813,43 @@ function boundVerdict(
                     .map((n) => `${n.model}: ${n.reasons.join(", ")}`)
                     .join("; ")})`
                : "") +
-            (unnamed
-               ? ". No model's served copy names a reason, so no " +
-                 "served-copy-not-served warning says why: a Publisher " +
-                 "defect, which the server log reports. A query on it may " +
-                 "still be answered from the table of a source it is built on."
-               : ". The served-copy-not-served warning on each model says why."),
-         unnamed
-            ? [
-                 "Report it: the served copy left this source as written for no named reason.",
-              ]
-            : origin === "materialize"
-              ? [
-                   "Fix what the served-copy-not-served warning names, if there is one.",
-                   "Or drop #(materialize) from it if a source it is built on already answers its queries.",
-                ]
-              : [
-                   "Fix what the served-copy-not-served warning names, if there is one.",
-                ],
+            "." +
+            (warned
+               ? " The served-copy-not-served warning on each model says why."
+               : "") +
+            (byDesign
+               ? " Where it is `through_base`, it is declared by refinement " +
+                 "and left as written by design: it reads the source it " +
+                 "refines by name, whose own table answers its queries."
+               : "") +
+            (unexplained
+               ? " Where it is `not_rerooted`, no model names a reason and " +
+                 "no warning says why: a Publisher defect, which the server " +
+                 "log reports. A query on it may still be answered from the " +
+                 "table of a source it is built on."
+               : ""),
+         [
+            ...(warned
+               ? [
+                    "Fix what the served-copy-not-served warning names, if there is one.",
+                 ]
+               : []),
+            ...(byDesign
+               ? [
+                    "To serve it from its own table, declare it as a query (`<base> -> { select: * } extend { … }`); or drop its persist, since the table of the source it refines already answers its queries.",
+                 ]
+               : []),
+            ...(unexplained
+               ? [
+                    "Report it: the served copy left this source as written for no named reason.",
+                 ]
+               : []),
+            ...(warned && origin === "materialize"
+               ? [
+                    "Or drop #(materialize) from it if a source it is built on already answers its queries.",
+                 ]
+               : []),
+         ],
       ),
       ...where,
    });
