@@ -12758,14 +12758,12 @@ components:
             table in place of its source, it reads the table's columns from
             the warehouse and compares each with this type (case and spacing
             aside). If a column was retyped or dropped since, or cannot be
-            read, a strict build is refused and any other build recomputes
-            the upstream from its definition. Without it nothing can be
-            checked: a strict build reads the table unchecked, with a warning
-            and a count
-            (`publisher_materialization_upstream_read_unchecked_total`), and
-            any other build
-            recomputes the upstream. Ignored for a `storage=` upstream: omit
-            it there. Optional and additive.
+            read, the build is refused; no build recomputes the upstream from
+            its definition. Without it nothing can be checked: the build
+            reads the table unchecked, with a warning and a count
+            (`publisher_materialization_upstream_read_unchecked_total`).
+            Ignored for a `storage=` upstream: omit it there. Optional and
+            additive.
           items:
             $ref: "#/components/schemas/Column"
         schema:

@@ -110,33 +110,33 @@ export class DatabaseTier
     * Drop the table, quoted as the build quoted it so what built also drops,
     * then the staging table a crash between its create and the swap can
     * leave, and the previous copy a crash between the swap's two renames
-    * can leave.
+    * can leave. The leftovers are dropped even when the table's own drop
+    * fails (another object, such as a view, holds its name), and that
+    * failure is thrown after them, as the storage tier does.
     */
    async drop(site: DatabaseSite, table: DroppedTable): Promise<void> {
       const { connection, runOptions } = site;
       const dialect = connection.dialectName;
-      await connection.runSQL(
-         `DROP TABLE IF EXISTS ${quoteTablePath(
-            table.physicalTableName,
-            dialect,
-         )}`,
-         runOptions,
-      );
-      if (table.leftoversOf === undefined) return;
-      await connection.runSQL(
-         `DROP TABLE IF EXISTS ${quoteTablePath(
+      const dropTable = (name: string) =>
+         connection.runSQL(
+            `DROP TABLE IF EXISTS ${quoteTablePath(name, dialect)}`,
+            runOptions,
+         );
+      let dropErr: unknown;
+      try {
+         await dropTable(table.physicalTableName);
+      } catch (err) {
+         dropErr = err;
+      }
+      if (table.leftoversOf !== undefined) {
+         await dropTable(
             `${table.physicalTableName}${stagingSuffix(table.leftoversOf)}`,
-            dialect,
-         )}`,
-         runOptions,
-      );
-      await connection.runSQL(
-         `DROP TABLE IF EXISTS ${quoteTablePath(
+         );
+         await dropTable(
             `${table.physicalTableName}${backupSuffix(table.leftoversOf)}`,
-            dialect,
-         )}`,
-         runOptions,
-      );
+         );
+      }
+      if (dropErr !== undefined) throw dropErr;
    }
 
    /** On the warehouse connection itself. */

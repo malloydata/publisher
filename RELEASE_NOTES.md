@@ -64,11 +64,11 @@ The enum values removed below have not been produced since 0.15 or earlier, so a
 
 **[breaking] The admin API's table copy is retired.** `PUT /catalogs/{catalogName}/schemas/{schemaName}/tables/{tableName}` (`put-table`, on the admin listener) takes an object source (`{uri, format, options}`) only. A table source, `source: {catalog, schema, table}`, which copied a table with its `partition=` spec, now answers `400 INVALID_REQUEST`. The error reason `SOURCE_NOT_FOUND`, which only the copy produced, is gone, and so is the `surface` value `copy` on the `statement_usage` log record and `publisher_statement_usage_total`. `GET …/tables/{tableName}` still reports an existing table's `partitionedBy`.
 
-**[change] Views that 0.13-era `name=` builds left behind are no longer dropped automatically.** Publisher used to drop or replace a view marked `malloy-publisher:name-view` when it rebuilt or reclaimed the table at that name. It now treats such a view like any other object holding the name: a `name=` build there is refused (`table-owned-elsewhere`) and its queries answer live, a version reclaim leaves the view in place, so the drop of the table it names fails and is logged as owed (on DuckDB and on Postgres alike), and a caller's `drop-materialized-table` of that name is refused. Drop such a view by hand once nothing reads it.
+**[change] Views that 0.13-era `name=` builds left behind are no longer dropped automatically.** Publisher used to drop or replace a view marked `malloy-publisher:name-view` when it rebuilt or reclaimed the table at that name. It now treats such a view like any other object holding the name: a `name=` build there is refused (`table-owned-elsewhere`) and its queries answer live, a version reclaim leaves the view in place, so the drop of the table it names fails and is logged as owed (on DuckDB and on Postgres alike; the table's staging and backup names are still dropped), and a caller's `drop-materialized-table` of that name is refused. Drop such a view by hand once nothing reads it.
 
 **When you upgrade:**
 
-- Rename the three metrics, and `leg="materialized"` to `leg="served"`, in dashboards and alerts.
+- Rename the two metrics, and change `leg="materialized"` to `leg="served"`, in dashboards and alerts.
 - Read `servePath` and `servePathReason` instead of `cutoverPath` and `cutoverReason`.
 - Drop any matching on the removed `SkipReason`, `OmittedSource.reason` and `RefusedSource.reason` values.
 - Load admin tables from objects; a table-to-table copy is no longer offered.

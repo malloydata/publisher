@@ -48,7 +48,7 @@ import {
    recordDropTables,
    recordEligibilityRefused,
    recordMaterializationRun,
-   recordStoredTypeFallback,
+   recordBuildColumnsLeftOut,
    recordManifestBind,
    recordSourceBound,
    recordServedCopyOutcome,
@@ -389,7 +389,7 @@ describe("materialization_metrics", () => {
    it("counts eligibility refusals and columns a build left out", async () => {
       recordEligibilityRefused("given");
       recordEligibilityRefused("free_parameter");
-      recordStoredTypeFallback("array");
+      recordBuildColumnsLeftOut("array");
 
       expect(
          await harness.collectCounter(
@@ -473,7 +473,7 @@ const EMISSIONS: Record<string, () => void> = {
    publisher_materialization_eligibility_refused_total: () =>
       recordEligibilityRefused("authorize"),
    publisher_storage_build_columns_left_out_total: () =>
-      recordStoredTypeFallback("unrecognized"),
+      recordBuildColumnsLeftOut("unrecognized"),
    publisher_storage_column_type_mismatch_total: () =>
       recordStoredColumnTypeMismatch("serve", "number"),
    publisher_storage_chained_build_total: () =>

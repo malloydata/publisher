@@ -907,7 +907,9 @@ export function recordEligibilityRefused(
  * specific to the storage tier). `array` = a collection/array type;
  * `unrecognized` = an unknown/nested/struct/enum/blob type.
  */
-export function recordStoredTypeFallback(kind: "array" | "unrecognized"): void {
+export function recordBuildColumnsLeftOut(
+   kind: "array" | "unrecognized",
+): void {
    buildColumnsLeftOutCounter().add(1, { kind });
 }
 

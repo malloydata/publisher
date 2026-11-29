@@ -39,7 +39,7 @@ import { errorCodeOf } from "../../../error_code";
 import {
    recordStoredColumnTypeMismatch,
    recordChainedStorageBuild,
-   recordStoredTypeFallback,
+   recordBuildColumnsLeftOut,
    recordEligibilityRefused,
 } from "../../../materialization_metrics";
 import { errMessage } from "../../../utils";
@@ -1968,7 +1968,7 @@ function reportLeftOutColumns(
    if (leftOut.length === 0) return;
    for (const c of leftOut) {
       const mapped = duckdbTypeToMalloyType(c.type);
-      recordStoredTypeFallback(
+      recordBuildColumnsLeftOut(
          "unmapped" in mapped ? mapped.unmapped : "unrecognized",
       );
    }
