@@ -118,6 +118,14 @@ describe("hasPreaggregateTag", () => {
       expect(hasPreaggregateTag([{ value: "#(materialize)" }])).toBe(false);
    });
 
+   it("detects #(preaggregate), #(rollup)'s former name, still read for one release", () => {
+      expect(
+         hasPreaggregateTag([{ value: '#(preaggregate) grain=["category"]' }]),
+      ).toBe(true);
+      expect(hasPreaggregateTag([{ value: "#(preaggregate)" }])).toBe(true);
+      expect(hasPreaggregateTag([{ value: "#(preaggregates)" }])).toBe(false);
+   });
+
    it("detects the legacy v1 rollup tagline, which always carries a grain", () => {
       expect(
          hasPreaggregateTag([
