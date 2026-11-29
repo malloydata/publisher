@@ -404,16 +404,19 @@ describe("with simulation on, the other materialization writes refuse", () => {
             watchModeController: watchMode,
             environmentStore: store,
          });
-         expect(
-            (
-               await request(main)
-                  .post("/api/v0/watch-mode/start")
-                  .send({ environmentName: "dev" })
-            ).status,
-         ).toBe(409);
-         expect(
-            (await request(main).post("/api/v0/watch-mode/stop")).status,
-         ).toBe(409);
+         // The deprecated routes keep their legacy `{ error }` body.
+         for (const res of [
+            await request(main)
+               .post("/api/v0/watch-mode/start")
+               .send({ environmentName: "dev" }),
+            await request(main).post("/api/v0/watch-mode/stop"),
+         ]) {
+            expect(res.status).toBe(409);
+            expect(res.body.reason).toBeUndefined();
+            expect(res.body.error).toContain(
+               "is refused while simulated materialization is on",
+            );
+         }
       });
    });
 

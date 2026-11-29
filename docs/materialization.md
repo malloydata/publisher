@@ -1941,9 +1941,11 @@ workers.
 
 **Startup refuses** (`PUBLISHER_INIT_FAILED`, a non-zero exit, before anything binds) a server with
 simulation on and `frozenConfig` on, since a frozen server cannot be authored, or with no watched
-environment (`--watch-env <environment>`) that the config declares, since simulation authors the
-packages watch mode mounts in place. A declared environment that watch mode then fails to start for
-also stops the server: it prints `PUBLISHER_INIT_FAILED` naming the environment and exits non-zero.
+environment (`--watch-env <environment>`), since simulation authors the packages watch mode mounts in
+place. Once the environments load, and before the server reports ready, every watched environment
+must have loaded, from the config or the database (one created over the API), and watch mode must
+start for the first; otherwise the server prints `PUBLISHER_INIT_FAILED`, never `PUBLISHER_READY`,
+naming each environment that did not load, and exits non-zero.
 
 **While it is on, every materialization write answers 409 `SIMULATION_ACTIVE`,** on every package of
 the server, watched or not. A real build means restarting with `--no-materialize-simulate`. Refused:
@@ -1957,7 +1959,7 @@ the server, watched or not. A real build means restarting with `--no-materialize
 | Delete or archive a version; delete a package that has versions, run records or incremental-ledger rows; delete an environment | `DELETE …/versions/{v}`, `PATCH …/versions/{v}` archiving it; `DELETE …/packages/{pkg}`; `DELETE /api/v0/environments/{env}` |
 | Publish a version whose id a deleted version left run records under | `POST …/environments/{env}/packages` |
 | Change watch mode at runtime | `PUT` and `DELETE /api/v0/watch-mode` on the admin API; the deprecated `POST …/watch-mode/start` and `…/stop` |
-| Bind a manifest | `PATCH …/packages/{pkg}` or `POST …/environments/{env}/packages` (a publish or an install) with a `manifestLocation`; `PUT …/versions/{v}/manifest` |
+| Bind a manifest | `PATCH …/packages/{pkg}` or `POST …/environments/{env}/packages` (a publish or an install) with a `manifestLocation`; `PUT …/versions/{v}/manifest`. A reload re-applies the manifest a package already names, which binds nothing here, so it is not refused |
 
 The deletes are refused because each hands tables to the reclaimer, which is skipped, or removes the
 records naming them. So is the publish: it would clear the records a deleted version of the same id
@@ -1967,7 +1969,8 @@ author's own connection, such as `POST …/connections/{conn}/sqlTemporaryTable`
 
 **Nothing runs in the background, and nothing real is bound.** The scheduler does not start, even with
 `PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER` on, and the reclaimer is skipped, at startup and on every
-occasion. No host manifest is bound and no table this server's run store records is rebound, so an
+occasion, and the boot sweep that marks an earlier server's unsettled runs `FAILED` does not run. No
+host manifest is bound and no table this server's run store records is rebound, so an
 earlier local run's tables never serve beside simulated ones. A package or version with a
 `manifestLocation` (in its `publisher.json` or on its version row) loads serving live with a
 `simulation-manifest-bound` warning; its manifest is never fetched.

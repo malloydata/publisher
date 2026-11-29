@@ -3780,7 +3780,20 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "409":
-          $ref: "#/components/responses/SimulationActive"
+          description: >-
+            Simulated materialization is on (`PUBLISHER_MATERIALIZE_SIMULATE`),
+            which refuses a watch-mode change until the server restarts without
+            it. Like this deprecated route's other failures, the body is the
+            legacy `{ "error": "<message>" }`, not `Error`, so it carries no
+            `reason`.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error:
+                    type: string
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -3807,7 +3820,20 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "409":
-          $ref: "#/components/responses/SimulationActive"
+          description: >-
+            Simulated materialization is on (`PUBLISHER_MATERIALIZE_SIMULATE`),
+            which refuses a watch-mode change until the server restarts without
+            it. Like this deprecated route's other failures, the body is the
+            legacy `{ "error": "<message>" }`, not `Error`, so it carries no
+            `reason`.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error:
+                    type: string
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
