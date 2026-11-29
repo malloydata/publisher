@@ -283,7 +283,6 @@ for (const lake of LAKES) {
          const label = lake === "parquet" ? `${variant}, parquet` : variant;
          describe(`conformance: ${shape.name} [${label}]`, () => {
             let restore: () => void = () => {};
-            let fixture: LoadedFixture | undefined;
             let cutover: LoadedFixture | undefined;
             let loadError: string | undefined;
             const live = new Map<string, Outcome>();
@@ -301,35 +300,10 @@ for (const lake of LAKES) {
                );
 
             beforeAll(async () => {
-               // Loaded with the switch on, so `#(materialize)` is planned; the
-               // router reads the switch per query, so both are queried here.
-               // The v1 cutover is read at load (it plans v1 rollups as the
-               // rollup leg's, under their v2 names) and at bind, so it gets a
-               // package of its own, loaded, built and bound under it, by a
-               // load pool spawned with it.
-               restore = withSwitch("on", settingsUnder(lake, shape.env));
+               // One package per shape and variant, loaded, built and bound
+               // under the shape's settings by a load pool spawned with them.
+               restore = withSwitch("cutover", settingsUnder(lake, shape.env));
                try {
-                  await freshLoadPool();
-                  const loader = await loadFixture(
-                     { ...DATA_FILES, ...renderFiles(shape, variant) },
-                     { lake },
-                  );
-                  for (const q of shape.queries) {
-                     live.set(key(q), await runIn(loader, q));
-                  }
-                  fixture = await loader.bind({ includeRollups: true });
-                  for (const on of SWITCHES.filter((s) => s !== "cutover")) {
-                     restore();
-                     restore = withSwitch(on, settingsUnder(lake, shape.env));
-                     for (const q of shape.queries) {
-                        served.set(key(q, on), await runIn(fixture, q));
-                     }
-                  }
-                  restore();
-                  restore = withSwitch(
-                     "cutover",
-                     settingsUnder(lake, shape.env),
-                  );
                   await freshLoadPool();
                   const cutoverLoader = await loadFixture(
                      { ...DATA_FILES, ...renderFiles(shape, variant) },
@@ -385,10 +359,7 @@ for (const lake of LAKES) {
                      );
                   }
                }
-               for (const [label, f] of [
-                  ["-", fixture],
-                  ["cutover", cutover],
-               ] as const) {
+               for (const [label, f] of [["cutover", cutover]] as const) {
                   if (!f) continue;
                   const errors = Object.entries(f.buildErrors);
                   row(
@@ -408,8 +379,14 @@ for (const lake of LAKES) {
 
             afterAll(async () => {
                restore();
-               await fixture?.dispose();
                await cutover?.dispose();
+            });
+
+            // Conservation: every bound materialized source serves, or its
+            // verdict names why; nothing falls through unnamed.
+            it("every bound materialized source serves or names why not", () => {
+               expect(loadError).toBeUndefined();
+               expect(cutover!.unnamedVerdicts).toEqual([]);
             });
 
             for (const on of SWITCHES) {

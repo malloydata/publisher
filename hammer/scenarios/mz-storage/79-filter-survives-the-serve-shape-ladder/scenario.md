@@ -25,8 +25,6 @@ Without the filter, this source's rows total 375. With it, 300.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.fsl_regions
 
 | region_id:text | region_name:text |

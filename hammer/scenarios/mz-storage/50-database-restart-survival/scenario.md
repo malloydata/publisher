@@ -22,18 +22,14 @@ Two things this scenario deliberately fixes-and-pins together:
   in-memory (set only by a build's auto-load), so a restart silently reverted a
   materialized source to serving live. `rebindServeBindingsFromLocalStore` now
   re-derives it on load for database too, not just `storage=`.
-- **Database is independent of `PERSIST_STORAGE_MODE`.** Database is the v0 path
-  and is not gated by the storage kill switch, so this runs with the tier **off**
-  (the default). Restart-survival for database holds even when the external tier
-  is off — proving the database rebind is not behind the storage gate.
+- **Database rebinds on its own.** The source declares no `storage=`, so the
+  rebind on load restores a database binding with no storage tier involved.
 
-Proof (as in `off-builds-database`): build, mutate, re-query. A frozen snapshot
+Proof: build, mutate, re-query. A frozen snapshot
 serves the pre-mutation value (**stale**); a live serve would show the mutation
 (**fresh**). Stale after the restart ⇒ routing was restored from the store.
 
 ## Publisher
-
-- PERSIST_STORAGE_MODE: off
 
 ## Data orders_pg.cs_orders
 

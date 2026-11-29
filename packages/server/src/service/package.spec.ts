@@ -959,7 +959,6 @@ describe("service/package", () => {
             hasEmptyDiscoverySurface: () => false,
             getDeclaredQueryMetadata: () => [],
             getDeclaredSourceQueryMetadata: () => [],
-            preaggregateViolations: () => [],
             declaredFilterSourceNames: () => [],
             declaredDeprecatedPersistAnnotations: () => [],
             persistedViewBuilds: () => [],

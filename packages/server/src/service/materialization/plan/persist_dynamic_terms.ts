@@ -48,14 +48,13 @@ import {
    type RollingWindow,
    type TermUse,
 } from "../domain/read_time_terms";
+import { splitSourceID } from "../domain/table_plans";
 
 /**
  * Why a read-time position of a given is refused. A given the stored relation
  * would read, wherever it sits (the persisted query, a field, a join's `on:`,
  * a joined source), is `reads_given`, the reason every other
- * route reports; the detail names where it sits. `dynamic_projection`,
- * `dynamic_join` and `dynamic_joined_where` are retained on the wire, no
- * longer produced.
+ * route reports; the detail names where it sits.
  */
 type DynamicTermRefusal = "reads_given" | "inherited_where_with_given";
 
@@ -787,7 +786,7 @@ function joinedSourceRefusal(
             `that`,
       );
    }
-   const source = sourceID.split("@")[0] || sourceID;
+   const source = splitSourceID(sourceID)?.name || sourceID;
    if (!declaresStorage(f.annotations)) {
       return refuse(
          `and '${source}' is not materialized into a storage destination, so ` +

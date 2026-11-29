@@ -149,6 +149,178 @@ describe("Materialization Commands", () => {
     expect(process.exitCode).toBeFalsy();
   });
 
+  test("materialize sends each --source as sourceNames", async () => {
+    const mockClient = {
+      createMaterialization: mock(() =>
+        Promise.resolve({ id: "m1", status: "PENDING" }),
+      ),
+    } as unknown as PublisherClient;
+
+    await materializationCommands.materialize(mockClient, "env", "pkg", {
+      sourceNames: ["orders", "customers"],
+    });
+
+    expect(mockClient.createMaterialization).toHaveBeenCalledWith(
+      "env",
+      "pkg",
+      { sourceNames: ["orders", "customers"] },
+    );
+  });
+
+  test("--wait waits 900 seconds unless told otherwise", () => {
+    expect(materializationCommands.DEFAULT_WAIT_TIMEOUT_MS).toBe(900_000);
+  });
+
+  function settledClient(items: unknown[] | undefined) {
+    return {
+      createMaterialization: mock(() =>
+        Promise.resolve({ id: "m1", status: "PENDING" }),
+      ),
+      getMaterialization: mock(() =>
+        Promise.resolve({ id: "m1", status: "MANIFEST_FILE_READY" }),
+      ),
+      getPackageStatus: mock(() =>
+        Promise.resolve(
+          items === undefined
+            ? { name: "pkg" }
+            : {
+                name: "pkg",
+                materializationSummary: { mode: "local", counts: {}, items },
+              },
+        ),
+      ),
+    } as unknown as PublisherClient;
+  }
+
+  test("materialize with wait reads the summary and exits 0 when every built item serves", async () => {
+    const client = settledClient([
+      {
+        name: "orders",
+        kind: "materialize",
+        tier: "storage",
+        destination: "lake",
+        state: "built",
+        serves: "serves",
+      },
+    ]);
+    const code = await materializationCommands.materialize(
+      client,
+      "env",
+      "pkg",
+      { wait: true, pollIntervalMs: 1, timeoutMs: 1000 },
+    );
+    expect(code).toBe(0);
+    // The summary is the server's, read off the package's serving state.
+    expect(client.getPackageStatus).toHaveBeenCalledWith("env", "pkg");
+  });
+
+  test("materialize with wait exits 2 when an item it built answers live", async () => {
+    const client = settledClient([
+      {
+        name: "orders",
+        kind: "persist",
+        tier: "database",
+        state: "built",
+        serves: "live",
+        reason: "served_copy",
+      },
+    ]);
+    const code = await materializationCommands.materialize(
+      client,
+      "env",
+      "pkg",
+      { wait: true, pollIntervalMs: 1, timeoutMs: 1000 },
+    );
+    expect(code).toBe(materializationCommands.BUILT_NOT_SERVED_EXIT_CODE);
+  });
+
+  const live = (name: string, reason: string, sourceEntityId?: string) => ({
+    name,
+    kind: "persist",
+    tier: "database",
+    state: "built",
+    serves: "live",
+    reason,
+    ...(sourceEntityId && { sourceEntityId }),
+  });
+
+  test("builtButNotServed leaves out an item live by design", () => {
+    expect(
+      materializationCommands.builtButNotServed(
+        [live("orders", "unreachable"), live("gated", "row_level_gate")],
+        {},
+      ),
+    ).toEqual([]);
+  });
+
+  test("builtButNotServed judges only what the run's manifest names", () => {
+    const run = {
+      manifest: { entries: { e1: {}, e2: { error: "boom" } } },
+    };
+    expect(
+      materializationCommands
+        .builtButNotServed(
+          [
+            live("ours", "served_copy", "e1"),
+            live("failed", "served_copy", "e2"),
+            live("earlier", "stale", "e9"),
+          ],
+          run,
+        )
+        .map((i) => i.name),
+    ).toEqual(["ours"]);
+  });
+
+  test("builtButNotServed narrows to the sources the run named", () => {
+    expect(
+      materializationCommands
+        .builtButNotServed(
+          [live("orders", "served_copy"), live("other", "served_copy")],
+          {},
+          ["orders"],
+        )
+        .map((i) => i.name),
+    ).toEqual(["orders"]);
+  });
+
+  test("materialize with wait exits 0 when the server reports no summary", async () => {
+    const code = await materializationCommands.materialize(
+      settledClient(undefined),
+      "env",
+      "pkg",
+      { wait: true, pollIntervalMs: 1, timeoutMs: 1000 },
+    );
+    expect(code).toBe(0);
+  });
+
+  test("summaryLines gives one line per item, with its reason and fix", () => {
+    expect(
+      materializationCommands.summaryLines([
+        {
+          name: "by_month",
+          kind: "view",
+          source: "orders",
+          tier: "storage",
+          state: "awaiting_build",
+          serves: "after_build",
+        },
+        {
+          name: "orders",
+          kind: "persist",
+          tier: "database",
+          destination: "warehouse",
+          state: "built",
+          serves: "live",
+          reason: "inherited_gate",
+          fixes: ["Move the gate onto the source itself."],
+        },
+      ]),
+    ).toEqual([
+      "view orders -> by_month (storage): awaiting build; served from its table once built",
+      "persist orders (database on warehouse): built; answered live, reason inherited_gate; fix: Move the gate onto the source itself.",
+    ]);
+  });
+
   test("materialize with wait throws on a FAILED build (non-zero exit)", async () => {
     const mockClient = {
       createMaterialization: mock(() =>

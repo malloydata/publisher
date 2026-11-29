@@ -49,6 +49,7 @@ import { parseEnvironmentName, parsePackageName } from "../../identity";
 import type { ApiConnection } from "../../model";
 import type { QueryMetadata } from "../../query_metadata";
 import { resolveEnvironmentId } from "../../resolve_environment";
+import { refuseUnderSimulation, simulationActive } from "../../simulation";
 import {
    isVersionOwnedRun,
    newestServingEntries,
@@ -73,12 +74,6 @@ import { BuildEnvironment } from "./build_upstreams";
 import { statementRunOptions } from "./build_query_tag";
 import { isActiveRun } from "./run_status";
 import { redactConnectionSecrets } from "./connection_redaction";
-import {
-   dropLeftoverNameViews,
-   heldByOwnNameView,
-   nameViewsIn,
-   type RecordedNameView,
-} from "./leftover_name_views";
 import { packageOwner } from "./table_mark_sql";
 import {
    ownedElsewhere,
@@ -311,8 +306,8 @@ function dropRunSQLOptions(
 
 /**
  * How one drop of a run's entries reaches their tables: each connection
- * resolved once, the sites a leftover `name=` view is reached at, the
- * package's ownership mark, and what a failed table drop does.
+ * resolved once, the sites a table's mark is read at, and the package's
+ * ownership mark.
  */
 function dropReach(
    environment: MaterializationEnvironment,
@@ -330,11 +325,11 @@ function dropReach(
       if (resolved) connectionCache.set(name, resolved);
       return resolved;
    };
-   const viewContext = {
+   const siteContext = {
       connectionFor: cachedConnection,
       destinationFor: (name: string) =>
          destinationForCleanup(environment, name),
-      // Read only when a view's site is reached: a drop that never
+      // Read only when a table's site is reached: a drop that never
       // reaches one never asks.
       get environmentPath() {
          return environment.getEnvironmentPath();
@@ -348,36 +343,11 @@ function dropReach(
             materializationId,
          ),
    };
-   // A table's DROP that fails because this package's own `name=` view
-   // holds its name: an earlier release replaced the table with the view,
-   // so the table is gone and its entry is retired, not owed. Probed only
-   // after a failed drop.
    const owner = packageOwner(environmentName, packageName);
-   const replacedByOwnView = (entry: ManifestEntry) =>
-      heldByOwnNameView(
-         {
-            connectionName: entry.connectionName ?? "",
-            ...(entry.storageDestinationName
-               ? { storageDestinationName: entry.storageDestinationName }
-               : {}),
-         },
-         entry.physicalTableName,
-         owner,
-         viewContext,
-      );
-   // A failed drop of the table itself: retired when that view holds the
-   // name, else the failure stands.
-   const retireIfReplacedByView =
-      (entry: ManifestEntry) =>
-      async (err: unknown): Promise<void> => {
-         if (!(await replacedByOwnView(entry))) throw err;
-         logRetiredByView(materializationId, entry.physicalTableName);
-      };
    return {
       cachedConnection,
-      viewContext,
+      siteContext,
       owner,
-      retireIfReplacedByView,
       occasion,
    };
 }
@@ -426,23 +396,6 @@ async function dropStorageTable(
       });
       return false;
    }
-}
-
-/**
- * The `name=` views an earlier release recorded making, on `runs` and on every
- * other run `listed` (a run that carried a table forward did not record its
- * view again), for the drop to clean up (leftover_name_views.ts); undefined
- * when none did.
- */
-function recordedNameViews(
-   listed: Materialization[],
-   runs: Materialization[],
-): RecordedNameView[] | undefined {
-   const ids = new Set(runs.map((m) => m.id));
-   const recorded = [...runs, ...listed.filter((m) => !ids.has(m.id))].flatMap(
-      (m) => nameViewsIn(m.metadata),
-   );
-   return recorded.length > 0 ? recorded : undefined;
 }
 
 /**
@@ -501,7 +454,7 @@ async function keptInPlace(
    connectionName: string,
    physicalTableName: string,
    stillReferenced: Set<string>,
-   { viewContext, owner }: ReturnType<typeof dropReach>,
+   { siteContext, owner }: ReturnType<typeof dropReach>,
    materializationId: string,
 ): Promise<boolean> {
    const destForKey = entry.storageDestinationName ?? connectionName;
@@ -540,7 +493,7 @@ async function keptInPlace(
             ? { storageDestinationName: entry.storageDestinationName }
             : {}),
       },
-      viewContext,
+      siteContext,
       (site) => ownedElsewhere(site, physicalTableName, owner),
    ).catch(() => undefined);
    if (markedBy !== undefined) {
@@ -572,11 +525,7 @@ async function dropDatabaseTable(
    materializationId: string,
    entry: ManifestEntry,
    connectionName: string,
-   {
-      cachedConnection,
-      retireIfReplacedByView,
-      occasion,
-   }: ReturnType<typeof dropReach>,
+   { cachedConnection, occasion }: ReturnType<typeof dropReach>,
 ): Promise<"dropped" | "owed" | "skipped" | "unquotable"> {
    const physicalTableName = entry.physicalTableName;
    try {
@@ -605,7 +554,6 @@ async function dropDatabaseTable(
             // Its staging and backup names, which a crash part-way through a
             // build can leave.
             leftoversOf: entry.sourceEntityId,
-            onDropFailed: retireIfReplacedByView(entry),
          },
       );
       recordDropTables("success", "database", occasion);
@@ -1163,6 +1111,7 @@ export class Reclaimer {
       physicalTableName: string;
       materializationId?: string;
    }): Promise<"dropped" | "absent"> {
+      refuseUnderSimulation("dropping a materialized table");
       const { environment, environmentId, packageName, physicalTableName } =
          request;
       const withRunLock =
@@ -1417,8 +1366,8 @@ export class Reclaimer {
          });
          throw unverified("whose it is could not be read (the probe failed)");
       }
-      // Only this package's own leftover name= view, or nothing: no table.
-      if (holder.state === "free" || (holder.state === "ours" && holder.view)) {
+      // Nothing holds the name: no table.
+      if (holder.state === "free") {
          if (evidence.recorded) return "absent";
          throw new TableNotFoundError(
             `No table ${where}, and no run of package ${packageName} records ` +
@@ -1534,9 +1483,6 @@ export class Reclaimer {
       entries: ManifestEntry[],
       stillReferenced: Set<string>,
       connectionFor: (name: string) => Promise<MalloyConnection | undefined>,
-      // The `name=` views earlier releases recorded, dropped with the tables
-      // they read (leftover_name_views.ts).
-      nameViews?: RecordedNameView[],
       // Filled with the entries left in place without a drop (still
       // referenced, another package's now, or in an unloaded version's
       // in-memory duckdb), for a caller that must not read them as dropped.
@@ -1552,7 +1498,6 @@ export class Reclaimer {
          occasion,
          connectionFor,
       );
-      const { viewContext, owner, retireIfReplacedByView } = reach;
       for (const entry of entries) {
          const connectionName = entry.connectionName;
          const physicalTableName = entry.physicalTableName;
@@ -1578,12 +1523,6 @@ export class Reclaimer {
             continue;
          }
 
-         // Before the table: a Postgres view refuses its table's drop, and a
-         // view left reading a dropped table answers nothing.
-         if (nameViews) {
-            await dropLeftoverNameViews(entry, nameViews, owner, viewContext);
-         }
-
          // A storage= table lives in its destination, not the source
          // warehouse. A failure is logged and the sweep continues.
          if (entry.storageDestinationName) {
@@ -1592,11 +1531,9 @@ export class Reclaimer {
                entry.storageDestinationName,
                {
                   physicalTableName,
-                  // Its backup name, where an earlier release's `name=` view
-                  // replacement kept the table until its run committed, as a
-                  // crash or a failed restore may have left it.
+                  // Its backup name, which an earlier release's build could
+                  // leave after a crash or a failed restore.
                   leftoversOf: entry.sourceEntityId,
-                  onDropFailed: retireIfReplacedByView(entry),
                },
                occasion,
                m.id,
@@ -1741,7 +1678,7 @@ export class Reclaimer {
                runId,
                "reclaim",
                connectionFor,
-            ).viewContext,
+            ).siteContext,
          );
          const withRunLock =
             this.deps.withRunLock ??
@@ -1854,7 +1791,6 @@ export class Reclaimer {
             toDrop,
             new Set(),
             options.connectionFor,
-            undefined,
             skipped,
          );
       }
@@ -2118,6 +2054,19 @@ export class Reclaimer {
    }
 
    /**
+    * Whether simulated materialization is on, which skips every reclaim: a
+    * simulating server makes no materialization write. Logged, so a skipped
+    * reclaim is visible. `occasion` names what would have started it.
+    */
+   private skippedUnderSimulation(occasion: string): boolean {
+      if (!simulationActive()) return false;
+      logger.info("Reclaim skipped: simulated materialization is on", {
+         occasion,
+      });
+      return true;
+   }
+
+   /**
     * Reclaim what an archived or deleted version alone owns: the tables its
     * auto-runs built under `scope: version` (named for it, see
     * versionTableSuffix). Started by the archive or the delete, off the
@@ -2147,6 +2096,7 @@ export class Reclaimer {
       packageName: string,
       versionId: string,
    ): Promise<void> {
+      if (this.skippedUnderSimulation("version_archived")) return;
       try {
          const environment = await this.deps.host.getEnvironment(
             parseEnvironmentName(environmentName),
@@ -2200,6 +2150,7 @@ export class Reclaimer {
       packageName: string,
       versionId: string,
    ): Promise<void> {
+      if (this.skippedUnderSimulation("owed")) return;
       const environmentName = environment.getEnvironmentName();
       try {
          const environmentId = await this.resolveEnvironmentId(environmentName);
@@ -2232,6 +2183,7 @@ export class Reclaimer {
       packageName: string,
       versionId: string,
    ): Promise<void> {
+      if (this.skippedUnderSimulation("version_deleted")) return;
       try {
          await this.stopVersionRuns(environmentName, packageName, versionId);
       } catch (err) {
@@ -2312,7 +2264,6 @@ export class Reclaimer {
          packageName,
          versionId,
       );
-      const nameViews = recordedNameViews(listed, runs);
       for (const m of runs) {
          const owed = await this.deps.dropManifestEntries(
             environment,
@@ -2323,7 +2274,6 @@ export class Reclaimer {
             reclaimableEntries(m),
             stillReferenced,
             connectionFor,
-            nameViews,
          );
          await this.repository.deleteMaterialization(m.id);
          if (owed.length > 0) {
@@ -2361,6 +2311,7 @@ export class Reclaimer {
     * time.
     */
    async reclaimArchivedVersions(): Promise<void> {
+      if (this.skippedUnderSimulation("startup")) return;
       for (const environment of this.deps.host.getLoadedEnvironments()) {
          const environmentName = environment.getEnvironmentName();
          try {
@@ -2416,17 +2367,6 @@ export class Reclaimer {
          }
       }
    }
-}
-
-/** A table whose name this package's own `name=` view now holds: not owed. */
-function logRetiredByView(
-   materializationId: string,
-   physicalTableName: string,
-): void {
-   logger.info(
-      "Skipped drop: a name= view this package made in an earlier release replaced the table, which is gone",
-      { runId: materializationId, physicalTableName },
-   );
 }
 
 /**

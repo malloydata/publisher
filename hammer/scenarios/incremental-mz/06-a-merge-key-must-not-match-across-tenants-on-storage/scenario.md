@@ -35,8 +35,6 @@ one standing for the other.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.xts_orders
 
 `order_id` 1 belongs to org 1 AND to org 2 — distinct rows, distinct owners,

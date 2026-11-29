@@ -240,7 +240,12 @@ curl -s -X POST $API/index.malloy/query -H 'content-type: application/json' \
 Neither `where:` nor `#(access_filter)` is walked through joins — both apply to the source a query
 enters through. (A row-level gate on the entry point may _reference_ a field on a joined source —
 see [authorize.md § entry point](authorize.md#the-entry-point-and-only-the-entry-point) — but that
-is not the same as a joined source's own gate firing; the rule here is unchanged.) `#(access_filter)`
+is not the same as a joined source's own gate firing; the rule here is unchanged. When such a source
+is materialized in its warehouse and its table stores that joined value, through an `inline=` join or
+a query that computed it, the table holds the value as of the build; without a freshness window that
+falls back to live, the package warns `gate-field-through-join-no-freshness`. A join the table does
+not inline is read live, and does not warn. See
+[materialization.md § a gate field read through a join](materialization.md#a-gate-field-read-through-a-join-the-table-stores).) `#(access_filter)`
 _is_ carried to an extension that declares no gate of its own, but an extension declaring its OWN
 gate replaces it. So two things are yours to get right: which sources a
 caller can enter through (anything ungated that joins the base hands the base over), and what each

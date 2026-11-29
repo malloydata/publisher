@@ -1,0 +1,15 @@
+{
+  "rollups": [],
+  "refused": [
+    "orders.total: hidden_field"
+  ],
+  "gate": [],
+  "findings": [
+    {
+      "code": "rollup-not-built",
+      "subject": "orders.total",
+      "tier": "unservable",
+      "message": "#(rollup) on measure \"total\" of source \"orders\" is not built, so the measure is served live: the measure is not public, and a rollup would publish it."
+    }
+  ]
+}

@@ -348,9 +348,7 @@ source: open is ${ROWS} extend {
       });
       expect(plans.map((p) => p.baseSourceName)).toEqual(["open"]);
       expect(refused.map((r) => why(r))).toEqual(["access_filter"]);
-      expect(refused[0]?.message).toContain(
-         "PUBLISHER_MATERIALIZE_GATED_SOURCES",
-      );
+      expect(refused[0]?.message).toContain("keeps only its base's own gate");
    });
 
    it("plans none over a gate a query-shaped base derives from, beside a gate of its own", async () => {
@@ -777,15 +775,10 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: n is count() }
    });
 });
 
-describe("#(rollup) over a gated source with gated sources on (row 1)", () => {
+describe("#(rollup) over a source gated by its own row filter (G3)", () => {
    let restore: () => void;
    beforeEach(() => {
-      restore = installSettings({
-         env: {
-            PUBLISHER_MATERIALIZE: "true",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-         },
-      }).restore;
+      restore = installSettings({}).restore;
    });
    afterEach(() => restore());
 
@@ -933,24 +926,6 @@ source: orders is ${ROWS} extend {
          "hidden_field",
          "hidden_field",
       ]);
-   });
-
-   it("walks an inherited gate as the governor does, on an extension's own rollup", async () => {
-      const { plans, refused } = await plan({
-         "orders.malloy": `##! experimental.givens
-given: REGION :: string is 'x'
-#(access_filter) region = $REGION
-source: gated is ${ROWS}
-source: orders is gated extend {
-  #(rollup) grain=["category", "region"]
-  #(rollup) grain=["category"]
-  measure: total is amount.sum()
-}`,
-      });
-      expect(plans.map((p) => p.grainDimensions)).toEqual([
-         ["category", "region"],
-      ]);
-      expect(refused.map((r) => why(r))).toEqual(["access_filter"]);
    });
 
    it("leaves out a rollup whose gate field reads through a join, even in the grain", async () => {

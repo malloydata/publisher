@@ -15,3 +15,22 @@ SELECT
 FROM public.ivs_orders as base
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/ivs/ivs.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.ivs_orders')
+
+                                                                                  
+source: batch_totals is orders -> {
+  group_by: batch
+  aggregate:
+    order_count is count()
+    total_amount is amount.sum()
+}
+
+#@ persist name="ivs_batches" storage=lake refresh="incremental" watermark="batch"
+source: batch_totals__persist is batch_totals

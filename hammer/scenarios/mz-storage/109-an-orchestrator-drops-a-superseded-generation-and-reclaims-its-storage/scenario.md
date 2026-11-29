@@ -28,8 +28,6 @@ Proves the three steps are distinct, and each does only its own part:
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.dgc_orders
 
 | order_id:int | order_date:date | amount:num |

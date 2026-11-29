@@ -26,9 +26,6 @@ export interface FeatureShape {
    env?: Record<string, string>;
 }
 
-/** Gated sources may be materialized and read from rollups. */
-const GATED_ON = { PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" };
-
 const raw = { "raw.malloy": RAW_MODEL };
 
 /** A `storage=""` on each route that reads a destination. */
@@ -67,7 +64,7 @@ source: m_empty is orders_raw extend { measure: n is count() }`,
    ],
 ];
 
-/** Gates over rollups and materialized sources, with the gated switch off and on. */
+/** Gates over rollups and materialized sources, under G3. */
 const GATED: Pick<FeatureShape, "files" | "queries"> = {
    files: {
       "m.malloy": `##! experimental { givens access_modifiers }
@@ -359,7 +356,6 @@ source: customers_blocks is customers_raw extend {
    },
    {
       name: "hidden fields",
-      env: GATED_ON,
       files: {
          "m.malloy": `##! experimental { givens access_modifiers }
 given: GROUPS :: string[]
@@ -780,7 +776,6 @@ source: wide is orders_raw extend {
       ],
    },
    { name: "gated sources", ...GATED },
-   { name: "gated sources, gated switch on", env: GATED_ON, ...GATED },
    {
       // Every way a declaration names its destination, on every route that
       // reads one: `storage=` beside the route's key (`#@ persist

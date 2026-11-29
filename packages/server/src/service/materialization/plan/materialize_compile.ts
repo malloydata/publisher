@@ -58,6 +58,7 @@ import {
 } from "./materialize_stored_chain";
 import {
    chainVerdict,
+   storedParentOf,
    extensionRefusal,
    chainReachesPersisted,
    chainThroughFile,
@@ -65,6 +66,8 @@ import {
    crossFileEntries,
    type ModelContext,
    planModelMaterialize,
+   materializedUnbuiltReason,
+   persistParentOf,
    type MaterializeRefusal,
 } from "./materialize_plan";
 import { splitSourceID, type MaterializePlan } from "../domain/table_plans";
@@ -714,7 +717,9 @@ async function compileCompanion(
       const over = plan.buildsOver;
       const name = args.foreign?.parents.get(plan.sourceID)?.plan
          .buildSourceName;
-      if (!over?.crossFile || !name || own.has(name)) continue;
+      if (!over?.crossFile?.buildSourceURL || !name || own.has(name)) {
+         continue;
+      }
       let from: string;
       try {
          from = path
@@ -861,11 +866,17 @@ async function storedChainsNotCompiling(
          ? across?.plan
          : planOf(generated.plans, over.sourceID);
       try {
-         if (!parent) throw new Error("its parent is no longer planned");
-         const columns = parentStoredColumns(
-            across ? across.model : generated.model,
-            parent.buildSourceName,
-         );
+         // A `#@ persist` parent is the persist leg's: its columns are its
+         // source's own.
+         const columns = over.persistParent
+            ? storedColumnTypes(over.persistParent.columnTypes)
+            : parent
+              ? parentStoredColumns(
+                   across ? across.model : generated.model,
+                   parent.buildSourceName,
+                )
+              : undefined;
+         if (!columns) throw new Error("its parent is no longer planned");
          const handle = "stand_in";
          const url = "file:///materialize-stored-chain/m.malloy";
          const { runtime, model } = await compileInMemory(
@@ -915,16 +926,23 @@ function parentStoredColumns(
    model: MalloyModel,
    buildSourceName: string,
 ): StoredColumnType[] {
-   return model
-      .getExploreByName(buildSourceName)
-      .allFields.filter((f) => f.isAtomicField())
-      .map((f) => {
-         const type = STORED_TYPES[String(f.type)];
-         if (!type) {
-            throw new Error(`column '${f.name}' is of type ${String(f.type)}`);
-         }
-         return { name: f.name, type };
-      });
+   return storedColumnTypes(
+      model
+         .getExploreByName(buildSourceName)
+         .allFields.filter((f) => f.isAtomicField())
+         .map((f) => ({ name: f.name, type: String(f.type) })),
+   );
+}
+
+/** Each column as its stored table reads it back, or a throw naming one that cannot be. */
+function storedColumnTypes(
+   columns: readonly { name: string; type: string }[],
+): StoredColumnType[] {
+   return columns.map(({ name, type }) => {
+      const stored = STORED_TYPES[type];
+      if (!stored) throw new Error(`column '${name}' is of type ${type}`);
+      return { name, type: stored };
+   });
 }
 
 /** The Malloy type a stored column of each atomic type reads back as. */
@@ -1230,6 +1248,9 @@ async function copiedPlan(
    });
    if (reason) return { plan, ...reason };
    const leftOut = given || windowsOut.length > 0;
+   if (plan.buildsOver?.persistParent) {
+      return overPersistParent(plan, text, leftOut || liftAccess);
+   }
    const foreign = plan.buildsOver?.crossFile
       ? ctx.foreign.get(plan.sourceID)
       : undefined;
@@ -1355,6 +1376,58 @@ async function copiedPlan(
       plan: given ? withGivenImports(plan, givens, modelFile) : plan,
       level: plan.buildsOver ? parentLevel + 1 : 0,
    };
+}
+
+/**
+ * {@link copiedPlan} for an extension of a `#@ persist` parent, which needs
+ * no build copy: a build in the parent's warehouse (a database extension, or
+ * a `storage=` one copied in) reads the parent's table through Malloy's build
+ * manifest, as any build over a `#@ persist` source does, and applies the
+ * extension's own refinements over it. A `storage=` extension of a parent in
+ * a destination builds there, from the stored chain over the parent's table
+ * (`overStored`). One whose build would leave terms out or lift hidden
+ * fields needs a build copy, which would declare the parent a second time,
+ * so it is refused, never built over the raw chain.
+ */
+function overPersistParent(
+   plan: MaterializePlan,
+   text: string | undefined,
+   needsCopy: boolean,
+):
+   | { plan: MaterializePlan; level: number }
+   | { plan: MaterializePlan; reason: string; refusal: RefusedReason } {
+   const over = plan.buildsOver;
+   const unchained = (why: string) => ({
+      plan,
+      reason: unchainedReason(plan, why),
+      refusal: UPSTREAM_TABLE_UNUSABLE_REASON,
+   });
+   if (!over?.persistParent) return { plan, level: 0 };
+   if (needsCopy) {
+      return unchained(
+         "whose build would leave a term out or lift a hidden field over " +
+            "that #@ persist source's table, which needs a build copy that " +
+            "declares the source a second time",
+      );
+   }
+   if (
+      plan.persist.storage === undefined ||
+      over.mode.tier === "storage_over_database"
+   ) {
+      return { plan, level: 0 };
+   }
+   // A parent in another file: the chain was written when it was linked.
+   const overStored = over.crossFile
+      ? over.overStored
+      : text === undefined
+        ? undefined
+        : storedChainText(text, plan, over.persistParent);
+   if (!overStored) {
+      return unchained(
+         "whose stored table its build cannot be written over in its destination",
+      );
+   }
+   return { plan: { ...plan, buildsOver: { ...over, overStored } }, level: 0 };
 }
 
 /**
@@ -1911,6 +1984,60 @@ const NO_CROSS_FILE_PARENTS: CrossFileParents = {
 };
 
 /**
+ * The companion of the model file `file`, compiled as a cross-file parent's
+ * file (or a file a chain passes through), as that file's own model plan
+ * compiles it; or why it is not planned here.
+ */
+async function compileCrossFileCompanion(
+   args: CompanionArgs,
+   file: string,
+   stack: ReadonlySet<string>,
+   companions: CrossFileCompanions,
+): Promise<CrossFileCompanion | CrossFileCompanionFailure> {
+   const files = GeneratedFiles.over(args.getRuntime);
+   const relative = path.relative(args.packagePath, file);
+   if (stack.has(file)) {
+      return {
+         unplanned:
+            "the chain re-enters a file already on it (an import cycle)",
+      };
+   }
+   if (
+      relative === "" ||
+      relative.startsWith("..") ||
+      path.isAbsolute(relative)
+   ) {
+      return { unplanned: "the file is outside the package" };
+   }
+   const url = pathToFileURL(file);
+   const { model, materializer } = await files.compile(url);
+   const def = modelDefOf(model);
+   const modelPath = relative.split(path.sep).join("/");
+   const { generated, failure } = await tryCompileMaterializeCompanion({
+      packagePath: args.packagePath,
+      modelPath,
+      contents: (def.contents ?? {}) as Record<string, unknown>,
+      givens: (def.givens ?? {}) as Record<string, unknown>,
+      sourceRegistry: (def as { sourceRegistry?: unknown }).sourceRegistry,
+      imports: (def as { imports?: unknown }).imports,
+      getRuntime: args.getRuntime,
+      ...(args.probe ? { probe: materializer } : {}),
+      crossFileStack: stack,
+      crossFileCompanions: companions,
+   });
+   if (failure) logCompanionFailure(failure, modelPath);
+   // A file that plans nothing is kept too: a chain may pass through it to
+   // a parent in a file beyond.
+   return {
+      ...(generated ? { generated } : {}),
+      ...(failure ? { failed: true as const } : {}),
+      text: await files.read(url),
+      modelFile: file,
+      modelDef: def,
+   };
+}
+
+/**
  * `plans` with `buildsOver` set on each extension table whose nearest
  * materialized ancestor is declared in another local file of the package
  * ({@link crossFileAncestors}), when that file's own companion plans the
@@ -1942,65 +2069,21 @@ async function crossFileParents(
    const companionOf = (file: string) => {
       let found = companions.get(file);
       if (!found) {
-         found = (async (): Promise<
-            CrossFileCompanion | CrossFileCompanionFailure
-         > => {
-            const relative = path.relative(args.packagePath, file);
-            if (stack.has(file)) {
+         found = compileCrossFileCompanion(args, file, stack, companions).catch(
+            (error: unknown) => {
+               logger.warn(
+                  "An extension table's parent in another file could not be planned here; the extension is refused",
+                  {
+                     modelPath: args.modelPath,
+                     parentFile: path.relative(args.packagePath, file),
+                     code: errorCodeOf(error),
+                  },
+               );
                return {
-                  unplanned:
-                     "the chain re-enters a file already on it (an import cycle)",
+                  unplanned: `its model did not compile here (${errorCodeOf(error) ?? "error"})`,
                };
-            }
-            if (
-               relative === "" ||
-               relative.startsWith("..") ||
-               path.isAbsolute(relative)
-            ) {
-               return { unplanned: "the file is outside the package" };
-            }
-            const url = pathToFileURL(file);
-            const { model, materializer } = await files.compile(url);
-            const def = modelDefOf(model);
-            const modelPath = relative.split(path.sep).join("/");
-            const { generated, failure } = await tryCompileMaterializeCompanion(
-               {
-                  packagePath: args.packagePath,
-                  modelPath,
-                  contents: (def.contents ?? {}) as Record<string, unknown>,
-                  givens: (def.givens ?? {}) as Record<string, unknown>,
-                  sourceRegistry: (def as { sourceRegistry?: unknown })
-                     .sourceRegistry,
-                  imports: (def as { imports?: unknown }).imports,
-                  getRuntime: args.getRuntime,
-                  ...(args.probe ? { probe: materializer } : {}),
-                  crossFileStack: stack,
-                  crossFileCompanions: companions,
-               },
-            );
-            if (failure) logCompanionFailure(failure, modelPath);
-            // A file that plans nothing is kept too: a chain may pass
-            // through it to a parent in a file beyond.
-            return {
-               ...(generated ? { generated } : {}),
-               ...(failure ? { failed: true as const } : {}),
-               text: await files.read(url),
-               modelFile: file,
-               modelDef: def,
-            };
-         })().catch((error: unknown) => {
-            logger.warn(
-               "An extension table's parent in another file could not be planned here; the extension is refused",
-               {
-                  modelPath: args.modelPath,
-                  parentFile: path.relative(args.packagePath, file),
-                  code: errorCodeOf(error),
-               },
-            );
-            return {
-               unplanned: `its model did not compile here (${errorCodeOf(error) ?? "error"})`,
-            };
-         });
+            },
+         );
          companions.set(file, found);
       }
       return found;
@@ -2052,6 +2135,18 @@ async function crossFileParents(
             refused.push(found.refuse);
             break;
          }
+         if (found && "persisted" in found) {
+            const linked = overPersistAcrossFiles(
+               found.persisted,
+               { modelFile, text: await readOwnText() },
+               args.contents,
+               companion,
+               via,
+            );
+            if ("refuse" in linked) refused.push(linked.refuse);
+            else chained.set(plan.sourceID, linked.plan);
+            break;
+         }
          if (found) {
             chained.set(plan.sourceID, found.plan);
             parents.set(plan.sourceID, {
@@ -2061,7 +2156,7 @@ async function crossFileParents(
                   args.contents,
                   plan.sourceID,
                   via,
-                  found.parent,
+                  { ...found.parent, sourceID: found.parent.plan.sourceID },
                   companion.modelDef,
                ),
             });
@@ -2137,19 +2232,80 @@ function chainOver(
    via: CrossFileParent["via"],
 ):
    | { plan: MaterializePlan; parent: Omit<CrossFileParent, "carriesAlike"> }
+   | { persisted: MaterializePlan }
    | { refuse: MaterializeRefusal }
    | undefined {
    const generated = companion.generated;
-   if (!generated) return undefined;
-   for (const candidate of chainWithinFile(
-      companion.modelDef as { contents?: unknown; sourceRegistry?: unknown },
-      entryID,
-   )) {
-      const parent = generated.plans.find(
+   const parentDef = companion.modelDef as {
+      contents?: unknown;
+      sourceRegistry?: unknown;
+   };
+   for (const candidate of chainWithinFile(parentDef, entryID)) {
+      const parent = generated?.plans.find(
          (p: MaterializePlan) => p.sourceID === candidate.sourceID,
       );
-      if (!parent) continue;
-      const verdict = chainVerdict(plan, parent);
+      // A `#@ persist` source the persist leg owns is a stored parent too,
+      // planned by that leg, not by this file's companion.
+      const persisted = parent
+         ? undefined
+         : persistParentOf(
+              SourceMap.of(parentDef).node(candidate.sourceID)?.def,
+              (parentDef.contents ?? {}) as Record<string, unknown>,
+           );
+      if (persisted) {
+         const verdict = chainVerdict(plan, persisted.stored);
+         if ("refuse" in verdict) {
+            return {
+               refuse: extensionRefusal(
+                  plan,
+                  persisted.stored.sourceName,
+                  verdict.refuse,
+               ),
+            };
+         }
+         return {
+            persisted: {
+               ...plan,
+               buildsOver: {
+                  sourceID: persisted.stored.sourceID,
+                  sourceName: persisted.stored.sourceName,
+                  declaration: candidate.declaration,
+                  mode: verdict.link,
+                  path: [...candidate.path, ...below],
+                  persistParent: persisted.reroot,
+                  crossFile: {
+                     modelFile: companion.modelFile,
+                     ...(via.length > 0
+                        ? { via: via.map((v) => v.modelFile) }
+                        : {}),
+                  },
+               },
+            },
+         };
+      }
+      if (!parent || !generated) {
+         // A parent refused for an unbound parameter, or an unkeyable
+         // build, builds no table: its extension is refused, never built
+         // over the raw chain.
+         const unbuiltWhy = materializedUnbuiltReason(
+            companion.modelDef as {
+               contents?: unknown;
+               sourceRegistry?: unknown;
+            },
+            candidate.sourceID,
+         );
+         if (unbuiltWhy !== undefined) {
+            return {
+               refuse: extensionRefusal(
+                  plan,
+                  splitSourceID(candidate.sourceID)?.name,
+                  unbuiltWhy,
+               ),
+            };
+         }
+         continue;
+      }
+      const verdict = chainVerdict(plan, storedParentOf(parent));
       if ("refuse" in verdict) {
          return {
             refuse: extensionRefusal(plan, parent.sourceName, verdict.refuse),
@@ -2207,6 +2363,66 @@ function chainOver(
 }
 
 /**
+ * An extension linked to a `#@ persist` parent in another file
+ * ({@link chainOver}), as {@link overPersistParent} then reads it: a build in
+ * the parent's warehouse needs nothing more, since it reads the parent's
+ * table through Malloy's build manifest; a `storage=` one in a destination
+ * carries its stored chain, each declaration read from the file that declares
+ * it ({@link storedChainText}). That chain is refused unless its declarations
+ * read every name alike carried into one text ({@link carriesAlike}).
+ */
+function overPersistAcrossFiles(
+   plan: MaterializePlan,
+   own: { modelFile: string; text: string | undefined },
+   ownContents: Record<string, unknown>,
+   companion: CrossFileCompanion,
+   via: CrossFileParent["via"],
+): { plan: MaterializePlan } | { refuse: MaterializeRefusal } {
+   const over = plan.buildsOver;
+   if (
+      !over?.persistParent ||
+      plan.persist.storage === undefined ||
+      over.mode.tier === "storage_over_database"
+   ) {
+      return { plan };
+   }
+   const alike =
+      own.text !== undefined &&
+      carriesAlike(
+         own,
+         ownContents,
+         plan.sourceID,
+         via,
+         {
+            sourceID: over.sourceID,
+            modelFile: companion.modelFile,
+            text: companion.text,
+         },
+         companion.modelDef,
+      );
+   const overStored =
+      alike && own.text !== undefined
+         ? storedChainText(own.text, plan, over.persistParent, {
+              parentText: companion.text,
+              between: new Map(
+                 via.map((v) => [pathToFileURL(v.modelFile).href, v.text]),
+              ),
+           })
+         : undefined;
+   if (!overStored) {
+      return {
+         refuse: extensionRefusal(
+            plan,
+            over.sourceName,
+            "declared in another file, and its build cannot be written over " +
+               "that source's stored table in its destination",
+         ),
+      };
+   }
+   return { plan: { ...plan, buildsOver: { ...over, overStored } } };
+}
+
+/**
  * Whether the declarations on a cross-file chain read every name alike when
  * carried out of their files into one text, as a `storage=` build compiles
  * them ({@link storedChainText}), the rule a served copy's kept blocks keep
@@ -2221,7 +2437,7 @@ function carriesAlike(
    ownContents: Record<string, unknown>,
    extensionID: string,
    via: CrossFileParent["via"],
-   parent: Omit<CrossFileParent, "carriesAlike">,
+   parent: { sourceID: string; modelFile: string; text: string },
    parentDef: unknown,
 ): boolean {
    const parentContents = (parentDef as { contents?: Record<string, unknown> })
@@ -2248,7 +2464,7 @@ function carriesAlike(
    // The chain's sources, by file: the extension's own file's from the
    // extension down to where it leaves the file, and the parent's and each
    // file between's from the plan's path.
-   const chainIDs = new Set<string>([parent.plan.sourceID]);
+   const chainIDs = new Set<string>([parent.sourceID]);
    const map = SourceMap.of({ contents: ownContents });
    let node = map.node(extensionID);
    for (let hops = 0; node && hops < 64; hops++) {
@@ -2292,6 +2508,7 @@ function crossFileCopy(
    };
    let buildSourceFile: string;
    try {
+      if (over.crossFile.buildSourceURL === undefined) return undefined;
       buildSourceFile = fileURLToPath(over.crossFile.buildSourceURL);
    } catch {
       return undefined;
@@ -2377,7 +2594,11 @@ async function withCrossFileColumnsKept(
    refused: MaterializeRefusal[],
    foreign: CrossFileParents,
 ): Promise<CompanionRound> {
-   const chained = round.plans.filter((p) => p.buildsOver?.crossFile);
+   // An extension of a `#@ persist` parent has no build copy: its build
+   // reads the raw chain's columns, over the parent's table.
+   const chained = round.plans.filter(
+      (p) => p.buildsOver?.crossFile && !p.buildsOver.persistParent,
+   );
    if (!round.generated || chained.length === 0) return round;
    // The raw chain's shape: each stored column as the author's compiled
    // source types its field, which is what the build over the raw chain
@@ -2468,8 +2689,8 @@ const COMPANION_FAILURE_TEXT: Record<CompanionFailure["kind"], string> = {
    rollup: "Failed to plan or compile the generated #(rollup) companion",
    rollup_blanking:
       "A #(rollup) companion was not built: a `#@` line of the author's files could not be left out of it",
-   v1_build:
-      "The v1 build copy of a model could not be read or did not compile; its #@ persist sources are left out of the build plan",
+   persist:
+      "Failed to plan a model's #@ persist sources; the ones it declares are left out of the build plan",
 };
 
 /**

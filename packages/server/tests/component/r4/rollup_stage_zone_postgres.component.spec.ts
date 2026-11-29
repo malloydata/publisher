@@ -65,7 +65,7 @@ for (const [placement, persist, p] of [
 
          beforeAll(async () => {
             restore = installSettings({
-               env: { PUBLISHER_MATERIALIZE: "true" },
+               env: {},
             }).restore;
             lake = await openPostgresLake(
                "rsz",

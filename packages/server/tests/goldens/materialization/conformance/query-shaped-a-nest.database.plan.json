@@ -12,7 +12,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "nested@<pkg>/m.malloy": "persist"
     },

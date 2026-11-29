@@ -9,6 +9,7 @@ import {
    buildProxiedPgAttachString,
    createPgAttachSecret,
 } from "../postgres_conninfo";
+import { randomBytes } from "crypto";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { logger } from "../../logger";
 import { redactPgSecrets } from "../../pg_helpers";
@@ -121,6 +122,47 @@ async function testAttachedPostgres(
    logger.info(`Attached Postgres database test passed: ${name}`);
 }
 
+/**
+ * The prefix of every alias a federated source is attached under in a build
+ * session: see {@link federatedSourceAlias}.
+ */
+export const FEDERATED_SOURCE_ALIAS_PREFIX = "__publisher_source_";
+
+/**
+ * A fresh alias to attach one federated source under in a build session: the
+ * reserved prefix and 96 random bits, minted per federation.
+ *
+ * Never the connection's name. The build session also holds the storage
+ * destination, attached under the destination's name, and connection and
+ * destination names are separate namespaces that may coincide. A source
+ * attached under its connection's name would then contend with the
+ * destination for one database name in the session (and for the credential
+ * secret named from it), and only the order and modes of the two attaches
+ * would decide whether that fails or substitutes one database for the other.
+ * A random alias is a name no configuration can choose, and the attach is a
+ * plain ATTACH, so even an impossible collision fails rather than replacing
+ * anything. The alias is internal: messages show the connection's name
+ * ({@link FederatedHandle.privateAlias}).
+ */
+export function federatedSourceAlias(): string {
+   return `${FEDERATED_SOURCE_ALIAS_PREFIX}${randomBytes(12).toString("hex")}`;
+}
+
+/**
+ * `error` with each occurrence of the internal `alias` in its message shown as
+ * the connection's `name`, so a failure names what the user configured.
+ */
+export function showAliasAsConnection(
+   error: unknown,
+   alias: string,
+   name: string,
+): unknown {
+   if (error instanceof Error && error.message.includes(alias)) {
+      error.message = error.message.split(alias).join(name);
+   }
+   return error;
+}
+
 async function federatePostgres(
    connection: DuckDBConnection,
    config: FederationConfig,
@@ -135,9 +177,9 @@ async function federatePostgres(
 
    await installAndLoadExtension(connection, "postgres");
 
-   // The raw name is the postgres_query handle; the ATTACH identifier is quoted
-   // (a hyphenated name would otherwise be a parser error).
-   const alias = config.name;
+   // The raw alias is the postgres_query handle; the ATTACH identifier is
+   // quoted as well.
+   const alias = federatedSourceAlias();
 
    // A proxied connection is reached only through the SSH tunnel, as on the
    // query path (buildProxiedPostgresConnection). The tunnel is build-scoped,
@@ -167,19 +209,21 @@ async function federatePostgres(
          });
       }
       logger.info(
-         `Federating Postgres source for passthrough as alias '${alias}'${endpoint ? " through its SSH proxy" : ""}: ${redactPgSecrets(attachString)}`,
+         `Federating Postgres source '${config.name}' for passthrough${endpoint ? " through its SSH proxy" : ""}: ${redactPgSecrets(attachString)}`,
       );
-      // OR REPLACE only for idempotency within a session. Isolation between
-      // builds and tenants comes from each build's private DuckDB instance
-      // (createIsolatedBuildSession), which also scopes the bigquery/snowflake
-      // secrets.
+      // A plain ATTACH under a fresh alias (federatedSourceAlias): it can
+      // replace nothing already attached, the destination least of all.
+      // Isolation between builds and tenants comes from each build's private
+      // DuckDB instance (createIsolatedBuildSession), which also scopes the
+      // bigquery/snowflake secrets.
       const { path: attachPath, secret } = await createPgAttachSecret(
          connection,
          alias,
          attachString,
+         `Connection '${config.name}'`,
       );
       await connection.runSQL(
-         `ATTACH OR REPLACE '${escapeSQL(attachPath)}' AS ${quoteIdentifier(alias, "duckdb")} (TYPE postgres, READ_ONLY${secret ? `, SECRET ${secret}` : ""});`,
+         `ATTACH '${escapeSQL(attachPath)}' AS ${quoteIdentifier(alias, "duckdb")} (TYPE postgres, READ_ONLY${secret ? `, SECRET ${secret}` : ""});`,
       );
    } catch (e) {
       // The federation error propagates; a tunnel that fails to close outlives
@@ -191,11 +235,12 @@ async function federatePostgres(
                `Failed to close the SSH proxy opened for Postgres source '${config.name}' after its federation failed: ${String(closeErr)}`,
             ),
          );
-      throw e;
+      throw showAliasAsConnection(e, alias, config.name);
    }
    return {
       handle: alias,
       sourceType: "postgres",
+      privateAlias: alias,
       ...(endpoint ? { close: () => endpoint!.close() } : {}),
    };
 }

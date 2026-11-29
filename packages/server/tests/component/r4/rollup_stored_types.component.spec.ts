@@ -15,7 +15,6 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { strictRowDifference } from "../../../src/test_helpers/conformance/answer_difference";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    DESTINATION,
@@ -58,7 +57,6 @@ for (const [route, annotate] of Object.entries(ROUTES)) {
    ] as const) {
       describe(`R4: the stored types a ${route} rollup reads [${label}]`, () => {
          let fixture: R4Fixture;
-         useMaterializationOn();
          beforeAll(async () => {
             fixture = await buildScenario({
                files: {

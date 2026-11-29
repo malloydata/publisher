@@ -250,9 +250,8 @@ export function persistQueryNotBuiltFinding(
       code: PERSIST_QUERY_NOT_BUILT,
       message:
          reason === undefined
-            ? `#@ persist on query "${name}" is not built: persisted named ` +
-              `queries are built only with PUBLISHER_MATERIALIZE on, so the ` +
-              `query is answered live. ${workaround(name)}`
+            ? `#@ persist on query "${name}" is not built, so the query is ` +
+              `answered live. ${workaround(name)}`
             : `#@ persist on query "${name}" is not built, so the query is ` +
               `answered live: ${reason}. ${workaround(name)}`,
       subject: name,

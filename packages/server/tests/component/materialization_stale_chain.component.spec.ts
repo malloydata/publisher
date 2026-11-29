@@ -71,9 +71,7 @@ describe.skipIf(!url)("a chained storage= build of a stale package", () => {
 
    beforeEach(async () => {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-         },
+         env: {},
       }).restore;
       ({ root, envPath, db, repo } = await openTempStorage("stale-chain-", {
          id: ENV_ID,

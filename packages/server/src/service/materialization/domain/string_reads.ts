@@ -25,6 +25,8 @@ import {
    type ColumnContract,
    contractColumn,
    liveCompare,
+   stringVerdictUnread,
+   unreadUpstreamsOf,
 } from "./column_contract";
 
 /** What a read of a string needs its stored column to compare as. */
@@ -33,13 +35,34 @@ type StringReadNeed = "exact" | "equality";
 /**
  * One string a build compares: the stored upstream whose table holds its
  * column, by sourceID (undefined when the read reaches none, which
- * refuses), and the names that column may go by there.
+ * refuses), every name the value goes by on its way to the read (the last
+ * names it in a refusal), and `held`, the names its upstream's table may
+ * hold the column under: those it went by where the read reached that
+ * table, never a name given to it downstream.
  */
 export type StringRead = {
    upstream: string | undefined;
    names: readonly string[];
+   /** Absent (a plan recorded before it was): every one of `names`. */
+   held?: readonly string[];
    need: StringReadNeed;
 };
+
+/** The names `read`'s upstream's table may hold its column under. */
+function heldNames(read: StringRead): readonly string[] {
+   return read.held ?? read.names;
+}
+
+const COMPARE_STRENGTH: Record<string, number> = {
+   none: 0,
+   equality: 1,
+   exact: 2,
+};
+
+/** The weaker of two compares. */
+function weaker<T extends string>(a: T, b: T): T {
+   return (COMPARE_STRENGTH[b] ?? 0) < (COMPARE_STRENGTH[a] ?? 0) ? b : a;
+}
 
 /**
  * Every string a build compares; or why it is refused, decided at plan: its
@@ -85,61 +108,139 @@ export function unstoredReadRefusal(
 }
 
 /**
- * Why a build reading `reads` over tables recorded by `contracts` (by the
- * sourceIDs whose tables they record) would not compare a string as live
- * does, or undefined when every string it compares does. An upstream with
- * no contract, a read that reaches no upstream or one `contracts` does not
- * name, a column its upstream's contract does not list, and reads that were
- * never recorded all refuse.
+ * A string a build compares whose upstream's contract records it `none`
+ * only as the fallback of a catalog read that did not complete
+ * ({@link stringVerdictUnread}): a rebuild of `upstream` (by sourceID), and
+ * of the tables in `alsoStale` (by `sourceEntityId`) its unread verdict came
+ * from, records a real one.
+ */
+type UnreadStringRead = {
+   upstream: string;
+   name: string;
+   alsoStale: readonly string[];
+};
+
+/**
+ * How a build reading `reads` over tables recorded by `contracts` (by the
+ * sourceIDs whose tables they record) compares its strings: `refused`, why
+ * one would not compare as live does whatever any rebuild records; else
+ * `unread`, the strings whose only fault is an upstream verdict that was
+ * never read (each upstream rebuilt then judges it); else undefined, when
+ * every string compares as live does. An upstream with no contract, a read
+ * that reaches no upstream or one `contracts` does not name, a column its
+ * upstream's contract does not list, and reads that were never recorded
+ * all refuse.
+ */
+export function stringReadsVerdict(
+   reads: StringReads | undefined,
+   contracts: ReadonlyMap<string, ColumnContract | undefined>,
+   /**
+    * Whether the source of the upstream (by sourceID) is on a dialect whose
+    * collations are read ({@link stringVerdictUnread}); absent, not known.
+    */
+   sourceReadsCollations?: (sourceID: string) => boolean | undefined,
+): { refused: string } | { unread: UnreadStringRead[] } | undefined {
+   if (reads === undefined) {
+      return { refused: "its string reads were not recorded" };
+   }
+   if ("refused" in reads) return { refused: reads.refused };
+   if (reads.reads.length === 0) return undefined;
+   const unstored = unstoredReadRefusal(reads);
+   if (unstored !== undefined) return { refused: unstored };
+   if (contracts.size === 0 || [...contracts.values()].some((c) => !c)) {
+      return { refused: "an upstream it reads has no column contract" };
+   }
+   const unread: UnreadStringRead[] = [];
+   for (const read of reads.reads) {
+      const name = read.names[read.names.length - 1] ?? "?";
+      const contract =
+         read.upstream === undefined ? undefined : contracts.get(read.upstream);
+      if (read.upstream === undefined || contract === undefined) {
+         return {
+            refused:
+               `it compares '${name}', which could not be followed to the ` +
+               `stored table of an upstream it reads`,
+         };
+      }
+      const recorded = recordedColumn(heldNames(read), contract);
+      const compare = recorded?.compare ?? "none";
+      if (MEETS[read.need].has(compare)) continue;
+      if (
+         recorded &&
+         stringVerdictUnread(
+            contract,
+            recorded.name,
+            sourceReadsCollations?.(read.upstream),
+         )
+      ) {
+         unread.push({
+            upstream: read.upstream,
+            name,
+            alsoStale: unreadUpstreamsOf(contract, recorded.name),
+         });
+         continue;
+      }
+      return {
+         refused:
+            `it ${read.need === "exact" ? "orders" : "groups or compares"} ` +
+            `'${name}', which its upstream's table records as compared ` +
+            `${compare === "none" ? "unlike live" : `by ${compare} only`}`,
+      };
+   }
+   return unread.length > 0 ? { unread } : undefined;
+}
+
+/**
+ * Why a build reading `reads` over tables recorded by `contracts` would not
+ * compare a string as live does, or undefined when every string it compares
+ * does ({@link stringReadsVerdict}). A string whose upstream's verdict was
+ * never read refuses here too, saying so: a caller that can have the
+ * upstream rebuilt asks {@link stringReadsVerdict} instead.
  */
 export function stringReadsRefusal(
    reads: StringReads | undefined,
    contracts: ReadonlyMap<string, ColumnContract | undefined>,
 ): string | undefined {
-   if (reads === undefined) return "its string reads were not recorded";
-   if ("refused" in reads) return reads.refused;
-   if (reads.reads.length === 0) return undefined;
-   const unstored = unstoredReadRefusal(reads);
-   if (unstored !== undefined) return unstored;
-   if (contracts.size === 0 || [...contracts.values()].some((c) => !c)) {
-      return "an upstream it reads has no column contract";
-   }
-   for (const read of reads.reads) {
-      const name = read.names[read.names.length - 1] ?? "?";
-      const contract =
-         read.upstream === undefined ? undefined : contracts.get(read.upstream);
-      if (contract === undefined) {
-         return (
-            `it compares '${name}', which could not be followed to the ` +
-            `stored table of an upstream it reads`
-         );
-      }
-      const compare = recordedCompare(read.names, contract);
-      if (!MEETS[read.need].has(compare)) {
-         return (
-            `it ${read.need === "exact" ? "orders" : "groups or compares"} ` +
-            `'${name}', which its upstream's table records as compared ` +
-            `${compare === "none" ? "unlike live" : `by ${compare} only`}`
-         );
-      }
-   }
-   return undefined;
+   const verdict = stringReadsVerdict(reads, contracts);
+   if (verdict === undefined) return undefined;
+   if ("refused" in verdict) return verdict.refused;
+   return unreadRefusal(verdict.unread);
+}
+
+/** The words for strings refused only because their upstreams' verdicts were never read. */
+function unreadRefusal(unread: readonly UnreadStringRead[]): string {
+   const names = [...new Set(unread.map((u) => `'${u.name}'`))].join(", ");
+   return (
+      `it compares ${names}, which its upstream's table records as compared ` +
+      `unlike live only because the catalog read of its build did not ` +
+      `complete; a rebuild of that upstream records a real verdict`
+   );
 }
 
 /**
- * The compare its upstream's contract records for the stored column a read
- * names: the first name the contract lists (a read names its column by
- * every name it goes by on the way to the table), else `none`.
+ * The stored column a read names in its upstream's contract, by the names
+ * the table may hold it under ({@link heldNames}): of the columns the
+ * contract lists under any of them, the one compared weakest, so two
+ * columns that could be the one read and disagree are judged as the
+ * weaker (fail closed). Undefined when the contract lists none (compared
+ * `none`).
  */
-function recordedCompare(
+function recordedColumn(
    names: readonly string[],
    contract: ColumnContract,
-): string {
-   for (const name of [...names].reverse()) {
+): { name: string; compare: string } | undefined {
+   let weakest: { name: string; compare: string } | undefined;
+   for (const name of names) {
       const column = contractColumn(contract, name);
-      if ("nativeType" in column) return column.compare;
+      if (!("nativeType" in column)) continue;
+      if (
+         weakest === undefined ||
+         weaker(weakest.compare, column.compare) !== weakest.compare
+      ) {
+         weakest = column;
+      }
    }
-   return "none";
+   return weakest;
 }
 
 /**
@@ -184,11 +285,16 @@ export function unboundStringReadsRefusal(
             `read yet`
          );
       }
-      const live = [...read.names]
-         .reverse()
+      // Of the fields its source may compare it as, the weakest (fail
+      // closed); none listed reads `none`.
+      const compares = heldNames(read)
          .map((n) => capability.fields.get(n))
-         .find((c) => c !== undefined);
-      const compare = liveCompare(live);
+         .filter((c) => c !== undefined)
+         .map(liveCompare);
+      const compare =
+         compares.length === 0
+            ? liveCompare(undefined)
+            : compares.reduce(weaker);
       if (!MEETS[read.need].has(compare)) {
          return (
             `it ${verb} '${name}' from '${upstream.name}', whose table is not ` +

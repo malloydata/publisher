@@ -13,3 +13,17 @@ SELECT
 FROM (SELECT kind FROM lake_probe.main.scb_events) as base
 GROUP BY 1
 ORDER BY 1 asc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/scbsql/scbsql.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+                                         
+source: by_kind_sql is lake_probe.sql('SELECT kind FROM lake_probe.main.scb_events') -> {
+  group_by: kind
+}
+
+#@ persist name="scbsql_out" storage=lake
+source: by_kind_sql__persist is by_kind_sql

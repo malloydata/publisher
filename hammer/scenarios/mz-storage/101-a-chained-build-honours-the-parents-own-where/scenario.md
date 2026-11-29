@@ -25,8 +25,6 @@ stored answer is wrong in a way nothing reports. The right answer is 350:
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.pow_orders
 
 | order_id:int | order_date:date | amount:num |

@@ -2,14 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The `retrieval` block's presets and defaults, in a module that imports
+ * The `retrieval` block's defaults, in a module that imports
  * nothing, so the settings registry can name them without importing the
  * retrieval code (see import_cycles.spec.ts). ./config.ts re-exports them.
  */
-
-/** What may leave the machine for an LLM. See RetrievalConfig.egress. */
-export type EgressPreset = "default" | "full";
-export const EGRESS_PRESETS: readonly EgressPreset[] = ["default", "full"];
 
 export const DEFAULT_LLM_TIMEOUT_MS = 30_000;
 export const DEFAULT_LLM_CONCURRENCY = 4;

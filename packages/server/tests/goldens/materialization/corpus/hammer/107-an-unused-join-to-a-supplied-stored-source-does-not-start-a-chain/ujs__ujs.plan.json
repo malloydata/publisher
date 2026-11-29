@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -9,8 +8,8 @@
           "counts@<hammer>/ujs/ujs.malloy": [],
           "daily@<hammer>/ujs/ujs.malloy": [],
           "rollup@<hammer>/ujs/ujs.malloy": [
-            "daily@<hammer>/ujs/ujs.malloy",
-            "counts@<hammer>/ujs/ujs.malloy"
+            "counts@<hammer>/ujs/ujs.malloy",
+            "daily@<hammer>/ujs/ujs.malloy"
           ]
         },
         "order": [
@@ -20,7 +19,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "counts@<hammer>/ujs/ujs.malloy": "persist",
       "daily@<hammer>/ujs/ujs.malloy": "persist",
@@ -65,8 +63,8 @@
             },
             {
               "dependsOn": [
-                "daily@<hammer>/ujs/ujs.malloy",
-                "counts@<hammer>/ujs/ujs.malloy"
+                "counts@<hammer>/ujs/ujs.malloy",
+                "daily@<hammer>/ujs/ujs.malloy"
               ],
               "sourceID": "rollup@<hammer>/ujs/ujs.malloy"
             }

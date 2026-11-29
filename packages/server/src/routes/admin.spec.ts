@@ -229,6 +229,19 @@ describe("the admin listener", () => {
          reason: "LOAD_DELETE_LIMIT_EXCEEDED",
          detail: { wouldDelete: 4, rowsBefore: 5, maxDeletedRows: 3 },
       });
+      // A refusal's status is the error's own, whatever class it is: 424 reaches the caller unchanged.
+      refuse = new CatalogAdminError(424, "LOAD_FILES_LOST", "files gone", {
+         id: "abc",
+         snapshotId: 7,
+      });
+      const lost = await request(app).post(path).send(body);
+      expect(lost.status).toBe(424);
+      expect(lost.body).toEqual({
+         code: 424,
+         message: "files gone",
+         reason: "LOAD_FILES_LOST",
+         detail: { id: "abc", snapshotId: 7 },
+      });
    });
 
    it("routes a load's reads: one by id, and a list with its limit and cursor, refusing a limit outside 1 to 1000", async () => {

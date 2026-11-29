@@ -34,7 +34,6 @@ describe("buildReport", () => {
          knownRedTag: "known-red",
          startedAt: at(0),
          finishedAt: at(30),
-         materialize: "true",
       });
       expect(report.counts).toEqual({
          pass: 1,
@@ -45,7 +44,6 @@ describe("buildReport", () => {
       });
       expect(report.ok).toBe(false);
       expect(report.durationMs).toBe(30_000);
-      expect(report.materialize).toBe("true");
       const red = report.scenarios.find((s) => s.id === "red")!;
       expect(red.failedChecks).toEqual([
          { name: "b", detail: "expected 1, got 2" },
@@ -67,7 +65,6 @@ describe("buildReport", () => {
          finishedAt: at(1),
       });
       expect(report.ok).toBe(true);
-      expect("materialize" in report).toBe(false);
    });
 
    it("is not ok on a harness error even when no scenario failed", () => {
@@ -100,8 +97,8 @@ describe("renderMarkdown", () => {
          startedAt: at(0),
          finishedAt: at(90),
       });
-      const md = renderMarkdown(report, "Hammer (materialize=true)");
-      expect(md).toContain("### Hammer (materialize=true): FAILED");
+      const md = renderMarkdown(report, "Hammer");
+      expect(md).toContain("### Hammer: FAILED");
       expect(md).toContain("1 passed, 2 failed");
       expect(md).toContain(
          "| `red` | 0/2 | first \\| check | line one line two |",

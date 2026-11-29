@@ -28,8 +28,6 @@ block was never in the artifact at all.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.tsp_orders
 
 Two orgs, deliberately different totals, and a third row so one org has more
