@@ -891,6 +891,20 @@ function namesakeWriter(
    const same = ownLevelNotes(twin.annotations).filter(
       (own) => own.text === note.text,
    );
+   if (same.length === 0) {
+      // The rewrite wrote on its source a note the namesake only inherits
+      // (a rollup variant writes every entry-point gate on the source it
+      // redeclares): its writer is the source the namesake inherits it from,
+      // in that file's compile, as live resolves it.
+      const inherited = allAnnotationNotes(twin.annotations).filter(
+         (n) => n.text === note.text,
+      );
+      const at = inherited.length === 1 ? inherited[0].at : undefined;
+      if (!at) return undefined;
+      return earliestSource(fileModelDef, canonicalUrl(at.url), (value) =>
+         ownLevelNotes(value.annotations).includes(inherited[0]),
+      );
+   }
    // Two notes of the same text on one source cannot be told apart.
    if (same.length !== 1) return undefined;
    const writer = earliestSource(fileModelDef, url, (value) =>

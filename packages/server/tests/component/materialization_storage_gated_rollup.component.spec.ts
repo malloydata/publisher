@@ -347,6 +347,7 @@ describe.skipIf(process.platform === "win32")(
       const MODEL = `##! experimental { persistence givens }
 given: REGION :: string
 given: CAT :: string
+given: ROLES :: string[]
 source: orders_raw is warehouse.sql("""
   SELECT id, amt::DOUBLE AS amount, cat AS category, sub AS region, mark FROM (VALUES
     (1, 'A', 'east', 10.0, 'raw_rows_mark'), (2, 'A', 'west', 20.0, 'raw_rows_mark'),
@@ -377,6 +378,17 @@ source: by_cat_only is orders_raw extend {
   #(rollup) grain=["category"] storage="${LAKE}"
   measure: total is amount.sum()
 }
+
+// A gate of the other kind stacked on an extension: a lock over a base's
+// own row filter, read from the base's rollup, and (switch on) a rollup of
+// an extension that adds a lock over an inherited row filter.
+#(authorize) 'admin' in $ROLES
+source: lock_ext is by_region extend {}
+#(authorize) 'admin' in $ROLES
+source: lock_inherited is gated_base extend {
+  #(rollup) grain=["category", "region"] storage="${LAKE}"
+  measure: total is amount.sum()
+}
 `;
 
       const byCategory = (s: string) =>
@@ -394,11 +406,16 @@ source: by_cat_only is orders_raw extend {
          "run: ext_renamed -> { group_by: area; aggregate: total }",
          byCategory("by_cat_only"),
          "run: by_cat_only -> { aggregate: total }",
+         byCategory("lock_ext"),
+         "run: lock_ext -> { group_by: region; aggregate: total }",
+         byCategory("lock_inherited"),
+         "run: lock_inherited -> { aggregate: total }",
       ];
       const CALLERS: Record<string, Record<string, unknown> | undefined> = {
-         east: { REGION: "east", CAT: "A" },
-         west: { REGION: "west", CAT: "B" },
-         north: { REGION: "north", CAT: "A" },
+         east: { REGION: "east", CAT: "A", ROLES: ["admin"] },
+         west: { REGION: "west", CAT: "B", ROLES: ["admin", "x"] },
+         north: { REGION: "north", CAT: "A", ROLES: ["admin"] },
+         "the lock refuses": { REGION: "east", CAT: "A", ROLES: ["viewer"] },
          "missing given": undefined,
       };
 
@@ -483,6 +500,25 @@ source: by_cat_only is orders_raw extend {
                   expect(fromRollup, caller).toContain(
                      `${caller}|run: by_region -> { aggregate: total }`,
                   );
+                  // A lock stacked on an extension of the rollup's base is
+                  // decided on the live entry point; the rows come from the
+                  // rollup, never a denial where live answers.
+                  expect(fromRollup, caller).toContain(
+                     `${caller}|${byCategory("lock_ext")}`,
+                  );
+                  if (gatedSources) {
+                     expect(fromRollup, caller).toContain(
+                        `${caller}|${byCategory("lock_inherited")}`,
+                     );
+                  }
+               }
+               for (const denied of ["missing given|", "the lock refuses|"]) {
+                  expect(
+                     [...fromRollup].some(
+                        (k) => k.startsWith(denied) && k.includes("lock_"),
+                     ),
+                     denied,
+                  ).toBe(false);
                }
                expect(
                   [...fromRollup].some((k) => k.startsWith("missing given|")),
