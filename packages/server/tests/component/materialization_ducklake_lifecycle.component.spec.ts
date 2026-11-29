@@ -2423,6 +2423,9 @@ describe.skipIf(process.platform === "win32")(
             origin: "view",
             tableId: entries.ops__by_cat__view.sourceEntityId,
             tier: "storage",
+            mode: "local",
+            measuredOn: "table",
+            tableSql: expect.any(String),
          });
          for (const name of ["pairs", "parent", "child"] as const) {
             expect((await lake.ask(QUERIES[name])).servedBy).toEqual({
@@ -2431,6 +2434,9 @@ describe.skipIf(process.platform === "win32")(
                tableId: entries[name].sourceEntityId,
                tier: "storage",
                via: "served_copy",
+               mode: "local",
+               measuredOn: "table",
+               tableSql: expect.any(String),
             });
          }
       });

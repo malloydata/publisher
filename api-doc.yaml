@@ -5246,7 +5246,8 @@ components:
         installed in place) whose tables this server builds itself.
         `published`: a published version, or a package whose tables a host's
         manifest bound. `simulated`: a package simulated materialization
-        serves, its tables predicted and never built; not produced yet.
+        serves, its tables predicted and never built, every query routed to
+        one answered from live.
         `draft` is reserved for a later release. A client must accept a value
         it does not know.
 
@@ -9496,6 +9497,24 @@ components:
             author's own files with each stored source re-rooted on its
             table). An open string; absent
             otherwise.
+        mode:
+          $ref: "#/components/schemas/MaterializationMode"
+        tableSql:
+          type: string
+          description: >-
+            The SQL that reads the table that answered, in every mode. Under
+            simulated materialization it is what would have run, since the
+            table does not exist and the rows came from live. Absent when
+            `kind` is `live`, or when the SQL could not be prepared.
+        measuredOn:
+          type: string
+          enum: [table, live]
+          description: >-
+            What the query's rows, latency and cost were measured on: `table`,
+            the table that answered; `live`, the warehouse (a simulated
+            table, or a stored run that fell back to live). A latency or cost
+            measured on `live` is never the table's. Absent when `kind` is
+            `live`.
 
     QueryPathCandidate:
       type: object
