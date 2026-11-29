@@ -160,8 +160,10 @@ export function variantsOf(
       // and the route metric give its own reason.
       keepsContractsFor: async (answer: LegAnswer) => {
          const outcome = await admission.admit(leg.kind, answer, true);
-         if (!outcome.used && "decline" in outcome) throw outcome.decline;
-         return outcome.used;
+         // Only a literal `true` keeps the gates.
+         if (outcome.used === true) return true;
+         if ("decline" in outcome) throw outcome.decline;
+         return false;
       },
       attempt: async () => {
          const answer = await leg.attempt(facts, pinned);
@@ -181,8 +183,9 @@ export function variantsOf(
          }
          const outcome = await admission.admit(leg.kind, answer, false);
          // Fail closed: an answer admission did not use is never served,
-         // whether or not its verdict carries a decline of its own.
-         if (!outcome.used) {
+         // whether or not its verdict carries a decline of its own; only a
+         // literal `true` is used.
+         if (outcome.used !== true) {
             throw "decline" in outcome
                ? outcome.decline
                : new LegDecline(
