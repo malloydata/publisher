@@ -1,31 +1,32 @@
 #!/usr/bin/env python3
 """Pull a local Publisher's query and build history into rows `ingest` takes.
 
-  python3 eval.py local-history --set <set-dir> --publisher-db <server-root>/publisher.db --out pulled/
-  python3 eval.py local-history --set <set-dir> --log publisher.log --builds --out pulled/
+  python3 eval.py local-history --set <set-dir> --log <dir>/.credible/publisher.log --out pulled/
   python3 eval.py ingest --set <set-dir> --queries pulled/queries.jsonl --builds pulled/builds.jsonl
 
 Step H1 of the optimization loop for a Publisher on this machine, such as the
-one a host's dev command runs. A hosted deployment's history comes from its own
-log skill instead; both write the same rows.
+one a host's dev command runs. A hosted deployment's history comes from its
+logs package instead (hosted_history.py); both write the same rows.
 
-Queries come from the access record, one per query (docs/access-record.md in
-the Publisher repo), read from either:
+Both come from the server's log at `info`:
 
-- `--publisher-db`: the `workload_log` table Publisher keeps in its metadata
-  database when started with `PUBLISHER_WORKLOAD_LOG_STORE=on`. A running
-  server holds the file, so it is copied first and the copy is read with the
-  `duckdb` command line. Each row has the time it was recorded.
-- `--log`: the server's log, every `Access record` line. The readable log
-  format carries no time, so each row gets the time the log file was last
-  written; prefer the database.
+- an `Access record` line per query (docs/access-record.md in the Publisher
+  repo): how long it took, the warehouse bytes it scanned, which table answered
+  it, and its shape;
+- a `materialization.build.finished` (or `.build.failed`) line per table a
+  run built: rows, build time, the bytes the build read.
 
-Builds come from `GET …/packages/{pkg}/materializations` (`--builds`): each
-run's manifest lists every table it built, with rows, build time, the bytes it
-scanned and where it is stored.
+`--log` names the current file; a rotated `<log>.1` beside it is read first, so
+the two are one history. The readable log format carries no time on a line,
+so each line takes the time of the session it is in (a
+`--- cred dev started <time> ...` line), else the file's last write. A row is
+named by its session, its text and how many identical lines came before it in
+that session, so pulling again, or after the file rotates, adds nothing twice,
+and two identical queries are two rows.
 
-Pull before the server is started again: a server started with `--init` wipes
-`publisher.db`, the workload log and the build records with it.
+`--builds` also reads each materialization run's manifest from the running
+server (`GET …/packages/{pkg}/materializations`), which adds where each table
+is stored; it lasts only as long as the server's own records.
 """
 from __future__ import annotations
 
@@ -35,11 +36,8 @@ import hashlib
 import json
 import pathlib
 import re
-import shutil
-import subprocess
 import sys
-import tempfile
-from typing import Any
+from typing import Any, Iterable
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
@@ -48,6 +46,8 @@ import config  # noqa: E402
 import publisher_rest  # noqa: E402
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
+SESSION = re.compile(r"^---\s*cred dev started\s+(\S+)")
+EVENTS = ("Access record", "materialization.build.finished", "materialization.build.failed")
 
 
 def query_row(record: dict[str, Any], at: str, rid: str | None = None) -> dict[str, Any]:
@@ -83,50 +83,76 @@ def query_row(record: dict[str, Any], at: str, rid: str | None = None) -> dict[s
     }
 
 
-def from_db(path: pathlib.Path) -> list[dict[str, Any]]:
-    """Rows of a copy of `publisher.db`'s workload_log."""
-    if not shutil.which("duckdb"):
-        raise SystemExit("--publisher-db needs the duckdb command line. Fix: install it "
-                         "(brew install duckdb), or read the server log with --log")
-    with tempfile.TemporaryDirectory() as tmp:
-        copy = pathlib.Path(tmp) / "publisher.db"
-        shutil.copy(path, copy)
-        wal = path.with_name(path.name + ".wal")
-        if wal.is_file():
-            shutil.copy(wal, copy.with_name(copy.name + ".wal"))
-        got = subprocess.run(["duckdb", "-readonly", "-json", str(copy), "-c",
-                              "select recorded_at, record from workload_log order by recorded_at"],
-                             capture_output=True, text=True)
-        if got.returncode:
-            raise SystemExit(f"could not read workload_log from {path}: {got.stderr.strip()[:300]}. "
-                             f"Was the server started with PUBLISHER_WORKLOAD_LOG_STORE=on?")
-    out = []
-    for r in json.loads(got.stdout or "[]"):
-        rec = r["record"] if isinstance(r["record"], dict) else json.loads(r["record"])
-        out.append(query_row(rec, str(r["recorded_at"])))
-    return out
+def build_row(event: str, rec: dict[str, Any], at: str, rid: str) -> dict[str, Any]:
+    """One build log line as a `prod_table_builds` row. The line is written
+    when the build ends, so it starts its duration earlier. Bytes the line
+    leaves out are unreported, not zero."""
+    ms = rec.get("durationMs")
+    started = at
+    try:
+        t = dt.datetime.fromisoformat(str(at).replace("Z", "+00:00"))
+        if ms is not None:
+            started = (t - dt.timedelta(milliseconds=float(ms))).isoformat()
+    except ValueError:
+        pass
+    return {
+        "build_id": f"{rec.get('runId')}|{rec.get('sourceEntityId')}" if rec.get("runId") else rid,
+        "package": rec.get("packageName"),
+        "model_version": rec.get("version"),
+        "table_id": rec.get("sourceEntityId"),
+        "source": rec.get("sourceName"),
+        "kind": rec.get("kind"),
+        "grain": None,
+        "started_at": started,
+        "build_ms": ms,
+        "rows": rec.get("rows"),
+        "bytes": None,
+        "bytes_scanned": rec.get("bytesRead"),
+        "storage_destination": rec.get("destinationName"),
+        "status": "ok" if event.endswith("finished") else "error",
+    }
 
 
-def from_log(path: pathlib.Path) -> list[dict[str, Any]]:
-    """Every `Access record` line of a server log, JSON or readable format."""
-    mtime = dt.datetime.fromtimestamp(path.stat().st_mtime, dt.timezone.utc).isoformat()
-    out = []
-    for n, line in enumerate(path.read_text(errors="replace").splitlines()):
-        if "Access record" not in line:
-            continue
-        line = ANSI.sub("", line)
-        try:
-            if line.lstrip().startswith("{"):
-                rec = json.loads(line)
-            else:
-                rec = json.loads(line[line.index("{", line.index("Access record")):])
-        except (ValueError, json.JSONDecodeError):
-            continue
-        # Keyed by the line itself and its place in the file, so pulling the
-        # same log twice adds nothing, and two identical queries are two rows.
-        rid = hashlib.sha256(f"{path.resolve()}|{n}|{line}".encode()).hexdigest()[:24]
-        out.append(query_row(rec, rec.get("timestamp") or mtime, rid))
-    return out
+def log_files(log: pathlib.Path) -> list[pathlib.Path]:
+    """The rotated file first, then the current one: one history in order."""
+    rotated = log.with_name(log.name + ".1")
+    return [p for p in (rotated, log) if p.is_file()]
+
+
+def events(files: Iterable[pathlib.Path]) -> Iterable[tuple[str, dict[str, Any], str, str]]:
+    """Each event line as (event, fields, time, id), in order across files."""
+    session, seen = None, {}
+    for path in files:
+        fallback = dt.datetime.fromtimestamp(path.stat().st_mtime, dt.timezone.utc).isoformat()
+        for raw in path.read_text(errors="replace").splitlines():
+            line = ANSI.sub("", raw)
+            m = SESSION.match(line)
+            if m:
+                session, seen = m.group(1), {}
+                continue
+            event = next((e for e in EVENTS if e in line), None)
+            if not event:
+                continue
+            try:
+                rec = (json.loads(line) if line.lstrip().startswith("{")
+                       else json.loads(line[line.index("{", line.index(event)):]))
+            except (ValueError, json.JSONDecodeError):
+                continue
+            n = seen.get(line, 0)
+            seen[line] = n + 1
+            rid = hashlib.sha256(f"{session}|{n}|{line}".encode()).hexdigest()[:24]
+            yield event, rec, rec.get("timestamp") or session or fallback, rid
+
+
+def from_log(log: pathlib.Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(queries, builds) from a server log and its rotated file."""
+    queries, built = [], []
+    for event, rec, at, rid in events(log_files(log)):
+        if event == "Access record":
+            queries.append(query_row(rec, at, rid))
+        else:
+            built.append(build_row(event, rec, at, rid))
+    return queries, built
 
 
 def builds(base: str, environment: str, package: str) -> list[dict[str, Any]]:
@@ -172,25 +198,29 @@ def write(path: pathlib.Path, rows: list[dict[str, Any]]) -> None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--set", dest="set_dir", required=True)
-    ap.add_argument("--publisher-db", type=pathlib.Path)
-    ap.add_argument("--log", type=pathlib.Path)
+    ap.add_argument("--log", type=pathlib.Path,
+                    help="the server's log, such as <dir>/.credible/publisher.log; <log>.1 is read too")
     ap.add_argument("--builds", action="store_true",
-                    help="also read every materialization run's builds from the server")
+                    help="also read every materialization run's builds from the running server")
     ap.add_argument("--out", type=pathlib.Path, required=True)
     a = ap.parse_args(argv)
-    if not (a.publisher_db or a.log or a.builds):
-        raise SystemExit("nothing to pull. Fix: --publisher-db <server-root>/publisher.db, "
-                         "--log <server log>, or --builds")
-    cfg = config.load(pathlib.Path(a.set_dir))
-    if a.publisher_db or a.log:
-        rows = from_db(a.publisher_db) if a.publisher_db else from_log(a.log)
-        write(a.out / "queries.jsonl", rows)
-        print(f"{len(rows)} queries -> {a.out / 'queries.jsonl'}")
+    if not (a.log or a.builds):
+        raise SystemExit("nothing to pull. Fix: --log <dir>/.credible/publisher.log, or --builds")
+    built: list[dict[str, Any]] = []
+    if a.log:
+        if not log_files(a.log):
+            raise SystemExit(f"no log at {a.log}. Fix: the dev command writes .credible/publisher.log "
+                             f"in the directory it runs in")
+        queries, built = from_log(a.log)
+        write(a.out / "queries.jsonl", queries)
+        print(f"{len(queries)} queries -> {a.out / 'queries.jsonl'}")
     if a.builds:
-        got = builds(cfg.model_publisher(), cfg.get("model", "environment"),
-                     cfg.get("model", "package"))
-        write(a.out / "builds.jsonl", got)
-        print(f"{len(got)} table builds -> {a.out / 'builds.jsonl'}")
+        cfg = config.load(pathlib.Path(a.set_dir))
+        built += builds(cfg.model_publisher(), cfg.get("model", "environment"),
+                        cfg.get("model", "package"))
+    if a.log or a.builds:
+        write(a.out / "builds.jsonl", built)
+        print(f"{len(built)} table builds -> {a.out / 'builds.jsonl'}")
     return 0
 
 

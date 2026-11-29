@@ -96,13 +96,12 @@ CSVs into a managed database, so local and hosted runs write one format.
 **Where the query and build history comes from.** Each row `ingest` takes is
 one access record (a query) or one table a materialization run built:
 
-- **A Publisher on this machine** (`eval.py local-history`): the workload log
-  Publisher keeps when started with `PUBLISHER_WORKLOAD_LOG_STORE=on`
-  (`--publisher-db <server root>/publisher.db`, copied first because the
-  server holds it), or the `Access record` lines of its log (`--log`, which
-  carry no time in the readable format); and each materialization run's
-  builds (`--builds`). Pull before the server starts again: `--init` wipes
-  `publisher.db`.
+- **A Publisher on this machine** (`eval.py local-history --log
+  <dir>/.credible/publisher.log`): its log's `Access record` lines (one per
+  query) and `materialization.build.finished` lines (one per table built),
+  the rotated `publisher.log.1` first. A line in the readable format has no
+  time of its own, so it takes its session's start. `--builds` adds each run's
+  manifest from the running server.
 - **A hosted deployment** (`eval.py hosted-history --logs-environment <env>
   --since <date>`): reads a logs package (`--logs-package`, default
   `request_logs`) with a `query_access` source (one row per access record)

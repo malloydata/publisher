@@ -39,8 +39,10 @@ repo). The fields that matter here:
 | `scannedBytes` | The bytes the warehouse read, where it reports them (BigQuery). Absent is not zero. |
 | `servedFrom`, `path` | Whether a table answered, which one, and why each other table was skipped. |
 
-The records go to the server log. Set `PUBLISHER_WORKLOAD_LOG_STORE=on` to keep
-them in the `workload_log` table of `publisher.db` as well.
+The records go to the server log at `info`, one `Access record` line per
+query. Each table a materialization run builds logs a
+`materialization.build.finished` line with its rows, build time and the bytes
+the build read.
 
 Two things the record does not hold:
 

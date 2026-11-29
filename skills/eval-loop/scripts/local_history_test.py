@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for local_history.py: access records into prod_queries rows."""
+"""Tests for local_history.py: a server log into prod_queries and prod_table_builds rows."""
 import json
 import pathlib
 import sys
@@ -13,6 +13,11 @@ REC = {"environment": "e", "package": "p", "modelPath": "m.malloy", "source": "o
        "durationMs": 40, "executionTimeMs": 35, "rowCount": 3, "outcome": "ok",
        "givenNames": ["STATE"], "scannedBytes": 2048, "shape": {"key": "k1"},
        "path": {"servedBy": {"kind": "rollup", "tableId": "t9", "tier": "storage"}}}
+BUILD = {"runId": "r1", "packageName": "p", "sourceName": "orders", "sourceEntityId": "t9",
+         "kind": "rollup", "tier": "storage", "method": "full", "durationMs": 2000, "rows": 2291}
+HEAD = "--- cred dev started 2026-11-29T10:00:00Z (Publisher 0.18.7) ---"
+ACCESS = "\x1b[32minfo\x1b[39m: Access record " + json.dumps(REC)
+BUILT = "info: materialization.build.finished " + json.dumps(BUILD)
 
 
 class Rows(unittest.TestCase):
@@ -26,20 +31,43 @@ class Rows(unittest.TestCase):
         r = lh.query_row({**REC, "path": None, "servedFrom": None}, "t")
         self.assertEqual((r["served_by"], r["engine"]), ("live", None))
 
-    def test_log_lines_in_either_format_are_read_and_each_line_is_its_own_row(self):
-        line = "\x1b[32minfo\x1b[39m: Access record " + json.dumps(REC)
-        jline = json.dumps({"level": "info", "message": "Access record", **REC,
-                            "timestamp": "2026-11-28T10:00:00Z"})
+
+class Log(unittest.TestCase):
+    def write(self, d, name, lines):
+        p = pathlib.Path(d) / name
+        p.write_text("\n".join(lines) + "\n")
+        return p
+
+    def test_queries_and_builds_take_their_sessions_time(self):
         with tempfile.TemporaryDirectory() as d:
-            log = pathlib.Path(d) / "server.log"
-            log.write_text("\n".join([line, line, "info: something else", jline]) + "\n")
-            rows = lh.from_log(log)
-            again = lh.from_log(log)
-        self.assertEqual(len(rows), 3)
-        # Two identical queries stay two rows; pulling the file twice gives the same ids.
-        self.assertEqual(len({r["execution_id"] for r in rows}), 3)
-        self.assertEqual([r["execution_id"] for r in rows], [r["execution_id"] for r in again])
-        self.assertEqual(rows[2]["at"], "2026-11-28T10:00:00Z")
+            log = self.write(d, "publisher.log", [HEAD, ACCESS, "info: something else", BUILT])
+            queries, built = lh.from_log(log)
+        self.assertEqual([q["at"] for q in queries], ["2026-11-29T10:00:00Z"])
+        [b] = built
+        # Written when the build ended, so it started its duration earlier.
+        self.assertEqual((b["build_id"], b["rows"], b["build_ms"], b["started_at"], b["bytes_scanned"],
+                          b["status"]),
+                         ("r1|t9", 2291, 2000, "2026-11-29T09:59:58+00:00", None, "ok"))
+
+    def test_two_identical_queries_are_two_rows_and_a_rotation_adds_nothing_twice(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = self.write(d, "publisher.log", [HEAD, ACCESS, ACCESS])
+            before = [q["execution_id"] for q in lh.from_log(log)[0]]
+            # The file rotates: its lines move to publisher.log.1 and the
+            # session goes on in a fresh publisher.log.
+            log.rename(pathlib.Path(d) / "publisher.log.1")
+            self.write(d, "publisher.log", [ACCESS])
+            after = [q["execution_id"] for q in lh.from_log(pathlib.Path(d) / "publisher.log")[0]]
+        self.assertEqual(len(set(before)), 2)
+        self.assertEqual(after[:2], before)
+        self.assertEqual(len(set(after)), 3)
+
+    def test_a_json_format_line_keeps_its_own_time(self):
+        line = json.dumps({"level": "info", "message": "Access record", **REC,
+                           "timestamp": "2026-11-28T10:00:00Z"})
+        with tempfile.TemporaryDirectory() as d:
+            [q], _ = lh.from_log(self.write(d, "publisher.log", [HEAD, line]))
+        self.assertEqual(q["at"], "2026-11-28T10:00:00Z")
 
 
 if __name__ == "__main__":
