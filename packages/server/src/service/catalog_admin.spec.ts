@@ -1383,7 +1383,8 @@ describe("readFilesSince", () => {
                `SELECT p FROM (SELECT unnest([data_file, delete_file]) AS p FROM ducklake_list_files('lake', 't', schema => 's')) WHERE p IS NOT NULL`,
             )
          )
-            .map((r) => String(r.p))
+            // DuckLake joins a local data path on Windows with `\`.
+            .map((r) => String(r.p).replace(/\\/g, "/"))
             .sort();
       const stranded = async () =>
          Number(
