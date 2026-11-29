@@ -30,7 +30,7 @@ import { planRefusalOf } from "./materialization_instructed_run";
 
 let restore: () => void;
 beforeEach(() => {
-   restore = installSettings({ env: { PERSIST_STORAGE_MODE: "on" } }).restore;
+   restore = installSettings({ env: {} }).restore;
 });
 afterEach(() => restore());
 

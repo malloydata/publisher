@@ -36,7 +36,7 @@ describe("the path report names the queried source's table through a join", () =
    beforeAll(async () => {
       // The default: the v1 cutover on, PUBLISHER_MATERIALIZE unset.
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on" },
+         env: {},
       }).restore;
       await freshLoadPool();
       const shape = SHAPES.find((s) => s.name === SHAPE)!;

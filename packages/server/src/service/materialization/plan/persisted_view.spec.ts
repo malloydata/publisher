@@ -28,9 +28,7 @@ const TABLE = `duckdb.sql("""
   ) as t(id, carrier, tenant, d, ts)
 """)`;
 
-const packages = planPackages({
-   PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-});
+const packages = planPackages({});
 
 const compiled = async (text: string) =>
    (await packages.plan({ "m.malloy": text })).c;

@@ -13,9 +13,8 @@
  * answer dropped the filter and returned every tenant's rows. The same holds
  * for a composite reached through a join, nested in another, or of three
  * members, and for two members that differ only in a field's definition.
- * Every caller, interleaved, now gets exactly live's outcome, under G3 and
- * with the gated-sources switch on, and a composite whose member matches
- * live's is still served from the table.
+ * Every caller, interleaved, now gets exactly live's outcome under G3, and a
+ * composite whose member matches live's is still served from the table.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -107,11 +106,6 @@ const STILL_SERVED = [
    "run: through_join_cat -> { group_by: cj_cat.cat; aggregate: n is count(); order_by: cat }",
 ];
 
-const MODES: [string, string][] = [
-   ["G3 (gated sources off)", "false"],
-   ["the gated-sources switch on", "true"],
-];
-
 const CALLERS: Record<string, Record<string, string | number>> = {
    "an analyst of org 1": { ROLE: "analyst", ORG: 1 },
    "an analyst of org 2": { ROLE: "analyst", ORG: 2 },
@@ -145,7 +139,7 @@ describe("L4: a composite is answered from the member live chooses", () => {
 
    beforeAll(async () => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on" },
+         env: {},
       }).restore;
       await freshLoadPool();
       loader = await loadFixture({
@@ -183,53 +177,46 @@ describe("L4: a composite is answered from the member live chooses", () => {
       if ("answer" in got) expect(got.answer.rows).toEqual([{ n: 3, t: 9 }]);
    });
 
-   for (const [mode, gatedSources] of MODES) {
-      describe(mode, () => {
-         const served = new Map<string, Outcome[]>();
-         beforeAll(async () => {
-            const { restore: undo } = installSettings({
-               env: {
-                  PERSIST_STORAGE_MODE: "on",
-                  PUBLISHER_MATERIALIZE_GATED_SOURCES: gatedSources,
-               },
-            });
-            try {
-               for (const q of QUERIES) {
-                  for (const caller of ORDER) {
-                     const outcomes = served.get(key(q, caller)) ?? [];
-                     outcomes.push(
-                        await fixture.run("m.malloy", q, CALLERS[caller]),
-                     );
-                     served.set(key(q, caller), outcomes);
-                  }
+   describe("served from the tables", () => {
+      const served = new Map<string, Outcome[]>();
+      beforeAll(async () => {
+         const { restore: undo } = installSettings({ env: {} });
+         try {
+            for (const q of QUERIES) {
+               for (const caller of ORDER) {
+                  const outcomes = served.get(key(q, caller)) ?? [];
+                  outcomes.push(
+                     await fixture.run("m.malloy", q, CALLERS[caller]),
+                  );
+                  served.set(key(q, caller), outcomes);
                }
-            } finally {
-               undo();
             }
-         }, 600_000);
-
-         for (const q of STILL_SERVED) {
-            it(`${q}: is still served from the table`, () => {
-               const got = served.get(key(q, "an analyst of org 1"))![0];
-               expect("answer" in got).toBe(true);
-               if ("answer" in got) expect(got.answer.via).toBe("served_copy");
-            });
+         } finally {
+            undo();
          }
+      }, 600_000);
 
-         for (const q of QUERIES) {
-            it(`${q}: every caller gets live's answer`, () => {
-               for (const caller of Object.keys(CALLERS)) {
-                  const want = live.get(key(q, caller))!;
-                  for (const got of served.get(key(q, caller)) ?? []) {
-                     const diff = difference(want, got);
-                     expect(
-                        diff,
-                        `${caller}: ${diff ?? ""}\n${show(got)}`,
-                     ).toBeUndefined();
-                  }
+      for (const q of STILL_SERVED) {
+         it(`${q}: is still served from the table`, () => {
+            const got = served.get(key(q, "an analyst of org 1"))![0];
+            expect("answer" in got).toBe(true);
+            if ("answer" in got) expect(got.answer.via).toBe("served_copy");
+         });
+      }
+
+      for (const q of QUERIES) {
+         it(`${q}: every caller gets live's answer`, () => {
+            for (const caller of Object.keys(CALLERS)) {
+               const want = live.get(key(q, caller))!;
+               for (const got of served.get(key(q, caller)) ?? []) {
+                  const diff = difference(want, got);
+                  expect(
+                     diff,
+                     `${caller}: ${diff ?? ""}\n${show(got)}`,
+                  ).toBeUndefined();
                }
-            });
-         }
-      });
-   }
+            }
+         });
+      }
+   });
 });

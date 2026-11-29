@@ -715,11 +715,13 @@ export function lexAll(s: string): Token[] | undefined {
  * (`IMPORT`, `Source:`, `EXTEND`): a bare keyword wherever it stands (no
  * name is spelled as one unquoted), and a statement keyword where a lone `:`
  * follows it, which is where Malloy reads it as one. A name keeps its case.
+ * Only an all-ASCII word can be a keyword: a non-ASCII letter that lower-cases
+ * to an ASCII one (the Kelvin sign to `k`) leaves the word a name.
  */
 function foldKeywords(tokens: Token[]): void {
    for (let k = 0; k < tokens.length; k++) {
       const t = tokens[k];
-      if (t.kind !== "word") continue;
+      if (t.kind !== "word" || !/^[A-Za-z_]+$/.test(t.text)) continue;
       const lower = t.text.toLowerCase();
       if (lower === t.text) continue;
       const statement =

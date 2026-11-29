@@ -24,8 +24,6 @@ instruct, so no host build of it can be dispatched, let alone succeed.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.owr_orders
 
 | order_id:int | order_date:date | region_id:int | amount:num |

@@ -48,8 +48,6 @@ absent here so that known-red does not confound this scenario.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.nop_orders
 
 | order_id:int | order_date:date | amount:num |

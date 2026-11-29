@@ -123,7 +123,6 @@ describe("a persisted view or query over a persisted source reads its table", ()
    beforeAll(async () => {
       restore = installSettings({
          env: {
-            PERSIST_STORAGE_MODE: "off",
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
          },
       }).restore;

@@ -5516,8 +5516,7 @@ components:
           type: string
           description: >-
             For a `live` verdict, why: `refused` (the plan refused to build it),
-            `storage_mode` (`storage=` while `PERSIST_STORAGE_MODE` is not
-            `on`), `unreachable` (no source on the package's published surface
+            `unreachable` (no source on the package's published surface
             reads it), `row_level_gate` (every query through it carries an
             `#(authorize)` or `#(access_filter)` gate its table cannot keep
             yet, on either tier), `stale` (its table is past its freshness
@@ -5850,8 +5849,7 @@ components:
 
             `bound` reports that the bind ran to completion, NOT that any query
             routes to a materialized table: an entry whose source fails the
-            eligibility gate is dropped, and the storage tier serves live under a
-            `PERSIST_STORAGE_MODE` that is not `on`. Read `manifestEntryCount`
+            eligibility gate is dropped. Read `manifestEntryCount`
             and `storageServeBindings` for what actually bound.
 
             An EMPTY manifest is a bind like any other: it is fetched and applied,
@@ -5925,10 +5923,7 @@ components:
             `storage=` destination via the virtual-source transform (distinct
             from the same-connection manifest binding above — a storage source is
             read cross-connection from its destination, not substituted in the
-            manifest). Present only when at least one source is bound. Whether a
-            query actually routes to these tables additionally depends on
-            `PERSIST_STORAGE_MODE=on`; under `off`/`write-only` the bindings may
-            be present but the serve path still runs live (see `warnings`).
+            manifest). Present only when at least one source is bound.
 
             Like `boundManifestUri`, this describes whatever is CURRENTLY bound
             rather than the configured manifest: after a failed rebind it goes on
@@ -5957,8 +5952,7 @@ components:
 
 
             A `live` verdict is the package-level form of a live fallback
-            that is otherwise visible only per query: a source built into
-            storage while `PERSIST_STORAGE_MODE` is off, one no published
+            that is otherwise visible only per query: a source no published
             source reaches, one under a row-level gate the storage tier cannot
             keep. `POST …/packages?dryRun=true` answers the same verdicts for a
             package before it is published, with each stored source's named
@@ -6511,8 +6505,7 @@ components:
                   a measure, a grain naming no dimension, a measure no rollup
                   can merge);
                   `materialization-table-collision` (two sources whose
-                  `name=` puts them on one table; under
-                  `PERSIST_COLLISION_ENFORCE=false` a refusal instead); and
+                  `name=` puts them on one table); and
                   `materialization-near-miss` (a misspelled materialization
                   route or directive, such as `#(materialise)` or
                   `#@ persits`). `preaggregate-malformed` is retained and no
@@ -6556,10 +6549,6 @@ components:
                   `inherited_where_with_given` or
                   `given_where_over_unstored_field`, `unreadable_measure`,
                   `join_not_in_grain` and `partial_name_collision`.
-                  `materialization-storage-mode`: a `storage=` source the
-                  deployment's `PERSIST_STORAGE_MODE` (`off` or `write-only`)
-                  does not serve from storage (`subject` the source, or a
-                  rollup's base; `reason` `storage_mode`; `warn`).
                   `materialization-unreachable`,
                   `materialization-destination-missing` and
                   `materialization-connection-cannot-hold-table`: a source
@@ -6783,8 +6772,7 @@ components:
                   `model-recompile-failed`; the unread reason on
                   `database-table-unread` and `storage-table-unread`; the kept table's reason on
                   `table-kept`; the serve verdict's reason on a
-                  `materialization-*` verdict warning; `storage_mode` on
-                  `materialization-storage-mode`; the rule a cell breaks on
+                  `materialization-*` verdict warning; the rule a cell breaks on
                   `malloynb-cell-refused` (`off_surface`, `caller_annotation`,
                   `required_filter`, `restricted_mode`, `compile_error`). Always snake_case. An open
                   string; absent on a finding that has none.
@@ -9376,9 +9364,7 @@ components:
           type: string
           description: >-
             The serve verdict's reason (`ServeVerdict.reason`): `refused` (the
-            package refuses to serve it), `storage_mode` (built into storage,
-            but the server's PERSIST_STORAGE_MODE routes no query to it),
-            `unreachable` (no published source reaches it), `row_level_gate`
+            package refuses to serve it), `unreachable` (no published source reaches it), `row_level_gate`
             (every published entry point over it carries a gate it cannot keep
             yet), `stale` (past its freshness window, with a fallback that does
             not serve stale), `shadowed` (its storage table is bound to another
@@ -11957,10 +11943,9 @@ components:
             catalog, which runs only SQL Malloy generated: a `storage=` source
             on a DuckLake connection, or a source of any tier on a connection
             configured `managed`);
-            `table_name_collision` (under `PERSIST_COLLISION_ENFORCE=false`, a
-            declaration whose `name=` puts it on one table with another, so
-            neither is built; by default such a package does not load; a run
-            also records it in its `metadata.refusedSources` for a source
+            `table_name_collision` (a declaration whose `name=` puts it on one
+            table with another, so neither is built; a package that declares
+            one does not load; a run also records it in its `metadata.refusedSources` for a source
             whose readable table name another source's table already takes in
             that run); `current_time` (the build reads the current time, `now`,
             or keeps rows older than a moving cut-off it cannot leave out, so

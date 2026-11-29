@@ -101,10 +101,7 @@ describe("a gated inherited-only extension over an ungated stored base", () => {
 
    beforeAll(async () => {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-         },
+         env: {},
       }).restore;
       await freshLoadPool();
       const loader = await loadFixture({

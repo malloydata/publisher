@@ -36,7 +36,6 @@ function facts(
 ): ServeVerdictFacts {
    return {
       plan: { graphs: [], sources: Object.fromEntries(sources) },
-      storageMode: "on",
       reachable: () => true,
       gated: () => false,
       keepsGate: () => false,
@@ -226,49 +225,6 @@ describe("computeServeVerdicts", () => {
          }),
       );
       expect([fresh.tier, fresh.verdict]).toEqual(["storage", "serves"]);
-   });
-
-   it("names no storage= to drop for a host's storage binding while the storage mode is off", () => {
-      const [verdict] = computeServeVerdicts(
-         facts([plan("orders")], {
-            storageMode: "off",
-            boundStorageNames: new Set(["orders"]),
-            boundStorageIds: new Set([plan("orders")[0]]),
-         }),
-      );
-      expect(verdict).toMatchObject({
-         tier: "storage",
-         verdict: "live",
-         reason: "storage_mode",
-      });
-      expect(verdict.message).not.toContain("storage=");
-      expect(verdict.fixes).toEqual([
-         "Set PERSIST_STORAGE_MODE=on on the server.",
-      ]);
-   });
-
-   it("serves nothing from storage unless PERSIST_STORAGE_MODE is on", () => {
-      for (const storageMode of ["off", "write-only"]) {
-         const [verdict] = computeServeVerdicts(
-            facts([plan("orders", STORAGE)], {
-               storageMode,
-               boundStorageNames: new Set(["orders"]),
-               servedStorageNames: new Set(["orders"]),
-            }),
-         );
-         expect(verdict).toMatchObject({
-            verdict: "live",
-            reason: "storage_mode",
-         });
-         expect(verdict.message).toContain(
-            storageMode === "off" ? "off" : storageMode,
-         );
-      }
-      // The mode says nothing about a database source.
-      const [database] = computeServeVerdicts(
-         facts([plan("orders")], { storageMode: "off" }),
-      );
-      expect(database.verdict).toBe("awaiting_build");
    });
 
    it("names a source no published query reaches, with the fix", () => {
@@ -581,26 +537,6 @@ describe("computeServeVerdicts", () => {
          });
          expect(v.message).toContain('storage="lake"');
          expect(v.fixes?.join(" ")).toContain('named "lake"');
-      });
-
-      it("names the missing destination ahead of write-only, whose build would fail on it", () => {
-         const [v] = computeServeVerdicts(
-            facts([plan("orders", STORAGE)], {
-               storageMode: "write-only",
-               destinationConfigured: () => false,
-            }),
-         );
-         expect(v.reason).toBe("destination_missing");
-      });
-
-      it("never reads a destination while PERSIST_STORAGE_MODE=off ignores storage=", () => {
-         const [v] = computeServeVerdicts(
-            facts([plan("orders", STORAGE)], {
-               storageMode: "off",
-               destinationConfigured: () => false,
-            }),
-         );
-         expect(v.reason).toBe("storage_mode");
       });
 
       it("does not warn when the destination is configured, or the list is not known", () => {

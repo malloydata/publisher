@@ -18,8 +18,6 @@ invalid: `persist-invalid`, which fails the load.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.per_orders
 
 | order_id:int | region:text | order_date:date | amount:num |

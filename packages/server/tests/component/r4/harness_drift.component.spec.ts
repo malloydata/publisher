@@ -98,7 +98,6 @@ function asR4(model: string): string {
 }
 
 const SETTINGS = {
-   PERSIST_STORAGE_MODE: "on",
    PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
 };
 

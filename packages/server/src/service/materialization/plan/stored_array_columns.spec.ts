@@ -87,7 +87,7 @@ let schemaSpy: { mockRestore(): void };
 
 beforeAll(() => {
    restore = installSettings({
-      env: { PERSIST_STORAGE_MODE: "on" },
+      env: {},
    }).restore;
    schemaSpy = spyOn(
       BigQueryConnection.prototype as unknown as {

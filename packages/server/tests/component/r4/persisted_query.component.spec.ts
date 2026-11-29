@@ -9,8 +9,8 @@
  * each column's name, kind and annotations, apart from Malloy's per-compile
  * drill expressions. A refinement and any use of the query inside another
  * definition are answered live, equal to live. A persisted query over a gated
- * source is never built, and the leg is never tried past its gate (CONTRACT),
- * whatever PUBLISHER_MATERIALIZE_GATED_SOURCES says. The route counter counts
+ * source is never built, and the leg is never tried past its gate (CONTRACT).
+ * The route counter counts
  * the leg as `query`, and a persisted view's as `view`. A text with a
  * statement beside the call, or a later stage that extends or joins, is
  * declined by both legs (the variant gives the run target's name to the
@@ -21,10 +21,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { unrecordedAudit } from "../../../src/service/access_record";
 import { QueryPrivileges } from "../../../src/service/model_query_request";
-import {
-   installSettings,
-   useMaterializationOn,
-} from "../../../src/test_helpers/settings_env";
+import { installSettings } from "../../../src/test_helpers/settings_env";
 import { startMetricsHarness } from "../../../src/test_helpers/metrics_harness";
 import { resetMaterializationTelemetryForTesting } from "../../../src/materialization_metrics";
 import {
@@ -318,7 +315,6 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
       ],
    ];
 
-   useMaterializationOn();
    beforeAll(async () => {
       await freshLoadPool();
       loaded = await loadFixture(FILES);
@@ -650,52 +646,43 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
       });
    }
 
-   for (const gatedSwitch of [true, false]) {
-      it(`answers a gated query live with gated sources ${gatedSwitch ? "on" : "off"}, per caller`, async () => {
-         const inner = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: gatedSwitch
-                  ? "true"
-                  : "false",
-            },
-         }).restore;
-         try {
-            for (const tenant of ["t1", "t2"]) {
-               const malloy = "run: ops_by_tenant";
-               const givens = { TENANT: tenant };
-               const result = await fixture.pkg
-                  .getModel("m.malloy")!
-                  .runQuery(
-                     unrecordedAudit(),
-                     { query: malloy, givens } as never,
-                     QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-                  );
-               const before = answerOf(
-                  await loaded.run("m.malloy", malloy, givens),
+   it("answers a gated query live, per caller", async () => {
+      const inner = installSettings({ env: {} }).restore;
+      try {
+         for (const tenant of ["t1", "t2"]) {
+            const malloy = "run: ops_by_tenant";
+            const givens = { TENANT: tenant };
+            const result = await fixture.pkg
+               .getModel("m.malloy")!
+               .runQuery(
+                  unrecordedAudit(),
+                  { query: malloy, givens } as never,
+                  QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
                );
-               const rows = result.compactResult as unknown as Record<
-                  string,
-                  unknown
-               >[];
-               expect(rows.length).toBeGreaterThan(0);
-               for (const row of rows) expect(row.tenant).toBe(tenant);
-               expect(rows).toEqual(before.rows);
-               expect(result.path?.servedBy.kind).toBe("live");
-               expect(result.servedFrom ?? null).toBeNull();
-               // Never planned, so the path report has no table to name;
-               // the route counter records the leg's CONTRACT skip (below).
-               expect(
-                  result.path?.considered.find(
-                     (c) => (c.kind as string) === "query",
-                  ),
-               ).toBeUndefined();
-            }
-         } finally {
-            inner();
+            const before = answerOf(
+               await loaded.run("m.malloy", malloy, givens),
+            );
+            const rows = result.compactResult as unknown as Record<
+               string,
+               unknown
+            >[];
+            expect(rows.length).toBeGreaterThan(0);
+            for (const row of rows) expect(row.tenant).toBe(tenant);
+            expect(rows).toEqual(before.rows);
+            expect(result.path?.servedBy.kind).toBe("live");
+            expect(result.servedFrom ?? null).toBeNull();
+            // Never planned, so the path report has no table to name;
+            // the route counter records the leg's CONTRACT skip (below).
+            expect(
+               result.path?.considered.find(
+                  (c) => (c.kind as string) === "query",
+               ),
+            ).toBeUndefined();
          }
-      });
-   }
+      } finally {
+         inner();
+      }
+   });
 
    describe("publisher_query_route_total", () => {
       const counted = async (

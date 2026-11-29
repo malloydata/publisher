@@ -15,6 +15,8 @@ export interface RetiredSetting {
    env: readonly string[];
    /** Its flags, both spellings of a switch. */
    flags: readonly string[];
+   /** Whether its flag took a value (`--name <value>`), not a switch. */
+   takesValue?: boolean;
    /** Its path in `publisher.config.json`. */
    file: string;
    /** What happens now instead, for the warning. */
@@ -28,6 +30,34 @@ export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
       flags: ["--materialize-enabled", "--no-materialize-enabled"],
       file: "materialize.enabled",
       now: "materialization v2 is always on",
+   },
+   {
+      key: "persist.storageMode",
+      env: ["PUBLISHER_PERSIST_STORAGE_MODE", "PERSIST_STORAGE_MODE"],
+      flags: ["--persist-storage-mode"],
+      takesValue: true,
+      file: "persist.storageMode",
+      now: "a storage= source is always built into its destination and served from it",
+   },
+   {
+      key: "persist.collisionEnforcementEnabled",
+      env: [
+         "PUBLISHER_PERSIST_COLLISION_ENFORCEMENT_ENABLED",
+         "PERSIST_COLLISION_ENFORCE",
+      ],
+      flags: [
+         "--persist-collision-enforcement-enabled",
+         "--no-persist-collision-enforcement-enabled",
+      ],
+      file: "persist.collisionEnforcementEnabled",
+      now: "two persist sources resolving to the same table always fail the publish and the load",
+   },
+   {
+      key: "materialize.gatedSources",
+      env: ["PUBLISHER_MATERIALIZE_GATED_SOURCES"],
+      flags: ["--materialize-gated-sources", "--no-materialize-gated-sources"],
+      file: "materialize.gatedSources",
+      now: "it stays off until a security review: a stored table answers past a row-level gate only under its source's own gate",
    },
 ];
 

@@ -16,6 +16,7 @@ import {
    extractRunTargetSourceNames,
    lastRunStatementText,
    locateProblemsInCallerText,
+   malloyPaths,
    scanIdentifiers,
    stripMalloyCommentsAndLiterals,
    UNREADABLE_BASE,
@@ -1284,5 +1285,29 @@ describe("definitionTextAt", () => {
          definitionTextAt("rename: v2 is v", range(0, 8, 0, 15), "v2"),
       ).toBe("v2 is v");
       expect(definitionTextAt("x is", range(0, 0, 0, 4), "x")).toBeUndefined();
+   });
+});
+
+describe("malloyPaths", () => {
+   it("reads each field reference whole, a dotted one as its path", () => {
+      expect(
+         malloyPaths(
+            "carriers.region in $REGIONS and org = 'a.b' and `my join`.x > 1 // c.d",
+         ),
+      ).toEqual([
+         ["carriers", "region"],
+         ["in"],
+         ["and"],
+         ["org"],
+         ["and"],
+         ["my join", "x"],
+      ]);
+   });
+
+   it("leaves a given out, and keeps a method call on its field", () => {
+      expect(malloyPaths("$REGIONS.x or amount.sum() > 0")).toEqual([
+         ["or"],
+         ["amount", "sum"],
+      ]);
    });
 });

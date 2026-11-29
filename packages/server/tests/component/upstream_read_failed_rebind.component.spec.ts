@@ -153,7 +153,6 @@ describe("N-07: a kept file whose upstream read fails answers live, until a read
    beforeAll(async () => {
       restore = installSettings({
          env: {
-            PERSIST_STORAGE_MODE: "off",
             PACKAGE_LOAD_SCHEMA_CACHE_BYTES: "0",
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
          },

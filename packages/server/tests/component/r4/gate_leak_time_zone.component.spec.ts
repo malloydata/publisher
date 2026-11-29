@@ -188,10 +188,7 @@ describe("L1: a caller's time zone never widens a gate over a stored truncation"
 
    beforeAll(async () => {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-         },
+         env: {},
       }).restore;
       await freshLoadPool();
       loader = await loadFixture({ "m.malloy": MODEL });

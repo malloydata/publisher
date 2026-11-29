@@ -94,12 +94,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "duckdb.tempDirectory": "PUBLISHER_DUCKDB_TEMP_DIRECTORY",
    "ducklake.rowGroupSizeBytes": "PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES",
    "ducklake.targetFileSizeBytes": "PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES",
-   "persist.storageMode": "PUBLISHER_PERSIST_STORAGE_MODE",
    "persist.addressIncludesDestination":
       "PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION",
-   "persist.collisionEnforcementEnabled":
-      "PUBLISHER_PERSIST_COLLISION_ENFORCEMENT_ENABLED",
-   "materialize.gatedSources": "PUBLISHER_MATERIALIZE_GATED_SOURCES",
    "materialize.simulate": "PUBLISHER_MATERIALIZE_SIMULATE",
    "materialization.schedulerEnabled":
       "PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED",
@@ -297,8 +293,8 @@ describe("settings.get", () => {
       withSettings({}, () => {
          const port: number = settings.get("mcp.port");
          const adminPort: number | undefined = settings.get("admin.port");
-         const mode: "off" | "write-only" | "on" = settings.get(
-            "persist.storageMode",
+         const mode: "on-demand" | "local-only" = settings.get(
+            "duckdb.extensionFetchPolicy",
          );
          // @ts-expect-error an admin port may be unset
          const strict: number = settings.get("admin.port");
@@ -307,7 +303,7 @@ describe("settings.get", () => {
          expect([port, adminPort, mode, strict]).toEqual([
             4040,
             undefined,
-            "off",
+            "on-demand",
             undefined,
          ]);
       });
@@ -438,6 +434,38 @@ describe("flags", () => {
             `--no-materialize-enabled ${why}`,
             `--materialize-enabled=false ${why}`,
             `"materialize.enabled" in ${path.join(dir, "publisher.config.json")} ${why}`,
+         ]);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("warns about each setting retired with storage serving, collision enforcement and gated sources", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      try {
+         fs.writeFileSync(
+            path.join(dir, "publisher.config.json"),
+            JSON.stringify({ persist: { collisionEnforcementEnabled: false } }),
+         );
+         const warnings = Settings.load({
+            argv: [
+               "--persist-storage-mode",
+               "on",
+               "--materialize-gated-sources",
+            ],
+            // Set as the retired variables a deployment may still carry.
+            env: Object.fromEntries([
+               ["PERSIST_STORAGE_MODE", "on"],
+               ["PERSIST_COLLISION_ENFORCE", "false"],
+            ]),
+            cwd: dir,
+         }).warnings.map((warning) => warning.message);
+         expect(warnings).toEqual([
+            "PERSIST_STORAGE_MODE is ignored: persist.storageMode was removed, and a storage= source is always built into its destination and served from it (see the release notes).",
+            "--persist-storage-mode is ignored: persist.storageMode was removed, and a storage= source is always built into its destination and served from it (see the release notes).",
+            "PERSIST_COLLISION_ENFORCE is ignored: persist.collisionEnforcementEnabled was removed, and two persist sources resolving to the same table always fail the publish and the load (see the release notes).",
+            `"persist.collisionEnforcementEnabled" in ${path.join(dir, "publisher.config.json")} is ignored: persist.collisionEnforcementEnabled was removed, and two persist sources resolving to the same table always fail the publish and the load (see the release notes).`,
+            "--materialize-gated-sources is ignored: materialize.gatedSources was removed, and it stays off until a security review: a stored table answers past a row-level gate only under its source's own gate (see the release notes).",
          ]);
       } finally {
          fs.rmSync(dir, { recursive: true, force: true });

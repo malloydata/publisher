@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * g-mixed: a gated entry point over an UNGATED stored source, with the
- * gated-sources switch off, through the real package path
+ * g-mixed: a gated entry point over an UNGATED stored source, through the
+ * real package path
  * (conformance/package_runner.ts): the plan's eligibility, the bind, the
  * router and `govern()`.
  *
@@ -351,10 +351,7 @@ const ORDER = [
    NULL_REGION,
 ];
 
-const G3_ONLY = {
-   PERSIST_STORAGE_MODE: "on",
-   PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-};
+const G3_ONLY = {};
 
 const key = (malloy: string, givens: object) =>
    `${malloy} ${JSON.stringify(givens)}`;
@@ -476,7 +473,7 @@ const FILES = {
 /** Every value a region column holds, to look for in a record or a path. */
 const REGION_VALUES = ["north", "south", "east", "west"];
 
-describe("g-mixed: a gated entry point over an ungated storage= source (gated sources off)", () => {
+describe("g-mixed: a gated entry point over an ungated storage= source", () => {
    let restore: () => void = () => {};
    let loader: Loader;
    let fixture: LoadedFixture;

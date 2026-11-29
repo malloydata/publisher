@@ -24,10 +24,7 @@ import { Environment } from "./environment";
 import type { Package } from "./package";
 import { parsePackageName } from "./identity";
 import { writePackageFiles } from "../test_helpers/temp_package";
-import {
-   installSettings,
-   useMaterializationOn,
-} from "../test_helpers/settings_env";
+import { installSettings } from "../test_helpers/settings_env";
 import { tempBuildPlanPackages } from "../test_helpers/incremental_test_harness";
 import { usePackageLoadPool } from "../test_helpers/temp_package";
 import { recordConnectionsAsForTests } from "./connection_type";
@@ -45,7 +42,6 @@ const buildPlanPackages = tempBuildPlanPackages();
 
 // The switch is on for the whole file, set before this file's load worker
 // starts: a worker keeps the settings it started with.
-useMaterializationOn();
 
 let rootDir: string;
 let envPath: string;
@@ -66,9 +62,7 @@ afterEach(async () => {
 
 function switchOn(_on: boolean): void {
    restore = installSettings({
-      env: {
-         PERSIST_STORAGE_MODE: "on",
-      },
+      env: {},
    }).restore;
 }
 

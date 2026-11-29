@@ -99,8 +99,8 @@ package can come from its own file rather than from `build.yml`.** Know which jo
 
 `hammer-nightly.yml` runs the hammer scenario suite (`hammer/README.md`) against a real server,
 a throwaway Postgres in the runner's Docker and a local DuckLake, nightly and on
-`workflow_dispatch`. It is not a pull-request check and nothing depends on it. Two legs, one with
-`PUBLISHER_MATERIALIZE=true` and one with `false`, each upload their logs as an artifact.
+`workflow_dispatch`. It is not a pull-request check and nothing depends on it. It runs as one
+job and uploads its logs as an artifact.
 
 `nightly.yml` holds the nightly checks of issue #1897 other than the hammer, one job each, on a
 schedule (06:41 UTC) and `workflow_dispatch`. Its `upgrade` job runs `hammer/upgrade/run.ts`: the

@@ -69,10 +69,7 @@ source: by_day is stored extend {}
 source: by_flag is stored extend {}
 `;
 
-const G3_ONLY = {
-   PERSIST_STORAGE_MODE: "on",
-   PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-};
+const G3_ONLY = {};
 
 /** Each drifted column: the type the stored table is altered to. */
 const ALTERED: Record<string, string> = {
@@ -83,7 +80,7 @@ const ALTERED: Record<string, string> = {
 
 type Outcome = { rows: Row[]; via?: string } | { error: string };
 
-describe("g-mixed: a gate whose column drifted on the stored table (gated sources off)", () => {
+describe("g-mixed: a gate whose column drifted on the stored table", () => {
    let restore: () => void;
    let fixture: R4Fixture;
 

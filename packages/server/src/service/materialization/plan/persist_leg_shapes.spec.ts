@@ -82,9 +82,7 @@ async function plan(text: string, prefix = "p"): Promise<Planned> {
       new Map([["duckdb", duckdb]]),
       "duckdb",
    );
-   const { restore } = installSettings({
-      env: { PERSIST_STORAGE_MODE: "on" },
-   });
+   const { restore } = installSettings({ env: {} });
    try {
       const base = pathToFileURL(dir + "/");
       const runtime = new Runtime({
@@ -143,10 +141,7 @@ async function plan(text: string, prefix = "p"): Promise<Planned> {
          refused: Object.values(wire?.refusedSources ?? {})
             .map((r) => `${r.name}: ${r.reason}`)
             .sort(),
-         gate: runLoadGateText(packagePlan, {
-            enforceCollisions: true,
-            versionScoped: false,
-         }),
+         gate: runLoadGateText(packagePlan, { versionScoped: false }),
       };
    } finally {
       restore();

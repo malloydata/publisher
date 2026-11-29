@@ -34,8 +34,6 @@ test can watch advance.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.ivs_orders
 
 Batches 1 and 2, as an upstream that loads in batches would deliver them.

@@ -236,9 +236,7 @@ describe.skipIf(!url)(
                   },
                ],
             },
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-            },
+            env: {},
          });
          await server.waitUntilServing();
          const pkg = (await (await fetch(api())).json()) as {

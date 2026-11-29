@@ -12,7 +12,7 @@ packages. It has three modes; `--help` lists them.
 bun scripts/v1-cutover-conformance.ts --plan-diff \
   --base-publisher <base checkout root> \
   --package <staged fixture package dir> \
-  [--profile storage=<off|write-only|on>,address-dest=<true|false>] \
+  [--profile address-dest=<true|false>] \
   [--allow <accepted rows.json>] \
   --json
 ```
@@ -95,9 +95,8 @@ the candidate `v2`. On any other pair every difference is `unexpected`, and the
 row's detail names the class it resembles.
 
 **Profiles.** `--profile` is the settings profile both sides plan under:
-`storage=` sets `persist.storageMode` (default `on`), and `address-dest=` sets
-`persist.addressIncludesDestination` (default the deployment's). Both change
-which tables are planned and how they are addressed, so a flip gate runs the
+`address-dest=` sets `persist.addressIncludesDestination` (default the
+deployment's), which changes how tables are addressed, so a flip gate runs the
 diff once per profile.
 
 **Hand-accepted rows.** `--allow` names a JSON list of

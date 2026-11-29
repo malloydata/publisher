@@ -27,8 +27,6 @@ is where each row sits against the runs' own start times.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.ivl_events
 
 | id:int | amount:num | loaded_at:timestamp |

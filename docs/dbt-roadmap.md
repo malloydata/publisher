@@ -151,7 +151,7 @@ Postgres, BigQuery or Snowflake into a DuckLake storage destination (the source 
 query, the table lands in the lake) and serves the source's queries from there, its extensions,
 views and joins included ([where a table is built](materialization.md#where-a-table-is-built-storage),
 [the served copy](materialization.md#the-served-copy-materialization-v2)).
-It is served only with `PERSIST_STORAGE_MODE=on`, and a destination is not a connection: models
+A destination is not a connection: models
 cannot name it, so only the build and serve paths reach it.
 
 ## The gaps, scored

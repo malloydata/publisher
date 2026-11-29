@@ -28,10 +28,7 @@ import type {
    KeyUniqueness,
    ManifestEntry,
 } from "../../../src/service/materialization/domain/types";
-import {
-   installSettings,
-   useMaterializationOn,
-} from "../../../src/test_helpers/settings_env";
+import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -361,11 +358,7 @@ for (const tier of tiers) {
       let fixture: R4Fixture;
       let cleanup: (() => Promise<void>) | undefined;
       beforeAll(async () => {
-         restore = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: tier.storage ? "on" : "off",
-            },
-         }).restore;
+         restore = installSettings({ env: {} }).restore;
          const scenario = await tier.scenario();
          cleanup = scenario.cleanup;
          fixture = await buildScenario(scenario);
@@ -467,7 +460,6 @@ for (const tier of tiers) {
 // build that could not check), the counts stay declined.
 describe("R4: counts through a pair table with no leaf key check on record", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": model("duckdb", "", () => 'storage="lake"') },
@@ -523,7 +515,6 @@ describe("R4: counts through a pair table with no leaf key check on record", () 
 // included, and equals live.
 describe("R4: a pair table a host's manifest binds, its leaf key claimed checked", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": model("duckdb", "", () => 'storage="lake"') },

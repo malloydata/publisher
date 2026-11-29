@@ -1532,16 +1532,13 @@ describe("hand-accepted rows", () => {
 });
 
 describe("settings profiles", () => {
-   it("parses storage= and address-dest=, each optional", () => {
-      expect(parseProfile("storage=off,address-dest=true")).toEqual({
-         storageMode: "off",
+   it("parses address-dest=, optional", () => {
+      expect(parseProfile("address-dest=true")).toEqual({
          addressIncludesDestination: true,
       });
-      expect(parseProfile("storage=write-only")).toEqual({
-         storageMode: "write-only",
-      });
       expect(parseProfile("")).toEqual({});
-      expect(() => parseProfile("storage=maybe")).toThrow();
+      expect(() => parseProfile("address-dest=maybe")).toThrow();
+      expect(() => parseProfile("storage=on")).toThrow();
       expect(() => parseProfile("tier=on")).toThrow();
    });
 });
@@ -1590,7 +1587,7 @@ describe("runPlanDiff", () => {
          );
          const root = path.resolve(import.meta.dir, "../../../../..");
          const result = await runPlanDiff({
-            profile: "storage=write-only,address-dest=true",
+            profile: "address-dest=true",
             baseRoot: root,
             candidateRoot: root,
             packageDir: pkg,

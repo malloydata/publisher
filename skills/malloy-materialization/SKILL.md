@@ -31,9 +31,9 @@ Publisher has two spellings. **v1** is `#@ persist` on a source and `#@ preaggre
 
 | A table in a storage destination | A table in the source's own warehouse | A rollup on a measure |
 |---|---|---|
-| `#(materialize) storage="lake"` (needs `PERSIST_STORAGE_MODE=on` too) | `#(materialize)`, or `#(materialize) name="schema.table"` to name and place it | `#(rollup) grain=["a", "b"]` |
+| `#(materialize) storage="lake"` | `#(materialize)`, or `#(materialize) name="schema.table"` to name and place it | `#(rollup) grain=["a", "b"]` |
 
-So for new work, write v2. A source with a row-level gate (`#(authorize)`, `#(access_filter)`) of its own is built and served past that gate on either tier, database or `storage=`, `#(materialize)` or `#@ persist`, with `PUBLISHER_MATERIALIZE_GATED_SOURCES` off: the table holds every caller's rows and the gate is re-applied on every read. A `storage=` table puts those rows, ungated, in the destination, where anyone with direct access to it can read them; say so when you materialize a gated source there. A row filter it inherits, a gate reached through a join, or a gate over a source whose build reads a given is refused on both tiers.
+So for new work, write v2. A source with a row-level gate (`#(authorize)`, `#(access_filter)`) of its own is built and served past that gate on either tier, database or `storage=`, `#(materialize)` or `#@ persist`: the table holds every caller's rows and the gate is re-applied on every read. A `storage=` table puts those rows, ungated, in the destination, where anyone with direct access to it can read them; say so when you materialize a gated source there. A row filter it inherits, a gate reached through a join, or a gate over a source whose build reads a given is refused on both tiers.
 
 ```malloy
 // v2: no ##! experimental.persistence needed in this file
@@ -129,7 +129,7 @@ Symptom: no table was built and the source still recomputes on every query. Chec
 2. **The declaring model is missing the persistence flag** and nothing flagged imports it: skipped without any warning, the run succeeds, the source is simply absent from what was built. Add the flag to the declaring file.
 3. **An unquoted persist name** - a bare `name=foo` **always** stops the load with `persist annotation name must be quoted`. (If you got *no* error at all, it isn't this.)
 4. **The package was reloaded** after the build (a saved file under watch mode counts). The tables exist and the run reads ready; the binding is gone. Run a build. And if a watched edit failed to compile, the server keeps serving the **old** model and its binding, and records the error under `staleCompileErrors` on `/status` - so "still bound" after an edit can mean the edit never took.
-5. **A `storage=` source serves live while the store is switched off.** With `PERSIST_STORAGE_MODE=off` a `storage=` source is skipped by the build and served live, with no error; it is never built into the warehouse instead. See `reference/storage.md`.
+5. **A `storage=` source naming a destination the environment does not configure** serves live, with a `materialization-destination-missing` warning; no build can write its table. See `reference/storage.md`.
 
 **Isolation test** - add a trivial, self-contained persist source in its own file and rebuild:
 ```malloy

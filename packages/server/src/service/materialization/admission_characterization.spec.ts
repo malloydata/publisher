@@ -394,16 +394,12 @@ async function routed(args: {
    }`;
 }
 
-/** Run `fn` with the switches set, restoring them after. */
-async function withSwitches<T>(
-   gatedSources: boolean,
-   fn: () => Promise<T>,
-): Promise<T> {
-   const { restore } = installSettings({
-      env: {
-         PUBLISHER_MATERIALIZE_GATED_SOURCES: String(gatedSources),
-      },
-   });
+/**
+ * Run `fn` with the default settings, restoring them after. A deployment
+ * runs with gated sources off; a pure rule is handed the switch directly.
+ */
+async function withDefaults<T>(fn: () => Promise<T>): Promise<T> {
+   const { restore } = installSettings({});
    try {
       return await fn();
    } finally {
@@ -849,12 +845,13 @@ const ADMISSION: Record<string, Record<string, Record<string, string>>> = {
    },
 };
 
-describe("read admission at the router, per leg, table read, gate shape and switch", () => {
+// The router reads the deployment's switch, which keeps gated sources off.
+describe("read admission at the router, per leg, table read and gate shape", () => {
    for (const shape of Object.keys(SHAPES) as Shape[]) {
-      for (const [switchLabel, gatedSources] of SWITCHES) {
+      for (const [switchLabel] of SWITCHES.filter(([, on]) => !on)) {
          it(`${shape}, ${switchLabel}`, async () => {
             const rows: Record<string, string> = {};
-            await withSwitches(gatedSources, async () => {
+            await withDefaults(async () => {
                for (const leg of LEGS) {
                   for (const [read, tables] of Object.entries(READS)) {
                      rows[`${leg}, ${read}`] = await routed({
@@ -947,7 +944,7 @@ describe("read admission under a collation that is not binary (served leg, gated
    for (const shape of shapes) {
       it(shape, async () => {
          const rows: Record<string, string> = {};
-         await withSwitches(false, async () => {
+         await withDefaults(async () => {
             for (const [where, collations] of [
                ["author instance nocase", { authorCollation: "nocase" }],
                ["stored table nocase", { storedCollation: "nocase" }],
@@ -1085,7 +1082,7 @@ describe("read admission over moved columns and unreadable reads, gated sources 
    for (const shape of Object.keys(READ_COLUMNS) as Shape[]) {
       it(shape, async () => {
          const rows: Record<string, string> = {};
-         await withSwitches(false, async () => {
+         await withDefaults(async () => {
             for (const unreadable of [false, true]) {
                for (const leg of ["served", "rollup"] as const) {
                   for (const [read, tables] of Object.entries(MOVED_READS)) {
@@ -1234,7 +1231,7 @@ describe("the caller's query filters, per leg, table read and collation", () => 
    for (const [filter, query] of Object.entries(FILTERS)) {
       it(filter, async () => {
          const rows: Record<string, string> = {};
-         await withSwitches(false, async () => {
+         await withDefaults(async () => {
             for (const [where, collations] of [
                ["binary", {}],
                ["author instance nocase", { authorCollation: "nocase" }],
@@ -1775,7 +1772,7 @@ describe("the admission shell gathers the facts admitRead is held to", () => {
    };
    for (const [switchLabel, gatedSources] of SWITCHES) {
       it(switchLabel, async () => {
-         await withSwitches(gatedSources, async () => {
+         await withDefaults(async () => {
             for (const shape of Object.keys(SHAPES) as Shape[]) {
                for (const leg of LEGS) {
                   for (const [read, bindings] of Object.entries(READS)) {
@@ -1878,7 +1875,7 @@ function judgedOf(tables: readonly TableRead[], composite = false): unknown[] {
 describe("the collation probes run at most once per answer", () => {
    it("for every leg, table read, gate shape, filter and collation", async () => {
       const repeated: string[] = [];
-      await withSwitches(false, async () => {
+      await withDefaults(async () => {
          for (const shape of Object.keys(SHAPES) as Shape[]) {
             for (const query of [
                undefined,

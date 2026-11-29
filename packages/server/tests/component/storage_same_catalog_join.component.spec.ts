@@ -399,7 +399,7 @@ describe.skipIf(!url)("a stored table joined across one catalog", () => {
 
    beforeAll(async () => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on" },
+         env: {},
       }).restore;
       ({ root, envPath, db, repo } = await openTempStorage("same-catalog-", {
          id: ENV_ID,

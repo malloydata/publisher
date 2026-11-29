@@ -163,10 +163,9 @@ const SHAPES: Record<"own" | "above", Record<string, string>> = {
    },
 };
 
-const SWITCHES = [
-   { materialize: true, gatedSources: true },
-   { materialize: true, gatedSources: false },
-] as const;
+// A deployment keeps gated sources off: the only switches a load, a plan or
+// a leg reads.
+const SWITCHES = [{ materialize: true, gatedSources: false }] as const;
 
 function switchLabel(s: { materialize: boolean; gatedSources: boolean }) {
    return `materialize ${s.materialize ? "on" : "off"}, gated sources ${s.gatedSources ? "on" : "off"}`;
@@ -181,16 +180,10 @@ type Row = string;
 
 async function loadRows(
    files: Record<string, string>,
-   s: { materialize: boolean; gatedSources: boolean },
 ): Promise<Record<string, Row>> {
-   const restore = installSettings({
-      env: {
-         PERSIST_STORAGE_MODE: "on",
-         PUBLISHER_MATERIALIZE_GATED_SOURCES: String(s.gatedSources),
-      },
-   }).restore;
+   const restore = installSettings({}).restore;
    // A load worker reads its settings once, at spawn, and the plan is
-   // computed there: one per row's switches, so the plan reads them too.
+   // computed there: a fresh pool per load, so it reads these.
    await __setPackageLoadPoolForTests(new PackageLoadPool(1));
    const { dir } = writeTempPackage(
       {},
@@ -252,23 +245,6 @@ afterAll(() => {
 
 /** Plan and serve verdict, per gate shape and switches: see the header. */
 const PLAN_AND_VERDICT: Record<string, Record<string, Row>> = {
-   "a gate on the declared source, materialize on, gated sources on": {
-      mat_col: "planned | database | awaiting_build",
-      mat_sto: "planned | storage | awaiting_build",
-      pair_col: "planned | database | awaiting_build",
-      pair_sto: "planned | storage | awaiting_build",
-      persist_col: "planned | database | awaiting_build",
-      persist_sto: "planned | storage | awaiting_build",
-      // P3/P4: a `storage=` rollup over its base's own gate, proven on its grain.
-      roll__rollup__category_region__b1b70c25:
-         "planned | storage | awaiting_build",
-      roll__rollup__category_region__7617040b:
-         "planned | database | awaiting_build",
-      roll_v1__rollup__region__b3ca2623: "planned | database | awaiting_build",
-      views__by_region_col__view: "planned | database | awaiting_build",
-      views__by_region_sto__view:
-         "refused access_filter | storage | live refused",
-   },
    "a gate on the declared source, materialize on, gated sources off": {
       mat_col: "planned | database | awaiting_build",
       mat_sto: "planned | storage | awaiting_build",
@@ -287,22 +263,6 @@ const PLAN_AND_VERDICT: Record<string, Record<string, Row>> = {
          "refused access_filter | database | live refused",
       views__by_region_sto__view:
          "refused access_filter | storage | live refused",
-   },
-   "a gate above it, materialize on, gated sources on": {
-      mat_col: "planned | database | awaiting_build",
-      mat_sto: "planned | storage | awaiting_build",
-      pair_col: "planned | database | awaiting_build",
-      pair_sto: "planned | storage | awaiting_build",
-      persist_col: "planned | database | awaiting_build",
-      persist_sto: "planned | storage | awaiting_build",
-      roll__rollup__category_region__7617040b:
-         "planned | database | live row_level_gate",
-      roll__rollup__category_region__b1b70c25:
-         "planned | storage | live row_level_gate",
-      roll_v1__rollup__region__b3ca2623:
-         "planned | database | live row_level_gate",
-      views__by_region_col__view: "planned | database | awaiting_build",
-      views__by_region_sto__view: "planned | storage | awaiting_build",
    },
    "a gate above it, materialize on, gated sources off": {
       mat_col: "planned | database | awaiting_build",
@@ -340,7 +300,7 @@ describe("gate keeping at plan and at the serve verdict, on a package load", () 
          it(
             label,
             async () => {
-               const rows = await loadRows(SHAPES[shape], s);
+               const rows = await loadRows(SHAPES[shape]);
                if (DUMP) dumped[`plan ${label}`] = rows;
                else expect(rows).toEqual(PLAN_AND_VERDICT[label]);
             },
@@ -352,23 +312,6 @@ describe("gate keeping at plan and at the serve verdict, on a package load", () 
 
 /** The plan's own predicates, per kind, tier, v1 or not, and switches. */
 const PLAN_PREDICATES: Record<string, Record<string, boolean>> = {
-   "materialize on, gated sources on": {
-      "persist (v1), database": false,
-      "persist (v1), storage": true,
-      "persist (v1), storage, an inherited row filter": false,
-      "persist (v1), storage, a gate not its own": false,
-      "materialize, database": true,
-      "materialize, database, an inherited row filter": false,
-      "materialize, database, a gate not row-level": false,
-      "materialize, database, a gate not its own": false,
-      "materialize, storage": true,
-      "materialize, storage, an inherited row filter": false,
-      "materialize, storage, a gate not row-level": false,
-      "rollup, database": true,
-      "rollup, storage": true,
-      "rollup, database, ungated base": false,
-      "rollup (v1), database": false,
-   },
    "materialize on, gated sources off": {
       "persist (v1), database": false,
       "persist (v1), storage": true,
@@ -466,11 +409,7 @@ describe("gate keeping at plan, per kind and tier", () => {
       {
          const label = switchLabel(s);
          it(label, () => {
-            const restore = installSettings({
-               env: {
-                  PUBLISHER_MATERIALIZE_GATED_SOURCES: String(s.gatedSources),
-               },
-            }).restore;
+            const restore = installSettings({}).restore;
             try {
                const rows = Object.fromEntries(
                   // A storage row is asked as stored, as the storage
@@ -492,29 +431,6 @@ describe("gate keeping at plan, per kind and tier", () => {
 
 /** The router under an entry-point veto, per leg, tier read, and switches. */
 const ROUTER: Record<string, Record<string, string>> = {
-   "materialize on, gated sources on, the database rule on (as every model passes it)":
-      {
-         "view, database tables": "used, past the gate",
-         "view, storage tables": "used, past the gate",
-         "view, database and storage tables": "used, past the gate",
-         "view, storage tables kept past their own gate": "used, past the gate",
-         "view, a kept and another storage table": "used, past the gate",
-         "view, no table": "used, past the gate",
-         "rollup, database tables": "used, past the gate",
-         "rollup, storage tables": "used, past the gate",
-         "rollup, database and storage tables": "used, past the gate",
-         "rollup, storage tables kept past their own gate":
-            "used, past the gate",
-         "rollup, a kept and another storage table": "used, past the gate",
-         "rollup, no table": "used, past the gate",
-         "served, database tables": "used, past the gate",
-         "served, storage tables": "used, past the gate",
-         "served, database and storage tables": "used, past the gate",
-         "served, storage tables kept past their own gate":
-            "used, past the gate",
-         "served, a kept and another storage table": "used, past the gate",
-         "served, no table": "used, past the gate",
-      },
    "materialize on, gated sources off, the database rule on (as every model passes it)":
       {
          "view, database tables": "skipped row_level_gate",
@@ -645,11 +561,7 @@ describe("gate keeping at the router, under an entry-point veto", () => {
    for (const s of SWITCHES) {
       const label = `${switchLabel(s)}, the database rule on (as every model passes it)`;
       it(label, async () => {
-         const restore = installSettings({
-            env: {
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: String(s.gatedSources),
-            },
-         }).restore;
+         const restore = installSettings({}).restore;
          try {
             const rows: Record<string, string> = {};
             for (const leg of ["view", "rollup", "served"] as const) {

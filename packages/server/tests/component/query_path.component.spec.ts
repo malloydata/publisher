@@ -537,9 +537,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
    type Mode = "on";
    async function underMode(_mode: Mode): Promise<void> {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-         },
+         env: {},
       }).restore;
       // A worker reads its settings at spawn, and the plan is made there.
       await __setPackageLoadPoolForTests(null);

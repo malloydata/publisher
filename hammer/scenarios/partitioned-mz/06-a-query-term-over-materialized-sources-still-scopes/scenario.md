@@ -33,8 +33,6 @@ mentioning `$USER_ID` and serve the whole thing live.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.qts_orders
 
 | order_id:int | org_id:int | list_id:int | amount:num |

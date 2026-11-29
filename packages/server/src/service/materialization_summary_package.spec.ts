@@ -15,7 +15,6 @@ import {
 import path from "path";
 import { OUTSIDE_PACKAGE } from "../package_relative_text";
 import { contractFor } from "../test_helpers/contract_fixture";
-import { installSettings } from "../test_helpers/settings_env";
 import { recordConnectionsAsForTests } from "./connection_type";
 
 let restoreConnectionTypes: () => void;
@@ -42,12 +41,9 @@ source: orders_public is orders extend {
 `;
 
 let loaded: LoadedTempPackage | undefined;
-let restoreSettings: (() => void) | undefined;
 afterEach(async () => {
    await loaded?.cleanup();
    loaded = undefined;
-   restoreSettings?.();
-   restoreSettings = undefined;
 });
 
 describe("a package's materialization summary", () => {
@@ -131,33 +127,6 @@ describe("a package's materialization summary", () => {
       expect(message).not.toContain("/srv/secret");
       expect(message).toContain(OUTSIDE_PACKAGE);
    });
-
-   for (const [mode, state] of [
-      ["off", "not_buildable"],
-      ["write-only", "awaiting_build"],
-   ] as const) {
-      it(`reads a storage source under PERSIST_STORAGE_MODE=${mode} as ${state}, answered live`, async () => {
-         restoreSettings = installSettings({
-            env: { PERSIST_STORAGE_MODE: mode },
-         }).restore;
-         loaded = await loadTempPackage({
-            "orders.malloy": `##! experimental.persistence
-#@ persist name="lake_t" storage="lake"
-source: lakey is ${ROWS} -> { select: * }
-`,
-         });
-         const item = loaded.pkg
-            .materialization()
-            .materializationSummary()
-            ?.items.find((i) => i.name === "lakey");
-         expect(item).toMatchObject({
-            tier: "storage",
-            state,
-            serves: "live",
-            reason: "storage_mode",
-         });
-      });
-   }
 
    it("does not name a hidden source that shares an exported source's name in another file", async () => {
       loaded = await loadTempPackage({

@@ -71,12 +71,7 @@
     "targetFileSizeBytes": null
   },
   "persist": {
-    "storageMode": "off",
-    "addressIncludesDestination": false,
-    "collisionEnforcementEnabled": true
-  },
-  "materialize": {
-    "gatedSources": false
+    "addressIncludesDestination": false
   },
   "materialization": {
     "schedulerEnabled": false,

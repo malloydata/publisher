@@ -69,8 +69,16 @@ import {
    upstreamTypesOf,
 } from "../../service/materialization/domain/upstream_schemas";
 import { writePackageFiles } from "../temp_package";
-import { sharedTables } from "../../service/materialization/plan/eligibility_collect";
+import {
+   sharedTables,
+   tierGateInputs,
+} from "../../service/materialization/plan/eligibility_collect";
+import {
+   assertPlacementNamed,
+   assertTierEligible,
+} from "../../service/materialization/plan/materialization_eligibility";
 import { compilePackageBuildPlan } from "../../service/materialization/plan/build_plan_compile";
+import type { FinishedBuildPlan } from "../../service/materialization/plan/build_plan";
 import {
    type BuildCastOptions,
    castToDeclaredTypes,
@@ -212,7 +220,6 @@ export type Switch = "off" | "on" | "cutover";
 function settingsFor(env: Record<string, string> = {}) {
    return {
       env: {
-         PERSIST_STORAGE_MODE: "on",
          ...env,
       },
    };
@@ -476,6 +483,24 @@ export async function loadFixture(
       pkg.materialization().setServeDestinationConfig(() => lakeConfig);
    };
    wireLake();
+   // The plan a self-instructed run compiles, whose tier gate `buildAll`
+   // applies before it builds a table by hand, as a run does. Compiled once
+   // per wire plan, here at load, so a bind compiles nothing of its own (the
+   // goldens record what a bind and a serve generate), and again only when
+   // the package's plan has changed since.
+   let runPlanCache:
+      | { key: unknown; compiled: Promise<FinishedBuildPlan> }
+      | undefined;
+   const runPlan = (): Promise<FinishedBuildPlan> => {
+      const key = pkg.getBuildPlan();
+      if (runPlanCache?.key !== key) {
+         runPlanCache = { key, compiled: compilePackageBuildPlan(pkg) };
+      }
+      return runPlanCache.compiled;
+   };
+   // A plan that fails to compile here fails the bind that reads it, not the
+   // load.
+   await runPlan().catch(() => undefined);
    const reconfigureLake = async (setupSQL: string | undefined) => {
       if (format !== "duckdb") {
          throw new Error("only a duckdb fixture's destination is reopened");
@@ -594,6 +619,7 @@ export async function loadFixture(
          const { built, buildErrors, database, stored } = await buildAll(
             pkg,
             lake,
+            runPlan,
             options,
          );
          bound = true;
@@ -785,6 +811,8 @@ export async function runPackageCase<Q extends CaseQuery, S>(
 async function buildAll(
    pkg: Package,
    lake: DuckDBConnection,
+   /** The plan a self-instructed run compiles, for its tier gate. */
+   runPlan: () => Promise<FinishedBuildPlan>,
    options: BindOptions = {},
 ): Promise<{
    built: LoadedFixture["built"];
@@ -859,6 +887,9 @@ async function buildAll(
                  }),
               )
             : new Map<string, string>();
+      // The plan a run compiles, whose tier gate the run applies.
+      const compiled = await runPlan();
+      const gateInputs = tierGateInputs(compiled);
       for (const entry of entries) {
          if (seen.has(entry.sourceEntityId)) continue;
          seen.add(entry.sourceEntityId);
@@ -893,6 +924,18 @@ async function buildAll(
          const quoted = `"${table.replace(/"/g, '""')}"`;
          const storage = entry.annotationFields?.storage;
          try {
+            // The tier gate a run applies before it builds a source
+            // (run_instructions.ts), so a fixture never builds by hand a
+            // table production would refuse; a refusal is recorded as the
+            // source's build error, and the source answers live.
+            const planned = compiled.tables[entry.sourceID]?.source;
+            if (!planned) {
+               throw new Error(
+                  `'${entry.name}' is in the wire plan but not the plan a run compiles`,
+               );
+            }
+            assertPlacementNamed(planned);
+            assertTierEligible(planned, !!storage, gateInputs);
             const warehouse = await warehouseFor(entry.connectionName);
             if (storage) {
                const file = path.join(

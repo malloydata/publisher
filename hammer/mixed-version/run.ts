@@ -328,12 +328,20 @@ async function main(): Promise<void> {
             configPath,
             port,
             mcpPort,
-            mode: "on",
             init: true,
             extraEnv: {
-               PUBLISHER_MATERIALIZE: "true",
                PUBLISHER_NO_MCP_CONFIG: "1",
-               ...(legacy ? { PERSIST_STORAGE_MODE: "on" } : {}),
+               // A released server predates materialization and storage
+               // serving always on, so it is told to, by the names it reads;
+               // this tree reads none of them.
+               ...(released
+                  ? {
+                       PUBLISHER_MATERIALIZE: "true",
+                       [legacy
+                          ? "PERSIST_STORAGE_MODE"
+                          : "PUBLISHER_PERSIST_STORAGE_MODE"]: "on",
+                    }
+                  : {}),
             },
             logFile: path.join(workdir, `${label}.log`),
             ...(released

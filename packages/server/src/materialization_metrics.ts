@@ -402,9 +402,7 @@ const tableCollisionCounter = lazyCounter(
       "physical table. Each build overwrites the other's rows while both " +
       "addresses resolve to the table at serve time, so a query is answered " +
       "from another source's data. A wrong answer, not wasted work — page on " +
-      "this one. Counted, then refused before any write, unless " +
-      "PERSIST_COLLISION_ENFORCE=false opts out, in which case the build " +
-      "continues.",
+      "this one. Counted, then refused before any write.",
 );
 const dropTablesCounter = lazyCounter(
    "publisher_materialization_drop_tables_total",
@@ -772,9 +770,8 @@ export function recordSourceBound(): void {
  * Record one source entry declined: by the bind (the plan, its refusal, a
  * table built from another definition) or by the served copy's compile (the
  * reason its package warning gives). `build_plan_unavailable` is the one to
- * alert on: database is the default tier and is not gated by
- * PERSIST_STORAGE_MODE, so every database source of the package reverts to
- * live until a load succeeds.
+ * alert on: every database source of the package reverts to live until a
+ * load succeeds.
  */
 export function recordSourceDeclined(reason: BindDeclineReason): void {
    servedCopyBindCounter().add(1, {

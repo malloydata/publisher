@@ -54,10 +54,6 @@ import { recordScopeFacts } from "./serve/scope_facts";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { components } from "../../api";
 import type { ChainBuildRequest, ChainBuildText } from "./domain/chain_build";
-import {
-   getPersistCollisionEnforce,
-   getPersistStorageMode,
-} from "../../config";
 import { logger } from "../../logger";
 import { callerVisibleText } from "../../package_relative_text";
 import {
@@ -137,6 +133,7 @@ import type { IncrementalCheckFinding } from "./domain/incremental";
 import { PlanLifecycle } from "./plan_lifecycle";
 import { type DeploymentFacts, ServeVerdicts } from "./serve_verdicts";
 import { SourceMap } from "./text/source_map";
+import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
 import type { KeptTable } from "./domain/types";
 import type { LateRows } from "./domain/types";
 import type { LedgerParent } from "./run/incremental_apply";
@@ -2375,7 +2372,6 @@ export class PackageMaterialization {
          mode: this.materializationMode(),
          ...(draft === undefined && { verdicts: this.serveVerdicts() }),
          bound: { database: this.databaseEntries ?? {}, storage },
-         storageMode: getPersistStorageMode(),
          failures: this.buildFailures,
       });
       return summary && this.callerVisible(summary);
@@ -2662,15 +2658,6 @@ export class PackageMaterialization {
       );
    }
 
-   storageWarnings(): ApiPackageWarning[] {
-      const mode = getPersistStorageMode();
-      if (mode === "on") return [];
-      const fresh = this.getFreshBuildManifest() ?? {};
-      return warnings.storageWarnings(this.plan.buildPlan, mode, (id) =>
-         Object.hasOwn(fresh, id),
-      );
-   }
-
    /** The `ducklake-data-inlining-on` warnings, read live from the facts. */
    dataInliningWarnings(): ApiPackageWarning[] {
       const facts = this.deploymentFacts;
@@ -2678,6 +2665,39 @@ export class PackageMaterialization {
       return warnings.dataInliningWarnings(this.plan.buildPlan, (name) =>
          facts.dataInliningLimit?.(name),
       );
+   }
+
+   /** Memo for {@link gateJoinFreshnessWarnings}, by the plan it judged. */
+   private gateJoinFreshnessMemo:
+      | { plan: unknown; eligibility: unknown; warnings: ApiPackageWarning[] }
+      | undefined;
+
+   /**
+    * `gate-field-through-join-no-freshness`: a database table over a gated
+    * source, read past its gate, whose gate field reads through a join the
+    * table bakes in, with no freshness window falling back to live
+    * (`plan/gate_join_freshness.ts`). Memoized per plan: the status poll
+    * reads it.
+    */
+   gateJoinFreshnessWarnings(): ApiPackageWarning[] {
+      const plan = this.plan.buildPlan;
+      const eligibility = this.plan.databaseSourceEligibility;
+      const memo = this.gateJoinFreshnessMemo;
+      if (memo?.plan === plan && memo.eligibility === eligibility) {
+         return memo.warnings;
+      }
+      const maps = [...this.owner.models()].flatMap(([modelPath, model]) => {
+         const def = model.getModelDef();
+         return def ? [[modelPath, SourceMap.of(def)] as const] : [];
+      });
+      const warnings = gateJoinFreshnessWarnings(
+         eligibility,
+         plan,
+         this.plan.materializePlans,
+         maps,
+      );
+      this.gateJoinFreshnessMemo = { plan, eligibility, warnings };
+      return warnings;
    }
 
    servedCopyWarnings(): ApiPackageWarning[] {
@@ -2803,7 +2823,7 @@ export class PackageMaterialization {
    /**
     * Every invalid materialization annotation, one per line with its code, or
     * "" when there is none: every `malformed` finding, and two sources an
-    * author's names put on one table (unless `PERSIST_COLLISION_ENFORCE=false`).
+    * author's names put on one table.
     * Each fails the publish AND the load, on every path: an invalid annotation
     * is the author's to fix, never something to serve around. A valid
     * annotation Publisher cannot build is a `*-not-built` warning instead.
@@ -2811,9 +2831,7 @@ export class PackageMaterialization {
    formatInvalidAnnotations(): string {
       return [
          ...invalidFindingLines(this.plan.annotationFindings),
-         ...(getPersistCollisionEnforce()
-            ? collisionGateLines(this.persistenceCollisions())
-            : []),
+         ...collisionGateLines(this.persistenceCollisions()),
       ].join("\n");
    }
 
@@ -2837,7 +2855,6 @@ export class PackageMaterialization {
             },
          },
          {
-            enforceCollisions: getPersistCollisionEnforce(),
             versionScoped: this.plan.versionOwnsTables(),
          },
       );
@@ -2853,22 +2870,11 @@ export class PackageMaterialization {
    /**
     * Within-package persist-target COLLISIONS: distinct sources resolving to
     * one physical table in one destination, where each build would overwrite
-    * the other. A publish refusal unless `PERSIST_COLLISION_ENFORCE=false`,
-    * and a warning at load either way; none is served from the shared table.
+    * the other. A publish and load refusal; none is served from the shared
+    * table.
     */
    persistenceCollisionWarnings(): string[] {
       return this.persistenceCollisions().map((c) => c.message);
-   }
-
-   /** The collisions as refusals, under `PERSIST_COLLISION_ENFORCE=false`. */
-   persistenceCollisionRefusals(): ApiPackageWarning[] {
-      return this.persistenceCollisions().map(({ message, code, subject }) => ({
-         message,
-         code,
-         subject,
-         reason: "table_name_collision",
-         severity: "warn" as const,
-      }));
    }
 
    private persistenceCollisions(): ReturnType<typeof planCollisions> {
