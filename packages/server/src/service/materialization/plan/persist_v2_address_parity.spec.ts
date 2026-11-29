@@ -52,7 +52,6 @@ import {
    materializes,
    releasingEach,
 } from "../../../test_helpers/persist_corpus";
-import { useMaterializationOn } from "../../../test_helpers/settings_env";
 import { derivePackagePlan } from "./build_plan";
 import type { FinishedBuildPlan } from "./build_plan";
 import { collectIncrementalDeclarations } from "./build_plan";
@@ -584,7 +583,6 @@ const MATERIALIZE_OVER_PERSIST: string[] = [
 ];
 
 afterAll(closeCorpus);
-useMaterializationOn();
 
 describe("#@ persist address parity over the hammer corpus", () => {
    it(

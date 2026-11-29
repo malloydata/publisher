@@ -23,9 +23,7 @@ source: raw is duckdb.sql("""
 source: a is raw -> { select: cat, region, amt }
 `;
 
-const packages = planPackages({
-   PERSIST_STORAGE_MODE: "on",
-});
+const packages = planPackages({});
 
 type Stored = {
    upstreams: { sourceID: string; columns: { name: string; type: string }[] }[];

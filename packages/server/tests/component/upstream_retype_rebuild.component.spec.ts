@@ -142,7 +142,6 @@ describe("R-13: a column retyped upstream re-addresses and rebuilds its sources"
    beforeAll(async () => {
       restore = installSettings({
          env: {
-            PERSIST_STORAGE_MODE: "off",
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
          },
       }).restore;

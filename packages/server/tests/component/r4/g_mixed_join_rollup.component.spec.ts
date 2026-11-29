@@ -3,9 +3,8 @@
 
 /**
  * g-mixed for rollups (question 14): a gated query source reads an UNGATED
- * joined source's `#(rollup)` rollup through its join (A7), with the
- * gated-sources switch off, on the database tier and in a `storage=`
- * destination alike.
+ * joined source's `#(rollup)` rollup through its join (A7), on the database
+ * tier and in a `storage=` destination alike.
  *
  * The branch answers past the gate only when the gate reads the query
  * source's own plain columns (none through a join), the joined base is
@@ -189,10 +188,7 @@ const CASES: Case[] = [
    },
 ];
 
-const G3_ONLY = {
-   PERSIST_STORAGE_MODE: "on",
-   PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-};
+const G3_ONLY = {};
 
 for (const storage of [false, true]) {
    const tier = storage ? "storage=" : "database";

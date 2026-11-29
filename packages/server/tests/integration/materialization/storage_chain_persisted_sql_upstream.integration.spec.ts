@@ -228,9 +228,7 @@ for (const locale of ["C", "en_US.utf8"]) {
                      },
                   ],
                },
-               env: {
-                  PERSIST_STORAGE_MODE: "on",
-               },
+               env: {},
             });
             await server.waitUntilServing();
          });

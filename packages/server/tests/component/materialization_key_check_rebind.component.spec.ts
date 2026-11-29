@@ -102,7 +102,6 @@ async function fixture(
 ): Promise<Fixture> {
    const restore = installSettings({
       env: {
-         PERSIST_STORAGE_MODE: "on",
          PUBLISHER_PACKAGE_VERSIONING: versioned ? "on" : "off",
       },
    }).restore;

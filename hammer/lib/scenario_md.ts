@@ -11,9 +11,9 @@
 // step executor), so the lib/ + orchestrator layer is unchanged.
 //
 // Section grammar (ASCII-friendly, human-authored):
-//   ## Publisher [<name>]               [body: `- PERSIST_STORAGE_MODE: on`, plus any
-//                                       `- SOME_ENV: value` bullets passed as extra env]  -> (re)start
-//                                       the publisher at that mode; following steps inherit it
+//   ## Publisher [<name>]               [body: `- SOME_ENV: value` bullets passed as extra
+//                                       env]  -> (re)start the publisher; following steps run
+//                                       against it
 //   ## Data <conn>.<table>              + a GFM table (headers `name:type`)  -> seed
 //   ## Mutate <conn>.<table>            + a GFM table (append) OR a ```sql block
 //   ## Model [<pkg>/]<path.malloy>      + a ```malloy block                  -> write model
@@ -74,7 +74,6 @@
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import os from "os";
 import path from "path";
-import type { PersistStorageMode } from "./server";
 import { Rest } from "./rest";
 import { log, sleep } from "./util";
 
@@ -128,7 +127,6 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
         bindings: { source: string; conn: string }[];
         /** `expect upstreams: src -> reused|recomputed`, against the build's manifest. */
         upstreams: { source: string; mode: UpstreamReuse }[];
@@ -146,7 +144,6 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
         refused: boolean;
         sources: {
            src: string;
@@ -169,20 +166,17 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
      }
    | {
         kind: "forget";
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
      }
    | {
         kind: "destination";
         pub?: string;
         env: string;
-        mode: PersistStorageMode;
         action: "tables" | "files" | "drop" | "cleanup";
         dest: string;
         schema: string;
@@ -204,7 +198,6 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
         cites: string;
         excludes?: string;
         /** `(version=…)`: the published version whose build must be refused. */
@@ -216,7 +209,6 @@ type Step =
         env: string;
         pkg: string;
         label: string;
-        mode: PersistStorageMode;
         malloy?: string;
         again: boolean;
         refused: boolean;
@@ -234,7 +226,6 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
         expect: Table;
      }
    | {
@@ -242,7 +233,6 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
         expect: Table;
      }
    | { kind: "mutate"; conn: string; table: string; rows?: Table; sql?: string }
@@ -250,7 +240,6 @@ type Step =
    | {
         kind: "operator";
         conn: string;
-        mode: PersistStorageMode;
         sql: string;
         expect?: Table;
      }
@@ -259,7 +248,6 @@ type Step =
         pub?: string;
         env: string;
         conn: string;
-        mode: PersistStorageMode;
         sql: string;
         refused: boolean;
         cites?: string;
@@ -271,7 +259,6 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
         cites?: string;
      }
    | {
@@ -279,7 +266,6 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
         cites: string;
      }
    | {
@@ -288,7 +274,6 @@ type Step =
         env: string;
         pkg: string;
         label: string;
-        mode: PersistStorageMode;
         source: string;
         refused: boolean;
         cites?: string;
@@ -298,7 +283,6 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
         entries: ManifestEntrySpec[];
      }
    | {
@@ -306,7 +290,6 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
         variant: "full" | "empty" | "clear" | "bad";
         from?: string;
         fresh?: number;
@@ -315,7 +298,6 @@ type Step =
      }
    | {
         kind: "publisher";
-        mode: PersistStorageMode;
         name?: string;
         extraEnv?: Record<string, string>;
      }
@@ -325,7 +307,6 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
         expects: { source: string; view?: string; verdict: string }[];
      }
    | {
@@ -333,11 +314,10 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
         refused: boolean;
         cites?: string;
      }
-   | { kind: "restart"; mode: PersistStorageMode; init: boolean }
+   | { kind: "restart"; init: boolean }
    | {
         /** `## Version <pkg>@<x.y.z>`: publish an immutable version. */
         kind: "version";
@@ -345,7 +325,6 @@ type Step =
         env: string;
         pkg: string;
         version: string;
-        mode: PersistStorageMode;
         malloy: string;
         /** `(scope=version|package)`: the package's materialization scope. */
         scope?: string;
@@ -362,7 +341,6 @@ type Step =
         env: string;
         pkg: string;
         version: string;
-        mode: PersistStorageMode;
         refused: boolean;
         reason?: string;
      }
@@ -372,7 +350,6 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
         expect: Table;
      }
    | { kind: "hook"; name: string };
@@ -408,8 +385,7 @@ const UNIVERSAL_ATTRS = ["pub", "env"] as const;
 const SECTION_SPEC: Record<string, { attrs?: string[]; keys?: string[] }> = {
    note: { attrs: ["since"] },
    attention: { attrs: ["since"] },
-   // A bare mode reads better than `mode=off` and is already in use; both work.
-   publisher: { attrs: ["mode", "off", "write-only", "on"] },
+   publisher: {},
    data: {},
    mutate: {},
    model: {},
@@ -495,8 +471,8 @@ const SIDE_EFFECT_ONLY_STEPS = new Set([
 /**
  * Candidate body keys in a section: a lowercase `word:` at the start of a line.
  * Fenced code blocks are skipped (Malloy's `group_by:` is not a body key), as are
- * blockquotes, table rows, and bullets (`- PERSIST_STORAGE_MODE: on` is publisher
- * env, and `expect binding: …` has a space before the colon so it never matches).
+ * blockquotes, table rows, and bullets (`- SOME_ENV: value` is publisher env,
+ * and `expect binding: …` has a space before the colon so it never matches).
  * Prose is excluded in practice by the lowercase-first-word rule.
  */
 function bodyKeys(body: string[]): string[] {
@@ -604,15 +580,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
    const dataSeeds: { conn: string; table: string; data: Table }[] = [];
    const connectionDecls: ConnectionDecl[] = [];
 
-   // PERSIST_STORAGE_MODE is a server-level setting fixed at process start — you
-   // change it by RESTARTING the publisher, not per request. So it is not a
-   // per-action attribute: a `## Publisher` section (re)starts the publisher at a
-   // declared mode, and every subsequent step runs against that publisher until
-   // the next `## Publisher`. `currentMode` tracks the running publisher's mode
-   // as we walk the sections in order; steps inherit it (there is no per-step
-   // `(mode=…)` override — switching modes means a new `## Publisher`).
-   let currentMode: PersistStorageMode =
-      (fm.mode as PersistStorageMode) ?? "on";
    let note: { since?: string; text: string } | undefined;
 
    for (const sec of sections) {
@@ -637,27 +604,14 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
          continue;
       }
       if (kind === "publisher") {
-         // `## Publisher (off)` — a bare mode flag. Resolved here as well as from
-         // `mode=` and the body bullet, so the header form is not silently
-         // decorative (it was, until the strict parse surfaced it).
-         const bareMode = (["off", "write-only", "on"] as const).find(
-            (candidate) => attrs[candidate] === true,
-         );
-         const m =
-            (attrs.mode as PersistStorageMode) ??
-            bareMode ??
-            extractPublisherMode(sec.body);
-         if (m) currentMode = m;
-         const extraEnv = extractPublisherEnv(sec.body);
+         const extraEnv = extractPublisherEnv(sec.body, sec.header);
          steps.push({
             kind: "publisher",
-            mode: currentMode,
             name: arg.trim() || undefined,
             extraEnv: Object.keys(extraEnv).length ? extraEnv : undefined,
          });
          continue;
       }
-      const mode = currentMode;
       // `(pub=<name>)` targets a specific (already-started) publisher for this
       // step, instead of the active one — so a scenario can query p1 and p2
       // side by side without switching the active publisher between them.
@@ -719,7 +673,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                pub,
                env,
                pkg,
-               mode,
                bindings,
                upstreams,
                forceRefresh: !!attrs.forcerefresh,
@@ -744,7 +697,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                pub,
                env,
                pkg: arg.trim() || defaultPackage,
-               mode,
             });
             break;
          }
@@ -754,7 +706,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                pub,
                env,
                pkg: arg.trim() || defaultPackage,
-               mode,
             });
             break;
          }
@@ -765,7 +716,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                kind: "destination" as const,
                pub,
                env,
-               mode,
                dest: (attrs.dest as string) || "lake",
                schema: (attrs.schema as string) || "main",
             };
@@ -837,7 +787,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                   pub,
                   env,
                   pkg: (attrs.pkg as string) ?? defaultPackage,
-                  mode,
                   expect: requireExpectTable(sec.body, sec.header),
                });
                break;
@@ -858,7 +807,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                   pub,
                   env,
                   pkg: (attrs.pkg as string) ?? defaultPackage,
-                  mode,
                   expect,
                });
                break;
@@ -893,7 +841,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                   pub,
                   env,
                   pkg,
-                  mode,
                   refused,
                   sources,
                   references,
@@ -907,7 +854,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                   pub,
                   env,
                   pkg,
-                  mode,
                   cites,
                   excludes: firstKey(sec.body, "excludes"),
                   versionId: (attrs.version as string | undefined) || undefined,
@@ -949,7 +895,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                   env,
                   pkg,
                   label: arg.trim(),
-                  mode,
                   malloy,
                   again,
                   refused: true,
@@ -966,7 +911,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                   env,
                   pkg,
                   label: arg.trim(),
-                  mode,
                   malloy,
                   again,
                   refused: false,
@@ -998,7 +942,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
             steps.push({
                kind: "operator",
                conn: arg.trim(),
-               mode,
                sql,
                // Optional: provisioning DDL asserts nothing, a read asserts rows.
                expect: parseExpectTable(sec.body),
@@ -1071,7 +1014,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                pub,
                env,
                conn: arg.trim(),
-               mode,
                sql,
                refused: !!attrs.refused,
                cites: firstKey(sec.body, "cites"),
@@ -1087,7 +1029,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                pub,
                env,
                pkg: arg.trim() || defaultPackage,
-               mode,
                cites: firstKey(sec.body, "cites"),
             });
             break;
@@ -1098,7 +1039,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                pub,
                env,
                pkg: arg.trim() || defaultPackage,
-               mode,
                cites: firstKey(sec.body, "cites") ?? "",
             });
             break;
@@ -1134,7 +1074,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                pub,
                env,
                pkg: arg.trim() || defaultPackage,
-               mode,
                expects,
             });
             break;
@@ -1142,14 +1081,13 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
          case "republish": {
             // Re-publish a package through the POST /packages endpoint (the
             // author-in-the-loop gate), distinct from `## Publish` (a build). With
-            // `(refused)` it asserts the publish is rejected (e.g. a collision
-            // under PERSIST_COLLISION_ENFORCE) and cites the reason.
+            // `(refused)` it asserts the publish is rejected (e.g. a collision)
+            // and cites the reason.
             steps.push({
                kind: "republish",
                pub,
                env,
                pkg: arg.replace(/^refused/i, "").trim() || defaultPackage,
-               mode,
                refused: /^refused\b/i.test(arg) || !!attrs.refused,
                cites: firstKey(sec.body, "cites"),
             });
@@ -1168,7 +1106,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                env,
                pkg,
                label: arg.trim() || "compile",
-               mode,
                source,
                refused: !!attrs.refused,
                cites: firstKey(sec.body, "cites"),
@@ -1192,7 +1129,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                pub,
                env,
                pkg: (attrs.pkg as string) ?? (arg.trim() || defaultPackage),
-               mode,
                entries,
             });
             break;
@@ -1217,7 +1153,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                pub,
                env,
                pkg: arg.trim() || defaultPackage,
-               mode,
                variant,
                from: attrs.from as string | undefined,
                fresh:
@@ -1231,7 +1166,7 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
             // `(init)` reboots with --init: re-copies packages (picks up a mid-run
             // `## Model` edit) and resets the store. Bare `## Restart` preserves the
             // materialization store (no --init).
-            steps.push({ kind: "restart", mode, init: !!attrs.init });
+            steps.push({ kind: "restart", init: !!attrs.init });
             break;
          }
          case "hook": {
@@ -1260,7 +1195,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                env,
                pkg,
                version,
-               mode,
                malloy,
                scope: attrs.scope as string | undefined,
                refused,
@@ -1287,7 +1221,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                env,
                pkg,
                version,
-               mode,
                refused,
                reason,
             });
@@ -1314,7 +1247,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                pub,
                env,
                pkg: arg.trim() || defaultPackage,
-               mode,
                expect,
             });
             break;
@@ -1359,29 +1291,38 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
 }
 
 /**
- * The publisher's `PERSIST_STORAGE_MODE` from a `## Publisher` section body.
- * Accepts a `- PERSIST_STORAGE_MODE: on` bullet, a `KEY: value` line, or a
- * `| PERSIST_STORAGE_MODE | on |` table row — whatever reads cleanest.
+ * Settings Publisher removed. Naming one in a `## Publisher` body is a parse
+ * error, so a scenario cannot appear to configure what the server ignores:
+ * storage serving and collision enforcement are always on, and gated sources
+ * are off.
  */
-function extractPublisherMode(body: string[]): PersistStorageMode | undefined {
-   const m = body
-      .join("\n")
-      .match(/PERSIST_STORAGE_MODE\s*[:|]?\s*\|?\s*(off|write-only|on)\b/i);
-   return m ? (m[1].toLowerCase() as PersistStorageMode) : undefined;
-}
+const RETIRED_PUBLISHER_ENV = new Set([
+   "PERSIST_STORAGE_MODE",
+   "PUBLISHER_PERSIST_STORAGE_MODE",
+   "PERSIST_COLLISION_ENFORCE",
+   "PUBLISHER_PERSIST_COLLISION_ENFORCEMENT_ENABLED",
+   "PUBLISHER_MATERIALIZE_GATED_SOURCES",
+]);
 
 /**
  * Extra environment variables from a `## Publisher` body — every
- * `- KEY: value` (or `KEY: value`) bullet whose key is a SCREAMING_SNAKE env name,
- * EXCEPT `PERSIST_STORAGE_MODE` (which is the mode, handled separately). Lets a
- * scenario boot a publisher with a deployment flag fixed at process start, e.g.
- * `- PERSIST_COLLISION_ENFORCE: true`.
+ * `- KEY: value` (or `KEY: value`) bullet whose key is a SCREAMING_SNAKE env name.
+ * Lets a scenario boot a publisher with a deployment flag fixed at process
+ * start, e.g. `- PUBLISHER_VERSION_PROMOTION: explicit`.
  */
-function extractPublisherEnv(body: string[]): Record<string, string> {
+function extractPublisherEnv(
+   body: string[],
+   header: string,
+): Record<string, string> {
    const env: Record<string, string> = {};
    for (const raw of body) {
       const m = raw.match(/^\s*-?\s*([A-Z][A-Z0-9_]*)\s*[:=]\s*(.+?)\s*$/);
-      if (m && m[1] !== "PERSIST_STORAGE_MODE") env[m[1]] = m[2].trim();
+      if (!m) continue;
+      if (RETIRED_PUBLISHER_ENV.has(m[1]))
+         throw new Error(
+            `## ${header}: ${m[1]} names a removed setting, which the server ignores; drop it`,
+         );
+      env[m[1]] = m[2].trim();
    }
    return env;
 }
@@ -2256,11 +2197,9 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
       // subsequent step. Steps run against whichever publisher is active, so a
       // multi-publisher scenario just switches focus with `## Publisher <name>`.
       let activeName = "default";
-      let activeMode: PersistStorageMode = "on";
       let activeRest: Rest | null = null;
       const active = async (): Promise<Rest> => {
-         if (!activeRest)
-            activeRest = await ctx.usePublisher(activeName, activeMode);
+         if (!activeRest) activeRest = await ctx.usePublisher(activeName);
          return activeRest;
       };
       // The server a step runs against: an explicit `(pub=<name>)` target (it must
@@ -2765,8 +2704,7 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                break;
             }
             case "operator": {
-               // Ensure a server is up in the requested mode (some flows expect
-               // one running), then run the operator's read-write DDL out-of-band
+               // Ensure a server is up (some flows expect one running), then run the operator's read-write DDL out-of-band
                // (via the operator's OWN DuckLake client, not the publisher).
                await active();
                const operatorRows = await ctx.operatorSql(step.conn, step.sql);
@@ -3150,14 +3088,11 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                break;
             }
             case "publisher": {
-               // Make <name> the active publisher, (re)starting it at this mode.
-               // usePublisher boots it (or restarts on a mode change), so the
-               // narrative shows each mode as a distinct publisher process — which
-               // is what changing PERSIST_STORAGE_MODE actually requires — and a
-               // named publisher is addressable for a multi-publisher scenario.
+               // Make <name> the active publisher, starting it if it is not up
+               // (or restarting it with the step's extra env), so a named
+               // publisher is addressable for a multi-publisher scenario.
                activeName = step.name ?? "default";
-               activeMode = step.mode;
-               activeRest = await ctx.usePublisher(activeName, activeMode, {
+               activeRest = await ctx.usePublisher(activeName, {
                   extraEnv: step.extraEnv,
                });
                break;
@@ -3208,8 +3143,8 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
             }
             case "republish": {
                // POST /packages to re-publish through the author-in-the-loop gate
-               // (addPackage), which — unlike startup/reload — is strict: under
-               // PERSIST_COLLISION_ENFORCE a colliding package is rejected here.
+               // (addPackage), which — unlike startup/reload — is strict: a
+               // colliding package is rejected here.
                const rest = await serverFor(step.pub, step.env);
                const res = await rest.addPackage(step.pkg);
                if (step.refused) {
@@ -3244,7 +3179,6 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                // packages (picking up a mid-run `## Model` edit) and resets it.
                activeRest = await ctx.reboot({
                   name: activeName,
-                  mode: activeMode,
                   init: step.init,
                });
                break;
@@ -3418,13 +3352,6 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
       title: parsed.title,
       packages,
       sourceTables,
-      // Every mode this scenario will boot at, in order (see Scenario.modes).
-      modes: parsed.steps
-         .filter(
-            (s): s is Extract<Step, { kind: "publisher" }> =>
-               s.kind === "publisher",
-         )
-         .map((s) => s.mode),
       connections: parsed.connectionDecls,
       run,
    };

@@ -189,9 +189,7 @@ for (const shape of ["query", "table"] as const) {
                         },
                      ],
                   },
-                  env: {
-                     PERSIST_STORAGE_MODE: "on",
-                  },
+                  env: {},
                });
                await server.waitUntilServing();
                for (const [n, q] of Object.entries(QUERIES))

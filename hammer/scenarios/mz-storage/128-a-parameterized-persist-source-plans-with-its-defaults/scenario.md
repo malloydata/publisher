@@ -21,8 +21,6 @@ no single relation to store.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.ppd_orders
 
 | order_id:int | region:text | order_date:date | amount:num |

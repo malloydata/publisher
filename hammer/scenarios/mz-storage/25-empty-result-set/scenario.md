@@ -18,8 +18,6 @@ it reads the empty snapshot rather than recomputing live.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.es_orders
 
 | order_id:int | order_date:date | amount:num |

@@ -19,8 +19,6 @@ base's `name=`.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.mps_orders
 
 | order_id:int | region:text | order_date:date | amount:num |

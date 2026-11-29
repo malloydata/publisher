@@ -30,8 +30,6 @@ either failing or working. A publish is still refused — this is the load path 
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.ph_orders
 
 | order_id:int | category:text | amount:num |

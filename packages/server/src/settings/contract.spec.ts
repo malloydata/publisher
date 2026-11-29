@@ -1667,29 +1667,6 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES"),
       },
    ],
-   "persist.storageMode": [
-      { name: "unset", expect: value("off") },
-      {
-         name: "PERSIST_STORAGE_MODE",
-         env: { PERSIST_STORAGE_MODE: "on" },
-         expect: value("on"),
-      },
-      {
-         name: "any case",
-         env: { PERSIST_STORAGE_MODE: "Write-Only" },
-         expect: value("write-only"),
-      },
-      {
-         name: "blank",
-         env: { PERSIST_STORAGE_MODE: "" },
-         expect: value("off"),
-      },
-      {
-         name: "an unknown mode",
-         env: { PERSIST_STORAGE_MODE: "always" },
-         expect: fails("PERSIST_STORAGE_MODE"),
-      },
-   ],
    "persist.addressIncludesDestination": [
       { name: "unset", expect: value(false) },
       {
@@ -1701,19 +1678,6 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "not a boolean",
          env: { PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION: "sometimes" },
          expect: fails("PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION"),
-      },
-   ],
-   "materialize.gatedSources": [
-      { name: "unset", expect: value(false) },
-      {
-         name: "PUBLISHER_MATERIALIZE_GATED_SOURCES",
-         env: { PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" },
-         expect: value(true),
-      },
-      {
-         name: "not a boolean",
-         env: { PUBLISHER_MATERIALIZE_GATED_SOURCES: "sometimes" },
-         expect: fails("PUBLISHER_MATERIALIZE_GATED_SOURCES"),
       },
    ],
    "materialize.simulate": [
@@ -1743,24 +1707,6 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "not a boolean",
          env: { PUBLISHER_MATERIALIZE_SIMULATE: "sometimes" },
          expect: fails("PUBLISHER_MATERIALIZE_SIMULATE"),
-      },
-   ],
-   "persist.collisionEnforcementEnabled": [
-      { name: "unset", expect: value(true) },
-      {
-         name: "PERSIST_COLLISION_ENFORCE",
-         env: { PERSIST_COLLISION_ENFORCE: "0" },
-         expect: value(false),
-      },
-      {
-         name: "blank",
-         env: { PERSIST_COLLISION_ENFORCE: "" },
-         expect: value(true),
-      },
-      {
-         name: "not a boolean",
-         env: { PERSIST_COLLISION_ENFORCE: "strict" },
-         expect: fails("PERSIST_COLLISION_ENFORCE"),
       },
    ],
    "materialization.schedulerEnabled": [

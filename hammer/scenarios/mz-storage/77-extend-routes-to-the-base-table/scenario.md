@@ -22,8 +22,6 @@ average. One table is built (they share a content address). Both should read it.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.erb_orders
 
 | order_id:int | order_date:date | amount:num |

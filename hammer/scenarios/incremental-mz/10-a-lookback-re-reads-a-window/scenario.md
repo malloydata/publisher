@@ -18,8 +18,6 @@ its stored copy rather than writing it twice.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.ivk_events
 
 | id:int | amount:num | loaded_at:timestamp |

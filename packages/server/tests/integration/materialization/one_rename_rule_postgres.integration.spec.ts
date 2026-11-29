@@ -245,9 +245,7 @@ describe.skipIf(!url)("the one rename rule across places, on Postgres", () => {
                   },
                ],
             },
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-            },
+            env: {},
          });
       server = await boot();
       await server.waitUntilServing();

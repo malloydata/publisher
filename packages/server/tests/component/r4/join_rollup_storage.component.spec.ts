@@ -19,10 +19,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import {
-   installSettings,
-   useMaterializationOn,
-} from "../../../src/test_helpers/settings_env";
+import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    DESTINATION,
@@ -255,7 +252,6 @@ for (const [kind, model, materialize] of [
 ] as const) {
    describe(`R4: join-to-rollup in a storage destination, query source stored by ${kind}`, () => {
       let fixture: R4Fixture;
-      useMaterializationOn();
       beforeAll(async () => {
          fixture = await buildScenario({
             files: { "m.malloy": model },
@@ -384,7 +380,6 @@ for (const [kind, model, materialize] of [
 
 describe("R4: join-to-rollup in a storage destination, the joined source stored there too", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
@@ -438,7 +433,6 @@ source: flights is duckdb.table('flights_raw') extend {
 describe("R4: join-to-rollup in a storage destination re-applies the query source's read terms", () => {
    let fixture: R4Fixture;
    const B = "2026-11-10 00:00:00";
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
@@ -506,10 +500,7 @@ describe("R4: join-to-rollup in a storage destination on a gated source", () => 
    let fixture: R4Fixture;
    beforeAll(async () => {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-         },
+         env: {},
       }).restore;
       fixture = await buildScenario({
          files: {
@@ -547,9 +538,9 @@ source: open_flights is duckdb.table('flights_raw') extend {
       await disposeScenarios();
    });
 
-   it("answers a gated entry point from the ungated joined source's rollup, with its gate held (g-mixed)", async () => {
-      // The query source is redeclared in an overlay of the served copy's own
-      // copy of its file, so its gate is grafted and proven on the answer.
+   it("answers a gated entry point over the ungated joined source's storage= rollup live, its gate held", async () => {
+      // In a destination, g-mixed is kept only for a table the bind marks,
+      // which this harness does not run: the answer is live's.
       const malloy =
          "run: flights -> { group_by: carrier; aggregate: segments.seg_miles }";
       for (const carrier of ["AA", "BB"]) {
@@ -558,7 +549,7 @@ source: open_flights is duckdb.table('flights_raw') extend {
             malloy,
             givens: { CARRIER: carrier },
          });
-         expectServedFromRollup(run);
+         expectNotFromRollup(run);
          expect(run.served.map((r) => r.carrier)).toEqual([carrier]);
       }
    });
@@ -600,7 +591,6 @@ source: open_flights is duckdb.table('flights_raw') extend {
 
 describe("R4: join-to-rollup in a storage destination keeps the served copy's own rules", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
@@ -706,7 +696,6 @@ source: flights_la is duckdb.table('flights_raw') extend {
 }
 `;
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": zonedModel },
@@ -755,7 +744,6 @@ describe("R4: join-to-rollup in a storage destination, over a stored query sourc
       (NULL, 'BB', 350, TIMESTAMP '2026-11-02 10:00:00'),
       (3, 'BB', 300, TIMESTAMP '2026-11-01 10:00:00')`);
    const seedWith = (flights: string) => [flights, ...seedSql.slice(1)];
-   useMaterializationOn();
    beforeAll(async () => {
       repeated = await buildScenario({
          files: { "m.malloy": materializeModel },
@@ -847,7 +835,6 @@ describe("R4: join-to-rollup in a storage destination, over a stored query sourc
  */
 describe("R4: join-to-rollup (A7) in a storage destination, the joined source's primary key NULL", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {

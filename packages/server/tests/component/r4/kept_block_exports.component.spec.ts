@@ -315,7 +315,7 @@ describe("kept blocks and declared bases across exporting files", () => {
    let restore: () => void;
    beforeAll(() => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+         env: { PUBLISHER_MATERIALIZE: "true" },
       }).restore;
    });
    afterAll(async () => {

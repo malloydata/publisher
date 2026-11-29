@@ -44,7 +44,6 @@ async function start(command: string[], dir: string, port: number) {
       configPath: path.join(dir, "publisher.config.json"),
       port,
       mcpPort,
-      mode: "on",
       command,
       cwd: dir,
       logFile: path.join(dir, "server.log"),

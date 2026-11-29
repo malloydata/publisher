@@ -14,7 +14,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    DESTINATION,
@@ -458,7 +457,6 @@ const CASE_TIMEOUT_MS = 30_000;
 function scenarioSuite(label: string, placement: string): void {
    describe(`R4: #(rollup) rollups ${label} answer equal to live`, () => {
       let fixture: R4Fixture;
-      useMaterializationOn();
       beforeAll(async () => {
          fixture = await buildScenario({
             files: { "m.malloy": model(placement) },
@@ -539,7 +537,6 @@ scenarioSuite("built into a storage destination", ` storage="${DESTINATION}"`);
 
 describe("R4: a #(rollup) rollup over a storage= base (#6293)", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
@@ -587,7 +584,6 @@ describe("R4: a #(rollup) rollup and the model's givens", () => {
    // compiles against the rollup only because the variant imports the model's
    // givens from the file declaring each (author_imports.ts).
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
@@ -636,7 +632,6 @@ given: MIN_AMOUNT :: number is 0
 
 describe("R4: a #(rollup) rollup over a source whose rows read a given", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
@@ -690,7 +685,6 @@ source: open is duckdb.table('orders_raw') extend {
 
 describe("R4: a #(rollup) rollup under a gated entry point", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
@@ -773,7 +767,6 @@ source: mine is base extend {}
 
 describe("R4: a #(rollup) rollup under #(authorize)", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
@@ -828,7 +821,6 @@ source: open is duckdb.table('orders_raw') extend {
 describe("R4: a #(rollup) rollup over a rolling window (S25b)", () => {
    let fixture: R4Fixture;
    const query = "run: recent -> { group_by: category; aggregate: total }";
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
@@ -902,7 +894,6 @@ describe("R4: a join-level max and min over a rollup, with NULLs and empty group
          ('AA', 5), ('BB', NULL), ('CC', 11)
        ) AS t(code, fleet)`,
    ];
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
@@ -967,7 +958,6 @@ source: orders is duckdb.table('orders_raw') extend {
 
 describe("R4: a persisted view of the name answers before a rollup (R1, row 11)", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
@@ -1032,7 +1022,6 @@ source: orders is duckdb.table('orders_raw') extend {
 
 describe("R4: a named view whose file changed since the model compiled (row 11)", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
@@ -1085,7 +1074,6 @@ describe("R4: a named view whose file changed since the model compiled (row 11)"
 
 describe("R4: a refinement view whose file changed since the model compiled (row 11)", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {

@@ -14,8 +14,7 @@
  *
  * Every case is run live, then served, for every caller (two allowed
  * carriers, interleaved and repeated; one with no rows; one a lock refuses;
- * one with no givens), with the gated-sources switch off and on, in six
- * zones, each as the query's `timezone:` and as the query source's own:
+ * one with no givens), in six zones, each as the query's `timezone:` and as the query source's own:
  * served must equal live, rows and denial alike. A query zone is read
  * through the join only when nothing it reads there was computed in the
  * build's zone (A5); a gate over a zoned day, and a query source with its
@@ -188,94 +187,80 @@ const CASES: Case[] = [
 
 type Attempt = Awaited<ReturnType<R4Fixture["runAsIs"]>> | { error: string };
 
-for (const gatedSources of [false, true]) {
-   describe(`g-mixed storage= rollup, served against live (gated sources ${gatedSources ? "on" : "off"})`, () => {
-      let restore: () => void;
-      let fixture: R4Fixture;
-      const diffs: string[] = [];
-      const fromRollup = new Map<string, number>();
+describe("g-mixed storage= rollup, served against live", () => {
+   let restore: () => void;
+   let fixture: R4Fixture;
+   const diffs: string[] = [];
+   const fromRollup = new Map<string, number>();
 
-      const attempt = async (
-         malloy: string,
-         givens: Givens,
-         served: boolean,
-      ): Promise<Attempt> => {
-         fixture.setBindings(served ? fixture.bindings : []);
-         try {
-            return await fixture.runAsIs(malloy, givens);
-         } catch (error) {
-            return {
-               error: error instanceof Error ? error.message : String(error),
-            };
-         }
-      };
+   const attempt = async (
+      malloy: string,
+      givens: Givens,
+      served: boolean,
+   ): Promise<Attempt> => {
+      fixture.setBindings(served ? fixture.bindings : []);
+      try {
+         return await fixture.runAsIs(malloy, givens);
+      } catch (error) {
+         return {
+            error: error instanceof Error ? error.message : String(error),
+         };
+      }
+   };
 
-      beforeAll(async () => {
-         restore = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: String(gatedSources),
-            },
-         }).restore;
-         fixture = await buildScenario({
-            files: { "m.malloy": MODEL },
-            seedSql,
-            preaggregate: true,
-            rollupKeyChecks: true,
-            materialize: true,
-         });
-         // As the bind marks them: a query source's `#(materialize)` table
-         // under its own row-level gate is admitted past it (G3), and a
-         // rollup over an ungated base holds only ungated rows.
-         for (const b of fixture.bindings) {
-            if (b.tier !== "storage") continue;
-            if (b.kind === "rollup") b.holdsOnlyUngatedRows = true;
-            else b.ownGateKept = true;
-         }
-         for (const kase of CASES) {
-            for (const who of ORDER) {
-               const givens = CALLERS[who];
-               const live = await attempt(kase.malloy, givens, false);
-               const served = await attempt(kase.malloy, givens, true);
-               const tag = `${kase.name} [${who}]`;
-               if ("error" in live || "error" in served) {
-                  const l = "error" in live ? live.error : "answered";
-                  const s = "error" in served ? served.error : "answered";
-                  if (l !== s) diffs.push(`${tag}: live ${l} | served ${s}`);
-                  continue;
-               }
-               const d = rowDifference(
-                  live.rows as Row[],
-                  served.rows as Row[],
-               );
-               if (d) diffs.push(`${tag}: ${d}`);
-               if (served.path?.servedBy?.kind === "rollup") {
-                  fromRollup.set(
-                     kase.name,
-                     (fromRollup.get(kase.name) ?? 0) + 1,
-                  );
-               }
+   beforeAll(async () => {
+      restore = installSettings({
+         env: {},
+      }).restore;
+      fixture = await buildScenario({
+         files: { "m.malloy": MODEL },
+         seedSql,
+         preaggregate: true,
+         rollupKeyChecks: true,
+         materialize: true,
+      });
+      // As the bind marks them: a query source's `#(materialize)` table
+      // under its own row-level gate is admitted past it (G3), and a
+      // rollup over an ungated base holds only ungated rows.
+      for (const b of fixture.bindings) {
+         if (b.tier !== "storage") continue;
+         if (b.kind === "rollup") b.holdsOnlyUngatedRows = true;
+         else b.ownGateKept = true;
+      }
+      for (const kase of CASES) {
+         for (const who of ORDER) {
+            const givens = CALLERS[who];
+            const live = await attempt(kase.malloy, givens, false);
+            const served = await attempt(kase.malloy, givens, true);
+            const tag = `${kase.name} [${who}]`;
+            if ("error" in live || "error" in served) {
+               const l = "error" in live ? live.error : "answered";
+               const s = "error" in served ? served.error : "answered";
+               if (l !== s) diffs.push(`${tag}: live ${l} | served ${s}`);
+               continue;
+            }
+            const d = rowDifference(live.rows as Row[], served.rows as Row[]);
+            if (d) diffs.push(`${tag}: ${d}`);
+            if (served.path?.servedBy?.kind === "rollup") {
+               fromRollup.set(kase.name, (fromRollup.get(kase.name) ?? 0) + 1);
             }
          }
-      }, 600_000);
-      afterAll(async () => {
-         restore();
-         await disposeScenarios();
-      });
-
-      it("every caller, in every zone, gets live's answer: no difference", () => {
-         expect(diffs).toEqual([]);
-      });
-
-      it("answers from the rollup where the branch admits the gate, and never for a zoned gate or a zoned source", () => {
-         // The callers admitted with rows or none: aa, bb (twice each), none
-         // (once). Every case at once, so one mismatch hides no other.
-         expect(
-            CASES.map((kase) => [
-               kase.name,
-               (fromRollup.get(kase.name) ?? 0) > 0,
-            ]),
-         ).toEqual(CASES.map((kase) => [kase.name, kase.rollup === true]));
-      });
+      }
+   }, 600_000);
+   afterAll(async () => {
+      restore();
+      await disposeScenarios();
    });
-}
+
+   it("every caller, in every zone, gets live's answer: no difference", () => {
+      expect(diffs).toEqual([]);
+   });
+
+   it("answers from the rollup where the branch admits the gate, and never for a zoned gate or a zoned source", () => {
+      // The callers admitted with rows or none: aa, bb (twice each), none
+      // (once). Every case at once, so one mismatch hides no other.
+      expect(
+         CASES.map((kase) => [kase.name, (fromRollup.get(kase.name) ?? 0) > 0]),
+      ).toEqual(CASES.map((kase) => [kase.name, kase.rollup === true]));
+   });
+});

@@ -32,8 +32,6 @@ it says otherwise, so the query is recomputed live.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.rfs_orders
 
 | order_id:int | order_date:date | amount:num |

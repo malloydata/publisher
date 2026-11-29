@@ -201,10 +201,7 @@ describe.skipIf(!POSTGRES_URL || process.platform === "win32")(
 
       beforeEach(async () => {
          restore = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
-            },
+            env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
          }).restore;
          await __setPackageLoadPoolForTests(null);
          const storage = await openTempStorage("storage-gated-rollup-", {

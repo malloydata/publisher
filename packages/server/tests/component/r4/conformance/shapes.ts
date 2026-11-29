@@ -189,15 +189,6 @@ const LIVE_ACROSS_CONNECTIONS: Partial<Record<Variant, Expect>> = {
    materialize: "live",
 };
 
-/**
- * Two sources an author's `name=` puts on one table in one destination
- * (#6644's class). By default the package fails to load
- * (`materialization-table-collision`); under the operator's opt-out
- * (`PERSIST_COLLISION_ENFORCE=false`) both are refused rather than
- * mis-served, so each answers live.
- */
-const SHARED_TABLE_LIVE: Expect = "live";
-
 /** Today's serve shape answers a v1 `storage=` rollup without its measures' annotations. */
 const V1_STORAGE_ROLLUP_ANNOTATIONS: Gap = {
    kind: "metadata",
@@ -797,55 +788,6 @@ source: summary is orders_raw -> {
             model: "b.malloy",
             malloy:
                "run: summary -> { group_by: region; aggregate: t is total.sum() }",
-         },
-      ],
-   },
-   {
-      name: "two models' sources at one name=",
-      issue: "#6644",
-      about: 'Two models each persisting a source at name="summary": one table for two sources, refused alone under the collision opt-out (by default the load fails)',
-      // The default, a load failure, is covered by
-      // materialization_load_policy.spec.ts and coverage_refusals; this
-      // holds the serve path to the opt-out.
-      env: { PERSIST_COLLISION_ENFORCE: "false" },
-      // `#(materialize)` renders no `name=`, so only the v1 forms collide.
-      variants: ["storage", "database"],
-      files: {
-         "a.malloy": `${HEADER}
-import "raw.malloy"
-
-@PERSIST(summary)
-source: summary is orders_raw -> {
-  where: status = 'placed'
-  group_by: region
-  aggregate: total is amount.sum()
-}
-`,
-         "b.malloy": `${HEADER}
-import "raw.malloy"
-
-@PERSIST(summary)
-source: summary is orders_raw -> {
-  where: status = 'shipped'
-  group_by: region
-  aggregate: total is amount.sum()
-}
-`,
-      },
-      queries: [
-         {
-            name: "summary in a.malloy",
-            model: "a.malloy",
-            malloy:
-               "run: summary -> { group_by: region; aggregate: t is total.sum() }",
-            expect: SHARED_TABLE_LIVE,
-         },
-         {
-            name: "summary in b.malloy",
-            model: "b.malloy",
-            malloy:
-               "run: summary -> { group_by: region; aggregate: t is total.sum() }",
-            expect: SHARED_TABLE_LIVE,
          },
       ],
    },

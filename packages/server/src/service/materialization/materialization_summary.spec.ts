@@ -120,8 +120,8 @@ describe("materializationSummary", () => {
                      sourceID: orders.sourceID,
                      tier: "storage",
                      verdict: "live",
-                     reason: "storage_mode",
-                     fixes: ["Set PERSIST_STORAGE_MODE=on on the server."],
+                     reason: "unreachable",
+                     fixes: ["Publish a source that reaches it."],
                   }),
                ],
                bound: {
@@ -141,8 +141,8 @@ describe("materializationSummary", () => {
          destination: "lake_prod",
          state: "built",
          serves: "live",
-         reason: "storage_mode",
-         fixes: ["Set PERSIST_STORAGE_MODE=on on the server."],
+         reason: "unreachable",
+         fixes: ["Publish a source that reaches it."],
       });
       expect(materializationDigest(summary!).notServed).toEqual([
          {
@@ -153,7 +153,7 @@ describe("materializationSummary", () => {
             tier: "storage",
             state: "built",
             serves: "live",
-            reason: "storage_mode",
+            reason: "unreachable",
          },
       ]);
    });
@@ -364,46 +364,5 @@ describe("materializationSummary", () => {
       expect(digest.notServed.map((item) => item.name)).toEqual(["a"]);
       expect(digest.hiddenNotServed).toBe(1);
       expect(digest.counts.awaiting_build).toBe(2);
-   });
-
-   it("reads storage_mode by the storage mode: never built under off, built and answered live under write-only", () => {
-      const orders = source({
-         name: "orders",
-         annotationFields: { storage: "lake" },
-      });
-      const plan = { sources: { [orders.sourceID]: orders } };
-      const live = verdict({
-         sourceID: orders.sourceID,
-         tier: "storage",
-         verdict: "live",
-         reason: "storage_mode",
-      });
-      const stored = {
-         database: {},
-         storage: new Map([
-            [
-               orders.sourceID,
-               { destinationName: "lake", tablePath: "s.orders" },
-            ],
-         ]),
-      };
-      const itemOf = (over: Partial<MaterializationSummaryInput>) =>
-         materializationSummary(input(plan, { verdicts: [live], ...over }))
-            ?.items[0];
-      expect(itemOf({ storageMode: "off" })).toMatchObject({
-         state: "not_buildable",
-         serves: "live",
-      });
-      expect(itemOf({ storageMode: "write-only" })).toMatchObject({
-         state: "awaiting_build",
-         serves: "live",
-      });
-      expect(
-         itemOf({ storageMode: "write-only", bound: stored }),
-      ).toMatchObject({
-         state: "built",
-         serves: "live",
-         reason: "storage_mode",
-      });
    });
 });

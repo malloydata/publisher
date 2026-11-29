@@ -26,8 +26,6 @@ case, and still fails there.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.rss_orders
 
 | order_id:int | order_date:date | region:text | amount:num |

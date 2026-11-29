@@ -30,8 +30,6 @@ right answer.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.nw_orders
 
 | order_id:int | category:text | amount:num |
@@ -102,7 +100,5 @@ Expect:
 
 ## Note
 
-> The mode-off case is guarded separately and has been: an instruction that DOES carry a
-> destination while `PERSIST_STORAGE_MODE=off` is refused on that ground. This scenario
-> covers the mirror, where the instruction carries no destination at all and only the
-> source's own annotation says the warehouse is not an option.
+> This scenario covers the instruction that carries no destination at all, where only
+> the source's own annotation says the warehouse is not an option.

@@ -128,9 +128,7 @@ describe.skipIf(!POSTGRES_URL)(
 
       beforeAll(async () => {
          restore = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-            },
+            env: {},
          }).restore;
          await freshLoadPool();
          ({ root, db, repo } = await openTempStorage("mz-coll-", {

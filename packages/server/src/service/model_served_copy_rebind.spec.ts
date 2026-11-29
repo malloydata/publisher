@@ -117,7 +117,7 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       ).length;
    beforeEach(() => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on" },
+         env: {},
       }).restore;
       compiles = spyOn(GeneratedFiles.prototype, "loadModel");
       offThread = spyOn(PackageLoadPool.prototype, "compileServedCopy");
@@ -386,13 +386,6 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       const { model } = await buildModel(PLAIN, STORED);
       model.setServeBindings([]);
       await model.prepareServedCopy();
-      // A storage binding the tier cannot serve (storage mode off) is none.
-      restore?.();
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "off" },
-      }).restore;
-      model.setServeBindings([BINDING]);
-      await model.prepareServedCopy();
       expect(compileCount()).toBe(0);
       expect(model.servedCopySourceIDs()).toEqual(new Set());
       expect(model.servedCopyProblems()).toEqual([]);
@@ -531,7 +524,7 @@ describe("a served copy whose pass on the load worker fails as a job", () => {
    let previous: PackageLoadPool | null;
    beforeEach(() => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on" },
+         env: {},
       }).restore;
       previous = currentPackageLoadPool();
    });

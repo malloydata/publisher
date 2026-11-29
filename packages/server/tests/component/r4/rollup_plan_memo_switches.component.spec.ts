@@ -8,7 +8,7 @@
  * the model alone kept the plans read under whichever switch asked first, so
  * a model queried with the materialize switch off and then on never routed a
  * `#(rollup)` rollup: the gated-sources golden recorded both of its
- * gated rollups as live under the switch on, built and never read.
+ * gated rollups as live, built and never read.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -18,9 +18,7 @@ import { runCase } from "../materialization_goldens/package_case";
 
 describe("the rollup leg's plans follow the switches they read", () => {
    it("routes a gated #(rollup) rollup under the switch on after a query under the switch off", async () => {
-      const shape = FEATURE_SHAPES.find(
-         (s) => s.name === "gated sources, gated switch on",
-      )!;
+      const shape = FEATURE_SHAPES.find((s) => s.name === "gated sources")!;
       const rollupQueries = shape.queries.filter((q) =>
          q.name.endsWith("over a rollup"),
       );

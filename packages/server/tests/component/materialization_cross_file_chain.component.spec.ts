@@ -564,9 +564,7 @@ source: mid is parent extend {
 
    it("builds a child over a gated parent's table, and answers each caller as live", async () => {
       const gated = installSettings({
-         env: {
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-         },
+         env: {},
       }).restore;
       await __setPackageLoadPoolForTests(null);
       try {

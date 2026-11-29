@@ -2,22 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Every leg that can read a storage table reads one only while
- * `PERSIST_STORAGE_MODE=on`. Under `write-only` a build writes the
- * destination but serving stays live (docs/configuration.md), and under
- * `off` the destination is inert, so with storage tables bound the served
- * copy, the rollup leg, the persisted-view leg and the persisted-query leg
- * all answer live, and the path report says so: each skips its table as
- * `NOT_SERVED` with the serve verdict's `storage_mode`. Before the fix the
- * rollup, persisted-view and persisted-query legs read the destination under
- * `write-only`, while the serve verdict said `live/storage_mode`; after it,
- * the persisted-view and persisted-query legs named their table `STALE`.
+ * Every leg that can read a storage table reads one: with storage tables
+ * bound, the served copy, the rollup leg, the persisted-view leg and the
+ * persisted-query leg each answer from storage, equal to live.
  *
  * Each leg is bound twice: to a table its own `storage=` names, and to a
  * storage table a host placed for a source that names no destination (a
  * storage manifest entry for it). The gated rollups are the control: the
- * one whose gate column is in its grain serves from storage under `on`, as
- * it did, and the one whose gate is not is never read.
+ * one whose gate column is in its grain serves from storage, and the one
+ * whose gate is not is never read.
  */
 
 import { describedContract } from "../../../src/test_helpers/contract_fixture";
@@ -169,17 +162,16 @@ interface Answer {
 }
 
 /**
- * Load the package under `mode`, run every case live, then bind every
+ * Load the package, run every case live, then bind every
  * planned table into the `lake` destination and run it again.
  */
-async function loadAndBind(mode: string): Promise<{
+async function loadAndBind(): Promise<{
    live: Map<string, Answer>;
    served: Map<string, Answer>;
    dispose: () => Promise<void>;
 }> {
    const { restore } = installSettings({
       env: {
-         PERSIST_STORAGE_MODE: mode,
          PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
       },
    });
@@ -283,41 +275,34 @@ async function loadAndBind(mode: string): Promise<{
    }
 }
 
-for (const mode of ["on", "write-only", "off"] as const) {
-   describe(`PERSIST_STORAGE_MODE=${mode}, every table bound in storage`, () => {
-      let live: Map<string, Answer>;
-      let served: Map<string, Answer>;
-      let dispose: (() => Promise<void>) | undefined;
-      beforeAll(async () => {
-         ({ live, served, dispose } = await loadAndBind(mode));
-      });
-      afterAll(async () => {
-         await dispose?.();
-      });
-
-      for (const c of [...LEGS, ...GATED_CASES]) {
-         const fromStorage = mode === "on" && c.onServedBy !== "live";
-         it(`${c.label}: ${fromStorage ? `served from storage by the ${c.onServedBy} leg` : "answered live"}, equal to live`, () => {
-            const before = live.get(c.label)!;
-            const after = served.get(c.label)!;
-            expect(before.servedBy).toBe("live");
-            expect(after.rows).toEqual(before.rows);
-            if (fromStorage) {
-               expect(after.servedFrom).toBe("storage");
-               expect(after.servedBy).toBe(c.onServedBy);
-               expect(after.tier).toBe("storage");
-            } else {
-               // Never the destination: no storage answer, no storage tier.
-               expect(after.servedFrom).not.toBe("storage");
-               expect(after.tier).not.toBe("storage");
-               expect(after.servedBy).toBe("live");
-               // Its table is named as the storage mode leaves it, the serve
-               // verdict's reason, never as stale.
-               if (c.onServedBy !== "live") {
-                  expect(after.skipped).toEqual(["NOT_SERVED:storage_mode"]);
-               }
-            }
-         });
-      }
+describe("every table bound in storage", () => {
+   let live: Map<string, Answer>;
+   let served: Map<string, Answer>;
+   let dispose: (() => Promise<void>) | undefined;
+   beforeAll(async () => {
+      ({ live, served, dispose } = await loadAndBind());
    });
-}
+   afterAll(async () => {
+      await dispose?.();
+   });
+
+   for (const c of [...LEGS, ...GATED_CASES]) {
+      const fromStorage = c.onServedBy !== "live";
+      it(`${c.label}: ${fromStorage ? `served from storage by the ${c.onServedBy} leg` : "answered live"}, equal to live`, () => {
+         const before = live.get(c.label)!;
+         const after = served.get(c.label)!;
+         expect(before.servedBy).toBe("live");
+         expect(after.rows).toEqual(before.rows);
+         if (fromStorage) {
+            expect(after.servedFrom).toBe("storage");
+            expect(after.servedBy).toBe(c.onServedBy);
+            expect(after.tier).toBe("storage");
+         } else {
+            // Never the destination: no storage answer, no storage tier.
+            expect(after.servedFrom).not.toBe("storage");
+            expect(after.tier).not.toBe("storage");
+            expect(after.servedBy).toBe("live");
+         }
+      });
+   }
+});

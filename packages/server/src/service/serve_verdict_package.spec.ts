@@ -226,7 +226,7 @@ source: secure_orders is orders -> { select: * }
       // the gate is grafted on the answer, so the verdict is that it serves.
       it("serves a stored source holding only ungated rows when every published entry point over it is gated (g-mixed)", async () => {
          restoreSettings = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on" },
+            env: {},
          }).restore;
          loaded = await loadTempPackage({
             "orders.malloy": GATED,
@@ -242,7 +242,7 @@ source: secure_orders is orders -> { select: * }
 
       it("serves it under G3 when the gated entry point shares its table, as an extension that inherits the annotation does", async () => {
          restoreSettings = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on" },
+            env: {},
          }).restore;
          // `secure_orders` inherits `#@ persist` and stores into the same
          // table under its own lock: plan admits that table past it.
@@ -263,7 +263,7 @@ source: secure_orders is orders -> { select: * }
 
       it("serves it when the only entry point is a named query over a gated source written inline (g-mixed)", async () => {
          restoreSettings = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on" },
+            env: {},
          }).restore;
          // The query's run target extends the gated source in place, so it
          // has no name of its own: its gate is the one it inherits, as the
@@ -285,7 +285,7 @@ export { by_one }
 
       it("serves it when an ungated entry point reaches it too", async () => {
          restoreSettings = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on" },
+            env: {},
          }).restore;
          // Nothing curated: `orders` itself is queryable, with no gate.
          loaded = await loadTempPackage({ "orders.malloy": GATED });
@@ -363,25 +363,6 @@ source: orders is ${ROWS} -> { select: * ; where: region = $REGION }
       const verdicts = byName(loaded.pkg.materialization().serveVerdicts());
       expect(verdicts.orders.verdict).toBe("serves");
       expect(verdicts.staging.verdict).toBe("awaiting_build");
-   });
-
-   it("serves nothing from storage while PERSIST_STORAGE_MODE is off", async () => {
-      restoreSettings = installSettings({
-         env: { PERSIST_STORAGE_MODE: "off" },
-      }).restore;
-      loaded = await loadTempPackage({
-         "orders.malloy": ORDERS.replace(
-            '#@ persist name="orders_t"',
-            '#@ persist name="orders_t" storage="lake"',
-         ),
-      });
-      const verdicts = byName(loaded.pkg.materialization().serveVerdicts());
-      expect(verdicts.orders).toMatchObject({
-         tier: "storage",
-         verdict: "live",
-         reason: "storage_mode",
-      });
-      expect(verdicts.staging.tier).toBe("database");
    });
 });
 

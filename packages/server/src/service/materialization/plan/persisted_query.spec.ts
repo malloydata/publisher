@@ -31,16 +31,12 @@ const BASE = `source: base is ${TABLE} extend { measure: n is count() }\n`;
 const packages = tempBuildPlanPackages();
 let restore: (() => void) | undefined;
 
-function enable(_on: boolean, gated = false) {
+function enable() {
    restore?.();
-   restore = installSettings({
-      env: {
-         PUBLISHER_MATERIALIZE_GATED_SOURCES: gated ? "true" : "false",
-      },
-   }).restore;
+   restore = installSettings({}).restore;
 }
 
-beforeEach(() => enable(false));
+beforeEach(() => enable());
 afterEach(async () => {
    restore?.();
    restore = undefined;
@@ -76,7 +72,7 @@ function notBuilt(c: Awaited<ReturnType<typeof compiled>>): string[] {
 }
 
 describe("#@ persist on a named query", () => {
-   beforeEach(() => enable(true));
+   beforeEach(() => enable());
 
    it("plans one generated build source per query, named <query>__query, in the companion", async () => {
       const c = await compiled(
@@ -124,7 +120,6 @@ describe("#@ persist on a named query", () => {
       refused: string | Record<string, string>;
       twin: string | Record<string, string>;
       reason: string;
-      gated?: boolean;
    }[] = [
       {
          name: "a query that reads a given",
@@ -143,13 +138,6 @@ describe("#@ persist on a named query", () => {
          refused: `${GATED}#@ persist\nquery: q is ops -> { group_by: tenant; aggregate: n }\n`,
          twin: `${UNGATED}#@ persist\nquery: q is ops -> { group_by: tenant; aggregate: n }\n`,
          reason: "row-level gate",
-      },
-      {
-         name: "a gated query, with the gated-sources switch on",
-         refused: `${GATED}#@ persist\nquery: q is ops -> { group_by: tenant; aggregate: n }\n`,
-         twin: `${UNGATED}#@ persist\nquery: q is ops -> { group_by: tenant; aggregate: n }\n`,
-         reason: "row-level gate",
-         gated: true,
       },
       {
          name: "a query whose source inherits an access filter",
@@ -228,7 +216,7 @@ describe("#@ persist on a named query", () => {
    ];
    for (const [name, text] of asOfBuild) {
       it(`plans ${name} as of its build, with no refusal`, async () => {
-         enable(true, false);
+         enable();
          const c = await compiled(text);
          expect(built(c)).toContain("q__query");
          expect(notBuilt(c)).toEqual([]);
@@ -240,7 +228,7 @@ describe("#@ persist on a named query", () => {
 
    for (const r of refusals) {
       it(`refuses ${r.name}, with persist-query-not-built, and builds its twin`, async () => {
-         enable(true, r.gated ?? false);
+         enable();
          const plan = (files: string | Record<string, string>) =>
             typeof files === "string" ? compiled(files) : compiledFiles(files);
          const refused = await plan(r.refused);
@@ -289,7 +277,7 @@ describe("#@ persist on a named query", () => {
    ])(
       "finds %s invalid, which fails the load, and plans nothing",
       async (_case, line, reason, code) => {
-         enable(true);
+         enable();
          const c = await compiled(
             `${BASE}${line}\nquery: q is base -> { group_by: carrier }\n`,
          );

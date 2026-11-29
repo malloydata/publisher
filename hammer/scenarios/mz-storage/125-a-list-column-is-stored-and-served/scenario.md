@@ -23,11 +23,6 @@ and sent every query on `s_arr` live, `count()` included.
 The rows added after the build prove which tier answered: both queries keep
 answering the stored rows.
 
-## Publisher
-
-- PERSIST_STORAGE_MODE: on
-- PUBLISHER_MATERIALIZE: true
-
 ## Data orders_pg.mzl_trips
 
 | trip_id:int | station_id:int | subscriber_type:text |
