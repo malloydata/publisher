@@ -175,6 +175,43 @@ class RouterRules(unittest.TestCase):
         self.assertEqual(got["calibration"]["refused_fields"], {"order_items": ["category"]})
 
 
+class ModelChanges(unittest.TestCase):
+    def test_a_model_change_is_shown_but_never_picked_unless_allowed(self):
+        r = {**row("q", ["season"], ["species_richness"], 900), "n_rows": 37, "query_cost_bytes": 2e9,
+             "unmergeable": ["species_richness is a distinct count (count(x))"]}
+        tables = sim.answer_tables([r])
+        self.assertTrue(tables[0]["model_change"])
+        got, _ = sim.choose([r], tables, OBJ)
+        self.assertEqual(got, [])
+        got, _ = sim.choose([r], tables, {**OBJ, "allow_model_changes": True})
+        self.assertEqual([t["kind"] for t in got], ["answer"])
+
+    def test_the_greedy_search_ends_with_no_table_another_makes_redundant(self):
+        # `wide` answers both queries and `narrow` only one: whatever order the
+        # search adds them in, the add-then-drop passes end on `wide` alone.
+        a = {**row("a", ["x"], ["m"], 900, count=10), "query_cost_bytes": 2e9}
+        b = {**row("b", ["y"], ["m"], 900, count=10), "query_cost_bytes": 2e9}
+        narrow = {"kind": "answer", "source": "s1", "name": "narrow", "answers": ["a"], "rows": 5,
+                  "build_ms": 10, "build_bytes": 0}
+        wide = {"kind": "answer", "source": "s2", "name": "wide", "answers": ["a", "b"], "rows": 5,
+                "build_ms": 10, "build_bytes": 0}
+        obj = {**OBJ, "allow_model_changes": True}
+        with unittest.mock.patch.object(sim, "EXACT_LIMIT", 0):
+            got, _ = sim.choose([a, b], [narrow, wide], obj)
+        self.assertEqual([t["name"] for t in got], ["wide"])
+
+
+class Answers(unittest.TestCase):
+    def test_an_answer_table_answers_its_own_query_distinct_counts_included(self):
+        r = {**row("q", ["season"], ["species_richness"], 900), "n_rows": 37, "query_cost_bytes": 2e9,
+             "unmergeable": ["species_richness is a distinct count (count(x))"]}
+        [t] = sim.answer_tables([r])
+        self.assertEqual((t["kind"], t["answers"], t["rows"], t["build_bytes"]), ("answer", ["q"], 37, 2e9))
+        opt, preds = sim.score([r], [t], OBJ, "x")
+        self.assertEqual((preds[0]["covered"], preds[0]["predicted_ms"]), (True, 10.0))
+        self.assertTrue(t["model_change"])
+
+
 class CountRows(unittest.TestCase):
     def test_a_rollup_is_counted_by_its_grain_groups_in_one_row(self):
         sent = []

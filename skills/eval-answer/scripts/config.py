@@ -119,6 +119,10 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     # A table this many rows or fewer is read in about
                     # table_read_ms; a larger one must be measured.
                     "small_table_rows": "positive",
+                    # Whether the simulator may pick a table that changes the
+                    # model (a new source queries are rewritten to read).
+                    # Default no: it can change what the agent finds.
+                    "allow_model_changes": bool,
                     # Where a materialized table may live: "warehouse" (the
                     # source's own, the default), "credible" (a storage
                     # destination, `storage=`), or "either". Improve mode

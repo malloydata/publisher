@@ -116,6 +116,7 @@ def objective(cfg: Any) -> dict[str, Any]:
             "credible_free_compute_hours_per_month": get("credible_free_compute_hours_per_month"),
             "credible_free_storage_gb": get("credible_free_storage_gb"),
             "small_table_rows": get("small_table_rows"),
+            "allow_model_changes": get("allow_model_changes") is True,
             "table_read_ms": get("table_read_ms"),
             "table_storage": config.table_storage(cfg),
             "max_query_ms": get("max_query_ms")}
@@ -324,6 +325,24 @@ def proposed_tables(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # (costmodel.read_forecast), so it wins only on a measured replay.
         out.append({"kind": "materialized", "source": src, "name": f"copy of {src}",
                     "grain": [], "measures": [], "tier": "estimate"})
+    return out
+
+
+def answer_tables(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One stored answer per query still answered live: the query's own
+    result kept as a table (a source built from the query, which the query is
+    rewritten to read). It answers that one query exactly, distinct counts
+    included, from as many rows as the answer has. A model change, so it is
+    proposed only on request (--answers): every query fast, at the cost of a
+    table per question and a model that names each one."""
+    out = []
+    for r in rows:
+        if (r.get("served_by") or {}).get("kind") not in ("live", None) or r.get("n_rows") is None:
+            continue
+        out.append({"kind": "answer", "source": f"answer:{r['qid']}", "name": f"answer:{r['qid']}",
+                    "grain": [], "measures": [], "answers": [r["qid"]], "rows": r["n_rows"],
+                    "build_bytes": r.get("query_cost_bytes"), "build_ms": r["median_ms"],
+                    "tier": "model change", "model_change": True})
     return out
 
 
@@ -590,9 +609,14 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     """
     live = [r for r in rows if (r.get("served_by") or {}).get("kind") in ("live", None)]
     # A large table no replay has measured is shown as its own option but
-    # never picked: its read time is a guess (costmodel.read_forecast).
+    # never picked: its read time is a guess (costmodel.read_forecast). A
+    # table that changes the model (a new source the queries are rewritten
+    # to read) is never picked unless `allow_model_changes`: it can change
+    # what the agent finds and so how well it answers.
+    allow = obj.get("allow_model_changes")
     useful = [t for t in tables
-              if not costmodel.unmeasured_large(t, [r for r in live if covers(t, r)[0]], obj)
+              if (allow or not t.get("model_change"))
+              and not costmodel.unmeasured_large(t, [r for r in live if covers(t, r)[0]], obj)
               and any(covers(t, r)[0] for r in live)]
     # A table another useful one is built on is useful too, answering nothing
     # itself.
@@ -631,18 +655,31 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             return [], "no combination of the candidates meets every limit"
         return best, f"exact: every combination of {len(useful)} candidates tried"
     chosen: list[dict[str, Any]] = []
-    while True:
-        _, now = rank(chosen)
-        steps = []
-        for t in useful:
-            if t in chosen:
-                continue
-            o, key = rank(chosen + [t])
-            if affordable(o) and key < now:
-                steps.append((key, t))
-        if not steps:
-            break
-        chosen.append(min(steps, key=lambda s: s[0])[1])
+    improved = True
+    while improved:
+        improved = False
+        # Add the table that improves the key most...
+        while True:
+            _, now = rank(chosen)
+            steps = []
+            for t in useful:
+                if t in chosen:
+                    continue
+                o, key = rank(chosen + [t])
+                if affordable(o) and key < now:
+                    steps.append((key, t))
+            if not steps:
+                break
+            chosen.append(min(steps, key=lambda s: s[0])[1])
+        # ...then drop any table whose removal improves it, since an early
+        # pick can stop paying once later ones answer its queries. Repeat
+        # until neither helps.
+        for t in list(chosen):
+            rest = [x for x in chosen if x is not t]
+            o, key = rank(rest)
+            if (o["feasible"] or not rank(chosen)[0]["feasible"]) and key < rank(chosen)[1]:
+                chosen = rest
+                improved = True
     ok = rank(chosen)[0]["feasible"]
     return (chosen if ok else []), (f"greedy over {len(useful)} candidates: not proven the {goal}"
                                    + ("" if ok else "; it found none that meets every limit"))
@@ -681,10 +718,22 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                        "fastest") for step in costmodel.BUDGET_STEPS]
         if priced:
             goals.append(("cheapest", obj, "cheapest"))
+        found: list[list[dict[str, Any]]] = []
         for name, o, goal in goals:
             ts, how = choose(rows, tables, o, goal)
+            if goal == "cheapest" and found:
+                # The greedy search is not proven best, so the cheapest is the
+                # cheapest of everything found, its own pick included.
+                def spend(x: list[dict[str, Any]]) -> tuple[bool, float]:
+                    sc, _ = score(rows, x, o, "x")
+                    return (not sc["feasible"], sc["usd_per_day"] if sc["usd_per_day"] is not None
+                            else sc["warehouse_ms_per_day"])
+                best = min([ts, *found], key=spend)
+                if best is not ts:
+                    ts, how = best, how + "; a pick from the fastest search was cheaper"
             if ts or goal == "cheapest":
                 sets.append((name, ts, how))
+                found.append(ts)
             else:
                 failed.append((name, how))
     # One row per distinct set of tables: when the fastest, the cheapest and a
@@ -1043,6 +1092,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--count-rows", action="store_true",
                     help="count each candidate's rows with one query on the live source (not free: "
                          "each scans about what its build would)")
+    ap.add_argument("--answers", action="store_true",
+                    help="also propose a stored answer table per query (a model change: each query "
+                         "is rewritten to read its own table)")
     ap.add_argument("--label", default=None)
     ap.add_argument("--package", action="store_true",
                     help="also write the options app, a servable package, under the simulation")
@@ -1108,10 +1160,14 @@ def main(argv: list[str] | None = None) -> int:
         tables, errors = dry_run_tables(cfg.model_publisher(), cfg.get("model", "environment"),
                                         f"{cfg.get('model', 'package')}-sim", a.candidate.resolve())
     elif a.tables:
-        tables = [{"tier": "hand", "grain": [], "measures": [], **t}
+        # A hand-written table is one a model change adds, unless it says it
+        # is only an annotation on the model as it is ("model_change": false).
+        tables = [{"tier": "hand", "grain": [], "measures": [], "model_change": True, **t}
                   for t in json.loads(a.tables.read_text())]
     else:
         tables = proposed_tables(rows)
+    if a.answers:
+        tables += answer_tables(rows)
     for t in tables:
         if obj.get("refused_fields"):
             t.setdefault("refused_fields", obj["refused_fields"])
