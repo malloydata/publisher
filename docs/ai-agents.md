@@ -67,7 +67,7 @@ Question-level retrieval matches by keyword and stored values, and, on a server 
 
 ### Query tool
 
-- `execute_query`: run a Malloy query and return the results as JSON. Accepts `givens` for supplying values to model-declared [runtime parameters](givens.md).
+- `execute_query`: run a Malloy query and return the results as JSON. Accepts `givens` for supplying values to model-declared [runtime parameters](givens.md). Beside the rows, the result says where the answer came from. `servedFrom` is the REST query route's value: `database` or `storage` when a [materialized](materialization.md) table answered, `live_fallback` when a stored read failed and the warehouse answered, `null` for a live answer. `path` is a compact copy of REST's path report: `servedBy` carries `kind` (`live`, `materialized`, `view`, `query` or `rollup`), for a stored answer its `tier`, `tableId` and `via` (`served_copy`), and the package's materialization `mode` (a `MaterializationMode`, e.g. `local` or `published`; `simulated` under simulation); a live answer that had a table to try adds `firstSkip`, the skipped table's `reason` (the queried source's own table when one was skipped, else the first REST lists) (`NOT_BUILT`, `STALE`, `ROW_LEVEL_GATE`, ...), its verdict `code` when it has one, and a short `message`. It carries no candidate list, no SQL and no storage path, and a query a gate denies answers with the denial alone. For every table considered, read the full `path` on the REST route.
 
 ### Authoring tools
 
