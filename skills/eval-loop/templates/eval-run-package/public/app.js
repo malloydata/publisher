@@ -94,7 +94,7 @@ function writeUrl() {
   if (state.measure !== 'turns') p.set('m', state.measure);
   if (state.open) p.set('case', state.open);
   const h = p.toString();
-  history.replaceState(null, '', h ? '#' + h : location.pathname);
+  history.replaceState(history.state, '', h ? '#' + h : location.pathname);
 }
 
 /* ---------------------------------------------------------------- render bits */

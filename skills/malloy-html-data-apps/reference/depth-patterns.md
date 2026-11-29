@@ -36,11 +36,11 @@ function writeHash() {
   const p = new URLSearchParams({ m: state.month });
   if (state.period !== "m") p.set("p", state.period);   // omit defaults: shorter, and
   if (state.unit === "eur") p.set("u", "eur");          // the default can change later
-  history.replaceState(null, "", `#${currentPage}?${p}`);
+  history.replaceState(history.state, "", `#${currentPage}?${p}`);
 }
 ```
 
-Use `replaceState`, not `pushState`, for filter changes: every tweak of a dropdown becoming a back-button step makes the back button useless. Reserve `pushState` for navigation the user would expect to undo, like opening a different page.
+Use `replaceState`, not `pushState`, for filter changes: every tweak of a dropdown becoming a back-button step makes the back button useless. Reserve `pushState` for navigation the user would expect to undo, like opening a different page. Pass `history.state` through as the first argument, never `null` or a fresh object: the runtime keeps the host's embed nonce in `history.state`, so replacing it breaks the bus on the next reload.
 
 **Key the URL on a name, not a position.** A row index or a group number is only stable if the query that produced it has a total order, and "sort by size" is not one: two groups of equal size come back in whichever order the warehouse returns them, so the index in the URL points at a different thing on each load. That failure is invisible in testing, because it needs a tie. Either key on something stable (the entity's name or id) or give the query a tie-breaker (`order_by: size desc, name`). Validating the value on read does not catch this, because the value is perfectly valid and simply means something else.
 

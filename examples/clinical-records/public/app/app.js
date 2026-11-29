@@ -34,7 +34,7 @@ const $ = (id) => document.getElementById(id);
 const state = readHash(location.hash, ["view", "as", "surface", "cell"]);
 const setState = (patch) => {
   Object.assign(state, patch);
-  history.replaceState(null, "", writeHash(state));
+  history.replaceState(history.state, "", writeHash(state));
 };
 
 /* ── the published domains: package summary + model read ─────────────── */
