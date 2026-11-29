@@ -794,7 +794,7 @@ export class PackageMaterialization {
          plan.withdrawn,
          plan.compilerKeys,
          this.owner.models(),
-         this.materializationMode(),
+         this.snapshotMode(),
       ];
       const memo = this.snapshotMemo;
       if (memo && memo.key.every((part, i) => part === key[i])) {
@@ -873,7 +873,7 @@ export class PackageMaterialization {
          plan.withdrawn,
          plan.compilerKeys,
          this.servedContracts(bindings, entries),
-         this.materializationMode(),
+         this.snapshotMode(),
       );
       this.snapshotMemo = { key, snapshot, signature };
       return snapshot;
@@ -2402,6 +2402,19 @@ export class PackageMaterialization {
          return "published";
       }
       return this.simulated ? "simulated" : "local";
+   }
+
+   /**
+    * The mode the snapshot carries for every query that pins it: `simulated`
+    * whenever simulation serves this package, so a routed answer's SQL never
+    * runs, else {@link materializationMode}. A test's owner that names no
+    * version leaves the mode unknown, never simulated.
+    */
+   private snapshotMode(): MaterializationSummary["mode"] | undefined {
+      if (this.simulated) return "simulated";
+      return typeof this.owner.versionId === "function"
+         ? this.materializationMode()
+         : undefined;
    }
 
    /**
