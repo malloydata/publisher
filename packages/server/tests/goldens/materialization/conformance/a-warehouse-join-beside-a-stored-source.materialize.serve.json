@@ -74,8 +74,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "f234b5b635601c6ab30e41520cbfb0ca5dea189f42b4cf1a6e29af2245250b6a",
+          "tableSql": "SELECT \n   base.\"segment\" as \"segment\",\n   COUNT(1) as \"n\"\nFROM \"lake\".\"pkg__m__cust_b__p8b5233b1\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },

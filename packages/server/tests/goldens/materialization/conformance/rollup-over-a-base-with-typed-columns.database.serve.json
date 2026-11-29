@@ -101,8 +101,11 @@
         },
         "servedBy": {
           "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "rollup",
           "tableId": "5c1c053fa54529388c833f7ecd094d930dbe6d35bbd41903bd6e2ea7b1ae870e",
+          "tableSql": "SELECT \n   base.\"g\" as \"g\",\n   COALESCE(SUM(base.\"big_sum__partial\"),0) as \"big_sum\"\nFROM \"typed__rollup__g__b3e24831\" as base\nGROUP BY 1\nORDER BY 1 ASC NULLS LAST\n",
           "tier": "database"
         },
         "warnings": []
@@ -173,8 +176,11 @@
         },
         "servedBy": {
           "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "rollup",
           "tableId": "5c1c053fa54529388c833f7ecd094d930dbe6d35bbd41903bd6e2ea7b1ae870e",
+          "tableSql": "SELECT \n   base.\"g\" as \"g\",\n   COALESCE(SUM(base.\"dec_sum__partial\"),0) as \"dec_sum\"\nFROM \"typed__rollup__g__b3e24831\" as base\nGROUP BY 1\nORDER BY 1 ASC NULLS LAST\n",
           "tier": "database"
         },
         "warnings": []
@@ -245,8 +251,11 @@
         },
         "servedBy": {
           "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "rollup",
           "tableId": "2f2aed1542b2e149ed951f3e604311ce8e823dc4c0278a2e77709ed9b731b12a",
+          "tableSql": "SELECT \n   base.\"dec\" as \"dec\",\n   COALESCE(SUM(base.\"n_by_dec__partial\"),0) as \"n_by_dec\"\nFROM \"typed__rollup__dec__dadb73aa\" as base\nGROUP BY 1\nORDER BY 1 ASC NULLS LAST\n",
           "tier": "database"
         },
         "warnings": []
@@ -317,8 +326,11 @@
         },
         "servedBy": {
           "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "rollup",
           "tableId": "c444edfd5a5741c760d9495684adbea67c59fc03012797c891f6ac0ae9f3eaa1",
+          "tableSql": "SELECT \n   base.\"tstz\" as \"tstz\",\n   COALESCE(SUM(base.\"n_by_tstz__partial\"),0) as \"n_by_tstz\"\nFROM \"typed__rollup__tstz__7a053bfd\" as base\nGROUP BY 1\nORDER BY 1 ASC NULLS LAST\n",
           "tier": "database"
         },
         "warnings": []

@@ -42,6 +42,15 @@ export interface QueryRequest {
    identity: AccessIdentity;
 }
 
+/** `path` with its `servedBy.tableSql` left out: a compact response carries no SQL. */
+function pathWithoutTableSql<P extends { servedBy: { tableSql?: string } }>(
+   path: P,
+): P {
+   if (path.servedBy.tableSql === undefined) return path;
+   const { tableSql: _sql, ...servedBy } = path.servedBy;
+   return { ...path, servedBy };
+}
+
 /**
  * The REST adapter over {@link QueryUseCase}: runs it with
  * {@link REST_QUERY_OPTIONS} (the bypass header honored, the slot held by the
@@ -103,8 +112,17 @@ export class QueryController {
                // `null` for a live answer. See the field's description in
                // `api-doc.yaml`.
                servedFrom,
-               // What answered and why, every tier included (D1).
-               ...(path ? { path } : {}),
+               // What answered and why, every tier included (D1). A compact
+               // response stays SQL-free, as it always was: the SQL that read
+               // the table rides only beside the full response's own `sql`.
+               ...(path
+                  ? {
+                       path:
+                          request.compactJson === true
+                             ? pathWithoutTableSql(path)
+                             : path,
+                    }
+                  : {}),
                executionTimeMs,
                queryCostBytes,
             }) as ApiQuery,

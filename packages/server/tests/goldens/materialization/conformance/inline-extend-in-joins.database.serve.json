@@ -74,8 +74,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "6bc7af71a54db5d246910da579ced5edf7bf42b4a14071f11bdff2212cc0a973",
+          "tableSql": "SELECT \n   base.\"seg_up\" as \"seg_up\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"by_customer\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "database",
           "via": "served_copy"
         },
@@ -147,8 +150,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "6bc7af71a54db5d246910da579ced5edf7bf42b4a14071f11bdff2212cc0a973",
+          "tableSql": "SELECT \n   UPPER(cust_0.\"home_region\") as \"home\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\"\nFROM \"by_customer\" as base\n LEFT JOIN (\n  SELECT CAST(id AS BIGINT) AS id, name, segment, home_region,\n         CAST(signup_date AS DATE) AS signup_date\n  FROM read_csv('data/customers.csv', header=true, all_varchar=true)\n) AS cust_0\n  ON (CAST(base.\"customer_id\" AS BIGINT))=cust_0.\"id\"\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "database",
           "via": "served_copy"
         },
@@ -221,8 +227,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "6bc7af71a54db5d246910da579ced5edf7bf42b4a14071f11bdff2212cc0a973",
+          "tableSql": "SELECT \n   base.\"seg_up\" as \"seg_up\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\",\n   COUNT(DISTINCT cust_0.\"id\") as \"customers\"\nFROM \"by_customer\" as base\n LEFT JOIN (\n  SELECT CAST(id AS BIGINT) AS id, name, segment, home_region,\n         CAST(signup_date AS DATE) AS signup_date\n  FROM read_csv('data/customers.csv', header=true, all_varchar=true)\n) AS cust_0\n  ON (CAST(base.\"customer_id\" AS BIGINT))=cust_0.\"id\"\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "database",
           "via": "served_copy"
         },
