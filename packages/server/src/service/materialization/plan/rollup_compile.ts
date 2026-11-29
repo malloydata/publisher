@@ -82,6 +82,12 @@ import {
    type NotePosition,
 } from "../../annotations";
 import { routeOfNote } from "../../annotation_reader";
+import { declaredNotes } from "../../governance/ir/declared_notes";
+import {
+   ACCESS_FILTER_ROUTE,
+   AUTHORIZE_ROUTE,
+   canonicalAuthorizeRoute,
+} from "../../authorize_routes";
 import {
    notesDeclarePersist,
    placementOf,
@@ -191,6 +197,9 @@ function storedBaseBuildsOf(
       // The persisted source whose table the base reads, if any: a `#@
       // persist` on a source that is not query-shaped builds no table.
       const owner = persistOwnerAlongChain(modelDef, plan.baseSourceID);
+      if (gatedInheritingExtension(owner, plan.baseSourceID, def, modelDef)) {
+         continue;
+      }
       const ownerNotes = owner
          ? ownLevelNotes(
               (map.node(owner)?.def as { annotations?: AnnotationsDef })
@@ -214,6 +223,34 @@ function storedBaseBuildsOf(
       });
    }
    return out;
+}
+
+/**
+ * Whether a rollup's base is an extension that only inherits `#@ persist`
+ * (its table is `owner`'s) and declares a row-level gate of its own
+ * (`#(access_filter)` or `#(authorize)`). No build over the owner's table is
+ * offered such a rollup: the extension has no table plan of its own, so a
+ * build cannot attribute its gate, and the rollup is refused at plan
+ * (`upstream_table_unusable`), as it was when the extension was planned at
+ * its base's address.
+ */
+function gatedInheritingExtension(
+   owner: string | undefined,
+   baseSourceID: string,
+   baseDef: unknown,
+   modelDef: unknown,
+): boolean {
+   if (owner === undefined || owner === baseSourceID || !baseDef) return false;
+   // Its own statement's notes, not the ones it inherits from its base.
+   const own = declaredNotes(
+      baseDef as Parameters<typeof declaredNotes>[0],
+      ((modelDef as { contents?: Record<string, unknown> })?.contents ??
+         {}) as Parameters<typeof declaredNotes>[1],
+   );
+   return own.some((n) => {
+      const route = canonicalAuthorizeRoute(routeOfNote(n.text));
+      return route === ACCESS_FILTER_ROUTE || route === AUTHORIZE_ROUTE;
+   });
 }
 
 /** The destination a base's own `#@ persist` notes store it in, if any. */
@@ -292,6 +329,9 @@ function overStoredBaseNotes(
       // The source whose table the base reads: itself, or the persisted
       // source an extension that only inherits `#@ persist` is a chain over.
       const owner = persistOwnerAlongChain(modelDef, plan.baseSourceID);
+      if (gatedInheritingExtension(owner, plan.baseSourceID, def, modelDef)) {
+         continue;
+      }
       const ownerDef = owner
          ? (map.node(owner)?.def as
               | { annotations?: AnnotationsDef }
