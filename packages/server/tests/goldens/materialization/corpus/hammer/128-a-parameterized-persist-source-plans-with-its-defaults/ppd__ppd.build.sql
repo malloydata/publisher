@@ -68,10 +68,10 @@ source: by_region_unbound(tenant::string) is orders -> {
 }
 
 #@ persist name="ppd_by_region"
-source: by_region__persist(since::date is @2026-01-01, at::timestamp is @2026-01-01 00:00:00) is by_region(since is since, at is at)
+source: by_region__persist is by_region
 
 #@ persist name="ppd_lake" storage=lake
-source: by_region_lake__persist(since::date is @2026-01-01) is by_region_lake(since is since)
+source: by_region_lake__persist is by_region_lake
 
 #@ persist name="ppd_unbound" storage=lake
 source: by_region_unbound__persist(tenant::string) is by_region_unbound(tenant is tenant)
