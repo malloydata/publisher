@@ -39,7 +39,7 @@ Every manifest entry for a source that reads a persisted upstream carries:
 
 It is reported on both tiers, since a table built in the source's own warehouse also inlines a `storage=` upstream it cannot read there. The field is not a location and never names a table. A recomputed source's rows reflect the warehouse at _that build's_ time rather than the upstream's snapshot, so the two can disagree when their refresh cadences differ - this field is how to tell.
 
-The `publisher_storage_chained_build_total{outcome}` counter reports the path each chained build took: `parent_reuse`, `strict_refused` (no build over its stored upstreams exists), `infra_failure` (the destination was unreachable or the build died in it - kept distinct so a store outage or an out-of-memory is not read as an un-carriable shape). `inline_fallback` and `strict_shape_fallback` are retained but no longer produced.
+The `publisher_storage_chained_build_total{outcome}` counter reports the path each chained build took: `parent_reuse`, `strict_refused` (no build over its stored upstreams exists), `infra_failure` (the destination was unreachable or the build died in it - kept distinct so a store outage or an out-of-memory is not read as an un-carriable shape).
 
 ## Three limits to know
 

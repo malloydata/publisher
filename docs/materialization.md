@@ -939,7 +939,7 @@ not refuse such a table, even one with no column left to declare: the served cop
 source at bind, so every query over it is answered live. A `storage=` rollup over a DuckDB source
 whose grain is such a column is the exception: every read of it groups by its grain, so it is refused
 at plan (`unreadable_grain`, [preaggregation](preaggregation.md)). Each column a `storage=` build stores that
-no type declares is counted in `publisher_storage_serve_shape_type_fallback_total` and logged.
+no type declares is counted in `publisher_storage_build_columns_left_out_total` and logged.
 
 **A column the served copy cannot carry sends a `#(materialize)` source live as a whole.** A
 `#(materialize)` source leaves a column out per query, as above, only when the column is stored: a

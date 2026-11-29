@@ -12761,8 +12761,9 @@ components:
             read, a strict build is refused and any other build recomputes
             the upstream from its definition. Without it nothing can be
             checked: a strict build reads the table unchecked, with a warning
-            and a count (`publisher_materialization_upstream_recompute_total`,
-            `reason="reference_types_unrecorded"`), and any other build
+            and a count
+            (`publisher_materialization_upstream_read_unchecked_total`), and
+            any other build
             recomputes the upstream. Ignored for a `storage=` upstream: omit
             it there. Optional and additive.
           items:

@@ -135,14 +135,14 @@ source: daily is orders -> {
          );
          expect(
             await harness.collectCounter("publisher_query_route_total", {
-               leg: "materialized",
+               leg: "served",
                outcome: "skipped",
                reason: "STALE",
             }),
          ).toBe(1);
          expect(
             await harness.collectCounter("publisher_query_route_total", {
-               leg: "materialized",
+               leg: "served",
                outcome: "skipped",
                reason: "NOT_SERVED",
             }),
