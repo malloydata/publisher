@@ -35,7 +35,7 @@ import {
    rollupTwinText,
    writeTwin,
 } from "./plan_diff_twins";
-import type { PlanSnapshot } from "./plan_snapshot";
+import { normalizer, type PlanSnapshot } from "./plan_snapshot";
 
 /** The conformance runner, relative to a checkout's root. */
 const RUNNER = path.join(
@@ -134,7 +134,12 @@ async function snapshotWith(
       ...(profile !== undefined ? ["--profile", profile] : []),
    ]);
    try {
-      return JSON.parse(out) as PlanSnapshot;
+      // An older side's snapshot may name the staged package by its path,
+      // which differs on every run (a base from before string reads were
+      // normalized): read it as `<pkg>`, as this checkout writes it.
+      return JSON.parse(
+         normalizer(path.join(stage, "env", "pkg"))(out),
+      ) as PlanSnapshot;
    } catch {
       throw new PlanDiffCannotRun(
          `the ${label} Publisher's snapshot is not JSON`,

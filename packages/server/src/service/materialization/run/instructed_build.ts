@@ -54,6 +54,8 @@ import type {
 import type { InlineUniquenessCheck } from "../domain/table_plans";
 import { pairLeafContractKeys } from "../domain/table_plans";
 import {
+   assertKeyable,
+   assertNoUnboundParameter,
    assertPlacementNamed,
    assertTierEligible,
    buildSQLOf,
@@ -1329,8 +1331,11 @@ export class InstructedBuild {
          // off) takes the database gate, unless auto-run already cleared the
          // source for this tier. Never both: the storage gate already runs
          // the same IR walk.
-         // Its own placement, never a sibling's (assertPlacementNamed).
+         // Its own placement and parameters, never a sibling's
+         // (assertPlacementNamed, assertNoUnboundParameter).
          assertPlacementNamed(persistSource);
+         assertNoUnboundParameter(persistSource);
+         assertKeyable(persistSource);
          const cleared = run.clearedTiers?.get(persistSource.sourceID);
          if (storage ? cleared !== "storage" : cleared === undefined) {
             assertTierEligible(

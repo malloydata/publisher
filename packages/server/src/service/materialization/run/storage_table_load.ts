@@ -1797,7 +1797,10 @@ export async function filesPresent(
  * `filesPresent` for files named by their catalog metadata path, which is
  * relative to the data path or absolute: they are resolved against the table's
  * live files (`ducklake_list_files`, data and delete columns only; its other
- * columns carry encryption keys), matching the whole path or its tail after a `/`.
+ * columns carry encryption keys), matching the whole path or its tail after a
+ * separator. Both sides are compared with `\` read as `/`: DuckLake joins a
+ * local path on Windows with `\`, so a live file there reads
+ * `D:\lake\s\t\ducklake-….parquet`.
  */
 export async function checkTableFiles(
    session: DuckDBConnection,
@@ -1814,7 +1817,8 @@ export async function checkTableFiles(
          `SELECT v.w AS w, l.p AS p FROM (VALUES ${wanted.join(", ")}) v(w) LEFT JOIN ` +
             `(SELECT DISTINCT unnest([data_file, delete_file]) AS p FROM ` +
             `ducklake_list_files('${escapeSQL(params.destinationName)}', '${escapeSQL(params.tableName)}', schema => '${escapeSQL(params.schemaName)}')) l ` +
-            `ON l.p IS NOT NULL AND (l.p = v.w OR ends_with(l.p, '/' || v.w))`,
+            `ON l.p IS NOT NULL AND (l.p = v.w OR ends_with(` +
+            `replace(l.p, '\\', '/'), '/' || replace(v.w, '\\', '/')))`,
       ),
    );
    // A path that resolves to no live file is no proof either way, so the check cannot be made.
@@ -1847,8 +1851,8 @@ export async function checkFilesPresent(params: {
    );
 }
 
-/** The name DuckLake gives every data and delete file it writes. */
-const DUCKLAKE_FILE = /(?:^|\/)ducklake-[0-9a-f-]+(?:-delete)?\.parquet$/;
+/** The name DuckLake gives every data and delete file it writes, after a `/` or, locally on Windows, a `\`. */
+const DUCKLAKE_FILE = /(?:^|[\\/])ducklake-[0-9a-f-]+(?:-delete)?\.parquet$/;
 
 /**
  * A read of the table that found one of its own files gone from storage: a

@@ -38,6 +38,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { pathToFileURL } from "url";
 import {
    addressesOf,
    fixedDigest,
@@ -100,13 +101,14 @@ interface RecordedFacts {
 /** A recorded persist source: its addressing and its wire facts. */
 type RecordedSource = Recorded & { facts: RecordedFacts | undefined };
 
-/** The golden stem of a corpus model, as the corpus goldens name it. */
+/**
+ * The golden stem of a corpus model, as the corpus goldens name it:
+ * `/`-separated on every platform, as the pinned lists below spell it.
+ */
 function stemOf(model: CorpusModel): string {
    const [, scenario, ...rest] = model.label.split("/");
-   return path.join(
-      "hammer",
-      scenario,
-      rest.join("__").replace(/\.malloy$/, ""),
+   return ["hammer", scenario, rest.join("__").replace(/\.malloy$/, "")].join(
+      "/",
    );
 }
 
@@ -589,10 +591,13 @@ describe("#@ persist address parity over the hammer corpus", () => {
       "moves no persist source's address, compiler key, model path, facts or table name from the goldens",
       async () => {
          const root = fs.mkdtempSync(path.join(os.tmpdir(), "persist-parity-"));
+         // Each root as `pathToFileURL` spells it, the form a sourceID's URL
+         // takes on every platform (`file:///D:/…` on Windows).
          const label = (sourceID: string) =>
             sourceID.replace(
                new RegExp(
-                  `^(.*@)file://(?:${[root, fs.realpathSync(root)]
+                  `^(.*@)(?:${[root, fs.realpathSync(root)]
+                     .flatMap((r) => [`file://${r}`, pathToFileURL(r).href])
                      .map((r) => r.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
                      .join("|")})`,
                ),

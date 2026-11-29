@@ -154,10 +154,16 @@ const STALE = {
    freshnessWindowSeconds: 60,
    freshnessFallback: "live",
 };
+/** Past its window, and still read: its fallback is `stale_ok`. */
+const STALE_OK = { ...STALE, freshnessFallback: "stale_ok" };
+
+/** A table's freshness: within its window, or past it, read live or not. */
+type Staleness = false | "live" | "stale_ok";
+const STAMP = { live: STALE, stale_ok: STALE_OK } as const;
 
 interface Setup {
-   storageStale?: boolean;
-   databaseStale?: boolean;
+   storageStale?: Staleness;
+   databaseStale?: Staleness;
    /**
     * Change one source's storage table after it is built, returning the
     * schema its binding carries (as the build that left it so recorded it).
@@ -265,7 +271,7 @@ async function loadAndBind(
             tableName: table,
             contract: await describedContract(warehouse, table),
             connectionName: "duckdb",
-            ...(setup.databaseStale ? STALE : {}),
+            ...(setup.databaseStale ? STAMP[setup.databaseStale] : {}),
          };
          const computed = await lake.runSQL(`DESCRIBE (${entry.sql})`);
          const select = castToDeclaredTypes(entry.sql, [], {
@@ -293,7 +299,7 @@ async function loadAndBind(
             contract: storageContractFor(schema),
             storageDestinationName: "lake",
             ...(entry.origin === "rollup" ? { origin: "rollup" } : {}),
-            ...(setup.storageStale ? STALE : {}),
+            ...(setup.storageStale ? STAMP[setup.storageStale] : {}),
             schema,
          };
       }
@@ -333,16 +339,41 @@ const LIVE_STORAGE_STALE: Expected = {
    verdict: { tier: "storage", verdict: "live", reason: "stale" },
 };
 
-type Freshness = "both fresh" | "storage stale" | "database stale";
+/** Each freshness, as the storage table's and the database table's. */
+const FRESHNESS = {
+   "both fresh": { storageStale: false, databaseStale: false },
+   "storage stale": { storageStale: "live", databaseStale: false },
+   "database stale": { storageStale: false, databaseStale: "live" },
+   "both stale": { storageStale: "live", databaseStale: "live" },
+   "storage stale_ok, database fresh": {
+      storageStale: "stale_ok",
+      databaseStale: false,
+   },
+   "storage stale, database stale_ok": {
+      storageStale: "live",
+      databaseStale: "stale_ok",
+   },
+} as const satisfies Record<string, Setup>;
+type Freshness = keyof typeof FRESHNESS;
 
 /**
  * The served copy's expectation, then the other legs' (rollup, persisted
- * view, persisted query), for each freshness.
+ * view, persisted query), for each freshness. They are the same: every leg
+ * reads the fresh twin, and `stale_ok` keeps a table read.
  */
 const MATRIX: Record<Freshness, { copy: Expected; legs: Expected }> = {
    "both fresh": { copy: SERVES_STORAGE, legs: SERVES_STORAGE },
-   "storage stale": { copy: SERVES_DATABASE, legs: LIVE_STORAGE_STALE },
+   "storage stale": { copy: SERVES_DATABASE, legs: SERVES_DATABASE },
    "database stale": { copy: SERVES_STORAGE, legs: SERVES_STORAGE },
+   "both stale": { copy: LIVE_STORAGE_STALE, legs: LIVE_STORAGE_STALE },
+   "storage stale_ok, database fresh": {
+      copy: SERVES_STORAGE,
+      legs: SERVES_STORAGE,
+   },
+   "storage stale, database stale_ok": {
+      copy: SERVES_DATABASE,
+      legs: SERVES_DATABASE,
+   },
 };
 
 /** What a query read, from its path report. */
@@ -369,21 +400,11 @@ function expectAgreement(v: { tier: string; verdict: string }, a: Answer) {
    if (a.servedBy !== "live") expect(v.tier).toBe(readOf(a));
 }
 
-for (const freshness of [
-   "both fresh",
-   "storage stale",
-   "database stale",
-] as const) {
+for (const freshness of Object.keys(FRESHNESS) as Freshness[]) {
    describe(freshness, () => {
       let ctx: Loaded | undefined;
       beforeAll(async () => {
-         ctx = await loadAndBind(
-            {
-               storageStale: freshness === "storage stale",
-               databaseStale: freshness === "database stale",
-            },
-            LEG_CASES,
-         );
+         ctx = await loadAndBind(FRESHNESS[freshness], LEG_CASES);
       });
       afterAll(async () => {
          await ctx?.dispose();

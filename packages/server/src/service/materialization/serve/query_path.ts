@@ -994,9 +994,18 @@ function tablesFor(
          ...(rollupName ? { rollupName } : {}),
          ...(variant ? { variant } : {}),
       };
-      // A `#(rollup)` table is the rollup leg's on either tier.
+      // A `#(rollup)` table is the rollup leg's on either tier. A stale
+      // storage table gives way to a fresh database twin, which the leg reads.
       if (variant && binding) {
-         add({ ...storageState(binding, plan, kind, fresh), ...named });
+         const stored = {
+            ...storageState(binding, plan, kind, fresh),
+            ...named,
+         };
+         add(stored);
+         if (stored.stale && plan) {
+            const database = { ...databaseState(plan, kind, input), ...named };
+            if (!database.unbuilt && !database.stale) add(database);
+         }
          return;
       }
       if (binding) {

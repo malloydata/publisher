@@ -57,6 +57,7 @@ import {
    type WriteTarget,
 } from "../../versions/materialization_scope";
 import {
+   assertNoUnboundParameter,
    assertPlacementNamed,
    assertTierEligible,
    computeSourceEntityId,
@@ -66,6 +67,7 @@ import {
    sharedTables,
    storedColumnNames,
    tierGateInputs,
+   unkeyableRefusal,
 } from "./run_plan";
 import { sourcesInBuildOrder } from "../domain/compiled_build_plan";
 import {
@@ -185,6 +187,7 @@ function gateSources(
 
          const destination = resolveStorageDestination(persistSource);
          const isRollup = !!compiled.tables[persistSource.sourceID]?.rollup;
+         let sourceEntityId: string;
          // Gate BEFORE computeSourceEntityId: an unbound parameter or a given
          // makes its getSQL() throw opaquely.
          //
@@ -197,6 +200,7 @@ function gateSources(
          // every caller.
          try {
             assertPlacementNamed(persistSource);
+            assertNoUnboundParameter(persistSource);
             assertTierEligible(
                persistSource,
                !!destination,
@@ -213,6 +217,15 @@ function gateSources(
                   message: sharing,
                });
             }
+            sourceEntityId = keyedAddressOf(persistSource, () =>
+               computeSourceEntityId(
+                  persistSource,
+                  compiled.connectionDigests,
+                  undefined,
+                  tableFolds,
+                  compiled.upstreamSchemas,
+               ),
+            );
          } catch (err) {
             if (!(err instanceof MaterializationEligibilityError)) throw err;
             if (include && !pulled) throw err;
@@ -243,20 +256,26 @@ function gateSources(
             persistSource.sourceID,
             destination ? "storage" : "database",
          );
-         sources.push({
-            persistSource,
-            sourceEntityId: computeSourceEntityId(
-               persistSource,
-               compiled.connectionDigests,
-               undefined,
-               tableFolds,
-               compiled.upstreamSchemas,
-            ),
-            destination,
-         });
+         sources.push({ persistSource, sourceEntityId, destination });
       }
    }
    return { sources, refused, refusals, cleared };
+}
+
+/**
+ * `address()`, the content address of `source`, or, for a source Malloy could
+ * not key (`isUnkeyable`), a refusal of it alone: one source that cannot be
+ * keyed never fails the whole self-instructed run, whatever shape made it
+ * so. Named `bound_invocation_unkeyable` for an extension of a bound
+ * invocation (`unkeyableInChain`), else `address_unresolved`. Any other failure is
+ * rethrown.
+ */
+function keyedAddressOf(source: PersistSource, address: () => string): string {
+   try {
+      return address();
+   } catch (err) {
+      throw unkeyableRefusal(source, err) ?? err;
+   }
 }
 
 /**

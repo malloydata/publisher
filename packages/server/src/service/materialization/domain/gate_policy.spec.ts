@@ -4,6 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import {
    answerKeepsGates,
+   DEPLOYED_GATE_SWITCHES,
    gateColumnTypeExact,
    legMayPassGate,
    tableKeepsGates,
@@ -23,9 +24,20 @@ const OWN_GATE = {
 const table = (t: Partial<GatedTable>): GatedTable => ({
    kind: "materialize",
    tier: "storage",
-   v1: false,
+   declaredByPersist: false,
    gate: OWN_GATE,
    ...t,
+});
+
+describe("the switches a deployment reads the policy under", () => {
+   it("are one constant: materialization on, gated sources off", () => {
+      // Every shell passes this value; the frozen rows enumerate the rest.
+      expect(DEPLOYED_GATE_SWITCHES).toEqual({
+         materialize: true,
+         gatedSources: false,
+      });
+      expect(Object.isFrozen(DEPLOYED_GATE_SWITCHES)).toBe(true);
+   });
 });
 
 describe("the gate policy's rows", () => {
@@ -72,9 +84,12 @@ describe("the gate policy's rows", () => {
             materialize: false,
          }),
       ).toBe(true);
-      expect(tableKeepsGates(rollup({ v1: true, tier: "database" }), ON)).toBe(
-         false,
-      );
+      expect(
+         tableKeepsGates(
+            rollup({ declaredByPersist: true, tier: "database" }),
+            ON,
+         ),
+      ).toBe(false);
       expect(tableKeepsGates(rollup({ baseGateProven: false }), ON)).toBe(
          false,
       );
@@ -121,14 +136,17 @@ describe("the gate policy's rows", () => {
             ),
          ).toBe(false);
          expect(
-            tableKeepsGates(rollup({ tier: "database", v1: true }), sw),
+            tableKeepsGates(
+               rollup({ tier: "database", declaredByPersist: true }),
+               sw,
+            ),
          ).toBe(false);
       }
    });
 
    it("keeps a v1 table's own row-level gate under G3 on either tier, whatever the switches, and nothing else of v1", () => {
       const persist = (t: Partial<GatedTable>) =>
-         table({ kind: "persist", v1: true, ...t });
+         table({ kind: "persist", declaredByPersist: true, ...t });
       const NONE: GateSwitches = {
          materialize: false,
          gatedSources: false,
@@ -185,7 +203,9 @@ describe("a rollup over locks reading no row field (g-inh-lock)", () => {
       expect(
          tableKeepsGates(r({ gate: lock, baseGateProven: false }), OFF),
       ).toBe(false);
-      expect(tableKeepsGates(r({ gate: lock, v1: true }), OFF)).toBe(false);
+      expect(
+         tableKeepsGates(r({ gate: lock, declaredByPersist: true }), OFF),
+      ).toBe(false);
       expect(
          tableKeepsGates(r({ gate: { ...LOCKS, lockOnly: false } }), OFF),
       ).toBe(false);
@@ -448,16 +468,16 @@ describe("the gate policy's rows at their edges", () => {
          materialize: true,
          gatedSources: true,
       };
-      for (const v1 of [true, false]) {
+      for (const declaredByPersist of [true, false]) {
          expect(
             tableKeepsGates(
-               table({ kind: "persist", v1, tier: "database" }),
+               table({ kind: "persist", declaredByPersist, tier: "database" }),
                all,
             ),
          ).toBe(true);
          expect(
             tableKeepsGates(
-               table({ kind: "persist", v1, tier: "storage" }),
+               table({ kind: "persist", declaredByPersist, tier: "storage" }),
                all,
             ),
          ).toBe(true);
@@ -468,7 +488,12 @@ describe("the gate policy's rows at their edges", () => {
          ]) {
             expect(
                tableKeepsGates(
-                  table({ kind: "persist", v1, tier: "storage", gate }),
+                  table({
+                     kind: "persist",
+                     declaredByPersist,
+                     tier: "storage",
+                     gate,
+                  }),
                   all,
                ),
             ).toBe(false);

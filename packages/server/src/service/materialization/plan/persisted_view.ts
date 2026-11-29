@@ -17,7 +17,7 @@
  *
  * The build is generated Malloy, in a companion model beside the declaring
  * file (`<file>.persist-view.malloy`, never on disk and never in the package's
- * model list), which Malloy's own persistence planner builds on v1's pipeline:
+ * model list), which Malloy's own persistence planner builds:
  *
  *     ##! experimental.persistence
  *     import { ops__pv_base is ops } from "flights.malloy"

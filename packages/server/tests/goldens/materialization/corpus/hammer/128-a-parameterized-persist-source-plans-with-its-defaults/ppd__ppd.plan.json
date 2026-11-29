@@ -70,7 +70,7 @@
     "omittedSources": [],
     "refusedSources": {
       "by_region_unbound@<hammer>/ppd/ppd.malloy": {
-        "message": "Source 'by_region_unbound' cannot be materialized into a storage destination: it has unbound parameter(s) 'tenant'. A source with a free parameter is a template instantiated per query, so there is no single relation to materialize. Bind the parameter to a constant, or drop 'storage=' to serve it live from the source warehouse.",
+        "message": "'by_region_unbound' cannot be materialized: it declares unbound parameter(s) 'tenant'; a source with an unbound parameter is not stored. Bind it (`by_region_unbound(tenant is …)`) to store it. It serves live.",
         "modelPath": "ppd.malloy",
         "name": "by_region_unbound",
         "origin": "persist",

@@ -12,7 +12,14 @@
  * (its "The plan-diff" section; scripts/README.md lists them), and two
  * the flip's decisions add: E11, a `#@ preaggregate` line judged by
  * `#(rollup)`'s rules alone, and E12, an incremental declaration judged on a
- * source the plan refuses. Every other
+ * source the plan refuses. E13 is a later decision: a source with an
+ * unbound parameter is never stored, so one the base planned (a database
+ * `#@ persist` query whose query does not read it) or left out (a rollup
+ * whose companion failed) is refused `free_parameter`, with its finding,
+ * and the refusal's message is reworded. E14 is another: a source the base
+ * dropped silently as `unkeyable` (an extension of a bound invocation of a
+ * source that reads the parameter it binds) is refused by name,
+ * `bound_invocation_unkeyable`, with its warning. Every other
  * difference is a bug until shown otherwise: a moved address, compiler key,
  * SQL, table name or edge; a changed refusal reason; a new or missing
  * finding; a plan or load that fails on one side only.
@@ -46,6 +53,8 @@ export const DIFF_CLASSES = [
    "E10_declaring_file_layers",
    "E11_preaggregate_judged_as_rollup",
    "E12_incremental_judged_on_refused",
+   "E13_unbound_parameter_refused",
+   "E14_unkeyable_refused_by_name",
    "unexpected",
 ] as const;
 
@@ -115,6 +124,25 @@ const LAYERED_FACTS = new Set<keyof SnapshotSource>([
 const same = (a: unknown, b: unknown) =>
    JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
+/**
+ * `fact` as compared: a string read's `held` (the names its upstream's table
+ * holds it under) defaults to its `names`, which is what a read recorded
+ * without one (before `held` existed) meant, so only a `held` that differs
+ * from `names` is a move.
+ */
+function compared(fact: keyof SnapshotSource, value: unknown): unknown {
+   const reads = (value as { reads?: unknown } | null | undefined)?.reads;
+   if (fact !== "stringReads" || !Array.isArray(reads)) return value;
+   return {
+      ...(value as object),
+      reads: reads.map((read: unknown) => {
+         if (read === null || typeof read !== "object") return read;
+         const { held, ...rest } = read as { held?: unknown; names?: unknown };
+         return { ...rest, held: held ?? rest.names };
+      }),
+   };
+}
+
 /** Diff `base` against `candidate`. Rows are sorted by sourceID, then class. */
 export function diffPlans(
    base: PlanSnapshot,
@@ -152,7 +180,15 @@ export function diffPlans(
    const acrossTheFlip = baseLeg === "v1" && candidateLeg === "v2";
    if (!acrossTheFlip) {
       for (const row of rows) {
-         if (row.class === "unexpected") continue;
+         // E13 is a decision of the native planner itself: it holds from a
+         // v2 base too.
+         if (
+            row.class === "unexpected" ||
+            row.class === "E13_unbound_parameter_refused" ||
+            row.class === "E14_unkeyable_refused_by_name"
+         ) {
+            continue;
+         }
          row.detail = `${row.detail} (looks like ${row.class}, which holds only from a v1 base to a v2 candidate; this diff is ${baseLeg} to ${candidateLeg})`;
          row.class = "unexpected";
       }
@@ -481,7 +517,7 @@ function diffSource(
    // A source another file imports: under the native planner it takes its
    // declaring file's layers, not the last importer's.
    for (const fact of SOURCE_FACTS) {
-      if (!same(b[fact], c[fact])) {
+      if (!same(compared(fact, b[fact]), compared(fact, c[fact]))) {
          rows.push({
             sourceID: id,
             class:
@@ -489,14 +525,20 @@ function diffSource(
                movedToDeclaringLayers(base, b, c, fact)
                   ? "E10_declaring_file_layers"
                   : (fact === "stringReads" &&
-                         same(withE1Mapped(b[fact], e1), c[fact])) ||
+                         same(
+                            compared(fact, withE1Mapped(b[fact], e1)),
+                            compared(fact, c[fact]),
+                         )) ||
                       (fact === "freshness" && foldsWithE1(id, b, c, base, e1))
                     ? "E1_inherited_only_left_plan"
                     : fact === "stringReads" &&
                         b[fact] == null &&
                         readsOnlySqlUpstreams(c[fact], candidate)
                       ? "E8_sql_upstream_stored"
-                      : "unexpected",
+                      : fact === "tableName" &&
+                          namesUnderivedOnBase(base, candidate)
+                        ? "E14_unkeyable_refused_by_name"
+                        : "unexpected",
             detail: `${fact} moved: ${short(b[fact])} -> ${short(c[fact])}`,
             full: `${fact} moved: ${whole(b[fact])} -> ${whole(c[fact])}`,
          });
@@ -570,6 +612,128 @@ function namedSqlUpstream(
    )?.name;
 }
 
+/** The finding text of a refusal for an unbound parameter (`free_parameter`). */
+const UNBOUND_PARAMETER_TEXT = /unbound parameter/;
+
+/**
+ * Whether either side's compiled models record the source a refusal names
+ * with an unbound parameter (`unboundParameters`), by its sourceID: its name
+ * (a rollup's `<source>.<measure>` by its source) at its declaring file (a
+ * rollup's companion by the file it was generated beside). The evidence E13
+ * needs, so a bound source refused `free_parameter` by mistake, or one that
+ * only shares its name with a parameterized source in another file, is never
+ * expected.
+ */
+function declaresUnboundParameter(
+   refusalID: string,
+   name: string,
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+): boolean {
+   const file = splitLabel(refusalID)[1].replace(/\.preaggregate\.malloy$/, "");
+   const id = `${name.split(".")[0]}@${file}`;
+   return [base, candidate].some(
+      (s) => (s.unboundParameters?.[id] ?? []).length > 0,
+   );
+}
+
+/**
+ * The source names the candidate refuses `free_parameter` that declare an
+ * unbound parameter: a rollup's refusal, named `<source>.<measure>`, by its
+ * source.
+ */
+function unboundParameterRefused(
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+): Set<string> {
+   return new Set(
+      Object.entries(candidate.refused)
+         .filter(
+            ([id, r]) =>
+               r.reason === "free_parameter" &&
+               declaresUnboundParameter(id, r.name, base, candidate),
+         )
+         .map(([, r]) => r.name.split(".")[0]),
+   );
+}
+
+/**
+ * E13: a finding about a source the candidate refuses `free_parameter`
+ * (its new `*-not-built` warning, or the base's refusal reworded).
+ */
+function unboundParameterFinding(
+   f: SnapshotFinding,
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+): boolean {
+   return (
+      UNBOUND_PARAMETER_TEXT.test(f.message) &&
+      unboundParameterRefused(base, candidate).has(subjectOf(f).split(".")[0])
+   );
+}
+
+/** A rollup omission's source name (`<source>__rollup__…@…`), else its own name. */
+function omittedName(sourceID: string): string {
+   return /^([^@]+?)__rollup__/.exec(sourceID)?.[1] ?? splitLabel(sourceID)[0];
+}
+
+/**
+ * The refusal names a finding's subject may stand for: a source's or a
+ * rollup measure's (`<source>.<measure>`, by its source), a persisted
+ * query's (`<query>__query`), and a persisted view's (`<source> -> <view>`,
+ * as `<source>__<view>__view`).
+ */
+function refusedNamesOfSubject(subject: string): string[] {
+   const view = /^(.+) -> (.+)$/.exec(subject);
+   return view
+      ? [`${view[1]}__${view[2]}__view`]
+      : [subject.split(".")[0], `${subject}__query`];
+}
+
+/**
+ * E14's table names: the base's self-instructed run derived no table name at
+ * all (an unkeyable source in its run plan made the derivation throw), and
+ * E14 holds for a source. Then every name the candidate derives is new.
+ */
+function namesUnderivedOnBase(
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+): boolean {
+   return (
+      Object.values(base.sources).every((s) => s.tableName === undefined) &&
+      unkeyableRefusedByName(base, candidate).size > 0
+   );
+}
+
+/**
+ * The source names E14 holds for: each the candidate refuses
+ * `bound_invocation_unkeyable` that the base omitted `unkeyable` (by its
+ * sourceID, or a rollup's by its source's name), never one the base planned
+ * or did not know.
+ */
+function unkeyableRefusedByName(
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+): Set<string> {
+   // A rollup over such a source was left out as its companion failed.
+   const omitted = new Set(
+      base.omittedSources
+         .filter(
+            (o) =>
+               o.reason === "unkeyable" ||
+               (o.reason === "rollup_companion_failed" &&
+                  o.sourceID.includes("__rollup__")),
+         )
+         .map((o) => omittedName(o.sourceID)),
+   );
+   return new Set(
+      Object.values(candidate.refused)
+         .filter((r) => r.reason === "bound_invocation_unkeyable")
+         .map((r) => r.name.split(".")[0])
+         .filter((name) => omitted.has(name)),
+   );
+}
+
 function diffRefusals(
    base: PlanSnapshot,
    candidate: PlanSnapshot,
@@ -605,6 +769,29 @@ function diffRefusals(
             c.reason === "generated_build_failed")
             ? namedSqlUpstream(candidate, c.message)
             : undefined;
+      if (
+         c.reason === "bound_invocation_unkeyable" &&
+         unkeyableRefusedByName(base, candidate).has(c.name.split(".")[0])
+      ) {
+         rows.push({
+            sourceID: id,
+            class: "E14_unkeyable_refused_by_name",
+            detail:
+               "omitted unkeyable on the base, refused bound_invocation_unkeyable on the candidate",
+         });
+         continue;
+      }
+      if (
+         c.reason === "free_parameter" &&
+         declaresUnboundParameter(id, c.name, base, candidate)
+      ) {
+         rows.push({
+            sourceID: id,
+            class: "E13_unbound_parameter_refused",
+            detail: `${wasPlanned ? "planned" : "absent"} on the base, refused free_parameter on the candidate: a source with an unbound parameter is not stored`,
+         });
+         continue;
+      }
       rows.push(
          sqlUpstream
             ? {
@@ -647,6 +834,33 @@ function diffOmissions(
             class: "E4_omission_code_renamed",
             detail:
                "v1_build_companion_failed is reported as persist_companion_failed",
+         });
+         continue;
+      }
+      if (
+         !now &&
+         (reason === "unkeyable" || reason === "rollup_companion_failed") &&
+         unkeyableRefusedByName(base, candidate).has(omittedName(label(k)))
+      ) {
+         rows.push({
+            sourceID: label(k),
+            class: "E14_unkeyable_refused_by_name",
+            detail:
+               "omitted unkeyable on the base, refused bound_invocation_unkeyable by name on the candidate",
+         });
+         continue;
+      }
+      const rollupOf = /^([^@]+?)__rollup__/.exec(label(k))?.[1];
+      if (
+         !now &&
+         reason === "rollup_companion_failed" &&
+         rollupOf !== undefined &&
+         unboundParameterRefused(base, candidate).has(rollupOf)
+      ) {
+         rows.push({
+            sourceID: label(k),
+            class: "E13_unbound_parameter_refused",
+            detail: `omitted (${reason}) on the base; its base has an unbound parameter, so the candidate refuses it free_parameter`,
          });
          continue;
       }
@@ -850,6 +1064,14 @@ function diffFindings(
          });
          continue;
       }
+      if (unboundParameterFinding(f, base, candidate)) {
+         rows.push({
+            sourceID: subjectOf(f),
+            class: "E13_unbound_parameter_refused",
+            detail: `its [${f.code}] refusal for an unbound parameter is reworded`,
+         });
+         continue;
+      }
       const keptOnBase = e1Advisory(f, candidate, e1);
       if (keptOnBase) {
          rows.push({
@@ -889,6 +1111,27 @@ function diffFindings(
             sourceID: subjectOf(f),
             class: "E7_persist_over_materialize_planned",
             detail: `its [${f.code}] advisory comes with its table, now planned over a #(materialize) table in its destination`,
+         });
+         continue;
+      }
+      if (unboundParameterFinding(f, base, candidate)) {
+         rows.push({
+            sourceID: subjectOf(f),
+            class: "E13_unbound_parameter_refused",
+            detail: `its [${f.code}] warning comes with its free_parameter refusal`,
+         });
+         continue;
+      }
+      if (
+         /bound invocation/.test(f.message) &&
+         refusedNamesOfSubject(subjectOf(f)).some((name) =>
+            unkeyableRefusedByName(base, candidate).has(name),
+         )
+      ) {
+         rows.push({
+            sourceID: subjectOf(f),
+            class: "E14_unkeyable_refused_by_name",
+            detail: `its [${f.code}] warning comes with its bound_invocation_unkeyable refusal`,
          });
          continue;
       }

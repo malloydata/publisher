@@ -50,7 +50,7 @@ const BOOLS = [false, true] as const;
 type Exactly<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
 const TABLE_FIELDS: Exactly<
    keyof GatedTable,
-   "kind" | "tier" | "v1" | "gate" | "baseGateProven"
+   "kind" | "tier" | "declaredByPersist" | "gate" | "baseGateProven"
 > = true;
 const GATE_FIELDS: Exactly<
    keyof NonNullable<GatedTable["gate"]>,
@@ -92,7 +92,7 @@ function tableRows(): string[] {
    const out: string[] = [];
    for (const kind of KINDS)
       for (const tier of TIERS)
-         for (const v1 of BOOLS)
+         for (const persist of BOOLS)
             for (const gate of [
                undefined,
                ...BOOLS.flatMap((rowLevel) =>
@@ -113,7 +113,7 @@ function tableRows(): string[] {
                      const t = {
                         kind,
                         tier,
-                        v1,
+                        declaredByPersist: persist,
                         ...(gate ? { gate } : {}),
                         ...(baseGateProven !== undefined
                            ? { baseGateProven }
@@ -123,8 +123,10 @@ function tableRows(): string[] {
                      const g = gate
                         ? `gate=${+gate.rowLevel}${+gate.attributed}${+gate.inheritedRowFilter}${gate.lockOnly === undefined ? "" : ` lock=${+gate.lockOnly}`}`
                         : "gate=-";
+                     // `v1=` is `declaredByPersist`, spelled as the reviewed
+                     // rows spell it, so they stay byte-identical.
                      out.push(
-                        `${kind} ${tier} v1=${+v1} ${g} proven=${baseGateProven === undefined ? "-" : +baseGateProven} ${s(sw)}`,
+                        `${kind} ${tier} v1=${+persist} ${g} proven=${baseGateProven === undefined ? "-" : +baseGateProven} ${s(sw)}`,
                      );
                   }
    return out;
