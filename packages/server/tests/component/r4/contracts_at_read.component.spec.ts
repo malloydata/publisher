@@ -55,7 +55,6 @@ for (const gated of [true, false]) {
          restore = installSettings({
             env: {
                PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
                ...(gated
                   ? { PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" }
                   : {}),
@@ -156,7 +155,6 @@ describe("R3: a gated read whose stored table fails at run time falls back live"
       restore = installSettings({
          env: {
             PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
             PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
          },
       }).restore;

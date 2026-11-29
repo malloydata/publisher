@@ -78,7 +78,6 @@ describe("R-10: a row scope over a stored DOUBLE that copies a warehouse double"
       restore = installSettings({
          env: {
             PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
          },
       }).restore;
       await freshLoadPool();

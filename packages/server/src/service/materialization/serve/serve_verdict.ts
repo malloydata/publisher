@@ -100,9 +100,9 @@ type ServeVerdictReason =
    /** Database, on a connection whose type creates no tables. */
    | "connection_cannot_hold_table"
    /**
-    * A `#(materialize)` source, which only the served copy reads, and the
-    * served copy is off (PUBLISHER_MATERIALIZE, or PERSIST_STORAGE_MODE for a
-    * `storage=` table): the same name `RefusedSource.reason` gives the setting.
+    * A `#(materialize)` source, which only the served copy reads, and no
+    * model file of the package has a served copy (every one is a notebook or
+    * a report): the same name `RefusedSource.reason` gives the case.
     */
    | "materialization_off"
    /**
@@ -555,13 +555,9 @@ function verdictFor(
       return live(
          "materialization_off",
          `${subject} is materialized with #(materialize), which only the ` +
-            `served copy reads, and the served copy is off, so its queries are ` +
-            `answered live.`,
-         [
-            tier === "storage"
-               ? "Set PUBLISHER_MATERIALIZE=true and PERSIST_STORAGE_MODE=on."
-               : "Set PUBLISHER_MATERIALIZE=true.",
-         ],
+            `served copy reads, and no model file of the package has a ` +
+            `served copy, so its queries are answered live.`,
+         ["Query it from a model file, not a notebook or a report."],
       );
    }
    return boundVerdict(s, storageBound, materialized);

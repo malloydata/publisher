@@ -182,7 +182,6 @@ describe.skipIf(!POSTGRES_URL)("rollup parity on a Postgres origin", () => {
          beforeAll(async () => {
             restore = installSettings({
                env: {
-                  PUBLISHER_MATERIALIZE: "true",
                   PERSIST_STORAGE_MODE: "on",
                },
             }).restore;

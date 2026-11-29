@@ -1084,7 +1084,6 @@ describe("R4: row-level gates on multi-join and multi-hop pair sources", () => {
       restore = installSettings({
          env: {
             PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
             PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
          },
       }).restore;
@@ -1385,7 +1384,6 @@ describe("R4: a join_many reached through a join_one, beside a pair table", () =
       restore = installSettings({
          env: {
             PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
             PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
          },
       }).restore;

@@ -237,7 +237,6 @@ describe.skipIf(!url)(
                ],
             },
             env: {
-               PUBLISHER_MATERIALIZE: "true",
                PERSIST_STORAGE_MODE: "on",
             },
          });

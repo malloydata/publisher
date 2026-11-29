@@ -43,11 +43,7 @@ import {
    variantsOf,
 } from "./query_serving";
 import type { components } from "../api";
-import {
-   getMaterializeEnabled,
-   getMaxQueryRows,
-   getMaxResponseBytes,
-} from "../config";
+import { getMaxQueryRows, getMaxResponseBytes } from "../config";
 import {
    AccessDeniedError,
    BadRequestError,
@@ -877,7 +873,6 @@ export class ModelServing {
             plannedEntityId: (id) => catalog.planned.get(id)?.sourceEntityId,
             refused: (id) => catalog.refused?.has(id) ?? false,
          },
-         materializeEnabled: getMaterializeEnabled(),
       });
       if (!unbuilt) return;
       try {

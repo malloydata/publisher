@@ -168,7 +168,6 @@ const SERVER_ENV: Record<string, string> = {
    NODE_ENV: "production",
    PUBLISHER_PACKAGE_VERSIONING: "on",
    // Dev and staging's setting, where the bind path regressed (ms2data/service#7795).
-   PUBLISHER_MATERIALIZE: "true",
    PACKAGE_LOAD_WORKERS: "4",
    // The governor only runs with a limit; prod ticks it every 2 s. The limit
    // is far above what the storm holds, so it never refuses a load.

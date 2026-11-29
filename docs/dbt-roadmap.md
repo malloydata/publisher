@@ -150,7 +150,7 @@ A lake copy is the newest entry in that column: `#(materialize) storage="lake"` 
 Postgres, BigQuery or Snowflake into a DuckLake storage destination (the source warehouse runs the
 query, the table lands in the lake) and serves the source's queries from there, its extensions,
 views and joins included ([where a table is built](materialization.md#where-a-table-is-built-storage),
-[the served copy](materialization.md#the-served-copy-materialization-v2-publisher_materialize)).
+[the served copy](materialization.md#the-served-copy-materialization-v2)).
 It is served only with `PERSIST_STORAGE_MODE=on`, and a destination is not a connection: models
 cannot name it, so only the build and serve paths reach it.
 

@@ -1,7 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { makeDigest, type PersistSource } from "@malloydata/malloy";
+import { makeDigest, Runtime, type PersistSource } from "@malloydata/malloy";
+import { overlayKey } from "./overlay_key";
 import { afterEach, describe, expect, it } from "bun:test";
 import * as sinon from "sinon";
 import {
@@ -26,6 +27,7 @@ import {
    compilePersistSources,
    duckdbTestConnections,
    loadTestRuntime,
+   TEST_MODEL_URL,
    tempBuildPlanPackages,
 } from "../test_helpers/incremental_test_harness";
 import {
@@ -179,40 +181,73 @@ source: open is base -> { group_by: category }
    });
 });
 
-describe("detectDroppedPersistSources under getBuildTargets", () => {
-   it("still reports a dropped source whose #@ persist line carries an @env. reference", async () => {
-      // Malloy decides `persist` over every line; the backstop must agree, or
-      // the annotation becomes a silent no-op.
-      const { duckdb, connections } = duckdbTestConnections();
-      await duckdb.runSQL("CREATE OR REPLACE TABLE t_env AS SELECT 1 AS a");
-      const { runtime, materializer } = loadTestRuntime(
-         connections,
+/** Plan the single-file model `text` with its companions served from their overlay. */
+async function planSingleModel(table: string, text: string) {
+   const { duckdb, connections } = duckdbTestConnections();
+   await duckdb.runSQL(`CREATE OR REPLACE TABLE ${table} AS SELECT 1 AS a`);
+   const { runtime, materializer } = loadTestRuntime(connections, text);
+   const parts = emptyBuildPlanParts();
+   await collectModelBuildPlan(parts, {
+      modelPath: "m.malloy",
+      packagePath: "/spec",
+      materializer,
+      malloyModel: await materializer.getModel(),
+      runtime,
+      getRuntime: async (overlay) => ({
+         runtime: new Runtime({
+            urlReader: {
+               readURL: async (url: URL) =>
+                  overlay.get(overlayKey(url)) ??
+                  (url.href === TEST_MODEL_URL ? text : ""),
+            },
+            connections,
+         }),
+         importBaseURL: new URL(".", TEST_MODEL_URL),
+      }),
+   });
+   return parts;
+}
+
+describe("a parameterized #@ persist source", () => {
+   it("plans with number, string, date and timestamp defaults forwarded", async () => {
+      const parts = await planSingleModel(
+         "t_params",
+         `##! experimental { persistence parameters }
+#@ persist name="p_t"
+source: p(
+  lim::number is 5,
+  label::string is 'x',
+  since::date is @2024-01-01,
+  at::timestamp is @2024-01-01 10:20:30
+) is duckdb.table('t_params') -> { group_by: a }
+`,
+      );
+      expect(Object.values(sourcesIn(parts)).map((s) => s.name)).toEqual(["p"]);
+      expect(parts.omittedSources).toEqual([]);
+   });
+});
+
+describe("persist-not-materializable from the ownership rule", () => {
+   it("reports a source whose own #@ persist line carries an @env. reference", async () => {
+      // Malloy decides `persist` over every line; the ownership rule must
+      // agree, or the annotation becomes a silent no-op.
+      const parts = await planSingleModel(
+         "t_env",
          `##! experimental.persistence
 #@ persist name=@env.PUBLISHER_SPEC_UNSET_VAR
 source: filtered is duckdb.table('t_env') extend { where: a > 0 }
 `,
       );
-      const parts = emptyBuildPlanParts();
-      await collectModelBuildPlan(parts, {
-         modelPath: "m.malloy",
-         packagePath: "/test",
-         materializer,
-         malloyModel: await materializer.getModel(),
-         runtime,
-         getRuntime: () => {
-            throw new Error("no pre-aggregation in this model");
-         },
-      });
-      expect(parts.droppedPersistSources).toEqual([
-         { name: "filtered", modelPath: "m.malloy" },
-      ]);
+      expect(
+         (parts.annotationFindings ?? [])
+            .filter((f) => f.code === "persist-not-materializable")
+            .map((f) => [f.subject, f.tier]),
+      ).toEqual([["filtered", "malformed"]]);
    });
 
-   it("reports a persisted filtered pass-through of a table, which the walk does not plan", async () => {
-      const { duckdb, connections } = duckdbTestConnections();
-      await duckdb.runSQL("CREATE TABLE t AS SELECT 1 AS a");
-      const { runtime, materializer } = loadTestRuntime(
-         connections,
+   it("reports a persisted filtered pass-through of a table, and plans its query-shaped sibling", async () => {
+      const parts = await planSingleModel(
+         "t",
          `##! experimental.persistence
 #@ persist
 source: filtered is duckdb.table('t') extend { where: a > 0 }
@@ -220,24 +255,14 @@ source: filtered is duckdb.table('t') extend { where: a > 0 }
 source: rolled is duckdb.table('t') -> { group_by: a }
 `,
       );
-      const parts = emptyBuildPlanParts();
-      await collectModelBuildPlan(parts, {
-         modelPath: "m.malloy",
-         packagePath: "/test",
-         materializer,
-         malloyModel: await materializer.getModel(),
-         runtime,
-         getRuntime: () => {
-            throw new Error("no pre-aggregation in this model");
-         },
-      });
-
       expect(Object.values(sourcesIn(parts)).map((src) => src.name)).toEqual([
          "rolled",
       ]);
-      expect(parts.droppedPersistSources).toEqual([
-         { name: "filtered", modelPath: "m.malloy" },
-      ]);
+      expect(
+         (parts.annotationFindings ?? [])
+            .filter((f) => f.code === "persist-not-materializable")
+            .map((f) => [f.subject, f.tier]),
+      ).toEqual([["filtered", "malformed"]]);
    });
 });
 

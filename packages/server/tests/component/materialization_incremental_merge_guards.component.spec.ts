@@ -222,7 +222,6 @@ source: events_json is evj -> { select: payload, loaded_at, amt }
                catalog = `mkg_lake_${token}`;
                restore = installSettings({
                   env: {
-                     PUBLISHER_MATERIALIZE: "true",
                      PERSIST_STORAGE_MODE: "on",
                   },
                }).restore;

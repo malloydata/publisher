@@ -229,7 +229,6 @@ for (const locale of ["C", "en_US.utf8"]) {
                   ],
                },
                env: {
-                  PUBLISHER_MATERIALIZE: "true",
                   PERSIST_STORAGE_MODE: "on",
                },
             });

@@ -156,7 +156,6 @@ const KINDS: GateKind[] = [
 
 const R3_ON = {
    PERSIST_STORAGE_MODE: "on",
-   PUBLISHER_MATERIALIZE: "true",
    PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
 };
 

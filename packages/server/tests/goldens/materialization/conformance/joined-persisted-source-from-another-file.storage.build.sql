@@ -39,3 +39,47 @@ FROM (
          CAST("order" AS BIGINT) AS "order"
   FROM read_csv('data/orders.csv', header=true, all_varchar=true)
 ) as base
+
+-- generated files
+
+-- ==== <pkg>/dims.malloy (text 1 of 2)
+##! experimental.persistence
+##! experimental { persistence }
+import "raw.malloy"
+
+                                             
+source: customer_dim is customers_raw -> {
+  select: id, segment, home_region
+} extend {
+  primary_key: id
+}
+
+#@ persist name="customer_dim" storage="lake"
+source: customer_dim__persist is customer_dim
+
+-- ==== <pkg>/dims.malloy (text 2 of 2)
+##! experimental { persistence }
+import "raw.malloy"
+
+                                             
+source: customer_dim is customers_raw -> {
+  select: id, segment, home_region
+} extend {
+  primary_key: id
+}
+
+-- ==== <pkg>/facts.malloy
+##! experimental.persistence
+##! experimental { persistence }
+import "raw.malloy"
+import "dims.malloy"
+
+                                            
+source: order_facts is orders_raw -> {
+  select: id, customer_id, region, amount
+} extend {
+  join_one: c is customer_dim on customer_id = c.id
+}
+
+#@ persist name="order_facts" storage="lake"
+source: order_facts__persist is order_facts

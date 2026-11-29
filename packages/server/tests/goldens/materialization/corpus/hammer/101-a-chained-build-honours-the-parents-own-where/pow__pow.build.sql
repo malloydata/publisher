@@ -76,3 +76,72 @@ WITH __stage0 AS (
 SELECT 
    COALESCE(SUM(base."total_amount"),0) as "grand_total"
 FROM __stage0 as base
+
+-- generated files
+
+-- ==== <hammer>/pow/pow.malloy (text 1 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.pow_orders')
+
+                                        
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+} extend {
+  where: total_amount > 100
+}
+
+source: daily_wide is daily -> { select: * }
+
+                                         
+source: rollup is daily -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+                                              
+source: rollup_wide is daily_wide -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+#@ persist name="pow_daily" storage=lake
+source: daily__persist is daily
+
+#@ persist name="pow_rollup" storage=lake
+source: rollup__persist is rollup
+
+#@ persist name="pow_rollup_wide" storage=lake
+source: rollup_wide__persist is rollup_wide
+
+-- ==== <hammer>/pow/pow.malloy (text 2 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.pow_orders')
+
+#@ persist name="pow_daily" storage=lake
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+} extend {
+  where: total_amount > 100
+}
+
+source: daily_wide is daily -> { select: * }
+
+                                         
+source: rollup is daily -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+                                              
+source: rollup_wide is daily_wide -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+#@ persist name="pow_rollup" storage=lake
+source: rollup__persist is rollup
+
+#@ persist name="pow_rollup_wide" storage=lake
+source: rollup_wide__persist is rollup_wide

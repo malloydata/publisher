@@ -69,8 +69,9 @@ describe("a downstream's dependsOn edges", () => {
    it("names its upstream for a persisted view, a named query and a rollup", async () => {
       const { c } = await packages.plan({ "m.malloy": MODEL });
       const edges = edgesByName(c);
-      // `s` extends `a`, so it is planned on `a`'s table too.
-      expect(edges["s__by_cat__view"]).toEqual(["a", "s"]);
+      // `s` only extends `a`: it has no table of its own, so the view reads
+      // `a`'s (E1).
+      expect(edges["s__by_cat__view"]).toEqual(["a"]);
       expect(edges["q__query"]).toEqual(["a"]);
       expect(edges["sv__by_c2__view"]).toEqual(["plain"]);
       const rollup = Object.values(c.tables).find((t) => t.kind === "rollup")

@@ -119,7 +119,7 @@ describe("C1b: a database rollup and its query read the same manifest", () => {
    let undo: (() => void) | undefined;
    beforeAll(async () => {
       restore = installSettings({
-         env: { PUBLISHER_MATERIALIZE: "true" },
+         env: {},
       }).restore;
       fixture = await buildScenario({
          files: {

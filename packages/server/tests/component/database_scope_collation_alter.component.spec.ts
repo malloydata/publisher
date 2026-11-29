@@ -274,7 +274,6 @@ for (const tier of tiers) {
       beforeAll(async () => {
          restore = installSettings({
             env: {
-               PUBLISHER_MATERIALIZE: "true",
                PERSIST_STORAGE_MODE: "off",
                PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
             },
@@ -453,7 +452,6 @@ source: comp_x is compose(cm_a, cm_b) extend { where: category = 'books' }
       beforeAll(async () => {
          restore = installSettings({
             env: {
-               PUBLISHER_MATERIALIZE: "true",
                PERSIST_STORAGE_MODE: "off",
             },
          }).restore;

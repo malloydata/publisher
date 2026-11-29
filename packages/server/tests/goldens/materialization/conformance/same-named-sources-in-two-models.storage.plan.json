@@ -19,20 +19,8 @@
         "order": [
           "summary@<pkg>/b.malloy"
         ]
-      },
-      {
-        "connectionName": "duckdb",
-        "dependsOn": {
-          "summary@<pkg>/a.malloy": [],
-          "summary@<pkg>/b.malloy": []
-        },
-        "order": [
-          "summary@<pkg>/a.malloy",
-          "summary@<pkg>/b.malloy"
-        ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "summary@<pkg>/a.malloy": "persist",
       "summary@<pkg>/b.malloy": "persist"
@@ -78,21 +66,6 @@
             }
           ]
         ]
-      },
-      {
-        "connectionName": "duckdb",
-        "nodes": [
-          [
-            {
-              "dependsOn": [],
-              "sourceID": "summary@<pkg>/a.malloy"
-            },
-            {
-              "dependsOn": [],
-              "sourceID": "summary@<pkg>/b.malloy"
-            }
-          ]
-        ]
       }
     ],
     "omittedFiles": [],
@@ -118,7 +91,7 @@
         "dialect": "duckdb",
         "freshness": null,
         "modelPath": "a.malloy",
-        "name": "placed",
+        "name": "summary",
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
@@ -146,7 +119,7 @@
         "dialect": "duckdb",
         "freshness": null,
         "modelPath": "b.malloy",
-        "name": "shipped",
+        "name": "summary",
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,

@@ -18,22 +18,15 @@
       {
         "connectionName": "duckdb",
         "dependsOn": {
-          "orders_base@<pkg>/base.malloy": [],
-          "orders_rollup@<pkg>/base.malloy": [
-            "orders_base@<pkg>/base.malloy"
-          ],
           "orders_rollup_x@<pkg>/rollup.malloy": [
             "orders_base@<pkg>/base.malloy"
           ]
         },
         "order": [
-          "orders_base@<pkg>/base.malloy",
-          "orders_rollup@<pkg>/base.malloy",
           "orders_rollup_x@<pkg>/rollup.malloy"
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "orders_base@<pkg>/base.malloy": "persist",
       "orders_rollup@<pkg>/base.malloy": "persist",
@@ -85,16 +78,6 @@
         "connectionName": "duckdb",
         "nodes": [
           [
-            {
-              "dependsOn": [],
-              "sourceID": "orders_base@<pkg>/base.malloy"
-            },
-            {
-              "dependsOn": [
-                "orders_base@<pkg>/base.malloy"
-              ],
-              "sourceID": "orders_rollup@<pkg>/base.malloy"
-            },
             {
               "dependsOn": [
                 "orders_base@<pkg>/base.malloy"

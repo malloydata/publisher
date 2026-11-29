@@ -14,3 +14,20 @@ SELECT
 FROM public.b1_orders as base
 GROUP BY 1
 ORDER BY 1 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/b1/b1.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.b1_orders')
+
+                                       
+source: daily_orders is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+}
+
+#@ persist name="b1_daily" storage=lake
+source: daily_orders__persist is daily_orders

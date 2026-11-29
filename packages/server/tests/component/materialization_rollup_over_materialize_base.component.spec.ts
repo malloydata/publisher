@@ -147,7 +147,7 @@ describe("a database rollup over a database #(materialize) base", () => {
       settings: Record<string, string> = {},
    ): Promise<void> {
       restore = installSettings({
-         env: { PUBLISHER_MATERIALIZE: "true", ...settings },
+         env: { ...settings },
       }).restore;
       // The package-load worker reads its settings when it starts.
       await __setPackageLoadPoolForTests(null);

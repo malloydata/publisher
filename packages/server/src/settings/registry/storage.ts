@@ -134,15 +134,6 @@ export const storage = [
       aliases: { env: ["PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION"] },
    }),
    setting({
-      key: "materialize.enabled",
-      type: boolean(),
-      default: true,
-      description:
-         "Read #(materialize) and #(rollup), and build and serve their tables (materialization v2). On by default; to be removed one release after that default ships.",
-      notes: "Materialization v2, on by default. On, a source annotated `#(materialize)` gets a generated build source, a query-shaped `#@ persist` over the source in a companion model the package never shows, and the build plan builds it under the author's source name: the plan, a name-scoped run (`sourceNames` takes the author's name), the manifest, warnings and the path report never name the generated source. A measure annotated `#(rollup)` is planned as a rollup at its grain, built, and served by the rollup leg, and `#@ persist` on a view is planned and served by the persisted-view leg. A built source is served from its **served copy**: the author's own files, held in memory, with the source re-rooted on its stored table and each computed dimension read as the stored column of its own name (its `#(doc)` and other annotations kept on the field), so extensions, views, joins and importing files are the author's text unchanged; a query the served copy cannot answer answers live. A database `#(materialize)` source is served this way with this switch alone; a `storage=` one also needs `PERSIST_STORAGE_MODE=on`. A served copy that does not compile is a `served-copy-not-served` package warning. A reader that opts out with `#@ -persist` (Malloy core's opt-out, still supported) recomputes live, and the served copy declines it. On, a measure that declares v1's `#@ preaggregate` gets a `deprecated-preaggregate-annotation` warning naming its v2 spelling, `#(rollup)` ([materialization-migration.md](materialization-migration.md)); it still works as before. Set `false` to opt out: `#(materialize)` and `#(rollup)` are then ignored, and the build plan is what it was without materialization v2. Treat the setting as one-way: once an environment runs with it on, leave it on rather than switching it off and back on, as development and staging deployments do. Read at startup. To be removed one release after this default ships, together with the off position.",
-      aliases: { env: ["PUBLISHER_MATERIALIZE"] },
-   }),
-   setting({
       key: "materialize.gatedSources",
       type: boolean(),
       default: false,

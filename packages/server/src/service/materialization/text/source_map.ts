@@ -23,6 +23,7 @@
 
 import { isSourceDef, type ModelDef, type SourceDef } from "@malloydata/malloy";
 import { embeddedStructs } from "../../governance/ir/sql_embeds";
+import { splitSourceID } from "../domain/table_plans";
 import {
    fieldJoinUsage,
    filterJoinReads,
@@ -618,6 +619,31 @@ export function reachPersisted(
    isPersisted: (sourceName: string, sourceID: string) => boolean,
 ): ReachedSources {
    const persisted = new Map<string, { name: string; sourceID: string }>();
+   const chain = SourceMap.of({ contents: ctx.contents });
+   /**
+    * The persisted source `sourceID` is a chain over, through `extend` and
+    * renames only (never a query-shaped hop), when it is not one itself.
+    */
+   const chainedOver = (
+      sourceID: string,
+   ): { name: string; sourceID: string } | undefined => {
+      let at: string | undefined = chain.node(sourceID)?.base?.sourceID;
+      let hop: string | undefined = chain.node(sourceID)?.base?.hop;
+      for (
+         let hops = 0;
+         at !== undefined && hop !== "query" && hops < 64;
+         hops++
+      ) {
+         const name =
+            ctx.sourceNameById.get(at) ?? splitSourceID(at)?.name ?? at;
+         if (isPersisted(name, at)) return { name, sourceID: at };
+         const next: { hop: string; sourceID: string | undefined } | undefined =
+            chain.node(at)?.base;
+         hop = next?.hop;
+         at = next?.sourceID;
+      }
+      return undefined;
+   };
    const rawLeaves = new Set<string>();
    const rawVia = new Set<string>();
    const visited = new Set<string>();
@@ -632,7 +658,8 @@ export function reachPersisted(
    };
    // A `sourceID` is `name@<model URL>`; only the name may appear in a reason,
    // since the URL is the server's file path.
-   const nameOf = (sourceID: string): string => sourceID.split("@")[0];
+   const nameOf = (sourceID: string): string =>
+      splitSourceID(sourceID)?.name ?? sourceID;
    // A reference is a sourceID, an embedded definition, or nothing usable.
    const follow = (ref: unknown, via: string): void => {
       if (typeof ref === "string") {
@@ -712,6 +739,21 @@ export function reachPersisted(
          // Its table is its base's; only what it adds is computed over it.
          if (typeof def.extends === "string") {
             followJoins(ownJoins(def), sourceName);
+         }
+         return;
+      }
+      // A source with no table of its own that only extends or renames a
+      // persisted one (an extension that inherits its `#@ persist`, a
+      // rename) is a chain over that source's table: the walk stops there,
+      // at that source, and what the extension adds is still computed.
+      const behind =
+         !root && typeof sourceID === "string"
+            ? chainedOver(sourceID)
+            : undefined;
+      if (behind !== undefined) {
+         persisted.set(behind.sourceID, behind);
+         if (typeof def.extends === "string") {
+            followJoins(ownJoins(def), label);
          }
          return;
       }

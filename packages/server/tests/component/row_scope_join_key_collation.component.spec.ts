@@ -217,7 +217,6 @@ for (const c of CASES) {
          beforeAll(async () => {
             const { restore } = installSettings({
                env: {
-                  PUBLISHER_MATERIALIZE: "true",
                   PERSIST_STORAGE_MODE: "off",
                },
             });

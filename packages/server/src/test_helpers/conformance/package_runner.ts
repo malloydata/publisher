@@ -203,19 +203,16 @@ export interface Answer {
 export type Outcome = { answer: Answer } | { error: string };
 
 /**
- * The switches a served run is taken under: `off` (`PUBLISHER_MATERIALIZE`
- * set `false`) and `on` or `cutover` (`PUBLISHER_MATERIALIZE` on, the shipped
- * default). Since the v1 cutover's retirement every one serves through the served
- * copy, the rollup and view legs, or live; `cutover` is kept as a name for
- * the column the fixture declares its expectations under.
+ * The columns a fixture declares its expectations under. Materialization v2
+ * has no off position, so every one is served the same way: through the
+ * served copy, the rollup and view legs, or live.
  */
 export type Switch = "off" | "on" | "cutover";
 
-function settingsFor(materialize: Switch, env: Record<string, string> = {}) {
+function settingsFor(env: Record<string, string> = {}) {
    return {
       env: {
          PERSIST_STORAGE_MODE: "on",
-         PUBLISHER_MATERIALIZE: materialize === "off" ? "false" : "true",
          ...env,
       },
    };
@@ -228,11 +225,11 @@ function settingsFor(materialize: Switch, env: Record<string, string> = {}) {
  * `cutover` is rebound first ({@link LoadedFixture.rebind}).
  */
 export function withSwitch(
-   materialize: Switch,
+   _materialize: Switch,
    /** Settings of the fixture's own, over the switch's. */
    env: Record<string, string> = {},
 ): () => void {
-   return installSettings(settingsFor(materialize, env)).restore;
+   return installSettings(settingsFor(env)).restore;
 }
 
 /**

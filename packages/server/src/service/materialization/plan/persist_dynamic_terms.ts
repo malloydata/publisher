@@ -48,6 +48,7 @@ import {
    type RollingWindow,
    type TermUse,
 } from "../domain/read_time_terms";
+import { splitSourceID } from "../domain/table_plans";
 
 /**
  * Why a read-time position of a given is refused. A given the stored relation
@@ -787,7 +788,7 @@ function joinedSourceRefusal(
             `that`,
       );
    }
-   const source = sourceID.split("@")[0] || sourceID;
+   const source = splitSourceID(sourceID)?.name || sourceID;
    if (!declaresStorage(f.annotations)) {
       return refuse(
          `and '${source}' is not materialized into a storage destination, so ` +

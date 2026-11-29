@@ -252,7 +252,6 @@ for (const tier of tiers) {
          restore = installSettings({
             env: {
                PERSIST_STORAGE_MODE: "off",
-               PUBLISHER_MATERIALIZE: "true",
                PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
             },
          }).restore;
@@ -396,7 +395,6 @@ source: gated is orders_raw extend {
       const restore = installSettings({
          env: {
             PERSIST_STORAGE_MODE: "off",
-            PUBLISHER_MATERIALIZE: "true",
             PUBLISHER_MATERIALIZE_GATED_SOURCES: gatedSources,
          },
       }).restore;
@@ -494,7 +492,7 @@ source: gated is orders_raw extend {
 
    it("binds a v1 database #@ persist on the served copy, which answers it (the v1 cutover, G1)", async () => {
       const restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "off", PUBLISHER_MATERIALIZE: "true" },
+         env: { PERSIST_STORAGE_MODE: "off" },
       }).restore;
       await freshLoadPool();
       const loader = await loadFixture({
@@ -542,7 +540,6 @@ describe("a storage= table while the storage tier does not serve", () => {
       restore = installSettings({
          env: {
             PERSIST_STORAGE_MODE: "write-only",
-            PUBLISHER_MATERIALIZE: "true",
          },
       }).restore;
       fixture = await buildScenario({

@@ -27,7 +27,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "pv_base@<pkg>/m.malloy": "materialize"
     },
