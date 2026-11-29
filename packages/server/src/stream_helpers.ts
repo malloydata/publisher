@@ -41,14 +41,6 @@ export interface StreamBudget {
    maxBytes: number;
 }
 
-/**
- * Drain `runSQLStream` into a `MalloyQueryData`, aborting the driver the
- * moment either cap is breached and throwing `PayloadTooLargeError`.
- *
- * The row cap uses the `cap + 1` sentinel: the controller has clamped
- * `rowLimit` to `cap + 1`, so receiving that many rows means overflow, the
- * same detection the non-streaming path uses.
- */
 /** A row the driver yielded as `undefined`: it returned rows it cannot read. */
 export class UnreadableRowError extends Error {
    constructor() {
@@ -57,6 +49,14 @@ export class UnreadableRowError extends Error {
    }
 }
 
+/**
+ * Drain `runSQLStream` into a `MalloyQueryData`, aborting the driver the
+ * moment either cap is breached and throwing `PayloadTooLargeError`.
+ *
+ * The row cap uses the `cap + 1` sentinel: the controller has clamped
+ * `rowLimit` to `cap + 1`, so receiving that many rows means overflow, the
+ * same detection the non-streaming path uses.
+ */
 export async function streamSqlWithBudget(
    connection: StreamingConnection,
    sql: string,
