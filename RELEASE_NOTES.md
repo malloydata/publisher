@@ -21,6 +21,10 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — `--check` annotations name files with `/` on Windows
+
+**[server] On a Windows runner, `--check`'s GitHub annotations (`::error file=…`) now write the file with `/` separators**, so they attach to the file in the pull request; the human-readable problem lines keep the native `\`.
+
 ## [Unreleased] — a source the served copy leaves for no named reason is counted and logged as a defect
 
 **[observability] `publisher_materialization_not_rerooted_total{tier}` and one WARN log per source.** A bound materialized source whose serve verdict lists a model with the reason `not_rerooted` is held by that model's served copy, which neither re-roots it on its table nor names why, so its queries are answered live. Every case an author can fix has a reason of its own, so this one is a Publisher defect. It is now counted, by `tier`, and logged once at WARN with `environmentName`, `packageName`, `sourceName`, the models that leave it and `reason: "not_rerooted"`. Both fire once per source per compile of a served copy that leaves it, not on each `/status` poll or query that reads the verdicts, and never for a source a bind's commit has bound but its served copy has not compiled over yet: the verdicts judge the tables queries read until the commit swaps them in. **What to do:** nothing unless it fires; then report it, with the log line. The conformance suite now asserts that every bound materialized source it binds serves or names its reason.

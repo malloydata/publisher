@@ -271,6 +271,23 @@ describe("GitHub Actions annotations", () => {
          }),
       ).toBe("::warning file=a%2Cb%3Ac.malloy::100%25 wrong");
    });
+
+   it("name the file with / separators on Windows; the line keeps \\", () => {
+      const finding: CheckFinding = {
+         severity: "error",
+         file: "pkgs\\p\\orders.malloy",
+         line: 2,
+         message: "bad",
+      };
+      expect(githubAnnotation(finding, "\\")).toBe(
+         "::error file=pkgs/p/orders.malloy,line=2::bad",
+      );
+      expect(formatFinding(finding)).toStartWith("pkgs\\p\\orders.malloy:2:");
+      // On POSIX a backslash is part of a file name, so it stays.
+      expect(githubAnnotation(finding, "/")).toBe(
+         "::error file=pkgs\\p\\orders.malloy,line=2::bad",
+      );
+   });
 });
 
 describe("check finding lines", () => {
