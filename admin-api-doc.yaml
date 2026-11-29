@@ -339,21 +339,11 @@ paths:
       summary: Create or replace a table from a source
       description: |
         The schema may not be the one a storage destination builds into
-        (`409 SCHEMA_IS_DESTINATION`, below); a copy's source may be in it.
+        (`409 SCHEMA_IS_DESTINATION`, below).
 
         Writes the table from `source`: one CSV, Parquet, Excel or JSON object
-        under the catalog's data path, the only location the session can read;
-        or a table of a catalog in the same catalog database (a migration's
-        copy: from another catalog, attached read-only as its own owner, or
-        from within this one). A missing source catalog, schema or table is
-        `404 SOURCE_NOT_FOUND`; a source catalog owned by a role the configured
-        role cannot act as is `409 CATALOG_OWNER_UNSUPPORTED`; and a copy from an
-        encrypted catalog into an unencrypted one is refused (`400
-        INVALID_REQUEST`), since it would write the rows unencrypted. A copy
-        keeps the source table's partition spec and writes its rows in
-        partition order; a partitioned table copied onto itself is refused
-        (`400 INVALID_REQUEST`). Either way
-        the bytes are rewritten as the catalog's own Parquet, never registered
+        under the catalog's data path, the only location the session can read.
+        The bytes are rewritten as the catalog's own Parquet, never registered
         in place and never left as rows in the catalog database, so an
         encrypted catalog stays encrypted. One DuckLake transaction:
         a reader sees the old table or the new one. A file the reader refuses
@@ -406,7 +396,7 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: |
-            A copy's source catalog is owned by a role the configured role cannot act as (`CATALOG_OWNER_UNSUPPORTED`), or the schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`)
+            The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`)
           content:
             application/json:
               schema:
@@ -424,7 +414,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "503":
-          description: No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or this server is already running a load or copy (`LOAD_BUSY`); the write was refused, not queued, so retry
+          description: No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or this server is already running a load or table write (`LOAD_BUSY`); the write was refused, not queued, so retry
           content:
             application/json:
               schema:
@@ -522,7 +512,7 @@ paths:
 
         One table loads at a time, across every replica of this server (a
         Postgres advisory lock in the catalog database), and one load runs at a
-        time on this server (the same slot a table PUT's load or copy takes). A
+        time on this server (the same slot a table PUT takes). A
         load that finds either busy is refused with `503 LOAD_BUSY` and nothing
         written, never queued: retry it. A load whose lock is lost before it
         commits rolls back and answers the same. A load first ends any
@@ -943,7 +933,7 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     NotFound:
-      description: No such catalog (`CATALOG_NOT_FOUND`), schema (`SCHEMA_NOT_FOUND`) or table (`TABLE_NOT_FOUND`), no such source for a table write (`SOURCE_NOT_FOUND`), or no such load (`LOAD_NOT_FOUND`)
+      description: No such catalog (`CATALOG_NOT_FOUND`), schema (`SCHEMA_NOT_FOUND`) or table (`TABLE_NOT_FOUND`), or no such load (`LOAD_NOT_FOUND`)
       content:
         application/json:
           schema:
@@ -1122,9 +1112,7 @@ components:
       required: [source]
       properties:
         source:
-          oneOf:
-            - $ref: "#/components/schemas/ObjectSource"
-            - $ref: "#/components/schemas/CatalogTableSource"
+          $ref: "#/components/schemas/ObjectSource"
 
     ObjectSource:
       type: object
@@ -1150,24 +1138,6 @@ components:
               type: integer
               minimum: 0
           additionalProperties: false
-      additionalProperties: false
-
-    CatalogTableSource:
-      type: object
-      required: [catalog, schema, table]
-      description: |
-        A table of a catalog in the same catalog database: the target catalog
-        itself, or another one the configured role can act as the owner of.
-        Added for one migration, moving an orchestrator's tables out of its
-        legacy per-organization catalogs into per-database ones without
-        rebuilding them; it can be removed once those legacy catalogs are dropped.
-      properties:
-        catalog:
-          $ref: "#/components/schemas/Identifier"
-        schema:
-          $ref: "#/components/schemas/Identifier"
-        table:
-          $ref: "#/components/schemas/Identifier"
       additionalProperties: false
 
     LoadRequest:
@@ -1397,7 +1367,7 @@ components:
             Machine-readable: CATALOG_NOT_FOUND, CATALOG_EXISTS,
             CATALOG_DATABASE_NOT_CONFIGURED, CATALOG_OWNER_UNSUPPORTED,
             CATALOG_SETTING_UNREADABLE, SCHEMA_NOT_FOUND, TABLE_NOT_FOUND,
-            SOURCE_NOT_FOUND, TABLE_EXISTS, OBJECT_OUTSIDE_DATA_PATH,
+            TABLE_EXISTS, OBJECT_OUTSIDE_DATA_PATH,
             INVALID_REQUEST, SCHEMA_EXISTS, SCHEMA_RESERVED,
             SCHEMA_IS_DESTINATION, LOAD_BUSY,
             LOAD_CONFLICT, LOAD_COLUMN_MISMATCH, LOAD_DELETE_LIMIT_EXCEEDED,
@@ -1418,8 +1388,7 @@ components:
             sets none) that a storage destination of an environment on this
             server builds into in this catalog, which Publisher builds; the
             message names the environment and the destination, and tables you
-            write belong in another schema. A table DELETE there is allowed, and
-            a copy may read its source from it. A connection's
+            write belong in another schema. A table DELETE there is allowed. A connection's
             `destinationSchema` is not a destination's. The check reads the
             environments the server has loaded, so an admin-only listener, with
             no environments, a server still loading its environments, and an

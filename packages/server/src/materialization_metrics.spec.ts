@@ -48,13 +48,12 @@ import {
    recordDropTables,
    recordEligibilityRefused,
    recordMaterializationRun,
-   recordStoredTypeFallback,
+   recordBuildColumnsLeftOut,
    recordManifestBind,
    recordSourceBound,
    recordServedCopyOutcome,
    recordSourceDeclined,
    ROUTE_LEGS,
-   routeLegOf,
    ROUTE_OUTCOMES,
    ROUTE_REASONS,
    BIND_SCOPES,
@@ -387,10 +386,10 @@ describe("materialization_metrics", () => {
       ).toBe(1);
    });
 
-   it("counts eligibility refusals and type fallbacks", async () => {
+   it("counts eligibility refusals and columns a build left out", async () => {
       recordEligibilityRefused("given");
       recordEligibilityRefused("free_parameter");
-      recordStoredTypeFallback("array");
+      recordBuildColumnsLeftOut("array");
 
       expect(
          await harness.collectCounter(
@@ -400,7 +399,7 @@ describe("materialization_metrics", () => {
       ).toBe(1);
       expect(
          await harness.collectCounter(
-            "publisher_storage_serve_shape_type_fallback_total",
+            "publisher_storage_build_columns_left_out_total",
             { kind: "array" },
          ),
       ).toBe(1);
@@ -473,13 +472,13 @@ const EMISSIONS: Record<string, () => void> = {
       recordAttributionSkipped("tag_failed"),
    publisher_materialization_eligibility_refused_total: () =>
       recordEligibilityRefused("authorize"),
-   publisher_storage_serve_shape_type_fallback_total: () =>
-      recordStoredTypeFallback("unrecognized"),
+   publisher_storage_build_columns_left_out_total: () =>
+      recordBuildColumnsLeftOut("unrecognized"),
    publisher_storage_column_type_mismatch_total: () =>
       recordStoredColumnTypeMismatch("serve", "number"),
    publisher_storage_chained_build_total: () =>
       recordChainedStorageBuild("parent_reuse"),
-   publisher_materialization_upstream_recompute_total: () =>
+   publisher_materialization_upstream_read_unchecked_total: () =>
       recordUpstreamReadUnchecked("chained"),
 };
 
@@ -540,11 +539,11 @@ describe("every materialization instrument", () => {
    });
 
    it("times a route by the leg that answered", async () => {
-      recordQueryRouteDuration(4, "materialized");
-      recordQueryRouteDuration(6, "materialized");
+      recordQueryRouteDuration(4, "served");
+      recordQueryRouteDuration(6, "served");
       expect(
          await harness.collectHistogram("publisher_query_route_duration_ms", {
-            leg: "materialized",
+            leg: "served",
          }),
       ).toMatchObject({ count: 2, sum: 10 });
    });
@@ -558,7 +557,7 @@ describe("the routing and bind label vocabularies", () => {
          "view",
          "query",
          "rollup",
-         "materialized",
+         "served",
          "live",
       ]);
       expect([...ROUTE_OUTCOMES]).toEqual(["used", "skipped", "fallback"]);
@@ -577,16 +576,7 @@ describe("the routing and bind label vocabularies", () => {
          "COMPARISON_SEMANTICS",
          "STALE",
          "READ_FAILED",
-         "WARNED",
-         "CONTRACT",
-         "RUN_FAILED",
       ]);
-   });
-
-   it("names the served copy's leg `materialized`, as the path report names its answer", () => {
-      expect(routeLegOf("served")).toBe("materialized");
-      expect(routeLegOf("rollup")).toBe("rollup");
-      expect(routeLegOf("live")).toBe("live");
    });
 
    it("names exactly the bind counter's scopes, outcomes and reasons", () => {

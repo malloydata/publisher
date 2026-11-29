@@ -130,12 +130,11 @@ async function route(
 
 /** The route metric's reason label for `kind`'s one skipped candidate. */
 async function metricReason(kind: LegKind): Promise<string | undefined> {
-   const leg = kind === "served" ? "materialized" : kind;
    const points = await harness.collectAttributes(
       "publisher_query_route_total",
    );
    const skipped = points.filter(
-      (p) => p.leg === leg && p.outcome === "skipped",
+      (p) => p.leg === kind && p.outcome === "skipped",
    );
    expect(skipped).toHaveLength(1);
    return skipped[0].reason as string | undefined;

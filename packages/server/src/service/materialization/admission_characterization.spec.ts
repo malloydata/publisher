@@ -4,7 +4,7 @@
 /**
  * Characterization of read admission: whether a routed answer that read
  * stored tables is used, or declined and answered live, and why, for each
- * leg x table read x gate shape x switch. It drives the router's own
+ * leg x table read x gate shape. It drives the router's own
  * candidates (`variantsOf` and `routeQuery`) over a real author compile, so
  * every rule an answer passes today is in it at once: the gate policy
  * (`domain/gate_policy.ts`, through `domain/admission.ts`), the bind's
@@ -398,8 +398,7 @@ async function routed(args: {
 }
 
 /**
- * Run `fn` with the default settings, restoring them after. A deployment
- * runs with gated sources off; a pure rule is handed the switch directly.
+ * Run `fn` with the default settings, restoring them after.
  */
 async function withDefaults<T>(fn: () => Promise<T>): Promise<T> {
    const { restore } = installSettings({});
@@ -411,39 +410,20 @@ async function withDefaults<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 // ---------------------------------------------------------------------------
-// The table: leg x table read, per gate shape and switch.
+// The table: leg x table read, per gate shape.
 // ---------------------------------------------------------------------------
 
 // "gated sources off" is the gate policy's G3 row (gate_policy.ts): past a
 // gate, only a database table, or a `storage=` table kept past its own gate
-// or holding only ungated rows, keeps the gates.
-const SWITCHES = [
-   ["gated sources off", false],
-   ["gated sources on", true],
-] as const;
+// or holding only ungated rows, keeps the gates. It is the one position the
+// policy has, since its switches were removed; the label is kept so the
+// recorded rows stay byte-identical.
+const SWITCHES = [["gated sources off"]] as const;
 
 /** shape -> switch -> "leg, table read" -> outcome. */
 const ADMISSION: Record<string, Record<string, Record<string, string>>> = {
    "no gate": {
       "gated sources off": {
-         "served, database": "used",
-         "served, storage": "used",
-         "served, storage, kept past its own gate": "used",
-         "served, storage, holding only ungated rows": "used",
-         "rollup, database": "used",
-         "rollup, storage": "used",
-         "rollup, storage, kept past its own gate": "used",
-         "rollup, storage, holding only ungated rows": "used",
-         "view, database": "used",
-         "view, storage": "used",
-         "view, storage, kept past its own gate": "used",
-         "view, storage, holding only ungated rows": "used",
-         "query, database": "used",
-         "query, storage": "used",
-         "query, storage, kept past its own gate": "used",
-         "query, storage, holding only ungated rows": "used",
-      },
-      "gated sources on": {
          "served, database": "used",
          "served, storage": "used",
          "served, storage, kept past its own gate": "used",
@@ -484,48 +464,9 @@ const ADMISSION: Record<string, Record<string, Record<string, string>>> = {
          "query, storage, kept past its own gate": "used",
          "query, storage, holding only ungated rows": "used",
       },
-      "gated sources on": {
-         "served, database": "used",
-         "served, storage":
-            "skipped does_not_answer (served_copy_row_scope_inexact)",
-         "served, storage, kept past its own gate":
-            "skipped does_not_answer (served_copy_row_scope_inexact)",
-         "served, storage, holding only ungated rows":
-            "skipped does_not_answer (served_copy_row_scope_inexact)",
-         "rollup, database": "used",
-         "rollup, storage": "used",
-         "rollup, storage, kept past its own gate": "used",
-         "rollup, storage, holding only ungated rows": "used",
-         "view, database": "used",
-         "view, storage": "used",
-         "view, storage, kept past its own gate": "used",
-         "view, storage, holding only ungated rows": "used",
-         "query, database": "used",
-         "query, storage": "used",
-         "query, storage, kept past its own gate": "used",
-         "query, storage, holding only ungated rows": "used",
-      },
    },
    "no gate, a where: ordering a string": {
       "gated sources off": {
-         "served, database": "used",
-         "served, storage": "used",
-         "served, storage, kept past its own gate": "used",
-         "served, storage, holding only ungated rows": "used",
-         "rollup, database": "used",
-         "rollup, storage": "used",
-         "rollup, storage, kept past its own gate": "used",
-         "rollup, storage, holding only ungated rows": "used",
-         "view, database": "used",
-         "view, storage": "used",
-         "view, storage, kept past its own gate": "used",
-         "view, storage, holding only ungated rows": "used",
-         "query, database": "used",
-         "query, storage": "used",
-         "query, storage, kept past its own gate": "used",
-         "query, storage, holding only ungated rows": "used",
-      },
-      "gated sources on": {
          "served, database": "used",
          "served, storage": "used",
          "served, storage, kept past its own gate": "used",
@@ -563,24 +504,6 @@ const ADMISSION: Record<string, Record<string, Record<string, string>>> = {
          "query, storage, kept past its own gate": "skipped row_level_gate",
          "query, storage, holding only ungated rows": "skipped row_level_gate",
       },
-      "gated sources on": {
-         "served, database": "used, past the gate",
-         "served, storage": "used, past the gate",
-         "served, storage, kept past its own gate": "used, past the gate",
-         "served, storage, holding only ungated rows": "used, past the gate",
-         "rollup, database": "used, past the gate",
-         "rollup, storage": "used, past the gate",
-         "rollup, storage, kept past its own gate": "used, past the gate",
-         "rollup, storage, holding only ungated rows": "used, past the gate",
-         "view, database": "used, past the gate",
-         "view, storage": "used, past the gate",
-         "view, storage, kept past its own gate": "used, past the gate",
-         "view, storage, holding only ungated rows": "used, past the gate",
-         "query, database": "skipped row_level_gate",
-         "query, storage": "skipped row_level_gate",
-         "query, storage, kept past its own gate": "skipped row_level_gate",
-         "query, storage, holding only ungated rows": "skipped row_level_gate",
-      },
    },
    "row filter, string equality": {
       "gated sources off": {
@@ -596,24 +519,6 @@ const ADMISSION: Record<string, Record<string, Record<string, string>>> = {
          "view, storage": "skipped row_level_gate",
          "view, storage, kept past its own gate": "skipped row_level_gate",
          "view, storage, holding only ungated rows": "skipped row_level_gate",
-         "query, database": "skipped row_level_gate",
-         "query, storage": "skipped row_level_gate",
-         "query, storage, kept past its own gate": "skipped row_level_gate",
-         "query, storage, holding only ungated rows": "skipped row_level_gate",
-      },
-      "gated sources on": {
-         "served, database": "used, past the gate",
-         "served, storage": "used, past the gate",
-         "served, storage, kept past its own gate": "used, past the gate",
-         "served, storage, holding only ungated rows": "used, past the gate",
-         "rollup, database": "used, past the gate",
-         "rollup, storage": "used, past the gate",
-         "rollup, storage, kept past its own gate": "used, past the gate",
-         "rollup, storage, holding only ungated rows": "used, past the gate",
-         "view, database": "used, past the gate",
-         "view, storage": "used, past the gate",
-         "view, storage, kept past its own gate": "used, past the gate",
-         "view, storage, holding only ungated rows": "used, past the gate",
          "query, database": "skipped row_level_gate",
          "query, storage": "skipped row_level_gate",
          "query, storage, kept past its own gate": "skipped row_level_gate",
@@ -639,24 +544,6 @@ const ADMISSION: Record<string, Record<string, Record<string, string>>> = {
          "query, storage, kept past its own gate": "skipped row_level_gate",
          "query, storage, holding only ungated rows": "skipped row_level_gate",
       },
-      "gated sources on": {
-         "served, database": "used, past the gate",
-         "served, storage": "used, past the gate",
-         "served, storage, kept past its own gate": "used, past the gate",
-         "served, storage, holding only ungated rows": "used, past the gate",
-         "rollup, database": "used, past the gate",
-         "rollup, storage": "used, past the gate",
-         "rollup, storage, kept past its own gate": "used, past the gate",
-         "rollup, storage, holding only ungated rows": "used, past the gate",
-         "view, database": "used, past the gate",
-         "view, storage": "used, past the gate",
-         "view, storage, kept past its own gate": "used, past the gate",
-         "view, storage, holding only ungated rows": "used, past the gate",
-         "query, database": "skipped row_level_gate",
-         "query, storage": "skipped row_level_gate",
-         "query, storage, kept past its own gate": "skipped row_level_gate",
-         "query, storage, holding only ungated rows": "skipped row_level_gate",
-      },
    },
    "row filter, boolean over a string": {
       "gated sources off": {
@@ -672,24 +559,6 @@ const ADMISSION: Record<string, Record<string, Record<string, string>>> = {
          "view, storage": "skipped row_level_gate",
          "view, storage, kept past its own gate": "skipped row_level_gate",
          "view, storage, holding only ungated rows": "skipped row_level_gate",
-         "query, database": "skipped row_level_gate",
-         "query, storage": "skipped row_level_gate",
-         "query, storage, kept past its own gate": "skipped row_level_gate",
-         "query, storage, holding only ungated rows": "skipped row_level_gate",
-      },
-      "gated sources on": {
-         "served, database": "used, past the gate",
-         "served, storage": "used, past the gate",
-         "served, storage, kept past its own gate": "used, past the gate",
-         "served, storage, holding only ungated rows": "used, past the gate",
-         "rollup, database": "used, past the gate",
-         "rollup, storage": "used, past the gate",
-         "rollup, storage, kept past its own gate": "used, past the gate",
-         "rollup, storage, holding only ungated rows": "used, past the gate",
-         "view, database": "used, past the gate",
-         "view, storage": "used, past the gate",
-         "view, storage, kept past its own gate": "used, past the gate",
-         "view, storage, holding only ungated rows": "used, past the gate",
          "query, database": "skipped row_level_gate",
          "query, storage": "skipped row_level_gate",
          "query, storage, kept past its own gate": "skipped row_level_gate",
@@ -715,24 +584,6 @@ const ADMISSION: Record<string, Record<string, Record<string, string>>> = {
          "query, storage, kept past its own gate": "skipped row_level_gate",
          "query, storage, holding only ungated rows": "skipped row_level_gate",
       },
-      "gated sources on": {
-         "served, database": "used, past the gate",
-         "served, storage": "used, past the gate",
-         "served, storage, kept past its own gate": "used, past the gate",
-         "served, storage, holding only ungated rows": "used, past the gate",
-         "rollup, database": "used, past the gate",
-         "rollup, storage": "used, past the gate",
-         "rollup, storage, kept past its own gate": "used, past the gate",
-         "rollup, storage, holding only ungated rows": "used, past the gate",
-         "view, database": "used, past the gate",
-         "view, storage": "used, past the gate",
-         "view, storage, kept past its own gate": "used, past the gate",
-         "view, storage, holding only ungated rows": "used, past the gate",
-         "query, database": "skipped row_level_gate",
-         "query, storage": "skipped row_level_gate",
-         "query, storage, kept past its own gate": "skipped row_level_gate",
-         "query, storage, holding only ungated rows": "skipped row_level_gate",
-      },
    },
    "row filter, float column": {
       "gated sources off": {
@@ -745,24 +596,6 @@ const ADMISSION: Record<string, Record<string, Record<string, string>>> = {
          "rollup, storage, kept past its own gate": "skipped row_level_gate",
          "rollup, storage, holding only ungated rows": "skipped row_level_gate",
          "view, database": "skipped row_level_gate",
-         "view, storage": "skipped row_level_gate",
-         "view, storage, kept past its own gate": "skipped row_level_gate",
-         "view, storage, holding only ungated rows": "skipped row_level_gate",
-         "query, database": "skipped row_level_gate",
-         "query, storage": "skipped row_level_gate",
-         "query, storage, kept past its own gate": "skipped row_level_gate",
-         "query, storage, holding only ungated rows": "skipped row_level_gate",
-      },
-      "gated sources on": {
-         "served, database": "used, past the gate",
-         "served, storage": "skipped row_level_gate",
-         "served, storage, kept past its own gate": "skipped row_level_gate",
-         "served, storage, holding only ungated rows": "skipped row_level_gate",
-         "rollup, database": "used, past the gate",
-         "rollup, storage": "skipped row_level_gate",
-         "rollup, storage, kept past its own gate": "skipped row_level_gate",
-         "rollup, storage, holding only ungated rows": "skipped row_level_gate",
-         "view, database": "used, past the gate",
          "view, storage": "skipped row_level_gate",
          "view, storage, kept past its own gate": "skipped row_level_gate",
          "view, storage, holding only ungated rows": "skipped row_level_gate",
@@ -791,24 +624,6 @@ const ADMISSION: Record<string, Record<string, Record<string, string>>> = {
          "query, storage, kept past its own gate": "skipped row_level_gate",
          "query, storage, holding only ungated rows": "skipped row_level_gate",
       },
-      "gated sources on": {
-         "served, database": "used, past the gate",
-         "served, storage": "skipped row_level_gate",
-         "served, storage, kept past its own gate": "skipped row_level_gate",
-         "served, storage, holding only ungated rows": "skipped row_level_gate",
-         "rollup, database": "used, past the gate",
-         "rollup, storage": "skipped row_level_gate",
-         "rollup, storage, kept past its own gate": "skipped row_level_gate",
-         "rollup, storage, holding only ungated rows": "skipped row_level_gate",
-         "view, database": "used, past the gate",
-         "view, storage": "skipped row_level_gate",
-         "view, storage, kept past its own gate": "skipped row_level_gate",
-         "view, storage, holding only ungated rows": "skipped row_level_gate",
-         "query, database": "skipped row_level_gate",
-         "query, storage": "skipped row_level_gate",
-         "query, storage, kept past its own gate": "skipped row_level_gate",
-         "query, storage, holding only ungated rows": "skipped row_level_gate",
-      },
    },
    "row filter on a composite": {
       "gated sources off": {
@@ -829,31 +644,12 @@ const ADMISSION: Record<string, Record<string, Record<string, string>>> = {
          "query, storage, kept past its own gate": "skipped row_level_gate",
          "query, storage, holding only ungated rows": "skipped row_level_gate",
       },
-      "gated sources on": {
-         "served, database": "skipped row_level_gate",
-         "served, storage": "skipped row_level_gate",
-         "served, storage, kept past its own gate": "skipped row_level_gate",
-         "served, storage, holding only ungated rows": "skipped row_level_gate",
-         "rollup, database": "skipped row_level_gate",
-         "rollup, storage": "skipped row_level_gate",
-         "rollup, storage, kept past its own gate": "skipped row_level_gate",
-         "rollup, storage, holding only ungated rows": "skipped row_level_gate",
-         "view, database": "skipped row_level_gate",
-         "view, storage": "skipped row_level_gate",
-         "view, storage, kept past its own gate": "skipped row_level_gate",
-         "view, storage, holding only ungated rows": "skipped row_level_gate",
-         "query, database": "skipped row_level_gate",
-         "query, storage": "skipped row_level_gate",
-         "query, storage, kept past its own gate": "skipped row_level_gate",
-         "query, storage, holding only ungated rows": "skipped row_level_gate",
-      },
    },
 };
 
-// The router reads the deployment's switch, which keeps gated sources off.
 describe("read admission at the router, per leg, table read and gate shape", () => {
    for (const shape of Object.keys(SHAPES) as Shape[]) {
-      for (const [switchLabel] of SWITCHES.filter(([, on]) => !on)) {
+      for (const [switchLabel] of SWITCHES) {
          it(`${shape}, ${switchLabel}`, async () => {
             const rows: Record<string, string> = {};
             await withDefaults(async () => {
@@ -1523,28 +1319,10 @@ const VERDICT: Record<string, Record<string, boolean>> = {
       "storage, holding only ungated rows, zoned gate column": false,
       "storage, holding only ungated rows, string gate column": true,
    },
-   "gated sources on": {
-      "database, number gate column": true,
-      "database, float gate column": true,
-      "database, zoned gate column": true,
-      "database, string gate column": true,
-      "storage, number gate column": true,
-      "storage, float gate column": false,
-      "storage, zoned gate column": false,
-      "storage, string gate column": true,
-      "storage, kept past its own gate, number gate column": true,
-      "storage, kept past its own gate, float gate column": false,
-      "storage, kept past its own gate, zoned gate column": false,
-      "storage, kept past its own gate, string gate column": true,
-      "storage, holding only ungated rows, number gate column": true,
-      "storage, holding only ungated rows, float gate column": false,
-      "storage, holding only ungated rows, zoned gate column": false,
-      "storage, holding only ungated rows, string gate column": true,
-   },
 };
 
 describe("the serve verdict's narrower question, for the same tables", () => {
-   for (const [switchLabel, gatedSources] of SWITCHES) {
+   for (const [switchLabel] of SWITCHES) {
       it(switchLabel, () => {
          const rows: Record<string, boolean> = {};
          for (const [read, [t]] of Object.entries(READS)) {
@@ -1554,23 +1332,18 @@ describe("the serve verdict's narrower question, for the same tables", () => {
                ["zoned gate column", ["TIMESTAMP WITH TIME ZONE"]],
                ["string gate column", ["VARCHAR"]],
             ] as const) {
-               rows[`${read}, ${columns}`] = keepsGatesWhenReadExact(
-                  "served",
-                  [
-                     {
-                        tier: t.tier,
-                        ownGateKept:
-                           t.tier === "storage" && t.ownGateKept === true,
-                        holdsOnlyUngatedRows:
-                           t.tier === "storage" &&
-                           t.holdsOnlyUngatedRows === true,
-                        ...(t.tier === "storage"
-                           ? { gateColumnTypes: [...types] }
-                           : {}),
-                     },
-                  ],
-                  { materialize: true, gatedSources },
-               );
+               rows[`${read}, ${columns}`] = keepsGatesWhenReadExact("served", [
+                  {
+                     tier: t.tier,
+                     ownGateKept:
+                        t.tier === "storage" && t.ownGateKept === true,
+                     holdsOnlyUngatedRows:
+                        t.tier === "storage" && t.holdsOnlyUngatedRows === true,
+                     ...(t.tier === "storage"
+                        ? { gateColumnTypes: [...types] }
+                        : {}),
+                  },
+               ]);
             }
          }
          if (DUMP) {
@@ -1689,15 +1462,11 @@ function admitted(args: {
    leg: Leg;
    shape: Shape;
    tables: Binding[];
-   gatedSources: boolean;
    authorCollation?: "binary" | "nocase";
    storedCollation?: "binary" | "nocase";
 }): string {
    const { tables, facts } = handFacts(args);
-   const verdict = admitRead(args.leg, tables, facts, {
-      materialize: true,
-      gatedSources: args.gatedSources,
-   });
+   const verdict = admitRead(args.leg, tables, facts);
    if (verdict.admit === "needs_probe") return "needs a probe";
    if (verdict.admit) {
       return verdict.pastEntryPointGate ? "used, past the gate" : "used";
@@ -1763,10 +1532,7 @@ function admittedOverMoves(args: {
          },
       },
    };
-   const verdict = admitRead(args.leg, tables, facts, {
-      materialize: true,
-      gatedSources: false,
-   });
+   const verdict = admitRead(args.leg, tables, facts);
    if (verdict.admit === "needs_probe") return "needs a probe";
    if (verdict.admit) {
       return verdict.pastEntryPointGate ? "used, past the gate" : "used";
@@ -1776,9 +1542,9 @@ function admittedOverMoves(args: {
 }
 
 describe("admitRead reproduces the router's admission", () => {
-   it("for every leg, table read, gate shape and switch", () => {
+   it("for every leg, table read and gate shape", () => {
       for (const shape of Object.keys(SHAPES) as Shape[]) {
-         for (const [switchLabel, gatedSources] of SWITCHES) {
+         for (const [switchLabel] of SWITCHES) {
             const rows: Record<string, string> = {};
             for (const leg of LEGS) {
                for (const [read, tables] of Object.entries(READS)) {
@@ -1786,7 +1552,6 @@ describe("admitRead reproduces the router's admission", () => {
                      leg,
                      shape,
                      tables,
-                     gatedSources,
                   });
                }
             }
@@ -1814,7 +1579,6 @@ describe("admitRead reproduces the router's admission", () => {
                   leg: "served",
                   shape: shape as Shape,
                   tables: READS[read],
-                  gatedSources: false,
                   ...collations,
                });
             }
@@ -1857,7 +1621,7 @@ describe("the admission shell gathers the facts admitRead is held to", () => {
       sourceRefusal: async () => undefined,
       storedRefusal: async () => undefined,
    };
-   for (const [switchLabel, gatedSources] of SWITCHES) {
+   for (const [switchLabel] of SWITCHES) {
       it(switchLabel, async () => {
          await withDefaults(async () => {
             for (const shape of Object.keys(SHAPES) as Shape[]) {
@@ -1887,7 +1651,6 @@ describe("the admission shell gathers the facts admitRead is held to", () => {
                      const answer = await made.attempt(query, pinned);
                      const gathered = await new ReadAdmission(
                         query,
-                        { materialize: true, gatedSources },
                         pinned.snapshot,
                         probeAll,
                      ).decide(leg, answer, GATED(shape));
@@ -1918,10 +1681,7 @@ describe("the admission shell gathers the facts admitRead is held to", () => {
                            shape === "row filter on a composite",
                         ),
                      });
-                     const verdict = admitRead(leg, hand.tables, hand.facts, {
-                        materialize: true,
-                        gatedSources,
-                     });
+                     const verdict = admitRead(leg, hand.tables, hand.facts);
                      expect({
                         row,
                         verdict: gathered.verdict as unknown,

@@ -905,10 +905,9 @@ describe("a table PUT that outgrows its write session", () => {
       });
       const internals = target as unknown as Record<string, unknown>;
       const spies = [
-         spyOn(internals, "withCatalogDatabase" as never).mockResolvedValue({
-            owner: "o",
-            sourceOwner: undefined,
-         } as never),
+         spyOn(internals, "withCatalogDatabase" as never).mockResolvedValue(
+            "o" as never,
+         ),
          spyOn(internals, "listTables" as never).mockResolvedValue([] as never),
          spyOn(tableLoad, "loadStorageTable").mockRejectedValue(failure),
       ];

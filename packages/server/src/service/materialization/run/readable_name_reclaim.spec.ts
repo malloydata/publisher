@@ -111,7 +111,6 @@ async function reclaim(
          entries,
          _ref,
          _conn,
-         _views,
          skipped,
       ) => {
          occasions.push(occasion);

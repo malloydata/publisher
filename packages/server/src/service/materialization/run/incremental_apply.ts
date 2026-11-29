@@ -26,7 +26,7 @@ import { errorCodeOf } from "../../../error_code";
 import type { IncrementalStepReason } from "../../../materialization_metrics";
 import type { IncrementalLedgerEntry } from "../../../storage/DatabaseInterface";
 import type { IncrementalStrategy, ManifestEntry } from "../domain/types";
-import { capabilitiesOf, dialectsWith } from "../domain/dialect";
+import { capabilitiesOf } from "../domain/dialect";
 import { errMessage } from "../../../utils";
 import { foldedTablePathParts, quoteIdentifier } from "../../quoting";
 import {
@@ -48,24 +48,6 @@ import {
    windowDeleteBefore,
    type RollingWindow,
 } from "../domain/read_time_terms";
-
-/**
- * The incremental refresh's dialect sets, from the dialect table
- * (`domain/dialect.ts`), for message text. The source and target sets differ
- * only for a `storage=` source, whose rows are computed by the SOURCE warehouse
- * and whose DML runs in the DESTINATION engine.
- *
- * Postgres, BigQuery and DuckDB take the range replace as one multi-statement
- * script. Snowflake's driver runs one statement per call, on a possibly
- * different pooled session each time, so it gets a Snowflake Scripting block
- * instead (see {@link deltaStatements}).
- */
-export const INCREMENTAL_SOURCE_RANGE_DIALECTS: ReadonlySet<string> =
-   dialectsWith("incrementalSourceRange");
-export const INCREMENTAL_TARGET_DML_DIALECTS: ReadonlySet<string> =
-   dialectsWith("incrementalTargetDml");
-export const MERGE_CAPABLE_DIALECTS: ReadonlySet<string> =
-   dialectsWith("merge");
 
 /**
  * A watermark boundary, held as CANONICAL SCALAR TEXT plus the watermark's Malloy
