@@ -51,6 +51,7 @@ import {
 import {
    validateConnectionSqlFields,
    validateDuckdbApiSurface,
+   validateReservedAttachNames,
 } from "../service/connection_config";
 import { managedSchemas } from "../service/connection_type";
 import {
@@ -142,6 +143,12 @@ function validateAdminAuthoredConnection(
 
    try {
       validateDuckdbApiSurface(connectionConfig);
+      // The path's name is the one stored, so it is the one checked: a body
+      // may omit its own.
+      validateReservedAttachNames({
+         ...connectionConfig,
+         name: connectionName,
+      });
    } catch (error) {
       throw new BadRequestError((error as Error).message);
    }
@@ -1764,6 +1771,7 @@ export class ConnectionController {
       // any ATTACH is tried.
       try {
          validateConnectionSqlFields(connectionConfig);
+         validateReservedAttachNames(connectionConfig);
       } catch (error) {
          throw new BadRequestError((error as Error).message);
       }

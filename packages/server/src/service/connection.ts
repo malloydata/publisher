@@ -61,8 +61,10 @@ import {
 import { logAxiosError, logger } from "../logger";
 import { redactConnectionSecretShapes, redactPgSecrets } from "../pg_helpers";
 import { assertSafePackageName } from "../path_safety";
+import { reservedCatalogNameRefusal } from "./reserved_catalog_names";
 import {
    assembleEnvironmentConnections,
+   attachesUnderItsName,
    EnvironmentConnectionMetadata,
    removeUndefined,
 } from "./connection_config";
@@ -535,6 +537,22 @@ async function attachDatabasesToDuckDB(
 
          for (const attachedDb of attachedDatabases) {
             const name = attachedDb.name || "";
+            const reserved = attachesUnderItsName(attachedDb.type)
+               ? reservedCatalogNameRefusal(
+                    name,
+                    `The attached database name on connection "${connectionName}"`,
+                 )
+               : undefined;
+            if (reserved !== undefined) {
+               // Never attached: under some of these names an ATTACH fails in
+               // a way that invalidates the whole instance. Skipped rather than
+               // failing the connection, because a config written before the
+               // API refused these names must keep loading: a `temp` or
+               // `memory` entry used to be skipped as already attached (it is
+               // DuckDB's own catalog), and its connection worked.
+               logger.error(`${reserved} It is not attached.`);
+               continue;
+            }
             const digest = attachmentDigest(attachedDb);
             try {
                const recorded = held.get(name);

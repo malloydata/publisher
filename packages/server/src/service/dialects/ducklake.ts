@@ -54,6 +54,7 @@ import {
 import { managedSchemas, normalizeReadableSchemas } from "../connection_type";
 import { managedCatalogMessage } from "../managed_catalog_scope";
 import { quoteIdentifier } from "../quoting";
+import { assertAttachableCatalogName } from "../reserved_catalog_names";
 import {
    METADATA_CATALOG_PREFIX,
    recordedCatalogSettings,
@@ -588,6 +589,10 @@ async function attachDuckLakeWithMode(
    ducklakeConfig: components["schemas"]["DucklakeConnection"],
    options: DestinationAttachMode,
 ): Promise<boolean> {
+   // OR REPLACE stays (a connection edit re-attaches on an instance already
+   // holding the alias), so a reserved alias is refused first: OR REPLACE on
+   // one fails with an error that invalidates the whole instance.
+   assertAttachableCatalogName(dbName);
    // Never implicitly auto-install, whatever the policy: the DuckLake stack is
    // installed explicitly below.
    await applyExtensionSessionSettings(connection, {

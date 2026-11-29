@@ -1,0 +1,113 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// A reserved catalog name never reaches an ATTACH. Config validation refuses
+// it first (connection_config.spec.ts); these cover the last check at the
+// attach sites, against a real DuckDB instance: the attach fails with the
+// refusal and the instance keeps answering.
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import type { components } from "../api";
+import { installSettings } from "../test_helpers/settings_env";
+import { attachDuckLakeReadOnly, attachDuckLakeReadWrite } from "./connection";
+import {
+   assertAttachableCatalogName,
+   isReservedDuckDBCatalogName,
+   RESERVED_DUCKDB_CATALOG_NAMES,
+} from "./reserved_catalog_names";
+
+let restoreSettings: () => void;
+beforeAll(() => {
+   restoreSettings = installSettings().restore;
+});
+afterAll(() => restoreSettings());
+
+const CASE_VARIANTS = RESERVED_DUCKDB_CATALOG_NAMES.flatMap((name) => [
+   name,
+   name.toUpperCase(),
+   name[0].toUpperCase() + name.slice(1),
+]);
+
+describe("isReservedDuckDBCatalogName", () => {
+   it.each(CASE_VARIANTS)("holds %p reserved", (name) => {
+      expect(isReservedDuckDBCatalogName(name)).toBe(true);
+      expect(() => assertAttachableCatalogName(name)).toThrow(
+         /DuckDB reserves/,
+      );
+   });
+
+   it.each(["lake", "maintenance", "temp_db", "systems", "memory2", ""])(
+      "leaves %p alone",
+      (name) => {
+         expect(isReservedDuckDBCatalogName(name)).toBe(false);
+         expect(() => assertAttachableCatalogName(name)).not.toThrow();
+      },
+   );
+});
+
+describe("the pinned DuckDB still keeps these names for itself", () => {
+   let conn: DuckDBConnection;
+   afterEach(async () => {
+      await conn?.close();
+   });
+
+   // If DuckDB stops reserving one of these, the set can shrink; if this
+   // fails, read its release notes before changing either side.
+   it.each(["main", "system", "temp"])(
+      "refuses a plain ATTACH as %p, and keeps answering",
+      async (name) => {
+         conn = new DuckDBConnection("reserved_canary", ":memory:");
+         await expect(
+            conn.runSQL(`ATTACH ':memory:' AS "${name}"`),
+         ).rejects.toThrow(/reserved name/);
+         const { rows } = await conn.runSQL("SELECT 42 AS answer");
+         expect(rows).toEqual([{ answer: 42 }]);
+      },
+   );
+
+   it("holds memory as the instance's own primary catalog", async () => {
+      conn = new DuckDBConnection("reserved_canary", ":memory:");
+      const { rows } = await conn.runSQL(
+         "SELECT database_name FROM duckdb_databases() ORDER BY 1",
+      );
+      expect(rows.map((r) => r.database_name)).toContain("memory");
+   });
+});
+
+describe("a DuckLake attach under a reserved name", () => {
+   type DucklakeConnection = components["schemas"]["DucklakeConnection"];
+   const config: DucklakeConnection = {
+      catalog: {
+         postgresConnection: {
+            host: "127.0.0.1",
+            port: 5432,
+            databaseName: "catalog",
+            userName: "u",
+            password: "p",
+         },
+      },
+      storage: { bucketUrl: "/tmp/lake" },
+   };
+   let conn: DuckDBConnection;
+   afterEach(async () => {
+      await conn?.close();
+   });
+
+   it.each(["System", "SYSTEM", "system", "memory", "Main", "temp"])(
+      "fails before anything runs as %p, and the instance keeps answering",
+      async (name) => {
+         conn = new DuckDBConnection("reserved_lake", ":memory:");
+         await conn.runSQL("CREATE TABLE kept AS SELECT 1 AS x");
+         for (const attach of [
+            attachDuckLakeReadOnly,
+            attachDuckLakeReadWrite,
+         ]) {
+            await expect(attach(conn, name, config)).rejects.toThrow(
+               /DuckDB reserves/,
+            );
+         }
+         const { rows } = await conn.runSQL("SELECT x FROM kept");
+         expect(rows).toEqual([{ x: 1 }]);
+      },
+   );
+});
