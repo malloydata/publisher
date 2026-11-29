@@ -68,7 +68,7 @@ interface ScheduleState {
  * Most packages one tick fires, a stampede guard: a burst of due packages
  * fires over several ticks, and a capped package fires on a later one.
  */
-export const MAX_FIRES_PER_TICK = 10;
+const MAX_FIRES_PER_TICK = 10;
 
 export class MaterializationScheduler {
    private timer: ReturnType<typeof setInterval> | null = null;
