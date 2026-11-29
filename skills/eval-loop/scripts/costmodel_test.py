@@ -95,7 +95,9 @@ class Budget(unittest.TestCase):
                "table_storage": "credible", "credible_usd_per_compute_hour": 2.4,
                "cache_hit_rate": {"dashboard": 0.2}}
         opts, _ = sim.options(rows, [t], obj, candidate=False)
-        names = {o["option"] for o in opts}
+        # An option that picks the same tables as another is one row, with
+        # its other names in `also`.
+        names = {n for o in opts for n in [o["option"], *(o.get("also") or [])]}
         self.assertTrue({"baseline", "fastest", "fastest-100", "fastest-110", "fastest-150",
                          "cheapest"} <= names)
         base = next(o for o in opts if o["option"] == "baseline")

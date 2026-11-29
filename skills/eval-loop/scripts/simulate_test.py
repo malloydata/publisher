@@ -102,7 +102,9 @@ class Options(unittest.TestCase):
 
     def test_options_rank_feasible_first_then_by_the_objective(self):
         opts, _ = sim.options(ROWS, sim.proposed_tables(ROWS), OBJ, candidate=False)
-        self.assertEqual(opts[-1]["option"], "baseline")
+        feasible = [o for o in opts if o["feasible"]]
+        base = next(o for o in feasible if o["option"] == "baseline")
+        self.assertTrue(all(o["objective_after"] <= base["objective_after"] for o in feasible))
         after = [o["objective_after"] for o in opts if o["feasible"]]
         self.assertEqual(after, sorted(after))
 
@@ -362,7 +364,8 @@ class Mergeable(unittest.TestCase):
         ok, why = sim.covers(t, r)
         self.assertFalse(ok)
         self.assertEqual(why, "NOT_MERGEABLE: orders is a distinct count (count(x))")
-        self.assertEqual(sim.proposed_tables([r]), [])
+        # No rollup; only a stored copy, which holds any measure.
+        self.assertEqual([t["kind"] for t in sim.proposed_tables([r])], ["materialized"])
 
     def test_no_repo_means_no_opinion(self):
         self.assertEqual(sim.measure_kinds(None), {})

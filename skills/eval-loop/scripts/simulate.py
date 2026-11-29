@@ -225,9 +225,10 @@ def covers(table: dict[str, Any], row: dict[str, Any]) -> tuple[bool, str | None
 
 
 def proposed_tables(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Rollup grains worth trying, from the queries still answered live: each
-    query's own grain, and per source the union of them while it stays small.
-    Each table holds the measures of the queries its grain covers."""
+    """Tables worth trying, from the queries still answered live: per source,
+    a rollup at each query's own grain and at the union of them while it stays
+    small, each holding the measures of the queries its grain covers; and a
+    stored copy of the source."""
     live = [r for r in rows if (r.get("served_by") or {}).get("kind") in ("live", None)
             and r.get("shape")]
     by_source: dict[str, list[dict[str, Any]]] = {}
@@ -250,6 +251,11 @@ def proposed_tables(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if measures:
                 out.append({"kind": "rollup", "source": src, "grain": g, "measures": measures,
                             "tier": "estimate"})
+        # A stored copy answers any query on its source, distinct counts
+        # included. Its read time is not forecast before it is measured
+        # (costmodel.read_forecast), so it wins only on a measured replay.
+        out.append({"kind": "materialized", "source": src, "name": f"copy of {src}",
+                    "grain": [], "measures": [], "tier": "estimate"})
     return out
 
 
@@ -604,7 +610,24 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                 sets.append((name, ts, how))
             else:
                 failed.append((name, how))
-    got = [(score(rows, ts, obj, name), how) for name, ts, how in sets]
+    # One row per distinct set of tables: when the fastest, the cheapest and a
+    # budget step pick the same tables, they are one option with several
+    # names (`also`), so the person compares real choices.
+    merged: list[tuple[str, list[dict[str, Any]], str | None]] = []
+    also: dict[str, list[str]] = {}
+    seen: dict[tuple[str, ...], str] = {}
+    order = {"baseline": 0, "candidate": 1, "fastest": 2, "cheapest": 3}
+    for name, ts, how in sorted(sets, key=lambda x: order.get(x[0], 4)):
+        key = tuple(sorted(json.dumps(t, sort_keys=True, default=str) for t in ts))
+        if key in seen:
+            also.setdefault(seen[key], []).append(name)
+            continue
+        seen[key] = name
+        merged.append((name, ts, how))
+    got = [(score(rows, ts, obj, name), how) for name, ts, how in merged]
+    for (o, _), _h in got:
+        if also.get(o["option"]):
+            o["also"] = also[o["option"]]
     opts = []
     for (o, _), how in got:
         if how:
@@ -772,7 +795,8 @@ def report(sim: dict[str, Any]) -> str:
                + (f", storage ${x['storage_usd_per_day']:.4g}" if x.get("storage_usd_per_day") else "")
                + ")")
         gb = f", {x['warehouse_bytes_per_day'] / 1e9:,.0f} GB/day scanned"
-        lines.append(f"  {'ok ' if x['feasible'] else 'NO '} {x['option']:<40} "
+        name = x["option"] + (f" (= {', '.join(x['also'])})" if x.get("also") else "")
+        lines.append(f"  {'ok ' if x['feasible'] else 'NO '} {name:<40} "
                      f"{o['objective']} {x['objective_before']} -> {x['objective_after']}{band}, "
                      f"{x['covered']} queries answered by a table{gb}{usd}"
                      + (f"  ({x['why_not']})" if x["why_not"] else ""))
