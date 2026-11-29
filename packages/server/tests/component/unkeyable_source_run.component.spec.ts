@@ -16,7 +16,8 @@
  *   warning and a verdict;
  * - and should any other source reach the run unkeyable (forced here
  *   through the addressing seam), the run refuses it alone
- *   (`bound_invocation_unkeyable`, else `unkeyable`) and builds the rest.
+ *   (`bound_invocation_unkeyable`, else `address_unresolved`) and builds
+ *   the rest.
  *
  * Every normal source is built and served from its table, equal to live;
  * the refused ones answer live.
@@ -257,7 +258,7 @@ describe("a self-instructed run with sources that cannot be keyed", () => {
             { name?: string; reason?: string }
          >,
       ).find((r) => r.name === "forced");
-      expect(forced?.reason).toBe("unkeyable");
+      expect(forced?.reason).toBe("address_unresolved");
       const built = Object.values(
          ((
             run.manifest as {

@@ -1020,7 +1020,7 @@ export interface TierGateInputs {
  * (`isUnkeyable`) and computing its address threw `err`, so one source that
  * cannot be keyed never fails a whole run, whatever shape made it so: named
  * `bound_invocation_unkeyable` for an extension of a bound invocation
- * (readsBoundArgument), else `unkeyable`. Undefined for any other failure,
+ * (readsBoundArgument), else `address_unresolved`. Undefined for any other failure,
  * which the caller rethrows.
  */
 export function unkeyableRefusal(
@@ -1035,7 +1035,7 @@ export function unkeyableRefusal(
       bound = false;
    }
    return new MaterializationEligibilityError({
-      reason: bound ? "bound_invocation_unkeyable" : "unkeyable",
+      reason: bound ? "bound_invocation_unkeyable" : "address_unresolved",
       message:
          `'${source.name}' cannot be materialized: ` +
          (bound

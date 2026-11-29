@@ -267,7 +267,7 @@ function gateSources(
  * not key (`isUnkeyable`), a refusal of it alone: one source that cannot be
  * keyed never fails the whole self-instructed run, whatever shape made it
  * so. Named `bound_invocation_unkeyable` for an extension of a bound
- * invocation (`unkeyableInChain`), else `unkeyable`. Any other failure is
+ * invocation (`unkeyableInChain`), else `address_unresolved`. Any other failure is
  * rethrown.
  */
 function keyedAddressOf(source: PersistSource, address: () => string): string {
