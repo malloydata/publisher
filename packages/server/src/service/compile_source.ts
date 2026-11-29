@@ -82,6 +82,10 @@ import {
    notebookReaderProblem,
 } from "./report";
 import { translatorMalloyError } from "./translator_error";
+import {
+   PARAMETER_DEFAULT_NOT_LITERAL_CODE,
+   undescribableParameterDefaults,
+} from "./model_info";
 import { overlayKey, overlayKeyOfPath } from "./overlay_key";
 import {
    overlayByUrl,
@@ -1201,12 +1205,22 @@ async function compileVirtualFile(
       // already in `model.problems`.
       const nearMissProblems: LogMessage[] =
          scope === "append" ? [] : nearMissLogMessages(model._modelDef);
+      // A parameter default publish refuses (a 424 on load), reported as the
+      // compile error it is, at every scope: a saved model with one never
+      // loaded, so at "append" it is the caller's new text's.
+      const parameterDefaultProblems: LogMessage[] =
+         undescribableParameterDefaults(model._modelDef).map((d) => ({
+            severity: "error",
+            code: PARAMETER_DEFAULT_NOT_LITERAL_CODE,
+            message: d.message,
+         })) as LogMessage[];
       return {
          problems: tagProblems([
             ...model.problems,
             ...(readerProblem ? [readerProblem] : []),
             ...lintProblems,
             ...nearMissProblems,
+            ...parameterDefaultProblems,
          ]),
          sql,
       };

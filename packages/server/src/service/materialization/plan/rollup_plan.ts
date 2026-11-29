@@ -94,6 +94,7 @@ import { preaggregateLines } from "./preaggregate_synonym";
 import { basePersistNamespace } from "./rollup_base";
 import { rowFilterOnComposite } from "../../composite_row_filter";
 import { collectEntryPointGates } from "../../gate_classification";
+import { rowFilterFieldsRedefined } from "../../filter_binding_guard";
 import { createHash } from "node:crypto";
 import {
    ownLevelNotes,
@@ -1909,6 +1910,27 @@ function gateFieldNames(
                unkeepable.add(id);
             }
          }
+      }
+   }
+   // A row filter the base inherits reads its fields by name. When the base's
+   // `extend` chain redefines, renames away or excepts and re-adds one of
+   // them, the filter reads a different column on the base than where it was
+   // written, which live refuses (`redefined_field`); on the rollup's variant
+   // the name is a plain stored column, so no rollup may keep it.
+   const filterIds = entries
+      .filter((e) => canonicalAuthorizeRoute(e.route) !== AUTHORIZE_ROUTE)
+      .flatMap((e) => e.exprs.flatMap((expr) => malloyIdentifiers(expr)));
+   if (filterIds.length > 0 && !gateNotesDeclaredBy(def, scope)) {
+      const redefined = rowFilterFieldsRedefined(
+         def as unknown as SourceDef,
+         modelDef as ModelDef,
+         [...new Set(filterIds)],
+      );
+      if (redefined === undefined) {
+         unkeepable.add("(a row filter whose declaring source was not found)");
+      }
+      for (const id of redefined ?? []) {
+         unkeepable.add(`(\`${id}\`, which the source redefines)`);
       }
    }
    const joinedRoutes = ((def.fields ?? []) as FieldLike[]).flatMap((f) =>
