@@ -2255,6 +2255,15 @@ async function planPersistFile(
       file.modelPath,
    );
    for (const finding of selection.findings) {
+      // Logged at debug, as Malloy's walk logged a line it could not parse:
+      // the finding is what an operator sees.
+      if (finding.code === "persist-unparseable") {
+         logger.debug("Persist annotation issue", {
+            modelPath: file.modelPath,
+            code: finding.code,
+            severity: "error",
+         });
+      }
       if (
          file.only &&
          finding.refused &&

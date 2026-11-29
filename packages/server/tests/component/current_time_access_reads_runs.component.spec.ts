@@ -73,7 +73,13 @@ source: down6 is graw -> { where: expires_at > now; select: doc_id }
 source: plainp is draw -> { select: id }
 `;
 /** The relations an access decision reads, refused; the one none reads, stored. */
-const REFUSED = ["vis5", "d5", "g6", "d7"];
+const REFUSED = ["vis5", "d5", "g6"];
+/**
+ * E1: `d7` only inherits `g6`'s `#@ persist`, so it has no plan entry and no
+ * refusal of its own; it reads through `g6`, which is refused, so it answers
+ * live (checked with the access decisions below).
+ */
+const INHERITS_REFUSED = ["d7"];
 const QUERIES: Record<string, string> = {
    d5: "run: d5 -> { group_by: id; order_by: id }",
    d6: "run: d6 -> { where: visible; group_by: id; order_by: id }",
@@ -286,6 +292,13 @@ for (const tier of tiers) {
                   w.code === "persist-reads-current-time",
             ),
          ).toBe(true);
+         for (const name of INHERITS_REFUSED) {
+            expect(
+               Object.values(f.pkg.getBuildPlan()?.sources ?? {}).map(
+                  (s) => s.name,
+               ),
+            ).not.toContain(name);
+         }
          const run1 = await build(f);
          expect(run1.status).toBe("MANIFEST_FILE_READY");
          const before: Record<string, string> = {};
