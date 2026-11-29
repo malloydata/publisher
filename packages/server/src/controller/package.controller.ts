@@ -841,20 +841,20 @@ export class PackageController {
       // Decide against the copy resident once nothing is loading: mid-install
       // the resident copy is about to be replaced, so deciding against it
       // could take an in-flight install of the same location for a new one.
-      // A package not resident here (after a restart, say) is loaded and
-      // judged by the location it records; a name that is no package answers
-      // 404, as any other PATCH of it does, rather than being installed.
+      // A package not resident here (after a restart, say) is loaded first,
+      // whatever the PATCH carries, so it is judged by the location it
+      // records and the update below finds it; a name that is no package
+      // answers 404 rather than being installed.
       await environment.awaitPackageLoads(packageName);
-      if (typeof body.location === "string" && body.location !== "") {
-         const target =
-            environment.peekPackage(packageName) ??
-            (await environment.getPackage(
-               parsePackageName(packageName),
-               false,
-            ));
-         if (body.location !== target.getPackageMetadata().location) {
-            throw reinstallInPlaceRefused(packageName);
-         }
+      const target =
+         environment.peekPackage(packageName) ??
+         (await environment.getPackage(parsePackageName(packageName), false));
+      if (
+         typeof body.location === "string" &&
+         body.location !== "" &&
+         body.location !== target.getPackageMetadata().location
+      ) {
+         throw reinstallInPlaceRefused(packageName);
       }
       // A change a reload would discard is refused (see admitPatch), judged
       // under the package lock against the metadata the update applies to.

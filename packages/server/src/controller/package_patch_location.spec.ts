@@ -182,6 +182,49 @@ describe("PATCH of a package installed from a location", () => {
       );
    });
 
+   it("after a restart, applies a PATCH that names no location", async () => {
+      // A directory registered without a location, as the Console edits its
+      // description: the PATCH loads it first, as one naming a location does.
+      const localDir = path.join(rootDir, "env", "local");
+      await writeTree(V1, localDir);
+      await fs.writeFile(
+         path.join(localDir, "publisher.json"),
+         JSON.stringify({ name: "local", description: "Mine" }),
+      );
+      await env.addPackage("local");
+
+      const fresh = await Environment.create(
+         "testEnv",
+         path.join(rootDir, "env"),
+         [],
+      );
+      const store = fakeOf<PackageAdmin>({
+         publisherConfigIsFrozen: false,
+         getEnvironment: sinon.stub().resolves(fresh),
+         addPackageToDatabase: sinon.stub().resolves(undefined),
+      });
+      const restarted = new PackageController(store, testRetrieval(store));
+      expect(fresh.peekPackage("local")).toBeUndefined();
+      expect(fresh.peekPackage("pkg")).toBeUndefined();
+
+      await restarted.updatePackage("testEnv", "local", {
+         name: "local",
+         description: "Mine, edited",
+      });
+      expect(
+         (
+            await fresh.getPackage(parsePackageName("local"), false)
+         ).getPackageMetadata().description,
+      ).toBe("Mine, edited");
+
+      // The installed package, sent back unchanged: accepted, not a 404.
+      await restarted.updatePackage("testEnv", "pkg", {
+         name: "pkg",
+         description: "Sales",
+      });
+      expect(fresh.peekPackage("pkg")).toBeDefined();
+   });
+
    it("still refuses a change a reload would discard", async () => {
       await expect(
          controller.updatePackage("testEnv", "pkg", {
