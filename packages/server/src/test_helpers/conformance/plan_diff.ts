@@ -115,6 +115,25 @@ const LAYERED_FACTS = new Set<keyof SnapshotSource>([
 const same = (a: unknown, b: unknown) =>
    JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
+/**
+ * `fact` as compared: a string read's `held` (the names its upstream's table
+ * holds it under) defaults to its `names`, which is what a read recorded
+ * without one (before `held` existed) meant, so only a `held` that differs
+ * from `names` is a move.
+ */
+function compared(fact: keyof SnapshotSource, value: unknown): unknown {
+   const reads = (value as { reads?: unknown } | null | undefined)?.reads;
+   if (fact !== "stringReads" || !Array.isArray(reads)) return value;
+   return {
+      ...(value as object),
+      reads: reads.map((read: unknown) => {
+         if (read === null || typeof read !== "object") return read;
+         const { held, ...rest } = read as { held?: unknown; names?: unknown };
+         return { ...rest, held: held ?? rest.names };
+      }),
+   };
+}
+
 /** Diff `base` against `candidate`. Rows are sorted by sourceID, then class. */
 export function diffPlans(
    base: PlanSnapshot,
@@ -481,7 +500,7 @@ function diffSource(
    // A source another file imports: under the native planner it takes its
    // declaring file's layers, not the last importer's.
    for (const fact of SOURCE_FACTS) {
-      if (!same(b[fact], c[fact])) {
+      if (!same(compared(fact, b[fact]), compared(fact, c[fact]))) {
          rows.push({
             sourceID: id,
             class:
@@ -489,7 +508,10 @@ function diffSource(
                movedToDeclaringLayers(base, b, c, fact)
                   ? "E10_declaring_file_layers"
                   : (fact === "stringReads" &&
-                         same(withE1Mapped(b[fact], e1), c[fact])) ||
+                         same(
+                            compared(fact, withE1Mapped(b[fact], e1)),
+                            compared(fact, c[fact]),
+                         )) ||
                       (fact === "freshness" && foldsWithE1(id, b, c, base, e1))
                     ? "E1_inherited_only_left_plan"
                     : fact === "stringReads" &&

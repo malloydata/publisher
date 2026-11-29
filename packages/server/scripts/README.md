@@ -58,7 +58,11 @@ two unrelated sources that compile to one address never pass as E1.
 ```
 
 `sourceID` names a source (`name@<pkg>/<file>`, the staged path written
-`<pkg>`), an omitted file, a finding's subject, or `""` for the package. Without
+`<pkg>`), an omitted file, a finding's subject, or `""` for the package. Every
+fact names the staged package as `<pkg>`, a base's snapshot included (one from
+before string reads were normalized is rewritten as it is read). A string read
+with no `held` names (one from before #2092) compares as holding its `names`,
+so only a `held` that differs from them moves. Without
 `--json` the same rows print as a Markdown table under a line naming both
 releases. Log lines go to stderr.
 
