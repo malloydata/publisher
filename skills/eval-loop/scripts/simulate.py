@@ -179,6 +179,54 @@ def measure_kinds(repo: pathlib.Path | None) -> dict[str, str | None]:
     return kinds
 
 
+SOURCE_DEF = re.compile(r"\bsource:\s*(\w+)\s+is\s+(\w+)?")
+JOIN_DEF = re.compile(r"\bjoin_(?:one|many|cross):\s*(?:\w+\s+is\s+)?(\w+)")
+
+
+def model_joins(repo: pathlib.Path | None) -> dict[str, set[str]]:
+    """Each source the package declares, and the sources it joins, its own
+    and those of the source it extends. Read from the .malloy files, so it is
+    an estimate; the dry run is the router's own word."""
+    if not repo or not repo.is_dir():
+        return {}
+    text = "\n".join(f.read_text() for f in sorted(repo.rglob("*.malloy")))
+    starts = [(m.start(), m.group(1), m.group(2)) for m in SOURCE_DEF.finditer(text)]
+    own: dict[str, set[str]] = {}
+    base: dict[str, str | None] = {}
+    for i, (at, name, parent) in enumerate(starts):
+        end = starts[i + 1][0] if i + 1 < len(starts) else len(text)
+        own[name] = set(JOIN_DEF.findall(text[at:end]))
+        base[name] = parent
+
+    def joins(name: str, seen: frozenset[str] = frozenset()) -> set[str]:
+        got = set(own.get(name, set()))
+        parent = base.get(name)
+        if parent in own and parent not in seen:
+            got |= joins(parent, seen | {name})
+        return got
+    return {n: joins(n) for n in own}
+
+
+def stored_join_conflicts(tables: list[dict[str, Any]], obj: dict[str, Any]) -> list[str]:
+    """Rollups this option cannot build: a rollup whose source joins a source
+    the same option stores in a storage destination. Publisher refuses it
+    (`rollup-not-built`): its base would read a stored upstream it never
+    rebuilds from raw."""
+    if obj.get("table_storage") not in ("credible", "either"):
+        return []
+    joins = obj.get("joins") or {}
+    stored = {t["source"] for t in tables if t["kind"] == "materialized"}
+    out = []
+    for t in tables:
+        if t["kind"] != "rollup":
+            continue
+        hit = sorted(joins.get(t["source"], set()) & stored)
+        if hit:
+            out.append(f"a rollup on {t['source']} is not built while {', '.join(hit)} "
+                       f"(which {t['source']} joins) is stored in a storage destination")
+    return sorted(set(out))
+
+
 def unmergeable(shape: dict[str, Any] | None, kinds: dict[str, str | None]) -> list[str]:
     """The query's measures a rollup cannot store, each with why."""
     out = []
@@ -454,6 +502,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     if over:
         why_not.append(f"{len(over)} quer{'y' if len(over) == 1 else 'ies'} still over "
                        f"max_query_ms: {', '.join(over[:5])}")
+    why_not += stored_join_conflicts(serving, obj)
     have = {t.get("name") for t in tables}
     missing = sorted({r for t in tables for r in t.get("requires") or [] if r not in have})
     if missing:
@@ -496,6 +545,9 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         "cost_method": wh_how,
         "feasible": not why_not,
         "why_not": "; ".join(why_not) or None,
+        # What no further table can fix (a budget, a conflict, a missing base);
+        # a query still over max_query_ms may be fixed by adding one.
+        "blocked": [w for w in why_not if "max_query_ms" not in w],
     }
     return option, preds
 
@@ -548,9 +600,10 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         return o, ((after, spend) if goal == "fastest" else (spend, after))
 
     def affordable(o: dict[str, Any]) -> bool:
-        return not (costmodel.within_budget(o["usd_per_day"], obj, obj.get("baseline_usd"))
-                    or (obj.get("max_build_ms_per_day")
-                        and o["build_ms_per_day"] > obj["max_build_ms_per_day"]))
+        # A step the greedy search may take: nothing it adds breaks a rule no
+        # later table can fix. A missing base table is the exception, since
+        # the next step can add it.
+        return not [b for b in o["blocked"] if not b.startswith("needs ")]
 
     if len(useful) <= EXACT_LIMIT:
         best, best_key = None, (math.inf, math.inf)
@@ -889,11 +942,15 @@ def assumptions(obj: dict[str, Any], tier: str) -> list[str]:
     return out
 
 
-def count_rows(cfg: Any, rows: list[dict[str, Any]], tables: list[dict[str, Any]]) -> list[str]:
+def count_rows(cfg: Any, rows: list[dict[str, Any]], tables: list[dict[str, Any]],
+               cache: pathlib.Path | None = None) -> list[str]:
     """Count each candidate table's rows with one one-row query on the live
     source: the groups of a rollup's grain, or the source's rows for a stored
-    copy. Each count scans about what the build would, so it is not free.
-    Sets `rows` on each table; returns what failed."""
+    copy. Each count scans about what the build would, so it is not free: a
+    count is kept in `cache` (by package, source and grain) and not repeated.
+    Delete the file to count again after the data changes. Sets `rows` on
+    each table; returns what failed."""
+    known: dict[str, Any] = json.loads(cache.read_text()) if cache and cache.is_file() else {}
     sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
     import publisher_rest  # noqa: E402
     model_of = {}
@@ -906,6 +963,10 @@ def count_rows(cfg: Any, rows: list[dict[str, Any]], tables: list[dict[str, Any]
         if t.get("rows") is not None:
             continue
         grain = t.get("grain") or []
+        key = "|".join([str(cfg.get("model", "package")), t["kind"], t["source"], *grain])
+        if key in known:
+            t["rows"], t["rows_method"] = known[key], "counted (cached)"
+            continue
         if t["kind"] == "rollup" and grain:
             by = ", ".join(f"g{i}__ is {g}" for i, g in enumerate(grain))
             q = (f"run: {t['source']} -> {{ group_by: {by}; aggregate: n__ is count() }} "
@@ -918,9 +979,13 @@ def count_rows(cfg: Any, rows: list[dict[str, Any]], tables: list[dict[str, Any]
                                        model_of.get(t["source"]) or "index.malloy", q)
             t["rows"] = got[0]["rows__"] if got else None
             t["rows_method"] = "counted"
+            known[key] = t["rows"]
         except Exception as e:  # noqa: BLE001 - one failed count leaves that table unknown
             body = e.read().decode(errors="replace")[:300] if hasattr(e, "read") else ""
             failed.append(f"{t['source']} [{', '.join(grain)}]: {str(e)[:200]} {body}".strip())
+    if cache:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(known, indent=1, sort_keys=True) + "\n")
     return failed
 
 
@@ -995,6 +1060,7 @@ def main(argv: list[str] | None = None) -> int:
                          f"got {repo}, which does not exist. Fix: repo = \"../my-model\", "
                          f"relative to eval.toml")
     kinds = measure_kinds(pathlib.Path(repo) if repo else None)
+    obj["joins"] = model_joins(pathlib.Path(repo) if repo else None)
     if not repo:
         print("note: no [model] repo, so every measure is assumed one a rollup can hold; "
               "set it to read which cannot (distinct counts, averages)", file=sys.stderr)
@@ -1019,7 +1085,7 @@ def main(argv: list[str] | None = None) -> int:
     for m in a.measured:
         obj.setdefault("measured", {}).update(costmodel.measured_reads(read_replay(runs / m)))
     if a.count_rows:
-        for e in count_rows(cfg, rows, tables):
+        for e in count_rows(cfg, rows, tables, sims / "row-counts.json"):
             print(f"  ! could not count {e}", file=sys.stderr)
     tier = "dry-run" if a.candidate else "hand" if a.tables else "estimate"
     opts, preds = options(rows, tables, obj, bool(a.candidate))

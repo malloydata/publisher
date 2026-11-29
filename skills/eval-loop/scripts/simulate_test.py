@@ -113,6 +113,36 @@ class Options(unittest.TestCase):
         self.assertEqual(sim.p95([(10, 90), (1000, 10)]), 1000)
 
 
+class StoredJoins(unittest.TestCase):
+    def test_joins_are_read_with_those_a_source_inherits(self):
+        import tempfile
+        d = pathlib.Path(tempfile.mkdtemp())
+        (d / "m.malloy").write_text(
+            "source: sites is t1 extend { measure: n is count() }\n"
+            "source: obs is t2 extend {\n  join_one: species with code\n"
+            "  join_one: sites on a = sites.a\n}\n"
+            "source: fw is obs extend { view: v is { group_by: x } }\n")
+        got = sim.model_joins(d)
+        self.assertEqual((got["obs"], got["fw"], got["sites"]), ({"species", "sites"}, {"species", "sites"}, set()))
+
+    def test_a_stored_copy_of_a_joined_source_blocks_rollups_on_sources_that_join_it(self):
+        obj = {**OBJ, "table_storage": "credible", "joins": {"order_items": {"users"}}}
+        copy = {"kind": "materialized", "source": "users", "rows": 10}
+        roll = {"kind": "rollup", "source": "order_items", "grain": ["category"],
+                "measures": ["total_sales"]}
+        both, _ = sim.score(ROWS, [copy, roll], obj, "x")
+        self.assertFalse(both["feasible"])
+        self.assertIn("users (which order_items joins) is stored", both["why_not"])
+        alone, _ = sim.score(ROWS, [roll], obj, "x")
+        self.assertTrue(alone["feasible"])
+        # The greedy search takes the best step that keeps the option
+        # buildable, not the best step alone.
+        with unittest.mock.patch.object(sim, "EXACT_LIMIT", 0):
+            got, how = sim.choose(ROWS, [copy, roll], {**obj, "measured": {}})
+        self.assertTrue(how.startswith("greedy"))
+        self.assertEqual([t["kind"] for t in got], ["rollup"])
+
+
 class CountRows(unittest.TestCase):
     def test_a_rollup_is_counted_by_its_grain_groups_in_one_row(self):
         sent = []
@@ -129,6 +159,14 @@ class CountRows(unittest.TestCase):
         self.assertEqual(sent, [("m.malloy", "run: order_items -> { group_by: g0__ is category, "
                                              "g1__ is brand.name; aggregate: n__ is count() } "
                                              "-> { aggregate: rows__ is count() }")])
+        # A second count of the same table reads the cache, not the warehouse.
+        import tempfile
+        cache = pathlib.Path(tempfile.mkdtemp()) / "row-counts.json"
+        with unittest.mock.patch("publisher_rest.query", fake):
+            sim.count_rows(cfg, [{**ROWS[0], "modelPath": "m.malloy"}], [dict(t, rows=None)], cache)
+            again = dict(t, rows=None)
+            sim.count_rows(cfg, [{**ROWS[0], "modelPath": "m.malloy"}], [again], cache)
+        self.assertEqual((len(sent), again["rows"], again["rows_method"]), (2, 42, "counted (cached)"))
 
 
 class HandTables(unittest.TestCase):
