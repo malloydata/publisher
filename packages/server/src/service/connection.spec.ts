@@ -4021,8 +4021,10 @@ describe("environment lookup of a plain DuckDB connection", () => {
             named,
          );
          expect(named).toBeInstanceOf(DuckDBConnection);
-      } finally {
          await config.releaseConnections();
+         await expect(named.runSQL("SELECT 1")).rejects.toThrow(/closed/);
+      } finally {
+         await config.releaseConnections().catch(() => {});
          restore();
          await fs.rm(envPath, { recursive: true, force: true });
       }

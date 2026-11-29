@@ -137,7 +137,7 @@ describe("service/package", () => {
                );
                expect(result.rows).toEqual([{ v: false }]);
             } finally {
-               await pkg.getMalloyConfig().releaseConnections();
+               await pkg.releaseConnections();
             }
          },
          { timeout: 30000 },
@@ -252,7 +252,7 @@ describe("service/package", () => {
                      (rootResults.compactResult as { c: number }[])[0]?.c,
                   ).toBe(2);
                } finally {
-                  await packageInstance.getMalloyConfig().releaseConnections();
+                  await packageInstance.releaseConnections();
                }
             },
             { timeout: 20000 },

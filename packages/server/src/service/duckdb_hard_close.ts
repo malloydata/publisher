@@ -772,6 +772,13 @@ export function disownDuckDBConnection(
    ownedBy.get(owner)?.delete(connection);
 }
 
+/** Whether `connection` was closed (db-duckdb's own flag). */
+export function isDuckDBConnectionClosed(
+   connection: DuckDBConnection,
+): boolean {
+   return (connection as unknown as Internals).closed;
+}
+
 /**
  * Disconnect a CLOSED connection's native handle once no call on it is in
  * flight: now, or when the last one settles. Never throws; anything it cannot

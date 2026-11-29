@@ -97,7 +97,11 @@ import {
 } from "../errors";
 import { applyExtensionSessionSettings } from "./duckdb_session_setup";
 import { authorSqlRefusals, sandboxedDuckDBOptions } from "./duckdb_lockdown";
-import { closeMalloyConfig, ownDuckDBConnection } from "./duckdb_hard_close";
+import {
+   closeMalloyConfig,
+   isDuckDBConnectionClosed,
+   ownDuckDBConnection,
+} from "./duckdb_hard_close";
 import { formatDuration, logger } from "../logger";
 import {
    recordReportDiscovery,
@@ -4861,18 +4865,19 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    ): MalloyConfig {
       const malloyConfig = new MalloyConfig({ connections: {} });
       // One sandbox per package config, built on its first lookup.
-      let sandbox: Promise<DuckDBConnection> | undefined;
+      let sandbox: DuckDBConnection | undefined;
 
       malloyConfig.wrapConnections(() => ({
          lookupConnection: async (name?: string) => {
             if (!name || name === "duckdb") {
-               if (!sandbox) {
-                  const built = buildPackageSandbox(packagePath);
+               // A closed sandbox (a model still holding a released package)
+               // is rebuilt, as Malloy's managed lookup did after its close.
+               if (!sandbox || isDuckDBConnectionClosed(sandbox)) {
+                  sandbox = buildPackageSandbox(packagePath);
                   // The package's own sandbox: releasing the package frees it.
-                  ownDuckDBConnection(malloyConfig, built);
-                  sandbox = Promise.resolve(built);
+                  ownDuckDBConnection(malloyConfig, sandbox);
                }
-               const connection = await sandbox;
+               const connection = sandbox;
                // Pin the sandbox against implicit auto-install too, or
                // EXTENSION_FETCH_POLICY local-only would have a network hole.
                await applyExtensionSessionSettings(connection);

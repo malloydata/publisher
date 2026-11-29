@@ -1068,6 +1068,8 @@ export function compileOnlyDestinationConfig(base: MalloyConfig): MalloyConfig {
             // serve a view from a destination that does not exist.
             const message =
                error instanceof Error ? error.message : String(error);
+            // Compile and rerooting always name the connection, so `!name`
+            // only guards the stand-in's own name.
             if (
                !name ||
                error instanceof ConnectionNotFoundError ||

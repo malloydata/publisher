@@ -52,4 +52,22 @@ describe("a package's DuckDB sandbox", () => {
 
       await expect(sandbox.runSQL("SELECT 1")).rejects.toThrow(/closed/);
    });
+
+   it("is rebuilt by a lookup after the package was released", async () => {
+      const config = packageConfig();
+      const released = (await config.connections.lookupConnection(
+         "duckdb",
+      )) as DuckDBConnection;
+      await closeMalloyConfig(config);
+
+      const rebuilt = (await config.connections.lookupConnection(
+         "duckdb",
+      )) as DuckDBConnection;
+
+      expect(rebuilt).not.toBe(released);
+      expect((await rebuilt.runSQL("SELECT 1 AS one")).rows).toEqual([
+         { one: 1 },
+      ]);
+      await closeMalloyConfig(config);
+   });
 });

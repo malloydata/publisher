@@ -39,7 +39,8 @@ beforeAll(() => {
    }).restore;
 });
 
-afterAll(() => {
+afterAll(async () => {
+   await Promise.all(opened.map((connection) => connection.close()));
    prototype.init = realInit;
    restoreSettings();
 });
