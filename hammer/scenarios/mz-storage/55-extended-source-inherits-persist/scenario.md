@@ -18,8 +18,8 @@ rather than re-materialize.
 `docs/persist-v2-native-design.md` §3.3, "An extension with no annotation of its own
 … leaves the plan"), an unannotated extension is not a build target at all: it is served
 through its base's table, with its own refinements (here, the query-time average) applied
-at read. It has no content address of its own, so there is nothing to share and no second
-table to build. An extension with its OWN `#@ persist` is query-shaped and keeps its own
+at read. It is not planned at an address of its own, so there is nothing to share and no
+second table to build. An extension with its OWN `#@ persist` is query-shaped and keeps its own
 table; that is `extend-persist-materializes-nothing-new`. `#@ -persist` opts a reader out
 of the base's table entirely (see `opt-out-persist-recomputes`).
 

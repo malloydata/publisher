@@ -15,15 +15,14 @@ The persistence experiment documents an opt-out annotation:
 > `#@ -persist` — Opt out: recomputes the query instead of using the pre-built
 > table
 
-Nothing in the publisher tests it, on either tier, and nothing in the storage
-serve path could honor it: serve bindings are keyed by source NAME and re-declare
-the persisted base as a virtual source, so every reader of that base picks up the
-stored table whether or not it asked to opt out. Whether that is wrong depends on
-what the annotation is supposed to do, and the two available accounts disagree —
-the documentation says the query is recomputed, while malloy's own
-`findPersistentDependencies` flattens a non-persistent source so its persistent
-dependencies "bubble up," which reads as the parent's table still being
-substituted underneath.
+When this scenario was written, nothing in the publisher tested it on either tier,
+and the storage serve path looked unable to honor it: serve bindings were keyed by
+source NAME and re-declared the persisted base as a virtual source, so every reader
+of that base appeared to pick up the stored table whether or not it asked to opt out.
+The two available accounts of the annotation also disagreed — the documentation says
+the query is recomputed, while malloy's own `findPersistentDependencies` flattens a
+non-persistent source so its persistent dependencies "bubble up," which reads as the
+parent's table still being substituted underneath.
 
 The documentation's account is the one that holds, and the annotation is doing real
 work rather than being a no-op: a PLAIN extension of the same source reads the stored
