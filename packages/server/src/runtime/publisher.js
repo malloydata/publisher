@@ -27,16 +27,16 @@
 //       and the page's answer that it drew it ("publisher:color-scheme-applied").
 //   - Publisher.embed(selector, { src, height?, token?, getToken? })
 //       → { iframe, destroy(), send(type, payload) → Promise, on(type, fn) → unsubscribe }.
-//       getToken() (a string or a Promise) feeds the page its bearer token over the bus:
-//       first on ready, again whenever the page asks. `token` appends ?embed_token= to
-//       the URL instead and is deprecated. Every embed adds a random #publisher-nonce=<n> to src; the host accepts
-//       bus messages only from that window, at src's origin, echoing that nonce. The host
-//       never sends the nonce: a document that navigated into the frame cannot learn it.
+//       getToken() (a string or a Promise) feeds the page its bearer token in the bind, and
+//       again whenever the page asks. `token` appends ?embed_token= to the URL instead and is
+//       deprecated. Every embed adds a random #publisher-nonce=<n> to src, which only the page
+//       it loads can prove. send takes app.* and givens.set; on takes app.*, query.ran,
+//       givens.changed, version.unavailable and handles.changed; any other type throws a TypeError.
 //   - Publisher.context  ({ environment, package } inferred from the URL, else from the injected page context)
 //   - Publisher.setToken(token)  (override Bearer token; default uses cookies)
-//   - Publisher.on(type, fn) → unsubscribe  (host → page messages; fn(payload, meta) may
-//       return a value or promise, which answers a request)
-//   - Publisher.emit(type, payload)  (page → host event; dropped until the host has said hello)
+//   - Publisher.on(type, fn) → unsubscribe  (host → page: app.* and givens.set; fn(payload, meta)
+//       may return a value or promise, which answers a request)
+//   - Publisher.emit(type, payload)  (page → host event, app.* only; dropped until the page's proof has gone out)
 //   - Publisher.givens (a copy), setGivens(g), onGivensChange(fn) → unsubscribe
 //       A page-held name→value map, merged under opts.givens of every query on the page's own
 //       package once non-empty (never on a query aimed at another package). A null value removes
@@ -51,26 +51,20 @@
 // package, and a versioned page never live-reloads. A page served from
 // /environments/<e>/packages/<p>/versions/<v>/public/ pins <v> even with no context.
 //
-// Host bus (only in an iframe whose context has hostOrigins, patterns from the server's
-// frame-ancestors setting). Envelope { protocol: "publisher", v: 1, type, id?, nonce?,
-// payload }; a reply adds reply: true and carries payload or error: { code, message }.
-// The host sends `hello`; the runtime binds to that message's origin, replies with
-// { handles, runtime }, and from then on posts only to that origin. Inbound messages are
-// accepted from window.parent at an allowed origin only. Every page → host envelope
-// echoes the nonce from #publisher-nonce= when the URL has one (read once, then removed
-// from the URL; restored before the runtime's own reload); host → page ones carry none.
-// The host says hello on every iframe load and answers the page's `ready` with one; nothing
-// retries, so load the runtime with a script tag, not after the frame's load event. After a
-// reload the host replays the givens it last sent or received, with givens.set, once the
-// page's handles include givens.set.
-// Page → host events: ready, query.ran, givens.changed, version.unavailable. Host → page:
-// auth.token (built in), givens.set (built in; applies only once the page has called
-// onGivensChange, which also advertises it), and whatever the page registers with on(). A
-// request nobody handles gets error "unhandled".
-// On a 401 a page that holds a nonce waits up to 5 s for the host to bind, sends the request
-// auth.token.request, which the host answers with { token } (or "unhandled" when it has no
-// getToken, which fails the query at once), waits up to 10 s for that or an auth.token event,
-// and retries once. A page with no nonce has no host to ask and fails at once.
+// Host bus (only in an iframe whose context has hostOrigins and whose URL carries the embed's
+// #publisher-nonce=, read once and dropped from the URL). Envelope { protocol: "publisher", v: 1,
+// type, id?, reply?, payload?, error?: { code, message } }; an id makes it a request, and its reply
+// repeats type and id. Window messages, to an exact origin, carry only the handshake: the page posts
+// `offer` (to each exact host origin, and its parent's when that matches a pattern); the host answers
+// every offer and every iframe load with `hello`, transferring a MessagePort. All else rides the port.
+// On each hello the page proves itself with the request `hello` { nonce, doc, handles, givens }, at
+// DOMContentLoaded or its first query; the reply is the bind { token?, givens? }, once per document.
+// The host sends nothing on a port until the nonce checks out, so a document that navigated into the
+// frame gets nothing. A query waits up to 5 s from start for the bind; on a 401 it retries once, at
+// once if a newer token arrived, else after the proof's reply, else after auth.token.request (10 s).
+// Page → host: handles.changed, givens.changed, query.ran, version.unavailable, auth.token.request,
+// app.*. Host → page: givens.set (applies once the page has called onGivensChange, which also
+// advertises it) and app.*. An unknown event is ignored; an unknown request gets error "unhandled".
 //
 // When loaded inside an iframe served from /environments/<env>/packages/<pkg>/...,
 // the runtime auto-subscribes to a Server-Sent Events live-reload stream
@@ -200,7 +194,7 @@
          return Promise.resolve(undefined);
       }
       if (!pagePin) {
-         pagePin = fetch(
+         var probe = (pagePin = authedFetch(
             apiBase +
                "/environments/" +
                encodeURIComponent(ctx.environment) +
@@ -208,25 +202,27 @@
                encodeURIComponent(ctx.package) +
                "?versionId=" +
                encodeURIComponent(pageVersion),
-            { credentials: "include", headers: authHeaders() },
          )
             .then(function (res) {
-               return res.ok ? res.json() : null;
+               if (!res.ok) throw new Error("version check " + res.status);
+               return res.json();
             })
             .then(function (pkg) {
                return pkg && pkg.versionId === pageVersion
                   ? pageVersion
                   : undefined;
-            })
-            .catch(function () {
-               return undefined;
-            });
+            }));
+         // A check that failed is not remembered: this query runs unpinned and the next one asks again.
+         probe.catch(function () {
+            if (pagePin === probe) pagePin = null;
+         });
       }
-      return pagePin;
+      return pagePin.catch(function () {
+         return undefined;
+      });
    }
 
    // --- Host bus (page side) ----------------------------------------------
-   var RUNTIME_VERSION = "1";
    var QUERY_TEXT_LIMIT = 2000;
    var TOKEN_WAIT_MS = 10000;
    var BIND_WAIT_MS = 5000;
@@ -274,16 +270,27 @@
       }
       location.reload();
    }
+   // Only a page whose host gave it a nonce takes part: without one it can neither offer nor prove.
    var busEnabled =
       inIframe &&
       hostOrigins.length > 0 &&
+      !!pageNonce &&
       typeof window.addEventListener === "function";
-   var boundOrigin = null; // set by the first valid `hello`; every post targets it
+   var docId = busEnabled ? randomId() : null; // this document, across every port a host hands it
+   var helloPorts = []; // { port, origin, proved } per hello; never closed, the host closes its end
+   var sendPort = null; // the newest port whose proof went out: where events and requests go
+   var boundOrigin = null; // the newest hello's origin; the legacy publisher:resize targets it
+   var proofReleased = false;
+   var proofIds = new Set();
+   var bound = false;
+   var boundPromise = null; // resolves true at the first bind
+   var resolveBound = null;
+   var bindExpiry = null; // resolves false BIND_WAIT_MS after runtime start; null when no host could bind
+   var bindExpiryTimer = null;
    var handlers = new Map();
    var givensStore = {};
    var givensListeners = [];
-   var readyScheduled = false;
-   var boundWaiters = [];
+   var handlesScheduled = false;
    var unscopedWarned = false;
    var tokenWait = null;
    var tokenSettle = null;
@@ -316,14 +323,41 @@
       }
       return false;
    }
-   // Patterns that name one origin: the only places a page may speak before it is bound.
-   function exactOrigins() {
+   // The parent's origin: ancestorOrigins (not in Firefox), else the referrer's; null when neither says.
+   function parentOrigin() {
+      var ancestors = location.ancestorOrigins;
+      if (ancestors && ancestors.length > 0) return ancestors[0];
+      try {
+         return new URL(document.referrer).origin;
+      } catch (_e) {
+         return null;
+      }
+   }
+   // Where a page may offer itself: each exact origin, and the parent's when it matches a pattern (what lets a wildcard host bind early); never "null".
+   function offerOrigins(parent) {
       var out = [];
+      function add(origin) {
+         if (
+            origin !== "null" &&
+            origin.indexOf("*") === -1 &&
+            out.indexOf(origin) === -1
+         ) {
+            out.push(origin);
+         }
+      }
       for (var i = 0; i < hostOrigins.length; i++) {
-         var p = hostOrigins[i];
-         var origin = p === "'self'" ? location.origin : p;
-         if (origin === "null" || origin.indexOf("*") !== -1) continue;
-         if (out.indexOf(origin) === -1) out.push(origin);
+         add(hostOrigins[i] === "'self'" ? location.origin : hostOrigins[i]);
+      }
+      if (parent && originAllowed(parent)) add(parent);
+      return out;
+   }
+
+   function randomId() {
+      var bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      var out = "";
+      for (var i = 0; i < bytes.length; i++) {
+         out += (bytes[i] < 16 ? "0" : "") + bytes[i].toString(16);
       }
       return out;
    }
@@ -339,21 +373,83 @@
          (m.id === undefined || isString(m.id) || typeof m.id === "number")
       );
    }
-
-   // extra: { id?, reply?, error? }. Never posts to "*"; false when nothing could be sent.
-   function post(type, payload, extra, target) {
-      var origin = target || boundOrigin;
-      if (!busEnabled || !origin) return false;
+   // extra: { id?, reply?, error? }
+   function makeEnvelope(type, payload, extra) {
       var msg = { protocol: "publisher", v: 1, type: type };
       if (extra) {
          if (extra.id !== undefined) msg.id = extra.id;
          if (extra.reply) msg.reply = true;
          if (extra.error) msg.error = extra.error;
       }
-      if (pageNonce) msg.nonce = pageNonce;
       if (payload !== undefined) msg.payload = payload;
+      return msg;
+   }
+   // The types a local call may name: app.* and the few Publisher types its caller may use. The rest is Publisher's.
+   function checkType(type, allowed, api) {
+      if (
+         isString(type) &&
+         ((type.indexOf("app.") === 0 && type.length > 4) ||
+            allowed.indexOf(type) !== -1)
+      ) {
+         return;
+      }
+      throw new TypeError(
+         api +
+            ": type must be 'app.<name>'" +
+            (allowed.length ? " or one of " + allowed.join(", ") : ""),
+      );
+   }
+   // Runs an inbound message's handlers; a request is answered through reply(payload, extra) with the first defined result, "unhandled", or handler_error.
+   function dispatchMessage(list, m, meta, reply) {
+      var isRequest = m.id !== undefined;
+      if (list.length === 0) {
+         if (isRequest) {
+            reply(undefined, {
+               error: {
+                  code: "unhandled",
+                  message: "No handler for '" + m.type + "'",
+               },
+            });
+         }
+         return;
+      }
+      var results = list.map(function (fn) {
+         try {
+            return Promise.resolve(fn(m.payload, meta));
+         } catch (err) {
+            return Promise.reject(err);
+         }
+      });
+      if (!isRequest) {
+         results.forEach(function (r) {
+            r.catch(function () {});
+         });
+         return;
+      }
+      Promise.all(results).then(
+         function (values) {
+            var answer = values.find(function (v) {
+               return v !== undefined;
+            });
+            reply(answer === undefined ? null : answer);
+         },
+         function (err) {
+            reply(undefined, {
+               error: {
+                  code: "handler_error",
+                  message: String((err && err.message) || err),
+               },
+            });
+         },
+      );
+   }
+
+   // false when nothing could be sent: no proven port, or a payload that cannot be cloned.
+   function portPost(type, payload, extra, port) {
+      port = port || sendPort;
+      if (!port) return false;
       try {
-         window.parent.postMessage(msg, origin);
+         port.postMessage(makeEnvelope(type, payload, extra));
          return true;
       } catch (_e) {
          return false;
@@ -369,38 +465,35 @@
       }
       return types;
    }
-   function readyPayload() {
-      return { handles: handleTypes(), runtime: RUNTIME_VERSION };
-   }
-   // One `ready` per task however many handlers a page adds in a row.
-   function scheduleReady() {
-      if (!boundOrigin || readyScheduled) return;
-      readyScheduled = true;
+   // One handles.changed per task however many handlers a page adds in a row; before the proof, the proof carries them.
+   function scheduleHandlesChanged() {
+      if (!sendPort || handlesScheduled) return;
+      handlesScheduled = true;
       Promise.resolve().then(function () {
-         readyScheduled = false;
-         post("ready", readyPayload());
+         handlesScheduled = false;
+         portPost("handles.changed", { handles: handleTypes() });
       });
    }
 
    function on(type, fn) {
-      if (!isString(type) || typeof fn !== "function") {
-         throw new TypeError(
-            "Publisher.on(type, fn): type must be a string and fn a function",
-         );
+      checkType(type, ["givens.set"], "Publisher.on(type, fn)");
+      if (typeof fn !== "function") {
+         throw new TypeError("Publisher.on(type, fn): fn must be a function");
       }
       var list = handlers.get(type);
       if (!list) handlers.set(type, (list = []));
       list.push(fn);
-      scheduleReady();
+      scheduleHandlesChanged();
       return function () {
          var i = list.indexOf(fn);
          if (i === -1) return;
          list.splice(i, 1);
-         scheduleReady();
+         scheduleHandlesChanged();
       };
    }
    function emit(type, payload) {
-      return isString(type) && post(type, payload);
+      checkType(type, [], "Publisher.emit(type, payload)");
+      return portPost(type, payload);
    }
 
    // --- Givens store ------------------------------------------------------
@@ -449,7 +542,7 @@
             /* one listener must not stop the rest */
          }
       });
-      emit("givens.changed", { givens: cloneGivens(givensStore) });
+      portPost("givens.changed", { givens: cloneGivens(givensStore) });
    }
    function onGivensChange(fn) {
       if (typeof fn !== "function") {
@@ -458,12 +551,12 @@
          );
       }
       givensListeners.push(fn);
-      scheduleReady();
+      scheduleHandlesChanged();
       return function () {
          var i = givensListeners.indexOf(fn);
          if (i === -1) return;
          givensListeners.splice(i, 1);
-         scheduleReady();
+         scheduleHandlesChanged();
       };
    }
    function applyGivensSet(payload) {
@@ -471,7 +564,7 @@
       return { applied: true, givens: cloneGivens(givensStore) };
    }
 
-   // --- Bearer token over the bus ----------------------------------------
+   // --- Bind, and the bearer token over the bus --------------------------
    function applyAuthToken(payload) {
       var token = payload && payload.token;
       if (!isString(token) || !token) {
@@ -481,8 +574,30 @@
       if (tokenSettle) tokenSettle(true);
       return { applied: true };
    }
-   // The host's answer to our auth.token.request: { token }, or an error ("unhandled" when it has no token to give).
-   function onHostReply(m) {
+   // The host's reply to the proof: its givens (through the givens.set handlers, so they beat the page's startup defaults) and token, then the waiting queries go.
+   function onBind(payload, origin) {
+      var state = isPlainObject(payload) ? payload : {};
+      if (isPlainObject(state.givens)) {
+         dispatchMessage(
+            handlersFor("givens.set"),
+            { type: "givens.set", payload: { givens: state.givens } },
+            { type: "givens.set", origin: origin },
+            function () {},
+         );
+      }
+      if (isString(state.token) && state.token) applyAuthToken(state);
+      if (!bound) {
+         bound = true;
+         clearTimeout(bindExpiryTimer);
+         resolveBound(true);
+      }
+   }
+   // The host's answer to the proof, or to our auth.token.request: { token }, or an error ("unhandled" when it has no token to give).
+   function onPortReply(m, origin) {
+      if (m.type === "hello" && proofIds.delete(m.id)) {
+         if (!m.error) onBind(m.payload, origin);
+         return;
+      }
       if (m.type !== "auth.token.request" || m.id !== tokenRequestId) return;
       if (m.error) {
          if (tokenSettle) tokenSettle(false);
@@ -494,24 +609,25 @@
          if (tokenSettle) tokenSettle(false);
       }
    }
-   // Resolves true once the host has bound, false after BIND_WAIT_MS or when no bus can bind.
-   function awaitBound() {
-      if (boundOrigin) return Promise.resolve(true);
-      if (!busEnabled) return Promise.resolve(false);
+   // Resolves true once the host has bound, false BIND_WAIT_MS after runtime start, at once where no host could; a query also releases the held proof.
+   function awaitBind() {
+      if (bound || !bindExpiry) return Promise.resolve(bound);
+      releaseProof();
+      return Promise.race([boundPromise, bindExpiry]);
+   }
+   // true when `promise` settles within `ms`, else false.
+   function within(promise, ms) {
       return new Promise(function (resolve) {
          var timer = setTimeout(function () {
-            var queued = boundWaiters.indexOf(bound);
-            if (queued !== -1) boundWaiters.splice(queued, 1);
             resolve(false);
-         }, BIND_WAIT_MS);
-         function bound() {
+         }, ms);
+         promise.then(function () {
             clearTimeout(timer);
             resolve(true);
-         }
-         boundWaiters.push(bound);
+         });
       });
    }
-   // Resolves true when a token arrives (as the reply or an auth.token event), false on an error
+   // Resolves true when a token arrives (as the reply), false on an error
    // reply or after TOKEN_WAIT_MS. Concurrent callers share one wait.
    function awaitToken() {
       if (!tokenWait) {
@@ -529,9 +645,32 @@
             tokenSettle = settle;
          });
          tokenRequestId = "p" + ++requestSeq;
-         post("auth.token.request", undefined, { id: tokenRequestId });
+         portPost("auth.token.request", undefined, { id: tokenRequestId });
       }
       return tokenWait;
+   }
+   // After a 401 to a request that carried `sent`: true when a retry could succeed.
+   function refreshToken(sent) {
+      if (bearerToken !== sent) return Promise.resolve(true);
+      if (!bound && sendPort) return within(boundPromise, TOKEN_WAIT_MS);
+      return bound ? awaitToken() : Promise.resolve(false);
+   }
+   // fetch carrying the bearer token. A 401 earns one retry once a token is to be had; a retry is never retried.
+   async function authedFetch(url, init) {
+      var sent = bearerToken;
+      function attempt() {
+         return fetch(
+            url,
+            Object.assign({ credentials: "include" }, init, {
+               headers: Object.assign({}, init && init.headers, authHeaders()),
+            }),
+         );
+      }
+      var res = await attempt();
+      if (res.status === 401 && (await refreshToken(sent))) {
+         res = await attempt();
+      }
+      return res;
    }
 
    function handlersFor(type) {
@@ -543,90 +682,99 @@
       ) {
          list.push(applyGivensSet);
       }
-      if (type === "auth.token") list.unshift(applyAuthToken);
       return list;
    }
 
-   function onHostMessage(e) {
+   // The proof waits for DOMContentLoaded or the first query, so handlers a deferred script registers still ride it.
+   function releaseProof() {
+      proofReleased = true;
+      sendProof();
+   }
+   function sendProof() {
+      var entry = helloPorts[helloPorts.length - 1];
+      if (!proofReleased || !entry || entry.proved) return;
+      entry.proved = true;
+      sendPort = entry.port;
+      var id = "p" + ++requestSeq;
+      proofIds.add(id);
+      portPost(
+         "hello",
+         {
+            nonce: pageNonce,
+            doc: docId,
+            handles: handleTypes(),
+            givens: cloneGivens(givensStore),
+         },
+         { id: id },
+         entry.port,
+      );
+   }
+
+   // A hello is the host's offer of a port. The latest wins; every port stays handled, since the host keeps its end of each.
+   function onWindowMessage(e) {
       if (e.source !== window.parent || !originAllowed(e.origin)) return;
-      if (boundOrigin && e.origin !== boundOrigin) return;
+      var m = e.data;
+      if (!isEnvelope(m) || m.type !== "hello" || m.reply) return;
+      var port = e.ports && e.ports[0];
+      if (!port) return;
+      var entry = { port: port, origin: e.origin, proved: false };
+      helloPorts.push(entry);
+      boundOrigin = e.origin;
+      port.onmessage = function (ev) {
+         onPortMessage(ev, entry);
+      };
+      sendProof();
+   }
+
+   function onPortMessage(e, entry) {
       var m = e.data;
       if (!isEnvelope(m)) return;
       if (m.reply) {
-         if (boundOrigin) onHostReply(m);
+         onPortReply(m, entry.origin);
          return;
       }
-      var isRequest = m.id !== undefined;
-      if (m.type === "hello") {
-         boundOrigin = e.origin;
-         boundWaiters.splice(0).forEach(function (fn) {
-            fn();
-         });
-         if (isRequest) {
-            post("hello", readyPayload(), { id: m.id, reply: true });
-         } else {
-            post("ready", readyPayload());
-         }
-         return;
-      }
-      if (!boundOrigin) return;
-      var list = handlersFor(m.type);
-      if (list.length === 0) {
-         if (isRequest) {
-            post(m.type, undefined, {
-               id: m.id,
-               reply: true,
-               error: {
-                  code: "unhandled",
-                  message: "No handler for '" + m.type + "'",
-               },
-            });
-         }
-         return;
-      }
-      var meta = { type: m.type, origin: e.origin, id: m.id };
-      var results = list.map(function (fn) {
-         try {
-            return Promise.resolve(fn(m.payload, meta));
-         } catch (err) {
-            return Promise.reject(err);
-         }
-      });
-      if (!isRequest) {
-         results.forEach(function (r) {
-            r.catch(function () {});
-         });
-         return;
-      }
-      Promise.all(results).then(
-         function (values) {
-            var answer = values.find(function (v) {
-               return v !== undefined;
-            });
-            post(m.type, answer === undefined ? null : answer, {
-               id: m.id,
-               reply: true,
-            });
-         },
-         function (err) {
-            post(m.type, undefined, {
-               id: m.id,
-               reply: true,
-               error: {
-                  code: "handler_error",
-                  message: String((err && err.message) || err),
-               },
-            });
+      dispatchMessage(
+         handlersFor(m.type),
+         m,
+         { type: m.type, origin: entry.origin, id: m.id },
+         function (payload, extra) {
+            portPost(
+               m.type,
+               payload,
+               Object.assign({ id: m.id, reply: true }, extra),
+               entry.port,
+            );
          },
       );
    }
 
    function setUpHostBus() {
       if (!busEnabled) return;
-      window.addEventListener("message", onHostMessage);
-      // A mismatched targetOrigin drops silently, so offering ready to each exact origin is safe.
-      exactOrigins().forEach(function (origin) {
-         post("ready", readyPayload(), null, origin);
+      window.addEventListener("message", onWindowMessage);
+      boundPromise = new Promise(function (resolve) {
+         resolveBound = resolve;
+      });
+      var parent = parentOrigin();
+      // A parent that matches no pattern can never bind, so queries do not wait for it.
+      if (parent === null || originAllowed(parent)) {
+         bindExpiry = new Promise(function (resolve) {
+            bindExpiryTimer = setTimeout(function () {
+               resolve(false);
+            }, BIND_WAIT_MS);
+         });
+      }
+      if (document.readyState === "loading") {
+         document.addEventListener("DOMContentLoaded", releaseProof);
+      } else {
+         proofReleased = true;
+      }
+      // A mismatched targetOrigin drops silently, so offering to each candidate is safe.
+      offerOrigins(parent).forEach(function (origin) {
+         try {
+            window.parent.postMessage(makeEnvelope("offer"), origin);
+         } catch (_e) {
+            /* nothing to offer to */
+         }
       });
    }
 
@@ -661,6 +809,8 @@
          // encoded-slash handling.
          encodeURIComponent(modelPath) +
          "/query";
+      // The host's token and givens ride this query, not a 401 and a retry.
+      await awaitBind();
       var body = { compactJson: compactJson };
       if (malloyQuery) body.query = malloyQuery;
       if (opts.sourceName) body.sourceName = opts.sourceName;
@@ -684,19 +834,15 @@
       if (versionId) body.versionId = versionId;
 
       var started = Date.now();
-      var out = await postQuery(url, body);
-      // Only a page with a nonce has a host to ask; a cookie-only page fails at once. The retry is never retried.
-      if (
-         out.res.status === 401 &&
-         pageNonce &&
-         (await awaitBound()) &&
-         (await awaitToken())
-      ) {
-         out = await postQuery(url, body);
-      }
-      var res = out.res;
-      var json = out.json;
-      if (out.malformed) {
+      var res = await authedFetch(url, {
+         method: "POST",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify(body),
+      });
+      var json;
+      try {
+         json = await res.json();
+      } catch (_e) {
          throw new Error(
             "Publisher: server returned non-JSON response (" + res.status + ")",
          );
@@ -715,7 +861,7 @@
                json.reason === "VERSION_ARCHIVED") &&
             !versionUnavailableSent
          ) {
-            versionUnavailableSent = emit("version.unavailable", {
+            versionUnavailableSent = portPost("version.unavailable", {
                versionId: versionId,
                reason: json.reason,
             });
@@ -733,39 +879,24 @@
       // The server's QueryResult always has `result` as a JSON-encoded string.
       // Parse it before handing it back so callers see real JS values.
       var result = JSON.parse(json.result);
-      if (boundOrigin) {
+      if (sendPort) {
          var ran = {
-            model: modelPath,
+            environment: target.env,
+            package: target.pkg,
+            modelPath: modelPath,
             givens: body.givens || {},
             versionId: versionId || null,
             rowCount: rowCountOf(result),
-            ms: Date.now() - started,
+            elapsedMs: Date.now() - started,
          };
          if (opts.sourceName) ran.sourceName = opts.sourceName;
          if (opts.queryName) ran.queryName = opts.queryName;
          if (isString(malloyQuery)) {
             ran.query = malloyQuery.slice(0, QUERY_TEXT_LIMIT);
          }
-         emit("query.ran", ran);
+         portPost("query.ran", ran);
       }
       return result;
-   }
-
-   async function postQuery(url, body) {
-      var res = await fetch(url, {
-         method: "POST",
-         credentials: "include",
-         headers: Object.assign(
-            { "content-type": "application/json" },
-            authHeaders(),
-         ),
-         body: JSON.stringify(body),
-      });
-      try {
-         return { res: res, json: await res.json() };
-      } catch (_e) {
-         return { res: res, malformed: true };
-      }
    }
 
    // Rows of a compact result, or of a full Malloy result envelope; null when the shape is unknown.
@@ -788,6 +919,7 @@
          encodeURIComponent(target.pkg) +
          "/" +
          sub;
+      await awaitBind();
       var versionId =
          opts.versionId ||
          (target.env === ctx.environment && target.pkg === ctx.package
@@ -799,10 +931,7 @@
       if (opts.limit > 0 && Number.isInteger(opts.limit))
          params.push("limit=" + opts.limit);
       if (params.length) url += "?" + params.join("&");
-      var res = await fetch(url, {
-         credentials: "include",
-         headers: authHeaders(),
-      });
+      var res = await authedFetch(url);
       if (!res.ok) {
          var err = new Error("Publisher: " + sub + " (" + res.status + ")");
          err.status = res.status;
@@ -914,16 +1043,12 @@
 
    // --- Embed helper (host page) -----------------------------------------
    var SEND_TIMEOUT_MS = 5000;
-
-   function randomNonce() {
-      var bytes = new Uint8Array(16);
-      crypto.getRandomValues(bytes);
-      var out = "";
-      for (var i = 0; i < bytes.length; i++) {
-         out += (bytes[i] < 16 ? "0" : "") + bytes[i].toString(16);
-      }
-      return out;
-   }
+   var HOST_ON_TYPES = [
+      "query.ran",
+      "givens.changed",
+      "version.unavailable",
+      "handles.changed",
+   ];
 
    // `src` with the embed token (deprecated; see getToken) in its query and the nonce in its
    // fragment, merged with any fragment it already has.
@@ -958,8 +1083,8 @@
       if (!options.src) {
          throw new Error("Publisher.embed: opts.src is required");
       }
-      var nonce = randomNonce();
-      var pageOrigin = new URL(options.src, location.href).origin;
+      var nonce = randomId();
+      var pageOrigin = new URL(options.src, document.baseURI).origin;
       if (pageOrigin === "null") {
          throw new Error("Publisher.embed: opts.src needs an http(s) origin");
       }
@@ -997,37 +1122,53 @@
 
       var pending = new Map();
       var hostHandlers = new Map();
-      var ready = false;
-      var readyWaiters = [];
+      var queued = [];
       var seq = 0;
-      var binds = 0;
-      var pageHandles = [];
-      // A rebound page gets the held givens once it handles givens.set; a replay sooner would be dropped unheard.
-      var replayPending = false;
+      // The host's end of the latest hello's channel, until its proof arrives.
+      var candidate = null;
+      // The document that proved last: its ports (kept until another proves), its handles, and whether it has had the held givens.
+      var doc = null;
       // The givens the page should hold: what the host last sent with givens.set (merged) or the page last reported.
       var heldGivens = null;
+      var tokenFlight = null;
       var gone = false;
-      // Bumped on every load and on destroy: a token or a reply to a page request is dropped if the frame moved on while it was pending.
-      var generation = 0;
 
-      function hostPost(type, payload, extra) {
-         var msg = { protocol: "publisher", v: 1, type: type };
-         if (extra) {
-            if (extra.id !== undefined) msg.id = extra.id;
-            if (extra.reply) msg.reply = true;
-            if (extra.error) msg.error = extra.error;
-         }
-         if (payload !== undefined) msg.payload = payload;
+      // false when nothing was posted; a payload that cannot be cloned throws DataCloneError, which `onError` gets.
+      function hostPost(port, type, payload, extra, onError) {
          try {
-            iframe.contentWindow.postMessage(msg, pageOrigin);
+            port.postMessage(makeEnvelope(type, payload, extra));
             return true;
-         } catch (_e) {
+         } catch (err) {
+            if (onError) onError(err);
             return false;
          }
       }
 
+      function newestPort() {
+         return doc.ports[doc.ports.length - 1];
+      }
+
+      // A fresh channel per hello: the page's end rides the message, ours is the candidate until it proves the nonce.
       function sayHello() {
-         if (!gone) hostPost("hello", undefined, { id: "hello" });
+         if (gone) return;
+         var channel = new MessageChannel();
+         if (candidate) candidate.close();
+         candidate = channel.port1;
+         var port = candidate;
+         port.onmessage = function (e) {
+            onPortMessage(port, e);
+         };
+         try {
+            iframe.contentWindow.postMessage(
+               makeEnvelope("hello"),
+               pageOrigin,
+               [channel.port2],
+            );
+         } catch (_e) {
+            candidate = null;
+            port.close();
+            channel.port2.close();
+         }
       }
 
       function holdGivens(payload) {
@@ -1041,79 +1182,130 @@
          heldGivens = next;
       }
 
-      function sendToken() {
-         if (!options.getToken) return;
-         var gen = generation;
-         Promise.resolve()
-            .then(function () {
+      // The held givens, once per document and only once it handles givens.set (a push sooner would be dropped unheard).
+      function takeGivens() {
+         if (
+            !doc ||
+            doc.delivered ||
+            doc.handles.indexOf("givens.set") === -1
+         ) {
+            return undefined;
+         }
+         doc.delivered = true;
+         return heldGivens && Object.keys(heldGivens).length > 0
+            ? heldGivens
+            : undefined;
+      }
+
+      function setHandles(handles) {
+         doc.handles = handles;
+         var givens = takeGivens();
+         if (givens) hostPost(newestPort(), "givens.set", { givens: givens });
+      }
+
+      // One getToken at a time, shared by the bind and the page's auth.token.request.
+      function fetchToken() {
+         if (!tokenFlight) {
+            tokenFlight = Promise.resolve().then(function () {
                return options.getToken();
-            })
-            .then(
-               function (token) {
-                  if (token && gen === generation && !gone)
-                     hostPost("auth.token", { token: String(token) });
-               },
-               function () {
-                  /* the page's own 401 handling surfaces a missing token */
-               },
-            );
+            });
+            var done = function () {
+               tokenFlight = null;
+            };
+            tokenFlight.then(done, done);
+         }
+         return tokenFlight;
       }
 
       // The reply to the page's auth.token.request; a getToken that fails answers with handler_error.
       function answerTokenRequest() {
-         return Promise.resolve()
-            .then(function () {
-               return options.getToken();
-            })
-            .then(function (token) {
-               if (!token) throw new Error("no token");
-               return { token: String(token) };
-            });
-      }
-
-      function noteHandles(payload) {
-         var h = payload && payload.handles;
-         pageHandles = Array.isArray(h) ? h : [];
-      }
-
-      function replayGivens() {
-         if (
-            !ready ||
-            !replayPending ||
-            pageHandles.indexOf("givens.set") === -1
-         )
-            return;
-         replayPending = false;
-         if (heldGivens) hostPost("givens.set", { givens: heldGivens });
-      }
-
-      function onReady() {
-         if (ready) return;
-         ready = true;
-         // A reloaded page starts with no givens; the first bind has none to replay.
-         if (++binds > 1) replayPending = true;
-         replayGivens();
-         sendToken();
-         readyWaiters.splice(0).forEach(function (fn) {
-            fn();
+         return fetchToken().then(function (token) {
+            if (!token) throw new Error("no token");
+            return { token: String(token) };
          });
       }
 
-      function onBusMessage(e) {
-         if (e.source !== iframe.contentWindow || e.origin !== pageOrigin)
-            return;
-         var m = e.data;
-         if (!isEnvelope(m) || m.nonce !== nonce) return;
-         var isRequest = m.id !== undefined && !m.reply;
-         if (m.reply) {
-            if (m.type === "hello") {
-               noteHandles(m.payload);
-               return onReady();
-            }
-            var waiting = pending.get(m.id);
-            if (!waiting) return;
-            pending.delete(m.id);
+      // The bind: the reply to a new document's proof, with the token (a failing getToken sends none) and the givens held for it.
+      function bindReply(port, id, forDoc) {
+         Promise.resolve(
+            options.getToken ? fetchToken().catch(function () {}) : undefined,
+         ).then(function (token) {
+            if (gone || doc !== forDoc) return;
+            var state = {};
+            if (token) state.token = String(token);
+            var givens = takeGivens();
+            if (givens) state.givens = givens;
+            hostPost(port, "hello", state, { id: id, reply: true });
+         });
+      }
+
+      function takePending(id) {
+         var waiting = pending.get(id);
+         if (waiting) {
+            pending.delete(id);
             clearTimeout(waiting.timer);
+         }
+         return waiting;
+      }
+
+      function handlesOf(payload) {
+         var h = payload && payload.handles;
+         return Array.isArray(h) ? h.filter(isString) : [];
+      }
+
+      // The page's proof, on the candidate port. Until the nonce checks out the host sends nothing on it.
+      function onProof(port, m) {
+         var p = m.payload;
+         if (
+            !isPlainObject(p) ||
+            p.nonce !== nonce ||
+            !isString(p.doc) ||
+            p.doc === ""
+         ) {
+            return;
+         }
+         candidate = null;
+         var fresh = !doc || doc.id !== p.doc;
+         if (fresh) {
+            if (doc) {
+               doc.ports.forEach(function (old) {
+                  old.close();
+               });
+            }
+            doc = {
+               id: p.doc,
+               ports: [port],
+               handles: handlesOf(p),
+               delivered: false,
+            };
+         } else {
+            doc.ports.push(port);
+         }
+         queued.splice(0).forEach(function (go) {
+            go();
+         });
+         if (fresh) {
+            bindReply(port, m.id, doc);
+         } else {
+            hostPost(port, "hello", {}, { id: m.id, reply: true });
+            setHandles(handlesOf(p));
+         }
+      }
+
+      // Only the latest hello's port can prove; once a document has, only its ports are heard.
+      function onPortMessage(port, e) {
+         var m = e.data;
+         if (gone || !isEnvelope(m)) return;
+         if (port === candidate) {
+            if (m.type === "hello" && m.id !== undefined && !m.reply) {
+               onProof(port, m);
+            }
+            return;
+         }
+         if (!doc || doc.ports.indexOf(port) === -1) return;
+         if (m.reply) {
+            var waiting = takePending(m.id);
+            if (!waiting) return;
             if (m.error) {
                var err = new Error(
                   "Publisher.embed: " +
@@ -1126,76 +1318,36 @@
             }
             return;
          }
-         // The page is up and offered itself before our hello landed; answer now.
-         if (m.type === "ready") {
-            noteHandles(m.payload);
-            if (!ready) sayHello();
-            replayGivens();
-         }
+         var isRequest = m.id !== undefined;
          if (
             m.type === "givens.changed" &&
             isPlainObject(m.payload && m.payload.givens)
          ) {
             heldGivens = Object.assign({}, m.payload.givens);
          }
+         if (m.type === "handles.changed") setHandles(handlesOf(m.payload));
          var list = (hostHandlers.get(m.type) || []).slice();
          if (m.type === "auth.token.request" && isRequest && options.getToken) {
             list.unshift(answerTokenRequest);
          }
-         if (list.length === 0) {
-            if (isRequest) {
-               hostPost(m.type, undefined, {
-                  id: m.id,
-                  reply: true,
-                  error: {
-                     code: "unhandled",
-                     message: "No handler for '" + m.type + "'",
-                  },
-               });
-            }
-            return;
-         }
-         var gen = generation;
-         var meta = { type: m.type, id: m.id };
-         var results = list.map(function (fn) {
-            try {
-               return Promise.resolve(fn(m.payload, meta));
-            } catch (err2) {
-               return Promise.reject(err2);
-            }
-         });
-         if (!isRequest) {
-            results.forEach(function (r) {
-               r.catch(function () {});
-            });
-            return;
-         }
-         Promise.all(results).then(
-            function (values) {
-               if (gen !== generation || gone) return;
-               var answer = values.find(function (v) {
-                  return v !== undefined;
-               });
-               hostPost(m.type, answer === undefined ? null : answer, {
-                  id: m.id,
-                  reply: true,
-               });
-            },
-            function (err3) {
-               if (gen !== generation || gone) return;
-               hostPost(m.type, undefined, {
-                  id: m.id,
-                  reply: true,
-                  error: {
-                     code: "handler_error",
-                     message: String((err3 && err3.message) || err3),
-                  },
-               });
+         dispatchMessage(
+            list,
+            m,
+            { type: m.type, id: m.id },
+            function (payload, extra) {
+               if (!gone) {
+                  hostPost(
+                     port,
+                     m.type,
+                     payload,
+                     Object.assign({ id: m.id, reply: true }, extra),
+                  );
+               }
             },
          );
       }
 
-      // Resize listener (legacy envelope-less message) and the bus
+      // Resize listener (legacy envelope-less message) and the offer that starts a handshake
       function onMessage(e) {
          if (e.data && e.data.type === "publisher:resize") {
             if (e.source !== iframe.contentWindow) return;
@@ -1204,30 +1356,34 @@
             }
             return;
          }
-         onBusMessage(e);
+         if (e.source !== iframe.contentWindow || e.origin !== pageOrigin) {
+            return;
+         }
+         if (isEnvelope(e.data) && e.data.type === "offer") sayHello();
       }
       window.addEventListener("message", onMessage);
-      // A (re)load is a fresh page that has not bound yet.
-      function onLoad() {
-         generation++;
-         ready = false;
-         replayPending = false;
-         sayHello();
-      }
-      iframe.addEventListener("load", onLoad);
+      // A (re)load is a fresh document that has not proved itself yet.
+      iframe.addEventListener("load", sayHello);
 
       function cleanup() {
          gone = true;
-         generation++;
          window.removeEventListener("message", onMessage);
-         iframe.removeEventListener("load", onLoad);
+         iframe.removeEventListener("load", sayHello);
          observer.disconnect();
+         if (candidate) candidate.close();
+         if (doc) {
+            doc.ports.forEach(function (port) {
+               port.close();
+            });
+         }
+         candidate = null;
+         doc = null;
          pending.forEach(function (waiting) {
             clearTimeout(waiting.timer);
             waiting.reject(new Error("Publisher.embed: destroyed"));
          });
          pending.clear();
-         readyWaiters = [];
+         queued = [];
       }
       // Best-effort cleanup if the host removes the iframe
       var observer = new MutationObserver(function () {
@@ -1242,8 +1398,9 @@
             cleanup();
             if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
          },
-         // A request to the page; sent once the page has answered hello, rejected after 5 s.
+         // A request to the page; queued until a document has proved itself on the latest hello, rejected after 5 s.
          send: function (type, payload) {
+            checkType(type, ["givens.set"], "Publisher.embed send");
             return new Promise(function (resolve, reject) {
                if (gone) {
                   reject(new Error("Publisher.embed: destroyed"));
@@ -1253,8 +1410,8 @@
                if (type === "givens.set") holdGivens(payload);
                var timer = setTimeout(function () {
                   pending.delete(id);
-                  var queued = readyWaiters.indexOf(go);
-                  if (queued !== -1) readyWaiters.splice(queued, 1);
+                  var at = queued.indexOf(go);
+                  if (at !== -1) queued.splice(at, 1);
                   reject(
                      new Error(
                         "Publisher.embed: no reply to '" + type + "' in 5 s",
@@ -1266,15 +1423,24 @@
                   reject: reject,
                   timer: timer,
                });
-               // Not generation-guarded: a queued send posts once the current document has proved itself.
                function go() {
-                  if (pending.has(id)) hostPost(type, payload, { id: id });
+                  if (!pending.has(id)) return;
+                  hostPost(
+                     newestPort(),
+                     type,
+                     payload,
+                     { id: id },
+                     function (err) {
+                        takePending(id).reject(err);
+                     },
+                  );
                }
-               if (ready) go();
-               else readyWaiters.push(go);
+               if (doc && !candidate) go();
+               else queued.push(go);
             });
          },
          on: function (type, fn) {
+            checkType(type, HOST_ON_TYPES, "Publisher.embed on");
             var list = hostHandlers.get(type);
             if (!list) hostHandlers.set(type, (list = []));
             list.push(fn);
@@ -1347,7 +1513,7 @@
             if (h === lastHeight) return;
             lastHeight = h;
             try {
-               // Bound: the host proved itself with a hello. Legacy hosts never say hello, and resize is only a height.
+               // Bound: a host has said hello. Legacy hosts never do, and resize is only a height.
                window.parent.postMessage(
                   { type: "publisher:resize", height: h },
                   boundOrigin || "*",

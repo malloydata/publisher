@@ -1,142 +1,88 @@
 {
-   "comment": "One protocol, two hosts: read by dataAppBridge.spec.ts (SDK) and publisher.spec.ts (the vanilla Publisher.embed). \"$NONCE\" is the embed's nonce and \"$ID\" the id of the request being answered; every page message here echoes the nonce unless the case says otherwise, and the host never sends one. A givensReplay case runs its `before` steps on a bound page (hostSends: the host sends givens.set; pageReports: the page emits givens.changed), reloads the frame, and expects the givens.set the host posts once the new page answers hello with `rebindHandles` (null: none). `readies` then has the page post `ready` with those handles, each expecting the givens.set that follows (the host replays only once the page handles givens.set). A handshake case with loadFirst fires the frame's load event after the host's send and before the message; the send, when probePosted, is then answered and must resolve.",
+   "comment": [
+      "One protocol, two hosts: read by dataAppBridge.spec.ts (SDK) and publisher.spec.ts (the vanilla Publisher.embed). The host is driven from the page's side of its channel, so every case is a list of steps.",
+      "The host says hello by window message and transfers a MessagePort; the runner labels the page's end of hello number N \"pN\". \"$NONCE\" is the host's nonce, \"$ID\" the id of the last request the host posted, \"$UNCLONEABLE\" a function. Window messages come from the frame at appOrigin unless a step says otherwise.",
+      "Steps: load (the frame's load event); offer {origin?, source?: iframe|other, message?} (a window message, by default the page's offer); proof {port?, doc?, handles?, givens?, nonce?: \"$NONCE\" by default, null omits it, id?} (the page's hello request on a port, by default the latest); fromPage {port?, message} (anything else the page posts on a port); send {type, payload?} as a name (host.send); result NAME is {pending | resolves | rejectsWithCode | rejectsWithName | rejectsWith (a message substring)}; advance ms; destroy; resolveToken / rejectToken (answer every getToken still pending, when getToken is \"deferred\"); tokenCalls N (getToken has been called N times in all); seen {type, equals} (the payloads host.on(type) has received, in order); portsClosed / portsOpen [labels] (the host's end of each); forget (drop what the host has posted so far); expect [...] (what the host posted since the last expect or forget, in order, or in any order with \"unordered\": true).",
+      "An expected post is {via: \"window\" | \"pN\", type, id?, reply?, payload?, error?, ports?}: type, via, reply and id must match, payload and error (its code) must match or be absent in both, and ports counts the ports a window post transfers.",
+      "A scenario's getToken is a token string, \"throws\", \"deferred\", or absent (the host has none); \"on\" lists the types it listens for with host.on.",
+      "offers: a window message from an origin and source, and whether the host answers it with a hello. names: the types host.send and host.on accept, and the ones they refuse with a TypeError (thrown, or as a rejection)."
+   ],
    "appOrigin": "https://app.example.com",
-   "events": [
+   "offers": [
       {
-         "name": "a valid event from the frame at the app origin",
+         "name": "an offer from the frame at the app origin is answered with a hello",
+         "origin": "https://app.example.com",
+         "source": "iframe",
+         "message": { "protocol": "publisher", "v": 1, "type": "offer" },
+         "hello": true
+      },
+      {
+         "name": "an offer with a payload is still an offer",
          "origin": "https://app.example.com",
          "source": "iframe",
          "message": {
             "protocol": "publisher",
             "v": 1,
-            "type": "probe.event",
-            "nonce": "$NONCE",
-            "payload": { "n": 1 }
+            "type": "offer",
+            "payload": { "anything": 1 }
          },
-         "accept": true
+         "hello": true
       },
       {
-         "name": "a valid event from a frame whose origin is null (a sandboxed document)",
+         "name": "an offer from a frame whose origin is null (a sandboxed document)",
          "origin": "null",
          "source": "iframe",
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "probe.event",
-            "nonce": "$NONCE"
-         },
-         "accept": false
+         "message": { "protocol": "publisher", "v": 1, "type": "offer" },
+         "hello": false
       },
       {
-         "name": "a numeric id is a request and is accepted",
-         "origin": "https://app.example.com",
-         "source": "iframe",
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "probe.event",
-            "id": 7,
-            "nonce": "$NONCE"
-         },
-         "accept": true
-      },
-      {
-         "name": "another origin",
+         "name": "an offer from another origin",
          "origin": "https://evil.example.com",
          "source": "iframe",
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "probe.event",
-            "nonce": "$NONCE"
-         },
-         "accept": false
+         "message": { "protocol": "publisher", "v": 1, "type": "offer" },
+         "hello": false
       },
       {
-         "name": "a host name that merely starts with the app origin",
+         "name": "an offer from a host name that merely starts with the app origin",
          "origin": "https://app.example.com.evil.example.com",
          "source": "iframe",
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "probe.event",
-            "nonce": "$NONCE"
-         },
-         "accept": false
+         "message": { "protocol": "publisher", "v": 1, "type": "offer" },
+         "hello": false
       },
       {
-         "name": "a window other than the frame",
+         "name": "an offer from a window other than the frame",
          "origin": "https://app.example.com",
          "source": "other",
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "probe.event",
-            "nonce": "$NONCE"
-         },
-         "accept": false
-      },
-      {
-         "name": "no nonce",
-         "origin": "https://app.example.com",
-         "source": "iframe",
-         "message": { "protocol": "publisher", "v": 1, "type": "probe.event" },
-         "accept": false
-      },
-      {
-         "name": "a wrong nonce",
-         "origin": "https://app.example.com",
-         "source": "iframe",
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "probe.event",
-            "nonce": "wrong"
-         },
-         "accept": false
+         "message": { "protocol": "publisher", "v": 1, "type": "offer" },
+         "hello": false
       },
       {
          "name": "another protocol",
          "origin": "https://app.example.com",
          "source": "iframe",
-         "message": {
-            "protocol": "other",
-            "v": 1,
-            "type": "probe.event",
-            "nonce": "$NONCE"
-         },
-         "accept": false
+         "message": { "protocol": "other", "v": 1, "type": "offer" },
+         "hello": false
       },
       {
          "name": "another version",
          "origin": "https://app.example.com",
          "source": "iframe",
-         "message": {
-            "protocol": "publisher",
-            "v": 2,
-            "type": "probe.event",
-            "nonce": "$NONCE"
-         },
-         "accept": false
+         "message": { "protocol": "publisher", "v": 2, "type": "offer" },
+         "hello": false
       },
       {
          "name": "no type",
          "origin": "https://app.example.com",
          "source": "iframe",
-         "message": { "protocol": "publisher", "v": 1, "nonce": "$NONCE" },
-         "accept": false
+         "message": { "protocol": "publisher", "v": 1 },
+         "hello": false
       },
       {
          "name": "an empty type",
          "origin": "https://app.example.com",
          "source": "iframe",
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "",
-            "nonce": "$NONCE"
-         },
-         "accept": false
+         "message": { "protocol": "publisher", "v": 1, "type": "" },
+         "hello": false
       },
       {
          "name": "an id that is neither a string nor a number",
@@ -145,290 +91,1446 @@
          "message": {
             "protocol": "publisher",
             "v": 1,
-            "type": "probe.event",
-            "id": {},
-            "nonce": "$NONCE"
+            "type": "offer",
+            "id": {}
          },
-         "accept": false
+         "hello": false
+      },
+      {
+         "name": "a window message of another type is not an offer",
+         "origin": "https://app.example.com",
+         "source": "iframe",
+         "message": { "protocol": "publisher", "v": 1, "type": "ready" },
+         "hello": false
+      },
+      {
+         "name": "a hello coming from the page is not an offer",
+         "origin": "https://app.example.com",
+         "source": "iframe",
+         "message": {
+            "protocol": "publisher",
+            "v": 1,
+            "type": "hello",
+            "id": "x"
+         },
+         "hello": false
       },
       {
          "name": "a bare string",
          "origin": "https://app.example.com",
          "source": "iframe",
-         "message": "probe.event",
-         "accept": false
+         "message": "offer",
+         "hello": false
       },
       {
          "name": "null",
          "origin": "https://app.example.com",
          "source": "iframe",
          "message": null,
-         "accept": false
+         "hello": false
       }
    ],
-   "handshake": [
-      {
-         "name": "the reply to hello is the ready signal",
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "hello",
-            "id": "hello",
-            "reply": true,
-            "nonce": "$NONCE",
-            "payload": { "handles": ["givens.set"], "runtime": "1" }
-         },
-         "probePosted": true,
-         "helloPosted": false
+   "names": {
+      "send": {
+         "allowed": ["app.ping", "app.a.b", "givens.set"],
+         "refused": [
+            "hello",
+            "offer",
+            "bind",
+            "reload",
+            "ping",
+            "app",
+            "app.",
+            "auth.token",
+            "auth.token.request",
+            "givens.changed",
+            "handles.changed",
+            "query.ran",
+            "version.unavailable",
+            "publisher.x"
+         ]
       },
-      {
-         "name": "a send queued before the frame's first load posts once the page replies",
-         "loadFirst": true,
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "hello",
-            "id": "hello",
-            "reply": true,
-            "nonce": "$NONCE",
-            "payload": { "handles": [], "runtime": "1" }
-         },
-         "probePosted": true,
-         "helloPosted": true
-      },
-      {
-         "name": "a reply to hello without the nonce proves nothing",
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "hello",
-            "id": "hello",
-            "reply": true,
-            "payload": { "handles": [], "runtime": "1" }
-         },
-         "probePosted": false,
-         "helloPosted": false
-      },
-      {
-         "name": "a reply to hello with a wrong nonce proves nothing",
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "hello",
-            "id": "hello",
-            "reply": true,
-            "nonce": "wrong",
-            "payload": { "handles": [], "runtime": "1" }
-         },
-         "probePosted": false,
-         "helloPosted": false
-      },
-      {
-         "name": "an unsolicited ready is answered with a hello, not treated as ready",
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "ready",
-            "nonce": "$NONCE",
-            "payload": { "handles": [], "runtime": "1" }
-         },
-         "probePosted": false,
-         "helloPosted": true
-      },
-      {
-         "name": "an unsolicited ready without the nonce is ignored",
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "ready",
-            "payload": { "handles": [], "runtime": "1" }
-         },
-         "probePosted": false,
-         "helloPosted": false
-      }
-   ],
-   "givensReplay": [
-      {
-         "name": "the givens the host sent, merged in order with null removing a key, are replayed to a reloaded page",
-         "before": [
-            { "hostSends": { "a": 1, "b": 2 } },
-            { "hostSends": { "b": null, "c": 3 } }
+      "on": {
+         "allowed": [
+            "app.probe",
+            "query.ran",
+            "givens.changed",
+            "version.unavailable",
+            "handles.changed"
          ],
-         "rebindHandles": ["givens.set"],
-         "replayed": { "a": 1, "c": 3 }
+         "refused": [
+            "hello",
+            "offer",
+            "bind",
+            "ping",
+            "app.",
+            "givens.set",
+            "auth.token",
+            "auth.token.request",
+            "publisher.x"
+         ]
+      }
+   },
+   "scenarios": [
+      {
+         "name": "a load says hello with one port and no payload, once, and nothing retries",
+         "steps": [
+            { "load": true },
+            { "expect": [{ "via": "window", "type": "hello", "ports": 1 }] },
+            { "advance": 10000 },
+            { "expect": [] }
+         ]
+      },
+      {
+         "name": "every offer is answered with a new hello",
+         "steps": [
+            { "offer": {} },
+            { "expect": [{ "via": "window", "type": "hello", "ports": 1 }] },
+            { "offer": {} },
+            { "expect": [{ "via": "window", "type": "hello", "ports": 1 }] }
+         ]
+      },
+      {
+         "name": "the first proof binds: the reply carries the token and no givens when none are held",
+         "getToken": "tok-1",
+         "steps": [
+            { "load": true },
+            { "forget": true },
+            { "proof": { "handles": ["givens.set"] } },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "hello",
+                     "id": "proof-p1",
+                     "reply": true,
+                     "payload": { "token": "tok-1" }
+                  }
+               ]
+            },
+            { "tokenCalls": 1 }
+         ]
+      },
+      {
+         "name": "a cookie host, with no getToken, still binds, with an empty reply",
+         "steps": [
+            { "load": true },
+            { "forget": true },
+            { "proof": {} },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "hello",
+                     "id": "proof-p1",
+                     "reply": true,
+                     "payload": {}
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "a getToken that fails does not withhold the bind",
+         "getToken": "throws",
+         "steps": [
+            { "load": true },
+            { "forget": true },
+            { "proof": {} },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "hello",
+                     "id": "proof-p1",
+                     "reply": true,
+                     "payload": {}
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "a proof without the nonce, or with a wrong one, binds nothing and gets no token",
+         "getToken": "tok-1",
+         "steps": [
+            { "load": true },
+            { "forget": true },
+            { "proof": { "nonce": "wrong" } },
+            { "proof": { "nonce": null } },
+            { "proof": { "doc": "" } },
+            { "expect": [] },
+            { "tokenCalls": 0 },
+            { "send": { "type": "app.ping" }, "as": "s1" },
+            { "expect": [] },
+            { "result": "s1", "is": { "pending": true } }
+         ]
+      },
+      {
+         "name": "a proof that is not a request, or that names no document, binds nothing",
+         "getToken": "tok-1",
+         "steps": [
+            { "load": true },
+            { "forget": true },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "hello",
+                     "payload": { "nonce": "$NONCE", "doc": "d1" }
+                  }
+               }
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "hello",
+                     "id": "x",
+                     "payload": { "nonce": "$NONCE" }
+                  }
+               }
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "hello",
+                     "id": "x"
+                  }
+               }
+            },
+            { "expect": [] },
+            { "tokenCalls": 0 }
+         ]
+      },
+      {
+         "name": "a message on a port that has not proved the nonce is not heard",
+         "getToken": "tok-1",
+         "on": ["app.probe", "givens.changed"],
+         "steps": [
+            { "load": true },
+            { "forget": true },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "auth.token.request",
+                     "id": "r1"
+                  }
+               }
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "app.probe",
+                     "payload": { "n": 1 }
+                  }
+               }
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "a": 1 } }
+                  }
+               }
+            },
+            { "expect": [] },
+            { "tokenCalls": 0 },
+            { "seen": { "type": "app.probe", "equals": [] } },
+            { "seen": { "type": "givens.changed", "equals": [] } }
+         ]
+      },
+      {
+         "name": "a late load after the bind pushes nothing new and calls getToken once",
+         "getToken": "tok-1",
+         "steps": [
+            { "load": true },
+            { "proof": { "handles": ["givens.set"] } },
+            { "tokenCalls": 1 },
+            { "forget": true },
+            { "load": true },
+            { "expect": [{ "via": "window", "type": "hello", "ports": 1 }] },
+            { "proof": { "handles": ["givens.set"] } },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": {}
+                  }
+               ]
+            },
+            { "tokenCalls": 1 },
+            { "portsOpen": ["p1", "p2"] }
+         ]
+      },
+      {
+         "name": "proof, re-hello, then the bind: a slow getToken still lands its bind on the port the proof came on",
+         "getToken": "deferred",
+         "steps": [
+            { "load": true },
+            { "forget": true },
+            { "proof": {} },
+            { "load": true },
+            { "expect": [{ "via": "window", "type": "hello", "ports": 1 }] },
+            { "portsOpen": ["p1"] },
+            { "resolveToken": "tok-1" },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "hello",
+                     "id": "proof-p1",
+                     "reply": true,
+                     "payload": { "token": "tok-1" }
+                  }
+               ]
+            },
+            { "proof": {} },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": {}
+                  }
+               ]
+            },
+            { "tokenCalls": 1 }
+         ]
+      },
+      {
+         "name": "re-hello, then the proof: the older port is closed, its proof is ignored, the newer one binds",
+         "getToken": "tok-1",
+         "steps": [
+            { "load": true },
+            { "offer": {} },
+            { "portsClosed": ["p1"] },
+            { "portsOpen": ["p2"] },
+            { "forget": true },
+            { "proof": { "port": "p1" } },
+            { "expect": [] },
+            { "tokenCalls": 0 },
+            { "proof": { "port": "p2" } },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": { "token": "tok-1" }
+                  }
+               ]
+            },
+            { "tokenCalls": 1 }
+         ]
+      },
+      {
+         "name": "every port of the current document stays heard after a rebind",
+         "on": ["givens.changed"],
+         "steps": [
+            { "load": true },
+            { "proof": {} },
+            { "load": true },
+            { "proof": {} },
+            {
+               "fromPage": {
+                  "port": "p1",
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "a": 1 } }
+                  }
+               }
+            },
+            {
+               "fromPage": {
+                  "port": "p2",
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "a": 2 } }
+                  }
+               }
+            },
+            {
+               "seen": {
+                  "type": "givens.changed",
+                  "equals": [{ "givens": { "a": 1 } }, { "givens": { "a": 2 } }]
+               }
+            },
+            { "portsOpen": ["p1", "p2"] }
+         ]
+      },
+      {
+         "name": "a different document is a new bind: the token again, and the old document's ports are closed",
+         "getToken": "tok-1",
+         "on": ["app.probe"],
+         "steps": [
+            { "load": true },
+            { "proof": { "doc": "d1" } },
+            { "tokenCalls": 1 },
+            { "load": true },
+            { "forget": true },
+            { "proof": { "doc": "d2" } },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": { "token": "tok-1" }
+                  }
+               ]
+            },
+            { "tokenCalls": 2 },
+            { "portsClosed": ["p1"] },
+            { "portsOpen": ["p2"] },
+            {
+               "fromPage": {
+                  "port": "p1",
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "app.probe",
+                     "payload": { "stale": true }
+                  }
+               }
+            },
+            { "seen": { "type": "app.probe", "equals": [] } }
+         ]
+      },
+      {
+         "name": "a navigated document that takes a port but cannot prove gets no token and nothing queued",
+         "getToken": "tok-1",
+         "steps": [
+            { "load": true },
+            { "proof": { "doc": "d1" } },
+            { "tokenCalls": 1 },
+            { "load": true },
+            { "forget": true },
+            {
+               "send": { "type": "app.secret", "payload": { "s": 1 } },
+               "as": "s1"
+            },
+            { "proof": { "nonce": "wrong", "doc": "stranger" } },
+            { "proof": { "nonce": null, "doc": "stranger" } },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "auth.token.request",
+                     "id": "r1"
+                  }
+               }
+            },
+            { "expect": [] },
+            { "tokenCalls": 1 },
+            { "result": "s1", "is": { "pending": true } },
+            { "advance": 5000 },
+            {
+               "result": "s1",
+               "is": { "rejectsWith": "no reply to 'app.secret' in 5 s" }
+            },
+            { "load": true },
+            { "forget": true },
+            { "proof": { "doc": "d2" } },
+            {
+               "expect": [
+                  {
+                     "via": "p3",
+                     "type": "hello",
+                     "id": "proof-p3",
+                     "reply": true,
+                     "payload": { "token": "tok-1" }
+                  }
+               ]
+            },
+            { "tokenCalls": 2 }
+         ]
+      },
+      {
+         "name": "a send queued before the frame's first load posts once the document has proved itself, ahead of the bind",
+         "steps": [
+            {
+               "send": { "type": "app.ping", "payload": { "n": 1 } },
+               "as": "s1"
+            },
+            { "load": true },
+            { "expect": [{ "via": "window", "type": "hello", "ports": 1 }] },
+            { "proof": {} },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "app.ping",
+                     "id": "h1",
+                     "payload": { "n": 1 }
+                  },
+                  {
+                     "via": "p1",
+                     "type": "hello",
+                     "id": "proof-p1",
+                     "reply": true,
+                     "payload": {}
+                  }
+               ]
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "app.ping",
+                     "id": "$ID",
+                     "reply": true,
+                     "payload": "pong"
+                  }
+               }
+            },
+            { "result": "s1", "is": { "resolves": "pong" } }
+         ]
+      },
+      {
+         "name": "a givens.set queued before the first bind is posted once, and the same givens ride the bind of a page that handles givens.set",
+         "steps": [
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": { "givens": { "a": 1 } }
+               },
+               "as": "s1"
+            },
+            { "load": true },
+            { "forget": true },
+            { "proof": { "handles": ["givens.set"] } },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "givens.set",
+                     "id": "h1",
+                     "payload": { "givens": { "a": 1 } }
+                  },
+                  {
+                     "via": "p1",
+                     "type": "hello",
+                     "id": "proof-p1",
+                     "reply": true,
+                     "payload": { "givens": { "a": 1 } }
+                  }
+               ]
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "handles.changed",
+                     "payload": { "handles": ["givens.set", "app.x"] }
+                  }
+               }
+            },
+            { "expect": [] }
+         ]
+      },
+      {
+         "name": "a send across a reload is queued and lands on the new document, not the old",
+         "steps": [
+            { "load": true },
+            { "proof": { "doc": "d1" } },
+            { "load": true },
+            { "forget": true },
+            { "send": { "type": "app.ping" }, "as": "s1" },
+            { "expect": [] },
+            { "proof": { "doc": "d2" } },
+            {
+               "expect": [
+                  { "via": "p2", "type": "app.ping", "id": "h1" },
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": {}
+                  }
+               ]
+            },
+            {
+               "fromPage": {
+                  "port": "p2",
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "app.ping",
+                     "id": "h1",
+                     "reply": true,
+                     "payload": 1
+                  }
+               }
+            },
+            { "result": "s1", "is": { "resolves": 1 } }
+         ]
+      },
+      {
+         "name": "a send issued while the same document is re-saying hello waits for its proof, and lands on the newest port",
+         "steps": [
+            { "load": true },
+            { "proof": { "doc": "d1" } },
+            { "load": true },
+            { "forget": true },
+            { "send": { "type": "app.ping" }, "as": "s1" },
+            { "expect": [] },
+            { "proof": { "doc": "d1" } },
+            {
+               "expect": [
+                  { "via": "p2", "type": "app.ping", "id": "h1" },
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": {}
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "an offerless host over three documents: a hello per load, a bind each, and the held givens carried along",
+         "getToken": "tok-1",
+         "steps": [
+            { "load": true },
+            { "expect": [{ "via": "window", "type": "hello", "ports": 1 }] },
+            { "proof": { "doc": "d1", "handles": ["givens.set"] } },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "hello",
+                     "id": "proof-p1",
+                     "reply": true,
+                     "payload": { "token": "tok-1" }
+                  }
+               ]
+            },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": { "givens": { "a": 1 } }
+               },
+               "as": "s1"
+            },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "givens.set",
+                     "id": "h1",
+                     "payload": { "givens": { "a": 1 } }
+                  }
+               ]
+            },
+            { "load": true },
+            { "expect": [{ "via": "window", "type": "hello", "ports": 1 }] },
+            { "proof": { "doc": "d2", "handles": ["givens.set"] } },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": { "token": "tok-1", "givens": { "a": 1 } }
+                  }
+               ]
+            },
+            { "load": true },
+            { "expect": [{ "via": "window", "type": "hello", "ports": 1 }] },
+            { "proof": { "doc": "d3", "handles": ["givens.set"] } },
+            {
+               "expect": [
+                  {
+                     "via": "p3",
+                     "type": "hello",
+                     "id": "proof-p3",
+                     "reply": true,
+                     "payload": { "token": "tok-1", "givens": { "a": 1 } }
+                  }
+               ]
+            },
+            { "tokenCalls": 3 },
+            { "portsClosed": ["p1", "p2"] },
+            { "portsOpen": ["p3"] }
+         ]
+      },
+      {
+         "name": "the givens the host sent, merged in order with null removing a key, go with the next document's bind",
+         "steps": [
+            { "load": true },
+            { "proof": { "doc": "d1", "handles": ["givens.set"] } },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": { "givens": { "a": 1, "b": 2 } }
+               },
+               "as": "s1"
+            },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": { "givens": { "b": null, "c": 3 } }
+               },
+               "as": "s2"
+            },
+            { "load": true },
+            { "forget": true },
+            { "proof": { "doc": "d2", "handles": ["givens.set"] } },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": { "givens": { "a": 1, "c": 3 } }
+                  }
+               ]
+            }
+         ]
       },
       {
          "name": "a givens.changed the page reported after a send replaces what was held",
-         "before": [
-            { "hostSends": { "a": 1 } },
-            { "pageReports": { "a": 2, "z": 9 } }
-         ],
-         "rebindHandles": ["givens.set"],
-         "replayed": { "a": 2, "z": 9 }
+         "steps": [
+            { "load": true },
+            { "proof": { "doc": "d1", "handles": ["givens.set"] } },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": { "givens": { "a": 1 } }
+               },
+               "as": "s1"
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "a": 2, "z": 9 } }
+                  }
+               }
+            },
+            { "load": true },
+            { "forget": true },
+            { "proof": { "doc": "d2", "handles": ["givens.set"] } },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": { "givens": { "a": 2, "z": 9 } }
+                  }
+               ]
+            }
+         ]
       },
       {
          "name": "a send after the page's report is newer and merges onto it",
-         "before": [{ "pageReports": { "a": 2 } }, { "hostSends": { "b": 1 } }],
-         "rebindHandles": ["givens.set"],
-         "replayed": { "a": 2, "b": 1 }
-      },
-      {
-         "name": "with nothing held nothing is replayed",
-         "before": [],
-         "rebindHandles": ["givens.set"],
-         "replayed": null
-      },
-      {
-         "name": "a page that binds without handling givens.set gets the givens once it says it does, and only once",
-         "before": [{ "hostSends": { "a": 1 } }],
-         "rebindHandles": [],
-         "replayed": null,
-         "readies": [
-            { "handles": ["givens.set"], "replayed": { "a": 1 } },
-            { "handles": ["givens.set"], "replayed": null }
+         "steps": [
+            { "load": true },
+            { "proof": { "doc": "d1", "handles": ["givens.set"] } },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "a": 2 } }
+                  }
+               }
+            },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": { "givens": { "b": 1 } }
+               },
+               "as": "s1"
+            },
+            { "load": true },
+            { "forget": true },
+            { "proof": { "doc": "d2", "handles": ["givens.set"] } },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": { "givens": { "a": 2, "b": 1 } }
+                  }
+               ]
+            }
          ]
-      }
-   ],
-   "replies": [
+      },
+      {
+         "name": "a page that binds without handling givens.set gets the held givens once, when its handles first include it",
+         "steps": [
+            { "load": true },
+            { "proof": { "doc": "d1", "handles": ["givens.set"] } },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "a": 1 } }
+                  }
+               }
+            },
+            { "load": true },
+            { "forget": true },
+            { "proof": { "doc": "d2", "handles": [] } },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": {}
+                  }
+               ]
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "handles.changed",
+                     "payload": { "handles": ["app.x"] }
+                  }
+               }
+            },
+            { "expect": [] },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "handles.changed",
+                     "payload": { "handles": ["app.x", "givens.set"] }
+                  }
+               }
+            },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "givens.set",
+                     "payload": { "givens": { "a": 1 } }
+                  }
+               ]
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "handles.changed",
+                     "payload": { "handles": ["givens.set"] }
+                  }
+               }
+            },
+            { "expect": [] }
+         ]
+      },
+      {
+         "name": "the givens that rode the bind are not pushed again by a later handles.changed",
+         "steps": [
+            { "load": true },
+            { "proof": { "doc": "d1", "handles": ["givens.set"] } },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "a": 1 } }
+                  }
+               }
+            },
+            { "load": true },
+            { "proof": { "doc": "d2", "handles": ["givens.set"] } },
+            { "forget": true },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "handles.changed",
+                     "payload": { "handles": ["givens.set", "app.x"] }
+                  }
+               }
+            },
+            { "expect": [] }
+         ]
+      },
+      {
+         "name": "with nothing held, a handles.changed that adds givens.set pushes nothing",
+         "steps": [
+            { "load": true },
+            { "proof": { "doc": "d1", "handles": [] } },
+            { "forget": true },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "handles.changed",
+                     "payload": { "handles": ["givens.set"] }
+                  }
+               }
+            },
+            { "expect": [] }
+         ]
+      },
+      {
+         "name": "a request for a token is answered with the token when the host has getToken",
+         "getToken": "tok-1",
+         "steps": [
+            { "load": true },
+            { "proof": {} },
+            { "forget": true },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "auth.token.request",
+                     "id": "p9"
+                  }
+               }
+            },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "auth.token.request",
+                     "id": "p9",
+                     "reply": true,
+                     "payload": { "token": "tok-1" }
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "a token request is answered unhandled when the host has no getToken",
+         "steps": [
+            { "load": true },
+            { "proof": {} },
+            { "forget": true },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "auth.token.request",
+                     "id": "p9"
+                  }
+               }
+            },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "auth.token.request",
+                     "id": "p9",
+                     "reply": true,
+                     "error": "unhandled"
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "a token request whose getToken fails is answered with handler_error",
+         "getToken": "throws",
+         "steps": [
+            { "load": true },
+            { "proof": {} },
+            { "forget": true },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "auth.token.request",
+                     "id": "p9"
+                  }
+               }
+            },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "auth.token.request",
+                     "id": "p9",
+                     "reply": true,
+                     "error": "handler_error"
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "the event form of a token request is not answered",
+         "getToken": "tok-1",
+         "steps": [
+            { "load": true },
+            { "proof": {} },
+            { "forget": true },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "auth.token.request"
+                  }
+               }
+            },
+            { "expect": [] }
+         ]
+      },
+      {
+         "name": "the bind and a token request share one getToken",
+         "getToken": "deferred",
+         "steps": [
+            { "load": true },
+            { "forget": true },
+            { "proof": {} },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "auth.token.request",
+                     "id": "p9"
+                  }
+               }
+            },
+            { "expect": [] },
+            { "tokenCalls": 1 },
+            { "resolveToken": "tok-1" },
+            {
+               "unordered": true,
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "hello",
+                     "id": "proof-p1",
+                     "reply": true,
+                     "payload": { "token": "tok-1" }
+                  },
+                  {
+                     "via": "p1",
+                     "type": "auth.token.request",
+                     "id": "p9",
+                     "reply": true,
+                     "payload": { "token": "tok-1" }
+                  }
+               ]
+            },
+            { "tokenCalls": 1 }
+         ]
+      },
+      {
+         "name": "a bind whose getToken settles after a different document proved is dropped, and does not use up the new document's givens",
+         "getToken": "deferred",
+         "steps": [
+            { "load": true },
+            { "proof": { "doc": "d1", "handles": ["givens.set"] } },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "a": 1 } }
+                  }
+               }
+            },
+            { "load": true },
+            { "forget": true },
+            { "proof": { "doc": "d2", "handles": ["givens.set"] } },
+            { "resolveToken": "tok-1" },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": { "token": "tok-1", "givens": { "a": 1 } }
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "an event for a type nobody listens for is ignored, an unknown request answers unhandled, unknown payload fields pass through",
+         "on": ["app.probe"],
+         "steps": [
+            { "load": true },
+            { "proof": {} },
+            { "forget": true },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "app.unlistened",
+                     "payload": { "n": 1 }
+                  }
+               }
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "vendor.event",
+                     "payload": { "n": 1 }
+                  }
+               }
+            },
+            { "expect": [] },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "app.unlistened",
+                     "id": "r1"
+                  }
+               }
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "vendor.request",
+                     "id": 7
+                  }
+               }
+            },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "app.unlistened",
+                     "id": "r1",
+                     "reply": true,
+                     "error": "unhandled"
+                  },
+                  {
+                     "via": "p1",
+                     "type": "vendor.request",
+                     "id": 7,
+                     "reply": true,
+                     "error": "unhandled"
+                  }
+               ]
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "app.probe",
+                     "payload": { "n": 2, "extra": { "x": [1] } },
+                     "futureField": true
+                  }
+               }
+            },
+            { "expect": [] },
+            {
+               "seen": {
+                  "type": "app.probe",
+                  "equals": [{ "n": 2, "extra": { "x": [1] } }]
+               }
+            }
+         ]
+      },
+      {
+         "name": "a message that is not an envelope is dropped, whatever its type",
+         "on": ["app.probe"],
+         "steps": [
+            { "load": true },
+            { "proof": {} },
+            { "forget": true },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "other",
+                     "v": 1,
+                     "type": "app.probe",
+                     "id": "r1"
+                  }
+               }
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 2,
+                     "type": "app.probe",
+                     "id": "r2"
+                  }
+               }
+            },
+            {
+               "fromPage": {
+                  "message": { "protocol": "publisher", "v": 1, "id": "r3" }
+               }
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "",
+                     "id": "r4"
+                  }
+               }
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "app.probe",
+                     "id": {}
+                  }
+               }
+            },
+            { "fromPage": { "message": "app.probe" } },
+            { "fromPage": { "message": null } },
+            { "expect": [] },
+            { "seen": { "type": "app.probe", "equals": [] } }
+         ]
+      },
       {
          "name": "a payload reply resolves the request",
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "probe.request",
-            "id": "$ID",
-            "reply": true,
-            "nonce": "$NONCE",
-            "payload": { "ok": true }
-         },
-         "outcome": { "resolves": { "ok": true } }
+         "steps": [
+            { "load": true },
+            { "proof": {} },
+            {
+               "send": { "type": "app.ask", "payload": { "a": 1 } },
+               "as": "s1"
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "app.ask",
+                     "id": "$ID",
+                     "reply": true,
+                     "payload": { "ok": true }
+                  }
+               }
+            },
+            { "result": "s1", "is": { "resolves": { "ok": true } } }
+         ]
       },
       {
          "name": "a null payload resolves with null",
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "probe.request",
-            "id": "$ID",
-            "reply": true,
-            "nonce": "$NONCE",
-            "payload": null
-         },
-         "outcome": { "resolves": null }
+         "steps": [
+            { "load": true },
+            { "proof": {} },
+            { "send": { "type": "app.ask" }, "as": "s1" },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "app.ask",
+                     "id": "$ID",
+                     "reply": true,
+                     "payload": null
+                  }
+               }
+            },
+            { "result": "s1", "is": { "resolves": null } }
+         ]
       },
       {
          "name": "an unhandled error rejects with its code",
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "probe.request",
-            "id": "$ID",
-            "reply": true,
-            "nonce": "$NONCE",
-            "error": {
-               "code": "unhandled",
-               "message": "No handler for 'probe.request'"
-            }
-         },
-         "outcome": { "rejectsWithCode": "unhandled" }
+         "steps": [
+            { "load": true },
+            { "proof": {} },
+            { "send": { "type": "app.ask" }, "as": "s1" },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "app.ask",
+                     "id": "$ID",
+                     "reply": true,
+                     "error": {
+                        "code": "unhandled",
+                        "message": "No handler for 'app.ask'"
+                     }
+                  }
+               }
+            },
+            { "result": "s1", "is": { "rejectsWithCode": "unhandled" } }
+         ]
       },
       {
-         "name": "a handler error rejects with its code",
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "probe.request",
-            "id": "$ID",
-            "reply": true,
-            "nonce": "$NONCE",
-            "error": { "code": "handler_error", "message": "boom" }
-         },
-         "outcome": { "rejectsWithCode": "handler_error" }
-      },
-      {
-         "name": "a reply without the nonce is ignored and the request times out",
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "probe.request",
-            "id": "$ID",
-            "reply": true,
-            "payload": { "ok": true }
-         },
-         "outcome": { "timesOut": true }
+         "name": "an error code the host does not know is a failure all the same",
+         "steps": [
+            { "load": true },
+            { "proof": {} },
+            { "send": { "type": "app.ask" }, "as": "s1" },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "app.ask",
+                     "id": "$ID",
+                     "reply": true,
+                     "error": { "code": "from_the_future", "message": "boom" }
+                  }
+               }
+            },
+            { "result": "s1", "is": { "rejectsWithCode": "from_the_future" } }
+         ]
       },
       {
          "name": "a reply for another id is ignored and the request times out",
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "probe.request",
-            "id": "other",
-            "reply": true,
-            "nonce": "$NONCE",
-            "payload": { "ok": true }
-         },
-         "outcome": { "timesOut": true }
-      }
-   ],
-   "tokenRequests": [
+         "steps": [
+            { "load": true },
+            { "proof": {} },
+            { "send": { "type": "app.ask" }, "as": "s1" },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "app.ask",
+                     "id": "other",
+                     "reply": true,
+                     "payload": { "ok": true }
+                  }
+               }
+            },
+            { "result": "s1", "is": { "pending": true } },
+            { "advance": 5000 },
+            { "result": "s1", "is": { "rejectsWith": "no reply to 'app.ask'" } }
+         ]
+      },
       {
-         "name": "a request is answered with the token when the host has getToken",
+         "name": "a reply on a port the host has closed is not heard",
+         "steps": [
+            { "load": true },
+            { "proof": { "doc": "d1" } },
+            { "send": { "type": "app.ask" }, "as": "s1" },
+            { "load": true },
+            { "proof": { "doc": "d2" } },
+            {
+               "fromPage": {
+                  "port": "p1",
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "app.ask",
+                     "id": "h1",
+                     "reply": true,
+                     "payload": { "late": true }
+                  }
+               }
+            },
+            { "result": "s1", "is": { "pending": true } }
+         ]
+      },
+      {
+         "name": "a send that cannot be cloned is rejected at once, queued or not",
+         "steps": [
+            {
+               "send": { "type": "app.bad", "payload": "$UNCLONEABLE" },
+               "as": "early"
+            },
+            { "load": true },
+            { "proof": {} },
+            {
+               "result": "early",
+               "is": { "rejectsWithName": "DataCloneError" }
+            },
+            {
+               "send": { "type": "app.bad", "payload": "$UNCLONEABLE" },
+               "as": "late"
+            },
+            { "result": "late", "is": { "rejectsWithName": "DataCloneError" } }
+         ]
+      },
+      {
+         "name": "a send with no document to bind to rejects after 5 s",
+         "steps": [
+            { "send": { "type": "app.ping" }, "as": "s1" },
+            { "advance": 4999 },
+            { "result": "s1", "is": { "pending": true } },
+            { "advance": 1 },
+            {
+               "result": "s1",
+               "is": { "rejectsWith": "no reply to 'app.ping' in 5 s" }
+            },
+            { "expect": [] }
+         ]
+      },
+      {
+         "name": "destroy closes every port, rejects what is pending, and a late proof binds nothing",
          "getToken": "tok-1",
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "auth.token.request",
-            "id": "p1",
-            "nonce": "$NONCE"
-         },
-         "reply": { "payload": { "token": "tok-1" } }
-      },
-      {
-         "name": "a request is answered unhandled when the host has no getToken",
-         "getToken": null,
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "auth.token.request",
-            "id": "p1",
-            "nonce": "$NONCE"
-         },
-         "reply": { "error": { "code": "unhandled" } }
-      },
-      {
-         "name": "a request whose getToken fails is answered with handler_error",
-         "getToken": "throws",
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "auth.token.request",
-            "id": "p1",
-            "nonce": "$NONCE"
-         },
-         "reply": { "error": { "code": "handler_error" } }
-      },
-      {
-         "name": "a request without the nonce is not answered",
-         "getToken": "tok-1",
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "auth.token.request",
-            "id": "p1"
-         },
-         "reply": null
-      },
-      {
-         "name": "an event form (no id) is not answered",
-         "getToken": "tok-1",
-         "message": {
-            "protocol": "publisher",
-            "v": 1,
-            "type": "auth.token.request",
-            "nonce": "$NONCE"
-         },
-         "reply": null
+         "steps": [
+            { "load": true },
+            { "proof": { "doc": "d1" } },
+            { "load": true },
+            { "send": { "type": "app.ping" }, "as": "s1" },
+            { "destroy": true },
+            { "result": "s1", "is": { "rejectsWith": "destroyed" } },
+            { "portsClosed": ["p1", "p2"] },
+            { "tokenCalls": 1 },
+            { "forget": true },
+            { "proof": { "port": "p2", "doc": "d2" } },
+            { "expect": [] },
+            { "tokenCalls": 1 }
+         ]
       }
    ]
 }

@@ -5,20 +5,25 @@ import { describe, expect, it, spyOn } from "bun:test";
 import fs from "fs";
 import { Window } from "happy-dom";
 import path from "path";
+import { testFileURL } from "../test_helpers/test_file_url";
 
 /**
  * publisher.js is hand-written browser JS, so it is evaluated in a happy-dom
  * window. happy-dom's own postMessage throws on a mismatched targetOrigin and
- * stamps origin/source itself, so neither is used: the window's `parent` is a
- * spy, and inbound messages are hand-built MessageEvents. Browser-only
- * behavior (a silent targetOrigin drop, the "null" origin of a sandboxed
- * frame) is covered by the manual headless run, not here.
+ * stamps origin/source itself, and its MessagePort is a stub that ignores a
+ * transfer list, so none of those are used: the window's `parent` is a spy,
+ * inbound window messages are hand-built MessageEvents (with `ports` where a
+ * hello carries one), and ports are FakePorts that behave as a browser's do (a
+ * message queues until `onmessage` is set, a closed port drops silently,
+ * transferring detaches the sender's port). The one thing a happy-dom run cannot
+ * show is a browser dropping a message whose targetOrigin does not match.
  */
 
 const SOURCE = fs.readFileSync(path.join(__dirname, "publisher.js"), "utf8");
 
 const PAGE = "https://pub.example.com";
 const HOST = "https://host.example.com";
+const WILD = "https://t1.apps.example.com:8443";
 const NONCE = "0123456789abcdef0123456789abcdef";
 const PAGE_URL = `${PAGE}/environments/env1/packages/pkg1/index.html#publisher-nonce=${NONCE}`;
 const CONTEXT = {
@@ -34,6 +39,10 @@ const QUERY_URL = `${PAGE}/api/v0/environments/env1/packages/pkg1/models/m.mallo
 type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 interface Posted {
    msg: Json;
+   port: number;
+}
+interface Offer {
+   msg: Json;
    targetOrigin: string;
 }
 interface FetchCall {
@@ -45,6 +54,66 @@ type FetchReply = {
    body?: Json;
    raw?: string;
 };
+
+// A MessagePort as a browser has it, enough for the bus: messages queue until onmessage is set,
+// a closed port (or one whose peer closed) drops them silently, a payload that cannot be
+// structured-cloned throws DataCloneError, and a transferred port is detached.
+class FakePort {
+   peer: FakePort | null = null;
+   closed = false;
+   detached = false;
+   onSent: ((data: Json) => void) | null = null;
+   private handler: ((e: { data: Json }) => void) | null = null;
+   private inbox: Json[] = [];
+
+   get onmessage() {
+      return this.handler;
+   }
+   set onmessage(fn: ((e: { data: Json }) => void) | null) {
+      if (this.detached || this.closed) return;
+      this.handler = fn;
+      if (fn) this.inbox.splice(0).forEach((data) => this.deliver(data));
+   }
+   postMessage(data: Json) {
+      if (this.detached) return;
+      const clone = structuredClone(data);
+      this.onSent?.(clone);
+      const target = this.peer;
+      if (this.closed || !target || target.closed) return;
+      target.receive(clone);
+   }
+   private receive(data: Json) {
+      if (!this.handler) this.inbox.push(data);
+      else this.deliver(data);
+   }
+   private deliver(data: Json) {
+      queueMicrotask(() => {
+         if (!this.closed && this.handler) this.handler({ data });
+      });
+   }
+   close() {
+      if (this.detached) return;
+      this.closed = true;
+      this.inbox = [];
+   }
+   // What a transfer list does: the receiving realm gets a new port, the sender's is dead.
+   transfer(): FakePort {
+      const moved = new FakePort();
+      moved.peer = this.peer;
+      if (this.peer) this.peer.peer = moved;
+      this.peer = null;
+      this.detached = true;
+      return moved;
+   }
+}
+class FakeMessageChannel {
+   port1 = new FakePort();
+   port2 = new FakePort();
+   constructor() {
+      this.port1.peer = this.port2;
+      this.port2.peer = this.port1;
+   }
+}
 
 // A virtual clock behind the window's setTimeout, so waits are advanced, not slept.
 function makeClock() {
@@ -110,18 +179,49 @@ const rowsResult = (n: number) => ({
    },
 });
 
+const envelope = (type: string, extra: Json = {}) => ({
+   protocol: "publisher",
+   v: 1,
+   type,
+   ...extra,
+});
+
+// One hello the page was handed: the host's end of its channel.
+interface Hello {
+   n: number;
+   channel: FakeMessageChannel;
+   host: FakePort;
+}
+
 interface Boot {
    win: Json;
    clock: ReturnType<typeof makeClock>;
+   // What the page posted on a port, in order, and which hello's port (1-based).
    posted: Posted[];
-   resizes: Posted[];
+   // What it posted to its parent as a window message: the offers.
+   offers: Offer[];
+   resizes: Offer[];
    fetched: FetchCall[];
    replies: FetchReply[];
    Publisher: Json;
    parent: Json;
-   readyPosts(): Posted[];
-   send(data: unknown, origin?: string, source?: unknown): void;
-   hello(origin?: string, id?: string): void;
+   send(
+      data: unknown,
+      origin?: string,
+      source?: unknown,
+      ports?: unknown[],
+   ): void;
+   hello(opts?: {
+      origin?: string;
+      source?: unknown;
+      ports?: unknown[];
+      data?: unknown;
+   }): Hello;
+   // The host's reply to a proof: the bind.
+   bind(h?: Hello, payload?: Json): Promise<void>;
+   // The host posting on a port the page was handed.
+   toPage(data: unknown, h?: Hello): Promise<void>;
+   proofOf(h?: Hello): Json;
    postedOfType(type: string): Posted[];
 }
 
@@ -130,8 +230,13 @@ function boot(
       url?: string;
       context?: Json | string | null;
       iframe?: boolean;
+      // A window.parent that records, with window.top left as the window itself: a top-level page.
+      spyParentOnly?: boolean;
       fetchReplies?: FetchReply[];
       eventSource?: boolean;
+      ancestorOrigins?: string[];
+      referrer?: string;
+      loading?: boolean;
    } = {},
 ): Boot {
    const win: Json = new Window({
@@ -141,20 +246,37 @@ function boot(
    const clock = makeClock();
    win.setTimeout = clock.setTimeout;
    win.clearTimeout = clock.clearTimeout;
+   win.MessageChannel = FakeMessageChannel;
+   if (opts.ancestorOrigins) {
+      Object.defineProperty(win.location, "ancestorOrigins", {
+         value: opts.ancestorOrigins,
+      });
+   }
+   if (opts.referrer !== undefined) {
+      Object.defineProperty(win.document, "referrer", { value: opts.referrer });
+   }
+   if (opts.loading) {
+      Object.defineProperty(win.document, "readyState", {
+         value: "loading",
+         configurable: true,
+      });
+   }
 
-   // `posted` is bus traffic; the legacy envelope-less resize message is kept apart in `resizes`.
-   const posted: Posted[] = [];
-   const resizes: Posted[] = [];
+   // `offers` is window traffic to the parent; the legacy envelope-less resize message is kept apart in `resizes`.
+   const offers: Offer[] = [];
+   const resizes: Offer[] = [];
    const parent = {
       postMessage(msg: unknown, targetOrigin: string) {
          const entry = { msg: plain(msg), targetOrigin };
-         if (entry.msg.protocol === "publisher") posted.push(entry);
+         if (entry.msg.protocol === "publisher") offers.push(entry);
          else if (entry.msg.type === "publisher:resize") resizes.push(entry);
       },
    };
    if (opts.iframe !== false) {
       Object.defineProperty(win, "parent", { value: parent });
       Object.defineProperty(win, "top", { value: parent });
+   } else if (opts.spyParentOnly) {
+      Object.defineProperty(win, "parent", { value: parent });
    }
 
    const context = opts.context === undefined ? CONTEXT : opts.context;
@@ -189,51 +311,84 @@ function boot(
    win.eval(SOURCE);
    clock.runDue();
 
-   const send = (data: unknown, origin = HOST, source: unknown = parent) => {
+   const posted: Posted[] = [];
+   const hellos: Hello[] = [];
+   const send = (
+      data: unknown,
+      origin = HOST,
+      source: unknown = parent,
+      ports: unknown[] = [],
+   ) => {
       win.dispatchEvent(
-         new win.MessageEvent("message", { data, origin, source }),
+         new win.MessageEvent("message", { data, origin, source, ports }),
       );
    };
-   const envelope = (type: string, extra: Json = {}) => ({
-      protocol: "publisher",
-      v: 1,
-      type,
-      ...extra,
-   });
+   const proofOf = (h: Hello = hellos.at(-1)!) =>
+      posted.find(
+         (p) => p.port === h.n && p.msg.type === "hello" && !p.msg.reply,
+      )?.msg;
+   const toPage = async (data: unknown, h: Hello = hellos.at(-1)!) => {
+      h.host.postMessage(data);
+      await flush();
+   };
    return {
       win,
       clock,
       posted,
+      offers,
       resizes,
       fetched,
       replies,
       Publisher: win.Publisher,
       parent,
       send,
-      hello: (origin = HOST, id = "h1") =>
-         send(envelope("hello", { id }), origin),
-      readyPosts: () => posted.filter((p) => p.msg.type === "ready"),
+      hello: (o = {}) => {
+         const channel = new FakeMessageChannel();
+         const h: Hello = {
+            n: hellos.length + 1,
+            channel,
+            host: channel.port1,
+         };
+         channel.port2.onSent = (msg) => posted.push({ msg, port: h.n });
+         hellos.push(h);
+         send(
+            "data" in o ? o.data : envelope("hello"),
+            o.origin ?? HOST,
+            o.source ?? parent,
+            o.ports ?? [channel.port2],
+         );
+         return h;
+      },
+      bind: (h = hellos.at(-1)!, payload = {}) =>
+         toPage(
+            envelope("hello", {
+               id: proofOf(h).id,
+               reply: true,
+               payload,
+            }),
+            h,
+         ),
+      toPage,
+      proofOf,
       postedOfType: (type: string) => posted.filter((p) => p.msg.type === type),
    };
 }
 
-const envelope = (type: string, extra: Json = {}) => ({
-   protocol: "publisher",
-   v: 1,
-   type,
-   ...extra,
-});
+// A page that makes queries but is not framed by a host: no bus, so nothing to wait for.
+const bootPlain = (opts: Parameters<typeof boot>[0] = {}) =>
+   boot({ iframe: false, ...opts });
 
-function boundPage(opts: Parameters<typeof boot>[0] = {}) {
+async function boundPage(opts: Parameters<typeof boot>[0] = {}) {
    const page = boot(opts);
-   page.hello();
+   const h = page.hello();
+   await page.bind(h);
    page.posted.length = 0;
-   return page;
+   return Object.assign(page, { h });
 }
 
 describe("page context", () => {
    it("takes version and apiBase from the injected context, and names from the URL", async () => {
-      const page = boot({
+      const page = bootPlain({
          url: `${PAGE}/environments/urlenv/packages/urlpkg/index.html`,
          context: { ...CONTEXT, apiBase: "/gateway/api/v0/" },
          fetchReplies: [rowsResult(1)],
@@ -265,7 +420,7 @@ describe("page context", () => {
    });
 
    it("uses the context's names only when the URL matches no known shape", async () => {
-      const page = boot({ url: `${PAGE}/index.html` });
+      const page = bootPlain({ url: `${PAGE}/index.html` });
       expect(plain(page.Publisher.context)).toEqual({
          environment: "env1",
          package: "pkg1",
@@ -275,7 +430,7 @@ describe("page context", () => {
    });
 
    it("pins the version named in a versioned path when no context was injected", async () => {
-      const page = boot({
+      const page = bootPlain({
          context: null,
          url: `${PAGE}/environments/env1/packages/pkg1/versions/1.0.3/public/index.html`,
          fetchReplies: [rowsResult(1)],
@@ -290,7 +445,7 @@ describe("page context", () => {
 
    it("takes neither latest nor live in a versioned path for a version", async () => {
       for (const reserved of ["latest", "live"]) {
-         const page = boot({
+         const page = bootPlain({
             eventSource: true,
             context: null,
             url: `${PAGE}/environments/env1/packages/pkg1/versions/${reserved}/public/index.html`,
@@ -301,7 +456,7 @@ describe("page context", () => {
          ).toBeUndefined();
          expect(page.win.EventSource.created).toHaveLength(1);
       }
-      const named = boot({
+      const named = bootPlain({
          context: null,
          url: `${PAGE}/environments/env1/packages/pkg1/versions/latest-1/public/index.html`,
       });
@@ -310,7 +465,7 @@ describe("page context", () => {
    });
 
    it("prefers the context's version over the path's", async () => {
-      const page = boot({
+      const page = bootPlain({
          context: { ...CONTEXT, versionId: "1.0.9" },
          url: `${PAGE}/environments/env1/packages/pkg1/versions/1.0.3/public/index.html`,
       });
@@ -319,7 +474,7 @@ describe("page context", () => {
    });
 
    it("never takes an apiBase that is not a same-origin path", async () => {
-      const page = boot({
+      const page = bootPlain({
          context: { ...CONTEXT, apiBase: "https://evil.example.com/api" },
       });
       await page.Publisher.query("m.malloy", "run: x");
@@ -327,7 +482,7 @@ describe("page context", () => {
    });
 
    it("falls back to the URL and the ?versionId= probe when there is no context", async () => {
-      const page = boot({
+      const page = bootPlain({
          url: `${PAGE}/environments/demo%20env/packages/my%20pkg/index.html?versionId=2.0.0`,
          context: null,
          fetchReplies: [{ body: { versionId: "2.0.0" } }, rowsResult(1)],
@@ -342,6 +497,41 @@ describe("page context", () => {
          `${PAGE}/api/v0/environments/demo%20env/packages/my%20pkg?versionId=2.0.0`,
       );
       expect(JSON.parse(page.fetched[1].init.body).versionId).toBe("2.0.0");
+   });
+
+   it("remembers a successful ?versionId= check, and asks again after a failed one", async () => {
+      const url = `${PAGE}/environments/env1/packages/pkg1/index.html?versionId=2.0.0`;
+      const ok = bootPlain({
+         url,
+         context: null,
+         fetchReplies: [{ body: { versionId: "2.0.0" } }],
+      });
+      await ok.Publisher.query("m.malloy", "run: x");
+      await ok.Publisher.query("m.malloy", "run: x");
+      expect(
+         ok.fetched.filter((f) => f.url.includes("?versionId=")),
+      ).toHaveLength(1);
+      expect(JSON.parse(ok.fetched[2].init.body).versionId).toBe("2.0.0");
+
+      const failing = bootPlain({
+         url,
+         context: null,
+         fetchReplies: [
+            { status: 500, body: { message: "down" } },
+            rowsResult(1),
+            { body: { versionId: "2.0.0" } },
+            rowsResult(1),
+         ],
+      });
+      await failing.Publisher.query("m.malloy", "run: x");
+      expect(
+         JSON.parse(failing.fetched[1].init.body).versionId,
+      ).toBeUndefined();
+      await failing.Publisher.query("m.malloy", "run: x");
+      expect(
+         failing.fetched.filter((f) => f.url.includes("?versionId=")),
+      ).toHaveLength(2);
+      expect(JSON.parse(failing.fetched[3].init.body).versionId).toBe("2.0.0");
    });
 
    it("falls back when the context is malformed or lacks names", () => {
@@ -359,7 +549,7 @@ describe("page context", () => {
    });
 
    it("aims a query at another package without the page's version", async () => {
-      const page = boot();
+      const page = bootPlain();
       await page.Publisher.query("m.malloy", "run: x", { package: "other" });
       expect(JSON.parse(page.fetched[0].init.body).versionId).toBeUndefined();
    });
@@ -444,168 +634,340 @@ describe("host origin patterns", () => {
    for (const [patterns, origin, accepted] of cases) {
       it(`${accepted ? "accepts" : "rejects"} ${origin} against ${patterns.join(" ")}`, () => {
          const page = boot({ context: { ...CONTEXT, hostOrigins: patterns } });
-         page.posted.length = 0;
-         page.hello(origin);
+         page.hello({ origin });
+         // an accepted hello is answered with the proof, on the hello's own port
          expect(page.posted).toHaveLength(accepted ? 1 : 0);
-         if (accepted) {
-            expect(page.posted[0].targetOrigin).toBe(origin);
-         }
+         if (accepted) expect(page.posted[0].msg.type).toBe("hello");
       });
    }
+
+   it("never lets 'self' match a null origin, so a file:// page neither offers nor accepts", () => {
+      const page = boot({
+         url: `${testFileURL("srv", "index.html")}#publisher-nonce=${NONCE}`,
+         context: { ...CONTEXT, hostOrigins: ["'self'"] },
+      });
+      expect(page.win.location.origin).toBe("null");
+      expect(page.offers).toEqual([]);
+      page.hello({ origin: "null" });
+      expect(page.posted).toEqual([]);
+   });
 });
 
 describe("handshake", () => {
-   it("posts an unsolicited ready only to exact origins, never to a wildcard or *", () => {
+   it("offers itself, with no payload and no nonce, to each exact origin, never to a wildcard or *", () => {
       const page = boot();
-      expect(page.posted.map((p) => p.targetOrigin)).toEqual([PAGE, HOST]);
-      for (const p of page.posted) {
-         expect(p.msg).toEqual({
-            protocol: "publisher",
-            v: 1,
-            type: "ready",
-            nonce: NONCE,
-            payload: { handles: [], runtime: "1" },
-         });
+      expect(page.offers.map((o) => o.targetOrigin)).toEqual([PAGE, HOST]);
+      for (const o of page.offers) {
+         expect(o.msg).toEqual({ protocol: "publisher", v: 1, type: "offer" });
       }
+      expect(page.posted).toEqual([]);
    });
 
-   it("posts nothing when only wildcards are allowed, outside an iframe, or with no origins", () => {
+   it("offers nothing when only wildcards are allowed and the parent is unknown, outside an iframe, with no origins, with no nonce, or with no context", () => {
       expect(
          boot({
             context: {
                ...CONTEXT,
                hostOrigins: ["https://*.apps.example.com"],
             },
-         }).posted,
+         }).offers,
       ).toEqual([]);
-      const top = boot({ iframe: false });
-      expect(top.posted).toEqual([]);
+      // window.parent records here, so an empty `offers` means the page chose not to post, not that nothing could hear it
+      const top = boot({ iframe: false, spyParentOnly: true });
+      expect(top.parent).toBeDefined();
+      expect(top.win.parent).toBe(top.parent);
+      expect(top.win.top).not.toBe(top.parent);
+      expect(top.offers).toEqual([]);
       top.hello(); // no listener: the bus is off
       expect(top.posted).toEqual([]);
-      expect(boot({ context: { ...CONTEXT, hostOrigins: [] } }).posted).toEqual(
+      expect(boot({ context: { ...CONTEXT, hostOrigins: [] } }).offers).toEqual(
          [],
       );
       expect(
-         boot({ context: null }).posted.filter((p) => p.msg.type === "ready"),
+         boot({ url: `${PAGE}/environments/env1/packages/pkg1/index.html` })
+            .offers,
       ).toEqual([]);
+      expect(boot({ context: null }).offers).toEqual([]);
    });
 
-   it("binds on hello and replies to that exact origin", () => {
+   describe("a wildcard host", () => {
+      const wild = {
+         ...CONTEXT,
+         hostOrigins: ["https://*.apps.example.com:8443"],
+      };
+
+      it("is offered to at the parent's origin from ancestorOrigins, and binds", async () => {
+         const page = boot({ context: wild, ancestorOrigins: [WILD] });
+         expect(page.offers.map((o) => o.targetOrigin)).toEqual([WILD]);
+         const h = page.hello({ origin: WILD });
+         expect(page.proofOf(h)).toBeDefined();
+         await page.bind(h, {});
+         await page.Publisher.query("m.malloy", "run: x");
+         expect(page.fetched).toHaveLength(1);
+      });
+
+      it("is offered to at the referrer's origin when ancestorOrigins is not there (Firefox)", () => {
+         const page = boot({
+            context: wild,
+            referrer: `${WILD}/some/page?x=1`,
+         });
+         expect(page.offers.map((o) => o.targetOrigin)).toEqual([WILD]);
+      });
+
+      it("is not offered to when the parent matches no pattern, or is null, and a query does not wait for it", async () => {
+         for (const opts of [
+            { ancestorOrigins: ["https://evil.example.com"] },
+            { ancestorOrigins: ["null"] },
+            { referrer: "https://evil.example.com/page" },
+         ]) {
+            const page = boot({ context: wild, ...opts });
+            expect(page.offers).toEqual([]);
+            await page.Publisher.query("m.malloy", "run: x");
+            expect(page.fetched).toHaveLength(1);
+         }
+      });
+
+      it("is not offered to when no pattern names it and the parent is unknown", () => {
+         expect(boot({ context: wild, referrer: "" }).offers).toEqual([]);
+         expect(boot({ context: wild, referrer: "not a url" }).offers).toEqual(
+            [],
+         );
+      });
+
+      it("offers to an exact origin and the parent once each, even when they coincide", () => {
+         const page = boot({
+            context: {
+               ...CONTEXT,
+               hostOrigins: [HOST, "https://*.apps.example.com:8443"],
+            },
+            ancestorOrigins: [HOST],
+         });
+         expect(page.offers.map((o) => o.targetOrigin)).toEqual([HOST]);
+      });
+   });
+
+   it("takes a hello from window.parent at an allowed origin and proves itself on the port it carries", () => {
+      const page = boot();
+      const h = page.hello();
+      expect(page.posted).toHaveLength(1);
+      expect(page.posted[0].port).toBe(1);
+      expect(page.posted[0].msg).toEqual({
+         protocol: "publisher",
+         v: 1,
+         type: "hello",
+         id: "p1",
+         payload: {
+            nonce: NONCE,
+            doc: expect.stringMatching(/^[0-9a-f]{32}$/),
+            handles: [],
+            givens: {},
+         },
+      });
+      expect(page.proofOf(h).payload.nonce).toBe(NONCE);
+   });
+
+   it("proves with the same document id on every port, and a new request id each time", () => {
+      const page = boot();
+      page.hello();
+      page.hello();
+      const [a, b] = page.posted.map((p) => p.msg);
+      expect(a.payload.doc).toBe(b.payload.doc);
+      expect(a.id).not.toBe(b.id);
+      expect(page.posted.map((p) => p.port)).toEqual([1, 2]);
+      page.hello();
+      expect(page.posted[2].msg.payload.doc).toBe(a.payload.doc);
+   });
+
+   it("carries the page's givens in the proof", () => {
+      const page = boot();
+      page.Publisher.setGivens({ region: "EMEA" });
+      page.hello();
+      expect(page.posted[0].msg.payload.givens).toEqual({ region: "EMEA" });
+   });
+
+   describe("the proof waits for the page to register its handlers", () => {
+      it("holds the proof until DOMContentLoaded, so a handler a deferred script adds still rides it", () => {
+         const page = boot({ loading: true });
+         page.hello();
+         expect(page.posted).toEqual([]);
+         // what a module or deferred script does, after the hello has arrived
+         page.Publisher.onGivensChange(() => {});
+         page.Publisher.on("app.ping", () => {});
+         page.win.document.dispatchEvent(
+            new page.win.Event("DOMContentLoaded"),
+         );
+         expect(page.posted).toHaveLength(1);
+         expect(page.posted[0].msg.payload.handles).toEqual([
+            "app.ping",
+            "givens.set",
+         ]);
+      });
+
+      it("sends no handles.changed for handlers added before the proof, and one after it", async () => {
+         const page = boot({ loading: true });
+         page.hello();
+         page.Publisher.on("app.a", () => {});
+         await flush();
+         expect(page.posted).toEqual([]);
+         page.win.document.dispatchEvent(
+            new page.win.Event("DOMContentLoaded"),
+         );
+         page.posted.length = 0;
+         page.Publisher.on("app.b", () => {});
+         await flush();
+         expect(page.postedOfType("handles.changed")).toHaveLength(1);
+      });
+
+      it("sends the proof at once when the hello arrives after DOMContentLoaded", () => {
+         const page = boot();
+         page.hello();
+         expect(page.posted).toHaveLength(1);
+      });
+
+      it("sends it at the first query, whichever comes first, and the query waits for the bind", async () => {
+         const page = boot({ loading: true });
+         const h = page.hello();
+         expect(page.posted).toEqual([]);
+         let done = false;
+         const query = page.Publisher.query("m.malloy", "run: x").then(
+            (r: Json) => {
+               done = true;
+               return r;
+            },
+         );
+         await flush();
+         expect(page.posted).toHaveLength(1);
+         expect(done).toBe(false);
+         expect(page.fetched).toEqual([]);
+         await page.bind(h, {});
+         await query;
+         expect(page.fetched).toHaveLength(1);
+         // a DOMContentLoaded after that has nothing left to send
+         page.posted.length = 0;
+         page.win.document.dispatchEvent(
+            new page.win.Event("DOMContentLoaded"),
+         );
+         expect(page.postedOfType("hello")).toEqual([]);
+      });
+
+      it("proves a hello that arrives after the first query at once", async () => {
+         const page = boot({ loading: true });
+         const query = page.Publisher.query("m.malloy", "run: x");
+         await flush();
+         const h = page.hello();
+         expect(page.posted).toHaveLength(1);
+         await page.bind(h, { token: "tok" });
+         await query;
+         expect(page.fetched[0].init.headers.Authorization).toBe("Bearer tok");
+      });
+   });
+
+   it("switches to the latest hello's port for everything it sends, and keeps handling the older ones", async () => {
+      const page = await boundPage();
+      page.Publisher.on("app.ping", () => "pong");
+      await flush();
+      const second = page.hello();
+      page.posted.length = 0;
+      page.Publisher.emit("app.event", { n: 1 });
+      expect(page.posted.map((p) => [p.port, p.msg.type])).toEqual([
+         [2, "app.event"],
+      ]);
+      // a request the host sent on the first port is still answered, there
+      await page.toPage(envelope("app.ping", { id: "r1" }), page.h);
+      const reply = page.posted.find((p) => p.msg.reply)!;
+      expect(reply.port).toBe(1);
+      expect(reply.msg.payload).toBe("pong");
+      await page.toPage(envelope("app.ping", { id: "r2" }), second);
+      expect(page.posted.filter((p) => p.msg.reply).at(-1)!.port).toBe(2);
+   });
+
+   it("holds events back until a proof has gone out, and does not move onto a port it has not proved on", () => {
+      const page = boot({ loading: true });
+      expect(page.Publisher.emit("app.x", 1)).toBe(false);
+      page.hello();
+      expect(page.Publisher.emit("app.x", 1)).toBe(false);
+      page.win.document.dispatchEvent(new page.win.Event("DOMContentLoaded"));
+      page.posted.length = 0;
+      expect(page.Publisher.emit("app.x", 1)).toBe(true);
+      expect(page.posted).toHaveLength(1);
+   });
+
+   it("gives handlers the hello's origin as meta.origin, and aims the legacy resize at it", async () => {
       const page = boot({
          context: {
             ...CONTEXT,
             hostOrigins: ["https://*.apps.example.com:8443"],
          },
       });
-      const origin = "https://t1.apps.example.com:8443";
-      page.hello(origin, "h9");
-      expect(page.posted).toEqual([
-         {
-            targetOrigin: origin,
-            msg: {
-               protocol: "publisher",
-               v: 1,
-               type: "hello",
-               id: "h9",
-               reply: true,
-               nonce: NONCE,
-               payload: { handles: [], runtime: "1" },
-            },
-         },
-      ]);
+      const origin = "https://t2.apps.example.com:8443";
+      const h = page.hello({ origin });
+      const metas: Json[] = [];
+      page.Publisher.on("app.ping", (_p: Json, meta: Json) => {
+         metas.push(plain(meta));
+      });
+      await page.toPage(envelope("app.ping", { id: "r1" }), h);
+      expect(metas).toEqual([{ type: "app.ping", origin, id: "r1" }]);
+      const div = page.win.document.createElement("div");
+      div.getBoundingClientRect = () => ({ bottom: 120 });
+      page.win.document.body.appendChild(div);
+      page.win.dispatchEvent(new page.win.Event("load"));
+      expect(page.resizes.at(-1)!.targetOrigin).toBe(origin);
    });
 
-   it("emits to the bound origin only, and nowhere before binding", () => {
-      const page = boot();
-      page.posted.length = 0;
-      expect(page.Publisher.emit("x.y", { a: 1 })).toBe(false);
-      expect(page.posted).toEqual([]);
-      page.hello(HOST);
-      page.posted.length = 0;
-      expect(page.Publisher.emit("x.y", { a: 1 })).toBe(true);
-      expect(page.posted).toHaveLength(1);
-      expect(page.posted[0].targetOrigin).toBe(HOST);
-      expect(page.posted[0].msg.payload).toEqual({ a: 1 });
-      // another allowed origin cannot take over the binding
-      page.posted.length = 0;
-      page.hello(PAGE, "h2");
-      expect(page.posted).toEqual([]);
-   });
-
-   it("answers a hello event (no id) with a ready event", () => {
-      const page = boot();
-      page.posted.length = 0;
-      page.send(envelope("hello"));
-      expect(page.posted).toHaveLength(1);
-      expect(page.posted[0].msg.type).toBe("ready");
-      expect(page.posted[0].msg.id).toBeUndefined();
-   });
-
-   it("rejects a wrong source, origin or malformed envelope", () => {
-      const rejected: [string, () => void][] = [
-         [
-            "source",
-            () => {
-               const page = boot();
-               page.posted.length = 0;
-               page.send(envelope("hello", { id: "h1" }), HOST, {
-                  postMessage() {},
-               });
-               expect(page.posted).toEqual([]);
-               expect(page.Publisher.emit("x")).toBe(false);
-            },
-         ],
-         [
-            "origin",
-            () => {
-               const page = boot();
-               page.posted.length = 0;
-               page.hello("https://evil.example.com");
-               expect(page.posted).toEqual([]);
-               expect(page.Publisher.emit("x")).toBe(false);
-            },
-         ],
-      ];
-      for (const [, run] of rejected) run();
-
-      const malformed = [
-         null,
-         "hello",
-         42,
-         { ...envelope("hello", { id: "h1" }), protocol: "other" },
-         { ...envelope("hello", { id: "h1" }), v: 2 },
-         { ...envelope("hello", { id: "h1" }), type: 7 },
-         { ...envelope("hello", { id: "h1" }), type: "" },
-         { ...envelope("hello"), id: {} },
-         { ...envelope("hello", { id: "h1" }), reply: true },
-      ];
-      for (const data of malformed) {
+   it("ignores a hello from another source or origin, with no port, or that is not a hello event", () => {
+      for (const opts of [
+         { source: { postMessage() {} } },
+         { origin: "https://evil.example.com" },
+         { ports: [] },
+         { data: envelope("hello", { reply: true }) },
+         { data: envelope("ready") },
+         { data: "hello" },
+         { data: null },
+         { data: { ...envelope("hello"), v: 2 } },
+         { data: { ...envelope("hello"), protocol: "other" } },
+      ]) {
          const page = boot();
-         page.posted.length = 0;
-         page.send(data);
+         page.hello(opts);
          expect(page.posted).toEqual([]);
-         expect(page.Publisher.emit("x")).toBe(false);
+         expect(page.Publisher.emit("app.x")).toBe(false);
+         // nothing was bound: the legacy resize still goes to *
+         const div = page.win.document.createElement("div");
+         div.getBoundingClientRect = () => ({ bottom: 120 });
+         page.win.document.body.appendChild(div);
+         page.win.dispatchEvent(new page.win.Event("load"));
+         expect(page.resizes.at(-1)!.targetOrigin).toBe("*");
       }
    });
 
-   it("takes host messages without a nonce and echoes its own on every post", () => {
+   it("proves on the first of several ports a hello carries", () => {
       const page = boot();
-      page.posted.length = 0;
-      page.hello();
-      page.Publisher.emit("x", 1);
-      expect(page.posted).toHaveLength(2);
-      for (const p of page.posted) expect(p.msg.nonce).toBe(NONCE);
+      const first = new FakeMessageChannel();
+      const second = new FakeMessageChannel();
+      const sent: string[] = [];
+      first.port2.onSent = () => sent.push("first");
+      second.port2.onSent = () => sent.push("second");
+      page.send(envelope("hello"), HOST, page.parent, [
+         first.port2,
+         second.port2,
+      ]);
+      expect(sent).toEqual(["first"]);
    });
 
-   it("posts no nonce when the page URL has none", () => {
+   it("ignores a hello when the page has no nonce", () => {
       const page = boot({
          url: `${PAGE}/environments/env1/packages/pkg1/index.html`,
       });
-      expect(page.posted[0].msg.nonce).toBeUndefined();
-      page.posted.length = 0;
-      page.send({ protocol: "publisher", v: 1, type: "hello", id: "h1" });
-      expect(page.posted).toHaveLength(1);
-      expect(page.posted[0].msg.nonce).toBeUndefined();
+      page.hello();
+      expect(page.posted).toEqual([]);
+      expect(page.Publisher.emit("app.x")).toBe(false);
+   });
+
+   it("ignores a bare hello from a wrong origin even once bound, and any other origin cannot take over", async () => {
+      const page = await boundPage();
+      page.hello({ origin: "https://evil.example.com" });
+      expect(page.posted).toEqual([]);
+      page.Publisher.emit("app.x", 1);
+      expect(page.posted.map((p) => p.port)).toEqual([1]);
    });
 
    describe("the nonce in the URL", () => {
@@ -620,20 +982,18 @@ describe("handshake", () => {
          ["#publisher-nonce=abc&sec", "#sec"],
          ["#a=1&publisher-nonce=abc&b=2", "#a=1&b=2"],
       ]) {
-         it(`removes it from ${before}, keeping the rest exactly, and still echoes it`, () => {
+         it(`removes it from ${before}, keeping the rest exactly, and still proves it`, () => {
             const page = boot({ url: at(before) });
             expect(page.win.location.hash).toBe(after);
             expect(page.win.location.href).toBe(at(after));
-            expect(page.readyPosts()[0].msg.nonce).toBe("abc");
             page.hello();
-            expect(page.postedOfType("hello").at(-1)!.msg.nonce).toBe("abc");
+            expect(page.posted[0].msg.payload.nonce).toBe("abc");
          });
       }
 
       it("leaves a fragment without a nonce alone", () => {
          const page = boot({ url: at("#sec") });
          expect(page.win.location.hash).toBe("#sec");
-         expect(page.readyPosts()[0].msg.nonce).toBeUndefined();
       });
 
       function reloadable(hash: string) {
@@ -690,15 +1050,25 @@ describe("handshake", () => {
       });
    });
 
-   it("ignores non-hello messages until bound", () => {
-      const page = boot();
+   it("ignores anything on a port that is not an envelope", async () => {
+      const page = await boundPage();
       let calls = 0;
-      page.Publisher.on("ui.ping", () => {
+      page.Publisher.on("app.ping", () => {
          calls++;
          return 1;
       });
+      await flush();
       page.posted.length = 0;
-      page.send(envelope("ui.ping", { id: "r1" }));
+      for (const data of [
+         null,
+         "app.ping",
+         { ...envelope("app.ping", { id: "r1" }), protocol: "other" },
+         { ...envelope("app.ping", { id: "r1" }), v: 2 },
+         { ...envelope("app.ping", { id: "r1" }), type: "" },
+         { ...envelope("app.ping"), id: {} },
+      ]) {
+         await page.toPage(data, page.h);
+      }
       expect(calls).toBe(0);
       expect(page.posted).toEqual([]);
    });
@@ -706,21 +1076,24 @@ describe("handshake", () => {
 
 describe("requests and handlers", () => {
    it("replies with a handler's value, sync or async, and passes meta", async () => {
-      const page = boundPage();
+      const page = await boundPage();
       const metas: Json[] = [];
-      page.Publisher.on("ui.add", (p: Json, meta: Json) => {
+      page.Publisher.on("app.add", (p: Json, meta: Json) => {
          metas.push(plain(meta));
          return { sum: p.a + p.b };
       });
-      page.Publisher.on("ui.later", async (p: Json) => {
+      page.Publisher.on("app.later", async (p: Json) => {
          await flush();
          return p.v;
       });
       await flush();
       page.posted.length = 0;
-      page.send(envelope("ui.add", { id: "r1", payload: { a: 1, b: 2 } }));
-      page.send(envelope("ui.later", { id: "r2", payload: { v: "x" } }));
-      await flush();
+      await page.toPage(
+         envelope("app.add", { id: "r1", payload: { a: 1, b: 2 } }),
+      );
+      await page.toPage(
+         envelope("app.later", { id: "r2", payload: { v: "x" } }),
+      );
       await flush();
       const byId = Object.fromEntries(
          page.posted.filter((p) => p.msg.reply).map((p) => [p.msg.id, p]),
@@ -728,42 +1101,46 @@ describe("requests and handlers", () => {
       expect(byId.r1.msg).toEqual({
          protocol: "publisher",
          v: 1,
-         type: "ui.add",
+         type: "app.add",
          id: "r1",
          reply: true,
-         nonce: NONCE,
          payload: { sum: 3 },
       });
-      expect(byId.r1.targetOrigin).toBe(HOST);
+      expect(byId.r1.port).toBe(1);
       expect(byId.r2.msg.payload).toBe("x");
-      expect(metas).toEqual([{ type: "ui.add", origin: HOST, id: "r1" }]);
+      expect(metas).toEqual([{ type: "app.add", origin: HOST, id: "r1" }]);
    });
 
-   it("answers an unknown request with unhandled and ignores an unknown event", async () => {
-      const page = boundPage();
-      page.send(envelope("nobody.home", { id: "r1" }));
-      page.send(envelope("nobody.home"));
-      await flush();
-      expect(page.posted).toHaveLength(1);
+   it("answers an unknown request with unhandled and ignores an unknown event, whatever its payload", async () => {
+      const page = await boundPage();
+      await page.toPage(
+         envelope("nobody.home", { id: "r1", payload: { a: 1 } }),
+      );
+      await page.toPage(envelope("nobody.home"));
+      await page.toPage(envelope("app.nobody", { id: 5 }));
+      await page.toPage(envelope("auth.token", { payload: { token: "t" } }));
+      expect(page.posted).toHaveLength(2); // the events got no answer, and auth.token is not a request nobody handles
       expect(page.posted[0].msg.reply).toBe(true);
       expect(page.posted[0].msg.error.code).toBe("unhandled");
       expect(page.posted[0].msg.payload).toBeUndefined();
+      expect(page.posted[1].msg.id).toBe(5);
+      expect(page.posted[1].msg.error.code).toBe("unhandled");
    });
 
    it("answers a throwing or rejecting handler with handler_error", async () => {
-      const page = boundPage();
-      page.Publisher.on("ui.throw", () => {
+      const page = await boundPage();
+      page.Publisher.on("app.throw", () => {
          throw new Error("boom");
       });
-      page.Publisher.on("ui.reject", () => Promise.reject(new Error("nope")));
-      page.Publisher.on("ui.eventthrow", () => {
+      page.Publisher.on("app.reject", () => Promise.reject(new Error("nope")));
+      page.Publisher.on("app.eventthrow", () => {
          throw new Error("silent");
       });
       await flush();
       page.posted.length = 0;
-      page.send(envelope("ui.throw", { id: "r1" }));
-      page.send(envelope("ui.reject", { id: "r2" }));
-      page.send(envelope("ui.eventthrow"));
+      await page.toPage(envelope("app.throw", { id: "r1" }));
+      await page.toPage(envelope("app.reject", { id: "r2" }));
+      await page.toPage(envelope("app.eventthrow"));
       await flush();
       expect(page.posted).toHaveLength(2);
       expect(page.posted[0].msg.error).toEqual({
@@ -774,49 +1151,109 @@ describe("requests and handlers", () => {
    });
 
    it("stops calling a handler after it is unsubscribed", async () => {
-      const page = boundPage();
-      const off = page.Publisher.on("ui.ping", () => "pong");
+      const page = await boundPage();
+      const off = page.Publisher.on("app.ping", () => "pong");
       await flush();
       off();
       await flush();
       page.posted.length = 0;
-      page.send(envelope("ui.ping", { id: "r1" }));
-      await flush();
+      await page.toPage(envelope("app.ping", { id: "r1" }));
       expect(page.posted[0].msg.error.code).toBe("unhandled");
    });
 
    it("rejects bad arguments to on()", () => {
       const page = boot();
       expect(() => page.Publisher.on(1, () => {})).toThrow();
-      expect(() => page.Publisher.on("x", null)).toThrow();
+      expect(() => page.Publisher.on("app.x", null)).toThrow();
    });
 
-   it("re-sends ready once, with the new handles, when handlers change after binding", async () => {
-      const page = boundPage();
-      const offA = page.Publisher.on("a.one", () => {});
-      page.Publisher.on("b.two", () => {});
-      page.Publisher.on("b.two", () => {});
+   describe("reserved names", () => {
+      const refusal = (fn: () => unknown) => {
+         try {
+            fn();
+         } catch (e) {
+            return (e as Error).name;
+         }
+         return "none";
+      };
+
+      it("lets a page listen for app.* and givens.set only", () => {
+         const page = boot();
+         for (const type of ["app.ping", "app.a.b", "givens.set"]) {
+            expect(refusal(() => page.Publisher.on(type, () => {}))).toBe(
+               "none",
+            );
+         }
+         for (const type of [
+            "hello",
+            "offer",
+            "ready",
+            "bind",
+            "reload",
+            "ping",
+            "app",
+            "app.",
+            "auth.token",
+            "auth.token.request",
+            "givens.changed",
+            "handles.changed",
+            "query.ran",
+            "version.unavailable",
+            "publisher.x",
+            "",
+         ]) {
+            expect(refusal(() => page.Publisher.on(type, () => {}))).toBe(
+               "TypeError",
+            );
+         }
+      });
+
+      it("lets a page emit app.* only", () => {
+         const page = boot();
+         expect(refusal(() => page.Publisher.emit("app.ping", 1))).toBe("none");
+         for (const type of [
+            "hello",
+            "offer",
+            "givens.set",
+            "givens.changed",
+            "handles.changed",
+            "query.ran",
+            "version.unavailable",
+            "auth.token.request",
+            "ping",
+            "app.",
+         ]) {
+            expect(refusal(() => page.Publisher.emit(type, 1))).toBe(
+               "TypeError",
+            );
+         }
+      });
+   });
+
+   it("sends handles.changed once, with the new handles, when handlers change after the proof", async () => {
+      const page = await boundPage();
+      const offA = page.Publisher.on("app.one", () => {});
+      page.Publisher.on("app.two", () => {});
+      page.Publisher.on("app.two", () => {});
       await flush();
-      expect(page.readyPosts()).toHaveLength(1);
-      expect(page.readyPosts()[0].targetOrigin).toBe(HOST);
-      expect(page.readyPosts()[0].msg.payload.handles).toEqual([
-         "a.one",
-         "b.two",
-      ]);
+      const changed = () => page.postedOfType("handles.changed");
+      expect(changed()).toHaveLength(1);
+      expect(changed()[0].port).toBe(1);
+      expect(changed()[0].msg.payload.handles).toEqual(["app.one", "app.two"]);
       offA();
       await flush();
-      expect(page.readyPosts()).toHaveLength(2);
-      expect(page.readyPosts()[1].msg.payload.handles).toEqual(["b.two"]);
+      expect(changed()).toHaveLength(2);
+      expect(changed()[1].msg.payload).toEqual({ handles: ["app.two"] });
    });
 
-   it("does not re-send ready for handlers added before binding", async () => {
+   it("carries handlers added before the proof in the proof, with no handles.changed", async () => {
       const page = boot();
-      page.posted.length = 0;
-      page.Publisher.on("a.one", () => {});
+      page.Publisher.on("app.one", () => {});
       await flush();
-      expect(page.posted).toEqual([]);
       page.hello();
-      expect(page.posted[0].msg.payload.handles).toEqual(["a.one"]);
+      expect(page.posted[0].msg.payload.handles).toEqual(["app.one"]);
+      await flush();
+      expect(page.postedOfType("handles.changed")).toEqual([]);
    });
 });
 
@@ -840,15 +1277,14 @@ describe("givens store", () => {
    });
 
    it("removes a key set to null, through setGivens and givens.set alike", async () => {
-      const page = boundPage();
+      const page = await boundPage();
       page.Publisher.setGivens({ a: 1, b: 2, c: 3 });
       page.Publisher.setGivens({ a: null, d: undefined });
       expect(plain(page.Publisher.givens)).toEqual({ b: 2, c: 3 });
       page.Publisher.onGivensChange(() => {});
-      page.send(
+      await page.toPage(
          envelope("givens.set", { id: "r1", payload: { givens: { b: null } } }),
       );
-      await flush();
       expect(plain(page.Publisher.givens)).toEqual({ c: 3 });
       const reply = page.posted.filter((p) => p.msg.reply).at(-1)!;
       expect(reply.msg.payload).toEqual({ applied: true, givens: { c: 3 } });
@@ -874,50 +1310,51 @@ describe("givens store", () => {
       expect(seen).toEqual([{ a: 1 }]);
    });
 
-   it("emits givens.changed when bound", () => {
-      const page = boundPage();
+   it("emits givens.changed on the port once bound", async () => {
+      const page = await boundPage();
       page.Publisher.setGivens({ a: 1 });
       const changed = page.postedOfType("givens.changed");
       expect(changed).toHaveLength(1);
       expect(changed[0].msg.payload).toEqual({ givens: { a: 1 } });
-      expect(changed[0].targetOrigin).toBe(HOST);
+      expect(changed[0].port).toBe(1);
    });
 
    it("advertises givens.set only after onGivensChange or an own handler", async () => {
-      const page = boundPage();
-      page.hello(HOST, "h2");
+      const page = await boundPage();
+      page.hello();
       expect(page.posted.at(-1)!.msg.payload.handles).toEqual([]);
 
       const off = page.Publisher.onGivensChange(() => {});
       await flush();
-      expect(page.readyPosts().at(-1)!.msg.payload.handles).toEqual([
-         "givens.set",
-      ]);
+      expect(
+         page.postedOfType("handles.changed").at(-1)!.msg.payload.handles,
+      ).toEqual(["givens.set"]);
 
       off();
       await flush();
-      expect(page.readyPosts().at(-1)!.msg.payload.handles).toEqual([]);
+      expect(
+         page.postedOfType("handles.changed").at(-1)!.msg.payload.handles,
+      ).toEqual([]);
 
       page.Publisher.on("givens.set", () => ({ mine: true }));
       await flush();
-      expect(page.readyPosts().at(-1)!.msg.payload.handles).toEqual([
-         "givens.set",
-      ]);
+      expect(
+         page.postedOfType("handles.changed").at(-1)!.msg.payload.handles,
+      ).toEqual(["givens.set"]);
    });
 
    it("applies the default givens.set handler and replies applied", async () => {
-      const page = boundPage();
+      const page = await boundPage();
       const seen: Json[] = [];
       page.Publisher.onGivensChange((g: Json) => seen.push(plain(g)));
       await flush();
       page.posted.length = 0;
-      page.send(
+      await page.toPage(
          envelope("givens.set", {
             id: "r1",
             payload: { givens: { region: "EMEA" } },
          }),
       );
-      await flush();
       const reply = page.posted.find((p) => p.msg.reply)!;
       expect(reply.msg.payload).toEqual({
          applied: true,
@@ -929,14 +1366,16 @@ describe("givens store", () => {
    });
 
    it("applies givens.set sent as an event, and rejects a bad payload as handler_error", async () => {
-      const page = boundPage();
+      const page = await boundPage();
       page.Publisher.onGivensChange(() => {});
-      page.send(envelope("givens.set", { payload: { givens: { a: 1 } } }));
-      await flush();
+      await page.toPage(
+         envelope("givens.set", { payload: { givens: { a: 1 } } }),
+      );
       expect(plain(page.Publisher.givens)).toEqual({ a: 1 });
       page.posted.length = 0;
-      page.send(envelope("givens.set", { id: "r1", payload: { nope: 1 } }));
-      await flush();
+      await page.toPage(
+         envelope("givens.set", { id: "r1", payload: { nope: 1 } }),
+      );
       expect(page.posted.find((p) => p.msg.reply)!.msg.error.code).toBe(
          "handler_error",
       );
@@ -944,12 +1383,13 @@ describe("givens store", () => {
    });
 
    it("answers givens.set unhandled, and keeps the store, until the page has called onGivensChange", async () => {
-      const page = boundPage();
-      page.send(
+      const page = await boundPage();
+      await page.toPage(
          envelope("givens.set", { id: "r1", payload: { givens: { a: 1 } } }),
       );
-      page.send(envelope("givens.set", { payload: { givens: { a: 2 } } }));
-      await flush();
+      await page.toPage(
+         envelope("givens.set", { payload: { givens: { a: 2 } } }),
+      );
       expect(page.posted.find((p) => p.msg.reply)!.msg.error.code).toBe(
          "unhandled",
       );
@@ -958,17 +1398,16 @@ describe("givens store", () => {
       const off = page.Publisher.onGivensChange(() => {});
       off();
       page.posted.length = 0;
-      page.send(
+      await page.toPage(
          envelope("givens.set", { id: "r2", payload: { givens: { a: 3 } } }),
       );
-      await flush();
       expect(page.posted.find((p) => p.msg.reply)!.msg.error.code).toBe(
          "unhandled",
       );
    });
 
-   it("does nothing when the givens it is handed are already held", () => {
-      const page = boundPage();
+   it("does nothing when the givens it is handed are already held", async () => {
+      const page = await boundPage();
       const seen: Json[] = [];
       page.Publisher.setGivens({ a: 1, nested: { x: [1, { y: 2 }] } });
       page.Publisher.onGivensChange((g: Json) => seen.push(plain(g)));
@@ -989,18 +1428,209 @@ describe("givens store", () => {
    });
 
    it("lets a page's own givens.set handler replace the default", async () => {
-      const page = boundPage();
+      const page = await boundPage();
       page.Publisher.on("givens.set", (p: Json) => ({ got: p.givens }));
       await flush();
       page.posted.length = 0;
-      page.send(
+      await page.toPage(
          envelope("givens.set", { id: "r1", payload: { givens: { a: 1 } } }),
       );
-      await flush();
       expect(page.posted.find((p) => p.msg.reply)!.msg.payload).toEqual({
          got: { a: 1 },
       });
       expect(plain(page.Publisher.givens)).toEqual({});
+   });
+});
+
+describe("bind", () => {
+   it("makes the first query wait, then carries the bind's token and givens in one fetch", async () => {
+      const page = boot();
+      page.Publisher.onGivensChange(() => {});
+      const h = page.hello();
+      const query = page.Publisher.query("m.malloy", "run: x");
+      await flush();
+      expect(page.fetched).toEqual([]);
+      await page.bind(h, { token: "tok-1", givens: { region: "EMEA" } });
+      await query;
+      expect(page.fetched).toHaveLength(1);
+      expect(page.fetched[0].init.headers.Authorization).toBe("Bearer tok-1");
+      expect(JSON.parse(page.fetched[0].init.body).givens).toEqual({
+         region: "EMEA",
+      });
+      expect(page.clock.pending()).toBe(0);
+   });
+
+   it("lets the host's givens win over defaults the page set at startup, and tells the host the result", async () => {
+      const page = boot();
+      page.Publisher.setGivens({ region: "EMEA", mine: 1 });
+      const seen: Json[] = [];
+      page.Publisher.onGivensChange((g: Json) => seen.push(plain(g)));
+      const h = page.hello();
+      await page.bind(h, { givens: { region: "APAC" } });
+      expect(plain(page.Publisher.givens)).toEqual({ region: "APAC", mine: 1 });
+      expect(seen).toEqual([{ region: "APAC", mine: 1 }]);
+      expect(page.postedOfType("givens.changed").at(-1)!.msg.payload).toEqual({
+         givens: { region: "APAC", mine: 1 },
+      });
+   });
+
+   it("hands the bind's givens to the page's own givens.set handler instead of the built-in", async () => {
+      const page = boot();
+      const got: Json[] = [];
+      page.Publisher.on("givens.set", (p: Json, meta: Json) => {
+         got.push({ p: plain(p), meta: plain(meta) });
+      });
+      const h = page.hello();
+      await page.bind(h, { givens: { a: 1 } });
+      expect(got).toEqual([
+         {
+            p: { givens: { a: 1 } },
+            meta: { type: "givens.set", origin: HOST },
+         },
+      ]);
+      expect(plain(page.Publisher.givens)).toEqual({});
+   });
+
+   it("drops the bind's givens when nothing handles givens.set", async () => {
+      const page = boot();
+      const h = page.hello();
+      await page.bind(h, { givens: { a: 1 } });
+      expect(plain(page.Publisher.givens)).toEqual({});
+   });
+
+   it("sets the token before the waiting query goes, and ignores an unusable one", async () => {
+      const page = boot();
+      const h = page.hello();
+      const query = page.Publisher.query("m.malloy", "run: x");
+      await page.bind(h, { token: 5 });
+      await query;
+      expect(page.fetched[0].init.headers.Authorization).toBeUndefined();
+   });
+
+   it("releases the waiting query at once on an empty bind (a cookie host), with no token", async () => {
+      const page = boot();
+      const h = page.hello();
+      const query = page.Publisher.query("m.malloy", "run: x");
+      await flush();
+      expect(page.fetched).toEqual([]);
+      await page.bind(h, {});
+      await query;
+      expect(page.fetched).toHaveLength(1);
+      expect(page.fetched[0].init.headers.Authorization).toBeUndefined();
+      expect(page.clock.pending()).toBe(0);
+   });
+
+   it("does not take an error reply to the proof for a bind", async () => {
+      const page = boot();
+      const h = page.hello();
+      const query = page.Publisher.query("m.malloy", "run: x");
+      await page.toPage(
+         envelope("hello", {
+            id: page.proofOf(h).id,
+            reply: true,
+            error: { code: "unhandled", message: "no" },
+         }),
+         h,
+      );
+      expect(page.fetched).toEqual([]);
+      await page.clock.advance(5000);
+      await query;
+      expect(page.fetched).toHaveLength(1);
+   });
+
+   it("ignores a reply to a hello id it never sent", async () => {
+      const page = boot();
+      const h = page.hello();
+      const query = page.Publisher.query("m.malloy", "run: x");
+      await page.toPage(
+         envelope("hello", {
+            id: "nope",
+            reply: true,
+            payload: { token: "x" },
+         }),
+         h,
+      );
+      expect(page.fetched).toEqual([]);
+      await page.clock.advance(5000);
+      await query;
+      expect(page.fetched[0].init.headers.Authorization).toBeUndefined();
+   });
+
+   it("runs a query with no bind after 5 s counted from the runtime's start, and never waits again", async () => {
+      const page = boot();
+      await page.clock.advance(3000);
+      const first = page.Publisher.query("m.malloy", "run: x");
+      await flush();
+      expect(page.fetched).toEqual([]);
+      await page.clock.advance(1999);
+      expect(page.fetched).toEqual([]);
+      await page.clock.advance(1);
+      await first;
+      expect(page.fetched).toHaveLength(1);
+      expect(page.fetched[0].init.headers.Authorization).toBeUndefined();
+      await page.Publisher.query("m.malloy", "run: x");
+      expect(page.fetched).toHaveLength(2);
+   });
+
+   it("waits for a host that has not said hello yet, and binds when it does", async () => {
+      const page = boot();
+      const query = page.Publisher.query("m.malloy", "run: x");
+      await flush();
+      expect(page.fetched).toEqual([]);
+      await page.clock.advance(1000);
+      const h = page.hello();
+      expect(page.posted).toHaveLength(1);
+      await page.bind(h, { token: "t" });
+      await query;
+      expect(page.fetched[0].init.headers.Authorization).toBe("Bearer t");
+   });
+
+   it("does not wait when the page has no nonce, the bus is off, or no host could bind", async () => {
+      const noNonce = boot({
+         url: `${PAGE}/environments/env1/packages/pkg1/index.html`,
+      });
+      await noNonce.Publisher.query("m.malloy", "run: x");
+      expect(noNonce.fetched).toHaveLength(1);
+      const top = boot({ iframe: false });
+      await top.Publisher.query("m.malloy", "run: x");
+      expect(top.fetched).toHaveLength(1);
+      const noHosts = boot({ context: { ...CONTEXT, hostOrigins: [] } });
+      await noHosts.Publisher.query("m.malloy", "run: x");
+      expect(noHosts.fetched).toHaveLength(1);
+      const stranger = boot({ ancestorOrigins: ["https://evil.example.com"] });
+      await stranger.Publisher.query("m.malloy", "run: x");
+      expect(stranger.fetched).toHaveLength(1);
+      expect(stranger.clock.pending()).toBe(0);
+   });
+
+   it("makes model() and packageResource() wait for the bind, and carry its token", async () => {
+      const page = boot();
+      const h = page.hello();
+      page.replies.push({ body: { name: "m" } }, { body: { runs: [] } });
+      const model = page.Publisher.model("m.malloy");
+      const runs = page.Publisher.packageResource("materializations");
+      await flush();
+      expect(page.fetched).toEqual([]);
+      await page.bind(h, { token: "tok-1" });
+      await Promise.all([model, runs]);
+      expect(page.fetched).toHaveLength(2);
+      for (const f of page.fetched) {
+         expect(f.init.headers.Authorization).toBe("Bearer tok-1");
+      }
+   });
+
+   it("re-proves on a second hello without losing what the first bind gave it", async () => {
+      const page = boot();
+      const first = page.hello();
+      await page.bind(first, { token: "tok-1" });
+      const second = page.hello();
+      expect(page.proofOf(second).payload.doc).toBe(
+         page.proofOf(first).payload.doc,
+      );
+      await page.bind(second, {});
+      await page.Publisher.query("m.malloy", "run: x");
+      expect(page.fetched[0].init.headers.Authorization).toBe("Bearer tok-1");
+      expect(page.clock.pending()).toBe(0);
    });
 });
 
@@ -1027,7 +1657,7 @@ describe("query wire format", () => {
    });
 
    it("keeps the body of a context-pinned untouched page free of givens", async () => {
-      const page = boot();
+      const page = bootPlain();
       await page.Publisher.query("m.malloy", "run: x");
       expect(page.fetched[0].init.body).toBe(
          '{"compactJson":true,"query":"run: x","versionId":"1.0.3"}',
@@ -1035,7 +1665,7 @@ describe("query wire format", () => {
    });
 
    it("merges store givens under opts.givens", async () => {
-      const page = boot();
+      const page = bootPlain();
       await page.Publisher.query("m.malloy", "run: x", { givens: { only: 1 } });
       expect(JSON.parse(page.fetched[0].init.body).givens).toEqual({ only: 1 });
 
@@ -1058,7 +1688,7 @@ describe("query wire format", () => {
 
 describe("held givens", () => {
    it("ride only a query on the page's own package, and opts.givens always do", async () => {
-      const page = boot();
+      const page = bootPlain();
       page.Publisher.setGivens({ region: "EMEA" });
       await page.Publisher.query("m.malloy", "run: x", { package: "other" });
       expect(page.fetched[0].init.body).not.toContain("givens");
@@ -1120,8 +1750,8 @@ describe("held givens on a page with no package", () => {
 });
 
 describe("query.ran", () => {
-   it("reports what ran once bound", async () => {
-      const page = boundPage();
+   it("reports what ran once bound, under the field names of the contract", async () => {
+      const page = await boundPage();
       page.Publisher.setGivens({ region: "EMEA" });
       page.posted.length = 0;
       page.replies.push(rowsResult(3));
@@ -1132,23 +1762,51 @@ describe("query.ran", () => {
       });
       const ran = page.postedOfType("query.ran");
       expect(ran).toHaveLength(1);
-      expect(ran[0].targetOrigin).toBe(HOST);
+      expect(ran[0].port).toBe(1);
       const { payload } = ran[0].msg;
       expect(payload.query).toBe("q".repeat(2000));
-      expect(typeof payload.ms).toBe("number");
-      expect(payload.ms).toBeGreaterThanOrEqual(0);
-      expect({ ...payload, query: undefined, ms: undefined }).toEqual({
-         model: "m.malloy",
+      expect(typeof payload.elapsedMs).toBe("number");
+      expect(payload.elapsedMs).toBeGreaterThanOrEqual(0);
+      expect({ ...payload, query: undefined, elapsedMs: undefined }).toEqual({
+         environment: "env1",
+         package: "pkg1",
+         modelPath: "m.malloy",
          sourceName: "orders",
          queryName: "by_region",
          givens: { region: "EMEA" },
          versionId: "1.0.3",
          rowCount: 3,
       });
+      expect(Object.keys(payload).sort()).toEqual([
+         "elapsedMs",
+         "environment",
+         "givens",
+         "modelPath",
+         "package",
+         "query",
+         "queryName",
+         "rowCount",
+         "sourceName",
+         "versionId",
+      ]);
+   });
+
+   it("names the package and environment the query was aimed at", async () => {
+      const page = await boundPage();
+      await page.Publisher.query("m.malloy", "run: x", {
+         environment: "elsewhere",
+         package: "other",
+      });
+      const { payload } = page.postedOfType("query.ran")[0].msg;
+      expect(payload.environment).toBe("elsewhere");
+      expect(payload.package).toBe("other");
+      expect(payload.versionId).toBeNull();
    });
 
    it("omits absent fields, counts a full result's rows, and uses null for unknown shapes", async () => {
-      const page = boundPage({ context: { ...CONTEXT, versionId: null } });
+      const page = await boundPage({
+         context: { ...CONTEXT, versionId: null },
+      });
       page.replies.push(
          {
             body: {
@@ -1173,11 +1831,13 @@ describe("query.ran", () => {
 
    it("sends nothing when unbound or when the query fails", async () => {
       const page = boot();
-      page.posted.length = 0;
-      await page.Publisher.query("m.malloy", "run: x");
+      const unbound = page.Publisher.query("m.malloy", "run: x");
+      await page.clock.advance(5000);
+      await unbound;
       expect(page.postedOfType("query.ran")).toEqual([]);
 
-      page.hello();
+      const h = page.hello();
+      await page.bind(h, {});
       page.posted.length = 0;
       page.replies.push({ status: 500, body: { message: "x" } });
       await expect(
@@ -1190,44 +1850,40 @@ describe("query.ran", () => {
 describe("auth over the bus", () => {
    const unauthorized = { status: 401, body: { message: "no token" } };
 
-   it("asks for a token on a 401, waits, and retries once with it", async () => {
-      const page = boundPage();
+   const tokenReply = (page: Boot, id: string, extra: Json) =>
+      page.toPage(
+         envelope("auth.token.request", { id, reply: true, ...extra }),
+      );
+   const askedId = (page: Boot) =>
+      page.postedOfType("auth.token.request")[0].msg.id;
+
+   it("asks for a token on a 401, on the port, waits for the reply, and retries once with it", async () => {
+      const page = await boundPage();
       page.replies.push(unauthorized, rowsResult(1));
       const pending = page.Publisher.query("m.malloy", "run: x");
       await flush();
       expect(page.fetched).toHaveLength(1);
-      expect(page.postedOfType("auth.token.request")).toHaveLength(1);
-      expect(page.postedOfType("auth.token.request")[0].msg.id).toBe("p1");
-      page.send(envelope("auth.token", { payload: { token: "tok-1" } }));
+      const asks = page.postedOfType("auth.token.request");
+      expect(asks).toHaveLength(1);
+      expect(asks[0].port).toBe(1);
+      expect(asks[0].msg.payload).toBeUndefined();
+      await tokenReply(page, asks[0].msg.id, { payload: { token: "tok-r" } });
       expect(await pending).toEqual([{ i: 0 }]);
       expect(page.fetched).toHaveLength(2);
-      expect(page.fetched[1].init.headers.Authorization).toBe("Bearer tok-1");
+      expect(page.fetched[1].init.headers.Authorization).toBe("Bearer tok-r");
       expect(page.fetched[0].init.headers.Authorization).toBeUndefined();
       expect(page.clock.pending()).toBe(0); // the wait timer was cleared
    });
 
-   const tokenReply = (page: Boot, id: string, extra: Json) =>
-      page.send(envelope("auth.token.request", { id, reply: true, ...extra }));
-
-   it("takes the token from the host's reply to auth.token.request", async () => {
-      const page = boundPage();
-      page.replies.push(unauthorized, rowsResult(1));
-      const pending = page.Publisher.query("m.malloy", "run: x");
-      await flush();
-      tokenReply(page, "p1", { payload: { token: "tok-r" } });
-      expect(await pending).toEqual([{ i: 0 }]);
-      expect(page.fetched[1].init.headers.Authorization).toBe("Bearer tok-r");
-      expect(page.clock.pending()).toBe(0);
-   });
-
    it("fails at once, with the 401, when the host answers the request with an error", async () => {
-      const page = boundPage();
+      const page = await boundPage();
       page.replies.push(unauthorized);
       const settled = page.Publisher.query("m.malloy", "run: x").catch(
          (e: Json) => e,
       );
       await flush();
-      tokenReply(page, "p1", {
+      const first = askedId(page);
+      await tokenReply(page, first, {
          error: { code: "unhandled", message: "No handler" },
       });
       const err = await settled;
@@ -1238,51 +1894,51 @@ describe("auth over the bus", () => {
       page.replies.push(unauthorized);
       page.Publisher.query("m.malloy", "run: x").catch(() => {});
       await flush();
-      expect(
-         page.postedOfType("auth.token.request").map((p) => p.msg.id),
-      ).toEqual(["p1", "p2"]);
+      const ids = page.postedOfType("auth.token.request").map((p) => p.msg.id);
+      expect(ids).toHaveLength(2);
+      expect(ids[1]).not.toBe(ids[0]);
    });
 
    it("fails at once on a reply with no usable token, and ignores a reply for another id or after the wait", async () => {
-      const page = boundPage();
+      const page = await boundPage();
       page.replies.push(unauthorized);
       const settled = page.Publisher.query("m.malloy", "run: x").catch(
          (e: Json) => e,
       );
       await flush();
-      tokenReply(page, "other", { payload: { token: "nope" } }); // not ours
+      const id = askedId(page);
+      await tokenReply(page, "other", { payload: { token: "nope" } }); // not ours
       expect(page.clock.pending()).toBe(1);
-      tokenReply(page, "p1", { payload: { token: 5 } });
+      await tokenReply(page, id, { payload: { token: 5 } });
       expect((await settled).status).toBe(401);
-      tokenReply(page, "p1", { payload: { token: "late" } }); // the wait is over
+      await tokenReply(page, id, { payload: { token: "late" } }); // the wait is over
       page.replies.push(rowsResult(1));
       await page.Publisher.query("m.malloy", "run: x");
       expect(page.fetched.at(-1)!.init.headers.Authorization).toBeUndefined();
    });
 
-   it("ignores a reply from the wrong origin", async () => {
-      const page = boundPage();
-      page.replies.push(unauthorized);
-      const settled = page.Publisher.query("m.malloy", "run: x").catch(
-         (e: Json) => e,
-      );
-      await flush();
-      page.send(
-         envelope("auth.token.request", {
-            id: "p1",
-            reply: true,
-            payload: { token: "evil" },
-         }),
-         "https://evil.example.com",
-      );
-      expect(page.clock.pending()).toBe(1);
-      await page.clock.advance(10000);
-      expect((await settled).status).toBe(401);
-      expect(page.fetched).toHaveLength(1);
+   it("retries at once, asking nothing, when a newer token arrived while the request was in flight", async () => {
+      const page = await boundPage();
+      let calls = 0;
+      page.win.fetch = async (url: string, init: Json) => {
+         page.fetched.push({ url, init });
+         if (++calls === 1) {
+            page.Publisher.setToken("tok-new"); // the bind landed meanwhile
+            return jsonResponse(unauthorized);
+         }
+         return jsonResponse(rowsResult(1));
+      };
+      expect(await page.Publisher.query("m.malloy", "run: x")).toEqual([
+         { i: 0 },
+      ]);
+      expect(page.fetched).toHaveLength(2);
+      expect(page.fetched[1].init.headers.Authorization).toBe("Bearer tok-new");
+      expect(page.postedOfType("auth.token.request")).toEqual([]);
+      expect(page.clock.pending()).toBe(0);
    });
 
    it("shares one token request across concurrent 401s", async () => {
-      const page = boundPage();
+      const page = await boundPage();
       page.replies.push(
          unauthorized,
          unauthorized,
@@ -1293,19 +1949,20 @@ describe("auth over the bus", () => {
       const b = page.Publisher.query("m.malloy", "run: b");
       await flush();
       expect(page.postedOfType("auth.token.request")).toHaveLength(1);
-      page.send(envelope("auth.token", { payload: { token: "tok-1" } }));
+      await tokenReply(page, askedId(page), { payload: { token: "tok-1" } });
       await Promise.all([a, b]);
       expect(page.fetched).toHaveLength(4);
       expect(page.postedOfType("auth.token.request")).toHaveLength(1);
    });
 
    it("never retries a retry", async () => {
-      const page = boundPage();
+      const page = await boundPage();
       page.replies.push(unauthorized, unauthorized);
-      const pending = page.Publisher.query("m.malloy", "run: x");
-      const settled = pending.catch((e: Json) => e);
+      const settled = page.Publisher.query("m.malloy", "run: x").catch(
+         (e: Json) => e,
+      );
       await flush();
-      page.send(envelope("auth.token", { payload: { token: "tok-1" } }));
+      await tokenReply(page, askedId(page), { payload: { token: "tok-1" } });
       const err = await settled;
       expect(err.status).toBe(401);
       expect(page.fetched).toHaveLength(2);
@@ -1313,7 +1970,7 @@ describe("auth over the bus", () => {
    });
 
    it("gives up with the original 401 after 10 s", async () => {
-      const page = boundPage();
+      const page = await boundPage();
       page.replies.push(unauthorized);
       const settled = page.Publisher.query("m.malloy", "run: x").catch(
          (e: Json) => e,
@@ -1333,13 +1990,48 @@ describe("auth over the bus", () => {
       expect(page.postedOfType("auth.token.request")).toHaveLength(2);
    });
 
+   it("waits for an outstanding proof's reply after a 401, then retries once with the token it brings", async () => {
+      const page = boot();
+      const h = page.hello();
+      page.replies.push(unauthorized, rowsResult(1));
+      const pending = page.Publisher.query("m.malloy", "run: x");
+      await flush();
+      await page.clock.advance(5000); // the bind wait is over, the proof still unanswered
+      expect(page.fetched).toHaveLength(1);
+      await page.clock.advance(2000);
+      expect(page.fetched).toHaveLength(1);
+      await page.bind(h, { token: "tok-late" });
+      expect(await pending).toEqual([{ i: 0 }]);
+      expect(page.fetched[1].init.headers.Authorization).toBe(
+         "Bearer tok-late",
+      );
+      expect(page.postedOfType("auth.token.request")).toEqual([]);
+      expect(page.clock.pending()).toBe(0);
+   });
+
+   it("gives up with the 401 when the outstanding proof is never answered", async () => {
+      const page = boot();
+      page.hello();
+      page.replies.push(unauthorized);
+      const settled = page.Publisher.query("m.malloy", "run: x").catch(
+         (e: Json) => e,
+      );
+      await flush();
+      await page.clock.advance(5000);
+      await page.clock.advance(9999);
+      expect(page.fetched).toHaveLength(1);
+      await page.clock.advance(1);
+      expect((await settled).status).toBe(401);
+      expect(page.fetched).toHaveLength(1);
+      expect(page.postedOfType("auth.token.request")).toEqual([]);
+   });
+
    it("throws at once on a page with no nonce, whatever the bus", async () => {
       for (const bound of [false, true]) {
          const page = boot({
             url: `${PAGE}/environments/env1/packages/pkg1/index.html`,
          });
          if (bound) page.hello();
-         page.posted.length = 0;
          page.replies.push(unauthorized);
          const err = await page.Publisher.query("m.malloy", "run: x").catch(
             (e: Json) => e,
@@ -1362,72 +2054,69 @@ describe("auth over the bus", () => {
       expect(page.clock.pending()).toBe(0);
    });
 
-   it("waits for a page with a nonce to bind, then asks for a token and retries", async () => {
-      const page = boot();
-      page.posted.length = 0;
-      page.replies.push(unauthorized, rowsResult(1));
-      const pending = page.Publisher.query("m.malloy", "run: x");
-      await flush();
-      expect(page.postedOfType("auth.token.request")).toEqual([]);
-      page.hello();
-      await flush();
-      expect(page.postedOfType("auth.token.request")).toHaveLength(1);
-      page.send(envelope("auth.token", { payload: { token: "tok-b" } }));
-      expect(await pending).toEqual([{ i: 0 }]);
-      expect(page.fetched[1].init.headers.Authorization).toBe("Bearer tok-b");
-      expect(page.clock.pending()).toBe(0);
-   });
-
    it("gives up with the 401, sending nothing, when no host binds within 5 s", async () => {
       const page = boot();
-      page.posted.length = 0;
       page.replies.push(unauthorized);
       const settled = page.Publisher.query("m.malloy", "run: x").catch(
          (e: Json) => e,
       );
       await flush();
       await page.clock.advance(4999);
-      expect(page.fetched).toHaveLength(1);
+      expect(page.fetched).toHaveLength(0);
       let early = false;
       settled.then(() => (early = true));
       await flush();
       expect(early).toBe(false);
       await page.clock.advance(1);
       expect((await settled).status).toBe(401);
+      expect(page.fetched).toHaveLength(1);
       expect(page.posted).toEqual([]);
       expect(page.clock.pending()).toBe(0);
       // a host that binds later is not held against the next query
-      page.hello();
+      const h = page.hello();
+      await page.bind(h, {});
       page.replies.push(unauthorized);
       page.Publisher.query("m.malloy", "run: x").catch(() => {});
       await flush();
       expect(page.postedOfType("auth.token.request")).toHaveLength(1);
    });
 
-   it("sets the bearer token from auth.token, replies to a request, and ignores a bad payload", async () => {
-      const page = boundPage();
-      page.send(
+   it("covers model() and packageResource() with the same 401 handling", async () => {
+      const page = await boundPage();
+      page.replies.push(unauthorized, { body: { name: "m" } });
+      const model = page.Publisher.model("m.malloy");
+      await flush();
+      await tokenReply(page, askedId(page), { payload: { token: "tok-m" } });
+      expect(await model).toEqual({ name: "m" });
+      expect(page.fetched[1].init.headers.Authorization).toBe("Bearer tok-m");
+   });
+
+   it("takes a token from the bind and from a token reply, and an auth.token event is not one", async () => {
+      const page = await boundPage();
+      await page.toPage(
          envelope("auth.token", { id: "r1", payload: { token: "tok-2" } }),
       );
-      page.send(envelope("auth.token", { id: "r2", payload: { token: 5 } }));
-      await flush();
+      await page.toPage(
+         envelope("auth.token", { payload: { token: "tok-3" } }),
+      );
       const replies = page.posted.filter((p) => p.msg.reply);
-      expect(replies[0].msg.payload).toEqual({ applied: true });
-      expect(replies[1].msg.error.code).toBe("handler_error");
+      expect(replies).toHaveLength(1);
+      expect(replies[0].msg.error.code).toBe("unhandled");
       await page.Publisher.query("m.malloy", "run: x");
-      expect(page.fetched[0].init.headers.Authorization).toBe("Bearer tok-2");
+      expect(page.fetched[0].init.headers.Authorization).toBeUndefined();
    });
 
    it("does not advertise auth.token in handles", () => {
       const page = boot();
-      expect(page.readyPosts()[0].msg.payload.handles).toEqual([]);
+      page.hello();
+      expect(page.posted[0].msg.payload.handles).toEqual([]);
    });
 });
 
 describe("version.unavailable", () => {
    for (const reason of ["VERSION_NOT_FOUND", "VERSION_ARCHIVED"]) {
       it(`emits once when the page's own version answers ${reason}`, async () => {
-         const page = boundPage();
+         const page = await boundPage();
          const status = reason === "VERSION_ARCHIVED" ? 410 : 404;
          page.replies.push(
             { status, body: { message: "gone", reason } },
@@ -1447,23 +2136,33 @@ describe("version.unavailable", () => {
       });
    }
 
-   it("ignores failures without a version reason and other packages' versions", async () => {
-      const page = boundPage();
+   it("ignores failures without a version reason, and a version that is not the page's own", async () => {
+      const page = await boundPage();
+      const gone = {
+         status: 404,
+         body: { message: "x", reason: "VERSION_NOT_FOUND" },
+      };
       page.replies.push(
          { status: 404, body: { message: "no model" } },
          { status: 400, body: { message: "x", reason: "VERSION_ID_INVALID" } },
-         { status: 404, body: { message: "x", reason: "VERSION_NOT_FOUND" } },
+         gone, // another package, at the very version the page is pinned to
+         gone, // the page's own package, at a version the query named itself
       );
       await page.Publisher.query("m.malloy", "run: x").catch(() => {});
       await page.Publisher.query("m.malloy", "run: x").catch(() => {});
       await page.Publisher.query("m.malloy", "run: x", {
          package: "other",
+         versionId: "1.0.3",
       }).catch(() => {});
+      await page.Publisher.query("m.malloy", "run: x", {
+         versionId: "9.9.9",
+      }).catch(() => {});
+      expect(page.fetched).toHaveLength(4);
       expect(page.postedOfType("version.unavailable")).toEqual([]);
    });
 
    it("keys on the reason, not the status", async () => {
-      const page = boundPage();
+      const page = await boundPage();
       page.replies.push({
          status: 500,
          body: { message: "x", reason: "VERSION_NOT_FOUND" },
@@ -1479,9 +2178,12 @@ describe("version.unavailable", () => {
          body: { message: "gone", reason: "VERSION_NOT_FOUND" },
       };
       page.replies.push(gone, gone);
-      await page.Publisher.query("m.malloy", "run: x").catch(() => {});
+      const first = page.Publisher.query("m.malloy", "run: x").catch(() => {});
+      await page.clock.advance(5000);
+      await first;
       expect(page.postedOfType("version.unavailable")).toEqual([]);
-      page.hello();
+      const h = page.hello();
+      await page.bind(h, {});
       await page.Publisher.query("m.malloy", "run: x").catch(() => {});
       expect(page.postedOfType("version.unavailable")).toHaveLength(1);
    });
@@ -1522,8 +2224,8 @@ describe("legacy resize", () => {
       expect(Object.keys(resize[0].msg).sort()).toEqual(["height", "type"]);
    });
 
-   it("targets the bound origin once bound", () => {
-      const page = boundPage();
+   it("targets the bound origin once bound", async () => {
+      const page = await boundPage();
       page.resizes.length = 0;
       withInk(page);
       const resize = page.resizes;
@@ -1556,11 +2258,29 @@ describe("Publisher.embed (host side)", () => {
       return page;
    }
 
+   // The host, driven from the page's side of each channel it opens. `transcript` is everything the host
+   // posted, in order: window messages ("window") and messages on a port ("p1" for the first hello's, ...).
    function mount(page: Boot, options: Json = {}) {
-      const childPosts: Posted[] = [];
+      const transcript: Json[] = [];
+      const ends: FakePort[] = [];
       const child = {
-         postMessage(msg: unknown, targetOrigin: string) {
-            childPosts.push({ msg: plain(msg), targetOrigin });
+         postMessage(
+            msg: Json,
+            targetOrigin: string,
+            transfer: FakePort[] = [],
+         ) {
+            transcript.push({
+               via: "window",
+               targetOrigin,
+               ...plain(msg),
+               ports: transfer.length,
+            });
+            for (const port of transfer) {
+               const end = port.transfer();
+               ends.push(end);
+               const via = `p${ends.length}`;
+               end.onmessage = (e) => transcript.push({ via, ...e.data });
+            }
          },
       };
       const handle = page.Publisher.embed("#slot", { src: SRC, ...options });
@@ -1572,27 +2292,41 @@ describe("Publisher.embed (host side)", () => {
          page.win.dispatchEvent(
             new page.win.MessageEvent("message", { data, origin, source }),
          );
-      const msg = (type: string, extra: Json = {}) => ({
-         protocol: "publisher",
-         v: 1,
-         type,
+      const pageEnd = (label?: string) =>
+         ends[label ? Number(label.slice(1)) - 1 : ends.length - 1];
+      return {
+         handle,
+         child,
+         transcript,
+         ends,
          nonce,
-         ...extra,
-      });
-      const load = () =>
-         handle.iframe.dispatchEvent(new page.win.Event("load"));
-      return { handle, child, childPosts, nonce, fromChild, msg, load };
+         fromChild,
+         pageEnd,
+         load: () => handle.iframe.dispatchEvent(new page.win.Event("load")),
+         offer: () => fromChild(envelope("offer")),
+         // The page proving itself on a port (by default the latest hello's).
+         proof: (o: Json = {}) => {
+            const label = o.port ?? `p${ends.length}`;
+            const payload: Json = {
+               nonce: o.nonce === undefined ? nonce : o.nonce,
+               doc: o.doc ?? "d1",
+               handles: o.handles ?? [],
+               givens: o.givens ?? {},
+            };
+            if (o.nonce === null) delete payload.nonce;
+            pageEnd(label).postMessage(
+               envelope("hello", { id: o.id ?? `proof-${label}`, payload }),
+            );
+         },
+         fromPage: (label: string | undefined, data: Json) =>
+            pageEnd(label).postMessage(data),
+         ofType: (type: string) => transcript.filter((t) => t.type === type),
+      };
    }
-
-   const helloReply = (m: ReturnType<typeof mount>, extra: Json = {}) =>
-      m.fromChild(
-         m.msg("hello", {
-            id: "hello",
-            reply: true,
-            payload: { handles: [], runtime: "1" },
-            ...extra,
-         }),
-      );
+   const settle = async () => {
+      await flush();
+      await flush();
+   };
 
    it("puts a random nonce in the fragment, merging with an existing fragment", () => {
       const page = bootHost();
@@ -1638,367 +2372,164 @@ describe("Publisher.embed (host side)", () => {
       ).toThrow("http(s) origin");
    });
 
-   it("says hello once on each load, and never retries", async () => {
+   it("resolves a relative src against the document's base URI, for the origin it posts to", () => {
+      const page = bootHost();
+      const base = page.win.document.createElement("base");
+      base.setAttribute("href", "https://app.example.com/dir/");
+      page.win.document.head.appendChild(base);
+      const m = mount(page, { src: "environments/e/packages/p/index.html" });
+      m.load();
+      expect(m.transcript[0].targetOrigin).toBe(APP);
+   });
+
+   it("posts nothing at creation, and a hello on each load to the page's exact origin carrying one fresh port, never the nonce", async () => {
       const page = bootHost();
       const m = mount(page);
-      expect(m.childPosts).toEqual([]);
+      expect(m.transcript).toEqual([]);
       m.load();
-      expect(m.childPosts).toEqual([
+      expect(m.transcript).toEqual([
          {
+            via: "window",
             targetOrigin: APP,
-            msg: { protocol: "publisher", v: 1, type: "hello", id: "hello" },
+            protocol: "publisher",
+            v: 1,
+            type: "hello",
+            ports: 1,
          },
       ]);
       await page.clock.advance(10000);
-      expect(m.childPosts).toHaveLength(1);
+      expect(m.transcript).toHaveLength(1);
       m.load();
-      expect(m.childPosts).toHaveLength(2);
+      expect(m.transcript).toHaveLength(2);
+      expect(m.ends).toHaveLength(2);
+      expect(m.ends[0]).not.toBe(m.ends[1]);
    });
 
-   it("answers a page's unsolicited ready with a hello", () => {
+   it("never sends the nonce, an auth.token push or a ready, and targets the page's exact origin for every window post", async () => {
       const page = bootHost();
-      const m = mount(page);
-      m.fromChild(m.msg("ready", { payload: { handles: [], runtime: "1" } }));
-      expect(m.childPosts.map((p) => p.msg.type)).toEqual(["hello"]);
+      const m = mount(page, { getToken: () => "tok" });
+      m.handle.on("app.ask", () => 1);
+      m.load();
+      m.proof({ handles: ["givens.set"] });
+      const sent = m.handle.send("app.ping");
+      m.fromPage(undefined, envelope("auth.token.request", { id: "p0" }));
+      m.fromPage(undefined, envelope("app.ask", { id: "p1" }));
+      m.fromPage(undefined, envelope("nobody.ask", { id: "p2" }));
+      await settle();
+      const types = new Set(m.transcript.map((t) => t.type));
+      for (const t of [
+         "hello",
+         "app.ping",
+         "auth.token.request",
+         "app.ask",
+         "nobody.ask",
+      ]) {
+         expect(types.has(t)).toBe(true);
+      }
+      expect(types.has("auth.token")).toBe(false);
+      expect(types.has("ready")).toBe(false);
+      expect(JSON.stringify(m.transcript)).not.toContain(m.nonce);
+      for (const t of m.transcript.filter((x) => x.via === "window")) {
+         expect(t.targetOrigin).toBe(APP);
+      }
+      m.handle.destroy();
+      await sent.catch(() => {});
    });
 
-   it("sends auth.token after ready when getToken is given, and not otherwise", async () => {
+   it("calls getToken as a method of the options it was given", async () => {
       const page = bootHost();
-      const calls: number[] = [];
+      const seen: unknown[] = [];
       const m = mount(page, {
-         getToken: async () => {
-            calls.push(1);
-            return "tok-a";
+         marker: "mine",
+         getToken(this: Json) {
+            seen.push(this.marker);
+            return "tok";
          },
       });
       m.load();
-      m.childPosts.length = 0;
-      helloReply(m);
-      await flush();
-      await flush();
-      expect(m.childPosts).toEqual([
-         {
-            targetOrigin: APP,
-            msg: {
-               protocol: "publisher",
-               v: 1,
-               type: "auth.token",
-               payload: { token: "tok-a" },
-            },
-         },
-      ]);
-      expect(calls).toHaveLength(1);
-
-      const plainEmbed = mount(page);
-      plainEmbed.load();
-      plainEmbed.childPosts.length = 0;
-      helloReply(plainEmbed);
-      await flush();
-      expect(plainEmbed.childPosts).toEqual([]);
+      m.proof();
+      await settle();
+      expect(seen).toEqual(["mine"]);
    });
 
-   it("answers the request auth.token.request with a fresh token, and with handler_error when getToken fails", async () => {
-      const page = bootHost();
-      let n = 0;
-      let fail = false;
-      const m = mount(page, {
-         getToken: () => {
-            if (fail) throw new Error("no token");
-            return `tok-${++n}`;
-         },
-      });
-      m.load();
-      helloReply(m);
-      await flush();
-      await flush();
-      m.childPosts.length = 0;
-      m.fromChild(m.msg("auth.token.request", { id: "p1" }));
-      await flush();
-      await flush();
-      expect(m.childPosts).toEqual([
-         {
-            targetOrigin: APP,
-            msg: {
-               protocol: "publisher",
-               v: 1,
-               type: "auth.token.request",
-               id: "p1",
-               reply: true,
-               payload: { token: "tok-2" },
-            },
-         },
-      ]);
-      fail = true;
-      m.childPosts.length = 0;
-      m.fromChild(m.msg("auth.token.request", { id: "p2" }));
-      await flush();
-      await flush();
-      expect(m.childPosts).toHaveLength(1);
-      expect(m.childPosts[0].msg.error.code).toBe("handler_error");
-   });
-
-   it("answers a token request unhandled when there is no getToken, so the page fails at once", async () => {
-      const m = mount(bootHost());
-      m.load();
-      helloReply(m);
-      m.childPosts.length = 0;
-      m.fromChild(m.msg("auth.token.request", { id: "p1" }));
-      await flush();
-      expect(m.childPosts).toHaveLength(1);
-      expect(m.childPosts[0].msg.reply).toBe(true);
-      expect(m.childPosts[0].msg.error.code).toBe("unhandled");
-   });
-
-   describe("never posting across a reload", () => {
-      const deferred = <T>() => {
-         let resolve!: (v: T) => void;
-         let reject!: (e: Error) => void;
-         const promise = new Promise<T>((res, rej) => {
-            resolve = res;
-            reject = rej;
-         });
-         return { promise, resolve, reject };
-      };
-      const ofType = (m: ReturnType<typeof mount>, type: string) =>
-         m.childPosts.filter((p) => p.msg.type === type);
-
-      it("posts the token on the normal path", async () => {
-         const d = deferred<string>();
-         const m = mount(bootHost(), { getToken: () => d.promise });
-         m.load();
-         helloReply(m);
-         d.resolve("tok");
-         await flush();
-         await flush();
-         expect(ofType(m, "auth.token")).toHaveLength(1);
-      });
-
-      it("drops a token that resolves after the frame reloaded", async () => {
-         const d = deferred<string>();
-         const m = mount(bootHost(), { getToken: () => d.promise });
-         m.load();
-         helloReply(m);
-         m.load();
-         d.resolve("tok");
-         await flush();
-         await flush();
-         expect(ofType(m, "auth.token")).toHaveLength(0);
-      });
-
-      it("drops a token that resolves after destroy", async () => {
-         const d = deferred<string>();
-         const m = mount(bootHost(), { getToken: () => d.promise });
-         m.load();
-         helloReply(m);
-         m.handle.destroy();
-         d.resolve("tok");
-         await flush();
-         await flush();
-         expect(ofType(m, "auth.token")).toHaveLength(0);
-      });
-
-      it("drops a handler reply, or error reply, that settles after a reload", async () => {
-         const d = deferred<unknown>();
-         const m = mount(bootHost());
-         m.handle.on("ask", () => d.promise);
-         m.load();
-         helloReply(m);
-         m.fromChild(m.msg("ask", { id: "r1" }));
-         m.load();
-         d.resolve(1);
-         await flush();
-         await flush();
-         expect(ofType(m, "ask")).toHaveLength(0);
-
-         const e = deferred<unknown>();
-         const n = mount(bootHost());
-         n.handle.on("ask", () => e.promise);
-         n.load();
-         helloReply(n);
-         n.fromChild(n.msg("ask", { id: "r2" }));
-         n.load();
-         e.reject(new Error("boom"));
-         await flush();
-         await flush();
-         expect(ofType(n, "ask")).toHaveLength(0);
-      });
-
-      it("drops a handler reply that settles after destroy, and answers in the same load", async () => {
-         const d = deferred<unknown>();
-         const m = mount(bootHost());
-         m.handle.on("ask", () => d.promise);
-         m.load();
-         helloReply(m);
-         m.fromChild(m.msg("ask", { id: "r1" }));
-         m.handle.destroy();
-         d.resolve(1);
-         await flush();
-         await flush();
-         expect(ofType(m, "ask")).toHaveLength(0);
-
-         const n = mount(bootHost());
-         n.handle.on("ask", async () => 7);
-         n.load();
-         helloReply(n);
-         n.fromChild(n.msg("ask", { id: "r2" }));
-         await flush();
-         await flush();
-         expect(ofType(n, "ask").map((p) => p.msg.payload)).toEqual([7]);
-      });
-   });
-
-   it("rejects messages from the wrong source, origin or nonce", async () => {
-      const page = bootHost();
-      let tokens = 0;
-      const m = mount(page, { getToken: () => String(++tokens) });
-      m.load();
-      m.fromChild(m.msg("hello", { id: "hello", reply: true }), APP, {
-         postMessage() {},
-      });
-      m.fromChild(
-         m.msg("hello", { id: "hello", reply: true }),
-         "https://evil.example.com",
-      );
-      m.fromChild(m.msg("hello", { id: "hello", reply: true }), "null");
-      m.fromChild(m.msg("hello", { id: "hello", reply: true, nonce: "wrong" }));
-      m.fromChild({
-         ...m.msg("hello", { id: "hello", reply: true }),
-         nonce: undefined,
-      });
-      m.fromChild({
-         ...m.msg("hello", { id: "hello", reply: true }),
-         protocol: "x",
-      });
-      await flush();
-      expect(tokens).toBe(0);
-      m.fromChild(
-         m.msg("auth.token.request", { id: "p1" }),
-         "https://evil.example.com",
-      );
-      m.fromChild({
-         ...m.msg("auth.token.request", { id: "p2" }),
-         nonce: "wrong",
-      });
-      await flush();
-      expect(tokens).toBe(0);
-   });
-
-   it("send() waits for ready, resolves with the reply, and rejects an error reply with its code", async () => {
-      const page = bootHost();
-      const m = mount(page);
-      m.load();
-      m.childPosts.length = 0;
-      const ok = m.handle.send("givens.set", { givens: { a: 1 } });
-      const bad = m.handle.send("nobody", {});
-      expect(m.childPosts).toEqual([]); // queued until the page has answered hello
-      helloReply(m);
-      await flush();
-      const sent = m.childPosts.filter((p) => p.msg.type !== "auth.token");
-      expect(sent.map((p) => p.msg.type)).toEqual(["givens.set", "nobody"]);
-      expect(sent[0].msg.payload).toEqual({ givens: { a: 1 } });
-      expect(sent[0].msg.nonce).toBeUndefined();
-      m.fromChild(
-         m.msg("givens.set", {
-            id: sent[0].msg.id,
-            reply: true,
-            payload: { applied: true },
-         }),
-      );
-      m.fromChild(
-         m.msg("nobody", {
-            id: sent[1].msg.id,
-            reply: true,
-            error: { code: "unhandled", message: "No handler for 'nobody'" },
-         }),
-      );
-      expect(await ok).toEqual({ applied: true });
-      const err = await bad.catch((e: Json) => e);
-      expect(err.code).toBe("unhandled");
-   });
-
-   it("send() issued before the frame's first load still posts once the page replies", async () => {
-      const page = bootHost();
-      const m = mount(page);
-      const sent = m.handle.send("ping", { a: 1 });
-      m.load();
-      helloReply(m);
-      await flush();
-      const ping = m.childPosts.filter((p) => p.msg.type === "ping");
-      expect(ping).toHaveLength(1);
-      m.fromChild(
-         m.msg("ping", { id: ping[0].msg.id, reply: true, payload: "pong" }),
-      );
-      expect(await sent).toBe("pong");
-   });
-
-   it("a send queued across a reload posts to the document that answers", async () => {
-      const page = bootHost();
-      const m = mount(page);
-      m.load();
-      helloReply(m);
-      await flush();
-      m.load(); // navigated: not ready again until the new document answers
-      m.childPosts.length = 0;
-      const sent = m.handle.send("ping");
-      expect(m.childPosts.map((p) => p.msg.type)).toEqual([]);
-      helloReply(m);
-      await flush();
-      const ping = m.childPosts.filter((p) => p.msg.type === "ping");
-      expect(ping).toHaveLength(1);
-      m.fromChild(
-         m.msg("ping", { id: ping[0].msg.id, reply: true, payload: 1 }),
-      );
-      expect(await sent).toBe(1);
-   });
-
-   it("send() rejects after 5 s and ignores a late reply", async () => {
-      const page = bootHost();
-      const m = mount(page);
-      m.load();
-      helloReply(m);
-      await flush();
-      m.childPosts.length = 0;
-      const settled = m.handle.send("ping", {}).catch((e: Json) => e);
-      const id = m.childPosts[0].msg.id;
-      await page.clock.advance(4999);
-      m.fromChild(m.msg("ping", { id: "nope", reply: true, payload: 1 })); // unknown id: ignored
-      await page.clock.advance(1);
-      const err = await settled;
-      expect(err.message).toContain("no reply to 'ping'");
-      m.fromChild(m.msg("ping", { id, reply: true, payload: 1 })); // late: ignored, no throw
-   });
-
-   it("send() rejects when never ready", async () => {
-      const page = bootHost();
-      const m = mount(page);
-      const settled = m.handle.send("ping").catch((e: Json) => e);
-      await page.clock.advance(5000);
-      expect((await settled).message).toContain("no reply to 'ping'");
-      expect(m.childPosts).toEqual([]);
-   });
-
-   it("on() receives the page's events and answers its requests", async () => {
+   it("hands the page's events to on() listeners, with unknown fields intact, until they unsubscribe", async () => {
       const page = bootHost();
       const m = mount(page);
       const seen: Json[] = [];
       const off = m.handle.on("query.ran", (p: Json) => seen.push(plain(p)));
-      m.handle.on("chat.ask", () => ({ ok: 1 }));
-      m.fromChild(m.msg("query.ran", { payload: { model: "m", rowCount: 2 } }));
-      expect(seen).toEqual([{ model: "m", rowCount: 2 }]);
+      m.handle.on("app.ask", () => ({ ok: 1 }));
+      m.load();
+      m.proof();
+      const ran = {
+         environment: "e",
+         package: "p",
+         modelPath: "m",
+         givens: {},
+         versionId: null,
+         rowCount: 2,
+         elapsedMs: 3,
+         future: true,
+      };
+      m.fromPage(undefined, envelope("query.ran", { payload: ran }));
+      await settle();
+      expect(seen).toEqual([ran]);
       off();
-      m.fromChild(m.msg("query.ran", { payload: { model: "m2" } }));
+      m.fromPage(
+         undefined,
+         envelope("query.ran", { payload: { ...ran, rowCount: 3 } }),
+      );
+      await settle();
       expect(seen).toHaveLength(1);
 
-      m.childPosts.length = 0;
-      m.fromChild(m.msg("chat.ask", { id: "p1" }));
-      m.fromChild(m.msg("other.ask", { id: "p2" }));
-      m.fromChild(m.msg("other.event"));
-      await flush();
-      const answers = Object.fromEntries(
-         m.childPosts.map((p) => [p.msg.id, p.msg.payload ?? p.msg.error.code]),
+      m.fromPage(undefined, envelope("app.ask", { id: "p1" }));
+      await settle();
+      expect(m.ofType("app.ask")).toEqual([
+         expect.objectContaining({
+            via: "p1",
+            id: "p1",
+            reply: true,
+            payload: { ok: 1 },
+         }),
+      ]);
+   });
+
+   it("ignores whatever reaches the handler of a port it has since closed, whichever document owned it", async () => {
+      const page = bootHost();
+      let tokens = 0;
+      const m = mount(page, { getToken: () => `t${++tokens}` });
+      const seen: Json[] = [];
+      m.handle.on("givens.changed", (p: Json) => seen.push(plain(p)));
+      const proofOn = (doc: string) =>
+         envelope("hello", {
+            id: "x",
+            payload: { nonce: m.nonce, doc, handles: [], givens: {} },
+         });
+      m.load();
+      m.offer(); // a second hello closes the first, unproved, port
+      // a browser would drop this; the host must not rely on that
+      m.pageEnd("p1").peer!.onmessage!({ data: proofOn("d1") });
+      await settle();
+      expect(tokens).toBe(0);
+      expect(m.transcript.filter((t) => t.via === "p1")).toEqual([]);
+
+      m.proof({ doc: "d1" });
+      await settle();
+      m.load();
+      m.proof({ doc: "d2" }); // a different document: the first one's ports close
+      await settle();
+      expect(tokens).toBe(2);
+      m.pageEnd("p2").peer!.onmessage!({
+         data: envelope("givens.changed", {
+            payload: { givens: { stale: 1 } },
+         }),
+      });
+      expect(seen).toEqual([]);
+      m.fromPage(
+         "p3",
+         envelope("givens.changed", { payload: { givens: { a: 1 } } }),
       );
-      expect(answers).toEqual({ p1: { ok: 1 }, p2: "unhandled" });
-      expect(m.childPosts).toHaveLength(2);
+      await settle();
+      expect(seen).toEqual([{ givens: { a: 1 } }]);
    });
 
    it("still applies the legacy resize message from the iframe only", () => {
@@ -2012,110 +2543,24 @@ describe("Publisher.embed (host side)", () => {
       expect(m.handle.iframe.style.height).toBe("321px");
    });
 
-   it("never sends the nonce, and targets the page's exact origin, for every kind of post", async () => {
-      const page = bootHost();
-      const m = mount(page, { getToken: () => "tok" });
-      m.load();
-      helloReply(m);
-      m.handle.on("chat.ask", () => 1);
-      const sent = m.handle.send("ping");
-      m.fromChild(m.msg("auth.token.request", { id: "p0" }));
-      m.fromChild(m.msg("chat.ask", { id: "p1" }));
-      m.fromChild(m.msg("nobody.ask", { id: "p2" }));
-      await flush();
-      await flush();
-      const types = new Set(m.childPosts.map((p) => p.msg.type));
-      for (const t of [
-         "hello",
-         "auth.token",
-         "auth.token.request",
-         "ping",
-         "chat.ask",
-         "nobody.ask",
-      ]) {
-         expect(types.has(t)).toBe(true);
-      }
-      for (const p of m.childPosts) {
-         expect("nonce" in p.msg).toBe(false);
-         expect(p.targetOrigin).toBe(APP);
-      }
-      m.handle.destroy();
-      await sent.catch(() => {});
-   });
-
-   it("rejects a page that has not proved the nonce after a reload, and sends it no token", async () => {
+   it("destroy() removes the frame, stops listening, closes its ports, and rejects pending sends", async () => {
       const page = bootHost();
       let tokens = 0;
       const m = mount(page, { getToken: () => String(++tokens) });
       m.load();
-      helloReply(m);
-      await flush();
-      await flush();
-      expect(tokens).toBe(1);
-      // The frame navigated to a document that never had the fragment.
-      m.load();
-      m.childPosts.length = 0;
-      const strangers = [
-         {
-            ...m.msg("hello", { id: "hello", reply: true }),
-            nonce: undefined,
-         },
-         { ...m.msg("hello", { id: "hello", reply: true }), nonce: "wrong" },
-         { ...m.msg("ready"), nonce: undefined },
-         { ...m.msg("auth.token.request"), nonce: undefined },
-         { ...m.msg("auth.token.request"), nonce: "wrong" },
-      ];
-      for (const data of strangers) m.fromChild(data);
-      const queued = m.handle.send("secret", {});
-      await flush();
-      await flush();
-      expect(tokens).toBe(1);
-      expect(m.childPosts.filter((p) => p.msg.type !== "hello")).toEqual([]);
-      void queued.catch(() => {});
-      await page.clock.advance(5000);
-      // The real page, with the fragment, still proves itself.
-      m.load();
-      helloReply(m);
-      await flush();
-      await flush();
-      expect(tokens).toBe(2);
-   });
-
-   it("re-handshakes when the frame reloads", async () => {
-      const page = bootHost();
-      let tokens = 0;
-      const m = mount(page, { getToken: () => `t${++tokens}` });
-      m.load();
-      helloReply(m);
-      await flush();
-      await flush();
-      expect(tokens).toBe(1);
-      m.childPosts.length = 0;
-      m.load();
-      expect(m.childPosts[0].msg.type).toBe("hello");
-      helloReply(m);
-      await flush();
-      await flush();
-      expect(tokens).toBe(2);
-   });
-
-   it("destroy() removes the frame, stops listening, and rejects pending sends", async () => {
-      const page = bootHost();
-      let tokens = 0;
-      const m = mount(page, { getToken: () => String(++tokens) });
-      m.load();
-      const pending = m.handle.send("ping").catch((e: Json) => e);
+      const pending = m.handle.send("app.ping").catch((e: Json) => e);
       m.handle.destroy();
       expect((await pending).message).toContain("destroyed");
       expect(page.win.document.querySelector("#slot iframe")).toBeNull();
-      helloReply(m);
-      await flush();
+      expect(m.ends[0].peer!.closed).toBe(true);
+      m.proof();
+      await settle();
       expect(tokens).toBe(0);
       expect(page.clock.pending()).toBe(0);
-      await expect(m.handle.send("again")).rejects.toThrow("destroyed");
+      await expect(m.handle.send("app.again")).rejects.toThrow("destroyed");
    });
 
-   it("destroy() takes its load listener off the frame", () => {
+   it("destroy() takes its load and message listeners off", () => {
       const page = bootHost();
       const m = mount(page);
       const removed: string[] = [];
@@ -2127,7 +2572,8 @@ describe("Publisher.embed (host side)", () => {
       m.handle.destroy();
       expect(removed).toContain("load");
       m.load();
-      expect(m.childPosts).toEqual([]);
+      m.offer();
+      expect(m.transcript).toEqual([]);
    });
 
    it("requires opts.src and a matching element", () => {
@@ -2146,7 +2592,7 @@ describe("Publisher.embed (host side)", () => {
             "utf8",
          ),
       );
-      // "$NONCE" and "$ID" in the fixture stand for the embed's nonce and the request id.
+      // "$NONCE" and "$ID" in the fixture stand for the embed's nonce and the last request's id.
       const fill = (v: unknown, subs: Record<string, string>): unknown => {
          if (typeof v === "string") return subs[v] ?? v;
          if (Array.isArray(v)) return v.map((x) => fill(x, subs));
@@ -2157,164 +2603,188 @@ describe("Publisher.embed (host side)", () => {
          }
          return v;
       };
+      const shape = (t: Json) => ({
+         via: t.via,
+         type: t.type,
+         id: t.id,
+         reply: !!t.reply,
+         payload: t.payload,
+         error: t.error?.code ?? t.error,
+         ports: t.ports,
+      });
+      const refuses = async (fn: () => unknown) => {
+         try {
+            await fn();
+         } catch (e) {
+            return (e as Error).name === "TypeError";
+         }
+         return false;
+      };
 
       it("is about the origin these tests mount at", () => {
          expect(fixture.appOrigin).toBe(APP);
       });
 
-      for (const c of fixture.events) {
-         it(c.name, () => {
+      for (const c of fixture.offers) {
+         it(`offer: ${c.name}`, () => {
             const m = mount(bootHost());
-            const seen: unknown[] = [];
-            m.handle.on("probe.event", (p: unknown) => seen.push(p));
             m.fromChild(
-               fill(c.message, { $NONCE: m.nonce }),
+               c.message,
                c.origin,
                c.source === "iframe" ? m.child : { postMessage() {} },
             );
-            expect(seen).toHaveLength(c.accept ? 1 : 0);
+            expect(m.ofType("hello")).toHaveLength(c.hello ? 1 : 0);
          });
       }
 
-      for (const c of fixture.handshake) {
-         it(`handshake: ${c.name}`, async () => {
+      for (const [what, rules] of Object.entries(fixture.names) as [
+         string,
+         Json,
+      ][]) {
+         it(`names: host.${what} takes ${rules.allowed.join(", ")} and refuses the rest`, async () => {
             const m = mount(bootHost());
-            const probe = m.handle
-               .send("probe", {})
-               .then((value: unknown) => ({ value }))
-               .catch((error: Json) => ({ error }));
-            if (c.loadFirst) m.load();
-            m.fromChild(fill(c.message, { $NONCE: m.nonce }));
-            await flush();
-            const types = m.childPosts.map((p) => p.msg.type);
-            expect(types.includes("probe")).toBe(c.probePosted);
-            expect(types.includes("hello")).toBe(c.helloPosted);
-            if (c.loadFirst && c.probePosted) {
-               const id = m.childPosts.find((p) => p.msg.type === "probe")!.msg
-                  .id;
-               m.fromChild(m.msg("probe", { id, reply: true, payload: "ok" }));
-               expect(await probe).toEqual({ value: "ok" });
+            const call = (type: string) =>
+               what === "send"
+                  ? m.handle.send(type, {})
+                  : m.handle.on(type, () => {});
+            for (const type of rules.allowed) {
+               expect(() => {
+                  const r = call(type) as { catch?: (f: () => void) => void };
+                  if (typeof r?.catch === "function") r.catch(() => {});
+               }).not.toThrow();
             }
+            for (const type of rules.refused) {
+               expect(await refuses(() => call(type))).toBe(true);
+            }
+            m.handle.destroy();
          });
       }
 
-      for (const c of fixture.givensReplay) {
-         it(`givens replay: ${c.name}`, async () => {
-            const m = mount(bootHost());
-            m.load();
-            helloReply(m);
-            await flush();
-            for (const step of c.before) {
-               if ("hostSends" in step) {
-                  m.handle
-                     .send("givens.set", { givens: step.hostSends })
-                     .catch(() => {});
-               } else {
-                  m.fromChild(
-                     m.msg("givens.changed", {
-                        payload: { givens: step.pageReports },
-                     }),
-                  );
-               }
-            }
-            await flush();
-            m.childPosts.length = 0;
-            m.load();
-            helloReply(m, {
-               payload: { handles: c.rebindHandles, runtime: "1" },
-            });
-            await flush();
-            const replays = () =>
-               m.childPosts
-                  .filter((p) => p.msg.type === "givens.set")
-                  .map((p) => p.msg.payload);
-            expect(replays()).toEqual(
-               c.replayed ? [{ givens: c.replayed }] : [],
-            );
-            for (const r of c.readies ?? []) {
-               m.childPosts.length = 0;
-               m.fromChild(
-                  m.msg("ready", {
-                     payload: { handles: r.handles, runtime: "1" },
-                  }),
-               );
-               await flush();
-               expect(replays()).toEqual(
-                  r.replayed ? [{ givens: r.replayed }] : [],
-               );
-            }
-         });
-      }
-
-      it("replays nothing on the first bind, which sends only what was queued", async () => {
-         const m = mount(bootHost());
-         m.load();
-         m.handle.send("givens.set", { givens: { a: 1 } }).catch(() => {});
-         helloReply(m);
-         await flush();
-         expect(
-            m.childPosts.filter((p) => p.msg.type === "givens.set"),
-         ).toHaveLength(1);
-      });
-
-      for (const c of fixture.tokenRequests) {
-         it(`token request: ${c.name}`, async () => {
-            const getToken =
-               c.getToken === "throws"
-                  ? () => {
-                       throw new Error("no token");
-                    }
-                  : c.getToken
-                    ? () => c.getToken
-                    : undefined;
-            const m = mount(bootHost(), getToken ? { getToken } : {});
-            m.load();
-            helloReply(m);
-            await flush();
-            await flush();
-            m.childPosts.length = 0;
-            m.fromChild(fill(c.message, { $NONCE: m.nonce }));
-            await flush();
-            await flush();
-            if (c.reply === null) {
-               expect(m.childPosts).toEqual([]);
-               return;
-            }
-            expect(m.childPosts).toHaveLength(1);
-            const posted = m.childPosts[0].msg;
-            expect(posted.type).toBe("auth.token.request");
-            expect(posted.id).toBe(c.message.id);
-            expect(posted.reply).toBe(true);
-            if (c.reply.payload) {
-               expect(posted.payload).toEqual(c.reply.payload);
-            } else {
-               expect(posted.error.code).toBe(c.reply.error.code);
-            }
-         });
-      }
-
-      for (const c of fixture.replies) {
-         it(`reply: ${c.name}`, async () => {
+      for (const c of fixture.scenarios) {
+         it(`scenario: ${c.name}`, async () => {
             const page = bootHost();
-            const m = mount(page);
-            m.load();
-            helloReply(m);
-            await flush();
-            m.childPosts.length = 0;
-            const result = m.handle
-               .send("probe.request", { a: 1 })
-               .then((value: unknown) => ({ value }))
-               .catch((error: Json) => ({ error }));
-            const id = m.childPosts[0].msg.id;
-            m.fromChild(fill(c.message, { $NONCE: m.nonce, $ID: id }));
-            if ("timesOut" in c.outcome) await page.clock.advance(5000);
-            const settled: Json = await result;
-            if ("resolves" in c.outcome) {
-               expect(settled.value).toEqual(c.outcome.resolves);
-            } else if ("rejectsWithCode" in c.outcome) {
-               expect(settled.error.code).toBe(c.outcome.rejectsWithCode);
-            } else {
-               expect(settled.error.message).toContain("no reply to");
+            let tokenCalls = 0;
+            const deferred: {
+               resolve: (v: string) => void;
+               reject: (e: Error) => void;
+            }[] = [];
+            const getToken =
+               c.getToken === undefined
+                  ? undefined
+                  : () => {
+                       tokenCalls++;
+                       if (c.getToken === "throws") throw new Error("no token");
+                       if (c.getToken === "deferred") {
+                          return new Promise<string>((resolve, reject) =>
+                             deferred.push({ resolve, reject }),
+                          );
+                       }
+                       return c.getToken;
+                    };
+            const m = mount(page, getToken ? { getToken } : {});
+            const seen: Record<string, unknown[]> = {};
+            for (const type of c.on ?? []) {
+               seen[type] = [];
+               m.handle.on(type, (p: unknown) => seen[type].push(plain(p)));
+            }
+            type Outcome = { value: unknown } | { error: Json };
+            const sends: Record<string, { done: Outcome | null }> = {};
+            let mark = 0;
+            const lastRequestId = () =>
+               [...m.transcript]
+                  .reverse()
+                  .find((t) => t.id !== undefined && !t.reply)?.id;
+            const subs = () => ({ $NONCE: m.nonce, $ID: lastRequestId() });
+
+            for (const step of c.steps) {
+               if (step.load) m.load();
+               else if (step.offer) {
+                  const o = step.offer;
+                  m.fromChild(
+                     o.message === undefined
+                        ? envelope("offer")
+                        : fill(o.message, subs()),
+                     o.origin ?? APP,
+                     o.source === "other" ? { postMessage() {} } : m.child,
+                  );
+               } else if (step.proof) m.proof(step.proof);
+               else if (step.fromPage) {
+                  m.fromPage(
+                     step.fromPage.port,
+                     fill(step.fromPage.message, subs()),
+                  );
+               } else if (step.send) {
+                  const state: { done: Outcome | null } = { done: null };
+                  sends[step.as] = state;
+                  const payload =
+                     step.send.payload === "$UNCLONEABLE"
+                        ? () => {}
+                        : step.send.payload;
+                  try {
+                     m.handle.send(step.send.type, payload).then(
+                        (value: unknown) => (state.done = { value }),
+                        (error: Json) => (state.done = { error }),
+                     );
+                  } catch (error) {
+                     state.done = { error: error as Json };
+                  }
+               } else if (step.advance !== undefined) {
+                  await page.clock.advance(step.advance);
+               } else if (step.destroy) m.handle.destroy();
+               else if (step.resolveToken !== undefined) {
+                  deferred
+                     .splice(0)
+                     .forEach((d) => d.resolve(step.resolveToken));
+               } else if (step.rejectToken) {
+                  deferred.splice(0).forEach((d) => d.reject(new Error("no")));
+               } else if (step.forget) mark = m.transcript.length;
+               await settle();
+
+               if (step.expect) {
+                  const got = m.transcript.slice(mark).map(shape);
+                  mark = m.transcript.length;
+                  const want = (step.expect as Json[]).map((t) => shape(t));
+                  if (step.unordered) {
+                     const key = (t: Json) => JSON.stringify(t);
+                     expect(got.map(key).sort()).toEqual(want.map(key).sort());
+                  } else {
+                     expect(got).toEqual(want);
+                  }
+               } else if (step.result) {
+                  const { done } = sends[step.result];
+                  const is = step.is;
+                  if (is.pending) expect(done).toBeNull();
+                  else if ("resolves" in is)
+                     expect(done).toEqual({ value: is.resolves });
+                  else {
+                     expect(done).not.toBeNull();
+                     const error = (done as { error: Json }).error;
+                     if (is.rejectsWithCode)
+                        expect(error.code).toBe(is.rejectsWithCode);
+                     if (is.rejectsWithName)
+                        expect(error.name).toBe(is.rejectsWithName);
+                     if (is.rejectsWith)
+                        expect(error.message).toContain(is.rejectsWith);
+                  }
+               } else if (step.tokenCalls !== undefined) {
+                  expect(tokenCalls).toBe(step.tokenCalls);
+               } else if (step.seen) {
+                  expect(seen[step.seen.type]).toEqual(step.seen.equals);
+               } else if (step.portsClosed) {
+                  for (const label of step.portsClosed) {
+                     expect([label, m.pageEnd(label).peer!.closed]).toEqual([
+                        label,
+                        true,
+                     ]);
+                  }
+               } else if (step.portsOpen) {
+                  for (const label of step.portsOpen) {
+                     expect([label, m.pageEnd(label).peer!.closed]).toEqual([
+                        label,
+                        false,
+                     ]);
+                  }
+               }
             }
          });
       }
