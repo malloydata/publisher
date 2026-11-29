@@ -550,6 +550,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    private readonly mz = new PackageMaterialization({
       packageName: () => this.packageName,
+      environmentName: () => this.environmentName,
       versionId: () => this.getVersionId(),
       metadata: () => this.packageMetadata,
       models: () => this.models,

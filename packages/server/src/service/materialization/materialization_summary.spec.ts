@@ -83,6 +83,7 @@ describe("materializationSummary", () => {
          kind: "persist",
          queries: ["orders"],
          sourceID: orders.sourceID,
+         sourceEntityId: "addr_orders",
          modelPath: "m.malloy",
          tier: "database",
          destination: "warehouse",
