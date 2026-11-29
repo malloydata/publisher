@@ -253,7 +253,8 @@ export interface PairReroot {
    childColumns: readonly (JoinedColumn & { internalName: string })[];
    /**
     * The child fields the author annotated, as {@link InlinedJoin}'s
-    * `annotatedFields`: a query that returns one as a column is answered live.
+    * `annotatedFields`: a query that returns one as a column without its
+    * notes is answered live.
     */
    annotatedFields?: readonly string[];
    /**
@@ -380,9 +381,11 @@ export interface InlinedJoin {
    columns: readonly JoinedColumn[];
    /**
     * The joined fields the author annotated. Their notes are on the stored
-    * columns, so the record's fields keep their class, but a result column
-    * that is one of them comes back without them; such a query is answered
-    * live (governance/ir/joined_field_output.ts).
+    * columns, so the record's fields keep their class, and the compiled
+    * copy gives the record's fields the same notes before any query
+    * compiles, so a result column that is one of them comes back with
+    * them. A column that still comes back without them (a view compiled
+    * before) is answered live (governance/ir/joined_field_output.ts).
     */
    annotatedFields?: readonly string[];
    /**

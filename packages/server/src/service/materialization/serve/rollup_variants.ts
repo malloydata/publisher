@@ -164,7 +164,10 @@ import {
 } from "../domain/table_plans";
 import { grainColumnOf, grainPathOf } from "../domain/rollup_grain";
 import { TIMEFRAMES } from "../text/inlined_join_text";
-import { annotatedJoinedOutput } from "../../governance/ir/joined_field_output";
+import {
+   annotatedJoinedOutput,
+   carryJoinedFieldAnnotations,
+} from "../../governance/ir/joined_field_output";
 import { SourceMap, type SourceNode } from "../text/source_map";
 import {
    authorNameImports,
@@ -1590,7 +1593,7 @@ export class RollupVariantServe {
       }
       const routed = await readPreparedQuery(runnable);
       checkCoverage(plan, queryLevelFacts(routed));
-      annotatedPathDecline(plan, routed.pipeline, query.struct);
+      annotatedPathDecline(plan, routed, variant.modelDef);
       // Route, then govern: past an entry-point gate, the gate must be
       // provable on this rollup before it is used, so `govern()`'s re-proof
       // (graft, bind guard, gate-set equality) denies only on a defect.
@@ -2001,11 +2004,24 @@ export class RollupVariantServe {
             // materializer.
             const cacheScope = `rollup\u0000${scope}\u0000${key}`;
             const unreadDetail = this.unreadDetailOf(plan, table);
-            return this.compile(plan, use, table).then((v) => ({
-               ...v,
-               cacheScope,
-               ...(unreadDetail ? { unreadDetail } : {}),
-            }));
+            return this.compile(plan, use, table).then((v) => {
+               // Each path record's fields get the joined fields' notes
+               // before any query compiles against the variant, so a query
+               // that returns `account.region` returns live's column.
+               if (use.kind === "base" && v.modelDef) {
+                  carryJoinedFieldAnnotations(
+                     (v.modelDef.contents as Record<string, unknown>)[
+                        use.localName
+                     ],
+                     use.struct,
+                  );
+               }
+               return {
+                  ...v,
+                  cacheScope,
+                  ...(unreadDetail ? { unreadDetail } : {}),
+               };
+            });
          },
          (error) => ({ error }),
       );
@@ -3232,7 +3248,7 @@ function servedCopySkip(error: LegDecline, join: string): LegDecline {
       case "served_copy_joined_annotations":
          return new LegDecline(
             "rollup_missing_field",
-            "the query returns a field whose annotations the stored table cannot carry",
+            "the query returns a field without the annotations live's column carries, from a view the stored table compiled before it was given them",
          );
       default:
          return new LegDecline(
@@ -3670,17 +3686,21 @@ function proveGivenTerms(
 
 /**
  * Throw `MISSING_FIELD` when the compiled query returns, as a column, a
- * joined dimension a stored path column holds and the author annotated: the
- * variant's record field cannot carry its notes, which live's column
- * carries (the served copy's rule for an `inline=` record,
- * governance/ir/joined_field_output.ts). A field that reads it under another
- * name, a filter and a grouping by a dimension over it carry none live
+ * joined dimension a stored path column holds and the author annotated,
+ * without the notes live's column carries (the served copy's rule for an
+ * `inline=` record, governance/ir/joined_field_output.ts). The variant's
+ * record fields are given those notes before any query compiles
+ * (`carryJoinedFieldAnnotations`), so a query's own `group_by:` returns
+ * them; a view the variant compiled before that does not, and is answered
+ * live. A view read by name resolves through the variant's run target, to
+ * the variant's compile of it. A field that reads the path under another
+ * name, a filter and a grouping by a dimension over it carry no notes live
  * either, and are served.
  */
 function annotatedPathDecline(
    plan: RollupVariantPlan,
-   pipeline: unknown,
-   struct: object | undefined,
+   routed: Awaited<ReturnType<typeof readPreparedQuery>>,
+   variantModelDef: ModelDef | undefined,
 ): void {
    const annotated = new Map<string, Set<string>>();
    for (const p of plan.pathColumns ?? []) {
@@ -3690,16 +3710,27 @@ function annotatedPathDecline(
       annotated.set(p.join, fields);
    }
    if (annotated.size === 0) return;
+   const { pipeline } = routed;
+   const struct = resolveStructRefSource<object>(
+      routed.structRef,
+      routed.modelDef ?? variantModelDef,
+   );
+   if (!struct) {
+      throw new LegDecline(
+         "rollup_missing_field",
+         "the query's output columns cannot be read",
+      );
+   }
    const out = annotatedJoinedOutput(
       pipeline,
-      (struct as { fields?: unknown } | undefined)?.fields,
+      (struct as { fields?: unknown }).fields,
       annotated,
    );
    if (out.output || out.unreadable) {
       throw new LegDecline(
          "rollup_missing_field",
          out.output
-            ? `the query returns \`${out.output.path.join(".")}\`, whose annotations the rollup's record of stored columns cannot carry; a field under a name of its own (\`group_by: r is ${out.output.path.join(".")}\`), which carries none live either, is served from the rollup`
+            ? `the query returns \`${out.output.path.join(".")}\` without the annotations live's column carries, as a view the rollup compiled before its record of stored columns was given them does; \`group_by: ${out.output.path.join(".")}\` written in the query, or in a nest, is served from the rollup with them`
             : "the query's output columns cannot be read",
       );
    }
