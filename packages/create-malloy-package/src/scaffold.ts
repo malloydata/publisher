@@ -318,7 +318,7 @@ export const SERVER_VERSION = "0.0.250";
  */
 function startCommandFor(envName: string): string {
    return (
-      `npx -y @malloy-publisher/server@${SERVER_VERSION} --server_root . ` +
+      `npx -y @malloy-publisher/server@${SERVER_VERSION} --root . ` +
       `--config ./publisher.config.json --host ${BIND_HOST} ` +
       `--watch-env ${envName} --materialize-simulate`
    );
@@ -341,7 +341,7 @@ function resetCommandFor(envName: string): string {
  * taken. Shared by AGENTS.md and the closing output so the two cannot drift.
  * It has to be the same boot as the primary one with two flags added:
  * hardcoding `npm start -- --port ...` ran the workspace's own start script
- * (`vite --port 4100 --mcp_port 4140`) whenever that script was not ours, and
+ * (`vite --port 4100 --mcp-port 4140`) whenever that script was not ours, and
  * npm's `--` separator only belongs on the `npm start` form in the first place.
  */
 export function portOverrideCommandFor(result: {
@@ -375,7 +375,7 @@ export function resetPortOverrideCommandFor(result: {
 function withAlternatePorts(command: string, viaNpmScript: boolean): string {
    return (
       `${command}${viaNpmScript ? " --" : ""} ` +
-      `--port ${ALT_PUBLISHER_PORT} --mcp_port ${ALT_MCP_PORT}`
+      `--port ${ALT_PUBLISHER_PORT} --mcp-port ${ALT_MCP_PORT}`
    );
 }
 
@@ -1278,7 +1278,7 @@ function declineReasonFor(
    // adopted script: AGENTS.md says "http://localhost:4000 ... MCP endpoint on
    // http://localhost:4040/mcp, and mounts this workspace's packages in watch
    // mode", .mcp.json is written with that url, and the CLI prints both curls
-   // against 4000. A script carrying `--port 4100 --mcp_port 4140` (which this
+   // against 4000. A script carrying `--port 4100 --mcp-port 4140` (which this
    // tool's own AGENTS.md tells the reader to add, on the documented
    // second-package path) satisfies every check above, so all of it was false and
    // every command printed answered connection-refused, or worse, answered from
@@ -1308,7 +1308,7 @@ const GENERATED_FLAGS: Record<
 > = {
    // Relative to the workspace root, which is where npm runs the script from.
    // Any other root mounts someone else's packages under this workspace's name.
-   "--server_root": (value) => value === "." || value === "./",
+   "--root": (value) => value === "." || value === "./",
    "--config": (value) =>
       value === "./publisher.config.json" || value === "publisher.config.json",
    // Already checked above, and checked again here so this function stands on
@@ -1325,6 +1325,16 @@ const GENERATED_FLAGS: Record<
  * written, which is still a boot this tool wrote.
  */
 const GENERATED_BOOLEAN_FLAGS = new Set(["--init", "--materialize-simulate"]);
+
+/**
+ * Spellings an earlier scaffolder wrote, read as the flag GENERATED_FLAGS names.
+ * A workspace generated before the derived names carries `--server_root .`,
+ * which the server still reads (deprecated), so it is still a boot this tool
+ * wrote.
+ */
+const GENERATED_FLAG_SPELLINGS: Record<string, string> = {
+   "--server_root": "--root",
+};
 
 /**
  * Whether the script is, token for token, a boot this tool could have written:
@@ -1360,7 +1370,7 @@ function matchesGeneratedInvocation(
    let init = false;
    const rest = tokens.slice(index + 1).map(unquote);
    for (let i = 0; i < rest.length; i++) {
-      const flag = rest[i];
+      const flag = GENERATED_FLAG_SPELLINGS[rest[i]] ?? rest[i];
       if (GENERATED_BOOLEAN_FLAGS.has(flag)) {
          init = init || flag === "--init";
          continue;
@@ -1756,7 +1766,7 @@ function hostFlagOf(script: string): string | undefined {
    // A positional walk rather than a scan, because that is what the server
    // does. Every value-taking flag consumes the NEXT token, so a flag whose own
    // value is missing swallows `--host` as that value and the server never sees
-   // a host at all. A scan reads `--server_root --host 127.0.0.1` as loopback;
+   // a host at all. A scan reads `--root --host 127.0.0.1` as loopback;
    // the server binds 0.0.0.0. This is what decides whether the exposure
    // warning is suppressed, so it has to agree with the server rather than with
    // the text.
