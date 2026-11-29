@@ -30,6 +30,8 @@ import {
    storageDestinationsEqual,
 } from "./connection_config";
 import { Environment } from "./environment";
+import { servedCopyAlias } from "./materialization/serve/served_copy_config";
+import { meteringReaders } from "./query_metadata";
 import { fakeOf } from "../test_helpers/store_fakes";
 import type { ConnectionAdmin } from "./environment_ports";
 
@@ -590,6 +592,73 @@ describe("Environment: connections and storage destinations are disjoint", () =>
       expect(
          destination.ducklakeConnection?.catalog?.postgresConnection?.host,
       ).toBe("catalog.internal");
+   });
+
+   describe("a read served from a destination, as statement metering names it", () => {
+      /** `name`, on its own catalog in the shared catalog database. */
+      const onCatalog = (
+         destination: ApiConnection,
+         metadataSchema: string,
+      ): ApiConnection => ({
+         ...destination,
+         ducklakeConnection: {
+            ...destination.ducklakeConnection!,
+            catalog: {
+               ...destination.ducklakeConnection!.catalog!,
+               metadataSchema,
+            },
+         },
+      });
+
+      it("resolves a served-copy alias to the destination it stands for, and nothing else", () => {
+         const environment = makeEnvironment(
+            [tenantPostgresConnection("credible")],
+            [ducklakeDestination("credible", "org_a")],
+         );
+         expect(
+            environment.storageDestinationOfServedAlias(
+               servedCopyAlias("credible"),
+            ),
+         ).toBe("credible");
+         // The connection's own name is a connection, never a served read.
+         expect(environment.storageDestinationOfServedAlias("credible")).toBe(
+            undefined,
+         );
+         // An alias of a destination another environment holds.
+         expect(
+            environment.storageDestinationOfServedAlias(
+               servedCopyAlias("elsewhere"),
+            ),
+         ).toBe(undefined);
+      });
+
+      it("meters it under the destination's name with the catalog its attach is built from, across a cutover", () => {
+         // Before cutover the destination still points at a legacy catalog;
+         // the record must name the catalog the read ran on, not a guess.
+         const environment = makeEnvironment(
+            [],
+            [onCatalog(ducklakeDestination("credible", "org_a"), "legacy")],
+         );
+         const { meteredSource } = meteringReaders(environment);
+         const alias = servedCopyAlias("credible");
+         expect(meteredSource!(alias)).toEqual({
+            connection: "credible",
+            catalog: "legacy",
+         });
+
+         const before = environment.getStorageDestinationMalloyConfig();
+         environment.setStorageDestinations([
+            onCatalog(ducklakeDestination("credible", "org_a"), "cutover"),
+         ]);
+         // The attached destinations were rebuilt from the same list.
+         expect(environment.getStorageDestinationMalloyConfig()).not.toBe(
+            before,
+         );
+         expect(meteredSource!(alias)).toEqual({
+            connection: "credible",
+            catalog: "cutover",
+         });
+      });
    });
 
    it("does not re-assemble the destinations when the list is unchanged", () => {

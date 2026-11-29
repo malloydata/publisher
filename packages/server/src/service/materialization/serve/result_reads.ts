@@ -235,6 +235,13 @@ interface Col {
     */
    readonly names: readonly string[];
    /**
+    * The names the column goes by where the walk reached its source (its
+    * own, and the name a query reads it by there): the ones a stored table
+    * holding it may hold it under. A name given to the value downstream (a
+    * dimension's, a stage output's) is in {@link names} only.
+    */
+   readonly held: readonly string[];
+   /**
     * The column's source is known to be read live, never from a stored
     * table ({@link ResultReadWalk.knownLive}).
     */
@@ -276,19 +283,26 @@ function combine(srcs: readonly Src[]): Src {
    return dflt ? DEFAULT : NONE;
 }
 
-/** The column `path` (read from the entry point or not), as a {@link Src}. */
+/**
+ * The column `path` (read from the entry point or not), as a {@link Src}:
+ * held by its own name (`name`) and the name the path reads it by.
+ */
 function column(
    path: readonly string[],
    entry: boolean,
    live: boolean,
    upstream: string | undefined,
+   name: unknown,
 ): Src {
+   const read = path[path.length - 1];
+   const names =
+      typeof name === "string" && name !== read ? [read, name] : [read];
    return {
       kind: "columns",
       cols: new Map([
          [
             `${entry ? "e" : "x"}\u0000${path.join("\u0000")}`,
-            { path, entry, names: [path[path.length - 1]], live, upstream },
+            { path, entry, names, held: names, live, upstream },
          ],
       ]),
    };
@@ -331,6 +345,8 @@ class Reads {
    readonly paths = new Map<string, readonly string[]>();
    /** Each entry path's names, by its key. */
    readonly names = new Map<string, Set<string>>();
+   /** Each entry path's held names ({@link Col.held}), by its key. */
+   readonly held = new Map<string, Set<string>>();
    /** The keys of entry paths every read of which is of a known-live source. */
    readonly live = new Map<string, boolean>();
    /**
@@ -346,7 +362,7 @@ class Reads {
     */
    readonly elsewhereColumns = new Map<
       string,
-      { names: Set<string>; upstream: string | undefined }
+      { names: Set<string>; held: Set<string>; upstream: string | undefined }
    >();
    /** A string under the database's default collation was compared. */
    literal = false;
@@ -367,10 +383,12 @@ class Reads {
             if (seen === undefined) {
                this.elsewhereColumns.set(k, {
                   names: new Set(c.names),
+                  held: new Set(c.held),
                   upstream: c.upstream,
                });
             } else {
                for (const n of c.names) seen.names.add(n);
+               for (const n of c.held) seen.held.add(n);
                if (seen.upstream !== c.upstream) seen.upstream = undefined;
             }
          } else {
@@ -382,6 +400,12 @@ class Reads {
                this.names.set(key, names);
             }
             for (const n of c.names) names.add(n);
+            let held = this.held.get(key);
+            if (held === undefined) {
+               held = new Set();
+               this.held.set(key, held);
+            }
+            for (const n of c.held) held.add(n);
             this.live.set(key, (this.live.get(key) ?? true) && c.live);
             const seen = this.upstreams.has(key);
             this.upstreams.set(
@@ -720,13 +744,11 @@ class ResultReadWalk {
       }
       return nonStringType(f.type)
          ? NONE
-         : alias(
-              column(
-                 [...prefix, last],
-                 scope.entry,
-                 this.knownLive(owner),
-                 this.upstreamOf(owner),
-              ),
+         : column(
+              [...prefix, last],
+              scope.entry,
+              this.knownLive(owner),
+              this.upstreamOf(owner),
               f.name,
            );
    }
@@ -736,6 +758,23 @@ class ResultReadWalk {
     * primary key (and its owner's) is how a fanned-out aggregate counts
     * distinct rows.
     */
+   /** Judge each join `path` names from `scope` (an aggregate's `structPath`). */
+   private joinsAlong(scope: Scope, path: unknown): void {
+      if (scope.kind !== "source" || !Array.isArray(path)) return;
+      let owner = scope.source;
+      const prefix = [...scope.prefix];
+      for (const name of path as unknown[]) {
+         const j = fieldsOf(owner).get(String(name));
+         if (j === undefined || j.join === undefined) {
+            this.unresolved = true;
+            return;
+         }
+         this.join(owner, j, prefix, scope.entry);
+         owner = j;
+         prefix.push(String(name));
+      }
+   }
+
    private join(
       owner: unknown,
       j: FieldLike,
@@ -908,6 +947,10 @@ class ResultReadWalk {
       const node = typeof n.node === "string" ? n.node : "";
       switch (node) {
          case "aggregate": {
+            // An aggregate over a joined source (`fc.count()`, which reads
+            // none of its fields) still counts the rows its joins match:
+            // each join on its path is judged as a field read through it is.
+            if (mode === "judge") this.joinsAlong(scope, n.structPath);
             const src = sub(n.e);
             if (n.function === "min" || n.function === "max") {
                need(src, "order");
@@ -963,7 +1006,13 @@ class ResultReadWalk {
          case "function_call":
             return this.functionCall(n, scope, mode, stage, depth);
          case "genericSQLExpr": {
-            // Raw SQL: what it does with its arguments is not read.
+            // Raw SQL: what it does with its arguments is not read. Raw SQL
+            // that interpolates no field may still name a column in its
+            // text, which no read can follow.
+            if (asArray(kids.args).length === 0) {
+               this.unresolved = true;
+               return NONE;
+            }
             const args = asArray(kids.args).map(sub);
             for (const a of args) need(a, "order");
             const src = combine(args);
@@ -1050,11 +1099,16 @@ function readsOf(
    return {
       names: new Set(entryPaths.flat()),
       columns: keys.map((k) => [...(reads.names.get(k) ?? [])]),
+      columnHeld: keys.map((k) => [...(reads.held.get(k) ?? [])]),
       columnUpstreams: keys.map((k) => reads.upstreams.get(k)),
       ...(reads.elsewhereColumns.size > 0
          ? {
               elsewhereColumns: [...reads.elsewhereColumns.values()].map(
-                 (c) => ({ names: [...c.names], upstream: c.upstream }),
+                 (c) => ({
+                    names: [...c.names],
+                    held: [...c.held],
+                    upstream: c.upstream,
+                 }),
               ),
            }
          : {}),
@@ -1149,24 +1203,34 @@ export async function resultReadsOfQuery(
  *
  * `runnable` is a query on the base (by name). With `downstream`, the build
  * computes that query-shaped source's own query, which must run on the same
- * base; without, the runnable's own pipeline (a rollup's grouping). Either is
- * read as an inner query: its last stage's order is not a table's. The
- * filters inside its stages (a `where:`, a `having:`, a filtered measure's)
- * are the query-filter check's, over the returned `stages`; the base's own
+ * base (or on an inline `extend` of it, `inline`); without, the runnable's
+ * own pipeline (a rollup's grouping). Either is read as an inner query: its
+ * last stage's order is not a table's. The filters inside its stages (a
+ * `where:`, a `having:`, a filtered measure's) are the query-filter check's,
+ * over the returned `stages` on the returned `entry`; the entry's own
  * `where:`s, and every joined source's and `on`, are read here.
  */
 export async function chainBuildReadsOfQuery(
    runnable: QueryMaterializer,
    stored: ReadonlySet<string>,
    downstream?: string,
-): Promise<(ResultReads & { stages: readonly unknown[] }) | undefined> {
+   /**
+    * The downstream's query runs on an inline `extend` of the runnable's
+    * entry point ({@link ChainBuildBase}): that extend is the entry point
+    * read, so each field it declares is followed through its expression to
+    * the entry point's columns.
+    */
+   inline?: boolean,
+): Promise<
+   (ResultReads & { stages: readonly unknown[]; entry: unknown }) | undefined
+> {
    try {
       const prepared = await readPreparedQuery(runnable);
       if (prepared.modelDef === undefined) return undefined;
-      const entry = resolveStructRefSource(
+      let entry = resolveStructRefSource(
          prepared.structRef as never,
          prepared.modelDef as never,
-      ) as { dialect?: unknown } | undefined;
+      ) as { dialect?: unknown; sourceID?: unknown } | undefined;
       if (entry === undefined) return undefined;
       let stages: unknown = prepared.pipeline;
       if (downstream !== undefined) {
@@ -1178,15 +1242,32 @@ export async function chainBuildReadsOfQuery(
                | { query?: { structRef?: unknown; pipeline?: unknown } }
                | undefined
          )?.query;
-         // The downstream's query must run on the runnable's entry point,
-         // named, or handed as its struct (a source imported from another
-         // file is).
-         const entryName = baseNameOf(prepared.structRef, contents);
-         if (
-            entryName === undefined ||
-            baseNameOf(query?.structRef, contents) !== entryName
-         ) {
-            return undefined;
+         if (inline) {
+            // An inline `extend` of the runnable's entry point, which it
+            // names by sourceID.
+            const extended = query?.structRef as
+               | { extends?: unknown; dialect?: unknown }
+               | undefined;
+            if (
+               extended === null ||
+               typeof extended !== "object" ||
+               typeof entry.sourceID !== "string" ||
+               extended.extends !== entry.sourceID
+            ) {
+               return undefined;
+            }
+            entry = extended;
+         } else {
+            // The downstream's query must run on the runnable's entry
+            // point, named, or handed as its struct (a source imported from
+            // another file is).
+            const entryName = baseNameOf(prepared.structRef, contents);
+            if (
+               entryName === undefined ||
+               baseNameOf(query?.structRef, contents) !== entryName
+            ) {
+               return undefined;
+            }
          }
          stages = query?.pipeline;
       }
@@ -1206,6 +1287,7 @@ export async function chainBuildReadsOfQuery(
       walk.pipeline(stages as Stage[], scope, { fromStage: 0, inner: true });
       return {
          stages,
+         entry,
          ordered: readsOf(walk.ordered, walk.unresolved, false),
          grouped: readsOf(walk.grouped, walk.unresolved, true),
          stringCollation: capabilitiesOf(
@@ -1217,27 +1299,155 @@ export async function chainBuildReadsOfQuery(
    }
 }
 
-/** The base a query-shaped source's own query runs on, by name, or undefined. */
+/**
+ * The base a query-shaped source's own query runs on, by name: the source it
+ * names, or, for a query over an inline `extend`, the named source that
+ * extend extends (`inline`), when every field and filter the extend declares
+ * can be traced to that source's columns ({@link tracedDeclarations}).
+ */
+type ChainBuildBase =
+   | { name: string; inline: boolean }
+   /**
+    * An inline `extend` that declares raw SQL ({@link RAW_SQL_NODES}), in
+    * what it declares or in a source a join it declares joins: no build
+    * over a stored table carries it, whatever the base is named.
+    */
+   | { rawSql: true };
+
+/**
+ * The base a query-shaped source's own query runs on
+ * ({@link ChainBuildBase}), or undefined: an unnamed query, a base more than
+ * one name declares, or an inline `extend` that declares, other than raw
+ * SQL, what cannot be traced.
+ */
 export async function chainBuildBaseOf(
    runnable: QueryMaterializer,
    downstream: string,
-): Promise<string | undefined> {
+): Promise<ChainBuildBase | undefined> {
    try {
       const prepared = await readPreparedQuery(runnable);
       const contents = (
          prepared.modelDef as { contents?: Record<string, unknown> } | undefined
       )?.contents;
-      return baseNameOf(
-         (
-            contents?.[downstream] as
-               | { query?: { structRef?: unknown } }
-               | undefined
-         )?.query?.structRef,
-         contents,
-      );
+      const ref = (
+         contents?.[downstream] as
+            | { query?: { structRef?: unknown } }
+            | undefined
+      )?.query?.structRef;
+      const named = baseNameOf(ref, contents);
+      if (named !== undefined) return { name: named, inline: false };
+      const extended = (ref as { extends?: unknown } | undefined)?.extends;
+      if (typeof extended !== "string") return undefined;
+      const name = baseNameOf({ sourceID: extended }, contents);
+      if (name === undefined) return undefined;
+      if (tracedDeclarations(ref, contents?.[name], UNTRACED_NODES)) {
+         return { name, inline: true };
+      }
+      return tracedDeclarations(ref, contents?.[name], RAW_SQL_NODES)
+         ? undefined
+         : { rawSql: true };
    } catch {
       return undefined;
    }
+}
+
+/**
+ * Whether every field and source filter an inline `extend` (`extended`)
+ * declares over its base (`base`) can be traced to the base's columns: an
+ * expression of Malloy's own functions and operators over fields. Raw SQL
+ * (a `sql_` function, a `name!(...)` call) is not traced, nor is a node the
+ * walk cannot follow, in an expression or a join's `on`, nor anywhere in
+ * the source a join it declares joins: that source's fields, its filters
+ * and its own joins. A join it declares is followed by the walk, which
+ * records a read through one it cannot resolve to a stored upstream with
+ * no upstream, and the caller refuses that.
+ */
+function tracedDeclarations(
+   extended: unknown,
+   base: unknown,
+   /** The nodes that leave a declaration untraced. */
+   nodes: ReadonlySet<string>,
+): boolean {
+   for (const key of ["fields", "filterList"] as const) {
+      const inherited = new Set(
+         listed(base, key).map((x) => JSON.stringify(x)),
+      );
+      for (const declared of listed(extended, key)) {
+         if (inherited.has(JSON.stringify(declared))) continue;
+         if (!tracedDeclaration(declared as FieldLike | undefined, nodes, 0)) {
+            return false;
+         }
+      }
+   }
+   return true;
+}
+
+/** A source's `fields` or `filterList`. */
+function listed(s: unknown, key: "fields" | "filterList"): unknown[] {
+   return asArray((s as Record<string, unknown> | undefined)?.[key]);
+}
+
+/**
+ * Whether one declared field or filter is traced: its expression and its
+ * `on`, and, for a join, every field and filter of the source it joins.
+ */
+function tracedDeclaration(
+   d: FieldLike | undefined,
+   nodes: ReadonlySet<string>,
+   depth: number,
+): boolean {
+   if (depth > 16) return capTraced(nodes);
+   if (
+      !tracedExpression(d?.e, nodes) ||
+      !tracedExpression(d?.onExpression, nodes)
+   ) {
+      return false;
+   }
+   if (d?.join === undefined) return true;
+   return (["fields", "filterList"] as const).every((key) =>
+      listed(d, key).every((x) =>
+         tracedDeclaration(x as FieldLike | undefined, nodes, depth + 1),
+      ),
+   );
+}
+
+/** The nodes a traced declaration may not hold: raw SQL, and what the walk cannot follow. */
+const UNTRACED_NODES = new Set([
+   "genericSQLExpr",
+   "compositeField",
+   "error",
+   "spread",
+   "source-reference",
+]);
+
+/** Raw SQL: a `sql_` function, a `name!(...)` call. */
+const RAW_SQL_NODES = new Set(["genericSQLExpr"]);
+
+/**
+ * What a declaration too deep to read through counts as: untraced, but not
+ * raw SQL, which is only ever said of SQL actually found.
+ */
+function capTraced(nodes: ReadonlySet<string>): boolean {
+   return nodes === RAW_SQL_NODES;
+}
+
+/** Whether an expression holds none of `nodes`. */
+function tracedExpression(
+   e: unknown,
+   nodes: ReadonlySet<string>,
+   depth = 0,
+): boolean {
+   if (depth > 64) return capTraced(nodes);
+   if (Array.isArray(e)) {
+      return e.every((x) => tracedExpression(x, nodes, depth + 1));
+   }
+   if (e === null || typeof e !== "object") return true;
+   const n = e as Record<string, unknown>;
+   if (typeof n.node === "string" && nodes.has(n.node)) return false;
+   // A function's overload holds Malloy's own SQL for it, not the author's.
+   return Object.entries(n).every(
+      ([k, v]) => k === "overload" || tracedExpression(v, nodes, depth + 1),
+   );
 }
 
 /**

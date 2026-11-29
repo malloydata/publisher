@@ -1036,7 +1036,7 @@ describe("the one rename rule: what an auto-run offers to the reclaim", () => {
       let restore: () => void;
       beforeEach(() => {
          restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on" },
+            env: {},
          }).restore;
       });
       afterEach(() => restore());

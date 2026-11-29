@@ -52,6 +52,14 @@ export function createDuckDBRepository(
       createPackage: (pkg) => packages.createPackage(pkg),
       updatePackage: (id, updates) => packages.updatePackage(id, updates),
       deletePackage: (id) => versions.deletePackage(id),
+      async hasPackageRunState(environmentId, packageName) {
+         return (
+            (await materializations.hasAnyForPackage(
+               environmentId,
+               packageName,
+            )) || (await ledger.hasAnyForPackage(environmentId, packageName))
+         );
+      },
 
       listVersions: (environmentId, packageName) =>
          versions.list(environmentId, packageName),
@@ -63,6 +71,12 @@ export function createDuckDBRepository(
          versions.get(environmentId, packageName, versionId),
       commitPublish: (version, promote, options) =>
          versions.commitPublish(version, promote, options),
+      hasRunRecordsClearedByPublish: (environmentId, packageName, versionId) =>
+         versions.hasRunRecordsClearedByPublish(
+            environmentId,
+            packageName,
+            versionId,
+         ),
       setLatestVersion: (environmentId, packageName, versionId, onlyIf) =>
          versions.setLatest(environmentId, packageName, versionId, onlyIf),
       setVersionArchiveStatus: (

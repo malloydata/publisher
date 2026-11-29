@@ -91,6 +91,8 @@ Present these to the user, with answers:
 
 The user confirming this checklist is what makes the model governed. A summary of what you built is not a checkpoint.
 
+**Once the model works, and before it is published, validate its materializations.** If the user wants it faster or cheaper, or it already carries `#(materialize)`, `#(rollup)` or a persisted view or query, follow `skill:malloy-materialization` § Validate before publish on this local server: `compile_model` at `scope: "package"` (its `materializationSummary`), save and read each item's `materializationSummary` row on the `reload_package` response (`get_status` carries the `materialization` digest of counts and items not served), run the author's queries with `execute_query` and read their path reports, show the tradeoff table (that skill's `reference/estimating.md`), and apply only what the user approves. Tune with annotations on the model as it is; a shape change is a last resort, approved on its own with its diff.
+
 Publishing is out of scope for open-source v1. Self-hosters move a finished model into a served package via git and the host's publish path; see `skill:malloy-publish` for the local-to-served handoff.
 
 **Two paths to a model: both produce the same fully documented result:**
@@ -120,6 +122,7 @@ Publishing is out of scope for open-source v1. Self-hosters move a finished mode
 | "Model from an Excel workbook" (formulas or pivots) | 8-step with prior art via `skill:malloy-excel-review` |
 | "Explore this data", "what's interesting?", "show me the top X" | `skill:malloy-analysis` (no specific question) |
 | "Build a dashboard", "build a notebook", "create views" on existing model | `skill:malloy-reports` for a saved report (`layout=grid` for a dashboard, `layout=linear` for a notebook), written at the package root; `skill:malloy-charts` for views in the model |
+| "Make it faster", "materialize this", "is it ready to publish?" on a working model | `skill:malloy-materialization` (§ Validate before publish; `reference/estimating.md` for whether and what to materialize) |
 | "Build a model but not sure what metrics" | `skill:malloy-model-as-you-go`: answer their first real question, codify what it assumed, repeat |
 
 **If the user's first message is a data question** (not "build me a model"), route to `skill:malloy-model-as-you-go`. It answers with `skill:malloy-analysis` and grows the model from what each answer assumed, so there is nothing to formalize afterwards.
@@ -153,12 +156,12 @@ Publisher compiles each configured package at boot and serves that cached model,
 1. **Validate** the change with `compile_model`, picking the scope that matches what you are doing:
    - Adding a new definition or query: the default (`scope: "append"`) compiles your text in the model's namespace. Note its diagnostic positions land in the model-plus-your-text concatenation. Append checks your text against what the model already publishes, so it refuses text that declares its own data root -- `import`, `connection.table(...)` and `connection.sql(...)` are rejected. A `source:` line handed to you by `search_database_schema` is exactly that shape, so validate it at `file` or `package` scope instead.
    - **Editing an existing definition: `scope: "file"`**, with the whole edited file as `source`. It compiles your text AS the file (append would collide with "Cannot redefine"), and diagnostics land at the true line numbers of your text.
-   - Before saving a change other files import: `scope: "package"` with the edited file as `source` runs reload's worker compiler over every `.malloy` and `.malloynb` file against your edit, so a rename that breaks an importer surfaces now instead of at reload. Each diagnostic carries `model`, the file it points at; files hidden from discovery can appear. If `modelPath` does not exactly match an existing file, a warning says the source was treated as new.
+   - Before saving a change other files import: `scope: "package"` with the edited file as `source` runs reload's worker compiler over every `.malloy` file against your edit, so a rename that breaks an importer surfaces now instead of at reload. Each diagnostic carries `model`, the file it points at; files hidden from discovery can appear. If `modelPath` does not exactly match an existing file, a warning says the source was treated as new.
 2. **Save** it to the package's model file.
 3. **Reload** with `reload_package`.
 4. **Run** the new view with `execute_query`.
 
-A reload that fails to compile is safe: your files are left alone and the previously compiled model keeps serving, with the compile errors returned to you. Compile first anyway for faster feedback, and a `scope: "package"` dry-run with no `source` uses reload's compiler and file selection (imports across files, every `.malloy` and `.malloynb` file as saved) without touching the served model. Keep the source of truth outside `publisher_data/`, which is not version-controlled and is wiped by a `--init` restart. If these tools are missing, the Publisher you are connected to predates them; fall back to validating with a throwaway `execute_query`. An older Publisher that has `compile_model` but rejects `scope` supports only the append behavior.
+A reload that fails to compile is safe: your files are left alone and the previously compiled model keeps serving, with the compile errors returned to you. Compile first anyway for faster feedback, and a `scope: "package"` dry-run with no `source` uses reload's compiler and file selection (imports across files, every `.malloy` file as saved) without touching the served model. Keep the source of truth outside `publisher_data/`, which is not version-controlled and is wiped by a `--init` restart. If these tools are missing, the Publisher you are connected to predates them; fall back to validating with a throwaway `execute_query`. An older Publisher that has `compile_model` but rejects `scope` supports only the append behavior.
 
 ## SQL-to-Malloy Quick Reference
 

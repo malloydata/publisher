@@ -15,3 +15,27 @@ SELECT
 FROM public.wam_orders as base
 GROUP BY 1
 ORDER BY 1 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/wam/wam.malloy
+##! experimental.persistence
+##! experimental { persistence, access_modifiers }
+
+source: orders is orders_pg.table('public.wam_orders')
+
+                                        
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+  aggregate: order_count is count()
+}
+
+source: daily_public is daily -> { select: * } include {
+  public:
+    order_date
+    total_amount
+}
+
+#@ persist name="wam_daily" storage=lake
+source: daily__persist is daily

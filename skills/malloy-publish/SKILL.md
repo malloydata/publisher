@@ -137,7 +137,7 @@ A flat layout at the package root is the simplest default, for models and report
 
 Publishable contents:
 - `.malloy` files - Semantic model definitions (base sources + joined sources)
-- Reports: `.malloy` files with an `## artifact { layout=linear … }` or `## artifact { layout=grid … }` tag, anywhere in the package (outside `public/`), written as tiles (see `skill:malloy-reports`). A linear tag with no tiles, the retired `run:`-cell form, is no report. The tag alone makes a file a report and sets its layout; the folder means nothing. An existing `.malloynb` is still served as a linear report; never write a new one.
+- Reports: `.malloy` files with an `## artifact { layout=linear … }` or `## artifact { layout=grid … }` tag, anywhere in the package (outside `public/`), written as tiles (see `skill:malloy-reports`). A linear tag with no tiles, the retired `run:`-cell form, is no report. The tag alone makes a file a report and sets its layout; the folder means nothing.
 - Data files (CSV/Parquet/XLSX) - Embedded data published with package
 
 ## Version Management
@@ -151,8 +151,9 @@ Publishable contents:
 
 1. Verify `publisher.json` exists; if not, create it (suggest name from model content, default `0.0.1`).
 2. Confirm the package layout: model and report files in the package root (or imported by relative path from wherever they sit), every report tagged with `layout=`, nothing a report needs under `public/`.
-3. Hand the package to the host's publish path (commit to git, then run the deploy step for your Publisher instance). If a version-already-exists conflict occurs, bump the patch version in `publisher.json` and retry.
-4. Confirm with the user how their package is served so they can verify it is reachable.
+3. If the package materializes anything (`#(materialize)`, `#(rollup)`, a persisted view or query), or the user wants it faster, run `skill:malloy-materialization` § Validate before publish on the local server first, and resolve or accept each item it reports refused or answering live. Where the host offers it, a dry-run publish (`POST …/environments/{env}/packages?dryRun=true` with the package's `location`) loads the tree as the publish would and answers its warnings and `materializationSummary` (nothing is built: each item reads `awaiting_build`, `not_buildable` or `refused`), without installing anything.
+4. Hand the package to the host's publish path (commit to git, then run the deploy step for your Publisher instance). If a version-already-exists conflict occurs, bump the patch version in `publisher.json` and retry.
+5. Confirm with the user how their package is served so they can verify it is reachable.
 
 ## Common Issues
 

@@ -12,6 +12,7 @@ import * as fs from "fs";
 import * as path from "path";
 import {
    BadRequestError,
+   DatabaseBusyError,
    internalErrorToHttpError,
    MaterializationConflictError,
    PackageVersionError,
@@ -1387,6 +1388,24 @@ describe('scope "package": the versions share the package\'s tables', () => {
       ).toBe(false);
       expect([calls, cache.isLoaded(PKG, "1.0.0")]).toEqual([3, true]);
 
+      // A busy database is not retried here: the load already retried its
+      // refused reads, and a busy reload of a serving version keeps serving,
+      // so one that reaches the rebind has nothing to keep.
+      calls = 0;
+      expect(
+         await env.rebindVersionFromStore(PKG, "1.0.0", async () => {
+            calls += 1;
+            throw new DatabaseBusyError(
+               "warehouse",
+               "sorry, too many clients already",
+            );
+         }),
+      ).toBe(true);
+      expect(calls).toBe(1);
+      await env.getPackage(parsePackageName(PKG), false, {
+         versionId: VersionRef.parse("1.0.0"),
+      });
+
       // A failure while a build of it runs: out of service at once (the
       // next read loads it afresh), while the copy the build holds keeps its
       // connections until the build settles.
@@ -1931,7 +1950,6 @@ describe("what a run's load binds, read back from the store", () => {
       const storageOn = installSettings({
          env: {
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
-            PERSIST_STORAGE_MODE: "on",
          },
       });
       try {

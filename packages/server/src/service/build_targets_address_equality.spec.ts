@@ -41,11 +41,11 @@ import { beforeAll, describe, expect, it } from "bun:test";
 import { makeDigest } from "@malloydata/malloy";
 import {
    addressSQL,
-   buildTargetOf,
    compilerBuildId,
    computeSourceEntityId,
    plannedSources,
 } from "./materialization/plan/build_plan";
+import { buildTargetOf } from "./materialization/plan/addressing";
 import {
    duckdbTestConnections,
    loadTestRuntime,

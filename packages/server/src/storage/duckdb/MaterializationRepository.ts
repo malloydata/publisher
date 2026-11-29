@@ -286,6 +286,18 @@ export class MaterializationRepository {
          [environmentId],
       );
    }
+
+   /** Whether a package has any run record, of any version or none. */
+   async hasAnyForPackage(
+      environmentId: string,
+      packageName: string,
+   ): Promise<boolean> {
+      const row = await this.db.get<{ one: number }>(
+         "SELECT 1 AS one FROM materializations WHERE environment_id = ? AND package_name = ? LIMIT 1",
+         [environmentId, packageName],
+      );
+      return row !== null;
+   }
 }
 
 /**

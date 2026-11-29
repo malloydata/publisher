@@ -4,12 +4,9 @@
 // The scenario contract + a tiny assertion recorder. A scenario declares the
 // Postgres source tables and packages it needs (so the orchestrator can seed +
 // register them before booting a server), then drives the server itself via
-// `ctx.use(mode)` — because PERSIST_STORAGE_MODE is read at server startup, a
-// scenario that spans modes (migration) or exercises the mode matrix asks for
-// the mode it wants and gets a server in that mode (reused if already running).
+// `ctx.use()`, which gets a server (reused if already running).
 
 import type { PostgresHandle } from "../lib/postgres";
-import type { PersistStorageMode } from "../lib/server";
 import type { ModelFile } from "../lib/packages";
 import type { Rest } from "../lib/rest";
 
@@ -47,33 +44,28 @@ export interface ConnectionDecl {
 /** Controls the server lifecycle a scenario runs against. */
 export interface ServerControl {
    /**
-    * Get-or-start the NAMED publisher at `mode` (a distinct server process on its
-    * own ports, sharing the run's config so all publishers see the same source
-    * warehouse + DuckLake tier). Reuses it if already running at that mode;
-    * otherwise (re)boots with `--init` (re-copying packages, which is how a
+    * Get-or-start the NAMED publisher (a distinct server process on its own
+    * ports, sharing the run's config so all publishers see the same source
+    * warehouse + DuckLake tier). Reuses it if already running, unless `init` or
+    * `extraEnv` is given; otherwise (re)boots with `--init` (re-copying packages, which is how a
     * mid-scenario edit takes effect). Most scenarios use only `"default"`; a
     * multi-publisher scenario addresses several (`p1`, `p2`, …).
     */
    usePublisher(
       name: string,
-      mode: PersistStorageMode,
       opts?: { init?: boolean; extraEnv?: Record<string, string> },
    ): Promise<Rest>;
    /** Shorthand for the single `"default"` publisher (used by hooks). */
-   use(
-      mode: PersistStorageMode,
-      opts?: { init?: boolean; extraEnv?: Record<string, string> },
-   ): Promise<Rest>;
+   use(opts?: {
+      init?: boolean;
+      extraEnv?: Record<string, string>;
+   }): Promise<Rest>;
    /**
     * Force a fresh boot of a publisher (default `"default"`), preserving the
     * materialization store unless `init:true` — restart-survival tests. Pass
-    * `name`/`mode` to target/retune a specific publisher.
+    * `name` to target a specific publisher.
     */
-   reboot(opts?: {
-      name?: string;
-      mode?: PersistStorageMode;
-      init?: boolean;
-   }): Promise<Rest>;
+   reboot(opts?: { name?: string; init?: boolean }): Promise<Rest>;
    /** The REST client of an already-running publisher (for cross-publisher steps). */
    restOf(name: string): Rest;
 }
@@ -166,12 +158,6 @@ export interface Scenario {
     */
    note?: { since?: string; text: string };
    sourceTables?: SourceTable[];
-   /**
-    * The `PERSIST_STORAGE_MODE` values this scenario asks for, in order. A mode is
-    * fixed at publisher start, so changing it restarts the server — the runner uses
-    * this to run same-mode scenarios consecutively and stop paying for churn.
-    */
-   modes?: string[];
    packages: PackageSpec[];
    /** Connections to wire into the config beyond the defaults (see {@link ConnectionDecl}). */
    connections?: ConnectionDecl[];

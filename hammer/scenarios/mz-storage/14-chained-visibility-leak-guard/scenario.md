@@ -25,8 +25,6 @@ upstream's materialized table — where the downstream hides a column with
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.chv_orders
 
 | order_id:int | order_date:date | region:text | amount:num |

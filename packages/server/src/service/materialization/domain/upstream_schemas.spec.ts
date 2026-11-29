@@ -69,7 +69,7 @@ source: raw is db.table('origins_t') extend {
       ]);
    });
 
-   it("follows one select: stage of plain columns, as a #(materialize) build source reads its source", async () => {
+   it("follows one select: or group_by: stage of plain columns, as a #(materialize) build source or a rollup reads its source", async () => {
       const d = await defs(`
 source: raw is db.table('origins_t') extend {
   rename: amount is amt
@@ -87,8 +87,11 @@ source: named is raw -> { select: id, a2 is amount }`);
       expect([...columnOriginsOf(d.again)]).toEqual([
          ["amount", origin("amt")],
       ]);
-      // A grouping stage, and a field the stage computes, copy nothing.
-      expect([...columnOriginsOf(d.grouped)]).toEqual([]);
+      // A grouping stage (a rollup's) copies each value it groups by; a
+      // field the stage computes copies nothing.
+      expect([...columnOriginsOf(d.grouped)]).toEqual([
+         ["amount", origin("amt")],
+      ]);
       expect([...columnOriginsOf(d.named)]).toEqual([["id", origin("id")]]);
    });
 

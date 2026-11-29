@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A materialized table past its source's own row-level gate under G3, with
- * the gated-sources switch off, adversarially, through the real package path
+ * A materialized table past its source's own row-level gate under G3,
+ * adversarially, through the real package path
  * (conformance/package_harness.ts): the plan's eligibility, the bind, the
  * router and `govern()`. Once per tier: a database `#(materialize)` table,
  * and a `storage=` table under `#(materialize)` and v1 `#@ persist` alike.
@@ -89,8 +89,6 @@ interface Tier {
    checkPlan(fixture: LoadedFixture): void;
    /** Each stored table holds every row, whoever asks. */
    checkTables(fixture: LoadedFixture, loader: Loader): Promise<void>;
-   /** With the switch on: the query read from storage and the verdicts. */
-   switchOn: { malloy: string; liveOnly: boolean; verdicts: string[] };
    /** The caller in the north region; the database model also reads STATUS. */
    north: Givens;
 }
@@ -216,21 +214,6 @@ const DATABASE: Tier = {
       expect(gated?.sql).toBeDefined();
       expect(gated?.sql).not.toMatch(/north|south|east|west/i);
    },
-   switchOn: {
-      malloy: "run: gated_sto -> { group_by: region; aggregate: n }",
-      liveOnly: false,
-      verdicts: [
-         "gated:serves",
-         "gated_inline:serves",
-         "gated_pairs:serves",
-         "locked:serves",
-         "locked_rows:serves",
-         "gated_sto:serves",
-         "gated_ext_tbl:live:refused",
-         "mat_joiner:live:refused",
-         "baked:live:refused",
-      ],
-   },
 };
 
 const STORAGE_GATED = [
@@ -349,9 +332,9 @@ const STORAGE: Tier = {
    verdicts: [
       "mz_gated:serves",
       "v1_gated:serves",
-      // A v1 extension inherits `#@ persist` and shares the table, its gate
-      // grafted through the extension as on database.
-      "v1_ext:serves",
+      // A v1 extension that only inherits `#@ persist` holds no table and has
+      // no verdict: it is served through its base's table, its gate grafted
+      // through the extension at read.
       "mz_lock:serves",
       "v1_lock:serves",
       "mz_lock_rows:serves",
@@ -401,28 +384,11 @@ const STORAGE: Tier = {
          expect(await count(table)).toEqual([48, 4]);
       }
    },
-   switchOn: {
-      malloy: "run: v1_gated -> { group_by: region; aggregate: n }",
-      liveOnly: true,
-      verdicts: [
-         "mz_inh_rows:live:refused",
-         "v1_inh_rows:live:refused",
-         "mz_joiner:live:refused",
-         "mz_baked:live:refused",
-         "v1_baked:live:refused",
-      ],
-   },
 };
 
 const EAST_WEST = { REGIONS: ["east", "west"], ROLE: "viewer" };
 const NO_GROUP = { REGIONS: [] as string[], ROLE: "admin" };
 const NOBODY = {};
-
-const G3_ONLY = {
-   PERSIST_STORAGE_MODE: "on",
-   PUBLISHER_MATERIALIZE: "true",
-   PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-};
 
 const key = (malloy: string, givens: object) =>
    `${malloy} ${JSON.stringify(givens)}`;
@@ -480,7 +446,7 @@ for (const tier of [DATABASE, STORAGE]) {
    /** Interleaved, then repeated, so a graft or cache shared across callers shows. */
    const ORDER = [NORTH, EAST_WEST, NO_GROUP, NOBODY, EAST_WEST, NORTH, NOBODY];
 
-   describe(`${tier.label} past its own row-level gate under G3 (gated sources off)`, () => {
+   describe(`${tier.label} past its own row-level gate under G3`, () => {
       let restore: () => void = () => {};
       let loader: Loader;
       let fixture: LoadedFixture;
@@ -493,7 +459,7 @@ for (const tier of [DATABASE, STORAGE]) {
          ).governor;
 
       beforeAll(async () => {
-         restore = installSettings({ env: G3_ONLY }).restore;
+         restore = installSettings({ env: {} }).restore;
          // The plan (and its eligibility) is computed in a load worker, which
          // reads its settings at spawn.
          await freshLoadPool();
@@ -791,50 +757,9 @@ for (const tier of [DATABASE, STORAGE]) {
          }
       });
    });
-
-   describe(`${tier.label}: the same package with the gated-sources switch on`, () => {
-      it("serves the same gates, the storage= table among them, and refuses the same", async () => {
-         const restore = installSettings({
-            env: { ...G3_ONLY, PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" },
-         }).restore;
-         await freshLoadPool();
-         const loader = await loadFixture(filesOf(tier.model));
-         try {
-            const { malloy, liveOnly, verdicts } = tier.switchOn;
-            const liveOut = await loader.run(
-               "m.malloy",
-               malloy,
-               NORTH as Givens,
-            );
-            const fixture = await loader.bind();
-            expect(
-               fixture.verdicts
-                  .filter((v) => !liveOnly || v.includes(":live"))
-                  .sort(),
-            ).toEqual([...verdicts].sort());
-            const served = await fixture.run(
-               "m.malloy",
-               malloy,
-               NORTH as Givens,
-            );
-            if ("error" in served || "error" in liveOut) {
-               throw new Error("failed");
-            }
-            expect(served.answer.via).toBe("served_copy");
-            expect(served.answer.servedFrom).toBe("storage");
-            expect(
-               rowDifference(liveOut.answer.rows, served.answer.rows),
-            ).toBeUndefined();
-         } finally {
-            await loader.dispose();
-            restore();
-            await freshLoadPool();
-         }
-      }, 180_000);
-   });
 }
 
-describe("a served answer that names a storage= table beside a database one, spelled another way (G3, gated sources off)", () => {
+describe("a served answer that names a storage= table beside a database one, spelled another way (G3)", () => {
    // A gated database table and an ungated storage= table, both bound in
    // the served copy. G3 admits an answer past the gate only when every
    // table it reads is a G3 table; the storage= one is held here as one the
@@ -865,7 +790,7 @@ source: gated_mix is orders_raw -> {
    let live: Outcome;
 
    beforeAll(async () => {
-      restore = installSettings({ env: G3_ONLY }).restore;
+      restore = installSettings({ env: {} }).restore;
       await freshLoadPool();
       const loader = await loadFixture(filesOf(MIXED));
       live = await loader.run("m.malloy", QUERY, CALLER);
@@ -976,11 +901,8 @@ source: gated_mix is orders_raw -> {
 });
 
 describe("a persisted view or query over a gated source, the same on both tiers", () => {
-   // Its own leg reads it past the gate only with the gated-sources switch
-   // on (the view leg; the query leg never). Off, neither tier builds the
-   // view; on, the database view is built as before and the storage= view
-   // stays refused. A persisted query that reaches a gate is never planned,
-   // whatever the switch (persisted_query.component.spec.ts): answered live.
+   // Neither tier builds the view. A persisted query that reaches a gate is
+   // never planned (persisted_query.component.spec.ts): answered live.
    const VIEWS = `##! experimental { givens persistence }
 import "raw.malloy"
 
@@ -1008,76 +930,58 @@ query: q_col is g_orders -> { group_by: region; aggregate: c is count() }
       { REGIONS: ["east", "west"] },
    ];
 
-   for (const gated of [false, true]) {
-      it(`gated sources ${gated ? "on" : "off"}: ${gated ? "the database view is built, the storage= view refused" : "no view is built on either tier"}, and every caller gets live's rows`, async () => {
-         const restore = installSettings({
-            env: {
-               ...G3_ONLY,
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: String(gated),
-            },
-         }).restore;
-         await freshLoadPool();
-         const loader = await loadFixture({
-            ...DATA_FILES,
-            "raw.malloy": RAW_MODEL,
-            "m.malloy": VIEWS,
-         });
-         try {
-            const live = new Map<string, Outcome>();
-            for (const q of QUERIES) {
-               for (const [i, g] of CALLERS_V.entries()) {
-                  live.set(`${q}#${i}`, await loader.run("m.malloy", q, g));
-               }
+   it("no view is built on either tier, and every caller gets live's rows", async () => {
+      const restore = installSettings({
+         env: {},
+      }).restore;
+      await freshLoadPool();
+      const loader = await loadFixture({
+         ...DATA_FILES,
+         "raw.malloy": RAW_MODEL,
+         "m.malloy": VIEWS,
+      });
+      try {
+         const live = new Map<string, Outcome>();
+         for (const q of QUERIES) {
+            for (const [i, g] of CALLERS_V.entries()) {
+               live.set(`${q}#${i}`, await loader.run("m.malloy", q, g));
             }
-            const fixture = await loader.bind();
-            const built = fixture.built.map((b) => b.name).sort();
-            expect(built).toEqual(
-               gated ? ["g_orders__by_region_col__view"] : [],
-            );
-            const refusals = (fixture.pkg.getBuildPlan()?.refusedSources ??
-               {}) as Record<
-               string,
-               { name: string; tier: string; reason?: string }
-            >;
-            expect(
-               Object.values(refusals)
-                  .map((r) => `${r.name}:${r.tier}:${r.reason}`)
-                  .sort(),
-            ).toEqual(
-               (gated
-                  ? [
-                       "g_orders__by_region_sto__view:storage:access_filter",
-                       "q_col__query:database:access_filter",
-                    ]
-                  : [
-                       "g_orders__by_region_col__view:database:access_filter",
-                       "g_orders__by_region_sto__view:storage:access_filter",
-                       "q_col__query:database:access_filter",
-                    ]
-               ).sort(),
-            );
-            for (const q of QUERIES) {
-               for (const [i, g] of CALLERS_V.entries()) {
-                  const l = live.get(`${q}#${i}`)!;
-                  const served = await fixture.run("m.malloy", q, g);
-                  if ("error" in l) throw new Error(l.error);
-                  if ("error" in served) throw new Error(served.error);
-                  expect(
-                     rowDifference(l.answer.rows, served.answer.rows),
-                  ).toBeUndefined();
-                  // Only the database view, with the switch on, is read past
-                  // the gate.
-                  expect([q, served.answer.servedBy]).toEqual([
-                     q,
-                     gated && q.endsWith("by_region_col") ? "view" : "live",
-                  ]);
-               }
-            }
-         } finally {
-            await loader.dispose();
-            restore();
-            await freshLoadPool();
          }
-      }, 180_000);
-   }
+         const fixture = await loader.bind();
+         const built = fixture.built.map((b) => b.name).sort();
+         expect(built).toEqual([]);
+         const refusals = (fixture.pkg.getBuildPlan()?.refusedSources ??
+            {}) as Record<
+            string,
+            { name: string; tier: string; reason?: string }
+         >;
+         expect(
+            Object.values(refusals)
+               .map((r) => `${r.name}:${r.tier}:${r.reason}`)
+               .sort(),
+         ).toEqual(
+            [
+               "g_orders__by_region_col__view:database:access_filter",
+               "g_orders__by_region_sto__view:storage:access_filter",
+               "q_col__query:database:access_filter",
+            ].sort(),
+         );
+         for (const q of QUERIES) {
+            for (const [i, g] of CALLERS_V.entries()) {
+               const l = live.get(`${q}#${i}`)!;
+               const served = await fixture.run("m.malloy", q, g);
+               if ("error" in l) throw new Error(l.error);
+               if ("error" in served) throw new Error(served.error);
+               expect(
+                  rowDifference(l.answer.rows, served.answer.rows),
+               ).toBeUndefined();
+               expect([q, served.answer.servedBy]).toEqual([q, "live"]);
+            }
+         }
+      } finally {
+         await loader.dispose();
+         restore();
+         await freshLoadPool();
+      }
+   }, 180_000);
 });

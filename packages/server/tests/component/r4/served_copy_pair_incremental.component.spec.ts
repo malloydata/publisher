@@ -27,7 +27,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    applyIncrementalStep,
    type IncrementalRunContext,
@@ -307,7 +306,6 @@ function pairRefresher() {
 describe("R4: an incremental pair table refreshed in place equals a full rebuild, and serves live's answers", () => {
    const { state, covered, runner, rows, table, refresh, expectEqualsRebuild } =
       pairRefresher();
-   useMaterializationOn();
    beforeAll(async () => {
       state.fixture = await buildScenario({
          files: { "m.malloy": model },
@@ -546,7 +544,6 @@ describe("R4: an incremental pair table refreshed in place equals a full rebuild
 describe("R4: an incremental pair table's edges: a watermark ahead of the clock, NULL parent keys, the watermark column", () => {
    const { state, covered, runner, refresh, expectEqualsRebuild } =
       pairRefresher();
-   useMaterializationOn();
    beforeAll(async () => {
       state.fixture = await buildScenario({
          files: { "m.malloy": model },
@@ -697,7 +694,6 @@ describe("R4: an incremental pair table of a path of join_manys refreshes in pla
       },
    });
 
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": pathModel },
@@ -946,7 +942,6 @@ describe("R4: an incremental pair table of several blocks refreshes in place, re
       },
    });
 
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": blockModel },

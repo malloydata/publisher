@@ -58,6 +58,14 @@ export interface ResourceRepository {
    ): Promise<PackageRecord>;
    /** Deletes the package's row and everything keyed by it, versions included. */
    deletePackage(id: string): Promise<void>;
+   /**
+    * Whether a package holds run state a deletePackage would remove: a run
+    * record or an incremental-ledger boundary tagged with its name.
+    */
+   hasPackageRunState(
+      environmentId: string,
+      packageName: string,
+   ): Promise<boolean>;
 
    // Versions
    listVersions(environmentId: string, packageName: string): Promise<Version[]>;
@@ -83,6 +91,16 @@ export interface ResourceRepository {
       promote: PromoteRule,
       options?: { createPackage?: boolean },
    ): Promise<{ version: Version; promoted: boolean }>;
+   /**
+    * Whether a publish of `versionId` would clear run records: the settled
+    * `scope: version` runs a deleted version of that id left, which
+    * commitPublish deletes (their tables owed to its reclaim among them).
+    */
+   hasRunRecordsClearedByPublish(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<boolean>;
    /**
     * Make an existing, unarchived version the package's `latest`, stamping its
     * `promoted_at` and the outgoing version's `demoted_at`. With `onlyIf`, it

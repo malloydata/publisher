@@ -53,3 +53,60 @@ WITH __stage0 AS (
 SELECT 
    COALESCE(SUM(base."total"),0) as "grand_total"
 FROM __stage0 as base
+
+-- generated files
+
+-- ==== <hammer>/cig/cig.malloy (text 1 of 2)
+##! experimental.persistence
+##! experimental { persistence givens }
+
+given: REGION :: string
+
+source: orders is orders_pg.table('public.cig_orders')
+
+                                        
+source: daily is orders -> {
+  group_by: order_date, region
+  aggregate: total is amount.sum()
+}
+
+source: daily_wide is daily -> { select: * } extend {
+  dimension: is_focus is pick 'yes' when region = $REGION else 'no'
+}
+
+                                         
+source: rollup is daily_wide -> {
+  aggregate: grand_total is total.sum()
+}
+
+#@ persist name="cig_daily" storage=lake
+source: daily__persist is daily
+
+#@ persist name="cig_rollup" storage=lake
+source: rollup__persist is rollup
+
+-- ==== <hammer>/cig/cig.malloy (text 2 of 2)
+##! experimental.persistence
+##! experimental { persistence givens }
+
+given: REGION :: string
+
+source: orders is orders_pg.table('public.cig_orders')
+
+#@ persist name="cig_daily" storage=lake
+source: daily is orders -> {
+  group_by: order_date, region
+  aggregate: total is amount.sum()
+}
+
+source: daily_wide is daily -> { select: * } extend {
+  dimension: is_focus is pick 'yes' when region = $REGION else 'no'
+}
+
+                                         
+source: rollup is daily_wide -> {
+  aggregate: grand_total is total.sum()
+}
+
+#@ persist name="cig_rollup" storage=lake
+source: rollup__persist is rollup

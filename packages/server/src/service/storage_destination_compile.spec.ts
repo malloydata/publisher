@@ -358,7 +358,7 @@ describe("a storage destination is not in the namespace a tenant authors in", ()
          // ask for after the name has resolved. The catalog is unreachable, so
          // the query itself falls back to live and still answers.
          restoreMode = installSettings({
-            env: { ...BASE_ENV, PERSIST_STORAGE_MODE: "on" },
+            env: { ...BASE_ENV },
          }).restore;
          const answered = await model.runQuery(unrecordedAudit(), {
             query: "run: nums -> { select: a }",

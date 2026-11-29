@@ -23,8 +23,6 @@ rebound.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Model chsh/report.malloy
 
 The model queries read.

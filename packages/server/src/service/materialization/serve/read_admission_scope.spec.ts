@@ -86,7 +86,6 @@ describe("read admission's recorded row scope reads", () => {
                }),
             } as never,
          },
-         { materialize: true, gatedSources: true } as never,
          snapshot,
       );
       const scopeReads = (

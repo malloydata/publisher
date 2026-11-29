@@ -23,7 +23,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "café@<pkg>/m.malloy": "persist",
       "via_sql@<pkg>/m.malloy": "persist",

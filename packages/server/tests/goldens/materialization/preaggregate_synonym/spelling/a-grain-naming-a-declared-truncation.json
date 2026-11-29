@@ -1,0 +1,21 @@
+{
+  "rollups": [
+    {
+      "sourceID": "orders__rollup__order_day__0a0bd827@<root>/pa/m.malloy.preaggregate.malloy",
+      "name": "orders__rollup__order_day__0a0bd827",
+      "base": "orders",
+      "grain": [
+        "order_day"
+      ],
+      "measures": [
+        "total"
+      ],
+      "address": "7d82fa608a51c9c8d91cc3f14a927d3a429eb6a8053375749d64f952b7d67cce",
+      "key": "7d82fa608a51c9c8d91cc3f14a927d3a429eb6a8053375749d64f952b7d67cce",
+      "table": "pa__m__orders_by_order_day__p1eb079e6"
+    }
+  ],
+  "refused": [],
+  "gate": [],
+  "findings": []
+}

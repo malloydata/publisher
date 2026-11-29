@@ -41,6 +41,8 @@ import {
 } from "../../malloy_text";
 import { noteSource } from "../text/field_notes";
 import type { MaterializeReadTimeTerm } from "../domain/read_time_terms";
+import type { MaterializePlan } from "../domain/table_plans";
+import { pairRerootBase, pairRerootJoins } from "../text/pair_reroot";
 import { storedMalloyType } from "../stored_column_types";
 
 export { storedMalloyType };
@@ -151,6 +153,13 @@ export interface Reroot {
     */
    keptBlocks?: string;
    /**
+    * The selective imports the kept blocks need in this file: a name a base
+    * declared in another file reads, which this file does not bind
+    * (kept_ancestors.ts, `keptRunImports`). Written once at the top of the
+    * file, ahead of every declaration.
+    */
+   keptImports?: readonly string[];
+   /**
     * A v1 query-shaped source's re-root: the
     * run it keeps is everything after its query, `include { … }` blocks
     * included, so the author's own `rename:`, `except:` and access
@@ -188,6 +197,15 @@ export interface Reroot {
     * ({@link PairReroot}).
     */
    pair?: PairReroot;
+   /**
+    * With {@link pair}, in a chained `storage=` build's text only: the plan
+    * the pair table was built from, so its source is re-rooted with its join
+    * put back (text/pair_reroot.ts), one row per parent and a join_many per
+    * level, rather than read flat as the served copy reads it. A downstream
+    * built over it then aggregates as live does whatever its view writes, as
+    * a database view over a pair table is built. Never set on a served copy.
+    */
+   pairJoinedBack?: MaterializePlan;
    /**
     * For a `#(materialize)` re-root: the join_ones it inlines (`inline=`),
     * each answered from its stored `<join>__<field>` columns with no join at
@@ -820,7 +838,7 @@ export function buildServedCopy(
  * column the kept text does not define (one an `include` in a replaced base
  * hides, or one it inherits from outside the kept blocks) stays a stored
  * column, and the
- * re-root writes its modifier again ({@link hiddenInclude}). Undefined when
+ * re-root writes its modifier again ({@link accessInclude}). Undefined when
  * the declaration does not lex.
  */
 function keepHiddenDefinitions(
@@ -860,17 +878,13 @@ function keepHiddenDefinitions(
 
 /**
  * The `include { … }` that writes the author's access modifiers again on the
- * stored table's hidden columns, or "" when it has none. Every other
- * column stays public (`public: *`; an `include` makes what it does not list
- * private). It sits just before the author's own `extend`, which reads a
- * field the `include` hides as it read the field on the author's source.
+ * stored table's hidden columns (names and their access, public when absent),
+ * or "" when it has none. Every other column stays public (`public: *`; an
+ * `include` makes what it does not list private). It sits just before the
+ * author's own `extend`, which reads a field the `include` hides as it read
+ * the field on the author's source.
  */
-export function hiddenInclude(columns: readonly ServedColumn[]): string {
-   return accessInclude(columns);
-}
-
-/** {@link hiddenInclude} over names and their access, public when absent. */
-function accessInclude(
+export function accessInclude(
    columns: readonly { name: string; access?: "private" | "internal" }[],
 ): string {
    const byAccess = (access: "private" | "internal") =>
@@ -919,6 +933,7 @@ export function rerootDeclaration(
       | "readTimeTerms"
       | "keptBlocks"
       | "pair"
+      | "pairJoinedBack"
       | "inlinedJoins"
       | "computedAtRead"
       | "keepsIncludes"
@@ -931,10 +946,11 @@ export function rerootDeclaration(
       throughIncludes: r.keepsIncludes === true,
    });
    if (!spans) return undefined;
+   const joinedBack = r.pair ? r.pairJoinedBack : undefined;
+   const base = rerootBase(r, joinedBack);
+   if (base === undefined) return undefined;
    const virtual =
-      `${identifier(r.connectionAlias)}.virtual(${stringLiteral(r.virtualHandle)})` +
-      `::${identifier(r.typeName)}` +
-      (r.zone ? ` extend { timezone: ${stringLiteral(r.zone)} }` : "");
+      base + (r.zone ? ` extend { timezone: ${stringLiteral(r.zone)} }` : "");
    const name = declaration.slice(0, spans.nameEnd).trimEnd();
    const inlined = r.inlinedJoins ?? [];
    // No stored timeframe column is renamed to an inlined join's column.
@@ -1023,7 +1039,19 @@ export function rerootDeclaration(
       extend = opened;
    }
    let pairHead = "";
-   if (r.pair) {
+   if (joinedBack) {
+      // The base declares each path's first join: the author's own
+      // definitions of them go.
+      const dropped = pairRerootJoins(joinedBack).reduce<string | undefined>(
+         (text, join) =>
+            text === undefined
+               ? undefined
+               : dropJoinDefinition(text, join, "join_many"),
+         extend,
+      );
+      if (dropped === undefined) return undefined;
+      extend = dropped;
+   } else if (r.pair) {
       // A hidden join_many's statement is replaced from its access label
       // on, since its record is declared under the join's compiled modifier.
       let replaced: string | undefined = replacePairJoin(
@@ -1085,6 +1113,36 @@ export function rerootDeclaration(
         ])}`
       : "";
    return `${name} is ${virtual}${reread}${hide}${pairHead}${castAhead}${renames}${extend ? ` ${extend}` : ""}`;
+}
+
+/**
+ * The stored table a re-root reads, as a virtual source of its `type:`; for
+ * a pair table with its join put back (`joinedBack`), the source re-rooted
+ * over it (text/pair_reroot.ts): one row per parent over the stored columns
+ * the `type:` declares (the source's own, an inlined join_one's), each level
+ * of the path a join_many over the same table. Undefined when the join
+ * cannot be put back.
+ */
+function rerootBase(
+   r: Pick<
+      Reroot,
+      "connectionAlias" | "virtualHandle" | "typeName" | "inlinedJoins"
+   > & { columns?: Reroot["columns"] },
+   joinedBack: MaterializePlan | undefined,
+): string | undefined {
+   const table =
+      `${identifier(r.connectionAlias)}.virtual(${stringLiteral(r.virtualHandle)})` +
+      `::${identifier(r.typeName)}`;
+   if (!joinedBack) return table;
+   return pairRerootBase(joinedBack, {
+      from: table,
+      columns: new Set([
+         ...(r.columns ?? []).map((c) => c.name),
+         ...(r.inlinedJoins ?? []).flatMap((j) =>
+            j.columns.map((c) => c.column),
+         ),
+      ]),
+   });
 }
 
 /**
@@ -1681,7 +1739,8 @@ function withTypes(
    const flag = applied.some(hasHiddenColumns)
       ? SERVED_COPY_ACCESS_FLAG
       : SERVED_COPY_FLAG;
-   const prefix = `${head}${head ? "\n" : ""}${flag}\n`;
+   const imports = [...new Set(applied.flatMap((r) => r.keptImports ?? []))];
+   const prefix = `${head}${head ? "\n" : ""}${flag}\n${imports.map((line) => `${line}\n`).join("")}`;
    const out = `${prefix}${types}\n\n${rest}`;
    const restAt = i === 0 ? 0 : head.length + 1;
    const typeSpans: { start: number; end: number }[] = [];

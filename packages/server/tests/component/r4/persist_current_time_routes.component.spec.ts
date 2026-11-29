@@ -13,7 +13,6 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { ModelMaterializer } from "@malloydata/malloy";
-import { gateSwitches } from "../../../src/config";
 import type { Pinned } from "../../../src/service/materialization/domain/binding";
 import {
    makeLegs,
@@ -21,7 +20,6 @@ import {
 } from "../../../src/service/materialization/serve/leg";
 import { ReadAdmission } from "../../../src/service/materialization/serve/read_admission";
 import type { PersistedViewServe } from "../../../src/service/materialization/serve/view_variants";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    freshLoadPool,
    loadFixture,
@@ -104,7 +102,6 @@ function exactRows(outcome: Outcome): string[] {
 describe("stored relations that read the current time, by route", () => {
    let fixture: LoadedFixture;
    const live = new Map<string, Outcome>();
-   useMaterializationOn();
    beforeAll(async () => {
       await freshLoadPool();
       const loader = await loadFixture({
@@ -239,7 +236,7 @@ describe("stored relations that read the current time, by route", () => {
             kind,
             read: { tier: "database", asOfBuild: true },
          });
-         const admission = new ReadAdmission(query, gateSwitches());
+         const admission = new ReadAdmission(query);
          expect({
             kind,
             verdict: (await admission.decide(kind, answer, true)).verdict,
