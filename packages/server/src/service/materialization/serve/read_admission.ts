@@ -28,6 +28,7 @@ import { readsAGiven } from "../../governance/ir/compiled_model";
 import { rowFilterOnComposite } from "../../composite_row_filter";
 import { extractRunQueryCall, extractRunViewCall } from "../../query_text";
 import {
+   type AdmissionDecline,
    admitRead,
    type AdmissionVerdict,
    type Comparison,
@@ -145,7 +146,12 @@ export class ReadAdmission {
               : tables;
       return {
          used: false,
-         decline: legDecline(leg, verdict.detail, tableIdsOf(declined)),
+         decline: legDecline(
+            leg,
+            verdict.reason,
+            verdict.detail,
+            tableIdsOf(declined),
+         ),
       };
    }
 
@@ -565,24 +571,88 @@ interface EntryRef {
    readonly sqlTarget: string | undefined;
 }
 
-/** The leg's own decline for an answer admission declined. */
+/** Each leg's decline code for each reason admission declines an answer. */
+const ADMISSION_DECLINE_CODES = {
+   served: {
+      as_of_build_access: "served_copy_as_of_build_access",
+      row_scope_inexact: "served_copy_row_scope_inexact",
+      row_scope_comparison: "served_copy_row_scope_comparison",
+      query_filter_comparison: "served_copy_filter_comparison",
+      result_order_comparison: "served_copy_result_order_comparison",
+   },
+   rollup: {
+      as_of_build_access: "rollup_as_of_build_access",
+      row_scope_inexact: "rollup_row_scope_inexact",
+      row_scope_comparison: "rollup_row_scope_comparison",
+      query_filter_comparison: "rollup_filter_comparison",
+      result_order_comparison: "rollup_result_order_comparison",
+   },
+   view: {
+      as_of_build_access: "view_as_of_build_access",
+      row_scope_inexact: "view_row_scope_inexact",
+      row_scope_comparison: "view_row_scope_comparison",
+      query_filter_comparison: "view_filter_comparison",
+      result_order_comparison: "view_result_order_comparison",
+   },
+   query: {
+      as_of_build_access: "query_as_of_build_access",
+      row_scope_inexact: "query_row_scope_inexact",
+      row_scope_comparison: "query_row_scope_comparison",
+      query_filter_comparison: "query_filter_comparison",
+      result_order_comparison: "query_result_order_comparison",
+   },
+} as const satisfies Record<
+   LegKind,
+   Record<Exclude<AdmissionDecline, "row_level_gate">, LegDecline["code"]>
+>;
+
+/**
+ * What the caller is told for each reason admission declines an answer:
+ * fixed text in the caller's terms, never a column, connection, table or
+ * field name. The verdict's own detail, which can quote the probes' reads
+ * (a stored column and its collation, a connection, a field path), is
+ * internal and goes to the logs only.
+ */
+const ADMISSION_CALLER_DETAIL = {
+   as_of_build_access:
+      "the query carries a gate or reads a given, and reads a table stored as of its build",
+   row_scope_inexact:
+      "the query's source scopes its rows by a column a stored table does not hold exactly",
+   row_scope_comparison:
+      "the query's source scopes its rows by a column a stored table does not compare as its source does",
+   query_filter_comparison:
+      "the query filters on a column a stored table does not compare as its source does",
+   result_order_comparison:
+      "the result orders or groups by a string a stored table does not compare as its source does",
+} as const satisfies Record<
+   Exclude<AdmissionDecline, "row_level_gate">,
+   string
+>;
+
+/**
+ * The leg's own decline for an answer admission declined, by why: the
+ * served copy and a rollup name the tables it declined for.
+ */
 function legDecline(
    leg: LegKind,
+   reason: Exclude<AdmissionDecline, "row_level_gate">,
    message: string,
    tableIds: string[],
 ): LegDecline {
+   const code = ADMISSION_DECLINE_CODES[leg][reason];
+   const detail = ADMISSION_CALLER_DETAIL[reason];
    switch (leg) {
       case "served":
-         return new LegDecline("served_copy_not_served", message, { tableIds });
+         return new LegDecline(code, detail, { message, tableIds });
       case "rollup":
-         return new LegDecline("rollup_row_level_gate", message, {
+         return new LegDecline(code, detail, {
+            message,
             shapeCheck: true,
             tableIds,
          });
       case "view":
-         return new LegDecline("view_missing_field", message);
       case "query":
-         return new LegDecline("query_missing_field", message);
+         return new LegDecline(code, detail, { message });
    }
 }
 

@@ -144,7 +144,7 @@ export interface ReadFacts {
 }
 
 /** Why a read is declined. */
-type AdmissionDecline =
+export type AdmissionDecline =
    /** An access decision reads a table stored as of its build. */
    | "as_of_build_access"
    /** Past an entry-point gate, the answer does not keep the gates. */

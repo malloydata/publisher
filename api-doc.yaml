@@ -9639,6 +9639,7 @@ components:
         - TIME_ZONE
         - CROSS_CONNECTION
         - COUNT_SEMANTICS
+        - COMPARISON_SEMANTICS
         - STALE
         - READ_FAILED
       description: >-
@@ -9656,18 +9657,31 @@ components:
         than live, or the source's ungated `where:` reads a column the table
         does not hold exactly or does not compare as its source does (a
         zoned timestamp, or a collation: on Postgres a database table's
-        stored collation that differs from its source's or cannot be read).
-        A database table is `NOT_SERVED` this way only for that last case,
-        with a `detail` and no `code`. A query that itself names a column a
-        stored table leaves out is `MISSING_FIELD`, and a gate the table
-        cannot keep is `ROW_LEVEL_GATE`; `OPTED_OUT`, the queried source opts out of its tables with
+        stored collation that differs from its source's or cannot be read),
+        the caller's own filters or the result's string ordering or grouping
+        compare a string the table does not compare as its source does, or
+        an access decision (a gate, or a given) would read a table stored as
+        of its build. A database table is `NOT_SERVED` this way only for
+        those last cases, with a `detail` and no `code`. A query that itself
+        names a column a stored table leaves out is `MISSING_FIELD`, and a
+        gate the table cannot keep is `ROW_LEVEL_GATE`; `OPTED_OUT`, the queried source opts out of its tables with
         `#@ -persist`; `MISSING_FIELD`, the query reads a field the table
         lacks (or otherwise does not compile against it); `SHAPE_MISMATCH`,
         the query is not the shape the stored result answers: it is not a
         call of the persisted view or query, it refines the call, or its text
         names beside the call a name the stored result's variant takes over;
         `ROW_LEVEL_GATE`, answering from it would bypass a row-level gate on
-        the queried source; `GRAIN_TOO_COARSE`, a rollup's grain does not
+        the queried source, or, from a rollup, persisted view or persisted
+        query, the source's ungated `where:` reads a column the table does
+        not hold exactly or does not compare as its source does, or an
+        access decision (a gate, or a given) would read a table stored as of
+        its build; `COMPARISON_SEMANTICS`, from a rollup, persisted view or
+        persisted query, the caller's own filters, or the string the result
+        orders or groups by, compare a string the table does not compare as
+        the source does (a collation, or a zoned timestamp), or could not be
+        read to tell (releases through 0.18.7 said `ROW_LEVEL_GATE` for
+        these on a rollup or past a gate, and `MISSING_FIELD` on a persisted
+        view or query); `GRAIN_TOO_COARSE`, a rollup's grain does not
         cover the query's groups or filters; `TIME_ZONE`, it was built in
         another time zone than the query's; `CROSS_CONNECTION`, the query
         needs a join the table's connection cannot reach; `COUNT_SEMANTICS`,
