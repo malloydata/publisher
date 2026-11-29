@@ -906,41 +906,48 @@ source: tagged_join is orders_raw extend {
    },
 );
 
-describe("a v1 #@ preaggregate base with an array column", () => {
-   it("refuses its rollups alone, naming the array as a fan-out join, and the package loads", async () => {
+describe("a #@ preaggregate base with an array column", () => {
+   // Each load is its own temp package, whose path moves the address: the
+   // two spellings are compared by the rollups they plan and refuse.
+   it("plans its rollups as #(rollup) does: the measure reads no array, so nothing is refused, and the package loads", async () => {
       const restore = installSettings({
          env: { PERSIST_STORAGE_MODE: "on" },
       }).restore;
       try {
          await freshLoadPool();
-         const loader = await loadFixture({
-            ...DATA_FILES,
-            "m.malloy": `${HEADER}
+         const planned = async (annotation: string) => {
+            const loader = await loadFixture({
+               ...DATA_FILES,
+               "m.malloy": `${HEADER}
 
 source: listed is duckdb.sql("""
   SELECT * FROM (VALUES ('a', 1.5, [1, 2]), ('b', 4.0, [])) AS t(g, amount, lst)
 """) extend {
-  #@ preaggregate grain="g"
+  ${annotation}
   measure: total is amount.sum()
 }
 `,
-         });
-         try {
-            const refused = (
-               loader.pkg.getPackageMetadata().warnings ?? []
-            ).filter(
-               (w) => (w as { code?: string }).code === "rollup-not-built",
-            );
-            expect(refused).toHaveLength(1);
-            expect(refused[0]?.message).toContain(
-               "joins `lst` with a fan-out join",
-            );
-            expect(
-               Object.values(loader.pkg.getBuildPlan()?.sources ?? {}),
-            ).toEqual([]);
-         } finally {
-            await loader.dispose();
-         }
+            });
+            try {
+               return {
+                  refused: (loader.pkg.getPackageMetadata().warnings ?? [])
+                     .filter(
+                        (w) =>
+                           (w as { code?: string }).code === "rollup-not-built",
+                     )
+                     .map((w) => w.message),
+                  sources: Object.values(
+                     loader.pkg.getBuildPlan()?.sources ?? {},
+                  ).map((s) => s.name),
+               };
+            } finally {
+               await loader.dispose();
+            }
+         };
+         const synonym = await planned('#@ preaggregate grain="g"');
+         expect(synonym.refused).toEqual([]);
+         expect(synonym.sources).toHaveLength(1);
+         expect(synonym).toEqual(await planned('#(rollup) grain=["g"]'));
       } finally {
          restore();
       }

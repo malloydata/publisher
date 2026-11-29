@@ -1935,6 +1935,7 @@ function notOwnGate(gate: {
 }): string {
    if (!gate.declaredHere) return "is inherited from a source it extends";
    if (gate.unkeepable.length > 0) {
+      // malloy-text: field names quoted in a refusal message, not generated Malloy
       return `is the source's own but reads ${gate.unkeepable.map((u) => (u.startsWith("(") ? u.slice(1, -1) : `\`${u}\``)).join(", ")}, through a join or otherwise than as one of its own dimensions`;
    }
    if (gate.selfContained) {
