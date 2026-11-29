@@ -39,6 +39,12 @@ interface ScheduleState {
 }
 
 /**
+ * Most packages one tick fires, a stampede guard: a burst of due packages
+ * fires over several ticks, and a capped package fires on a later one.
+ */
+const MAX_FIRES_PER_TICK = 10;
+
+/**
  * Standalone materialization scheduler: fires a loaded package's
  * `materialization.schedule` cron so a publisher with no control plane can
  * rebuild on a cadence.
@@ -64,12 +70,6 @@ interface ScheduleState {
  * memory, re-anchored after a restart from the newest recorded `scheduler` fire
  * (see {@link arm}).
  */
-/**
- * Most packages one tick fires, a stampede guard: a burst of due packages
- * fires over several ticks, and a capped package fires on a later one.
- */
-const MAX_FIRES_PER_TICK = 10;
-
 export class MaterializationScheduler {
    private timer: ReturnType<typeof setInterval> | null = null;
    private readonly cron: CronEvaluator;
