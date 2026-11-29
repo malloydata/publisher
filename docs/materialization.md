@@ -5,20 +5,22 @@ SPDX-License-Identifier: MIT
 
 # Materialization (Malloy Persistence)
 
-Materialization pre-builds a Malloy source into a physical table so queries read the table instead of recomputing the source. In Publisher it is driven by **Malloy Persistence**: you annotate a source `#@ persist`, and Publisher builds it, records a manifest, and serves queries from the built table.
+Materialization pre-builds a Malloy source into a physical table so queries read the table instead of recomputing the source. You annotate a source `#(materialize)`, and Publisher builds it, records a manifest, and serves queries from the built table.
 
 This doc covers the open-source Publisher's materialization surface — how to declare it, the rules Publisher enforces, how to build on demand or on a schedule, the `malloy-pub` CLI, and how a self-hosted (standalone) deployment differs from a control-plane-driven (hosted) one.
 
-> **v1 and v2.** Most of this page documents v1, `#@ persist` on a source and `#@ preaggregate` on a measure, which every server reads. Materialization v2, `#(materialize)` on a source and `#(rollup)` on a measure, is always on. Write a new materialization as `#(materialize)` for a table in the source's own warehouse or `#(materialize) storage="…"` for a storage destination (`name=` is optional on either: it sets the start of the table's name, schema or dataset included, the whole name except under `scope: "version"`, and without it Publisher names the table), and a new rollup as `#(rollup) grain=[…]`. `#@ preaggregate` is deprecated in v2; `#@ persist` on a view and `#@ -persist` are not. [materialization-migration.md](materialization-migration.md) is the recipe for moving v1 annotations to v2, and [the served copy](#the-served-copy-materialization-v2) documents how v2 serves.
+> **How to write it.** Materialize a **source** with `#(materialize)`: no `storage=` builds the table in the source's own warehouse, `storage="lake"` builds it in a storage destination, and `name=` is optional on either (it sets the start of the table's name, schema or dataset included, the whole name except under `scope: "version"`; without it Publisher names the table). Roll a **measure** up with `#(rollup) grain=[…]` ([preaggregation.md](preaggregation.md)). `#@ persist` is only for a **view** ([persisted views](#persisted-views-materialization-v2)) or a **named query** ([persisted named queries](#persisted-named-queries-materialization-v2)), and `#@ -persist` opts a reader out. Both are always read: there is no server switch. [The served copy](#the-served-copy-materialization-v2) documents how a materialized source is served.
+>
+> **Legacy (v1).** `#@ persist` on a source, and the deprecated `#@ preaggregate` on a measure, still load and serve for existing packages; do not write new ones. Where this page states a rule for a v1 source, it says so. [materialization-migration.md](materialization-migration.md) is the recipe for moving them to `#(materialize)` and `#(rollup)`. A source that only inherits `#@ persist` from the source it extends has no table of its own; `#(materialize)` on it gives it one, built over that source's stored table ([the served copy](#the-served-copy-materialization-v2)).
 
 ## Declare what to persist
 
-Annotate a source with `#@ persist`. The model needs no `##! experimental.persistence`: Publisher plans `#@ persist` sources itself, and a file that already carries the flag is read the same way.
+Annotate a source with `#(materialize)`. No `##!` flag is needed:
 
 ```malloy
 source: raw_orders is duckdb.table('data/orders.csv')
 
-#@ persist name="order_summary"
+#(materialize) name="order_summary"
 source: order_summary is raw_orders -> {
   group_by: category
   aggregate:
@@ -27,25 +29,25 @@ source: order_summary is raw_orders -> {
 }
 ```
 
-A misspelled `#@ persist` fails the publish and the load: `#@persist` (no space), `# persist` or `#(persist)` (another route), and `#@ persits` (a misspelled directive) each fail with code `materialization-near-miss`, naming the spelling it meant, as a misspelled `#(materialize)` or `#(rollup)` (`#(materialise)`, `#(Materialize)`) does. A near miss of a route that is not a materialization (`#(clasification)`) stays an `annotation-near-miss` warning. See [packages.md](packages.md#annotations-that-do-nothing) and [Fails the load, or refused alone](#fails-the-load-or-refused-alone).
+A misspelled route fails the publish and the load with code `materialization-near-miss`, naming the spelling it meant: `#(materialise)` or `#(Materialize)` for `#(materialize)`, a misspelled `#(rollup)`, and, for `#@ persist`, `#@persist` (no space), `# persist` or `#(persist)` (another route), and `#@ persits` (a misspelled directive). A near miss of a route that is not a materialization (`#(clasification)`) stays an `annotation-near-miss` warning. See [packages.md](packages.md#annotations-that-do-nothing) and [Fails the load, or refused alone](#fails-the-load-or-refused-alone).
 
-`name=` is the physical table Publisher writes. Persist the sources that are expensive to compute and reused by many queries; leave cheap or rarely-read sources unpersisted. The [materialization tuning guide](../skills/malloy-materialization/reference/tuning.md) helps decide.
+`name=` is the physical table Publisher writes. Materialize the sources that are expensive to compute and reused by many queries; leave cheap or rarely-read sources live. The source need not be query-shaped: a plain `extend` over a table is stored as written, `where:` applied, as a query-shaped source (`raw -> { … }`) is. The [materialization tuning guide](../skills/malloy-materialization/reference/tuning.md) helps decide.
 
 `name=` may also name the container the table goes in — `name="analytics.order_summary"` writes `order_summary` into the `analytics` schema/dataset rather than the connection's default one. The container must already exist; Publisher does not create it. On BigQuery a dataset is required, since a table cannot live outside one.
 
 A database table's container is checked when the package is planned, once per connection and container: a BigQuery dataset in the project the `name=` names (`name="proj.analytics.t"`), else the connection's billing project, where the build's unqualified `CREATE TABLE` lands (not its default project, when the two differ), and in the connection's location when it declares one; a Postgres, Snowflake or DuckDB schema. A table whose container does not exist, or whose BigQuery dataset is in another location than the connection's, is refused, with reason `container_not_found` in `refusedSources` and a `*-not-built` warning naming the container (and both locations, for a mismatch), and answers live: create the container, or change `name=`. It is planned once a reload, or a connection change's plan refresh, finds the container. A read that fails (a permission, the network, its 15-second timeout) refuses nothing; the build checks again before it writes anything, and stops there with a `container_not_found` error, not retryable, rather than failing on the warehouse's own "not found". Other dialects are not checked. A `storage=` table is not checked this way: its destination's `destinationSchema` is checked when it builds.
 
-The name is a plain identifier path: dot-separated segments of letters, digits, `_` and `-`. Publisher quotes each segment for the target warehouse itself, so case is preserved (`name="OrdersDaily"` creates `OrdersDaily`) and a reserved word works (`name="order"`). Don't quote inside the value: a name holding quotes, spaces, backticks or semicolons, such as `name="\"Orders Daily\""`, fails the publish and the load (`persist-invalid`, or `materialize-invalid` on `#(materialize)`), because the name is written into the build's DDL.
+The name is a plain identifier path: dot-separated segments of letters, digits, `_` and `-`. Publisher quotes each segment for the target warehouse itself, so case is preserved (`name="OrdersDaily"` creates `OrdersDaily`) and a reserved word works (`name="order"`). Don't quote inside the value: a name holding quotes, spaces, backticks or semicolons, such as `name="\"Orders Daily\""`, fails the publish and the load (`materialize-invalid`, or `persist-invalid` on a `#@ persist` line), because the name is written into the build's DDL.
 
-Each source needs a table of its own. When two different sources' `name=` puts them on one table in one destination (two models each persisting a source at `name="summary"`, say), each build overwrites the other's, so the author's collision fails the publish and the load, code `materialization-table-collision`, naming the sources, until each has a `name=` of its own. That holds on every route: `#@ persist`, `#(materialize)`, persisted views and persisted queries. A source with no `name=` cannot collide this way: it takes a readable name that hashes its model and its name ([Whose table it is](#whose-table-it-is)), so two models each persisting a source named `summary` build two tables. In a published version of a `scope: "version"` package a `name=` only starts the readable name, so it cannot collide either; in an unversioned package a `name=` is written as given whatever the scope, so two equal ones collide. Two names are compared by their table segment: they collide when the containers of the shorter end the longer's, since a name written with fewer containers lands in the connection's default schema or dataset, which the load cannot see (`name="main.t"` and `name="t"` are one table on DuckDB, `proj.ds.t` and `ds.t` on BigQuery). So `name="t"` beside `name="other.t"` fails the load even when the default schema is not `other`: a deliberate false positive, since a missed collision would serve one source the other's rows. Write both names with their container to keep them apart. A collision between a `#@ persist` and a `#(materialize)` names both. There is no opt-out: `PERSIST_COLLISION_ENFORCE` was removed, and a server that still sets it warns at startup that it is ignored. The same source reached from two models shares its table legitimately, since its content address is the same: only different sources on one table collide. A clash of names Publisher generates itself (a persisted view's or query's generated build source, a rollup's generated name across models, or a readable-name clash found at run time) is not the author's mistake, and stays a refusal of the source alone.
+Each source needs a table of its own. When two different sources' `name=` puts them on one table in one destination (two models each materializing a source at `name="summary"`, say), each build overwrites the other's, so the author's collision fails the publish and the load, code `materialization-table-collision`, naming the sources, until each has a `name=` of its own. That holds on every route: `#(materialize)`, persisted views and persisted queries (and v1 `#@ persist` sources). A source with no `name=` cannot collide this way: it takes a readable name that hashes its model and its name ([Whose table it is](#whose-table-it-is)), so two models each materializing a source named `summary` build two tables. In a published version of a `scope: "version"` package a `name=` only starts the readable name, so it cannot collide either; in an unversioned package a `name=` is written as given whatever the scope, so two equal ones collide. Two names are compared by their table segment: they collide when the containers of the shorter end the longer's, since a name written with fewer containers lands in the connection's default schema or dataset, which the load cannot see (`name="main.t"` and `name="t"` are one table on DuckDB, `proj.ds.t` and `ds.t` on BigQuery). So `name="t"` beside `name="other.t"` fails the load even when the default schema is not `other`: a deliberate false positive, since a missed collision would serve one source the other's rows. Write both names with their container to keep them apart. A collision between a v1 `#@ persist` source and a `#(materialize)` names both. There is no opt-out: `PERSIST_COLLISION_ENFORCE` was removed, and a server that still sets it warns at startup that it is ignored. The same source reached from two models shares its table legitimately, since its content address is the same: only different sources on one table collide. A clash of names Publisher generates itself (a persisted view's or query's generated build source, a rollup's generated name across models, or a readable-name clash found at run time) is not the author's mistake, and stays a refusal of the source alone.
 
 ### Whose table it is
 
 Packages, and environments, can share a connection or a storage destination, so Publisher's own builds (auto-run) never name a table after the source alone:
 
-- **Without `name=`** (a `#@ persist` or `#(materialize)` source with none, a persisted view, or a rollup), the table takes a readable name: `<package>__<file>__<source>__p<8 hex>`, for example `ecommerce__orders__order_summary__pda155503` (in environment `prod`). See [Readable table names](#readable-table-names). Two packages that each persist a source called `order_summary` on one schema build two tables, and each serves its own rows.
-- **With `name=`** (on `#@ persist` or `#(materialize)`), the table is called exactly that, since the author chose it and a reader outside Malloy may rely on it. So before every build Publisher checks who holds the name, and marks the table it builds with a comment, `malloy-publisher:table owner=<environment>/<package>` (URI-encoded). A name that is free, or held by a table marked as this package's, is built. A table with no mark is built only when this package's own committed runs say they wrote it there (a table from before the mark existed), and is then marked. Anything else (a table another package marked, any view, including a `name=` view an earlier release made ([leftover `name=` views](#the-name-view-materialization-v2)), a table Publisher did not make, or a table with no mark this package's records do not name) refuses that source before anything is written, and it answers live: the run's `failures` names the holder, coded `table-owned-elsewhere`. A holder that cannot be read (the probe fails, or the dialect cannot be asked) refuses it too, coded `table-ownership-unverified`, since building would overwrite whatever is there. The package's older entries for a refused table are retired at once, so it never goes on serving rows another package wrote, and a retired entry never again counts as this package's record of the table (for the unmarked-table rule above). Give one of the sources another `name=`, or drop the other table if nothing needs it.
-- **A `name=` that ends the way Publisher's own names do** (`__p` and 8 hex digits, or `__v<version>_` and 8 hex digits, the shape before readable names) fails the publish and the load, on every route (`persist-invalid`, `materialize-invalid`, `persist-view-invalid`, `persist-query-invalid`): it could be another package's default-named table, which carries no mark and which that package builds without a check. The build-time check stays behind it, and refuses such a name coded `table-owned-elsewhere` should one reach a build.
+- **Without `name=`** (a `#(materialize)` source with none, a persisted view or query, a rollup, or a v1 `#@ persist` source), the table takes a readable name: `<package>__<file>__<source>__p<8 hex>`, for example `ecommerce__orders__order_summary__pda155503` (in environment `prod`). See [Readable table names](#readable-table-names). Two packages that each materialize a source called `order_summary` on one schema build two tables, and each serves its own rows.
+- **With `name=`** (on `#(materialize)`, or a v1 `#@ persist` source), the table is called exactly that, since the author chose it and a reader outside Malloy may rely on it. So before every build Publisher checks who holds the name, and marks the table it builds with a comment, `malloy-publisher:table owner=<environment>/<package>` (URI-encoded). A name that is free, or held by a table marked as this package's, is built. A table with no mark is built only when this package's own committed runs say they wrote it there (a table from before the mark existed), and is then marked. Anything else (a table another package marked, any view, including a `name=` view an earlier release made ([leftover `name=` views](#the-name-view-materialization-v2)), a table Publisher did not make, or a table with no mark this package's records do not name) refuses that source before anything is written, and it answers live: the run's `failures` names the holder, coded `table-owned-elsewhere`. A holder that cannot be read (the probe fails, or the dialect cannot be asked) refuses it too, coded `table-ownership-unverified`, since building would overwrite whatever is there. The package's older entries for a refused table are retired at once, so it never goes on serving rows another package wrote, and a retired entry never again counts as this package's record of the table (for the unmarked-table rule above). Give one of the sources another `name=`, or drop the other table if nothing needs it.
+- **A `name=` that ends the way Publisher's own names do** (`__p` and 8 hex digits, or `__v<version>_` and 8 hex digits, the shape before readable names) fails the publish and the load, on every route (`materialize-invalid`, `persist-view-invalid`, `persist-query-invalid`, and `persist-invalid` on a v1 source): it could be another package's default-named table, which carries no mark and which that package builds without a check. The build-time check stays behind it, and refuses such a name coded `table-owned-elsewhere` should one reach a build.
 - **Two builds of one `name=` at once** on one server are taken in turn, from the check until the mark is written, so the second sees the first one's mark and is refused rather than both building the table.
 - **Reuse** (skip-if-unchanged) of a table at a `name=` holds only while the table is still marked as this package's; otherwise the source is rebuilt, and checked as above.
 - **A reclaim** (an archived or deleted version's tables, a table a rename replaced) skips a table another package has marked since the run built it: it is that package's now. It is retired, not reported as owed. It also skips any table whose table segment another committed run of the package names, in any place or container: after a `storage=` move that kept the name, that run's table may be this very one (two names for one DuckLake), so it is kept and logged `may_be_served` (see [the rename rule](#the-rename-rule)).
@@ -73,8 +75,8 @@ Each part is lowercased, and every character outside `a`–`z` and `0`–`9` bec
 - **A `name=` sets the start of the name.** In an unversioned or `scope: "package"` package, where a table can sit at a stable name, a `name=` is the table's exact name, schema included, with nothing appended. Under `scope: "version"` it replaces `<package>__<file>__<source>`, and its schema or dataset is the container: `name="analytics.summary_t"` builds `analytics.summary_t__v1_2_0__p<8 hex>`, and `name="summary_t"` builds `summary_t__v1_2_0__p<8 hex>`. The `name=` part is written as you wrote it, lowercased (`name="Summary_T"` builds `summary_t__…`), and cut from its end if the whole does not fit; the version and hash are never cut. Lowercasing is the only change: a `name=` whose table part the name would otherwise rewrite (a space, punctuation such as `-`, a leading digit, or `__`) fails the publish and the load of that version with its route's code (`persist-invalid`, `materialize-invalid`, `persist-view-invalid` or `persist-query-invalid`), as a rollup's `name=` does in any package. Use letters, digits and single underscores, starting with a letter. In an unversioned or `scope: "package"` package the `name=` is the table's exact name and is not checked this way.
 - **Two models with the same base name** (`us/orders.malloy` and `eu/orders.malloy`) give names that differ only in the hash. Nothing collides, but a person browsing the schema cannot tell them apart; rename one file (`us_orders.malloy`) if that matters.
 - **A table several sources share** (one content address) is named after the source with the smallest model path, then the smallest name.
-- **A different `name=` is a different table.** Two sources that compile to the same build SQL (they differ only in gates applied at read, such as `#(authorize)`) share one table only when they name the same one: the same `name=`, no `name=` at all, or the same source reached from two models. Two `name=`s that name different tables build two tables, each under its own name, and each source is bound to its own; a source with no `name=` beside one that has one keeps its own readable table. Two `storage=` sources of one build, each with its own `#@ persist` declaration, that store different columns (one keeps a column `private:`, the other drops it with `except:`) are kept apart the same way, so a column such a source drops is never at rest in its table; an extension that inherits its base's declaration is served from its base's table, which holds what the base stores. When two such sources also share one `name=`, they are two definitions writing one table, an author [collision](#whose-table-it-is): the package does not load until each has a distinct `name=`. Which table a source gets never depends on build order. Adding or removing a same-SQL source with a `name=` rebuilds once every source of that build with a `name=` of its own and every `storage=` source of it whose stored columns are told apart (an incremental one seeds in full), since each one's table moves to, or back from, an address of its own. Two `name=`s are one table when they meet as the collision check reads them: case folded where the destination folds it (`Orders` and `orders` on DuckDB), and a name with fewer containers meeting one that ends the same way (`main.t` and `t`), so such names share one table; names in different schemas or datasets (`s1.t` and `s2.t`), or quoted names differing in case where the warehouse keeps case (`"T"` and `"t"` on Postgres), get a table each. A bare name that may be either of two such tables (`t` beside `s1.t` and `s2.t`) shares with neither: it is an author collision, so the package does not load.
-- **Two sources whose names would be one table** fail the load, as any author's [collision](#whose-table-it-is) does: neither is served from it. A run never builds the second over the first: should two names still meet (two sources of one model that share a name, such as a `#@ persist` source named like a persisted view's generated build source beside it, or a hash collision), the second source is not built, is answered live, and is listed in the run's `metadata.refusedSources` with reason `table_name_collision`.
+- **A different `name=` is a different table.** Two sources that compile to the same build SQL (they differ only in gates applied at read, such as `#(authorize)`) share one table only when they name the same one: the same `name=`, no `name=` at all, or the same source reached from two models. Two `name=`s that name different tables build two tables, each under its own name, and each source is bound to its own; a source with no `name=` beside one that has one keeps its own readable table. Two `storage=` sources of one build, each with its own declaration, that store different columns (one keeps a column `private:`, the other drops it with `except:`) are kept apart the same way, so a column such a source drops is never at rest in its table; an extension that inherits its base's declaration is served from its base's table, which holds what the base stores. When two such sources also share one `name=`, they are two definitions writing one table, an author [collision](#whose-table-it-is): the package does not load until each has a distinct `name=`. Which table a source gets never depends on build order. Adding or removing a same-SQL source with a `name=` rebuilds once every source of that build with a `name=` of its own and every `storage=` source of it whose stored columns are told apart (an incremental one seeds in full), since each one's table moves to, or back from, an address of its own. Two `name=`s are one table when they meet as the collision check reads them: case folded where the destination folds it (`Orders` and `orders` on DuckDB), and a name with fewer containers meeting one that ends the same way (`main.t` and `t`), so such names share one table; names in different schemas or datasets (`s1.t` and `s2.t`), or quoted names differing in case where the warehouse keeps case (`"T"` and `"t"` on Postgres), get a table each. A bare name that may be either of two such tables (`t` beside `s1.t` and `s2.t`) shares with neither: it is an author collision, so the package does not load.
+- **Two sources whose names would be one table** fail the load, as any author's [collision](#whose-table-it-is) does: neither is served from it. A run never builds the second over the first: should two names still meet (two sources of one model that share a name, such as a materialized source named like a persisted view's generated build source beside it, or a hash collision), the second source is not built, is answered live, and is listed in the run's `metadata.refusedSources` with reason `table_name_collision`.
 
 **What renames a table.** A table keeps the readable name it was first built under while its source keeps its content address and its place: moving or renaming the model file, renaming a source whose SQL is unchanged, or another source coming to share the table does not rename it, unless another source of the run now takes that name itself (a source renamed beside a new source of its old name), in which case the renamed one moves to its own readable name. A new name comes with a change of the name's container (a `storage=` destination, a rollup's `name=` container, a `name=`'s schema), of a `name=` under `scope: "version"`, or of the source's content address together with any of those or with its file or source name. What happens to the table at the old name is [the rename rule](#the-rename-rule) below. `<file>` is the model that declares the source, wherever it is imported.
 
@@ -106,23 +108,23 @@ A table that is not dropped is logged with the check that kept it (`Keeping a ta
 
 ### Where a table is built: `storage=`
 
-Every annotation that asks for a table reads its place the same way: `#@ persist`, `#@ persist` on a view, `#@ preaggregate`, `#(materialize)` and `#(rollup)`.
+Every annotation that asks for a table reads its place the same way: `#(materialize)`, `#(rollup)`, and `#@ persist` on a view or a named query (and the v1 source annotations).
 
-- `storage="lake"` builds the table in that storage destination. On a `#@` line it may be written beside the route's key (`#@ persist storage="lake"`) or inside it (`#@ persist { storage="lake" }`); both mean the same, and `name=` is read the same two ways. When both are written, the one inside the key wins, even when it names nothing: `#@ persist { storage=["x"] } storage="lake"` fails the load, and is never built in `lake`.
+- `storage="lake"` builds the table in that storage destination. It may be written beside the route's key (`#(materialize) storage="lake"`, or `#@ persist storage="lake"` on a view) or inside it (`#@ persist { storage="lake" }`); both mean the same, and `name=` is read the same two ways. When both are written, the one inside the key wins, even when it names nothing: `#@ persist { storage=["x"] } storage="lake"` fails the load, and is never built in `lake`.
 - No `storage=` builds the table in the source's own warehouse, unless a host's build instructions name a storage destination for it (a control plane may choose one for a database-origin source). A table a host built in a storage destination is served from there exactly as a `storage=` table is, a rollup, persisted view and persisted query included: the table's binding, not the annotation, decides where it is read, and a gated source's rollup in a destination is held to the `storage=` rules.
 - A `storage=` that names nothing fails the publish and the load: one that is empty or only whitespace (`storage=""`), or that is not text at all (a list, `storage=["lake"]`, or a block, `storage { … }`). So does an `@env.` reference in it. The code is the route's own: `persist-invalid`, `materialize-invalid`, `rollup-invalid`, `persist-view-invalid` or `persist-query-invalid`. The build plan's `refusedSources` reasons `empty_storage` and `env_reference` remain in the API but are no longer produced.
 - Any other value is a destination name, trimmed and looked up exactly as written. A name no storage destination is configured under is not built; the package warns that the source is answered live (`destination_missing`), and the rest of the package is unaffected.
 
-**What a `storage=` table holds, hidden columns included.** A `#@ persist storage=` table stores every column its source declares, the ones the source hides with `private:` or `internal:` included, as a database table and a `#(materialize)` table do. A renamed column is stored under the name the source's query gives it; a column the source's own `extend` drops with `except:` is not stored, unless another source with identical SQL shares the table and stores it (the two share one content address; a fix that keeps such a column out is coming separately). The [served copy](#the-served-copy-materialization-v2) reads the table under the source's own text, so it hides those columns again exactly as the source does: a caller can no more select, group by or filter on a hidden column read from the table than live, and is refused in live's words (`'home_region' is internal`, `'west_rows' is private`), while a measure or dimension of yours that reads one (`measure: west_n is count() { where: home_region = 'west' }`) is answered from the table. **Hidden columns are stored, never exposed through Publisher, and readable by anyone with direct access to the destination.** Grant access to a storage destination as you would to the warehouse its sources read; to keep a value out of the destination altogether, leave it out of the source's query rather than hiding it (`except:` keeps it out too, with the caveat above). `#(carries)` holds what a caller can reach, not what a table stores, so a hidden column of a class the source's list leaves out may be stored, and a public field that reads it refuses the package load on every tier alike ([classification](classification.md#carries-the-classes-an-entry-point-may-expose)).
+**What a `storage=` table holds, hidden columns included.** A `storage=` table stores every column its source declares, the ones the source hides with `private:` or `internal:` included, as a database table does. A renamed column is stored under the name the source gives it; a column the source's own `extend` drops with `except:` is not stored, unless another source with identical SQL shares the table and stores it (the two share one content address; a fix that keeps such a column out is coming separately). The [served copy](#the-served-copy-materialization-v2) reads the table under the source's own text, so it hides those columns again exactly as the source does: a caller can no more select, group by or filter on a hidden column read from the table than live, and is refused in live's words (`'home_region' is internal`, `'west_rows' is private`), while a measure or dimension of yours that reads one (`measure: west_n is count() { where: home_region = 'west' }`) is answered from the table. **Hidden columns are stored, never exposed through Publisher, and readable by anyone with direct access to the destination.** Grant access to a storage destination as you would to the warehouse its sources read; to keep a value out of the destination altogether, leave it out of the source's query rather than hiding it (`except:` keeps it out too, with the caveat above). `#(carries)` holds what a caller can reach, not what a table stores, so a hidden column of a class the source's list leaves out may be stored, and a public field that reads it refuses the package load on every tier alike ([classification](classification.md#carries-the-classes-an-entry-point-may-expose)).
 
 ### Opting a reader out: `#@ -persist`
 
-`#@ -persist` is Malloy core's own opt-out, and it is not deprecated: Publisher honours it for `#@ persist` and `#(materialize)` sources alike ([materialization-migration.md](materialization-migration.md#persist-opt-out)).
+`#@ -persist` is Malloy core's own opt-out, and it is not deprecated: Publisher honours it for `#(materialize)` sources (and v1 `#@ persist` ones) ([materialization-migration.md](materialization-migration.md#persist-opt-out)).
 
-A source that `extend`s a persisted source reads the persisted table too — the extension adds computed fields on top of the stored rows rather than recomputing them. Annotate the extension with `#@ -persist` when you want it recomputed live instead:
+A source that `extend`s a materialized source, and declares no `#(materialize)` of its own, reads the stored table too — the extension adds computed fields on top of the stored rows rather than recomputing them. Annotate the extension with `#@ -persist` when you want it recomputed live instead:
 
 ```malloy
-#@ persist name="order_summary"
+#(materialize) name="order_summary"
 source: order_summary is raw_orders -> { … }
 
 // Reads the stored order_summary table, adds a field on top.
@@ -137,14 +139,14 @@ source: summary_fresh is order_summary extend {
 }
 ```
 
-Reach for it when a reader must not see stale rows, and remember what it costs: the opted-out source recomputes its whole upstream on every query, so it forgoes exactly the work persistence was there to save. It also keeps the extension from being materialized itself, which matters today because a plain extension of a persisted source is currently treated as a second build target for the same table.
+Reach for it when a reader must not see stale rows, and remember what it costs: the opted-out source recomputes its whole upstream on every query, so it forgoes exactly the work materialization was there to save. An extension that should have a table of its own declares its own `#(materialize)` instead ([extension tables](#the-served-copy-materialization-v2)).
 
 ### A query over a persisted source
 
-A source whose query reads a persisted source — the private-fact / public-wrapper idiom — is not a build target of its own, but it reads the stored table too:
+A source whose query reads a materialized source — the private-fact / public-wrapper idiom — is not a build target of its own, but it reads the stored table too:
 
 ```malloy
-#@ persist name="orders_fact" storage=lake
+#(materialize) name="orders_fact" storage="lake"
 source: _orders_fact is raw_orders -> { select: * } extend {
   where: org_id = $ORG_ID
 }
@@ -154,15 +156,15 @@ source: orders is _orders_fact -> { select: * }
 source: totals is _orders_fact -> { group_by: org_id; aggregate: n is count() }
 ```
 
-On a storage destination the wrapper is read by the served copy as written, over the re-rooted fact, when everything it reads is itself stored there. A wrapper whose query or joins reach a source that is not materialized there — a warehouse table, or a persisted source whose table is stale past its window — is served live instead.
+On a storage destination the wrapper is read by the served copy as written, over the re-rooted fact, when everything it reads is itself stored there. A wrapper whose query or joins reach a source that is not materialized there — a warehouse table, or a materialized source whose table is stale past its window — is served live instead.
 
 ### `#(access_filter)`-gated sources and materialization
 
 A source protected by a `#(access_filter)` gate — its own, or one carried from a joined or derived
-source — is admitted for a `#@ persist`, database or `storage=`, when the gate is _proven_ to be
+source — is admitted for a `#(materialize)` (and a v1 `#@ persist`), database or `storage=`, when the gate is _proven_ to be
 the entry point's own row filter (or an `#(authorize)` lock), and refused otherwise. Both tiers
 follow the same rule ([the served copy](#the-served-copy-materialization-v2), under gated sources). A
-`#@ preaggregate` rollup over it is built and read only under the conditions below.
+`#(rollup)` over it is built and read only under the conditions below.
 
 - **`storage=`** under the entry point's own proven gate is built and served from the destination
   through the served copy, which grafts and proves the gate on every read exactly as on live, as it
@@ -173,15 +175,15 @@ follow the same rule ([the served copy](#the-served-copy-materialization-v2), un
   given the build would substitute are refused at build time, as before (see
   [§ Tenant-scoped sources](#tenant-scoped-sources-where-a-given-may-sit) below and
   [persist-storage-tutorial.md § Eligibility refusals](persist-storage-tutorial.md#eligibility-refusals-refused-at-build-time)).
-- **A database `#@ persist` and givens.** Distinct from the gate question, and decided by WHERE the
-  given sits. A given the persisted query is built with — inside the `-> { … }`, or in a field the
+- **A database materialized source and givens.** Distinct from the gate question, and decided by WHERE the
+  given sits. A given the build reads — inside a query-shaped source's `-> { … }`, or in a field that
   query uses — is substituted at build time with its declaration default, so the artifact holds one
   caller's slice and every caller is served it; that shape is **refused**. A given applied when the
   source is READ — a `where:` in its extend block, or a dimension, measure or join declared there —
   never reaches the build and binds per caller over the materialized rows; that shape is admitted,
   and is the documented form (see [row-level-access.md](row-level-access.md)).
 
-- **A database `#@ persist`** is not served frozen with respect to the gate at all: persistence
+- **A database materialized source** is not served frozen with respect to the gate at all: persistence
   changes only where the rows are read FROM, never whether the entry point's own `#(access_filter)` is
   re-evaluated — the substitution swaps only the source's relation SQL, and the gate applies as the
   reading query's own `WHERE` on top of it, so filtered rows come back filtered. When the compiler can
@@ -189,7 +191,7 @@ follow the same rule ([the served copy](#the-served-copy-materialization-v2), un
   the source is eligible and serves correctly filtered from the materialized table. It is still
   refused when that cannot be proven — a gate reachable only through a join (join-only gate
   attribution is not traced), an inherited gate the compiler cannot attribute cleanly, or a gate that
-  does not classify as a row filter at all. Drop `#@ persist` from the source, or restructure it so the
+  does not classify as a row filter at all. Drop `#(materialize)` from the source, or restructure it so the
   condition is the entry point's own proven row-level gate.
 - **A rollup** (`#(rollup)`, or `#@ preaggregate` read as one) over a gated source is built, in
   the database or in a `storage=` destination, and answers a gated query per caller with live's
@@ -330,11 +332,10 @@ A refusal does not fail the run that meets it: the run's other sources still bui
 every source failed or was refused, and none was only held back behind a refused sibling, settles
 `FAILED`, with each source's reason in its manifest's `failures`. Every valid declaration that is not built, whatever its mechanism, is one record in the
 build plan's `refusedSources`, with a bounded `reason`, and one package warning (severity `warn`)
-carrying its message, under its mechanism's not-built code: `persist-not-built` for a `#@ persist`
-source, `materialize-not-built` for a `#(materialize)` source, `persist-view-not-built` for a
-persisted view and `persist-query-not-built` for a persisted query (`subject` the view or query),
-and `rollup-not-built` for a rollup (`subject` its base, or `<base>.<measure>` for one
-measure). Each warning carries the record's bounded `reason` as a field, so a client never reads
+carrying its message, under its mechanism's not-built code: `materialize-not-built` for a `#(materialize)` source,
+`persist-view-not-built` for a persisted view and `persist-query-not-built` for a persisted query
+(`subject` the view or query), `rollup-not-built` for a rollup (`subject` its base, or
+`<base>.<measure>` for one measure), and `persist-not-built` for a v1 `#@ persist` source. Each warning carries the record's bounded `reason` as a field, so a client never reads
 it from the message. A rollup's code was `preaggregate-not-built`, which 0.15.0 and 0.16 repeated
 beside each `rollup-not-built` warning; since 0.17.0 it is no longer produced. Nor is
 `persist-source-refused`, which 0.14.0 repeated beside `persist-not-built`.
@@ -356,22 +357,24 @@ Publisher does not parse is not detected: `now()` or `current_timestamp` written
 relation is treated as reading no clock, so it is built and carried forward like any other; write
 the window in Malloy (`now`, or a filter string) for it to be recognised.
 
-The persisted relation is what the build runs:
+A `#(materialize)` source follows its own rule, below. For a
+persisted view or named query (and a v1 `#@ persist` source), the persisted relation is what the
+build runs:
 
 - the persisted query: its `where:`, a field it computes, a filtered measure, any later stage;
 - a view the source runs (`source: r is orders -> recent`);
 - the `where:`, a dimension or a join of the source that query reads, when the query uses it,
   `select: *` included;
 - the query of a query-shaped source the persisted source is built from, at any depth, in its own
-  file or an imported one, an upstream `#@ persist` included;
+  file or an imported one, a materialized upstream included;
 - the query of a query-shaped source the persisted query reads through a join.
 
 A base field the query does not read does not count, and neither does anything in the persisted
 source's own extend block: a `where:`, dimension or measure there is not in the build and is applied
 at every read.
 
-**An ungated `#@ persist` source, persisted view or persisted named query that reads the current
-time is built and served as of its build**, like any stored table: its table holds the rows the
+**An ungated persisted view or persisted named query (or v1 `#@ persist` source) that reads the
+current time is built and served as of its build**, like any stored table: its table holds the rows the
 build saw, and every answer from it is as of that build, not of the query. So that it is never
 older than its last run, such a table is **rebuilt on every run**, scheduled or on demand, and never
 carried forward as unchanged. Its build plan entry says so (`sources[…].asOfBuild: true`): a host
@@ -385,17 +388,17 @@ or a chain of builds, can see instants up to the run's duration apart; `dataAsOf
 declares a freshness window, is the run's start, as for every other table.
 
 ```malloy
-// Answers as of each query: the window is applied at every read.
-#@ persist name="events"
-source: events is raw -> { select: * } extend { where: ts ~ f'last 7 days' }
+// Answers as of each query: a rolling window, stored and applied again at every read.
+#(materialize) name="events"
+source: events is raw extend { where: ts >= now - 7 days }
 
-// Answers as of its last build: the window is in the build (persist-reads-current-time).
+// Answers as of its last build: the window is in the persisted query (persist-reads-current-time).
 #@ persist name="events_as_of_build"
-source: events_as_of_build is raw -> { where: ts ~ f'last 7 days'; select: * }
+query: events_as_of_build is raw -> { where: ts ~ f'last 7 days'; select: * }
 ```
 
-**Still refused** (`current_time`, a `persist-not-built`, `persist-view-not-built` or
-`persist-query-not-built` warning, answered live), where a table as of its build is unsafe:
+**Still refused** (`current_time`, a `persist-view-not-built` or `persist-query-not-built` warning,
+or `persist-not-built` for a v1 source, answered live), where a table as of its build is unsafe:
 
 - **A gated source:** an `#(authorize)` or `#(access_filter)` gate anywhere beneath it, its own,
   inherited or joined (a persisted view over a gated source, and a persisted query that reaches a
@@ -420,7 +423,7 @@ source: events_as_of_build is raw -> { where: ts ~ f'last 7 days'; select: * }
   legacy `.malloynb` notebook cell never reads one.
 - **`refresh="incremental"`:** a delta reads only rows past its watermark, so a window over the
   clock would never drop the rows it has passed.
-- **A rollup:** a `#@ preaggregate` or `#(rollup)` rollup whose base, measure or grain reads the
+- **A rollup:** a `#(rollup)` whose base, measure or grain reads the
   current time is left unbuilt by the rollup's own rule (`rollup-not-built`, reason
   `current_time`), including a grain that reads it through a join to a query-shaped source whose
   query does.
@@ -432,17 +435,18 @@ So a [rolling window](#the-served-copy-materialization-v2) (one comparison of
 a stored timestamp with `now`, `where: ts >= now - 90 days`) is stored and re-applied at read, and
 answers as of each query; any other `where:` that reads the current time, a relative filter string
 included, and an `inline=` join whose rows read it, leave the source unbuilt (`materialize-not-built`,
-reason `current_time`), and it answers live. To get as-of-build semantics, use a v1 `#@ persist`
-over the same relation; to answer as of each query from a table, use the rolling-window form.
+reason `current_time`), and it answers live. To get as-of-build semantics, persist a named query
+over the same relation (`#@ persist` on a `query:`, as above); to answer as of each query from a
+table, use the rolling-window form.
 
 **To answer as of each query instead of as of the build:**
 
-- **The time column survives into the output:** move the window from the persisted query into the
-  source's own extend block, as above.
+- **The time column survives into the output:** move the window out of the persisted query and
+  onto a `#(materialize)` source's `where:` as a rolling window, as above.
 - **The window is the caller's choice:** read a `filter<timestamp>` given there instead
   (`where: ts ~ $WINDOW`, with `given: WINDOW :: filter<timestamp> is f'last 7 days'`): the table
   holds every row, and each caller's window is applied at read.
-- **The persisted query aggregates, so the time column does not survive:** persist a finer source
+- **The persisted query aggregates, so the time column does not survive:** materialize a finer source
   that keeps it (one row per day, `group_by: day is ts.day`), with no window in the build, and
   filter it at query time or in its extend block (`where: day ~ f'last 90 days'`).
 
@@ -455,10 +459,10 @@ caller's term is applied when they read it.
 Without this the options are one artifact per tenant, each with its own build, schedule and
 freshness, or no materialization at all. One shared artifact replaces both.
 
-That works because of how Malloy builds a persist source: the build SQL is the persisted relation
-**alone**. The source's own extend-block `where:` is not in it — it refines the relation when the
-relation is read. So the given was never frozen into the artifact, and the serve path re-applies the
-term with the value that caller supplied.
+That works because of how a materialized source is built: its **own** given-reading `where:` is left
+out of the build, and the served copy applies it again when the table is read. So the given was
+never frozen into the artifact, and the serve path re-applies the term with the value that caller
+supplied.
 
 What is refused is a given the **build substitutes**, because then the predicate is inside the frozen
 rows with one caller's value already in it and nothing downstream can undo it. The only value
@@ -472,41 +476,38 @@ That gives you a rule you can apply to a shape not listed below. **If changing a
 change the SQL the build runs, the predicate is in the artifact, and the source is refused. If it
 would not, the predicate is read-time and is re-applied per caller.**
 
-**Write the source as a query, not as a filtered table.** Both forms below persist a
-query — `raw -> { select: * }` — and then refine it. That is not stylistic: a source
-written as a plain extension of a table, `source: orders is raw extend { where: org_id =
-$ORG_ID }`, stays type `table`, and only a query-shaped source is treated as a build
-root. `#@ persist` on one is refused rather than ignored: the package loads with a
-warning naming the source, and a materialization run that covers it (a whole-package
-run, or one that names it) fails with an error naming it, so nothing is built until the
-annotation moves or goes. Reach for the `-> { select: * }` form first.
+**Write the term on the source you materialize.** A plain extension of a table carries it:
 
 ```malloy
 given:
   ORG_ID :: number is 1
 
-// Served per caller: the term is outside the persisted query.
-#@ persist name="orders" storage=lake
-source: orders is raw -> { select: * } extend {
+// Served per caller: the term is the materialized source's own `where:`.
+#(materialize) name="orders" storage="lake"
+source: orders is raw extend {
   where: org_id = $ORG_ID
 }
 
-// Refused: the persisted query reads the given, so `org_id = 1` is in the build SQL.
-#@ persist name="orders_baked" storage=lake
+// Refused: the source's query reads the given, so `org_id = 1` is in the build SQL.
+#(materialize) name="orders_baked" storage="lake"
 source: orders_baked is raw -> { where: org_id = $ORG_ID; select: * }
 ```
+
+(Legacy, v1: `#@ persist` treats only a query-shaped source as a build root, so a v1 source wrote
+`raw -> { select: * } extend { where: … }`; `#@ persist` on a plain extension of a table fails the
+load, `persist-not-materializable`.)
 
 The second form is refused as `reads_given`, and the refusal names the move that fixes
 it. It fires however the given reaches the query — including through the source the query reads, so
 `source: scoped is raw extend { where: org_id = $ORG_ID }` followed by
-`#@ persist source: r is scoped -> { … }` is refused too: the query reads `scoped`'s filter, so the
+`#(materialize) source: r is scoped -> { … }` is refused too: the query reads `scoped`'s filter, so the
 value is substituted just the same.
 
-A given-reading `where:` the persisted source inherits from a base (`source: scoped is raw extend
-{ where: org_id = $ORG_ID }` followed by `#@ persist source: r is scoped extend { … }`) is refused
-as `inherited_where_with_given`, on both tiers: only the persisted source's own declaration is
+A given-reading `where:` the materialized source inherits from a base (`source: scoped is raw extend
+{ where: org_id = $ORG_ID }` followed by `#(materialize) source: r is scoped extend { … }`) is refused
+as `inherited_where_with_given`, on both tiers: only the materialized source's own declaration is
 applied again over its table at read, so it is not built and is answered live, under the term.
-Move the `where:` onto the persisted source itself to serve it from a table.
+Move the `where:` onto the materialized source itself to serve it from a table.
 
 Two positions carry a given that is refused even though the build leaves them out: a declared
 `dimension:` or `measure:` that reads a given itself, and a join's `on:` condition. Neither is in
@@ -523,13 +524,13 @@ source scoped to the caller's org joins a grant table scoped to the caller's org
 dimension decides what the caller may see by null-checking the join.
 
 ```malloy
-#@ persist name="grants" storage=lake
-source: grants is raw_grants -> { select: * } extend {
+#(materialize) name="grants" storage="lake"
+source: grants is raw_grants extend {
   where: org_id = $ORG_ID and user_id = $USER_ID
 }
 
-#@ persist name="opps" storage=lake
-source: opps is raw_opps -> { select: * } extend {
+#(materialize) name="opps" storage="lake"
+source: opps is raw_opps extend {
   where: org_id = $ORG_ID
   join_one: g is grants on opp_id = g.opp_id
   dimension:
@@ -538,8 +539,7 @@ source: opps is raw_opps -> { select: * } extend {
 }
 ```
 
-Neither artifact is filtered by user: a persisted source's joins and dimensions are not in its
-build, and `grants` leaves its `where:` out like any other. At read, the served copy reads
+Neither artifact is filtered by user: a materialized source's joins are not in its build, and `grants` leaves its `where:` out like any other. At read, the served copy reads
 `grants` with its terms bound to the caller's values and the join against that binding,
 so `visible` is evaluated over exactly the grant rows the live query would join. The build plan
 reports the join under `joinedTerms`, beside the source's own `strippedTerms`, naming the joined
@@ -547,7 +547,7 @@ source whose binding the per-caller answer depends on. The rule is transitive: a
 itself joins a further given-scoped source is held to it one level down.
 
 It is refused as `reads_given`, its detail naming the joined source, when the joined
-source is not persisted, is persisted in the database (no `storage=`), would itself be refused, or is joined through an inline refinement
+source is not materialized, is materialized in the database (no `storage=`), would itself be refused, or is joined through an inline refinement
 (`join_one: g is grants extend { … }`), which compiles to an anonymous source nothing can bind.
 Declare the refinement on a named source and join that.
 
@@ -574,17 +574,17 @@ access decision, so the grant table's freshness is the revocation latency — an
   distributes ([Freshness](#freshness-a-window-and-a-fallback)).
 
 The same rule serves an entry point declared as a plain extension: `source: visible is opps extend
-{ join_one: … ; where: g.user_id = $USER_ID }` inherits `#@ persist`, builds nothing new (its build
-is `opps`'s relation), and is served from `opps`'s table with its own join and term re-applied.
+{ join_one: … ; where: g.user_id = $USER_ID }` declares no `#(materialize)` of its own, builds
+nothing new, and is served from `opps`'s table with its own join and term re-applied.
 
-A source that reaches a given-scoped source only through a join its persisted query never
+A source that reaches a given-scoped source only through a join its build never
 reads is admitted. That rests on the COMPILER: Malloy prunes an unread join out of the build
 SQL, so nothing given-derived reaches the artifact. It is a property of Malloy's pruning
 rather than of the gate, and worth knowing for anyone changing the compiler version.
 
 #### Joins between materialized sources
 
-A join is served from storage only when the joined source is **also** materialized. So persisting a
+A join is served from storage only when the joined source is **also** materialized. So materializing a
 caller-scoped dimension table is what makes a join to it servable at all: without it, a query using
 the join does not simply lose the join, it loses the tier and is answered live.
 
@@ -621,8 +621,8 @@ fails to compile), and this one still does while `PUBLISHER_PACKAGE_INLINE_FIELD
 #(secure)
 given: ORG_IDS :: number[]
 
-#@ persist name="orders" storage=lake
-source: orders is raw -> { select: * } extend {
+#(materialize) name="orders" storage="lake"
+source: orders is raw extend {
   where: org_id in $ORG_IDS
 }
 ```
@@ -639,13 +639,16 @@ were gated. Declare the attribute as a set and scope with `in`.
 
 ### `partition=` is not supported
 
-A stored table is written unpartitioned. `partition=` on `#@ persist` or `#(materialize)` is a
-retired key, and a package that carries it fails the publish and the load (`persist-retired-key`,
-`materialize-retired-key`) with a message that says to remove it. It once laid the table out as one
+A stored table is written unpartitioned. `partition=` on `#(materialize)` (or a v1 `#@ persist`) is a
+retired key, and a package that carries it fails the publish and the load (`materialize-retired-key`,
+or `persist-retired-key`) with a message that says to remove it. It once laid the table out as one
 directory per value; that was a layout and never isolation, since every stripped term is re-applied
 at read either way, so removing it costs scan time and changes no caller's answer.
 
 ### The freshness contract for a gated database table
+
+This section holds for a gated materialized source on the database tier. Its first two paragraphs
+are upgrade notes for v1 `#@ persist` sources (legacy).
 
 Admitting a proven row-level gate applies unconditionally. The refusal it relaxes never fired at
 _load_: it fires inside the build path (`deriveSelfInstructions` / `executeInstructedBuild`), so a
@@ -669,10 +672,10 @@ querying principal's attributes (givens, roles) are still evaluated live, on eve
 frozen table — only the column values the gate filters ON are frozen at build time. So a row whose
 access decision changes (say, it changes owner) keeps being served under the OLD decision to the
 principal who no longer should see it, until the next rebuild recomputes that column. This is a
-narrower staleness than an ordinary persisted source's (which goes stale on every column), but for a
+narrower staleness than an ordinary materialized source's (which goes stale on every column), but for a
 gated source it is a staleness that maps directly onto who can read what — treat it accordingly.
 
-Because row-data-dependent revocation is only as fresh as the artifact, a gated database persist
+Because row-data-dependent revocation is only as fresh as the artifact, a gated materialized
 source needs a declaration that says how long a stale access decision may be served. Two controls are
 on offer, and only one of them **bounds** that.
 
@@ -745,7 +748,7 @@ source: flights is flights_raw extend {
 
 A database build creates a table in the source warehouse, so it needs a connection that can. A
 connection whose static attributes report `canPersist: false` (SQL Server today: the connector is
-read-only) has a plain `#@ persist` refused at load with reason `connection_cannot_hold_table`; the source
+read-only) has a database `#(materialize)` (or v1 `#@ persist`) refused at load with reason `connection_cannot_hold_table`; the source
 serves live and the package's warnings carry the refusal. A `storage=` destination is a different
 question — it reads from the source and writes elsewhere — and the storage build can read only a
 source whose connection it can pass a query through to: Postgres, BigQuery or Snowflake, or a
@@ -758,7 +761,7 @@ does not hold them fails the build, so grant the build's role `ALTER SESSION` on
 upper case; a table stored with folded names before this is read by a case-insensitive match. A `storage=` source on any other connection, the
 package's own DuckDB sandbox (`duckdb.sql(...)`, `duckdb.table(...)`) and an environment DuckDB
 connection included, is refused at load with reason `storage_source_unsupported`, on every route
-(`#@ persist`, `#(materialize)`, a persisted view or query, and a `storage=` rollup over such a
+(`#(materialize)`, a persisted view or query, a v1 `#@ persist` source, and a `storage=` rollup over such a
 base): it is not built, its queries are answered live, the route's `*-not-built` warning names the
 connection, and a run builds the rest of the package. Drop `storage=` to build it in its own
 connection, or put the source on a warehouse connection. The decision is the connection's
@@ -821,8 +824,8 @@ example `amount_text::"double"`: a cast to a type Malloy already believes the fi
 
 The same warning, and the same `publisher_storage_column_type_mismatch_total{stage="serve"}`
 count, covers every `storage=` table, checked against the columns its build source declares: a
-`#@ persist` source's (above), a `#(materialize)` source's, a rollup's, and a persisted view's or
-named query's. Every reader takes the column the same way, and the warning says which applies: it
+`#(materialize)` source's (and a v1 `#@ persist` source's, above), a rollup's, and a persisted
+view's or named query's. Every reader takes the column the same way, and the warning says which applies: it
 is read through a faithful cast where one gives live's values, and is never read as its stored type
 otherwise. A `#(materialize)` source's served copy leaves the column out, so only a query that reads
 it is answered live (one whose own measure or view reads it answers live as a whole). A rollup
@@ -834,7 +837,7 @@ table (`MISSING_FIELD`), and the query is answered live. A rollup is named by it
 view or query by its build source.
 
 **A table altered outside a build.** A table in the source's own database (no `storage=`: a
-`#@ persist`, a `#(materialize)` or a rollup), and a `storage=` table in its destination, is read
+`#(materialize)`, a rollup, or a v1 `#@ persist`), and a `storage=` table in its destination, is read
 with the column types it holds when it is bound, not only those its build wrote. Each bind (after a
 run, a reload, a restart, or a rebind from the store) reads every bound table's columns, never per
 query: for a database table, one catalog query per schema or dataset
@@ -1005,8 +1008,8 @@ cannot tell which it has. A plain DuckDB table keeps every digit. So:
   past 38 digits fails that cast, and the build stores the 128-bit type instead.
 - A 128-bit integer column in a `storage=` table, or in a database table in a DuckLake catalog (on
   a `ducklake` connection, or one a DuckDB connection attached), is never read as exact or
-  re-aggregated, whatever its field's type or the source's dialect. A `#@ persist` or
-  `#(materialize)` table leaves the column out, so only a query that reads it is answered live
+  re-aggregated, whatever its field's type or the source's dialect. A `#(materialize)` table (or a
+  v1 `#@ persist` one) leaves the column out, so only a query that reads it is answered live
   (an inlined join holding one leaves its source live). A rollup, persisted view or persisted query
   whose table stores one answers live; the path report skips that table with `MISSING_FIELD` and
   names the stored column. The package reports each such column with
@@ -1066,7 +1069,7 @@ Every problem with a materialization annotation has one of two outcomes.
 **A mistake fails the load.** An annotation that is wrong as written, or code it covers that Publisher cannot plan, fails the package on every path that loads it: a publish or PATCH, a reload, a restart, a watch-mode save, and a load from a control plane's storage that never passes a publish. A publish answers 400; a load reports the package in `/status` `loadErrors`. A failed reload or watch-mode save keeps serving the model compiled before it, marked `stale: true`, as a compile error does. The message has one line per mistake, each ending with its code in brackets:
 
 ```
-model.malloy: #@ persist source "daily": `nmae=` is not a key `#@` reads, so it does nothing (did you mean `name=`?) [persist-unknown-key]
+model.malloy: … #(materialize) does not accept `nmae=`; it reads name, storage, … (did you mean `name=`?) [materialize-unknown-key]
 ```
 
 Fix the annotation each line names, then publish or reload. What fails the load:
@@ -1074,8 +1077,8 @@ Fix the annotation each line names, then publish or reload. What fails the load:
 - A `#@` line that does not parse (`persist-unparseable`), and a `#(materialize)` or `#(rollup)` line that does not parse (`materialize-unparseable`, `rollup-unparseable`).
 - A key the route does not read: every route's key set is closed (`persist-unknown-key`, `materialize-unknown-key`, `rollup-unknown-key`). A retired key, `partition=`, `sharing=` or `schedule=` (`persist-retired-key`, `materialize-retired-key`).
 - A value that is wrong as written (`persist-invalid`, `materialize-invalid`, `rollup-invalid`, `persist-view-invalid`, `persist-query-invalid`): an empty or non-text `storage=`, an `@env.` reference, an unsafe `name=` or one that ends the way Publisher names its own tables, `#(materialize)` beside the source's own `#@ persist`, an `inline=` that is not a list of joins of the source, a carried key of the wrong shape, a list `watermark=` anywhere but an incremental pair table, an incremental key on a persisted view or query, and an invalid [incremental declaration](#incremental-refresh).
-- `#@ persist` on a shape Malloy does not plan, such as a filtered pass-through, a table with only added fields (`duckdb.table('x') extend { measure: … }`), or an unbound parameterized source (`persist-not-materializable`).
-- A rollup that cannot be what it says (`rollup-not-a-measure`, `rollup-unknown-grain`, `rollup-not-mergeable`), on `#(rollup)` and `#@ preaggregate` alike ([preaggregation.md](preaggregation.md)).
+- Legacy (v1): `#@ persist` on a source shape Malloy does not plan, such as a filtered pass-through, a table with only added fields (`duckdb.table('x') extend { measure: … }`), or an unbound parameterized source (`persist-not-materializable`). `#(materialize)` stores a source as written, so a filtered pass-through or a table with added fields is fine there.
+- A rollup that cannot be what it says (`rollup-not-a-measure`, `rollup-unknown-grain`, `rollup-not-mergeable`), on every rollup ([preaggregation.md](preaggregation.md)).
 - Two different sources on one table in one destination, by their `name=` ([`materialization-table-collision`](#whose-table-it-is)).
 - A misspelled route or directive: `#(materialise)`, `#(Materialize)`, `#@persist`, `#@ persits`, `# persist`, `#(persist)` (`materialization-near-miss`).
 
@@ -1270,9 +1273,8 @@ same source more than once until the rollout completes.
 
 ## Will it serve? The serve verdict
 
-Every source a package materializes (each `#@ persist` source, and each rollup a `#@ preaggregate`
-synthesizes; also each `#(materialize)` source, `#(rollup)`
-rollup and persisted view) carries a **serve verdict**: whether queries are answered from its table, and when
+Every source a package materializes (each `#(materialize)` source, `#(rollup)` rollup and
+persisted view, and each v1 `#@ persist` source) carries a **serve verdict**: whether queries are answered from its table, and when
 not, why and what to change. A materialized table that no query reads otherwise looks exactly like
 a working one: the build succeeds, the manifest binds, and every query is quietly answered live.
 
@@ -1319,7 +1321,7 @@ reads it: the served copy that reads it did not compile, or left the source out.
 manifest and the Builds page all show the table built; the serve verdict is where it shows as not
 served. `notServedIn`, read from the same compile of record as the `served-copy-not-served`
 warnings (never by running a query), says where and why. It is the same for a `#(materialize)`
-source and a `#@ persist` one, and present exactly when some model that holds the source does not
+source and a v1 `#@ persist` one, and present exactly when some model that holds the source does not
 read its table. Each entry is one model file whose served copy holds the source (declares or
 imports it) but does not read its table, with `reasons`:
 
@@ -1345,8 +1347,8 @@ imports it) but does not read its table, with `reasons`:
 
 When a model's whole copy is off, every stored source it holds lists it, not only the one whose join
 failed it. A source no model's copy holds and none reads lists its declaring model, `not_rerooted`.
-A source "read" by a model means re-rooted on its table there, or, for an extension that inherits
-`#@ persist` and shares its base's table, read through that base; an extension with a table of its
+A source "read" by a model means re-rooted on its table there, or, for an extension that declares no
+`#(materialize)` of its own (or inherits a v1 `#@ persist`) and shares its base's table, read through that base; an extension with a table of its
 own that the copy reads through its base does not read that table.
 
 **`serves` does not mean every model.** A source two models hold can be served in one and answered
@@ -1489,12 +1491,12 @@ and the recorded failures stand.
 A stored table can say how old its data may be before a query stops reading it:
 
 ```malloy
-#@ persist freshness.window="24h" freshness.fallback="live"
+#(materialize) freshness.window="24h" freshness.fallback="live"
 source: daily is orders -> { group_by: order_date; aggregate: total is amount.sum() }
 ```
 
-The two keys mean the same thing on every mechanism (`#@ persist`, `#(materialize)` and a rollup's
-`#(rollup)` or `#@ preaggregate`), on both tiers (database and `storage=`), and whether a
+The two keys mean the same thing on every mechanism (`#(materialize)`, `#(rollup)`, `#@ persist` on
+a view or a named query, and the v1 source annotations), on both tiers (database and `storage=`), and whether a
 standalone run or a control plane built the table.
 
 - **`freshness.window`** is how old the table's data may be: a whole number and one unit, `s`, `m`,
@@ -1573,10 +1575,10 @@ model declares. A reference the run fills in from this server's own records take
 fields from them. The plan reports each source's resolved declaration under `freshness` for the
 control plane to stamp from.
 
-**One grammar, checked at load.** On every mechanism (`#@ persist`, including on a view or a named
-query, `#(materialize)`, `#(rollup)` and `#@ preaggregate`), a window that is not a whole
+**One grammar, checked at load.** On every mechanism (`#(materialize)`, `#(rollup)`, `#@ persist` on
+a view or a named query, and the v1 source annotations), a window that is not a whole
 number and a unit, or a fallback other than `live`, `stale_ok` or `fail`, fails the load with the
-route's `-invalid` code (`persist-invalid`, `materialize-invalid`, `rollup-invalid`), and a key
+route's `-invalid` code (`materialize-invalid`, `rollup-invalid`, `persist-view-invalid`, `persist-query-invalid`, `persist-invalid`), and a key
 in the group other than `window` and `fallback` with its unknown-key code.
 
 ## The persistence policy (the publish gate)
@@ -1601,7 +1603,7 @@ Editing a manifest by hand, change `materialization.scope` and delete the root k
 
 Publisher enforces these rules identically at **publish** (strict — rejected), at **PATCH** that edits the policy (strict), at **package load** (warn — the package still serves), and in the **scheduler** (an offending package is skipped):
 
-1. **`scope` is a single package-level mode** — `package` (default) or `version`. There is no per-source scope or per-source schedule; those are declared once for the package, not on individual `#@ persist` sources. Declaring it in both homes with different values is rejected: scope decides whether an artifact is version-owned, so an ambiguous intent is never guessed.
+1. **`scope` is a single package-level mode** — `package` (default) or `version`. There is no per-source scope or per-source schedule; those are declared once for the package, not on individual materialized sources. Declaring it in both homes with different values is rejected: scope decides whether an artifact is version-owned, so an ambiguous intent is never guessed.
    - `package`: persisted artifacts are reused across the package's published versions while they satisfy freshness.
    - `version`: each artifact is owned by one published version.
 2. **A `schedule` cron requires `scope: version`.** A package-scoped lineage is reused across versions, so a single per-version cadence is meaningless.
@@ -1610,13 +1612,13 @@ Publisher enforces these rules identically at **publish** (strict — rejected),
 
 ## Build a materialization
 
-A materialization run compiles the package, builds every `#@ persist` source into its table, writes a manifest, and loads it so queries serve from the built tables. It settles at `MANIFEST_FILE_READY` (success) or `FAILED` / `CANCELLED`. An auto-run reaches `MANIFEST_FILE_READY` only after its manifest is loaded into the package it built, so a query sent once the run reports `MANIFEST_FILE_READY` is answered from the new tables. A load that took is `autoLoad: "loaded"` in the run's `metadata`. The load and the move to `MANIFEST_FILE_READY` run under the package's lock, so a reload, publish or version load that lands meanwhile waits and then binds this run's manifest, never the one before it.
+A materialization run compiles the package, builds every materialized source (and rollup, persisted view and persisted query) into its table, writes a manifest, and loads it so queries serve from the built tables. It settles at `MANIFEST_FILE_READY` (success) or `FAILED` / `CANCELLED`. An auto-run reaches `MANIFEST_FILE_READY` only after its manifest is loaded into the package it built, so a query sent once the run reports `MANIFEST_FILE_READY` is answered from the new tables. A load that took is `autoLoad: "loaded"` in the run's `metadata`. The load and the move to `MANIFEST_FILE_READY` run under the package's lock, so a reload, publish or version load that lands meanwhile waits and then binds this run's manifest, never the one before it.
 
 **Cancelling a run.** A cancel stops the run before its next source, and also reaches the statement the source in flight is reading with. The CTAS, an incremental delta and a rollup's build are handed the run's signal; a swap, DROP or backup never is, so a cancel never leaves a half-swapped table. A database-tier build cancelled while it read drops its staging table at once and is never swapped into place, and the run settles `CANCELLED`, even when the cancel lands during its last source: the run's status is the signal. The drop is best effort: a warehouse job the cancel did not reach (BigQuery's, say) may still commit its table afterwards, and the reclaimer is the backstop for it. An incremental delta's script carries the cancel inside its transaction, so a cancelled delta is rolled back; on Snowflake, whose delta is one scripting block that rolls itself back, the delta is not cancelled and the build stops after it. How far the cancel reaches depends on the driver: BigQuery, Snowflake and Databricks cancel the query in the warehouse; Postgres and DuckDB do not yet, so their statement runs to completion and the build stops after it. A `storage=` build interrupts its DuckDB session, which stops at DuckDB's next poll, and refuses every statement after the cancel, so a cancel that lands while the session waits between statements is not lost. A `storage=` build that reads BigQuery through DuckDB also cancels its BigQuery job, which DuckDB's interrupt alone does not reach: each read carries a comment unique to the build (`/* publisher_build:<id> */`, visible in the job's query text), and on a cancel Publisher lists the connection's own running jobs through BigQuery's API, with the same service account key the read used, and cancels the ones that carry it. The job ends with error reason `stopped`, and the build ends once it has. It is best effort and bounded at 15 seconds: the key needs permission to list its own jobs (`bigquery.jobs.list`, which a labelled build's cost lookup already needs), and a listing or cancel that is refused is logged and leaves the job to run to completion, as before. The comment makes each build's query text unique, so BigQuery's cached results do not answer a `storage=` build's read. A database-tier build on the native BigQuery driver cancels the job through the driver. A `storage=` read over BigQuery does not honour the connection's `maximumBytesBilled`, because the extension cannot set it, and the cancel is no substitute for that cap.
 
 If the load does not take, the run still settles at `MANIFEST_FILE_READY`, since its tables were built, with `autoLoad: "failed"`, `autoLoadStep` and `autoLoadError` in its `metadata` and its `error` set to "Built, but not served …". What is served then depends on the step that failed: `reload` (the package's models did not recompile; it keeps the models it had, though a published version is then rebound from the store, which now has this run), `bind` (the models recompiled, so the run's database tables are served, but its `storage=` tables are not) or `timeout` (the load did not finish within ten minutes; what is served is undecided until it does). Either way the package's next reload or restart binds this run's manifest from the store. A hung load holds the package's lock until it returns, as a hung reload always has: queries keep being answered, but that package's reloads, publishes and metadata PATCHes wait. `malloy-pub materialize --wait` prints "built but not served" and exits 2 for such a run (and for a run whose manifest loaded but an item its manifest names is answered live for a reason that is not by design), and the Console shows it as a warning. A stop that lands while the manifest loads does not cut the load short: the run settles at `MANIFEST_FILE_READY` with `stopIgnored: true`. Other loaded versions of the package that share the run's tables are rebound just after. An orchestrated run never loads its manifest (the host distributes it), so for it `MANIFEST_FILE_READY` means built.
 
-A build ignores the package's [published surface](discovery-and-access.md). It builds every `#@ persist` source in every model, including one `index.malloy` does not export, so a hidden intermediate can be persisted and an exported source that reads it reads the built table.
+A build ignores the package's [published surface](discovery-and-access.md). It builds every materialized source in every model, including one `index.malloy` does not export, so a hidden intermediate can be persisted and an exported source that reads it reads the built table.
 
 Each run records a **trigger** in its metadata: `on_demand` (a manual/API build) or `scheduler` (a scheduled fire), the words `RunContext.trigger` uses. Runs recorded before 0.15 say `ON_DEMAND` and `SCHEDULER`. The API and the CLI accept both; since 0.16.1 the scheduler reads only `scheduler`, so a scheduled fire a release before 0.15 recorded is not read when it anchors a schedule. Only one materialization can be active per (environment, package) at a time — a second concurrent build is rejected with HTTP 409, and the scheduler coalesces (skips) rather than stacking a second build. A package with published versions builds per version, under the rules in [package-versions.md](package-versions.md#materializations): a run under `scope: "version"`, or one with `buildInstructions`, holds its own version's slot instead.
 
@@ -1630,10 +1632,10 @@ malloy-pub materialize --environment <env> --package <pkg> --wait
 
 ## Incremental refresh
 
-By default a refresh rebuilds a persisted source's whole table. A source that only ever gains rows at one end can instead declare that a refresh applies a **bounded delta**:
+By default a refresh rebuilds a materialized source's whole table. A source that only ever gains rows at one end can instead declare that a refresh applies a **bounded delta**:
 
 ```malloy
-#@ persist name="daily_orders" refresh="incremental" watermark="order_date"
+#(materialize) name="daily_orders" refresh="incremental" watermark="order_date"
 source: daily_orders is orders -> {
   group_by: order_date
   aggregate: revenue is amount.sum()
@@ -1654,11 +1656,11 @@ Two consequences worth knowing before you test it: a date-watermarked source re-
 **Rows stamped further back: `lookback=`.** A row stamped _below_ the newest stored row, and loaded after that row was stored, is still below where the next delta starts. When rows can arrive that late, declare how late with `lookback=`, and each delta starts that much further back:
 
 ```malloy
-#@ persist name="events" refresh="incremental" watermark="loaded_at" merge_key="event_id" lookback="2 days"
+#(materialize) name="events" refresh="incremental" watermark="loaded_at" merge_key="event_id" lookback="2 days"
 source: events is raw_events -> { select: event_id, loaded_at, amount }
 ```
 
-The delta then reads `[newest stored watermark − lookback, frontier)`, and the merge key matches every row it reads again to its stored copy. `lookback=` takes a positive whole number and one unit: `seconds`, `minutes`, `hours`, `days` or `weeks`, spelled out (`"2 days"`, `"1 hour"`) or as one letter (`"36h"`, `"2d"`, `"1w"`); singular and plural both read, and there is no month or year, whose length varies. On a `date` watermark it moves back by whole days, rounding a part day up. There is no lookback unless you declare one. It is valid only on an incremental source with a `date` or `timestamp` watermark and a `merge_key=`, and at most 365 days; anything else fails the load like any other invalid declaration (below), `persist-invalid` on `#@ persist` and `materialize-invalid` on `#(materialize)`. Each day of lookback is a day of the source read again on every refresh, so size it to how late rows really arrive.
+The delta then reads `[newest stored watermark − lookback, frontier)`, and the merge key matches every row it reads again to its stored copy. `lookback=` takes a positive whole number and one unit: `seconds`, `minutes`, `hours`, `days` or `weeks`, spelled out (`"2 days"`, `"1 hour"`) or as one letter (`"36h"`, `"2d"`, `"1w"`); singular and plural both read, and there is no month or year, whose length varies. On a `date` watermark it moves back by whole days, rounding a part day up. There is no lookback unless you declare one. It is valid only on an incremental source with a `date` or `timestamp` watermark and a `merge_key=`, and at most 365 days; anything else fails the load like any other invalid declaration (below), `materialize-invalid` on `#(materialize)` (`persist-invalid` on a `#@ persist` line). Each day of lookback is a day of the source read again on every refresh, so size it to how late rows really arrive.
 
 **Rows a delta never reads are counted.** After each delta commits, Publisher runs one check: of the source's rows in the window directly below where the delta started, how many does the table lack? The window is as wide as the delta's own range, capped for a `date` or `timestamp` watermark at seven days or the source's `lookback=`, whichever is longer, so a source that went quiet for months does not read months of history on every refresh. With `merge_key=`, a source row counts when no stored row has its keys and its watermark, so a restatement the delta skipped counts as well as a row it never saw; without one, it is the source's rows in that window less the table's. Any it finds are reported on the run's manifest entry as `lateRows` (`count`, and the window `from` and `to`), logged, and raised on the package as a warning (code `persist-incremental-late-rows`). They stay reported, carried from run to run with each later delta's findings added (a slice is checked once, so a row is counted once), until the source is rebuilt in full: those rows are missing from the served table until then. Rebuild it once with `reseed` to recover them, and set `lookback=` to cover how late they arrive. Two limits: the count is a lower bound, since a slice is checked once and a row that lands in a slice already checked is not counted; and the report stays until a full rebuild even when a `lookback=` widened later has since written the rows. A row stamped older than the window is not seen. So the check catches a row that lands within about one refresh of the slice it is stamped in, not an arbitrarily old one. The check does not run for a pair table (whose delta replaces whole parents), a string watermark (a window has no width), or a `storage=` source on BigQuery (its window would be read by a billed BigQuery job that giving up on the check could not cancel). It is best-effort: it gives up after 60 seconds, cancelling its statement where the connection can, and a check that fails or gives up is logged and leaves what was carried, since the delta it checks has already committed.
 
@@ -1701,9 +1703,9 @@ is therefore narrower than the disjunction you wrote. Both fail in the same dire
 duplicated row, never a row belonging to another caller. If either applies to your source,
 rebuild it rather than refreshing.
 
-**An invalid declaration fails the package, it does not downgrade it.** The rules below are checked wherever a package is admitted — a publish or PATCH answers 400, and a package **load** fails outright, the same severity a model that does not compile has. So a broken declaration cannot sit in a log while the source quietly rebuilds in full forever: an unknown `refresh=` mode, a malformed key value, `watermark=` or `merge_key=` without `refresh="incremental"`, `merge_key=` without `watermark=`, `refresh="incremental"` without `watermark=`, a watermark or merge key that names no materialized column (or names an aggregate, or a watermark of a type with no ordering), a `merge_key=` that repeats the watermark, or a `lookback=` that is not a duration, is longer than 365 days, or is declared without `merge_key=` or on a watermark that is not a `date` or `timestamp`. Each line of the failure ends with its route's code: `persist-invalid`, `materialize-invalid` or `persist-view-invalid`. Every rejection is reported at once, so a model with two broken declarations takes one republish to fix. An unrecognized `#@ persist` key (`persist-unknown-key`) fails the load too ([Fails the load, or refused alone](#fails-the-load-or-refused-alone)). A keyless delta stays a warning on the package (code `persist-incremental-no-merge-key`), since it is legal but probably unintended.
+**An invalid declaration fails the package, it does not downgrade it.** The rules below are checked wherever a package is admitted — a publish or PATCH answers 400, and a package **load** fails outright, the same severity a model that does not compile has. So a broken declaration cannot sit in a log while the source quietly rebuilds in full forever: an unknown `refresh=` mode, a malformed key value, `watermark=` or `merge_key=` without `refresh="incremental"`, `merge_key=` without `watermark=`, `refresh="incremental"` without `watermark=`, a watermark or merge key that names no materialized column (or names an aggregate, or a watermark of a type with no ordering), a `merge_key=` that repeats the watermark, or a `lookback=` that is not a duration, is longer than 365 days, or is declared without `merge_key=` or on a watermark that is not a `date` or `timestamp`. Each line of the failure ends with its route's code: `persist-invalid`, `materialize-invalid` or `persist-view-invalid`. Every rejection is reported at once, so a model with two broken declarations takes one republish to fix. An unrecognized key (`materialize-unknown-key`, or `persist-unknown-key` on a `#@ persist` line) fails the load too ([Fails the load, or refused alone](#fails-the-load-or-refused-alone)). A keyless delta stays a warning on the package (code `persist-incremental-no-merge-key`), since it is legal but probably unintended.
 
-**A valid declaration this deployment cannot honour refuses the source alone.** An incremental source on a dialect that cannot derive a bounded range (see below), a `merge_key=` on a dialect without `MERGE`, and an incremental source with any `calculate:` window field are not built: the source is refused as `persist-not-built` (a `#@ persist` source), `materialize-not-built` (a `#(materialize)` source) or `persist-view-not-built` (a persisted view), severity `warn`, a run does not build it, it is answered live with live's rows, and the rest of the package loads. Use `refresh="full"` to build it. An invalid declaration on such a dialect still fails the load.
+**A valid declaration this deployment cannot honour refuses the source alone.** An incremental source on a dialect that cannot derive a bounded range (see below), a `merge_key=` on a dialect without `MERGE`, and an incremental source with any `calculate:` window field are not built: the source is refused as `materialize-not-built` (a `#(materialize)` source), `persist-view-not-built` (a persisted view) or `persist-not-built` (a v1 `#@ persist` source), severity `warn`, a run does not build it, it is answered live with live's rows, and the rest of the package loads. Use `refresh="full"` to build it. An invalid declaration on such a dialect still fails the load.
 
 Details that decide whether a run advances or rebuilds:
 
@@ -1739,7 +1741,7 @@ In both lists `reason` is a code, never the failure's message (which could quote
 | `unkeyable`                        | Malloy could not key the source's build (an unbound parameter, a given with no value) and no eligibility gate refused it first.                                                                        |
 | `eligibility_check_failed`         | An eligibility gate failed with an error rather than a refusal.                                                                                                                                        |
 | `projection_failed`                | The source's plan entry could not otherwise be computed.                                                                                                                                               |
-| `rollup_companion_failed`          | The rollup companion (`<model>.preaggregate.malloy`: `#(rollup)`, and v1 `#@ preaggregate`) did not plan or compile.                                                                                   |
+| `rollup_companion_failed`          | The rollup companion (`<model>.preaggregate.malloy`, which holds every `#(rollup)`) did not plan or compile.                                                                                           |
 | `rollup_companion_blanking_failed` | That companion was not built because a `#@` line of the author's files could not be set aside.                                                                                                         |
 | `materialize_companion_failed`     | The generated `#(materialize)` companion did not plan or compile.                                                                                                                                      |
 | `persisted_view_companion_failed`  | The persisted-view companion did not plan or compile.                                                                                                                                                  |
@@ -1786,7 +1788,7 @@ The reverse direction applies when you hand-write SQL for Postgres to run throug
 A self-hosted Publisher can rebuild packages on their cron cadence with no control plane. The scheduler is **opt-in and off by default**:
 
 ```bash
-PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER=true \
+PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED=true \
 PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS=60000 \
   <start Publisher>
 ```
@@ -1802,7 +1804,7 @@ See [configuration.md](configuration.md) for the env vars. Fire semantics:
 
 A package or version bound to a host manifest (one with a `manifestLocation`) refuses a local on-demand run with 409 before anything is built, since it serves the host's tables and never this server's (a run that passes `buildInstructions` is still accepted), and the scheduler skips it. So does a version a host has bound or built before, now cleared: a host owns a version once a manifest it named has bound, or a run it instructed has run, even one whose commit failed, and that version serves the host's manifest or live, never this server's own runs ([package versions](package-versions.md#bind-a-version-to-a-build-manifest)).
 
-> **Never set `PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER` on a control-plane-driven (orchestrated) worker.** A version the control plane has bound or built is skipped even while it serves live, but an unversioned package serving live under a control plane, or a version it has neither bound nor built yet, has no `manifestLocation` and no host mark, so the per-package skip does not cover it — the flag being off is the primary guard against the standalone scheduler double-driving refresh the control plane already owns.
+> **Never set `PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED` on a control-plane-driven (orchestrated) worker.** A version the control plane has bound or built is skipped even while it serves live, but an unversioned package serving live under a control plane, or a version it has neither bound nor built yet, has no `manifestLocation` and no host mark, so the per-package skip does not cover it — the flag being off is the primary guard against the standalone scheduler double-driving refresh the control plane already owns.
 
 ## Manage it with the CLI
 
@@ -1901,7 +1903,7 @@ The report is assembled after the query runs and never changes which table answe
 A query on a built database `#(materialize)` source, or a built `storage=` source, may be answered from the model's **served copy**: your own files, held in memory, with the source's definition replaced by its stored table under the same name. Its trailing `extend { … }` blocks, its annotations and every other line are your text, so an extension, a join to it, a view, a named query or a source in a file that imports it reads the stored table with no change to how it is written. The served copy compiles when the package binds its stored tables; a query it cannot answer is answered live. When it answers, the path report's `servedBy` carries `via: "served_copy"`.
 
 - **`#(materialize)`**: the table is the one the source's generated build source builds, which stores the source's rows with its `where:` applied, so a source of any shape re-roots. A computed dimension is stored under its own name, so the served copy drops its definition and the stored column is the field; the dimension's annotations (`#(doc)`, `#(classification)` and the rest) are written on that field, so they read back as before. A timeframe truncation (`order_date.month`) keeps its timeframe: its definition is rewritten in place to truncate the stored column again, so results, charts and filters see a `month` field as they do live. A dimension the source inherits from its base is simply its stored column. A query that sets its own `timezone:` over a table that stores a time-zone-dependent dimension (one declared on a base; see below) is answered live, since the build computed it in the default timezone. A source whose base declares a measure, view or join it inherits keeps them: the base's `extend` block is written again over the stored columns, in the source's own file, whichever file imports it (the base named by its own name, in that file or one it imports whole). One whose base's block cannot be carried that way (a base imported under another name or selectively, or a block that reads a name its own file imports) is left as written (its table does not carry them) and warned about (`fields_not_carried`).
-- **`#@ persist storage=`**: only a query-shaped source (`x -> { … }`) is re-rooted, since its table is exactly its query's output; a timeframe column in that output keeps its timeframe too. A source declared by refinement alone stores its root's rows and is left as written; it still reads a re-rooted base by name.
+- **Legacy (v1) `#@ persist storage=`**: only a query-shaped source (`x -> { … }`) is re-rooted, since its table is exactly its query's output; a timeframe column in that output keeps its timeframe too. A source declared by refinement alone stores its root's rows and is left as written; it still reads a re-rooted base by name.
 - A reader that opts out with `#@ -persist`, or any source built on one, is never answered from the served copy.
 - **Table names.** A `#(materialize)` source's `name=` names its table and places it, as on `#@ persist` ([Whose table it is](#whose-table-it-is)): an unversioned or `scope: "package"` run writes the table at exactly that name, schema or dataset included, checked and marked as this package's; a `scope: "version"` run takes that name, schema or dataset included, as the start of the table's name, lowercased, and appends the version and hash (`summary_t__v1_2_0__p<8 hex>`; a `name=` the readable name would otherwise rewrite fails the load, [readable table names](#readable-table-names)); a host-orchestrated run writes the physical name the host assigns, in that name's container. No view is made at `name=` in any of these. Without `name=`, its table takes its [readable name](#readable-table-names) in Publisher's own builds. If another source of the package writes the same table in the same destination (the `name=`s compared as the run writes them, case-folded on a destination that folds case: DuckDB and every `storage=` destination, Trino, Presto, Databricks, SQL Server; MySQL is compared as written, since its folding depends on `lower_case_table_names`), the publish and the load fail (`materialization-table-collision`, saying to give each source a distinct `name=`). Only two equal author `name=`s can meet: a defaulted name is a readable name, hashed over the source's model and name, so it never meets another source's table, and in a published version of a `scope: "version"` package every name, `name=` included, is such a readable name (an unversioned package writes a `name=` as given whatever its scope). A source whose table name changes (a `name=` added, removed or changed) is rebuilt under the new name by the next self-instructed run, never carried forward at the old one, which goes by [the rename rule](#the-rename-rule): reclaimed when it was Publisher's name, kept and listed when it was an author's exact `name=`. A source that only inherits `#@ persist` from the source it extends or renames has no table of its own; `#(materialize)` on it gives it one, built over that source's stored table with its own refinements applied in its build, whether that source is declared in the same file or another.
 - **Database.** A `#(materialize)` source without `storage=` is built into its own warehouse: at its `name=` when it has one (a table there that this package did not write, or a view Publisher did not make, fails that source's build before anything is written, as on `#@ persist`), otherwise under the source's name and its package's (or version's) suffix, a name no table of yours carries. On BigQuery a table needs a dataset, so a database `#(materialize)` there with no dataset-qualified `name=` is not built (a `materialize-not-built` warning says to give it one, reason `needs_qualified_name`) and serves live; a database `#@ persist` source, persisted view or query, and a rollup with no container are refused at plan the same way, each under its own `*-not-built` code, rather than failing at build. The served copy reads it on the source's own connection, exactly as it reads a `storage=` table in its destination, so everything on this list applies to it: stored computed dimensions and timeframes, `inline=` joins and pair tables, private and internal fields, `where:` terms re-applied at read, extension tables, gates. It needs no storage tier. Since the table and the source share a connection, a join to another source on that connection stays one query, so a source reached only through a join, or joined beside a warehouse table, reads its table too. Its columns are the plan's, typed as Malloy declares them, plus each zoned timestamp its build read back from the table it wrote, so a `timestamptz` column is declared as one, as live types it and as on a `storage=` table, and a driver-specific type live types as `sql native` (a UUID) is left out, so only a query that reads it is answered live. A nest outside DuckDB, where it is stored as JSON, leaves that source served live as a whole, as a struct column or an undeclarable inlined column does on either tier (see "A column the served copy cannot carry" under [stored column types](#stored-column-types-follow-the-model-not-the-warehouse)), and so does a `timestamptz` in a table built before its build read its columns back, whose columns come from the plan. An answer that read only database tables reports `servedFrom: "database"` (it read the source's own database, as a database `#@ persist` answer does); its path report names the table, with `via: "served_copy"` and `tier: "database"`. A v1 `#@ persist` without `storage=` is built in its own warehouse too, and since the v1 cutover the served copy reads its table the same way. A `#(materialize)` source's serve verdict follows the served copy: `serves` where some model's served copy reads its table.
@@ -1913,7 +1915,7 @@ A query on a built database `#(materialize)` source, or a built `storage=` sourc
 - **Incremental extension tables.** Either side of an extension may be `refresh="incremental"`, on whichever tiers the extension links to its parent (below): the parent's table is then the extension's raw, and its own watermark, `lookback=`, merge key and rolling window apply to the parent's rows. A **full extension of an incremental parent** is rebuilt over the parent's table whenever the parent's table moves. An **incremental extension of a full parent** deltas over the parent's freshly built table with its own lower bound. When **both are incremental on one watermark** (the same stored column, not renamed on the way), the extension's delta starts no later than the parent's own delta in that run, so every row the parent's `lookback=` or merge restated is read again and written once, by the extension's range replace or merge. A range-replace extension (no `merge_key=`) of a parent that merges by `merge_key=` keeps the old copy of a row whose watermark the parent's merge moves, since its range replace deletes only the range it reads, as it would over raw; the package warns (`materialize-extension-keeps-moved-rows`, naming both), and declaring the parent's `merge_key=` on it replaces such a row instead. For a date or timestamp watermark, its range also ends no later than the parent's coverage, so it never records coverage its parent's table lacks: over a parent carried into the run, the end is capped at the parent entry's own ledger `coveredThrough` (else its `dataAsOf`); over a parent refreshed in the same run, the range ends at the run's clock, which is where the parent's own refresh ended. A number or string watermark's range ends at the frontier read from the parent's table itself. It deltas only over the build of the parent's table it last read (its ledger entry's `parent`, below), or one reached from exactly it by deltas alone: in that run, or in earlier runs without it (the parent on its own schedule, say), which the parent's ledger lists (`advances`), its delta then starting no later than the lowest of their starts. Otherwise (the parent was rebuilt in full since, or refreshed more than 8 times since the extension last read it) it is rebuilt in full over the parent's table, with step reason `upstream_generation_skipped`. When no record says which build it last read, the package also warns (`materialize-extension-generation-unproven`) until a run proves it again. When **both are incremental on different watermarks**, a range of the extension's cannot tell which rows the parent moved: it is rebuilt in full over the parent's table whenever that table changed, with step reason `upstream_watermark_differs` and a `materialize-extension-full-refresh` package warning naming both watermarks; declare the parent's watermark on it to refresh it by delta. Where the delta runs follows the tiers: a database extension of a database parent computes and applies it in the warehouse; a `storage=` one of a database parent computes it in the warehouse over the parent's table and applies it in its destination, as any `storage=` table's delta is; a `storage=` one of a parent in its own destination computes and applies it there, over the parent's stored table, reading nothing from the warehouse, and one of a parent in another destination does the same with that destination attached read-only. The coordination, ledger `parent` and reseeds are the same on every tier. Refused at plan (`upstream_table_unusable`) for now: an incremental side with a pair table on either side, and any extension of a parent whose own incremental refresh is not built here (a DuckDB source, say), which has no table to build over.
 - **Extension tables.** An extension that declares its own `#(materialize)` has a table of its own (one that declares none reads its parent's). Its build reads its parent's table rather than recomputing the chain, and runs after the parent's: a database one reads it in the warehouse; a `storage=` one of a database parent reads it in the warehouse too and is copied into its destination; a `storage=` one of a parent in its own destination reads it there, and one of a parent in another destination reads it with that destination attached read-only beside its own. A database extension of a `storage=` parent is refused at plan (`upstream_table_unusable`), since a warehouse cannot read a destination. The parent may be declared in another file, imported directly or through any number of files between: the extension's build imports a copy of each file on the way, each pointing at the next one's copy, the last with the parent re-rooted on its table, and Publisher compiles the extension both ways and keeps that build only when it stores the same columns, with the same types, as the build over the chain. A file between that declares a `#(materialize)` it refuses is passed through, since that source has no table. A walk that cannot reach the parent (a file outside the package, an import cycle, a file whose model or build companion does not compile, an import it cannot rewrite) refuses the extension at plan (`upstream_table_unusable`, naming the file and why), unless no persisted source lies past that point; so does a build over the parent's table that does not prove the same columns. It is never built over the chain from the warehouse. A `storage=` extension's build carries the chain's declarations out of their files into one text, so across files it also needs each file on the chain to import the next one whole (`import "file.malloy"`, not a selective import, which may leave a name for the importing file to declare itself) and no file on the chain to bind another file's chain source's name to anything else; otherwise it is refused at plan (`upstream_table_unusable`). Across files, as in one, a windowed extension never reads a parent's table of unknown or stale age: the run rebuilds the parent first. A `storage=` extension's build runs in the destination over the parent's stored table and reads nothing from the warehouse, and its entry says `upstreamReuse: reused`; a parent with no table in that destination fails it, as every build is strict. A join the parent inlines (`inline=`) is read in that build from the parent's stored `j__<field>` columns, as the served copy reads it, so an extension that reads `j.<field>` still builds over the parent's table. One whose build over the parent does not compile (a field it reads that the parent's table does not carry, or, for `storage=`, a join to a source the destination does not hold, such as one the parent does not inline) is refused when the package is planned, as `upstream_table_unusable` with a `message` naming the parent and why, and answers live; it is never built over the chain from the warehouse. That refusal is per extension: every other extension in the model still builds over its parent's table. A source elsewhere in the file that reads the parent and would not compile over the parent's table (a sibling extension refused itself, say) is left out of the extension's build as an empty source, so it cannot cost the extension its parent's table; if the extension reads that source, its build does not compile and it too is refused. An extension of a pair table (a parent that inlines a join_many, a path of join_manys, or several as blocks) builds over that table read back one row per parent, with its join_many put back as a join over the table's own rows, as a persisted view over it does, so it neither counts a parent once per child nor reads the warehouse. That read relies on the leaf key check of each inlined join_many, which the parent's build records in its contract: when the parent's table is already bound and records a check failed (or none), the extension is refused at plan (`upstream_table_unusable`, naming the parent and the key); when the parent is built in the same run, the extension's build is refused (`schema_incompatible`) instead, once, and refused at plan after that. Neither side may be incremental (refused at plan), and a `storage=` extension that itself stores several inlined paths is refused at plan. An extension of a parent whose build leaves a current-time `where:` holding an upper bound out (`ts < now - 30 days`) builds over the parent's table with that term left out of the parent too, so it holds every row the parent's table holds, and each read applies the window again. An extension of a parent whose `where:` reads a given is refused at plan (`upstream_table_unusable`) and answers live: its own rows depend on the caller's given, so one shared table cannot serve every caller. So is a persisted query over such a parent (`reads_given`). Its served copy keeps the `extend { … }` blocks of every source it is built on, ahead of its own: those in its own file, and those in a file it imports, whole or selectively, when each name the blocks read is bound in the extension's file to the same source as in the parent's file, or to nothing there, so each name reads what it reads in the parent's file. Malloy imports are not transitive, so a source the parent's file imports (a join target, say) is usually no name in the extension's file; the served copy then imports it into its copy of that file selectively, from the file that declares it (`import { users } from "users.malloy"`), and no file importing the extension's file sees it. An extension that meets that is served from its own table as one in the parent's file is; one that does not (its file declares or imports a different source under a name the blocks read, say) is served from its parent's table with its own blocks applied over it while that table is bound, and otherwise keeps its own blocks only, and a parent's measure, join or view it reads then answers live; so a measure, join or view a parent declares is still the extension's; a stored computed dimension's definition is dropped from them as from its own. A `rename:` in those blocks reads its stored column by the field's new name; one with an access modifier (`internal rename:`) keeps the source from being served from its table. A private or internal field stays exactly as hidden on the extension as on the source you wrote, whichever source declared or hid it. A query on the extension reads its own table, and the path report lists its table and its parents' on the chain, nearest first. A source in an importing file that declares no `#(materialize)` of its own, and a `where:` it adds, are served from its parent's table, whatever the column's type.
 - **Joins are references by default.** A `#(materialize)` source's table holds its own rows only; its joins stay as you wrote them, and read the joined source (from its own table, when that source is materialized) at query time. A dimension whose value reads through a join is computed at read, not stored.
-- **`inline=["j"]`** on a join_one stores the dimensions that read through `j` (one hop) and the joined source's own dimensions as `j__<field>` columns, for tools that read the table outside Malloy. The served copy answers the join from those columns, with no join at read: it replaces the join with a record of the stored fields under the join's name, so `j.<field>` reads the table, an unmatched row reads nulls as the live LEFT JOIN does, and on the storage tier a query through it no longer crosses connections. What the columns cannot answer is answered live: a measure, view or join of the joined source (`MISSING_FIELD` in the path report), an aggregate at the join's own grain such as `j.x.sum()`, `j.count()` or a measure that reads one, in `having:` or filtered too (`COUNT_SEMANTICS`; a record would compute it once per row of the source, where the join computes it once per joined row), a `j.*` selection, and a query that sets a `timezone:`. Row-grain aggregates such as `sum(j.x)` and `count(j.k)` read the table. Each joined field keeps its annotations and classification on the stored copy, so a classified joined source stays served, but a query that returns an annotated field of `j` as a column (`group_by: j.name`) is answered live (`MISSING_FIELD`), so the result carries the field's `#(doc)`, `#(classification)` and render tags; filtering on it, aggregating it, or returning it under another name (`n is j.name`) reads the table. If the source's own text reads the join past what the table stores (a join of the joined source), the served copy keeps the join as written and raises a `served-copy-not-served` warning naming the join and why. A join you hide (`internal join_one:` or `private join_one:`) is inlined too: the record keeps the join's modifier and the stored columns behind it are `private`, so a caller reads `j.<field>` exactly where live lets it (an `internal` join through the caller's own `extend`, a `private` one never), while your own dimensions, measures, views and gates over it read the table. A hidden join_many is inlined the same way (see the pair table below). The join must be keyed by one equality on a column of a declared source on the same connection, and a build first checks that key is unique in the joined source: a key held twice fails the build, naming the join, rather than storing a row once per match. When an auto-run's build reads the joined source's `#@ persist` table, the check reads that table too. An auto-run skips the check only when its answer cannot have changed: the joined source is itself a `#@ persist` table that the build reads, that table was not written since a check over it passed in the run before, every other run of the package had finished before that run began, and the check's SQL is the same. Otherwise it runs, on every build: a joined warehouse table's rows change without its address changing, and so do an incremental table's. A control plane's builds (with `buildInstructions`) always run it. Each run records the checks in its `metadata.inlineUniquenessChecks`: the passes the next run may rely on, and whether each check ran or was skipped. Deleting a run's record forgets the passes every other run of the package records, so the next run checks again: the record is part of what shows the table was not written since. `inline=` on a join_cross is refused until a later release. An `inline=` that is not a list of names, or that names something that is not a join of the source, fails the publish and the load (`materialize-invalid`). A refused `inline=` (a join_cross, a join keyed through another join, a join_one with no single key, a join defined in place, one on another connection, a join through which a given is read, or a `j__<field>` column that clashes with one of the source's own) is a `materialize-not-built` package warning naming why, and the source serves live. A join through which a given is read is one whose joined source's `where:`, `on`, fields or own joins read a given (`where: region = $REGION`): its stored columns would hold one caller's rows, so the source is refused ("inline= names `j`, through which a given is read") and answers live for each caller, while the model's other sources build and serve; reference the join instead of inlining it. More generally, a source whose generated build text does not compile is refused on its own (`materialize-not-built`, "its generated build did not compile", a Publisher bug worth reporting) and the rest of the model builds.
+- **`inline=["j"]`** on a join_one stores the dimensions that read through `j` (one hop) and the joined source's own dimensions as `j__<field>` columns, for tools that read the table outside Malloy. The served copy answers the join from those columns, with no join at read: it replaces the join with a record of the stored fields under the join's name, so `j.<field>` reads the table, an unmatched row reads nulls as the live LEFT JOIN does, and on the storage tier a query through it no longer crosses connections. What the columns cannot answer is answered live: a measure, view or join of the joined source (`MISSING_FIELD` in the path report), an aggregate at the join's own grain such as `j.x.sum()`, `j.count()` or a measure that reads one, in `having:` or filtered too (`COUNT_SEMANTICS`; a record would compute it once per row of the source, where the join computes it once per joined row), a `j.*` selection, and a query that sets a `timezone:`. Row-grain aggregates such as `sum(j.x)` and `count(j.k)` read the table. Each joined field keeps its annotations and classification on the stored copy, so a classified joined source stays served, but a query that returns an annotated field of `j` as a column (`group_by: j.name`) is answered live (`MISSING_FIELD`), so the result carries the field's `#(doc)`, `#(classification)` and render tags; filtering on it, aggregating it, or returning it under another name (`n is j.name`) reads the table. If the source's own text reads the join past what the table stores (a join of the joined source), the served copy keeps the join as written and raises a `served-copy-not-served` warning naming the join and why. A join you hide (`internal join_one:` or `private join_one:`) is inlined too: the record keeps the join's modifier and the stored columns behind it are `private`, so a caller reads `j.<field>` exactly where live lets it (an `internal` join through the caller's own `extend`, a `private` one never), while your own dimensions, measures, views and gates over it read the table. A hidden join_many is inlined the same way (see the pair table below). The join must be keyed by one equality on a column of a declared source on the same connection, and a build first checks that key is unique in the joined source: a key held twice fails the build, naming the join, rather than storing a row once per match. When an auto-run's build reads the joined source's stored table, the check reads that table too. An auto-run skips the check only when its answer cannot have changed: the joined source is itself a stored table that the build reads, that table was not written since a check over it passed in the run before, every other run of the package had finished before that run began, and the check's SQL is the same. Otherwise it runs, on every build: a joined warehouse table's rows change without its address changing, and so do an incremental table's. A control plane's builds (with `buildInstructions`) always run it. Each run records the checks in its `metadata.inlineUniquenessChecks`: the passes the next run may rely on, and whether each check ran or was skipped. Deleting a run's record forgets the passes every other run of the package records, so the next run checks again: the record is part of what shows the table was not written since. `inline=` on a join_cross is refused until a later release. An `inline=` that is not a list of names, or that names something that is not a join of the source, fails the publish and the load (`materialize-invalid`). A refused `inline=` (a join_cross, a join keyed through another join, a join_one with no single key, a join defined in place, one on another connection, a join through which a given is read, or a `j__<field>` column that clashes with one of the source's own) is a `materialize-not-built` package warning naming why, and the source serves live. A join through which a given is read is one whose joined source's `where:`, `on`, fields or own joins read a given (`where: region = $REGION`): its stored columns would hold one caller's rows, so the source is refused ("inline= names `j`, through which a given is read") and answers live for each caller, while the model's other sources build and serve; reference the join instead of inlining it. More generally, a source whose generated build text does not compile is refused on its own (`materialize-not-built`, "its generated build did not compile", a Publisher bug worth reporting) and the rest of the model builds.
 - **`inline=["j"]` on a join_many** stores a **pair table**: one row per row of live's LEFT JOIN through the join (each `j__<field>` column beside the source's own), so a parent with no child keeps one row with null child columns. One flag is written at build: `__parent_row` is true on exactly one row per parent. A tool reading the table outside Malloy counts parents with `WHERE __parent_row` and pairs with `count(*)`. The served copy reads the table as the source itself, with no join at read: `j` is a record of the child columns (`j.miles` reads the column on the same row), each measure over the source's own fields aggregates only the `__parent_row` rows, and an aggregate through the join reads every row, the null-extended row of a parent with no child included. Since Malloy 0.0.438 ([malloydata/malloy#3208](https://github.com/malloydata/malloy/pull/3208)) live's `count()`, `sum` and `avg` through the join skip that row (they read only the rows where `j`'s key is not null). So the served copy re-declares each measure that counts through the join (`seg_n is j.count()`, a filtered count, a ratio over one), or sums or averages a value that is not a stored column of `j` (`j.sum(1)`, `j.sum(j.miles ?? 0)`, `j.avg(1)`, a column of the source summed through the join, a stored computed field of `j`), over the rows where `j`'s stored key is not null, and serves it; a view or query that reads such a measure is served too. A sum or average of a stored column of `j` (null on that row) is served as written, and a `min`, `max` or distinct count is served, as live reads that row too. Every `count()`, `sum` and `avg` through the join is served only when `j`'s key is unique and never null on a row of the joined source: a child with a NULL key is one live skips and the table holds, and two equal children of one key are stored as one row. Every build, an auto-run's or a host's, checks that key over the joined source once the table is written, without failing the build, and records the answer in the table's column contract, under the key it checked; where the check failed or could not run, the contract records none, or it was taken under a key the joined source no longer declares, those aggregates are answered live (`COUNT_SEMANTICS`). A check that could not run is recorded `unverified`, and the next standalone run rebuilds the table in full and checks the key right after that write, as at any build: a check is taken only over the rows the table was built from, never over the joined source's rows of a later day. A table rebuilt for that reason whose check still cannot run is recorded `unverified` with `rebuiltToVerify`, carried, and not rebuilt for it again; the views over it stay refused until a rebuild for another reason checks the key. A host's run carries what it was handed. Still answered live (materialization v2 known limitation 40): a count, or a sum or average of such a value, written in the query or in a view's own `aggregate:` (`aggregate: n is j.count()`) rather than in a measure, and a measure that pairs one with a `min` or `max` of a value not null on that row. A many-to-many join_many is served the same way. Each query is checked before the table answers it, and one the flat table cannot reproduce exactly is answered live (path report reason `COUNT_SEMANTICS`): an aggregate over the source's own fields written in the query rather than declared as a measure, a parent measure grouped or filtered by a field of `j`, an aggregate that reads both sides at once or goes through another join, a window or `all()`/`exclude()`, a `select:`, and a join to the source from another source. The joined source's own measures and views are not on the record, so a query that reads one (`j.seg_miles`) is answered live (`MISSING_FIELD`), as is a query that returns a classified or annotated field of `j` as a column, exactly as for an inlined join_one (a record's fields carry no annotations; each child column keeps its field's annotations and class, an inferred class included, by the same rule as a join_one's), and a source whose own text reads one through the join is not served from the table. A dimension of the source that reads through the join_many is computed at read. A query that reads no field of `j` (no field, aggregate, filter, group-by or nest through it) is not answered from the pair table, which would scan every pair row to count each parent once (about 2 to 5.5 times live up to five children a parent): it goes to the next table that can answer it, or live, and the path report shows the pair table skipped with `COUNT_SEMANTICS`. A row-level gate that reads `j` counts as a filter on `j`, so parent measures under it are answered live. Child and mixed queries read the table faster than live (about 0.2 to 0.4 times, up to five children a parent). A join_many you hide (`internal join_many:` or `private join_many:`) is stored the same way: the record keeps the join's modifier and every stored column behind it is `private`, so a caller reads `j.<field>` exactly where live lets it (an `internal` join through the caller's own `extend`, a `private` one never) and the stored columns never, while your own dimensions, measures, views and gates over it read the table; a caller's own `extend` or `include` over a pair source is answered live, as for a public join_many. The pair table needs a declared primary key on every side that is stored, and a joined source with no joins of its own other than the path below it; a path through a join the joined source hides is refused, since nothing reads through it. Its build groups by every stored column, so on BigQuery, whose `GROUP BY` refuses GEOGRAPHY, JSON, ARRAY and STRUCT columns, a pair table holding one, on either side, is refused with reason `inline_unsupported` naming the column; leave the column out, or inline no join_many. Anything else is a `materialize-not-built` warning.
 - **A path of join_manys**, `inline=["items.options"]`, stores one pair table with one row per row of live's LEFT JOIN through every join of the path (`items__options__<field>` beside `items__<field>` and the source's own), and one more flag per level above the last: `__child_row` is true on one row per order and item (an order with no item included). `items.options.kind` reads the column on the same row. An aggregate at the last join (`items.options.extra.sum()`, a measure over it) is answered from the table, grouped or filtered by any level, under the same rule as one hop: a measure that counts there (`items.options.count()`), or at a flagged middle level (`items.count()`), is re-declared over the rows where that level's stored key is not null, since the flag also marks an order with no item, and a count written in the query is answered live. A measure over `items` (`items.price.sum()` declared on the source) is answered from the table when the query reads nothing of `items.options`. Once it does, live aggregates each item once by its key (and an order with no item as none). The table still answers a sum or an average of a stored column of `items` (`items.price.sum()`, `items.price.avg()`), and a measure re-declared over `items`' key (`items.count()`, an average of a computed field of `items`), beside `items.options`, when each item has exactly one order: every join down to `items` keyed on the level above's primary key (`join_many: items on items.order_id = id`, with `primary_key: id`), which the build checks unique and never null, so `__child_row` marks each item once whichever order groups it. A count or an aggregate of a computed field of `items` written in the query, and a level whose join is keyed on anything else (a dimension, or another source's field, where an item may meet several orders), are answered live beside the deeper level. As at one hop, an aggregate written in the query above the last join, or a measure grouped or filtered by a level below its own, is answered live. Naming `"items"` too adds nothing: the path's table answers it. A path through a join_one (`planes.maintenance`) is refused: live counts each maintenance row once however many flights share the plane, which no stored row can reproduce.
 - **More than one join_many**, `inline=["items", "payments"]`, stores one table in blocks, one per join_many: each block is that join's own pair table, marked by `__pair_lane` (0, 1, …), with the other blocks' columns null on its rows, so a tool reading the table outside Malloy filters on `__pair_lane` first. Each query is answered from the one block it reads; a query that reads both (`items.count()` beside `payments.count()`, or a filter on one with measures of the other) is answered live, since live counts each over their cross product. A path's table and a table of several blocks refresh incrementally as a one-join table does (below), replacing whole parents.
@@ -1957,7 +1959,7 @@ Publisher makes no `name=` view. A `#(materialize)` source's `name=` sets the st
 Earlier releases made a view at a `#(materialize)` source's `name=` when a run named its table by generation (a host's instructions, or a `scope: version` run). Such a view may still be in a warehouse or a storage destination, carrying the comment `malloy-publisher:name-view owner=<environment>/<package> target=<table>` (each value URI-encoded), and its run's metadata may still list it under `nameViews`. Publisher no longer reads either, and never drops, replaces or repoints such a view:
 
 - **Reclaim** drops the tables of an archived or deleted version and leaves any such view in place. A view AT a table's name makes that table's drop fail, on DuckDB and on Postgres alike: the failure is logged, and the table's staging and backup names are still dropped. A view OVER the table (reading it) makes the drop fail on Postgres, where a view binds to its table; the failure is logged and the table stays.
-- **A `name=` build** whose name holds such a view refuses that source, coded `table-owned-elsewhere`, as for any view, and it answers live.
+- **A `name=` build** (`#(materialize) name=`, or a v1 `#@ persist name=`) whose name holds such a view refuses that source, coded `table-owned-elsewhere`, as for any view, and it answers live.
 - **A caller's drop** (`drop-materialized-table`) of a name such a view holds is refused as another holder's.
 
 Find such a view by its comment mark and drop it by hand once nothing reads it; the next build at its `name=` then builds the table there. A table an interrupted replacement left under `<table>_o<id>` is still dropped with its base table.
@@ -2003,8 +2005,10 @@ query: top_carriers is flights -> { group_by: carrier; aggregate: flight_count; 
 - **Gates, fail closed.** A query that reaches a row-level gate (`#(access_filter)`, or an `#(authorize)`) is never built: its source's own gate, one it inherits from a source it extends, renames or derives from, one on a source it joins, and one an inline or imported run target reaches. It is answered live under the gate, and the query leg is never tried past an entry-point gate (the route counter counts it `leg="query"`, `skipped`, `ROW_LEVEL_GATE`). To serve a gated result from a table, persist a view on the gated source, which follows the persisted-view rule. Publisher does not authenticate callers: the gate holds only behind the gateway that sets the givens from a verified identity ([operating model](security-posture.md#operating-model-a-microservice-behind-your-gateway)).
 - **The path report.** A query that calls a persisted query lists its table first, as `kind: "query"`: `used` when it answered (`servedBy.kind` is `query`), else skipped with `NOT_BUILT`, `STALE`, `ROW_LEVEL_GATE`, `SHAPE_MISMATCH` (the query is not a call of the query as written) or `MISSING_FIELD`. Its serve verdict reads `The persisted query \`<query>\``.
 
+To store a named query's result where a refinement, another definition or a join can read it, materialize a source over the query instead; queries on that source read its table:
+
 ```malloy
-#@ persist
+#(materialize)
 source: top_carriers_result is top_carriers
 ```
 
@@ -2190,7 +2194,7 @@ a publish that clears nothing still publishes. Writes to the
 author's own connection, such as `POST …/connections/{conn}/sqlTemporaryTable`, still work.
 
 **Nothing runs in the background, and nothing real is bound.** The scheduler does not start, even with
-`PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER` on, and the reclaimer is skipped, at startup and on every
+`PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED` on, and the reclaimer is skipped, at startup and on every
 occasion, and the boot sweep that marks an earlier server's unsettled runs `FAILED` does not run. No
 host manifest is bound and no table this server's run store records is rebound, so an
 earlier local run's tables never serve beside simulated ones. A package or version with a
@@ -2215,7 +2219,7 @@ type itself.
 The same package definition behaves differently depending on who drives materialization. Honest divergences to be aware of:
 
 - **Who refreshes.** Standalone: the opt-in scheduler above. Hosted: the control plane drives refresh; the standalone scheduler stays off and skips control-plane-driven packages.
-- **Tables-only vs. two-phase.** A standalone fire is a single-phase build that materializes persist sources into **tables**. A hosted deployment runs a two-phase job — tables, then a second pass over indexed dimensions — so index behavior is a hosted-only concern and can't be exercised locally.
+- **Tables-only vs. two-phase.** A standalone fire is a single-phase build that materializes sources into **tables**. A hosted deployment runs a two-phase job — tables, then a second pass over indexed dimensions — so index behavior is a hosted-only concern and can't be exercised locally.
 - **Per-version tables.** Both build them. Standalone, an auto-run of a `scope: "version"` package builds each version into tables of its own, named with the version (`<package>__<file>__<source>__v1_2_0__p<8 hex>`, or a `name=` prefix in its place), reuses only that version's earlier runs, and reclaims them when the version is archived ([package versions](package-versions.md#materializations), [readable table names](#readable-table-names)). Hosted, the control plane assigns each version's build targets in its instructions.
 - **Incremental refresh.** Available to both, with the same declarations and the same delta. Standalone, the scheduler drives it; hosted, the control plane does, subject to the three host responsibilities in [Driving it from a control plane](#driving-it-from-a-control-plane) — a stable physical name per incremental source, `reseed` rather than `forceRefresh` to ask for a rebuild, and the boundary read back from each manifest entry.
 - **Who owns the boundary.** Standalone it is the publisher's own store, always. A hosted deployment that spreads one package's refreshes over several workers can instead hold the boundary itself and echo it back on the instructions ([Supplying the ledger yourself](#supplying-the-ledger-yourself)), because that store is per-process and a refresh landing on a worker that has never seen the table would otherwise re-seed. The publisher still derives every boundary and still validates every one it is handed.
@@ -2260,7 +2264,7 @@ Publisher decides what it may build, refresh and serve on a warehouse by one tab
 
 ## Attribute a build's cost
 
-`queryMetadata` at the `publisher.json` root (and the per-source `#@ persist queryMetadata.*`) tags every statement a build issues — the staging CTAS, the swap, the rename — and every statement a _query_ against the source issues, so the backend's own reporting can attribute both. Separating build cost from query traffic is the context layer's job, not the declaration's: publisher adds `class=materialize` plus the package, source, trigger and run id to a build, and `class=interactive` with none of those to a served query. It sits at the root because it declares what the source is, not only how it is built; its old home, `materialization.queryMetadata`, still works and is deprecated. See [query-metadata.md](query-metadata.md).
+`queryMetadata` at the `publisher.json` root (and the per-source `#(materialize) queryMetadata.*`) tags every statement a build issues — the staging CTAS, the swap, the rename — and every statement a _query_ against the source issues, so the backend's own reporting can attribute both. Separating build cost from query traffic is the context layer's job, not the declaration's: publisher adds `class=materialize` plus the package, source, trigger and run id to a build, and `class=interactive` with none of those to a served query. It sits at the root because it declares what the source is, not only how it is built; its old home, `materialization.queryMetadata`, still works and is deprecated. See [query-metadata.md](query-metadata.md).
 
 ## Tune for cost and performance
 
@@ -2270,7 +2274,7 @@ On Postgres, a gated or scoped query answered from a database-tier table adds a 
 
 ## Pre-aggregation
 
-`#@ persist` stores a source you wrote. [Pre-aggregation](preaggregation.md) stores a rollup Publisher derives for you: annotate a measure with a grain, and covered queries read a small pre-grouped table instead of the base, with no change to the queries themselves. Rollups appear in the same build plan (as `origin: "rollup"`) and build through the same manifest and scheduler described above.
+`#(materialize)` stores a source you wrote. [Pre-aggregation](preaggregation.md) stores a rollup Publisher derives for you: annotate a measure with a grain, and covered queries read a small pre-grouped table instead of the base, with no change to the queries themselves. Rollups appear in the same build plan (as `origin: "rollup"`) and build through the same manifest and scheduler described above.
 
 A `#(rollup)` rollup also answers a query on another source that reads its measures through a join (join-to-rollup; [Pre-aggregation](preaggregation.md) has the rules). A parent with no joined rows counts as no rows and sums nothing, live and from the rollup (Malloy 0.0.438, [malloydata/malloy#3208](https://github.com/malloydata/malloy/pull/3208)), so counts and sums through a `join_many` are served; a `min` or `max` of a value that is not NULL on such a parent's row, and an aggregate at a join keyed on a computed dimension, are still answered live (`COUNT_SEMANTICS`).
 
