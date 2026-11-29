@@ -1222,10 +1222,7 @@ source: by_state is users_s -> { group_by: state, gender; aggregate: n is count(
       };
       // As read admission asks: each probe the rule needs, then again.
       for (;;) {
-         const verdict = admitRead("served", STORED, facts, {
-            materialize: true,
-            gatedSources: true,
-         } as never);
+         const verdict = admitRead("served", STORED, facts);
          if (verdict.admit !== "needs_probe") {
             for (const t of told) {
                expect(JSON.stringify(t)).not.toContain("Access Denied");

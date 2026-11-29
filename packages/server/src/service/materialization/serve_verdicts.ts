@@ -20,12 +20,8 @@ import { errorCodeOf } from "../../error_code";
 import type { Model } from "../model";
 import { collectEntryPointGates } from "../gate_classification";
 import { structsReachedFrom } from "../governance/ir/source_graph";
-import { keepsGatesWhenReadExact, mayAttempt } from "./domain/admission";
-import {
-   DEPLOYED_GATE_SWITCHES,
-   type GateSwitches,
-   type TableRead,
-} from "./domain/gate_policy";
+import { keepsGatesWhenReadExact } from "./domain/admission";
+import type { TableRead } from "./domain/gate_policy";
 import { type Binding, pin, type Snapshot } from "./domain/binding";
 import { storageTablePath } from "./domain/storage_table_path";
 import type { FreshnessManifest } from "./domain/types";
@@ -396,7 +392,6 @@ export class ServeVerdicts {
                  ),
               }
             : { tier };
-      const switches = DEPLOYED_GATE_SWITCHES;
       // Pinned now: freshness is read once, as a query reads it.
       const pinned = pin(host.snapshot(), new Date());
       const reads = (
@@ -430,7 +425,6 @@ export class ServeVerdicts {
                        table: tableRead(sourceID, tier),
                     }
                   : { rollup: false, table: tableRead(sourceID, tier) },
-               switches,
             ),
          refusedAtBind: (sourceID, source, tier) =>
             this.refusedAtBind(sourceID, source, tier),
@@ -1224,17 +1218,14 @@ export function verdictKeepsGate(
    source:
       | { rollup: true; keptAtPlan: boolean; table: TableRead }
       | { rollup: false; table: TableRead },
-   switches: GateSwitches,
 ): boolean {
    if (source.rollup) {
       // The variant proven at plan, and the rollup's own table read past
       // the gate as the router judges it (its tier, marks, and the stored
       // types of the columns the gate reads).
       return (
-         mayAttempt("rollup", switches) &&
-         source.keptAtPlan &&
-         keepsGatesWhenReadExact("rollup", [source.table], switches)
+         source.keptAtPlan && keepsGatesWhenReadExact("rollup", [source.table])
       );
    }
-   return keepsGatesWhenReadExact("served", [source.table], switches);
+   return keepsGatesWhenReadExact("served", [source.table]);
 }

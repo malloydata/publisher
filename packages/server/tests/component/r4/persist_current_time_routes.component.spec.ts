@@ -13,7 +13,6 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { ModelMaterializer } from "@malloydata/malloy";
-import { DEPLOYED_GATE_SWITCHES } from "../../../src/service/materialization/domain/gate_policy";
 import type { Pinned } from "../../../src/service/materialization/domain/binding";
 import {
    makeLegs,
@@ -237,7 +236,7 @@ describe("stored relations that read the current time, by route", () => {
             kind,
             read: { tier: "database", asOfBuild: true },
          });
-         const admission = new ReadAdmission(query, DEPLOYED_GATE_SWITCHES);
+         const admission = new ReadAdmission(query);
          expect({
             kind,
             verdict: (await admission.decide(kind, answer, true)).verdict,

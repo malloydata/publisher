@@ -1080,6 +1080,11 @@ describe("the domain model's ratchets", () => {
          "gateSwitches",
          "planSwitches",
          "PERSIST_LEG",
+         "GateSwitches",
+         "GATE_SWITCH_KEYS",
+         "DEPLOYED_GATE_SWITCHES",
+         "SERVING_GATE_CONTEXT",
+         "databaseReadsKeepGates",
       ];
       const files = walk(SRC_DIR).filter((f) => !isSpec(f));
       const code = files.map((f) => codeLines(f).join("\n"));
