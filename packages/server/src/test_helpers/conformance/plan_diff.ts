@@ -19,7 +19,10 @@
  * and the refusal's message is reworded. E14 is another: a source the base
  * dropped silently as `unkeyable` (an extension of a bound invocation of a
  * source that reads the parameter it binds) is refused by name,
- * `bound_invocation_unkeyable`, with its warning. Every other
+ * `bound_invocation_unkeyable`, with its warning. E15 is another: a
+ * `storage=` persisted view, named query or `#@ persist` source over a pair
+ * table in its own destination, refused `upstream_table_unusable` on the
+ * base, is planned over that table with its join put back. Every other
  * difference is a bug until shown otherwise: a moved address, compiler key,
  * SQL, table name or edge; a changed refusal reason; a new or missing
  * finding; a plan or load that fails on one side only.
@@ -55,6 +58,7 @@ export const DIFF_CLASSES = [
    "E12_incremental_judged_on_refused",
    "E13_unbound_parameter_refused",
    "E14_unkeyable_refused_by_name",
+   "E15_storage_over_pair_table_planned",
    "unexpected",
 ] as const;
 
@@ -180,12 +184,13 @@ export function diffPlans(
    const acrossTheFlip = baseLeg === "v1" && candidateLeg === "v2";
    if (!acrossTheFlip) {
       for (const row of rows) {
-         // E13 is a decision of the native planner itself: it holds from a
-         // v2 base too.
+         // E13 to E15 are decisions of the native planner itself: they hold
+         // from a v2 base too.
          if (
             row.class === "unexpected" ||
             row.class === "E13_unbound_parameter_refused" ||
-            row.class === "E14_unkeyable_refused_by_name"
+            row.class === "E14_unkeyable_refused_by_name" ||
+            row.class === "E15_storage_over_pair_table_planned"
          ) {
             continue;
          }
@@ -462,6 +467,14 @@ function newlyPlanned(
    candidate: PlanSnapshot,
 ): BuildingRow {
    const refusal = base.refused[id];
+   const pair = refusal ? pairUpstreamOf(id, c, base, candidate) : undefined;
+   if (pair !== undefined) {
+      return {
+         sourceID: id,
+         class: "E15_storage_over_pair_table_planned",
+         detail: `refused upstream_table_unusable on the base, planned on the candidate over the pair table ${pair} in its destination`,
+      };
+   }
    if (refusal?.reason === "inherited_persist" && c.origin !== "persist") {
       return {
          sourceID: id,
@@ -1053,6 +1066,17 @@ function diffFindings(
          continue;
       }
       if (
+         NOT_BUILT_CODES.has(f.code) &&
+         newlyOverPairTable(base, candidate, f)
+      ) {
+         rows.push({
+            sourceID: subjectOf(f),
+            class: "E15_storage_over_pair_table_planned",
+            detail: `its [${f.code}] refusal over a pair table in its destination is gone; it is planned over that table`,
+         });
+         continue;
+      }
+      if (
          f.code === "persist-not-built" &&
          newlyOverMaterialized(base, candidate, f)
       ) {
@@ -1103,6 +1127,17 @@ function diffFindings(
    }
    for (const f of onlyCandidate) {
       if (rewordedPreaggregate.has(f)) continue;
+      if (
+         STORAGE_ADVISORIES.has(f.code) &&
+         newlyOverPairTable(base, candidate, f)
+      ) {
+         rows.push({
+            sourceID: subjectOf(f),
+            class: "E15_storage_over_pair_table_planned",
+            detail: `its [${f.code}] advisory comes with its table, now planned over a pair table in its destination`,
+         });
+         continue;
+      }
       if (
          STORAGE_ADVISORIES.has(f.code) &&
          newlyOverMaterialized(base, candidate, f)
@@ -1371,6 +1406,59 @@ const STORAGE_ADVISORIES = new Set([
    "materialization-storage-mode",
    "materialization-destination-missing",
 ]);
+
+/** The `*-not-built` warning codes of the three legs E15 plans. */
+const NOT_BUILT_CODES = new Set([
+   "persist-not-built",
+   "persist-view-not-built",
+   "persist-query-not-built",
+]);
+
+/**
+ * E15's evidence: the pair table a source the base refused
+ * `upstream_table_unusable` is planned over on the candidate, when it is a
+ * `storage=` persisted view, named query or `#@ persist` source whose
+ * build reads a `#(materialize)` pair table (`kind: "pair"`) stored in the
+ * same destination; else undefined.
+ */
+function pairUpstreamOf(
+   id: string,
+   c: SnapshotSource,
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+): string | undefined {
+   const destination = storageOf(c);
+   if (
+      base.refused[id]?.reason !== "upstream_table_unusable" ||
+      destination === undefined ||
+      !["view", "query", "persist"].includes(c.origin)
+   ) {
+      return undefined;
+   }
+   return c.dependsOn.find((edge) => {
+      const upstream = candidate.sources[edge];
+      return upstream?.kind === "pair" && storageOf(upstream) === destination;
+   });
+}
+
+/**
+ * Whether `f`'s subject (a source, `<query>`, or `<source> -> <view>`) names
+ * a source E15 holds for: the base refused it, and the candidate plans it
+ * over a pair table in its destination.
+ */
+function newlyOverPairTable(
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+   f: SnapshotFinding,
+): boolean {
+   const subject = subjectOf(f);
+   const names = new Set([subject, ...refusedNamesOfSubject(subject)]);
+   return Object.entries(candidate.sources).some(
+      ([id, c]) =>
+         names.has(c.name) &&
+         pairUpstreamOf(id, c, base, candidate) !== undefined,
+   );
+}
 
 /**
  * Whether `f`'s subject is a `storage=` `#@ persist` source the base refused

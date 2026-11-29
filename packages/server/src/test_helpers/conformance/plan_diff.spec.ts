@@ -111,6 +111,7 @@ describe("diffPlans", () => {
          "E12_incremental_judged_on_refused",
          "E13_unbound_parameter_refused",
          "E14_unkeyable_refused_by_name",
+         "E15_storage_over_pair_table_planned",
          "unexpected",
       ]);
    });
@@ -918,6 +919,94 @@ describe("diffPlans", () => {
       expect(classes(diffPlans(base, candidate))).toEqual([
          "E7_persist_over_materialize_planned",
       ]);
+   });
+
+   describe("E15: a storage= result over a pair table in its destination, now planned", () => {
+      const PAIR = "orders@<pkg>/m.malloy";
+      const VIEW = "s__by_id__view@<pkg>/m.malloy.persist-view.malloy";
+      const pair = (storage: string | undefined) =>
+         source({
+            name: "orders",
+            origin: "materialize",
+            kind: "pair",
+            annotationFields: storage ? { storage } : {},
+            sourceEntityId: "b".repeat(64),
+         });
+      const view = source({
+         name: "s__by_id__view",
+         origin: "view",
+         kind: "view",
+         annotationFields: { storage: "lake" },
+         sourceEntityId: "c".repeat(64),
+         dependsOn: [PAIR],
+      });
+      const notBuilt = {
+         code: "persist-view-not-built",
+         subject: "s -> by_id",
+         message:
+            '#@ persist on view "by_id" of source "s" is not built, so the view is served live',
+         tier: "warn",
+      };
+      const advisory = {
+         code: "materialization-destination-missing",
+         subject: "s__by_id__view",
+         message:
+            'declares storage="lake", but this environment configures no storage destination of that name',
+         tier: "warn",
+      };
+      const base = (over: Partial<PlanSnapshot> = {}) =>
+         snapshot({
+            persistLeg: "v2",
+            sources: { [PAIR]: pair("lake") },
+            refused: {
+               [VIEW]: {
+                  name: "s__by_id__view",
+                  reason: "upstream_table_unusable",
+               },
+            },
+            findings: [notBuilt],
+            ...over,
+         });
+      const candidate = (upstream = pair("lake"), v = view) =>
+         snapshot({
+            persistLeg: "v2",
+            sources: { [PAIR]: upstream, [VIEW]: v },
+            findings: [advisory],
+         });
+
+      it("the source, its warning gone and its table's advisory, from a v2 base", () => {
+         const rows = diffAny(base(), candidate());
+         expect(classes(rows)).toEqual([
+            "E15_storage_over_pair_table_planned",
+            "E15_storage_over_pair_table_planned",
+            "E15_storage_over_pair_table_planned",
+         ]);
+         expect(onlyExpected(rows)).toBe(true);
+      });
+
+      it("not over a plain #(materialize) table, nor one in another destination, nor a source the base did not refuse", () => {
+         const plain = { ...pair("lake"), kind: "materialize" };
+         for (const rows of [
+            diffAny(base(), candidate(plain)),
+            diffAny(base(), candidate(pair("other"))),
+            diffAny(base({ refused: {} }), candidate()),
+         ]) {
+            expect(classes(rows)).toContain("unexpected");
+            expect(classes(rows)).not.toContain(
+               "E15_storage_over_pair_table_planned",
+            );
+         }
+      });
+
+      it("not a database view over a pair table", () => {
+         const rows = diffAny(
+            base(),
+            candidate(pair("lake"), { ...view, annotationFields: {} }),
+         );
+         expect(classes(rows)).not.toContain(
+            "E15_storage_over_pair_table_planned",
+         );
+      });
    });
 
    it("E8: a new edge to a persisted .sql() source", () => {
