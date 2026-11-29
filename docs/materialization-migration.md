@@ -137,9 +137,9 @@ whatever the `#@ persist` source's own query produces. The served copy then read
 the source's own name, so its extensions, views, joins, named queries and importing files are
 unchanged ([the served copy](materialization.md#the-served-copy-materialization-v2)).
 
-- **No `##! experimental.persistence` in your file**, for either spelling. A `#(materialize)`
-  source's flag lives in the build source Publisher generates; since the v1 cutover a v1 file
-  without the flag is planned from a build copy that carries it, with every address unchanged.
+- **No `##! experimental.persistence` in your file**, for either spelling. Publisher plans
+  `#(materialize)` and `#@ persist` sources itself, through build sources it generates, so a file
+  needs the flag for neither; a v1 file that carries it is planned the same, every address unchanged.
 - **Both are served by the served copy.** Since the v1 cutover, a v1 `#@ persist` table, database
   or `storage=`, is read by the served copy, and a v1 `#@ preaggregate` rollup by the rollup leg,
   exactly as their v2 spellings are; the storage serve shape, the pre-aggregation composite and the

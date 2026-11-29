@@ -11,7 +11,7 @@ SPDX-License-Identifier: MIT
 
 Materialize an expensive source once so queries read a **pre-built table** instead of recomputing it every time. You tag a source `#@ persist`, a materialization run builds it into a physical table, and queries against it are rewritten to read that table.
 
-> **The #1 gotcha, up front:** if a persist source isn't materializing, it is almost always one of four things - no build ever ran (a standalone Publisher does not build on publish - see **Building and refreshing**), a build ran and failed or lost that one source (a run can finish ready with `failures`; read them), the model declaring the source has no `##! experimental.persistence` flag and nothing flagged imports it (it is skipped without a warning), or the package was reloaded since the build (a reload drops the bindings until the next run). Jump to **Debugging a no-op build**.
+> **The #1 gotcha, up front:** if a persist source isn't materializing, it is almost always one of three things - no build ever ran (a standalone Publisher does not build on publish - see **Building and refreshing**), a build ran and failed or lost that one source (a run can finish ready with `failures`; read them), or the package was reloaded since the build (a reload drops the bindings until the next run). Jump to **Debugging a no-op build**.
 
 This file is the core. The details live beside it, one topic per file, and each is a prompt of its own:
 
@@ -62,11 +62,7 @@ What is different about v2, briefly:
 
 ## The recipe (get this right and it just works)
 
-1. **`##! experimental.persistence` on every `.malloy` file that declares a `#@ persist` source** (a file whose only materializations are v2 `#(materialize)` needs none). Either form enables it:
-   - `##! experimental.persistence`, or
-   - `##! experimental { access_modifiers, sql_functions, persistence }` (add `persistence` to the existing list).
-
-   **Why it matters:** the build plan walks only the models that carry the flag, and skips every other file **without a warning**. The flag is a property of the model being *walked*, not of the file that declares the annotation: a flagged model builds every persist source its walk reaches, including ones declared in a flagless file it imports, and a flagless file's persist sources build only when some flagged model imports it. So a `#@ persist` in a flagless file that nothing flagged imports is silently never built, while adding a flagged entry model that imports it starts building tables that were inert - neither state warns. Put the flag in the declaring file itself: that is the one placement whose effect does not depend on what else imports it. A file with no persist source of its own does not need the flag; adding it anyway is harmless. (`#@ preaggregate` rollups are the one exception: they build from an unflagged file, because they live in a model Publisher synthesizes.)
+1. **No `##! experimental.persistence` is needed.** Publisher plans every file's `#@ persist` sources itself, flagged or not, so a persist source is never skipped for a missing flag. A file that already carries the flag (either `##! experimental.persistence` or `persistence` in an `##! experimental { … }` list) is read the same way; leave it or remove it.
 
 2. **`#@ persist name="..."` on a query-based source, with the name quoted:**
    ```malloy
@@ -133,7 +129,6 @@ Symptom: no table was built and the source still recomputes on every query. Chec
 
 **Isolation test** - add a trivial, self-contained persist source in its own file and rebuild:
 ```malloy
-##! experimental.persistence
 source: smoke_raw is my_conn.table('some_dataset.some_table')
 #@ persist name="scratch_dataset.persist_smoke_test"
 source: persist_smoke is smoke_raw -> { aggregate: n is count() }

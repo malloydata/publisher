@@ -6459,8 +6459,10 @@ components:
                   `deprecated-preaggregate-annotation`: a measure declaring
                   `#@ preaggregate` or the deprecated alias `#(preaggregate)`,
                   whose v2 spelling is `#(rollup)`; the message names the
-                  spelling it found (one per measure, `model` its file, `subject` the source and the
-                  message the measure; `warn`).
+                  spelling it found (one per `#@ preaggregate` line, naming the
+                  `#(rollup)` line it is read as, or one per measure for
+                  `#(preaggregate)`; `model` its file, `subject` the source and
+                  the message the measure; `warn`).
                   `deprecated-rollup-namespace`: a rollup line placed with
                   `namespace=`, the deprecated spelling of its `name=`
                   container; still read, in that container under the readable
