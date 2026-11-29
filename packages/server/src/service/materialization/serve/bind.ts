@@ -93,8 +93,9 @@ const NOT_IN_PLAN =
  * name the extension: the base's table is the same table, so the entry is
  * read as the base's. Only a name no plan source carries is renamed, only to
  * a `#@ persist` source the plan holds at the entry's address. Every such
- * holder is offered, smallest name first, so the bind can take the first one
- * the plan admits before declining; every other entry is offered as it is.
+ * holder is offered, smallest name first: the entry is bound under each one
+ * the plan admits (declined only when none is); every other entry is
+ * offered as it is.
  */
 function renamedLeftPlanEntries(
    plan: BuildPlan | null,
@@ -172,6 +173,9 @@ export function bindStorageEntries(args: {
       sourceIDsFor(entry.sourceName, entry.sourceEntityId).some((id) =>
          eligible.has(id),
       );
+   // A renamed entry's other holders the plan admits, by the address and the
+   // holder it was bound under: each is bound too, so none serves live.
+   const alsoHeld = new Map<string, string[]>();
    for (const [key, written] of Object.entries(args.entries)) {
       const offered = rename(written);
       const entry =
@@ -180,16 +184,52 @@ export function bindStorageEntries(args: {
          offered[0];
       if (planned(entry)) {
          own[key] = entry;
+         const others = offered
+            .filter(
+               (e) =>
+                  e !== entry &&
+                  e.sourceName !== written.sourceName &&
+                  planned(e) &&
+                  admitted(e),
+            )
+            .map((e) => e.sourceName as string);
+         if (others.length > 0) {
+            alsoHeld.set(
+               JSON.stringify([entry.sourceEntityId, entry.sourceName]),
+               others,
+            );
+         }
       } else if (entry.sourceName) {
          otherDefinition.push(entry.sourceName);
       }
    }
-   const derived = deriveServeBindings(
+   const bound = deriveServeBindings(
       own,
       groupAliasesByName(Object.values(plan?.sources ?? {})),
       args.destinationSchema,
       sourceIDsFor,
    );
+   const derived = bound.flatMap((binding) => {
+      const others =
+         alsoHeld.get(
+            JSON.stringify([binding.virtualHandle, binding.sourceName]),
+         ) ?? [];
+      const extra = others
+         .filter(
+            (name) =>
+               !bound.some(
+                  (b) =>
+                     b.virtualHandle === binding.virtualHandle &&
+                     b.sourceName === name,
+               ),
+         )
+         .map((name) => ({
+            ...binding,
+            sourceName: name,
+            sourceIDs: sourceIDsFor(name, binding.virtualHandle),
+         }));
+      return [binding, ...extra];
+   });
    const keptTables = keptTableAddresses(
       eligibility?.gateKept,
       (id) => plan?.sources?.[id]?.sourceEntityId,

@@ -667,7 +667,7 @@ describe("bindStorageEntries: an entry named after a source that left the plan",
       ]);
    });
 
-   it("tries every #@ persist source at its address, smallest name first, before declining", () => {
+   it("binds it under every #@ persist source at its address the plan admits, declining only when none is", () => {
       // `deals_alpha` also names a source at another address (another
       // model's), so no alias carries one name's binding to the other.
       const shared = {
@@ -705,9 +705,14 @@ describe("bindStorageEntries: an entry named after a source that left the plan",
          ["deals_base", ["deals_base@m"]],
       ]);
       expect(past.declined).toEqual([]);
-      // Both eligible: the smallest name, so the choice is fixed.
+      // Both eligible: bound under both, so neither serves live.
       const both = bindShared(["deals_alpha@m", "deals_base@m"], {});
-      expect(both.bindings.map((b) => b.sourceName)).toEqual(["deals_alpha"]);
+      expect(
+         both.bindings.map((b) => [b.sourceName, b.sourceIDs, b.tablePath]),
+      ).toEqual([
+         ["deals_alpha", ["deals_alpha@m"], expect.stringContaining("deals_t")],
+         ["deals_base", ["deals_base@m"], expect.stringContaining("deals_t")],
+      ]);
       // Neither: declined, under the smallest.
       const neither = bindShared([], {
          "deals_alpha@m": "it reads a given",
