@@ -143,6 +143,38 @@ class StoredJoins(unittest.TestCase):
         self.assertEqual([t["kind"] for t in got], ["rollup"])
 
 
+class RouterRules(unittest.TestCase):
+    T = {"kind": "rollup", "source": "order_items", "grain": ["brand.name", "category"],
+         "measures": ["total_sales"]}
+
+    def row(self, query):
+        return {**row("q", ["brand.name"], ["total_sales"], 100), "query": query}
+
+    def test_a_joined_field_is_served_only_under_a_name_of_the_querys_own(self):
+        ok, why = sim.covers(self.T, self.row("run: order_items -> { group_by: brand.name; aggregate: total_sales }"))
+        self.assertFalse(ok)
+        self.assertIn("JOINED_FIELD", why)
+        ok, _ = sim.covers(self.T, self.row("run: order_items -> { group_by: b is brand.name; aggregate: total_sales }"))
+        self.assertTrue(ok)
+
+    def test_a_field_the_router_refused_on_a_built_rollup_is_not_predicted_again(self):
+        t = {**self.T, "grain": ["category"], "refused_fields": {"order_items": ["category"]}}
+        ok, why = sim.covers(t, ROWS[0])
+        self.assertFalse(ok)
+        self.assertIn("REFUSED_FIELD", why)
+
+    def test_a_check_learns_the_fields_the_router_refused(self):
+        t = {"kind": "rollup", "source": "order_items", "grain": ["category"],
+             "measures": ["total_sales"], "tier": "dry-run", "name": "tbl"}
+        opts, preds = sim.options(ROWS, [t], OBJ, candidate=True)
+        replay = [{**r, "min_ms": r["median_ms"], "served_by": {"kind": "live"},
+                   "skipped": [{"reason": "MISSING_FIELD", "detail": "the stored rollup cannot answer "
+                                "with live's columns: the stored `category` (DOUBLE) cannot hold "
+                                "live's integer exactly"}]} for r in ROWS]
+        got = sim.check({"objective": OBJ, "options": opts, "predictions": preds}, replay)
+        self.assertEqual(got["calibration"]["refused_fields"], {"order_items": ["category"]})
+
+
 class CountRows(unittest.TestCase):
     def test_a_rollup_is_counted_by_its_grain_groups_in_one_row(self):
         sent = []

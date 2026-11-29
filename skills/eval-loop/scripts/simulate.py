@@ -268,6 +268,21 @@ def covers(table: dict[str, Any], row: dict[str, Any]) -> tuple[bool, str | None
         return False, "another source"
     if table["kind"] == "materialized":
         return True, None
+    # A joined field returned under its own path carries its annotations
+    # (docs, formats), which a rollup's stored columns cannot; Publisher
+    # serves it from the rollup only under a name of the query's own
+    # (`group_by: name is species.common_name`).
+    text = row.get("query") or ""
+    bare = sorted(f for f in shape.get("groupedBy") or [] if "." in f
+                  and not re.search(r"\w\s+is\s+" + re.escape(f) + r"\b", text))
+    if bare:
+        return False, (f"JOINED_FIELD: the query returns {', '.join(bare)} under its own path, "
+                       f"which a rollup serves only renamed (`group_by: name is {bare[0]}`)")
+    # A field the router refused on a built rollup of this source (a check
+    # learned it: the stored type cannot hold the live one).
+    refused = sorted(dims(shape) & set((table.get("refused_fields") or {}).get(table["source"], [])))
+    if refused:
+        return False, f"REFUSED_FIELD: the router refused {', '.join(refused)} on a built rollup"
     missing = sorted(dims(shape) - set(table["grain"]))
     if missing:
         return False, f"GRAIN_TOO_COARSE: the grain lacks {', '.join(missing)}"
@@ -742,6 +757,18 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
                     "in_band": None if lo is None or hi is None else lo <= warm <= hi,
                     "error_ms": round(m["median_ms"] - p["predicted_ms"], 1)})
     wrong = [c for c in out if c["predicted_covered"] != c["answered_by_table"]]
+    # Why the router passed over the tables it was predicted to use: its own
+    # reasons, kept so the next simulation does not predict them again.
+    refused: dict[str, set[str]] = {}
+    for c in wrong:
+        m = measured[c["qid"]]
+        c["router_said"] = sorted({f"{k.get('reason')}: {k.get('detail')}" for k in m.get("skipped") or []
+                                   if k.get("reason") not in (None, "GRAIN_TOO_COARSE")
+                                   and "does not store" not in (k.get("detail") or "")})[:3]
+        for k in m.get("skipped") or []:
+            hit = re.search(r"stored `(\w+)` \(\w+\) cannot hold", k.get("detail") or "")
+            if hit and (m.get("shape") or {}).get("sourceName"):
+                refused.setdefault(m["shape"]["sourceName"], set()).add(hit.group(1))
     hits = [c for c in out if c["answered_by_table"] and c["predicted_covered"]]
     read = sorted(c["measured_ms"] for c in hits)
     served = {t.get("name") for t in opt.get("tables") or [] if t.get("kind") != "refused"}
@@ -769,6 +796,8 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
                if b.get("scannedBytes") is not None}
     if scanned:
         calibration["build_bytes"] = scanned
+    if refused:
+        calibration["refused_fields"] = {k: sorted(v) for k, v in refused.items()}
     banded = [c for c in hits if c["in_band"] is not None]
     return {"option": opt["option"], "queries": len(out), "coverage_wrong": wrong,
             "table_reads": len(hits),
@@ -1044,7 +1073,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"next: simulate --from <replay> --calibrate {out}")
         for c in got["coverage_wrong"]:
             print(f"  {c['qid']}: predicted {'a table' if c['predicted_covered'] else 'live'}, "
-                  f"measured {'a table' if c['answered_by_table'] else 'live'}")
+                  f"measured {'a table' if c['answered_by_table'] else 'live'}"
+                  + "".join(f"\n      router: {w[:200]}" for w in c.get("router_said") or []))
         return 0 if not got["coverage_wrong"] else 1
     if not a.from_run:
         raise SystemExit("--from <replay label> is required")
@@ -1082,6 +1112,9 @@ def main(argv: list[str] | None = None) -> int:
                   for t in json.loads(a.tables.read_text())]
     else:
         tables = proposed_tables(rows)
+    for t in tables:
+        if obj.get("refused_fields"):
+            t.setdefault("refused_fields", obj["refused_fields"])
     for m in a.measured:
         obj.setdefault("measured", {}).update(costmodel.measured_reads(read_replay(runs / m)))
     if a.count_rows:
