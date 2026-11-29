@@ -7,7 +7,8 @@
 // silently wrong numbers, and the safe-looking alternative breaks queries as soon
 // as the rollup goes stale. Both are pinned below as canaries. The conclusion —
 // **a grain may name only dimensions that already exist on the base source** — is
-// enforced by preaggregation_validation.ts, and this is the evidence for it.
+// enforced by the rollup leg's grain rules (`rollup-unknown-grain`), and this
+// is the evidence for it.
 //
 // The distinction is easy to get wrong from reading alone: it is tempting to
 // suppose a query writing the raw expression `order_time.month` merely falls back

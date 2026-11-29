@@ -44,6 +44,14 @@ describe("lexAll reads keywords in any case, as Malloy does", () => {
       ]);
    });
 
+   it("keeps a name with a non-ASCII letter that lower-cases to a keyword's spelling", () => {
+      // U+212A KELVIN SIGN lower-cases to an ASCII `k`.
+      const kelvin = "PRIMARY_KEY";
+      expect(kelvin.toLowerCase()).toBe("primary_key");
+      expect(words(`${kelvin}: id`)).toEqual([kelvin, "id"]);
+      expect(words("PRIMARY_KEY: id")).toEqual(["primary_key", "id"]);
+   });
+
    it("keeps every offset where it is in the text", () => {
       const text = "SOURCE: s IS t";
       for (const t of lexAll(text) ?? []) {

@@ -8,6 +8,7 @@ import type { EligibilityRefusalReason } from "./materialization_metrics";
 import type { InheritedFilterReason } from "./service/inherited_filter_reasons";
 import {
    causeChain,
+   hasDeterministicMarker,
    isConnectionFailure,
    isCredentialRejection,
    objectStoreRefusalUrl,
@@ -543,6 +544,24 @@ function httpError(
    };
 }
 
+/**
+ * A publish to an environment whose version registry is not bound yet (its
+ * database row was not written): answered 503, since a publish from a
+ * location is always a version and this environment cannot record one now.
+ */
+export class VersionRegistryUnboundError extends Error {
+   get kind(): "version_registry_unbound" {
+      return "version_registry_unbound";
+   }
+
+   constructor(environmentName: string) {
+      super(
+         `Environment ${environmentName} has no version registry bound yet, so it cannot publish a package version. Retry once the environment is added; if it persists, check the server log for why its database row was not written.`,
+      );
+      this.name = "VersionRegistryUnboundError";
+   }
+}
+
 /** A loaded package whose build plan could not be derived at load. */
 export class BuildPlanUnavailableError extends Error {
    get kind(): "build_plan_unavailable" {
@@ -900,6 +919,21 @@ export class ConnectionPoolExhaustedError extends ConnectionError {
       super(message, { callerSafe: true });
       this.name = "ConnectionPoolExhaustedError";
    }
+}
+
+/**
+ * The phrase every {@link ConnectionPoolExhaustedError} message carries, which
+ * a schema read reports only as text: {@link databaseBusyMarker} matches it.
+ */
+const NO_FREE_DATABASE_SESSION = "has no free database session";
+
+/** The message a {@link ConnectionPoolExhaustedError} for connection `name` carries. */
+export function noFreeDatabaseSessionMessage(
+   name: string,
+   max: number,
+   waitSeconds: number,
+): string {
+   return `Connection '${name}' ${NO_FREE_DATABASE_SESSION}: this server opens at most ${max} at a time for it, and none came free within ${waitSeconds} s. Retry once fewer queries are running on this connection.`;
 }
 
 /**
@@ -1826,6 +1860,147 @@ export class ServiceUnavailableError extends Error {
 }
 
 /**
+ * A package load read a table or SQL schema while its database was reachable
+ * but had no room for the read (every session this server may open was busy,
+ * or the database refused for lack of memory, connections or time), so the
+ * load stopped there: a 503 to retry later, never a compile error, since the
+ * package itself may be fine.
+ */
+export class DatabaseBusyError extends ServiceUnavailableError {
+   override get kind(): "database_busy" {
+      return "database_busy";
+   }
+
+   readonly connectionName: string;
+
+   constructor(connectionName: string, detail: string) {
+      super(
+         `Connection '${connectionName}' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: ${detail}`,
+      );
+      this.name = "DatabaseBusyError";
+      this.connectionName = connectionName;
+   }
+}
+
+/**
+ * How a database's own message starts when it refused a read at once for
+ * lack of sessions: one comes free within moments, so a load reads again
+ * ({@link databaseRefusedRead}) before calling the database busy.
+ */
+const DATABASE_REFUSED_MARKERS = [
+   // Postgres: max_connections reached, or the role's own connection limit.
+   "sorry, too many clients already",
+   "remaining connection slots are reserved",
+   "too many connections for role",
+   "too many connections for database",
+   // Postgres 57P03: the server is starting up, shutting down or recovering
+   // (a hot standby not yet consistent included), and accepts no session now.
+   "the database system is starting up",
+   "the database system is shutting down",
+   "the database system is in recovery mode",
+   "the database system is not yet accepting connections",
+   "the database system is not accepting connections",
+   // PgBouncer: its max_client_conn reached.
+   "no more connections allowed",
+   // MySQL: max_connections reached.
+   "Too many connections",
+   // A session-mode pooler in front of Postgres (Supavisor): every one of
+   // its sessions is taken.
+   "(EMAXCONNSESSION)",
+] as const;
+
+/**
+ * How a database's own message starts when it is reachable but has no
+ * capacity for a read right now, each a condition a later attempt can clear.
+ * A missing table, a refused credential or bad SQL is not here: those are the
+ * package's or the connection's to fix, and still fail the load as before.
+ * Matched only at the start of the driver's message, so a name or SQL that a
+ * deterministic error quotes (`relation "…" does not exist`) never matches.
+ */
+const DATABASE_BUSY_MARKERS = [
+   ...DATABASE_REFUSED_MARKERS,
+   // Not read again, each for its own reason. Postgres's lock table filled
+   // up: the same read takes the same locks again, on a database already
+   // struggling. The read already waited (the connection's
+   // statement_timeout, or the pooler's checkout wait): it would only wait
+   // again.
+   "out of shared memory",
+   "canceling statement due to statement timeout",
+   "(ECHECKOUTTIMEOUT)",
+] as const;
+
+/**
+ * A busy message that starts with a name, so a fixed start cannot match it:
+ * MySQL's 1203 (the server-wide `max_user_connections`) and 1226 (the same
+ * limit granted to one account, `WITH MAX_USER_CONNECTIONS`).
+ */
+const MYSQL_USER_CONNECTIONS =
+   /^User \S+ (already has more than|has exceeded the) 'max_user_connections' (active connections|resource)/;
+
+/**
+ * This server's own per-connection session cap, as a
+ * {@link ConnectionPoolExhaustedError} words it ({@link noFreeDatabaseSessionMessage}).
+ * Not read again either: it already waited 30 s for a session.
+ */
+const SESSION_CAP = new RegExp(
+   `^Connection '[^']*' ${NO_FREE_DATABASE_SESSION}`,
+);
+
+/**
+ * What a schema read puts in front of the driver's message: Postgres's table
+ * read (`Error fetching schema for <path>: `) and a `.sql()` source's read
+ * (`Invalid SQL, `). Stripped before the markers are matched at the start.
+ */
+const SCHEMA_READ_PREFIXES = [
+   /^Error fetching schema for [^:]*: /,
+   /^Invalid SQL, /,
+];
+
+/** The driver's own message inside a schema read's error. */
+function driverMessageOf(message: string): string {
+   let driverMessage = message;
+   for (const prefix of SCHEMA_READ_PREFIXES) {
+      driverMessage = driverMessage.replace(prefix, "");
+   }
+   return driverMessage;
+}
+
+/** The marker `message` carries when its database was busy, or undefined. */
+export function databaseBusyMarker(
+   message: string | undefined,
+): string | undefined {
+   if (!message || hasDeterministicMarker(message)) return undefined;
+   const driverMessage = driverMessageOf(message);
+   if (SESSION_CAP.test(driverMessage)) return NO_FREE_DATABASE_SESSION;
+   if (MYSQL_USER_CONNECTIONS.test(driverMessage)) {
+      return "max_user_connections";
+   }
+   return DATABASE_BUSY_MARKERS.find((marker) =>
+      driverMessage.startsWith(marker),
+   );
+}
+
+/**
+ * Whether a schema read that failed with `message` is worth reading again
+ * after a short wait: the database refused it at once for lack of sessions,
+ * or dropped the session mid-read. A read that still fails after the
+ * retries is a busy database ({@link databaseBusyMarker}), except a dropped
+ * session, which then fails as it would have (a misconfigured host must
+ * stay visible).
+ */
+export function databaseRefusedRead(message: string | undefined): boolean {
+   if (!message || hasDeterministicMarker(message)) return false;
+   const driverMessage = driverMessageOf(message);
+   return (
+      DATABASE_REFUSED_MARKERS.some((marker) =>
+         driverMessage.startsWith(marker),
+      ) ||
+      MYSQL_USER_CONNECTIONS.test(driverMessage) ||
+      driverMessage.startsWith("Connection terminated unexpectedly")
+   );
+}
+
+/**
  * The memory governor refused to admit a new compiled copy of a package: a
  * 503 the caller answers by placing the package elsewhere, not a fault.
  */
@@ -1931,7 +2106,10 @@ type ConnectionKind =
    | "result_shape";
 type NotQueryableKind = "not_queryable" | "off_surface";
 type PackageAdmissionKind = "package_admission_refused" | "dry_run_capacity";
-type ServiceUnavailableKind = "service_unavailable" | PackageAdmissionKind;
+type ServiceUnavailableKind =
+   | "service_unavailable"
+   | "database_busy"
+   | PackageAdmissionKind;
 type PayloadTooLargeKind = "payload_too_large" | "response_unserializable";
 
 /** Each kind's error type: a class of this module, or a foreign error the mappers recognize. */
@@ -1939,6 +2117,7 @@ interface ErrorByKind {
    package_version: PackageVersionError;
    build_plan_unavailable: BuildPlanUnavailableError;
    build_plan_refreshing: BuildPlanRefreshingError;
+   version_registry_unbound: VersionRegistryUnboundError;
    not_implemented: NotImplementedError;
    bad_request: BadRequestError;
    table_ownership: TableOwnershipError;
@@ -2002,6 +2181,7 @@ interface ErrorByKind {
    write_verify: WriteVerifyError;
    invalid_state_transition: InvalidStateTransitionError;
    service_unavailable: ServiceUnavailableError;
+   database_busy: DatabaseBusyError;
    package_admission_refused: PackageAdmissionRefusedError;
    dry_run_capacity: DryRunCapacityError;
    payload_too_large: PayloadTooLargeError;
@@ -2035,6 +2215,7 @@ const ERROR_CLASSES: {
    package_version: PackageVersionError,
    build_plan_unavailable: BuildPlanUnavailableError,
    build_plan_refreshing: BuildPlanRefreshingError,
+   version_registry_unbound: VersionRegistryUnboundError,
    not_implemented: NotImplementedError,
    bad_request: BadRequestError,
    table_ownership: TableOwnershipError,
@@ -2098,6 +2279,7 @@ const ERROR_CLASSES: {
    write_verify: WriteVerifyError,
    invalid_state_transition: InvalidStateTransitionError,
    service_unavailable: ServiceUnavailableError,
+   database_busy: DatabaseBusyError,
    package_admission_refused: PackageAdmissionRefusedError,
    dry_run_capacity: DryRunCapacityError,
    payload_too_large: PayloadTooLargeError,
@@ -2423,6 +2605,16 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
       mcpSetup: "package",
    },
+   version_registry_unbound: {
+      status: 503,
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Retry once the environment is added; if it persists, the server log says why its database row was not written.",
+         ],
+      },
+      mcpSetup: "package",
+   },
    // Otherwise reported as internal, and an agent retries it forever.
    connection_not_found: NOT_FOUND,
    storage_destination_not_found: {
@@ -2629,6 +2821,20 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: { advice: "internal" },
    },
    service_unavailable: BACK_PRESSURE,
+   // A 503 like the others, but the room that ran out is the database's, not
+   // this server's, so the hints point there. Its message names the
+   // connection and the database's own words.
+   database_busy: {
+      status: 503,
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
+            "If this persists, reduce the load on that database, or raise PUBLISHER_POSTGRES_POOL_MAX when the message says this server opened all the sessions it may.",
+         ],
+      },
+      mcpSetup: "resource",
+   },
    package_admission_refused: BACK_PRESSURE,
    dry_run_capacity: BACK_PRESSURE,
    payload_too_large: TOO_LARGE,

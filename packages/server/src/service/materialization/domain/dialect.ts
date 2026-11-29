@@ -73,17 +73,12 @@ export interface Capabilities {
    pairDelta: boolean;
    /**
     * DDL is transactional and a swap reaches one session, so a build's swap
-    * (and a leftover `name=` view's drop with it) is one transaction. Not
+    * is one transaction. Not
     * Snowflake, MySQL, Databricks or Trino, which commit DDL as it runs, nor
     * BigQuery, which refuses DROP and RENAME in a transaction, nor SQL
     * Server, whose transactional DDL does not cover this rename.
     */
    transactionalSwap: boolean;
-   /**
-    * The in-transaction guard on a leftover `name=` view reads the view's
-    * dependencies from the catalog, not its definition's text.
-    */
-   dependencyGuard: boolean;
    /**
     * Its relations' comments can be read back by the shared relation probe.
     * MySQL and Presto are probed by the ownership mark's own queries.
@@ -196,6 +191,15 @@ export interface Capabilities {
     */
    stringCollation: "binary" | "instance" | "column" | "dataset" | undefined;
    /**
+    * Whether its connector describes a SELECT's output without running it
+    * or creating anything (`fetchSchemaForSQLStruct`): DuckDB's `DESCRIBE`,
+    * Postgres's `LIMIT 0` row descriptor, BigQuery's dry run. Elsewhere a
+    * describe may run the statement (MySQL's `CREATE TEMPORARY TABLE … AS`)
+    * or create an object (a Snowflake or Databricks temporary view), so
+    * simulated materialization predicts from the declared output instead.
+    */
+   describesWithoutRunning: boolean;
+   /**
     * The column types its `GROUP BY` refuses. `malloy`: Malloy types
     * (`json`, `array`, `record`). `native`: a `sql native` field's raw type
     * in lower case (BigQuery's `geography`, Postgres's `json`, which Malloy
@@ -243,7 +247,6 @@ const NONE: Capabilities = Object.freeze({
    mergeGatedByServerVersion: false,
    pairDelta: false,
    transactionalSwap: false,
-   dependencyGuard: false,
    relationProbe: false,
    tableOwnership: false,
    needsQualifiedTable: false,
@@ -260,6 +263,7 @@ const NONE: Capabilities = Object.freeze({
    passthroughNumericAsDouble: false,
    catalogHidesTables: false,
    stringCollation: undefined,
+   describesWithoutRunning: false,
    ungroupableTypes: undefined,
    binary64Types: undefined,
    containerCatalog: undefined,
@@ -283,6 +287,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       utcSessions: true,
       leafBudget: 120,
       stringCollation: "instance",
+      describesWithoutRunning: true,
       binary64Types: ["DOUBLE", "FLOAT8"],
       containerCatalog: "duckdb_schemas",
    }),
@@ -290,6 +295,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       ...NONE,
       containerCatalog: "pg_namespace",
       stringCollation: "column",
+      describesWithoutRunning: true,
       passthroughNumericAsDouble: true,
       incrementalSourceRange: true,
       incrementalTargetDml: true,
@@ -297,7 +303,6 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       mergeGatedByServerVersion: true,
       decodedTablePath: true,
       transactionalSwap: true,
-      dependencyGuard: true,
       relationProbe: true,
       tableOwnership: true,
       castsToIntegerType: true,
@@ -337,6 +342,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       onlyBigIntegerType: "INT64",
       leafBudget: 120,
       stringCollation: "dataset",
+      describesWithoutRunning: true,
       containerCatalog: "dataset",
       ungroupableTypes: {
          malloy: ["json", "array", "record"],

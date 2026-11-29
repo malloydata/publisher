@@ -10,7 +10,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -182,7 +181,6 @@ const SOURCES: Record<string, boolean> = {
 describe("R4: upper-bound windows in adversarial shapes answer equal to live", () => {
    let fixture: R4Fixture;
    let edited: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": model(30) },

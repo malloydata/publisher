@@ -119,8 +119,8 @@ export const query = [
       type: boolean(),
       default: true,
       description:
-         "Refuse loads above the high-water mark; off only samples and reports.",
-      notes: "Set to `false` to disable the 503 behavior while keeping RSS monitoring \u2014 useful for a metrics-only rollout before enabling enforcement.",
+         "The memory governor's 503 refusals above the high-water mark; off keeps its sampling and reporting.",
+      notes: "Set to `false` to turn off the memory governor's 503 refusals while it keeps sampling RSS and reporting it. For an operator who needs the refusals off, for example while a workload's memory profile is investigated, without a code change.",
       aliases: { env: ["PUBLISHER_MEMORY_BACKPRESSURE"] },
    }),
    setting({

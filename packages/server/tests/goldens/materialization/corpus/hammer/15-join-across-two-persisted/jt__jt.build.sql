@@ -29,3 +29,46 @@ SELECT
 FROM public.jt_orders as base
 GROUP BY 1,2,3
 ORDER BY 1 asc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/jt/jt.malloy (text 1 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+                                         
+source: regions is orders_pg.table('public.jt_regions') -> {
+  group_by: region_id, region_name
+}
+
+                                        
+source: orders is orders_pg.table('public.jt_orders') -> {
+  group_by: order_id, amount, region_id
+} extend {
+  join_one: regions on region_id = regions.region_id
+}
+
+#@ persist name="jt_orders" storage=lake
+source: orders__persist is orders
+
+#@ persist name="jt_regions" storage=lake
+source: regions__persist is regions
+
+-- ==== <hammer>/jt/jt.malloy (text 2 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+#@ persist name="jt_regions" storage=lake
+source: regions is orders_pg.table('public.jt_regions') -> {
+  group_by: region_id, region_name
+}
+
+                                        
+source: orders is orders_pg.table('public.jt_orders') -> {
+  group_by: order_id, amount, region_id
+} extend {
+  join_one: regions on region_id = regions.region_id
+}
+
+#@ persist name="jt_orders" storage=lake
+source: orders__persist is orders

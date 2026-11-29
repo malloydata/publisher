@@ -15,3 +15,27 @@ FROM public.f1_orders as base
 WHERE true
 GROUP BY 1
 ORDER BY 1 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/f1/f1.malloy
+##! experimental.persistence
+##! experimental.persistence
+##! experimental.givens
+
+given: REGION :: filter<string> is f''
+
+source: base is orders_pg.table('public.f1_orders')
+
+source: scoped is base extend {
+  where: region ~ $REGION
+}
+
+                                        
+source: scoped_rollup is scoped -> {
+  group_by: order_date
+  aggregate: t is amount.sum()
+}
+
+#@ persist name="f1_scoped" storage=lake
+source: scoped_rollup__persist is scoped_rollup

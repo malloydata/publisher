@@ -37,3 +37,48 @@ FROM __stage0 as base
 SELECT 
    COALESCE(SUM(base."total_amount"),0) as "grand_total"
 FROM built.daily as base
+
+-- generated files
+
+-- ==== <hammer>/cbe/cbe.malloy (text 1 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.cbe_orders')
+
+                                           
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+}
+
+                                            
+source: rollup is daily -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+#@ persist name="cbe_daily" storage=cbelake
+source: daily__persist is daily
+
+#@ persist name="cbe_rollup" storage=cbelake
+source: rollup__persist is rollup
+
+-- ==== <hammer>/cbe/cbe.malloy (text 2 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.cbe_orders')
+
+#@ persist name="cbe_daily" storage=cbelake
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+}
+
+                                            
+source: rollup is daily -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+#@ persist name="cbe_rollup" storage=cbelake
+source: rollup__persist is rollup

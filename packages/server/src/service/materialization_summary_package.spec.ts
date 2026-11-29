@@ -15,7 +15,6 @@ import {
 import path from "path";
 import { OUTSIDE_PACKAGE } from "../package_relative_text";
 import { contractFor } from "../test_helpers/contract_fixture";
-import { installSettings } from "../test_helpers/settings_env";
 import { recordConnectionsAsForTests } from "./connection_type";
 
 let restoreConnectionTypes: () => void;
@@ -33,18 +32,18 @@ source: orders is ${ROWS} -> { select: * }
 #@ persist name="staging_t"
 source: staging is ${ROWS} -> { group_by: region; aggregate: total is amount.sum() }
 
+// Its own name=: an extension that only inherited orders' #@ persist would
+// have no table of its own, and no item.
+#@ name="orders_public_t"
 source: orders_public is orders extend {
    measure: total is amount.sum()
 }
 `;
 
 let loaded: LoadedTempPackage | undefined;
-let restoreSettings: (() => void) | undefined;
 afterEach(async () => {
    await loaded?.cleanup();
    loaded = undefined;
-   restoreSettings?.();
-   restoreSettings = undefined;
 });
 
 describe("a package's materialization summary", () => {
@@ -92,6 +91,22 @@ describe("a package's materialization summary", () => {
          serves: "after_build",
       });
       expect(digest?.hiddenNotServed).toBe(2);
+
+      // The serving state's summary names what the digest names, with the
+      // rest counted, never named, and each planned item's content address.
+      const serving = mz.servingSummary(mz.serveVerdicts());
+      expect(serving?.items.map((item) => item.name)).toEqual([
+         "orders_public",
+      ]);
+      expect(serving?.hiddenItems).toBe(2);
+      expect(serving?.counts).toEqual(summary?.counts);
+      expect(serving?.items[0].sourceEntityId).toBe(
+         loaded.pkg.getBuildPlan()?.sources?.[
+            Object.keys(loaded.pkg.getBuildPlan()?.sources ?? {}).find((id) =>
+               id.startsWith("orders_public@"),
+            )!
+         ]?.sourceEntityId,
+      );
    });
 
    it("keeps the digest for a poll, and recomputes it when a run's outcome lands", async () => {
@@ -128,33 +143,6 @@ describe("a package's materialization summary", () => {
       expect(message).not.toContain("/srv/secret");
       expect(message).toContain(OUTSIDE_PACKAGE);
    });
-
-   for (const [mode, state] of [
-      ["off", "not_buildable"],
-      ["write-only", "awaiting_build"],
-   ] as const) {
-      it(`reads a storage source under PERSIST_STORAGE_MODE=${mode} as ${state}, answered live`, async () => {
-         restoreSettings = installSettings({
-            env: { PERSIST_STORAGE_MODE: mode },
-         }).restore;
-         loaded = await loadTempPackage({
-            "orders.malloy": `##! experimental.persistence
-#@ persist name="lake_t" storage="lake"
-source: lakey is ${ROWS} -> { select: * }
-`,
-         });
-         const item = loaded.pkg
-            .materialization()
-            .materializationSummary()
-            ?.items.find((i) => i.name === "lakey");
-         expect(item).toMatchObject({
-            tier: "storage",
-            state,
-            serves: "live",
-            reason: "storage_mode",
-         });
-      });
-   }
 
    it("does not name a hidden source that shares an exported source's name in another file", async () => {
       loaded = await loadTempPackage({

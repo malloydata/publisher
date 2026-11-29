@@ -13,3 +13,17 @@ SELECT
    base."amount" as "amount",
    base."loaded_at" as "loaded_at"
 FROM public.ivk_events as base
+
+-- generated files
+
+-- ==== <hammer>/ivk/ivk.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+source: ev is orders_pg.table('public.ivk_events')
+
+                                                                                                        
+source: events is ev -> { select: id, amount, loaded_at }
+
+#@ persist name="ivk_rows" refresh="incremental" watermark="loaded_at" merge_key="id" lookback="3 hours"
+source: events__persist is events

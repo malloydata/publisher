@@ -22,8 +22,6 @@ materialized snapshot (a later source mutation is invisible).
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.dop_orders
 
 | order_id:int | order_date:date | region:text | amount:num |

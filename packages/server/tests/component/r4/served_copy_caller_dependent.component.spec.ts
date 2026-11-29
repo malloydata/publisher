@@ -27,7 +27,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -130,7 +129,6 @@ const CALLERS = [{ ORG: "acme" }, { ORG: "globex" }];
 
 describe("R4: a caller-dependent dimension is computed at read, never stored (P9)", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": model, "far.malloy": farModel },

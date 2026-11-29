@@ -18,7 +18,6 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { strictRowDifference } from "../../../src/test_helpers/conformance/answer_difference";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -53,7 +52,6 @@ source: read_time is duckdb.table('ev') -> {
 
 describe("R4: a rolling window under v1 #@ persist storage=, at a pinned clock", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": MODEL },

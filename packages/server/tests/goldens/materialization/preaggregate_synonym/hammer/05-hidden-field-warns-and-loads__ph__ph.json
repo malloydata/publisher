@@ -1,15 +1,15 @@
 {
   "rollups": [],
   "refused": [
-    "total: hidden_field"
+    "orders.total: hidden_field"
   ],
   "gate": [],
   "findings": [
     {
       "code": "rollup-not-built",
-      "subject": "total",
+      "subject": "orders.total",
       "tier": "unservable",
-      "message": "Measure `total` on `orders` carries `#@ preaggregate`, but the source does not publicly expose it. A rollup stores the measure's partial aggregate and serves it back under the measure's name, without the source's field visibility applying to the stored table — so no rollup is built for it here. If it should be pre-aggregated on `orders`, expose it publicly; if this source deliberately hides a measure it inherited the annotation with, nothing is wrong and the rollup on the source that exposes it is unaffected."
+      "message": "#(rollup) on measure \"total\" of source \"orders\" is not built, so the measure is served live: the measure is not public, and a rollup would publish it."
     }
   ]
 }

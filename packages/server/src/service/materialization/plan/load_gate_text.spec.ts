@@ -73,7 +73,7 @@ describe("loadGateText", () => {
             ],
             incrementalDeclarations: {},
          },
-         { enforceCollisions: true, versionScoped: false },
+         { versionScoped: false },
       );
       const lines = text.split("\n");
       expect(lines[0]).toEndWith(". [materialization-table-collision]");
@@ -82,30 +82,6 @@ describe("loadGateText", () => {
       ).toHaveLength(1);
       expect(text).not.toContain("valid, refused alone");
       expect(text).not.toContain('"c"');
-   });
-
-   it("under the opt-out, refuses collisions alone rather than failing", () => {
-      expect(
-         loadGateText(
-            {
-               plan: planOf({
-                  "a@file:///m.malloy": {
-                     name: "a",
-                     tableName: "t",
-                     address: "ba",
-                  },
-                  "b@file:///m.malloy": {
-                     name: "b",
-                     tableName: "t",
-                     address: "bb",
-                  },
-               }),
-               annotationFindings: [COLLISION],
-               incrementalDeclarations: {},
-            },
-            { enforceCollisions: false, versionScoped: false },
-         ),
-      ).toBe("");
    });
 });
 
@@ -151,7 +127,7 @@ describe("loadGateText over files a run compiles", () => {
                   ? { modelGateLines: plan.modelGateLines }
                   : {}),
             },
-            { enforceCollisions: true, versionScoped: false },
+            { versionScoped: false },
          );
          expect(text).toContain(`[${code}]`);
          expect(text).toContain("model.malloy: ");

@@ -15,3 +15,22 @@ SELECT
 FROM 'data/orders.csv' as base
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
+
+-- generated files
+
+-- ==== <pkg>/persist_schedule_test.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+source: raw_orders is duckdb.table('data/orders.csv')
+
+                               
+source: order_summary is raw_orders -> {
+  group_by: category
+  aggregate:
+    total_orders is count()
+    total_revenue is amount.sum()
+}
+
+#@ persist name="order_summary"
+source: order_summary__persist is order_summary

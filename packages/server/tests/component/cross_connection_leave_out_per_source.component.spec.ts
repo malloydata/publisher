@@ -86,7 +86,7 @@ for (const [order, model] of [
       const served: Record<string, Outcome> = {};
       beforeAll(async () => {
          restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+            env: {},
          }).restore;
          await freshLoadPool();
          loader = await loadFixture({ "m.malloy": model, ...DATA });

@@ -3,11 +3,10 @@
 
 /**
  * The SQL text that differs by warehouse dialect, one family per section: the
- * string literal, the relation and view probes and the view drop, the
- * ownership probe and mark, the incremental refresh's probes and its
- * transaction around a delta, the database swap's transaction, the
- * leftover `name=` view's in-transaction replace, the native-type catalog
- * read, the read cost and the query tag.
+ * string literal, the relation probe, the ownership probe and mark, the
+ * incremental refresh's probes and its transaction around a delta, the
+ * database swap's transaction, the native-type catalog read, the read cost
+ * and the query tag.
  *
  * The other half of the dialect table: `domain/dialect.ts` says whether a
  * dialect can do something, this module says how it is spelled. Text that is
@@ -24,6 +23,7 @@
  */
 
 import { sqlLiteral } from "../../introspection_sql";
+import { fromSubselect } from "../subselect";
 import { quoteIdentifier, quotePathParts, quoteTablePath } from "../../quoting";
 import {
    bigqueryColumnCollation,
@@ -149,20 +149,11 @@ function field(row: Record<string, unknown>, key: string): unknown {
 }
 
 // ---------------------------------------------------------------------------
-// Relation and view probes, and the view drop.
+// The relation probe.
 // ---------------------------------------------------------------------------
 
 /** Thrown when a dialect or a name shape cannot be probed. */
 class RelationProbeUnsupportedError extends Error {}
-
-/**
- * Whether {@link relationProbeSql} can probe a dialect (Malloy `dialectName`):
- * its `relationProbe` capability. MySQL and Presto are probed by
- * {@link ownedTableProbeSql}'s own queries.
- */
-export function relationProbeSupported(dialect: string): boolean {
-   return capabilitiesOf(dialect).relationProbe;
-}
 
 function quotedPath(segments: string[], dialect: DialectName): string {
    return quoteTablePath(segments.join("."), dialect);
@@ -291,7 +282,7 @@ export function relationProbeSql(segments: string[], dialect: string): string {
  * `main` schema or a schema of the current catalog: both are matched, so
  * either holder is seen.
  */
-function duckdbNameMatch(segments: string[], column: string): string {
+export function duckdbNameMatch(segments: string[], column: string): string {
    const lit = (v: string) => sqlString(v, "duckdb");
    const n = `lower(${column}) = lower(${lit(segments[segments.length - 1])})`;
    if (segments.length === 1) {
@@ -310,188 +301,7 @@ function duckdbNameMatch(segments: string[], column: string): string {
    );
 }
 
-/** The session's current schema, in the dialects whose catalog reads it bare. */
-const CURRENT_SCHEMA_SQL: Readonly<Record<"databricks" | "trino", string>> = {
-   databricks: "current_schema()",
-   trino: "current_schema",
-};
-
-/**
- * A query answering the definition of the view `segments` names, as one row
- * with `definition` (no row when no view holds the name). Read with
- * `viewDefinitionReadsOnly` (table_mark_sql.ts). Refuses an unknown dialect.
- */
-function viewDefinitionSql(segments: string[], dialect: string): string {
-   const lit = (v: string) => sqlString(v, dialect);
-   const name = segments[segments.length - 1];
-   const knownDialect = registeredDialect(dialect);
-   switch (knownDialect) {
-      case "duckdb":
-         return (
-            `SELECT sql AS definition, schema_name AS view_schema FROM duckdb_views() ` +
-            `WHERE NOT internal AND ${duckdbNameMatch(segments, "view_name")}`
-         );
-      case "postgres": {
-         const path = lit(quotedPath(segments, knownDialect));
-         return (
-            `SELECT row_to_json(p) AS "row" FROM (` +
-            `SELECT pg_get_viewdef(c.oid) AS definition, ` +
-            `c.relnamespace::regnamespace::text AS view_schema FROM pg_class c ` +
-            `WHERE c.oid = to_regclass(${path}) AND c.relkind = 'v') AS p`
-         );
-      }
-      case "standardsql": {
-         if (segments.length < 2) {
-            throw new RelationProbeUnsupportedError(
-               `a BigQuery name needs a dataset-qualified name, not '${name}'`,
-            );
-         }
-         const schema = `${quotedPath(segments.slice(0, -1), knownDialect)}.INFORMATION_SCHEMA`;
-         return (
-            `SELECT view_definition AS definition, table_schema AS view_schema ` +
-            `FROM ${schema}.VIEWS ` +
-            `WHERE table_name = ${lit(name)}`
-         );
-      }
-      case "snowflake": {
-         const from =
-            segments.length === 3
-               ? `${quoteIdentifier(segments[0], dialect)}.INFORMATION_SCHEMA.VIEWS`
-               : "INFORMATION_SCHEMA.VIEWS";
-         const schema =
-            segments.length === 1
-               ? "CURRENT_SCHEMA()"
-               : lit(segments[segments.length - 2]);
-         return (
-            `SELECT VIEW_DEFINITION AS "definition", TABLE_SCHEMA AS "view_schema" ` +
-            `FROM ${from} ` +
-            `WHERE TABLE_SCHEMA = ${schema} AND TABLE_NAME = ${lit(name)}`
-         );
-      }
-      case "databricks":
-      case "trino": {
-         const from =
-            segments.length === 3
-               ? `${quoteIdentifier(segments[0], dialect)}.information_schema.views`
-               : "information_schema.views";
-         const schema =
-            segments.length > 1
-               ? `lower(${lit(segments[segments.length - 2])})`
-               : CURRENT_SCHEMA_SQL[knownDialect];
-         return (
-            `SELECT view_definition AS definition, table_schema AS view_schema ` +
-            `FROM ${from} ` +
-            `WHERE table_schema = ${schema} AND table_name = lower(${lit(name)})`
-         );
-      }
-      case "sqlserver":
-         assertSqlServerShape(segments);
-         return (
-            `SELECT OBJECT_DEFINITION(o.object_id) AS definition, ` +
-            `OBJECT_SCHEMA_NAME(o.object_id) AS view_schema FROM sys.objects o ` +
-            `WHERE o.type = 'V' AND o.object_id = OBJECT_ID(${lit(quotedPath(segments, knownDialect))})`
-         );
-      case "mysql":
-      case "presto":
-         throw unsupportedDialect(dialect);
-      default:
-         unregistered(knownDialect);
-         throw unsupportedDialect(dialect);
-   }
-}
-
-/**
- * Postgres: the view `viewOid` (an SQL expression for its oid) reads the
- * relation `targetOid` and no other. Its `_RETURN` rule depends on
- * `targetOid`, and on no other table, view, materialized view, partitioned or
- * foreign table besides the view itself: a join or a subquery over another
- * relation is not proven, nor is a view repointed off the target.
- */
-function postgresReadsOnlySql(viewOid: string, targetOid: string): string {
-   const deps =
-      `FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_rewrite r ON r.oid = d.objid ` +
-      `WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass ` +
-      `AND d.refclassid = 'pg_catalog.pg_class'::regclass ` +
-      `AND r.ev_class = ${viewOid}`;
-   return (
-      `(EXISTS (SELECT 1 ${deps} AND d.refobjid = ${targetOid}) ` +
-      `AND NOT EXISTS (SELECT 1 ${deps} AND d.refobjid <> ${targetOid} ` +
-      `AND d.refobjid <> ${viewOid} AND EXISTS (SELECT 1 FROM pg_catalog.pg_class rc ` +
-      `WHERE rc.oid = d.refobjid AND rc.relkind IN ('r', 'v', 'm', 'p', 'f'))))`
-   );
-}
-
-/**
- * How to ask whether the view `view` reads the table `table`, which a view's
- * comment cannot say: Postgres's `CREATE OR REPLACE VIEW` and SQL Server's
- * `ALTER VIEW` keep the comment of a view repointed at another table.
- * Postgres and SQL Server answer from their dependency catalogs, one row with
- * a true `reads` when the view reads the table and nothing else; every other
- * dialect hands back the view's definition and schema, which
- * `viewDefinitionReadsOnly` (table_mark_sql.ts) reads.
- */
-export function viewReadsSql(
-   view: string[],
-   table: string[],
-   dialect: string,
-): { sql: string; answer: "reads" | "definition" } {
-   const lit = (v: string) => sqlString(v, dialect);
-   const knownDialect = registeredDialect(dialect);
-   switch (knownDialect) {
-      case "postgres":
-         return {
-            answer: "reads",
-            sql: `SELECT row_to_json(p) AS "row" FROM (SELECT ${postgresReadsOnlySql(
-               `to_regclass(${lit(quotedPath(view, knownDialect))})`,
-               `to_regclass(${lit(quotedPath(table, knownDialect))})`,
-            )} AS reads) AS p`,
-         };
-      case "sqlserver":
-         assertSqlServerShape(view);
-         return {
-            answer: "reads",
-            sql: (() => {
-               const v = `OBJECT_ID(${lit(quotedPath(view, knownDialect))})`;
-               const t = `OBJECT_ID(${lit(quotedPath(table, knownDialect))})`;
-               const deps = `FROM sys.sql_expression_dependencies d WHERE d.referencing_id = ${v}`;
-               // Reads the target, and nothing it cannot resolve or that is
-               // not the target.
-               return (
-                  `SELECT CASE WHEN EXISTS (SELECT 1 ${deps} AND d.referenced_id = ${t}) ` +
-                  `AND NOT EXISTS (SELECT 1 ${deps} AND (d.referenced_id IS NULL ` +
-                  `OR d.referenced_id <> ${t})) THEN 1 ELSE 0 END AS reads`
-               );
-            })(),
-         };
-      case "duckdb":
-      case "standardsql":
-      case "snowflake":
-      case "databricks":
-      case "trino":
-      case "presto":
-      case "mysql":
-         return { answer: "definition", sql: viewDefinitionSql(view, dialect) };
-      default:
-         // Refused by viewDefinitionSql.
-         unregistered(knownDialect);
-         return { answer: "definition", sql: viewDefinitionSql(view, dialect) };
-   }
-}
-
-/**
- * `DROP VIEW IF EXISTS` for the view `segments` names. Never drops a table.
- * Refuses a dialect {@link relationProbeSupported} does not name.
- */
-export function dropViewSql(segments: string[], dialect: string): string {
-   const knownDialect = registeredDialect(dialect);
-   if (knownDialect === undefined || !relationProbeSupported(knownDialect)) {
-      throw unsupportedDialect(dialect);
-   }
-   if (knownDialect === "sqlserver") assertSqlServerShape(segments);
-   return `DROP VIEW IF EXISTS ${quotedPath(segments, knownDialect)}`;
-}
-
-/** SQL Server's CREATE VIEW takes a schema, never a database. */
+/** A SQL Server name takes at most a schema, never a database. */
 function assertSqlServerShape(segments: string[]): void {
    if (segments.length > 2) {
       throw new RelationProbeUnsupportedError(
@@ -1047,7 +857,6 @@ export function inOneTransaction(dialect: string, body: string[]): string[] {
  * The transactional swap of `staging` onto `physical` (quoted paths and the
  * rename target already spelled for the dialect), as ONE driver call's text,
  * and the rollback to send as its own call after a failure, if any.
- * `before` runs first, inside the transaction.
  *
  * - Postgres: no BEGIN/COMMIT in the text. The simple query protocol runs a
  *   multi-statement string as one implicit transaction, which a failure rolls
@@ -1058,7 +867,6 @@ export function inOneTransaction(dialect: string, body: string[]): string[] {
 export function transactionalSwapSql(
    dialect: string,
    swap: {
-      before: string[];
       quotedPhysical: string;
       quotedStaging: string;
       renameTarget: string;
@@ -1067,7 +875,6 @@ export function transactionalSwapSql(
    const knownDialect = registeredDialect(dialect);
    const explicit = knownDialect !== "postgres";
    const body = [
-      ...swap.before,
       `DROP TABLE IF EXISTS ${swap.quotedPhysical}`,
       `ALTER TABLE ${swap.quotedStaging} RENAME TO ${swap.renameTarget}`,
    ];
@@ -1078,60 +885,6 @@ export function transactionalSwapSql(
       sql: statements.map((s) => `${s};`).join("\n"),
       rollback: explicit ? "ROLLBACK" : undefined,
    };
-}
-
-// ---------------------------------------------------------------------------
-// The leftover `name=` view's in-transaction replace.
-// ---------------------------------------------------------------------------
-
-/**
- * The statements that drop the view `segments` names inside a build's own
- * transaction: a guard that fails the transaction unless the name still
- * holds the view a probe proved, then the drop. On Postgres (the
- * `dependencyGuard` capability) the guard locks the view and reads its
- * dependencies; elsewhere it compares the view's DuckDB definition
- * (`definition`), and without one there is no guard and the answer is
- * undefined. Undefined, too, for a dialect without a transactional swap.
- */
-export function replaceViewStatements(
-   view: {
-      segments: string[];
-      targetSegments: string[];
-      comment: string;
-      definition?: string;
-   },
-   dialect: string,
-): string[] | undefined {
-   if (!capabilitiesOf(dialect).transactionalSwap) return undefined;
-   const { segments } = view;
-   const lit = (v: string) => sqlString(v, dialect);
-   const path = quoteTablePath(segments.join("."), dialect);
-   const drop = dropViewSql(segments, dialect);
-   if (capabilitiesOf(dialect).dependencyGuard) {
-      const viewPath = lit(path);
-      const targetPath = lit(
-         quoteTablePath(view.targetSegments.join("."), dialect),
-      );
-      return [
-         `DO $guard$ BEGIN IF to_regclass(${viewPath}) IS NOT NULL THEN ` +
-            `EXECUTE 'LOCK TABLE ' || ${viewPath} || ' IN ACCESS EXCLUSIVE MODE'; END IF; ` +
-            `IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c ` +
-            `WHERE c.oid = to_regclass(${viewPath}) AND c.relkind = 'v' ` +
-            `AND obj_description(c.oid, 'pg_class') = ${lit(view.comment)} ` +
-            `AND ${postgresReadsOnlySql("c.oid", `to_regclass(${targetPath})`)}) ` +
-            `THEN RAISE EXCEPTION 'the name= view % changed while the build checked it', ${viewPath}; ` +
-            `END IF; END $guard$`,
-         drop,
-      ];
-   }
-   if (view.definition === undefined) return undefined;
-   return [
-      `SELECT error(${lit(`the name= view ${path} changed while the build checked it`)}) ` +
-         `FROM (SELECT 1 FROM duckdb_views() WHERE NOT internal ` +
-         `AND ${duckdbNameMatch(segments, "view_name")} ` +
-         `AND sql = ${lit(view.definition)} HAVING count(*) = 0) g`,
-      drop,
-   ];
 }
 
 // ---------------------------------------------------------------------------
@@ -1903,6 +1656,129 @@ export function liveCollationReads(
       default:
          return undefined;
    }
+}
+
+/**
+ * The collation identity each of `columns` of `sql` would hold in a table a
+ * `CREATE TABLE AS` of it wrote in the same database, read without running
+ * it (`WHERE false`): the identity a read of that table's catalog gives
+ * (`PG_COLLATION_IDENTITY`), since the statement keeps each column's
+ * collation. Null for a column with no collation. Undefined for a dialect
+ * whose table collations are not read off a statement this way (DuckDB's
+ * read from a table's definition, where a column with no `COLLATE` is
+ * binary).
+ */
+export function builtCollationIdentityReads(
+   dialect: string,
+   sql: string,
+   columns: readonly string[],
+):
+   | {
+        statement: string;
+        identities(
+           row: Record<string, unknown> | undefined,
+        ): Map<string, string | null>;
+     }
+   | undefined {
+   // Postgres's, the one engine whose collations are per column.
+   if (
+      capabilitiesOf(dialect).stringCollation !== "column" ||
+      columns.length === 0
+   ) {
+      return undefined;
+   }
+   const select = columns
+      .map(
+         (c, i) =>
+            `(SELECT ${PG_COLLATION_IDENTITY} FROM pg_collation c, pg_database d ` +
+            `WHERE c.oid = (pg_collation_for((SELECT b.${quoteIdentifier(c, dialect)} FROM (${sql}) b WHERE false)))::regcollation ` +
+            `AND d.datname = current_database()) AS c${i}`,
+      )
+      .join(", ");
+   return {
+      statement: `SELECT row_to_json(x) AS row FROM (SELECT ${select}) x`,
+      identities: (row) =>
+         new Map(
+            columns.map((c, i) => {
+               const id = row ? field(row, `c${i}`) : undefined;
+               return [c, typeof id === "string" ? id : null];
+            }),
+         ),
+   };
+}
+
+/**
+ * Whether {@link describedNativeTypeReads} reads a dialect's native types: a
+ * connector that describes without running (`describesWithoutRunning`) and
+ * whose statement for it is written here (the DuckDB and Postgres catalog
+ * families; BigQuery's dry run names Malloy's types only).
+ */
+export function readsDescribedNativeTypes(dialect: string): boolean {
+   const capabilities = capabilitiesOf(dialect);
+   return (
+      capabilities.describesWithoutRunning &&
+      (capabilities.containerCatalog === "duckdb_schemas" ||
+         capabilities.containerCatalog === "pg_namespace")
+   );
+}
+
+/**
+ * The native type of each of `columns` of `sql` as the warehouse types the
+ * statement's output, read without running it or creating anything: DuckDB
+ * describes the SELECT (`DESCRIBE`, planned, never executed); Postgres types
+ * each column of one all-NULL row joined to the SELECT under `WHERE false`
+ * (`pg_typeof`, which names a type without its modifier: `numeric`, never
+ * `numeric(10,2)`). Undefined elsewhere. What a simulated table's columns
+ * hold, with the precision Malloy's types lose (a decimal, a float4).
+ */
+export function describedNativeTypeReads(
+   dialect: string,
+   sql: string,
+   columns: readonly string[],
+):
+   | {
+        statement: string;
+        typesOf(rows: Record<string, unknown>[]): Map<string, string>;
+     }
+   | undefined {
+   if (!readsDescribedNativeTypes(dialect)) return undefined;
+   const catalog = capabilitiesOf(dialect).containerCatalog;
+   if (catalog === "duckdb_schemas") {
+      return {
+         statement: `DESCRIBE SELECT * ${fromSubselect(sql, "s")}`,
+         typesOf: (rows) =>
+            new Map(
+               rows.flatMap((r) => {
+                  const name = field(r, "column_name");
+                  const type = field(r, "column_type");
+                  return typeof name === "string" && typeof type === "string"
+                     ? [[name, type] as [string, string]]
+                     : [];
+               }),
+            ),
+      };
+   }
+   if (catalog !== "pg_namespace" || columns.length === 0) return undefined;
+   const select = columns
+      .map(
+         (c, i) => `pg_typeof(b.${quoteIdentifier(c, dialect)})::text AS c${i}`,
+      )
+      .join(", ");
+   return {
+      statement: probeSelect(
+         dialect,
+         `SELECT ${select} FROM (SELECT 1) AS one LEFT JOIN (SELECT * ${fromSubselect(sql, "s")} WHERE false) AS b ON true`,
+      ),
+      typesOf: ([row]) =>
+         new Map(
+            columns.flatMap((c, i) => {
+               const type = row ? field(row, `c${i}`) : undefined;
+               return typeof type === "string"
+                  ? [[c, type] as [string, string]]
+                  : [];
+            }),
+         ),
+   };
 }
 
 /** Whether {@link collationCatalogBatches} reads a dialect's collations at all. */

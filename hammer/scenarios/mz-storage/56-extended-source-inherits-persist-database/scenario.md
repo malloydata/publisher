@@ -8,28 +8,23 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# An extension shares the base's database table, not a second one — DATABASE
+# An extension reads the base's database table, and builds none of its own — DATABASE
 
 The database (in-warehouse, no `storage=`) twin of `extended-source-inherits-persist`.
 
-A source that EXTENDS a persisted source inherits its `#@ persist name=`, and that
-inheritance is by design in Malloy (`#@ -persist` opts out) — without it the extension
-could never be served from a table at all. An `extend` adds query-time fields and changes
-no materialization SQL, so `daily` and `daily_with_avg` compile identically, share one
-content address, and must share ONE physical table in the source warehouse.
+`daily_with_avg` extends the persisted `daily` and has no `#@ persist` of its own. Under
+the persist flip (rule E1, `docs/persist-v2-native-design.md` §3.3, "An extension with no
+annotation of its own … leaves the plan"), such an extension is not a build target: it is
+served through its base's table, with its own refinements (the query-time average) applied
+at read. So the plan holds one target, `daily` writing `esc_daily`, and the source
+warehouse gets ONE table.
 
-Both sources therefore belong in the plan; what must never appear is a second table. The
-`entity` column is the assertion that carries that.
-
-Worth noting against the external twin: the database tier substitutes through the
-same-connection manifest, which is keyed by content ADDRESS, so every source sharing an
-address resolves automatically. The storage tier binds by source NAME, which is why it
-needed an explicit fix to route an extension's read — see
-`extend-routes-to-the-base-table`. Database was never exposed to that failure.
+Both queries assert `servedFrom: database`, so the extension is proven a reader of the
+base's database table on its own, not a live recompute that happens to return the same
+rows. The storage-tier twin is `extended-source-inherits-persist`;
+`extend-routes-to-the-base-table` proves the routing on storage by mutating the warehouse.
 
 ## Publisher
-
-- PERSIST_STORAGE_MODE: on
 
 ## Data orders_pg.esc_orders
 
@@ -71,6 +66,8 @@ Materialize the package database (into the source warehouse).
 run: daily -> { select: order_date, total_amount; order_by: order_date asc }
 ```
 
+servedFrom: database
+
 Expect:
 
 | order_date | total_amount |
@@ -84,6 +81,8 @@ Expect:
 run: daily_with_avg -> { select: order_date, total_amount, avg_order_value; order_by: order_date asc }
 ```
 
+servedFrom: database
+
 Expect:
 
 | order_date | total_amount | avg_order_value |
@@ -93,12 +92,11 @@ Expect:
 
 ## Build targets
 
-Both sources are in the plan, both carrying the inherited `name=`. One content address
-(label `A`) across both, so one database table.
+Only the base is a target. The extension has no annotation of its own, so it leaves the
+plan (E1) and builds nothing: one target, one database table.
 
 Expect:
 
-| source         | writes    | entity |
-| -------------- | --------- | ------ |
-| daily          | esc_daily | A      |
-| daily_with_avg | esc_daily | A      |
+| source | writes    |
+| ------ | --------- |
+| daily  | esc_daily |

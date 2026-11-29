@@ -16,3 +16,25 @@ SELECT
 FROM public.xts_orders as base
 GROUP BY 1,2,3
 ORDER BY 4 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/xts/xts.malloy
+##! experimental.persistence
+##! experimental.persistence
+##! experimental.givens
+
+given: ORG_ID :: number is 1
+
+source: orders is orders_pg.table('public.xts_orders')
+
+                                                                                                    
+source: order_rows is orders -> {
+  group_by: order_id, org_id, batch
+  aggregate: amount_total is amount.sum()
+} extend {
+  where: org_id = $ORG_ID
+}
+
+#@ persist name="xts_rows" storage=lake refresh="incremental" watermark="batch" merge_key="order_id"
+source: order_rows__persist is order_rows

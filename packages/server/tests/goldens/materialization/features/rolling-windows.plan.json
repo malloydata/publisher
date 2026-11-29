@@ -18,7 +18,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "between@<pkg>/m.malloy": "materialize",
       "older@<pkg>/m.malloy": "materialize",

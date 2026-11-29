@@ -19,7 +19,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -237,8 +236,6 @@ function goldenPath(c: ServedCopyCase): string {
 }
 
 const claimed = new Set<string>();
-
-useMaterializationOn();
 
 afterAll(async () => {
    await disposeScenarios();

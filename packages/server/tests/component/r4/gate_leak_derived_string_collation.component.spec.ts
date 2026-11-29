@@ -108,66 +108,57 @@ function difference(live: Outcome, served: Outcome): string | undefined {
 }
 
 for (const side of ["source", "stored"] as const) {
-   for (const gatedSources of [false, true]) {
-      describe(`a gate over a dimension computed from a string compares as live does, its ${side} column NOCASE (gated sources ${gatedSources ? "on" : "off"})`, () => {
-         let restore: () => void;
-         let loader: Awaited<ReturnType<typeof loadFixture>>;
-         let fixture: LoadedFixture;
-         const live = new Map<string, Outcome>();
+   describe(`a gate over a dimension computed from a string compares as live does, its ${side} column NOCASE`, () => {
+      let restore: () => void;
+      let loader: Awaited<ReturnType<typeof loadFixture>>;
+      let fixture: LoadedFixture;
+      const live = new Map<string, Outcome>();
 
-         beforeAll(async () => {
-            restore = installSettings({
-               env: {
-                  PERSIST_STORAGE_MODE: "on",
-                  PUBLISHER_MATERIALIZE: "true",
-                  PUBLISHER_MATERIALIZE_GATED_SOURCES: String(gatedSources),
-               },
-            }).restore;
-            await freshLoadPool();
-            loader = await loadFixture({
-               "m.malloy": model(side === "source" ? " COLLATE NOCASE" : ""),
-            });
-            for (const [name, malloy] of CASES) {
-               for (const [i, g] of CALLERS.entries()) {
-                  live.set(
-                     `${name}${i}`,
-                     await loader.run("m.malloy", malloy, g),
-                  );
-               }
-            }
-            fixture = await loader.bind({ includeRollups: true });
-            if (side === "stored") {
-               for (const entry of Object.values(fixture.stored)) {
-                  const table = `"${String(entry.physicalTableName).replace(/"/g, '""')}"`;
-                  await loader.lake.runSQL(
-                     `ALTER TABLE ${table} ALTER COLUMN region SET DATA TYPE VARCHAR COLLATE NOCASE`,
-                  );
-               }
-               await fixture.rebind();
-            }
-         }, 900_000);
-
-         afterAll(async () => {
-            await fixture?.dispose();
-            await loader?.dispose().catch(() => {});
-            restore?.();
-            await freshLoadPool();
+      beforeAll(async () => {
+         restore = installSettings({
+            env: {},
+         }).restore;
+         await freshLoadPool();
+         loader = await loadFixture({
+            "m.malloy": model(side === "source" ? " COLLATE NOCASE" : ""),
          });
-
-         it("builds every stored table", () => {
-            expect(fixture.buildErrors).toEqual({});
-            expect(Object.keys(fixture.stored).length).toBe(3);
-         });
-
          for (const [name, malloy] of CASES) {
-            it(`${name}: every caller gets live's answer`, async () => {
-               for (const [i, g] of CALLERS.entries()) {
-                  const got = await fixture.run("m.malloy", malloy, g);
-                  const diff = difference(live.get(`${name}${i}`)!, got);
-                  expect(diff, `${JSON.stringify(g)}: ${diff}`).toBeUndefined();
-               }
-            });
+            for (const [i, g] of CALLERS.entries()) {
+               live.set(`${name}${i}`, await loader.run("m.malloy", malloy, g));
+            }
          }
+         fixture = await loader.bind({ includeRollups: true });
+         if (side === "stored") {
+            for (const entry of Object.values(fixture.stored)) {
+               const table = `"${String(entry.physicalTableName).replace(/"/g, '""')}"`;
+               await loader.lake.runSQL(
+                  `ALTER TABLE ${table} ALTER COLUMN region SET DATA TYPE VARCHAR COLLATE NOCASE`,
+               );
+            }
+            await fixture.rebind();
+         }
+      }, 900_000);
+
+      afterAll(async () => {
+         await fixture?.dispose();
+         await loader?.dispose().catch(() => {});
+         restore?.();
+         await freshLoadPool();
       });
-   }
+
+      it("builds every stored table", () => {
+         expect(fixture.buildErrors).toEqual({});
+         expect(Object.keys(fixture.stored).length).toBe(3);
+      });
+
+      for (const [name, malloy] of CASES) {
+         it(`${name}: every caller gets live's answer`, async () => {
+            for (const [i, g] of CALLERS.entries()) {
+               const got = await fixture.run("m.malloy", malloy, g);
+               const diff = difference(live.get(`${name}${i}`)!, got);
+               expect(diff, `${JSON.stringify(g)}: ${diff}`).toBeUndefined();
+            }
+         });
+      }
+   });
 }

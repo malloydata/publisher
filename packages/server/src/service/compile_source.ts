@@ -19,6 +19,7 @@ import {
    AccessDeniedError,
    BadRequestError,
    CompileRefusedError,
+   DatabaseBusyError,
    ModelCompilationError,
    NotQueryableError,
    PackageManifestError,
@@ -74,7 +75,7 @@ import {
    type MaterializationSummary,
    type PackageMaterialization,
 } from "./materialization";
-import { getPersistCollisionEnforce } from "../config";
+
 import { Package } from "./package";
 import {
    carriesArtifactTag,
@@ -82,6 +83,10 @@ import {
    notebookReaderProblem,
 } from "./report";
 import { translatorMalloyError } from "./translator_error";
+import {
+   PARAMETER_DEFAULT_NOT_LITERAL_CODE,
+   undescribableParameterDefaults,
+} from "./model_info";
 import { overlayKey, overlayKeyOfPath } from "./overlay_key";
 import {
    overlayByUrl,
@@ -843,7 +848,6 @@ function loadVerdictProblems(
               modelGateLines: { ...plan.modelGateLines, nearMiss: [] },
            },
       {
-         enforceCollisions: getPersistCollisionEnforce(),
          versionScoped:
             ctx.pkg.getPackageMetadata().scope === "version" &&
             ctx.pkg.getVersionId() !== undefined,
@@ -1202,12 +1206,22 @@ async function compileVirtualFile(
       // already in `model.problems`.
       const nearMissProblems: LogMessage[] =
          scope === "append" ? [] : nearMissLogMessages(model._modelDef);
+      // A parameter default publish refuses (a 424 on load), reported as the
+      // compile error it is, at every scope: a saved model with one never
+      // loaded, so at "append" it is the caller's new text's.
+      const parameterDefaultProblems: LogMessage[] =
+         undescribableParameterDefaults(model._modelDef).map((d) => ({
+            severity: "error",
+            code: PARAMETER_DEFAULT_NOT_LITERAL_CODE,
+            message: d.message,
+         })) as LogMessage[];
       return {
          problems: tagProblems([
             ...model.problems,
             ...(readerProblem ? [readerProblem] : []),
             ...lintProblems,
             ...nearMissProblems,
+            ...parameterDefaultProblems,
          ]),
          sql,
       };
@@ -1460,11 +1474,13 @@ async function loadPackageInWorker(ctx: CompileContext) {
    } catch (error) {
       // Same split as Package.loadViaWorker: compile errors and an
       // unusable publisher.json keep their 4xx mapping, and only an
-      // infrastructure failure reads as a worker outage.
+      // infrastructure failure reads as a worker outage. A busy database
+      // keeps its own 503 kind, which names the connection.
       if (
          error instanceof MalloyError ||
          error instanceof ModelCompilationError ||
-         error instanceof PackageManifestError
+         error instanceof PackageManifestError ||
+         error instanceof DatabaseBusyError
       ) {
          throw error;
       }

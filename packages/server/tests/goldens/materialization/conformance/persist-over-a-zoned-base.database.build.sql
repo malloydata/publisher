@@ -38,3 +38,36 @@ FROM (
 ) as base
 GROUP BY 1,2,3,4
 ORDER BY 2 desc NULLS LAST
+
+-- generated files
+
+-- ==== <pkg>/m.malloy
+##! experimental.persistence
+##! experimental { persistence }
+import "raw.malloy"
+
+source: orders_ny is orders_raw extend {
+  timezone: 'America/New_York'
+}
+
+                               
+source: inherits_zone is orders_ny extend {
+  measure: total is amount.sum()
+}
+
+                           
+source: sets_zone is orders_raw -> {
+  timezone: 'America/New_York'
+  group_by: id, created_at, h is hour(created_at), d is created_at.day
+} extend { primary_key: id }
+
+source: reader is orders_raw extend {
+  join_one: z is inherits_zone on z.id = id
+  join_one: s is sets_zone on s.id = id
+}
+
+#@ persist name="inherits_zone"
+source: inherits_zone__persist is inherits_zone
+
+#@ persist name="sets_zone"
+source: sets_zone__persist is sets_zone

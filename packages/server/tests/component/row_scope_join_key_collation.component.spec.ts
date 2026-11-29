@@ -216,10 +216,7 @@ for (const c of CASES) {
          let cleanup: () => Promise<void> = async () => {};
          beforeAll(async () => {
             const { restore } = installSettings({
-               env: {
-                  PUBLISHER_MATERIALIZE: "true",
-                  PERSIST_STORAGE_MODE: "off",
-               },
+               env: {},
             });
             await freshLoadPool();
             const db = `p6_${process.pid}_${Date.now()}`;

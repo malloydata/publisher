@@ -5,6 +5,7 @@ import { lazyCounter } from "../telemetry";
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import { bigIntReplacer } from "../json_utils";
 import type { QueryRowLimitSource } from "../service/model_limits";
+import type { McpQueryPath, QueryProvenance } from "./query_provenance";
 
 const rowLimitHits = lazyCounter(
    "publisher_mcp_row_limit_hits_total",
@@ -53,6 +54,14 @@ interface QueryEnvelope {
     * text). Absent unless query metadata is enabled.
     */
    _query_id?: string;
+   /**
+    * Which tier answered, when a materialized table did: REST's `servedFrom`
+    * (`database`, `storage`, `live_fallback`), null for a live answer.
+    * Present whenever the server produced a path report for the query.
+    */
+   servedFrom?: QueryProvenance["servedFrom"];
+   /** What answered and why, compacted from REST's path report. */
+   path?: McpQueryPath;
    warning?: string;
    renderLogErrors?: string[];
 }
@@ -116,6 +125,7 @@ export function buildQueryEnvelope(
    limit = MAX_RESULT_CHARS,
    rowLimitSource: QueryRowLimitSource = "server_default",
    queryCorrelationId: string | null = null,
+   provenance?: QueryProvenance,
 ): QueryEnvelope {
    const rowCount = Array.isArray(rows) ? rows.length : 0;
    // Equality, not >=: the cap is pushed into the SQL, so the database cannot
@@ -147,6 +157,9 @@ export function buildQueryEnvelope(
       _limit_source: rowLimitSource,
       _limit_hit: limitHit,
       ...(queryCorrelationId !== null && { _query_id: queryCorrelationId }),
+      // Before the budget is applied, so their bytes count against it.
+      ...(provenance && { servedFrom: provenance.servedFrom }),
+      ...(provenance?.path && { path: provenance.path }),
       ...(renderLogErrors.length > 0 && { renderLogErrors }),
    };
 

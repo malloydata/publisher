@@ -26,6 +26,8 @@ import {
    FixedConnectionMap,
    type Runtime,
    type PersistSource,
+   type QueryRecord,
+   type RunSQLOptions,
    MalloyError,
 } from "@malloydata/malloy";
 import { leaveOutDefinitionAt } from "../text/declarations_kept";
@@ -51,6 +53,10 @@ import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import { errMessage } from "../../../utils";
 import {
+   runAsInternalStatement,
+   tokenizeDuckDBSQL,
+} from "../../duckdb_lockdown";
+import {
    quoteIdentifier,
    quoteManifestTablePath,
    tablePathParts,
@@ -63,7 +69,6 @@ import {
    containsStatementSeparator,
 } from "../../single_select";
 import { fakedCollations } from "./column_contract_capture";
-import { fromSubselect } from "../subselect";
 import {
    type BuildCastOptions,
    canonicalRenames,
@@ -93,10 +98,12 @@ import {
    attachDuckLakeReadOnlyIfPresent,
    attachDuckLakeReadWrite,
 } from "../../connection";
+import { hardCloseWhenIdle } from "../../duckdb_hard_close";
+import { withStatementGate } from "../../duckdb_statement_gate";
 import { managedSearchPathSql } from "../../dialects/ducklake";
+import { showAliasAsConnection } from "../../dialects/postgres";
 import { serializeSQL } from "../../single_select";
 import { fileOutsideScope } from "../../same_catalog_tables";
-import type { PartitionKey } from "../../dialects/ducklake_catalog";
 import {
    connectionDialectOf,
    federateSourceForPassthrough,
@@ -107,7 +114,7 @@ import {
    applySessionResourceLimits,
    escapeSQL,
 } from "../../duckdb_session_setup";
-import type { WatermarkBound } from "./incremental_apply";
+import { NO_TRANSACTION, type WatermarkBound } from "./incremental_apply";
 import type { LateRows } from "../domain/types";
 import {
    storageDestinationFile,
@@ -159,26 +166,6 @@ export function wrapPassthrough(
       );
    }
    return passthrough.wrap(handle, innerSQL);
-}
-
-/**
- * The SELECT a partitioned insert reads, ordered by `expressions`.
- *
- * DuckDB's partitioned COPY (what a DuckLake insert into a laid-out table
- * plans) charges each appender one vector per column for every partition it
- * has met, before flushing any. Rows in partition order keep that set at one or
- * two partitions; interleaved rows bring in every partition within a few
- * chunks, and a wide, many-partition insert then exceeds `memory_limit` at any
- * flush threshold. Wrapped as a subselect so the SELECT is not parsed.
- */
-function orderByExpressions(
-   selectSQL: string,
-   expressions: readonly string[],
-): string {
-   if (expressions.length === 0) {
-      return selectSQL;
-   }
-   return `SELECT * ${fromSubselect(selectSQL, "partitioned_build")} ORDER BY ${expressions.join(", ")}`;
 }
 
 /**
@@ -317,6 +304,223 @@ export function removeStaleBuildDirs(
 }
 
 /**
+ * The error types DuckDB does not abort a transaction on
+ * (`Exception::InvalidatesTransaction`), matched by message prefix because
+ * node-api exposes no error type.
+ */
+const TRANSACTION_SAFE_ERROR =
+   /^(Binder|Catalog|Connection|Parameter Not Allowed|Parser|Permission) Error:/;
+
+/** The two error types that invalidate a DuckDB instance; DuckDB puts the type first, so a quoted value never matches. */
+const FATAL_ERROR = /^(INTERNAL|FATAL) Error:/;
+
+/** Whether `sql` is a ROLLBACK (or its alias ABORT), the one statement a refusing session still runs. */
+function isRollback(sql: string): boolean {
+   const [verb, ...rest] = tokenizeDuckDBSQL(sql).filter(
+      (token) => token.kind !== "comment",
+   );
+   if (
+      verb?.kind !== "word" ||
+      (verb.value !== "rollback" && verb.value !== "abort")
+   ) {
+      return false;
+   }
+   // At most one modifier: DuckDB's parser refuses `ROLLBACK WORK WORK`.
+   const [modifier, ...tail] = rest;
+   const after =
+      modifier?.kind === "word"
+         ? modifier.value === "transaction" || modifier.value === "work"
+            ? tail
+            : undefined
+         : rest;
+   return (
+      after !== undefined &&
+      after.every((token) => token.kind === "punct" && token.value === ";")
+   );
+}
+
+/** An error DuckDB answered a statement with, as opposed to one raised before it reached native code. */
+const DUCKDB_ERROR = /^[A-Za-z ]+ Error:/;
+
+/** A statement DuckDB refused to parse, so nothing of it ran. */
+const PARSER_ERROR = /^Parser Error:/;
+
+/** Whether DuckDB answered a statement with `error`: not a refusal the session made before the statement reached native code, nor a parse failure. */
+export function answeredByDuckDB(error: unknown): boolean {
+   const message = errMessage(error);
+   return DUCKDB_ERROR.test(message) && !PARSER_ERROR.test(message);
+}
+
+/** Asks whether a transaction is open: a BEGIN inside one fails, and with none open the pair leaves none. */
+const TRANSACTION_PROBE = "BEGIN; ROLLBACK";
+
+/** After a fatal error, keeps a local DuckDB-file catalog's write-ahead log instead of checkpointing possibly broken in-memory state into it on close. */
+const NO_SHUTDOWN_CHECKPOINT = "PRAGMA disable_checkpoint_on_shutdown";
+
+/**
+ * The connection of a build-scoped session. It opens its instance with
+ * `disable_database_invalidation`, so an INTERNAL or FATAL error fails its
+ * statement and the instance lives. Otherwise DuckDB 1.5 refuses the
+ * ROLLBACK, and the ClientContext destructor's DuckLake rollback throws and
+ * aborts the process (DuckDB issue 26132, fixed in 2.0). The setting also lifts
+ * DuckDB's refusal of statements after an error, which this class restores for
+ * every transaction on the session: after a fatal error, an error that aborts
+ * the open transaction, or a cancel, every statement but a rollback is refused.
+ * The check, the statement and the latch run under one hold of the statement
+ * gate, so no other statement interleaves. After a fatal error it also turns
+ * off the checkpoint on close, so a DuckLake catalog kept in a local DuckDB
+ * file keeps its write-ahead log. The one gap is DuckDB's own default: a Binder
+ * or Catalog error mid-script leaves the earlier statements committable.
+ * Revisit the setting, and with it these guards, on DuckDB >= 2.0.1.
+ */
+export class IsolatedSessionConnection extends DuckDBConnection {
+   /** The first INTERNAL or FATAL error: permanent. */
+   private fatalError: Error | undefined;
+   /** The error that aborted the open transaction: cleared by a rollback. */
+   private abortedBy: Error | undefined;
+   private cancelled = false;
+   /** Publisher's own statement is running: a statement-scoped interrupt must not kill it. */
+   private ownStatement = false;
+
+   /** The first fatal error the session latched. */
+   get fatal(): Error | undefined {
+      return this.fatalError;
+   }
+
+   /** Whether the native connection exists: false until the instance is up, and for good if it failed to open. */
+   get opened(): boolean {
+      return this.connection !== null;
+   }
+
+   /** Refuse everything but a rollback from now on, and interrupt the statement in flight ({@link interruptOnAbort}). */
+   cancel(): void {
+      this.cancelled = true;
+      this.interrupt();
+   }
+
+   /** Interrupt the statement in flight; DuckDB stops it at its next poll. A no-op while Publisher's own statement runs, which is not the one being given up. */
+   interrupt(): void {
+      if (!this.ownStatement) this.connection?.interrupt();
+   }
+
+   protected override runDuckDBQuery(
+      sql: string,
+   ): Promise<{ rows: QueryRecord[]; totalRows: number }> {
+      const rollback = isRollback(sql);
+      return withStatementGate(this, async () => {
+         if (!rollback) this.refuseIfEnded();
+         let answered = true;
+         try {
+            return await super.runDuckDBQuery(sql);
+         } catch (err) {
+            answered = answeredByDuckDB(err);
+            await this.latch(err, rollback);
+            throw err;
+         } finally {
+            // DuckDB clears the transaction before it rolls back, so even a failed rollback leaves none open; a refusal or a parse error never reached it.
+            if (rollback && answered) this.abortedBy = undefined;
+         }
+      });
+   }
+
+   /** Refuses only at the start, outside the gate, and latches nothing: no build session streams. */
+   override async *runSQLStream(
+      sql: string,
+      options?: RunSQLOptions,
+   ): AsyncIterableIterator<QueryRecord> {
+      this.refuseIfEnded();
+      yield* super.runSQLStream(sql, options);
+   }
+
+   private refuseIfEnded(): void {
+      if (this.cancelled) throw new BuildCancelledError();
+      if (this.fatalError) {
+         throw new Error(
+            "The build session refuses statements after a fatal DuckDB error",
+            { cause: this.fatalError },
+         );
+      }
+      if (this.abortedBy) {
+         throw new Error(
+            "The build session's transaction was aborted by an earlier error and can only be rolled back",
+            { cause: this.abortedBy },
+         );
+      }
+   }
+
+   private async latch(err: unknown, rollback: boolean): Promise<void> {
+      const error = err instanceof Error ? err : new Error(String(err));
+      if (FATAL_ERROR.test(error.message)) {
+         await this.latchFatal(error);
+      } else if (
+         !rollback &&
+         !this.cancelled &&
+         !TRANSACTION_SAFE_ERROR.test(error.message)
+      ) {
+         if (await this.transactionIsOpen()) this.abortedBy ??= error;
+      }
+   }
+
+   /** The first fatal error is permanent; it also turns off the checkpoint on close. */
+   private async latchFatal(error: Error): Promise<void> {
+      if (this.fatalError) return;
+      this.fatalError = error;
+      try {
+         await this.runOwnStatement(NO_SHUTDOWN_CHECKPOINT);
+      } catch {
+         // Best effort: the session is already refusing everything.
+      }
+   }
+
+   /**
+    * Whether a transaction is open, asked of DuckDB. A fatal error from the
+    * probe is latched; any failure counts as open, so the next rollback
+    * clears it.
+    */
+   private async transactionIsOpen(): Promise<boolean> {
+      try {
+         await this.runOwnStatement(TRANSACTION_PROBE);
+         return false;
+      } catch (err) {
+         const error = err instanceof Error ? err : new Error(String(err));
+         if (FATAL_ERROR.test(error.message)) await this.latchFatal(error);
+         return true;
+      }
+   }
+
+   /** Publisher's own statement: a locked instance admits it, and an interrupt meant for the caller's statement does not kill it. */
+   private async runOwnStatement(sql: string): Promise<void> {
+      const outer = this.ownStatement;
+      this.ownStatement = true;
+      try {
+         await runAsInternalStatement(sql, () => super.runDuckDBQuery(sql));
+      } finally {
+         this.ownStatement = outer;
+      }
+   }
+}
+
+// db-duckdb's option builder is private and has no hook for an instance setting.
+// It is looked up when called, never captured: Publisher patches it (thread cap, open-time lockdown) and that must still apply.
+// It runs inside the base constructor, so it reads no field of the subclass.
+type InstanceOptionsBuilder = (opts?: unknown) => Record<string, string>;
+(
+   IsolatedSessionConnection.prototype as unknown as {
+      buildInstanceOptions: InstanceOptionsBuilder;
+   }
+).buildInstanceOptions = function (this: DuckDBConnection, opts?: unknown) {
+   const base = (
+      DuckDBConnection.prototype as unknown as {
+         buildInstanceOptions: InstanceOptionsBuilder;
+      }
+   ).buildInstanceOptions;
+   return {
+      ...base.call(this, opts),
+      disable_database_invalidation: "true",
+   };
+};
+
+/**
  * A build-scoped DuckDB session on its OWN in-memory instance, plus a disposer
  * that closes it and removes its throwaway working directory.
  *
@@ -335,7 +539,7 @@ export function removeStaleBuildDirs(
  * spill (`temp_directory`) and nothing else; removal on dispose is best-effort.
  */
 export function createIsolatedBuildSession(sessionName: string): {
-   session: DuckDBConnection;
+   session: IsolatedSessionConnection;
    dispose: () => Promise<void>;
    /**
     * The session's private working directory. Returned so the caller can point
@@ -351,34 +555,28 @@ export function createIsolatedBuildSession(sessionName: string): {
    // The disposer that owns removing workDir does not exist until this function
    // returns, so a throw from the constructor would strand the directory with
    // nothing left holding a reference to it.
-   let session: DuckDBConnection;
+   let session: IsolatedSessionConnection;
    try {
       // Lifts db-duckdb's default `rowLimit` of 10, which `runSQL` enforces by
       // slicing. `DESCRIBE` and `duckdb_columns()` return one row per COLUMN, so
       // the default would truncate a wide table's schema: the delta path would
       // see a shape mismatch and rebuild forever, and the manifest would declare
       // a short schema.
-      session = new DuckDBConnection(sessionName, ":memory:", workDir, {
-         rowLimit: Number.MAX_SAFE_INTEGER,
-      });
+      session = new IsolatedSessionConnection(
+         sessionName,
+         ":memory:",
+         workDir,
+         {
+            rowLimit: Number.MAX_SAFE_INTEGER,
+         },
+      );
    } catch (err) {
       rmSync(workDir, { recursive: true, force: true });
       throw err;
    }
    const dispose = async () => {
-      // `close()` alone does not end the session: the node-api Connection's C++
-      // ClientContext keeps the instance refcount above zero, so the database —
-      // with the destination ATTACH and federated source credentials — survives
-      // (e.g. idle Postgres backends stranded until process exit).
-      //
-      // db-duckdb cannot disconnect unconditionally (malloy's translate
-      // layer holds weak_ptrs to the Connection). A build session is
-      // server-owned and single-use, so it can.
-      // Reached through a cast because the handle is library-internal; use an
-      // explicit hard-close if db-duckdb adds one.
-      const nodeConnection = (
-         session as unknown as { connection?: { disconnectSync?: () => void } }
-      ).connection;
+      await rollbackBeforeDisconnect(session, sessionName);
+      // close() leaves the native ClientContext, with its attaches and credentials, alive until disconnected.
       try {
          await session.close();
       } catch (err) {
@@ -387,14 +585,7 @@ export function createIsolatedBuildSession(sessionName: string): {
             code: errorCodeOf(err),
          });
       }
-      try {
-         nodeConnection?.disconnectSync?.();
-      } catch (err) {
-         logger.warn("Failed to disconnect build session (leaked connection)", {
-            sessionName,
-            code: errorCodeOf(err),
-         });
-      }
+      hardCloseWhenIdle(session);
       try {
          rmSync(workDir, { recursive: true, force: true });
       } catch (err) {
@@ -406,6 +597,50 @@ export function createIsolatedBuildSession(sessionName: string): {
       }
    };
    return { session, dispose, workDir };
+}
+
+/** A session already closed, or not yet open: a second dispose, or one before any statement. */
+const SESSION_CLOSED =
+   /^Connection not open$|^DuckDB connection ".*" is closed$/;
+
+/**
+ * Roll back whatever `session` left open before it is disconnected: the
+ * disconnect's destructor rolls an open DuckLake transaction back itself, and
+ * a failure there throws past the destructor and aborts the process. DuckDB
+ * clears the transaction before it rolls back, so this protects even when the
+ * ROLLBACK fails. Never throws.
+ */
+async function rollbackBeforeDisconnect(
+   session: IsolatedSessionConnection,
+   sessionName: string,
+): Promise<void> {
+   if (session.fatal) {
+      // Only the matched type, never the message, which can quote a value.
+      const fatalType = FATAL_ERROR.exec(session.fatal.message)?.[1];
+      logger.error("A fatal DuckDB error ended a build session", {
+         sessionName,
+         fatalType,
+      });
+   }
+   // No native connection (never opened, or its open failed) means no transaction, and a ROLLBACK would only raise the open's error.
+   if (!session.opened) return;
+   try {
+      // Queues behind a statement still in flight; no isolated session streams, which is what would hold the gate.
+      await session.runRawSQL("ROLLBACK");
+   } catch (err) {
+      const message = errMessage(err);
+      if (NO_TRANSACTION.test(message)) {
+         logger.debug("No transaction was open when a build session closed", {
+            sessionName,
+            code: errorCodeOf(err),
+         });
+      } else if (!SESSION_CLOSED.test(message)) {
+         logger.warn("Could not roll back a build session before closing it", {
+            sessionName,
+            code: errorCodeOf(err),
+         });
+      }
+   }
 }
 
 /**
@@ -434,7 +669,7 @@ export async function pinSessionToUTC(
  */
 export async function withIsolatedSession<T>(
    sessionName: string,
-   fn: (session: DuckDBConnection) => Promise<T>,
+   fn: (session: IsolatedSessionConnection) => Promise<T>,
 ): Promise<T> {
    const { session, dispose, workDir } =
       createIsolatedBuildSession(sessionName);
@@ -497,7 +732,7 @@ export async function withDestinationSession<T>(
          destinationConnection: ApiConnection;
       }[];
    },
-   fn: (session: DuckDBConnection) => Promise<T>,
+   fn: (session: IsolatedSessionConnection) => Promise<T>,
 ): Promise<T> {
    const { destinationName, destinationConnection, environmentPath } =
       destination;
@@ -515,7 +750,9 @@ export async function withDestinationSession<T>(
       },
    );
 
-   async function onDestinationSession(session: DuckDBConnection): Promise<T> {
+   async function onDestinationSession(
+      session: IsolatedSessionConnection,
+   ): Promise<T> {
       if (options.readOnly) {
          await attachDestinationReadOnly(
             session,
@@ -612,7 +849,7 @@ export async function applyLoadSessionSettings(
       `memory_limit='${escapeSQL(memoryLimit)}'`,
       `max_temp_directory_size='${escapeSQL(settings.get("admin.maxTempDirectorySize"))}'`,
       "preserve_insertion_order=false",
-      // No parquet_metadata_cache: DuckDB 1.5.5 fails the second read of an encrypted file it cached.
+      // No parquet_metadata_cache: DuckDB < 2.0 fails the second read of an encrypted file it cached (DuckDB issue 24311).
       "enable_http_metadata_cache=true",
    ]) {
       await session.runSQL(`SET ${setting}`);
@@ -646,7 +883,7 @@ export async function assertSingleSelect(sql: string): Promise<void> {
 /**
  * Confine a destination session to `allow` and the paths its setup recorded
  * (duckdb_lockdown.ts). The configuration is left unlocked: a build sets
- * per-step options (threads around a partitioned write, a search path).
+ * per-step options (a search path).
  */
 export async function lockDownDestinationSession(
    session: DuckDBConnection,
@@ -695,40 +932,29 @@ export function createLocalDataPaths(
  * Stop `session`'s work when `signal` aborts (now, if it already has), until
  * the returned function is called. A statement in flight is interrupted,
  * and DuckDB stops it at its next poll; every statement after the abort is
- * refused with {@link BuildCancelledError} before it starts, so an abort that
- * lands while the session is idle (between the federation and the CTAS, say)
- * is not lost. A read DuckDB makes through a warehouse extension
- * (BigQuery's) is not cancelled in the warehouse by the interrupt: a
- * BigQuery build cancels its jobs itself (passthrough/bigquery.ts).
+ * refused with {@link BuildCancelledError} before it starts (a rollback is
+ * not, so a transaction ends in place), so an abort that lands while the
+ * session is idle (between the federation and the CTAS, say) is not lost. A
+ * read DuckDB makes through a warehouse extension (BigQuery's) is not
+ * cancelled in the warehouse by the interrupt: a BigQuery build cancels its
+ * jobs itself (passthrough/bigquery.ts).
  */
 export function interruptOnAbort(
-   session: DuckDBConnection,
+   session: IsolatedSessionConnection,
    signal: AbortSignal | undefined,
 ): () => void {
    if (!signal) return () => {};
-   const original = session.runSQL;
-   const guarded: typeof session.runSQL = (...args) =>
-      signal.aborted
-         ? Promise.reject(new BuildCancelledError())
-         : original.apply(session, args);
-   session.runSQL = guarded;
    const interrupt = () => {
-      // The node-api connection is library-internal, as in dispose.
-      const connection = (
-         session as unknown as { connection?: { interrupt?: () => void } }
-      ).connection;
+      // Single-use: the session stays cancelled after the release.
       try {
-         connection?.interrupt?.();
+         session.cancel();
       } catch (err) {
          logger.warn("Could not interrupt a cancelled build's session", {
             code: errorCodeOf(err),
          });
       }
    };
-   const release = () => {
-      signal.removeEventListener("abort", interrupt);
-      if (session.runSQL === guarded) session.runSQL = original;
-   };
+   const release = () => signal.removeEventListener("abort", interrupt);
    if (signal.aborted) {
       interrupt();
       return release;
@@ -812,7 +1038,7 @@ export interface StorageIncrementalRefresh {
     * after the attach and the federation, before the CTAS.
     */
    plan: (deps: {
-      session: DuckDBConnection;
+      session: IsolatedSessionConnection;
       sourceType: FederatedSourceType;
       handle: string;
       /** The destination-qualified, quoted path the DML must name. */
@@ -838,7 +1064,7 @@ export interface StorageIncrementalRefresh {
  */
 export interface StackedIncrementalRefresh {
    plan: (deps: {
-      session: DuckDBConnection;
+      session: IsolatedSessionConnection;
       quotedTablePath: string;
       /** The stacked build's SQL, projected to the stored columns. */
       storedSQL: string;
@@ -862,7 +1088,7 @@ export interface BuildSessionDeps {
  */
 async function refreshInPlace(
    incremental: StorageIncrementalRefresh,
-   session: DuckDBConnection,
+   session: IsolatedSessionConnection,
    sourceType: ReturnType<typeof passthroughSourceType>,
    handle: string,
    target: string,
@@ -948,8 +1174,6 @@ export async function buildSourceIntoStorage(params: {
     * Absent for a non-incremental source, which always builds in full.
     */
    incremental?: StorageIncrementalRefresh;
-   /** See StorageBuildRequest.replacesView. */
-   replacesView?: string[];
    /** The run's cancel signal: interrupts the build's session on abort. */
    signal?: AbortSignal;
    /**
@@ -1000,7 +1224,7 @@ export async function buildSourceIntoStorage(params: {
             // Setup done (the destination attached, the source federated):
             // confine the session to them (duckdb_lockdown.ts). The
             // configuration is left unlocked because the build itself sets
-            // per-step options (threads around a partitioned write); no caller
+            // per-step options; no caller
             // or author SQL runs in DuckDB here, as the build's SQL runs in the
             // source warehouse through the passthrough.
             await lockDownDestinationSession(
@@ -1014,6 +1238,16 @@ export async function buildSourceIntoStorage(params: {
                   sourceType,
                   federated.handle,
                );
+            } catch (e) {
+               // A read that echoes the source's internal alias names the
+               // connection instead.
+               throw federated.privateAlias
+                  ? showAliasAsConnection(
+                       e,
+                       federated.privateAlias,
+                       sourceConnection.name ?? "src",
+                    )
+                  : e;
             } finally {
                await stopTrackingJobs();
                await passthroughBuildOf(sourceType)?.release?.(
@@ -1043,7 +1277,7 @@ export async function buildSourceIntoStorage(params: {
  */
 async function buildOnFederatedSession(
    params: Parameters<typeof buildSourceIntoStorage>[0],
-   session: DuckDBConnection,
+   session: IsolatedSessionConnection,
    sourceType: FederatedSourceType,
    handle: string,
 ): Promise<StorageBuildResult> {
@@ -1125,9 +1359,6 @@ async function buildOnFederatedSession(
             captured,
             sourceType,
             ...(recast?.described ? { described: recast.described } : {}),
-            ...(params.replacesView
-               ? { replacesView: params.replacesView }
-               : {}),
          },
       );
    } finally {
@@ -1200,7 +1431,6 @@ async function buildSameCatalogIntoStorage(params: {
    declaredColumns?: readonly DeclaredColumn[];
    castOptions?: BuildCastOptions;
    environmentPath: string;
-   replacesView?: string[];
 }): Promise<StorageBuildResult> {
    const { destinationName, destinationConnection, physicalTableName } = params;
    const alias = params.sourceConnection.name || destinationName;
@@ -1236,9 +1466,6 @@ async function buildSameCatalogIntoStorage(params: {
             { columns: params.declaredColumns ?? [], ...params.castOptions },
             {
                captured,
-               ...(params.replacesView
-                  ? { replacesView: params.replacesView }
-                  : {}),
                // A managed connection reads only its scope; the destination's
                // credential reads the whole catalog. An unmanaged one reads the
                // whole catalog itself, so its views and files have no scope to
@@ -1661,8 +1888,6 @@ export async function buildDownstreamIntoStorage(params: {
    /** Logical, unquoted physical table path for the downstream's own table. */
    physicalTableName: string;
    environmentPath: string;
-   /** See StorageBuildRequest.replacesView. */
-   replacesView?: string[];
    /**
     * Other destinations the build reads (an extension's parent in another
     * destination), each attached read-only under its own name.
@@ -1787,8 +2012,6 @@ export async function buildProjectionIntoStorage(params: {
    /** Logical, unquoted physical table path for the downstream's own table. */
    physicalTableName: string;
    environmentPath: string;
-   /** See StorageBuildRequest.replacesView. */
-   replacesView?: string[];
 }): Promise<StorageBuildResult> {
    const { destinationName, destinationConnection, environmentPath } = params;
    return withDestinationSession(
@@ -1808,12 +2031,11 @@ export async function buildProjectionIntoStorage(params: {
 
 /** CTAS a stacked build's SQL into the destination, typed as a build from the definition types it. */
 async function writeStackedTable(
-   session: DuckDBConnection,
+   session: IsolatedSessionConnection,
    params: {
       destinationName: string;
       destinationConnection: ApiConnection;
       physicalTableName: string;
-      replacesView?: string[];
    },
    sql: string,
    downstream: PersistSource,
@@ -1838,7 +2060,6 @@ async function writeStackedTable(
       { columns: casts.declaredColumns, ...casts.castOptions },
       {
          captured,
-         ...(params.replacesView ? { replacesView: params.replacesView } : {}),
       },
    );
    return {
@@ -2039,7 +2260,7 @@ function sourceFederationConfig(sourceConnection: ApiConnection): {
  * paid only by a source whose data the cast rejects.
  */
 export async function createTableWithDeclaredTypes(
-   session: DuckDBConnection,
+   session: IsolatedSessionConnection,
    quotedTablePath: string,
    selectSQL: string,
    declared: { columns: readonly DeclaredColumn[] } & BuildCastOptions,
@@ -2204,18 +2425,12 @@ async function columnsToCast(
  * otherwise find: the caller records nothing until this returns).
  */
 export async function createTableAndDescribe(
-   session: DuckDBConnection,
+   session: IsolatedSessionConnection,
    quotedTablePath: string,
    selectSQL: string,
    options: {
       /**
-       * Statements that drop this package's own leftover `name=` view at the
-       * name, run first in the same transaction, so a failure leaves the view
-       * (leftover_name_views.ts).
-       */
-      replacesView?: string[];
-      /**
-       * Run first in the same transaction, after `replacesView`: what it
+       * Run first in the same transaction: what it
        * reads of the catalog is the snapshot the CREATE reads. It throws to
        * refuse the build, which rolls back.
        */
@@ -2239,9 +2454,6 @@ export async function createTableAndDescribe(
    // CREATE OR REPLACE committed would delete the name the previous manifest
    // serves from.
    return await inTransaction(session, quotedTablePath, async () => {
-      for (const sql of options.replacesView ?? []) {
-         await session.runSQL(sql);
-      }
       await options.beforeCreate?.();
       await session.runSQL(
          `CREATE OR REPLACE TABLE ${quotedTablePath} AS (${selectSQL})`,
@@ -2266,124 +2478,14 @@ export async function createTableAndDescribe(
    });
 }
 
-const TIME_TRANSFORMS = new Set(["year", "month", "day", "hour"]);
-const BUCKET_TRANSFORM = /^bucket\((\d+)\)$/;
-
-/**
- * A partition key as `ALTER TABLE … SET PARTITIONED BY` takes it, from the
- * transform DuckLake records for it. A transform outside the ones DuckLake
- * defines is refused rather than written as some other layout.
- */
-export function partitionKeySql(key: PartitionKey): string {
-   const column = quoteIdentifier(key.column, STORAGE_DIALECT);
-   if (key.transform === "identity") return column;
-   if (TIME_TRANSFORMS.has(key.transform)) return `${key.transform}(${column})`;
-   const bucket = BUCKET_TRANSFORM.exec(key.transform);
-   if (bucket) return `bucket(${Number(bucket[1])}, ${column})`;
-   throw new BadRequestError(
-      `Partition transform '${key.transform}' on column '${key.column}' is not one ` +
-         "DuckLake defines (identity, year, month, day, hour, bucket(N)), so the " +
-         "table cannot be written with that layout.",
-   );
-}
-
-/**
- * The ORDER BY terms that bring a partitioned insert's rows in partition order:
- * each key as DuckLake partitions on it (`year("day")`, not `"day"`, so a year's
- * categories are not interleaved across its days), then each transformed key's
- * own column, so a time partition's rows also arrive in time order. Each term
- * once, in key order.
- *
- * A `bucket(N)` key cannot be ordered by: DuckDB has no scalar `bucket`, only
- * the partition transform. It orders by its column, which does not group a
- * bucket's rows, so on a bucketed key the appender can meet every bucket at
- * once and the memory bound the order exists for does not hold for that key.
- */
-export function partitionOrderSql(keys: readonly PartitionKey[]): string[] {
-   const terms: string[] = [];
-   const add = (term: string) => {
-      if (!terms.includes(term)) terms.push(term);
-   };
-   for (const key of keys) {
-      if (!BUCKET_TRANSFORM.test(key.transform)) add(partitionKeySql(key));
-   }
-   for (const key of keys) {
-      if (key.transform !== "identity") {
-         add(quoteIdentifier(key.column, STORAGE_DIALECT));
-      }
-   }
-   return terms;
-}
-
-/**
- * Rows the appender buffers before a partitioned copy flushes them to the
- * partition files (DuckDB's `partitioned_write_flush_threshold`, whose own
- * default is 524,288). Measured at a `768MB` memory limit on 122 columns, 616k
- * rows, 308 partitions: ordered rows on one thread complete at this value and
- * fail at DuckDB's default.
- */
-const PARTITIONED_WRITE_FLUSH_THRESHOLD = 8192;
-
-/**
- * Create `quotedTablePath` empty, lay it out by `keys`, and fill it from
- * `selectSQL`, all in ONE transaction. Used only by the admin API's copy of a
- * partitioned table (`copyStorageTable`), which keeps the source table's
- * layout; a build writes every table unpartitioned.
- *
- * Create-empty / lay out / insert because DuckLake applies a layout only to files
- * written after it is set. Run bare, `WITH NO DATA` would hold zero rows until
- * the INSERT lands, and a failed INSERT would lose the previous table; a
- * ROLLBACK keeps it.
- *
- * The layout only means something because the session disabled inlining
- * (`ducklake_default_data_inlining_row_limit=0`); inlined rows have no files.
- *
- * Memory is bounded three ways, which only work together: the insert reads its
- * rows in partition order ({@link orderByExpressions}), on one thread, at a
- * low flush threshold ({@link PARTITIONED_WRITE_FLUSH_THRESHOLD}).
- */
-export async function writePartitionedTable(
-   session: DuckDBConnection,
-   params: {
-      quotedTablePath: string;
-      selectSQL: string;
-      keys: readonly PartitionKey[];
-      createStatement: "CREATE TABLE" | "CREATE OR REPLACE TABLE";
-   },
-): Promise<void> {
-   const { quotedTablePath, selectSQL, keys } = params;
-   const layout = keys.map(partitionKeySql).join(", ");
-   const order = partitionOrderSql(keys);
-   // The session is this copy's own instance, so the setting reaches nothing
-   // else.
-   await session.runSQL(
-      `SET partitioned_write_flush_threshold = ${PARTITIONED_WRITE_FLUSH_THRESHOLD}`,
-   );
-   // One appender: a sorted result is read in parallel, so with several
-   // threads each meets every partition again and the insert runs out of
-   // memory. `SET threads` is NOT transactional, so the RESET in the finally is
-   // what restores it after a rollback.
-   await session.runSQL("SET threads = 1");
-   try {
-      await inTransaction(session, quotedTablePath, async () => {
-         await session.runSQL(
-            `${params.createStatement} ${quotedTablePath} AS (${selectSQL}) WITH NO DATA`,
-         );
-         await session.runSQL(
-            `ALTER TABLE ${quotedTablePath} SET PARTITIONED BY (${layout})`,
-         );
-         await session.runSQL(
-            `INSERT INTO ${quotedTablePath} (${orderByExpressions(selectSQL, order)})`,
-         );
-      });
-   } finally {
-      // Best-effort: the session is disposed with the copy, so a stuck setting
-      // dies with it.
-      try {
-         await session.runSQL("RESET threads");
-      } catch {
-         // see above
-      }
+/** A COMMIT that failed with its outcome unknown: the catalog database may have committed it before the reply was lost. */
+export class CommitOutcomeUnknownError extends Error {
+   constructor(
+      cause: unknown,
+      /** The snapshot the transaction read: what the commit landed above. */
+      readonly fromSnapshot: number,
+   ) {
+      super(cause instanceof Error ? cause.message : String(cause), { cause });
    }
 }
 
@@ -2391,30 +2493,51 @@ export async function writePartitionedTable(
  * Run a build's statements as one transaction: COMMIT when `body` returns,
  * ROLLBACK when it throws, which restores the previous generation of the
  * table. A failed rollback is logged as `rollbackFailure`, never raised over
- * the error that caused it.
+ * the error that caused it. A failed COMMIT of a body that read a snapshot
+ * (`snapshotOf`) and that DuckDB answered is a {@link CommitOutcomeUnknownError}:
+ * it may have committed.
  */
 export async function inTransaction<T>(
-   session: DuckDBConnection,
+   session: IsolatedSessionConnection,
    quotedTablePath: string,
    body: () => Promise<T>,
    rollbackFailure = "Failed to roll back a storage build; the served generation may have been replaced",
+   snapshotOf?: (result: T) => number | undefined,
 ): Promise<T> {
    await session.runSQL("BEGIN TRANSACTION");
    let result: T;
+   let committing = false;
    try {
       result = await body();
+      committing = true;
       await session.runSQL("COMMIT");
-   } catch (buildErr) {
+   } catch (failure) {
+      // A COMMIT the session refused never reached DuckDB, so nothing of it committed.
+      const fromSnapshot =
+         committing && answeredByDuckDB(failure)
+            ? snapshotOf?.(result!)
+            : undefined;
+      const buildErr =
+         fromSnapshot === undefined
+            ? failure
+            : new CommitOutcomeUnknownError(failure, fromSnapshot);
       try {
          await session.runSQL("ROLLBACK");
       } catch (rollbackErr) {
-         logger.warn(rollbackFailure, {
-            table: quotedTablePath,
-            code: errorCodeOf(rollbackErr),
-            // The build's error can quote its SQL or a value; it is
-            // rethrown to the run's record.
-            causeCode: errorCodeOf(buildErr),
-         });
+         // A failed COMMIT has already ended the transaction.
+         if (NO_TRANSACTION.test(errMessage(rollbackErr))) {
+            logger.debug("No transaction was open to roll back", {
+               table: quotedTablePath,
+            });
+         } else {
+            logger.warn(rollbackFailure, {
+               table: quotedTablePath,
+               code: errorCodeOf(rollbackErr),
+               // The build's error can quote its SQL or a value; it is
+               // rethrown to the run's record.
+               causeCode: errorCodeOf(failure),
+            });
+         }
       }
       throw buildErr;
    }

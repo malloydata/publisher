@@ -187,13 +187,9 @@ with the line and the spelling it meant:
   attempt at a route Publisher reads (`#(doc)`, `#(markdown)`, `#(classification)`, `#(carries)`,
   `#(secure)`, `#(index)`, `#(dbmeta)`) but does not reach it.
 - `materialization-near-miss` (a load failure): a near miss of a materialization route or directive,
-  `#@ persist`, `#@ preaggregate`, and, with `PUBLISHER_MATERIALIZE` on, `#(materialize)` and
-  `#(rollup)`, so `#(materialise)`, `#(Materialize)` and `#(preaggregates)` are caught. A
+  `#@ persist`, `#@ preaggregate`, `#(materialize)` and `#(rollup)`, so `#(materialise)`, `#(Materialize)` and `#(preaggregates)` are caught. A
   declaration that silently builds nothing is a mistake in the model, so it fails the publish and
-  the load ([materialization.md](materialization.md#fails-the-load-or-refused-alone)). With
-  `PUBLISHER_MATERIALIZE` off, `#(materialize)` and `#(rollup)` spelled exactly are not read,
-  which is the deployment's choice rather than a mistake: `#(rollup)` is then an
-  `annotation-near-miss` warning reaching for `#@ preaggregate`.
+  the load ([materialization.md](materialization.md#fails-the-load-or-refused-alone)).
 - `annotation-malformed-route`: a prefix Malloy cannot route at all, such as `#percent` (write
   `# percent` for a tag, or `#(name)` for an app route). Malloy warns about these when it compiles,
   and the package now carries the warning.
@@ -233,15 +229,15 @@ compiles it, and serves it. A package that declares no `version` fails to load. 
 - An unversioned (for example watch-mode) package's reload, and a publish, read the columns of
   each table the package reads from the warehouse again, so a column added, dropped or retyped
   there shows up. The recompile watch mode runs on a save, and a boot, reuse the columns already
-  fetched: reload the package to see a warehouse change. With versioning on (the default) a
-  version's reload changes nothing, so a column change is picked up by publishing a new version.
+  fetched: reload the package to see a warehouse change. A version's reload changes nothing, so a column change is picked up by publishing a new version.
 - `--init` deletes `publisher_data/` and publishes everything again from the configured
   locations. Keep your source of truth outside `publisher_data/`.
 
-### Installed packages (versioning off)
+### Installed packages (from an earlier release)
 
-With `PUBLISHER_PACKAGE_VERSIONING=off`, a package can also arrive through the API: a `POST` to an environment's `packages` with a
-`location`, or a `PATCH` on a package that names one. The server downloads it, compiles the new
+An earlier release with package versioning turned off installed a package from a `location` in
+place instead of publishing a version. Such a package keeps serving, and a `PATCH` on it that
+names a `location` still installs from it: the server downloads it, compiles the new
 copy beside the one that is serving (if any), and swaps it in; the previous copy answers queries
 until the swap. Four things follow from how that is recorded:
 

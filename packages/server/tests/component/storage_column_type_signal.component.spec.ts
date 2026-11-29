@@ -76,7 +76,7 @@ let harness: MetricsHarness;
 
 beforeEach(async () => {
    restore = installSettings({
-      env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+      env: {},
    }).restore;
    // `storage=` on the sandbox is refused; it stands in for a warehouse.
    restoreTypes = recordConnectionsAsForTests({ duckdb: "postgres" });

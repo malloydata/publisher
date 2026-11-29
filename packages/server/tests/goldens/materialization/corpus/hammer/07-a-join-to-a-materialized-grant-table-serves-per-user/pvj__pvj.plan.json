@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -19,7 +18,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "accounts@<hammer>/pvj/pvj.malloy": "persist",
       "grants@<hammer>/pvj/pvj.malloy": "persist",

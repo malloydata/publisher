@@ -339,21 +339,11 @@ paths:
       summary: Create or replace a table from a source
       description: |
         The schema may not be the one a storage destination builds into
-        (`409 SCHEMA_IS_DESTINATION`, below); a copy's source may be in it.
+        (`409 SCHEMA_IS_DESTINATION`, below).
 
         Writes the table from `source`: one CSV, Parquet, Excel or JSON object
-        under the catalog's data path, the only location the session can read;
-        or a table of a catalog in the same catalog database (a migration's
-        copy: from another catalog, attached read-only as its own owner, or
-        from within this one). A missing source catalog, schema or table is
-        `404 SOURCE_NOT_FOUND`; a source catalog owned by a role the configured
-        role cannot act as is `409 CATALOG_OWNER_UNSUPPORTED`; and a copy from an
-        encrypted catalog into an unencrypted one is refused (`400
-        INVALID_REQUEST`), since it would write the rows unencrypted. A copy
-        keeps the source table's partition spec and writes its rows in
-        partition order; a partitioned table copied onto itself is refused
-        (`400 INVALID_REQUEST`). Either way
-        the bytes are rewritten as the catalog's own Parquet, never registered
+        under the catalog's data path, the only location the session can read.
+        The bytes are rewritten as the catalog's own Parquet, never registered
         in place and never left as rows in the catalog database, so an
         encrypted catalog stays encrypted. One DuckLake transaction:
         a reader sees the old table or the new one. A file the reader refuses
@@ -406,7 +396,7 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: |
-            A copy's source catalog is owned by a role the configured role cannot act as (`CATALOG_OWNER_UNSUPPORTED`), or the schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`)
+            The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`)
           content:
             application/json:
               schema:
@@ -424,7 +414,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "503":
-          description: No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or this server is already running a load or copy (`LOAD_BUSY`); the write was refused, not queued, so retry
+          description: No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or this server is already running a load or table write (`LOAD_BUSY`); the write was refused, not queued, so retry
           content:
             application/json:
               schema:
@@ -522,10 +512,13 @@ paths:
 
         One table loads at a time, across every replica of this server (a
         Postgres advisory lock in the catalog database), and one load runs at a
-        time on this server (the same slot a table PUT's load or copy takes). A
+        time on this server (the same slot a table PUT takes). A
         load that finds either busy is refused with `503 LOAD_BUSY` and nothing
         written, never queued: retry it. A load whose lock is lost before it
-        commits rolls back and answers the same. The lock is checked just
+        commits rolls back and answers the same. A load first ends any
+        connection an earlier load of the table left open on the catalog
+        database (a commit it had in doubt is then final), and one that will
+        not end is refused the same way. The lock is checked just
         before the commit, which narrows the window in which a lost lock goes
         unnoticed but does not close it. The load reads the table inside
         the transaction that writes it, so one that races a table PUT or DELETE
@@ -546,9 +539,20 @@ paths:
         give it a `key`, split its objects across loads, or raise
         `PUBLISHER_ADMIN_MEMORY_LIMIT` and `PUBLISHER_DUCKDB_MEMORY_LIMIT` (the
         session uses the lower) or `PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE`. A full spill disk is a
-        `500`. A `500` before the commit writes nothing; one from the flush
-        after it may follow a committed load. Either way a retry after any
-        `500` is safe.
+        `500`. A retry after a `500` is safe: a load never commits its rows
+        twice, even when the commit's reply was lost and the retry arrives while
+        it is still in doubt. A `500` before the commit writes nothing; one
+        from the commit's or the flush's reply being lost can follow a load that
+        committed, and a keyed retry answers what happened. A load whose commit,
+        or flush, may have gone through answers by what committed: its normal
+        answer for a commit that landed with its files present, **`424
+        LOAD_FILES_LOST`** when DuckLake then deleted the files (DuckLake issue
+        1985), or a plain `500` otherwise, including a failed flush whose files
+        are present (the retry flushes what it left inlined). A table whose
+        files are missing answers `LOAD_FILES_LOST` to every load of it until it
+        is rebuilt: `DELETE` it, and load it again from its sources; a retry
+        does not cure it. Until then `GET …/loads/{id}` still shows the load as
+        committed, and snapshots before its `snapshotId` should not be expired.
 
         Synchronous: it answers once the rows are committed, with the counts of
         what changed. **A load that committed is a resource**: it answers `201`
@@ -566,8 +570,11 @@ paths:
         with the same body (`key` and `objects` in the order sent: the key's
         order sets the leading columns of a table the load creates), writes
         nothing and answers that load's `201`, `Location` and `Load` again
-        (after flushing any rows its table holds inlined in the catalog
-        database, so a retry still heals a load that failed after its commit).
+        (after checking that the files the load wrote are still in storage,
+        and flushing any rows its table holds inlined in the catalog database,
+        so a retry still heals a load that failed after its commit). If the
+        files are gone the retry answers `424 LOAD_FILES_LOST` instead, as it
+        does until the table is rebuilt.
         The same key with a different body is `409 IDEMPOTENCY_KEY_REUSED`. A key
         belongs to its table, and does not outlive a table DELETE or a PUT that
         replaces the table. The server keeps a SHA-256 of the key, never the
@@ -633,8 +640,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "424":
+          description: |
+            Files the table needs are missing from storage (`LOAD_FILES_LOST`; DuckLake issue 1985 deletes a commit's files when its reply is lost), so reads of the table fail and so does every load of it. `detail` is a `FilesLostDetail` when the load that committed is known. Rebuild the table: `DELETE` it and load it again from its sources; a retry doesn't cure it
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503":
-          description: No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or another load of this table or on this server is running (`LOAD_BUSY`); the load was refused, not queued, so retry
+          description: No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or another load of this table or on this server is running, or an earlier load's catalog connection has not ended (`LOAD_BUSY`); the load was refused, not queued, so retry
           content:
             application/json:
               schema:
@@ -919,7 +933,7 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     NotFound:
-      description: No such catalog (`CATALOG_NOT_FOUND`), schema (`SCHEMA_NOT_FOUND`) or table (`TABLE_NOT_FOUND`), no such source for a table write (`SOURCE_NOT_FOUND`), or no such load (`LOAD_NOT_FOUND`)
+      description: No such catalog (`CATALOG_NOT_FOUND`), schema (`SCHEMA_NOT_FOUND`) or table (`TABLE_NOT_FOUND`), or no such load (`LOAD_NOT_FOUND`)
       content:
         application/json:
           schema:
@@ -1098,9 +1112,7 @@ components:
       required: [source]
       properties:
         source:
-          oneOf:
-            - $ref: "#/components/schemas/ObjectSource"
-            - $ref: "#/components/schemas/CatalogTableSource"
+          $ref: "#/components/schemas/ObjectSource"
 
     ObjectSource:
       type: object
@@ -1126,24 +1138,6 @@ components:
               type: integer
               minimum: 0
           additionalProperties: false
-      additionalProperties: false
-
-    CatalogTableSource:
-      type: object
-      required: [catalog, schema, table]
-      description: |
-        A table of a catalog in the same catalog database: the target catalog
-        itself, or another one the configured role can act as the owner of.
-        Added for one migration, moving an orchestrator's tables out of its
-        legacy per-organization catalogs into per-database ones without
-        rebuilding them; it can be removed once those legacy catalogs are dropped.
-      properties:
-        catalog:
-          $ref: "#/components/schemas/Identifier"
-        schema:
-          $ref: "#/components/schemas/Identifier"
-        table:
-          $ref: "#/components/schemas/Identifier"
       additionalProperties: false
 
     LoadRequest:
@@ -1373,12 +1367,12 @@ components:
             Machine-readable: CATALOG_NOT_FOUND, CATALOG_EXISTS,
             CATALOG_DATABASE_NOT_CONFIGURED, CATALOG_OWNER_UNSUPPORTED,
             CATALOG_SETTING_UNREADABLE, SCHEMA_NOT_FOUND, TABLE_NOT_FOUND,
-            SOURCE_NOT_FOUND, TABLE_EXISTS, OBJECT_OUTSIDE_DATA_PATH,
+            TABLE_EXISTS, OBJECT_OUTSIDE_DATA_PATH,
             INVALID_REQUEST, SCHEMA_EXISTS, SCHEMA_RESERVED,
             SCHEMA_IS_DESTINATION, LOAD_BUSY,
             LOAD_CONFLICT, LOAD_COLUMN_MISMATCH, LOAD_DELETE_LIMIT_EXCEEDED,
             LOAD_TOO_LARGE, OBJECT_UNREADABLE, LOAD_NOT_FOUND,
-            IDEMPOTENCY_KEY_REUSED, SIMULATION_ACTIVE.
+            IDEMPOTENCY_KEY_REUSED, LOAD_FILES_LOST, SIMULATION_ACTIVE.
             `SIMULATION_ACTIVE` (409): the server runs simulated
             materialization (`PUBLISHER_MATERIALIZE_SIMULATE`), which makes no
             materialization write, so every catalog write and every watch-mode
@@ -1394,13 +1388,12 @@ components:
             sets none) that a storage destination of an environment on this
             server builds into in this catalog, which Publisher builds; the
             message names the environment and the destination, and tables you
-            write belong in another schema. A table DELETE there is allowed, and
-            a copy may read its source from it. A connection's
+            write belong in another schema. A table DELETE there is allowed. A connection's
             `destinationSchema` is not a destination's. The check reads the
             environments the server has loaded, so an admin-only listener, with
             no environments, a server still loading its environments, and an
             environment that failed to load refuse nothing. `LOAD_BUSY` (503): another load of the table, or another
-            load on this server, is running; nothing was written, retry.
+            load on this server, is running, or an earlier load's catalog connection has not ended; nothing was written, retry.
             `LOAD_CONFLICT` (409): DuckLake refused the commit because
             another request (a table PUT or DELETE, a schema drop) changed
             the table while the load ran; nothing was written, retry. A schema
@@ -1426,7 +1419,16 @@ components:
             DuckDB's, with each URI replaced by `objects[i]` (a file name on a
             PUT), and a load's `detail` is an `ObjectUnreadableDetail`.
             A storage failure (unavailable, throttled, a refused credential)
-            or a full spill disk is a `500` instead, to retry.
+            or a full spill disk is a `500` instead: a retry is safe, and a
+            keyed retry answers what happened.
+            `LOAD_FILES_LOST` (424, a load): files the table needs are missing
+            from storage, so reads of it fail, and so does any load of it until
+            it is rebuilt (`DELETE` the table and load it again from its
+            sources); a retry does not cure it. A load whose commit reply was lost can leave this: the
+            commit landed, then DuckLake deleted its files (DuckLake issue
+            1985). When the load that committed is known, `detail` is a
+            `FilesLostDetail`. A retry with the same `Idempotency-Key` answers
+            it too, until the rebuild.
             Treat an unrecognized value as absent.
         detail:
           description: Present on the refusals that carry what a caller can act on; its shape is per `reason`
@@ -1434,6 +1436,7 @@ components:
             - $ref: "#/components/schemas/ColumnMismatchDetail"
             - $ref: "#/components/schemas/DeleteLimitDetail"
             - $ref: "#/components/schemas/ObjectUnreadableDetail"
+            - $ref: "#/components/schemas/FilesLostDetail"
 
     ColumnMismatchDetail:
       type: object
@@ -1495,6 +1498,20 @@ components:
           type: integer
           format: int64
           description: The request's limit
+
+    FilesLostDetail:
+      type: object
+      description: The `detail` of a load's `LOAD_FILES_LOST`, naming the load this answers, whose own files are missing. The table's state before its `snapshotId` is the last known good. Absent when no committed load is known (a load that found the table already broken)
+      required: [id, snapshotId]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The load's `id`; `GET …/loads/{id}` still shows it as committed
+        snapshotId:
+          type: integer
+          format: int64
+          description: The snapshot the load committed. Do not expire snapshots before it until the table is rebuilt
 
     ObjectUnreadableDetail:
       type: object

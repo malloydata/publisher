@@ -28,7 +28,7 @@ beforeEach(async () => {
    envPath = path.join(rootDir, "env");
    await fs.mkdir(envPath, { recursive: true });
    restore = installSettings({
-      env: { PUBLISHER_MATERIALIZE: "true" },
+      env: {},
    }).restore;
 });
 
@@ -88,10 +88,15 @@ source: inherits is ${ROWS} -> { select: * } extend {
   measure: total is amount.sum()
 }
 `);
+      // `persisted` reads 15m over its base's stale_ok, and `inherits` reads
+      // nothing. But the two bases build the same SQL, so their `category`
+      // rollups share one table (one address), and every wire entry of a
+      // shared table carries its combined freshness: the narrowest window,
+      // and live, since `inherits` declares no fallback (stale answers live).
       expect(rollupFreshness(pkg)).toEqual({
-         persisted: { window: "15m", fallback: "stale_ok" },
+         persisted: { window: "15m", fallback: "live" },
          plain: { fallback: "live" },
-         inherits: null,
+         inherits: { window: "15m", fallback: "live" },
       });
    });
 
