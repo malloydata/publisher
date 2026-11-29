@@ -147,6 +147,18 @@ interface PostgresSession {
 const SESSION_IDLE_MS = 1_000;
 
 /**
+ * How long a held session is kept, once opened, before it is handed to a
+ * query waiting for a session of the pool. Handing it over after every
+ * statement made two rounds on a full pool each other's waiter, so each
+ * reopened a session for every statement. With a slice, a waiter waits at
+ * most this plus one statement, and a round opens at most one session per
+ * slice. A collation statement takes milliseconds, so a quarter second keeps
+ * a round on one session through dozens of them, and is short beside the
+ * pool's 30 s wait for a session.
+ */
+const SESSION_SLICE_MS = 250;
+
+/**
  * One session of a connection's pool ({@link HeldSessionSource}), or
  * undefined for a connection that lends none: each statement then runs
  * through `runSQL`.
@@ -156,9 +168,10 @@ const SESSION_IDLE_MS = 1_000;
  * statement reads what it would read on a session of its own.
  *
  * Given back, and opened again on the next statement, after
- * {@link SESSION_IDLE_MS} idle, and at once after a statement while queries
- * wait for a session of the pool, so a load's reads never keep user queries
- * waiting longer than one statement. A session that fails to open, that the
+ * {@link SESSION_IDLE_MS} idle, and while queries wait for a session of the
+ * pool, once it has been held for {@link SESSION_SLICE_MS}: at the first
+ * statement boundary after that, or when the slice ends if it is idle. So a
+ * load's reads keep a waiting query at most a slice and one statement. A session that fails to open, that the
  * database ends (a terminated backend, a failover), or that cannot roll back
  * is given back at once and fails every later statement: nothing reconnects
  * to a database that is failing.
@@ -171,6 +184,8 @@ function postgresSession(connection: Connection): PostgresSession | undefined {
    let failed: unknown;
    /** How many queries wait for a session of the pool, once one was lent. */
    let waiting = () => 0;
+   /** When the session now held was opened. */
+   let openedAt = 0;
    const open = async (): Promise<{ client: PgClient; close(): void }> => {
       const lent = await lend();
       const client = lent.client;
@@ -182,6 +197,7 @@ function postgresSession(connection: Connection): PostgresSession | undefined {
          failed ??= err;
       });
       // Destroyed, not returned: the pool keeps no session of ours.
+      openedAt = Date.now();
       return { client, close: () => client.release(true) };
    };
    let session: ReturnType<typeof open> | undefined;
@@ -250,10 +266,16 @@ function postgresSession(connection: Connection): PostgresSession | undefined {
             // leaves the session usable; one that ended it, or kept it from
             // opening or rolling back, fails the rest.
             if (session === current) {
-               if (failed !== undefined || waiting() > 0) {
+               const sliceLeft = SESSION_SLICE_MS - (Date.now() - openedAt);
+               if (failed !== undefined || (waiting() > 0 && sliceLeft <= 0)) {
                   giveBack();
                } else {
-                  idle = setTimeout(giveBack, SESSION_IDLE_MS);
+                  // A waiter takes it when the slice ends, if no statement
+                  // comes first; the next statement's end decides again.
+                  idle = setTimeout(
+                     giveBack,
+                     waiting() > 0 ? sliceLeft : SESSION_IDLE_MS,
+                  );
                   (idle as { unref?: () => void }).unref?.();
                }
             }

@@ -21,6 +21,10 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — collation reads keep one session when several packages load at once
+
+**[fix] Packages loading together no longer open a database session per collation read.** Since the change that reads a load's collations over one held session, that session was handed to any query waiting for the pool after every statement. When several packages loaded at once on a full pool, each load was the other's waiter, so each statement opened a new session again. Now a held session is kept for at least a quarter second before it is handed to a waiting query: at the next statement after that, or when the quarter second ends if it is idle. A waiting query waits at most that long plus one statement. **Who is affected:** Postgres connections whose pool fills while several packages load. **What to do:** nothing.
+
 ## [Unreleased] — a package load sends far fewer collation reads to Postgres
 
 **[fix] Reading how Postgres sources compare strings no longer opens a database session per statement.** Since 0.18.1, every package load reads the collation of each string field of each Postgres source. Each model of a package read every source it could see, imported ones included, and each statement opened its own session. One package with 7 models over 29 shared sources opened about 300 sessions per load instead of about 30. When a batch of columns failed for any reason, including a refused connection, it was sent again one column at a time. Every failure was discarded without a log line. Now:
