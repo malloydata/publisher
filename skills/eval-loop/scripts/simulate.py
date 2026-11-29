@@ -201,6 +201,11 @@ def covers(table: dict[str, Any], row: dict[str, Any]) -> tuple[bool, str | None
     measure is stored, and every measure can be added up (`NOT_MERGEABLE`
     otherwise, read from the model by measure_kinds). A materialized source
     answers any query on it."""
+    if table.get("answers") is not None:
+        # A table a model change adds answers the queries the change rewrote
+        # to read it, which the person names: the grain rule cannot see them.
+        return (row.get("qid") in table["answers"],
+                None if row.get("qid") in table["answers"] else "not among the queries it answers")
     shape = row.get("shape")
     if table["kind"] == "rollup" and row.get("unmergeable"):
         return False, "NOT_MERGEABLE: " + "; ".join(row["unmergeable"])
@@ -402,7 +407,12 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         most = max((r.get("query_cost_bytes") or 0 for r in on), default=0.0)
         full = (obj.get("source_bytes") or {}).get(t["source"]) if t["kind"] == "materialized" else None
         measured = (obj.get("build_bytes") or {}).get(t.get("name") or t["source"])
-        builds.append({"ms": ms, "bytes": measured if measured is not None else (full or most)})
+        if t.get("build_bytes") is not None:
+            measured = t["build_bytes"]
+        # A hand-written table (a model change's) says its own build cost: no
+        # query on its source exists before the change.
+        builds.append({"ms": t["build_ms"] if t.get("build_ms") is not None else ms,
+                       "bytes": measured if measured is not None else (full or most)})
         stored_bytes += table_bytes(t, obj) or 0.0
     build = sum(b["ms"] for b in builds)
     stale = obj["max_staleness_hours"]
@@ -433,6 +443,11 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     if over:
         why_not.append(f"{len(over)} quer{'y' if len(over) == 1 else 'ies'} still over "
                        f"max_query_ms: {', '.join(over[:5])}")
+    have = {t.get("name") for t in tables}
+    missing = sorted({r for t in tables for r in t.get("requires") or [] if r not in have})
+    if missing:
+        # A rollup stacked on a stored source cannot be built without it.
+        why_not.append(f"needs {', '.join(missing)}, which this option does not build")
     if tables and not serving:
         why_not.append("no table would serve: " + "; ".join(
             f"{t.get('verdict_message') or t.get('verdict')}" for t in tables)[:500])
@@ -440,9 +455,9 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         "option": label,
         "kind": ",".join(sorted({t["kind"] for t in tables})) or "none",
         "source": ",".join(sorted({t["source"] for t in tables})),
-        "grain": "; ".join(",".join(t["grain"]) for t in tables if t["kind"] == "rollup"),
-        "measures": "; ".join(",".join(t["measures"]) for t in tables if t["kind"] == "rollup"),
-        "tier": ",".join(sorted({t["tier"] for t in tables})) or "baseline",
+        "grain": "; ".join(",".join(t.get("grain") or []) for t in tables if t["kind"] == "rollup"),
+        "measures": "; ".join(",".join(t.get("measures") or []) for t in tables if t["kind"] == "rollup"),
+        "tier": ",".join(sorted({t.get("tier") or "hand" for t in tables})) or "baseline",
         "tables": tables,
         "covered": sum(1 for p in preds if p["covered"]),
         "objective_before": objective_value(before),
@@ -497,6 +512,10 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     """
     useful = [t for t in tables if any(covers(t, r)[0] for r in rows
                                        if (r.get("served_by") or {}).get("kind") in ("live", None))]
+    # A table another useful one is built on is useful too, answering nothing
+    # itself.
+    needed = {r for t in useful for r in t.get("requires") or []}
+    useful += [t for t in tables if t.get("name") in needed and t not in useful]
     limit = obj.get("max_query_ms")
     if limit:
         stuck = [r["qid"] for r in rows if r["median_ms"] > limit
@@ -604,7 +623,7 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
 # ------------------------------------------------------------------ check (learn)
 
 def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
-          builds: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+          builds: list[dict[str, Any]] | None = None, option: str | None = None) -> dict[str, Any]:
     """Each guess of the simulation's first non-baseline option against a
     replay of the built candidate: which table answered each query and in how
     long, and what each table took to build (`builds`, the replay's
@@ -613,9 +632,11 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
     `guesses` ranks the three estimates by how far each moved the predicted
     warehouse time a day, so the one to improve first is on top. `calibration`
     is what was measured, for the next `simulate --calibrate`."""
-    opt = next((o for o in sim["options"] if o["option"] != "baseline"), None)
+    opt = next((o for o in sim["options"] if (o["option"] == option if option
+                                              else o["option"] != "baseline")), None)
     if not opt:
-        raise SystemExit("the simulation has no option to check")
+        raise SystemExit(f"the simulation has no option {option!r} to check" if option
+                         else "the simulation has no option to check")
     measured = {r["qid"]: r for r in replay_rows}
     out = []
     for p in sim["predictions"]:
@@ -623,10 +644,17 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
             continue
         m = measured[p["qid"]]
         kind = (m.get("served_by") or {}).get("kind")
+        warm = m.get("min_ms") if m.get("min_ms") is not None else m["median_ms"]
+        lo, hi = p.get("low_ms"), p.get("high_ms")
         out.append({"qid": p["qid"], "count": p.get("count") or 1,
                     "predicted_covered": p["covered"],
                     "answered_by_table": kind not in ("live", None),
+                    "method": p.get("method"),
                     "predicted_ms": p["predicted_ms"], "measured_ms": m["median_ms"],
+                    "warm_ms": warm,
+                    # A table read is forecast warm, so its band is checked
+                    # against the warm call.
+                    "in_band": None if lo is None or hi is None else lo <= warm <= hi,
                     "error_ms": round(m["median_ms"] - p["predicted_ms"], 1)})
     wrong = [c for c in out if c["predicted_covered"] != c["answered_by_table"]]
     hits = [c for c in out if c["answered_by_table"] and c["predicted_covered"]]
@@ -656,7 +684,12 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
                if b.get("scannedBytes") is not None}
     if scanned:
         calibration["build_bytes"] = scanned
+    banded = [c for c in hits if c["in_band"] is not None]
     return {"option": opt["option"], "queries": len(out), "coverage_wrong": wrong,
+            "table_reads": len(hits),
+            "table_reads_in_band": sum(1 for c in banded if c["in_band"]),
+            "out_of_band": [{k: c[k] for k in ("qid", "method", "predicted_ms", "warm_ms")}
+                            for c in banded if not c["in_band"]],
             "measured_table_read_ms": calibration.get("table_read_ms"),
             "assumed_table_read_ms": sim["objective"]["table_read_ms"],
             "predicted_build_ms": opt.get("build_ms"), "measured_build_ms": measured_build,
@@ -865,6 +898,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="an edited package directory, dry-run published to read its tables")
     ap.add_argument("--check", help="a simulation's label, to compare with --against")
     ap.add_argument("--against", help="with --check: a replay of the built candidate")
+    ap.add_argument("--option", help="with --check: the option to compare (default: the first "
+                                     "after the baseline)")
     ap.add_argument("--calibrate", type=pathlib.Path,
                     help="a check file (simulations/<sim>/check-<replay>.json): use what it "
                          "measured for table_read_ms and the build time")
@@ -873,8 +908,10 @@ def main(argv: list[str] | None = None) -> int:
                          "answered there (repeatable)")
     ap.add_argument("--tables", type=pathlib.Path,
                     help="a JSON list of tables to score instead of proposing rollups: each "
-                         "{kind: rollup|materialized, source, grain, measures, rows?, name?}. For "
-                         "tables a model change adds, written by hand")
+                         "{kind: rollup|materialized, source, grain, measures, rows?, name?, "
+                         "answers?}. For tables a model change adds, written by hand; `answers` "
+                         "lists the qids the change rewrote to read the table; `requires` names the tables it is "
+                         "built on")
     ap.add_argument("--count-rows", action="store_true",
                     help="count each candidate's rows with one query on the live source (not free: "
                          "each scans about what its build would)")
@@ -890,9 +927,14 @@ def main(argv: list[str] | None = None) -> int:
         sim = json.loads((sims / a.check / "options.json").read_text())
         meta = json.loads((runs / a.against / "run.json").read_text())
         got = check(sim, read_replay(runs / a.against),
-                    (meta.get("materialization") or {}).get("builds"))
+                    (meta.get("materialization") or {}).get("builds"), a.option)
         out = sims / a.check / f"check-{a.against}.json"
         out.write_text(json.dumps(got, indent=1))
+        print(f"{got['table_reads_in_band']} of {got['table_reads']} table reads warm inside their "
+              f"forecast band")
+        for c in got["out_of_band"][:10]:
+            print(f"  outside: {c['qid']}: forecast {c['predicted_ms']} ms ({c['method']}), "
+                  f"measured warm {c['warm_ms']} ms")
         print(f"{got['queries']} predictions checked against {a.against}: "
               f"{len(got['coverage_wrong'])} wrong about which table answers; a table answered in "
               f"{got['measured_table_read_ms']} ms (assumed {got['assumed_table_read_ms']:g}); "

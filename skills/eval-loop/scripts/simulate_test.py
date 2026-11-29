@@ -111,6 +111,27 @@ class Options(unittest.TestCase):
         self.assertEqual(sim.p95([(10, 90), (1000, 10)]), 1000)
 
 
+class HandTables(unittest.TestCase):
+    def test_a_table_a_model_change_adds_answers_the_queries_it_names(self):
+        t = {"kind": "materialized", "source": "summary", "grain": [], "measures": [],
+             "rows": 2000, "answers": ["by_brand"]}
+        opt, preds = sim.score(ROWS, [t], OBJ, "x")
+        covered = {p["qid"] for p in preds if p["covered"]}
+        self.assertEqual(covered, {"by_brand"})
+        by = {p["qid"]: p for p in preds}["by_brand"]
+        self.assertEqual((by["predicted_ms"], by["method"]), (10.0, "small table (2,000 rows)"))
+
+    def test_a_table_built_on_another_needs_it_in_the_same_option(self):
+        base = {"name": "facts", "kind": "materialized", "source": "summary", "rows": 4e6, "answers": []}
+        roll = {"name": "roll", "kind": "rollup", "source": "summary", "rows": 2000,
+                "answers": ["by_brand"], "requires": ["facts"]}
+        alone, _ = sim.score(ROWS, [roll], OBJ, "x")
+        self.assertFalse(alone["feasible"])
+        self.assertIn("needs facts", alone["why_not"])
+        got, _ = sim.choose(ROWS, [base, roll], OBJ)
+        self.assertEqual(sorted(t["name"] for t in got), ["facts", "roll"])
+
+
 class Solver(unittest.TestCase):
     T = {"kind": "rollup", "source": "order_items", "tier": "estimate"}
 
@@ -260,6 +281,8 @@ class Calibrate(unittest.TestCase):
                    "served_by": {"kind": "rollup" if r["qid"] in ("by_category", "by_cat_region") else "live"}}
                   for r in ROWS]
         got = sim.check(s, replay, [{"source": "tbl", "buildMs": 50, "scannedBytes": 3e8}])
+        # Both table reads took 4 ms; an uncounted rollup's band is 10/3 to 90 ms.
+        self.assertEqual((got["table_reads"], got["table_reads_in_band"]), (2, 2))
         self.assertEqual((got["predicted_build_ms"], got["measured_build_ms"]), (200, 50))
         self.assertEqual(got["calibration"], {"table_read_ms": 4, "build_factor": 0.25,
                                               "build_bytes": {"tbl": 3e8}})
