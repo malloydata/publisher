@@ -102,6 +102,24 @@ export async function prepareAndRun(
    );
 }
 
+/**
+ * The SQL `runnable` would run under `options`, prepared and never run: what
+ * a routed answer would have read when nothing runs it (simulated
+ * materialization's placeholder tables). The manifest default is
+ * {@link prepareAndRun}'s, so a read through `options.buildManifest` is
+ * recorded the same way.
+ */
+export async function preparedSQL(
+   runnable: GovernedRunnable,
+   options: PrepareOptions,
+): Promise<string> {
+   const prepared = await runnable.getPreparedResult({
+      ...options,
+      buildManifest: options.buildManifest ?? EMPTY_BUILD_MANIFEST,
+   });
+   return prepared.sql;
+}
+
 async function prepareAndRunUntraced(
    runnable: QueryMaterializer,
    options: PrepareOptions,
