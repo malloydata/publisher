@@ -393,6 +393,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/SimulationActive"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -2010,6 +2012,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/SimulationActive"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -2280,6 +2284,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/SimulationActive"
         "410":
           $ref: "#/components/responses/Gone"
         "422":
@@ -3773,6 +3779,8 @@ paths:
           description: Watch mode started successfully.
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/SimulationActive"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -3798,6 +3806,8 @@ paths:
           description: Watch mode stopped successfully.
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/SimulationActive"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -3878,6 +3888,7 @@ paths:
             serve). `reason:
             BUILD_PLAN_UNAVAILABLE`: the package's build plan could not be
             derived, or it serves an older model than its files.
+            `reason: SIMULATION_ACTIVE`: the server runs simulated materialization, which makes no materialization write (see `SimulationActive`).
           content:
             application/json:
               schema:
@@ -3991,7 +4002,9 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Materialization cannot transition to the requested state
+          description: >-
+            Materialization cannot transition to the requested state.
+            `reason: SIMULATION_ACTIVE`: the server runs simulated materialization, which makes no materialization write (see `SimulationActive`).
           content:
             application/json:
               schema:
@@ -4028,7 +4041,9 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Materialization cannot be deleted while it is active
+          description: >-
+            Materialization cannot be deleted while it is active.
+            `reason: SIMULATION_ACTIVE`: the server runs simulated materialization, which makes no materialization write (see `SimulationActive`).
           content:
             application/json:
               schema:
@@ -4149,6 +4164,7 @@ paths:
             (`MATERIALIZATION_CONFLICT`), the table is in use (`TABLE_IN_USE`),
             it is another's (`TABLE_OWNED_ELSEWHERE`), or it cannot be proven
             this package's (`TABLE_OWNERSHIP_UNVERIFIED`).
+            `reason: SIMULATION_ACTIVE`: the server runs simulated materialization, which makes no materialization write (see `SimulationActive`).
           content:
             application/json:
               schema:
@@ -4233,6 +4249,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/SimulationActive"
         "500":
           $ref: "#/components/responses/InternalServerError"
 
@@ -4288,6 +4306,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/SimulationActive"
         "500":
           $ref: "#/components/responses/InternalServerError"
 
@@ -4363,6 +4383,18 @@ components:
             that declares a stored table of its own, with no ready table of it
             bound. Retry once the table is built; `unbuiltReason` says why it
             is not ready.
+          * SIMULATION_ACTIVE: the server runs simulated materialization, and
+            the request is a materialization write (see `SimulationActive`).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    SimulationActive:
+      description: |
+        `reason: SIMULATION_ACTIVE`. The server runs simulated materialization
+        (`PUBLISHER_MATERIALIZE_SIMULATE`), an authoring mode that makes no
+        materialization write, and this request would make one. It fails the
+        same way until the server restarts without simulation.
       content:
         application/json:
           schema:
@@ -10836,12 +10868,15 @@ components:
             SIMULATION_ACTIVE, on a 409, means the server runs simulated
             materialization (`PUBLISHER_MATERIALIZE_SIMULATE`), an authoring
             mode that makes no materialization write. It refuses a
-            materialization create or delete, a materialized table drop, a storage destination's
-            table drop and file cleanup, a version delete or archive, the
-            delete of a package that has versions or of an environment, a
-            watch-mode change, and a manifest binding (`update-package` with
-            a `manifestLocation`, `set-package-version-manifest`). It fails
-            the same way until the server restarts without simulation.
+            materialization create, stop or delete, a materialized table
+            drop, a storage destination's table drop and file cleanup, a
+            version delete or archive, the delete of an environment or of a
+            package that has versions, run records or incremental-ledger
+            rows, a publish of a version whose id a deleted version left run
+            records under, a watch-mode change, and a manifest binding
+            (`update-package` or `create-package` with a `manifestLocation`,
+            `set-package-version-manifest`). It fails the same way until the
+            server restarts without simulation.
 
             MANIFEST_NOT_FOUND, on a 400 from the same routes, means nothing
             is at the `manifestLocation` (no such file, object or bucket),

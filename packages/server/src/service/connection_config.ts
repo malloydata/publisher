@@ -20,7 +20,8 @@ import { configBoolean } from "./dialects/bigquery";
 import type { CoreConnectionEntry, NamedConnection } from "./dialects/types";
 import { logger } from "../logger";
 import { resolveCloudStorageCredentials } from "./gcs_s3_utils";
-import { isProxyDestination, simulationActive } from "./simulation";
+import { simulationActive } from "./simulation";
+import { PUBLISHER } from "./dialects/publisher";
 import {
    ALLOW_UNVERIFIED_SSH_HOST_KEY_ENV,
    allowUnverifiedHostKey,
@@ -430,10 +431,13 @@ export const DECLARABLE_STORAGE_DESTINATION_TYPES: ReadonlySet<string> =
  * from or queried through.
  */
 function isDeclarableDestinationType(type: string): boolean {
-   return (
-      DECLARABLE_STORAGE_DESTINATION_TYPES.has(type) ||
-      (simulationActive() && isProxyDestination({ type }))
-   );
+   return declarableDestinationTypes().includes(type);
+}
+
+/** The destination types that may be declared now, as a rejection lists them. */
+function declarableDestinationTypes(): string[] {
+   const types = [...DECLARABLE_STORAGE_DESTINATION_TYPES];
+   return simulationActive() ? [...types, PUBLISHER.type] : types;
 }
 
 /**
@@ -589,7 +593,7 @@ export function validateStorageDestinations(
             name,
             reason:
                `the type "${type}" is not a supported destination type ` +
-               `(supported: ${[...DECLARABLE_STORAGE_DESTINATION_TYPES].join(", ")}).`,
+               `(supported: ${declarableDestinationTypes().join(", ")}).`,
          });
          continue;
       }

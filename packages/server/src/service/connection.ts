@@ -1457,8 +1457,11 @@ let environmentConfigGenerations = 0;
 
 /**
  * A `publisher` proxy's remote connection type, as `recordConnectionType`
- * takes it, for every proxy, a source's or a destination's alike; nothing for
- * any other connection.
+ * takes it; nothing for any other connection. Recorded for the proxies under
+ * `connections` only: a destination proxy (the lake entry simulation accepts)
+ * is never in a config this builds, since rebuildDestinationMalloyConfig
+ * passes only the named destinations, so reading its type is the simulation
+ * core's job.
  */
 function proxyRemoteType(
    connection: object,

@@ -26,6 +26,7 @@ import { buildRouteApp } from "../test_helpers/route_app";
 import { installSettings } from "../test_helpers/settings_env";
 import { startedStore } from "../test_helpers/started_store";
 import { CatalogAdmin } from "./catalog_admin";
+import { validateStorageDestinations } from "./connection_config";
 import { EnvironmentStore } from "./environment_store";
 import type { MaterializationEnvironment } from "./materialization/host";
 import {
@@ -171,6 +172,26 @@ describe("a watch-mode start that fails, simulation on", () => {
       expect(line).toContain('environment "dev"');
       expect(line).toContain("Environment dev not found");
       expect(line).toContain("--no-materialize-simulate");
+   });
+});
+
+describe("a rejected destination type", () => {
+   it("lists publisher as supported only while simulation is on", () => {
+      const reason = () =>
+         validateStorageDestinations([{ name: "lake", type: "bogus" } as never])
+            .rejected[0]?.reason;
+      const off = installSettings({ env: {} });
+      try {
+         expect(reason()).toContain("(supported: ducklake)");
+      } finally {
+         off.restore();
+      }
+      const on = installSettings({ env: SIMULATE });
+      try {
+         expect(reason()).toContain("(supported: ducklake, publisher)");
+      } finally {
+         on.restore();
+      }
    });
 });
 

@@ -1941,23 +1941,28 @@ workers.
 
 **Startup refuses** (`PUBLISHER_INIT_FAILED`, a non-zero exit, before anything binds) a server with
 simulation on and `frozenConfig` on, since a frozen server cannot be authored, or with no watched
-environment (`--watch-env <environment>`), since simulation authors the packages watch mode mounts in
-place.
+environment (`--watch-env <environment>`) that the config declares, since simulation authors the
+packages watch mode mounts in place. A declared environment that watch mode then fails to start for
+also stops the server: it prints `PUBLISHER_INIT_FAILED` naming the environment and exits non-zero.
 
 **While it is on, every materialization write answers 409 `SIMULATION_ACTIVE`,** on every package of
 the server, watched or not. A real build means restarting with `--no-materialize-simulate`. Refused:
 
 | Write | Where |
 | --- | --- |
-| Create a materialization | `POST …/packages/{pkg}/materializations`, the CLI, and the scheduler |
+| Create or stop a materialization | `POST …/packages/{pkg}/materializations`, the CLI, and the scheduler; `POST …/materializations/{id}?action=stop` |
 | Delete a materialization; drop a materialized table | `DELETE …/materializations/{id}`; `DELETE …/connections/{conn}/materializedTables/{table}` |
 | A storage destination's table drop and file cleanup | `DELETE …/storageDestinations/{dest}/schemas/{schema}/tables/{table}`; `POST …/storageDestinations/{dest}/fileCleanups` |
 | Every admin catalog write | the admin API's catalog, schema, table, load and snapshot writes |
-| Delete or archive a version; delete a package that has versions; delete an environment | `DELETE …/versions/{v}`, `PATCH …/versions/{v}` archiving it; `DELETE …/packages/{pkg}`; `DELETE /api/v0/environments/{env}` |
+| Delete or archive a version; delete a package that has versions, run records or incremental-ledger rows; delete an environment | `DELETE …/versions/{v}`, `PATCH …/versions/{v}` archiving it; `DELETE …/packages/{pkg}`; `DELETE /api/v0/environments/{env}` |
+| Publish a version whose id a deleted version left run records under | `POST …/environments/{env}/packages` |
 | Change watch mode at runtime | `PUT` and `DELETE /api/v0/watch-mode` on the admin API; the deprecated `POST …/watch-mode/start` and `…/stop` |
-| Bind a manifest | `PATCH …/packages/{pkg}` with a `manifestLocation`; `PUT …/versions/{v}/manifest` |
+| Bind a manifest | `PATCH …/packages/{pkg}` or `POST …/environments/{env}/packages` (a publish or an install) with a `manifestLocation`; `PUT …/versions/{v}/manifest` |
 
-The deletes are refused because each hands tables to the reclaimer, which is skipped. Writes to the
+The deletes are refused because each hands tables to the reclaimer, which is skipped, or removes the
+records naming them. So is the publish: it would clear the records a deleted version of the same id
+left for its reclaim. A package with no run records and no incremental-ledger rows still deletes, and
+a publish that clears nothing still publishes. Writes to the
 author's own connection, such as `POST …/connections/{conn}/sqlTemporaryTable`, still work.
 
 **Nothing runs in the background, and nothing real is bound.** The scheduler does not start, even with
@@ -1973,10 +1978,12 @@ is accepted, for the coming simulation to read the host's existing tables from. 
 destination by name finds it, so nothing builds into it, drops from it or queries through it. Without
 simulation it is rejected, as before.
 
-**A proxy's remote type.** Every `publisher` proxy connection, a source's or a destination's, is now
-recorded with the type of the connection it proxies (`duckdb`, `ducklake`, `postgres`, ...), read
-from its remote's `getConnection` answer. Planning against a host needs the type: the proxy's dialect
-is the remote's, and a dialect does not tell DuckDB from DuckLake.
+**A proxy's remote type.** Every `publisher` proxy under `connections` is now recorded with the type
+of the connection it proxies (`duckdb`, `ducklake`, `postgres`, ...), read from its remote's
+`getConnection` answer. Planning against a host needs the type: the proxy's dialect is the remote's,
+and a dialect does not tell DuckDB from DuckLake. A `publisher` destination entry's type is not
+recorded yet: no destination connection is built for it, so the coming simulation reads the lake's
+type itself.
 
 **Coming next**, after the planner work in progress lands: planning a proxy's `storage=` source as
 the host would, the simulated build (build SQL, address, column schema, contract, a manifest entry
