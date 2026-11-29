@@ -1883,7 +1883,6 @@ export class DatabaseBusyError extends ServiceUnavailableError {
 }
 
 /**
-/**
  * How a database's own message starts when it refused a read at once for
  * lack of sessions: one comes free within moments, so a load reads again
  * ({@link databaseRefusedRead}) before calling the database busy.
