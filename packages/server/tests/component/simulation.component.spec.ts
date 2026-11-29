@@ -15,16 +15,22 @@
  * store.
  */
 
+import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
 import { PostgresConnection } from "@malloydata/db-postgres";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { SimulationActiveError } from "../../src/errors";
+import {
+   IndexSourceUnbuiltError,
+   SimulationActiveError,
+} from "../../src/errors";
 import { unrecordedAudit } from "../../src/service/access_record";
 import { Environment } from "../../src/service/environment";
 import { parsePackageName } from "../../src/service/identity";
 import { QueryPrivileges } from "../../src/service/model_query_request";
+import type { SimulationCache } from "../../src/service/materialization";
+import { readOneTable } from "../../src/service/materialization/run/database_column_read";
 import type { Package } from "../../src/service/package";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../src/storage/duckdb/DuckDBRepository";
@@ -35,38 +41,75 @@ import { writePackageFiles } from "../../src/test_helpers/temp_package";
 
 const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 
-const ROWS = "(1, 'east', 10.5), (2, 'west', 3.5), (3, 'east', 7.0)";
+/** Each table the model reads: its columns and rows, as SQL both engines read. */
+const TABLES: Record<string, { columns: string; rows: string }> = {
+   orders: {
+      columns: "id, region, amount",
+      rows: "(1, 'east', 10.5), (2, 'west', 3.5), (3, 'east', 7.0)",
+   },
+   crew_src: {
+      columns: "flight_id, size",
+      rows: "(1, 3), (3, 2), (5, 4)",
+   },
+   flights_src: {
+      columns: "id, carrier",
+      rows: "(1, 'AA'), (2, 'AA'), (3, 'BB')",
+   },
+   // The types Malloy's own spelling loses: a decimal, a float4, a text.
+   typed_src: {
+      columns: "d, r, t",
+      rows: "(1.25::numeric(10,2), 1.5::real, 'x'::text), (2.50::numeric(10,2), 2.5::real, 'y'::text)",
+   },
+};
+
+/** A read-only connection to a warehouse table's engine, for a look. */
+type Look = {
+   dialectName: string;
+   runSQL: (sql: string) => Promise<{ rows: Record<string, unknown>[] }>;
+   close?: () => Promise<void>;
+};
 
 interface Warehouse {
    label: string;
-   /** The source the model reads, in Malloy. */
-   source: string;
+   /** The Malloy source that reads `table`. */
+   source: (table: string) => string;
    /** The environment's connections, and what to tear down. */
    setup: () => Promise<{ connections: unknown[]; drop: () => Promise<void> }>;
-   /** The tables the warehouse holds now. */
-   tables: (pkg: Package) => Promise<string[]>;
+   /** A connection to where the package's tables live, for a look. */
+   look: (pkg: Package) => Promise<Look>;
 }
+
+const valuesOf = (table: string) =>
+   `SELECT * FROM (VALUES ${TABLES[table].rows}) AS t(${TABLES[table].columns})`;
 
 const DUCKDB: Warehouse = {
    label: "DuckDB",
-   source: `duckdb.sql("""
-  SELECT * FROM (VALUES ${ROWS}) AS t(id, region, amount)
-""")`,
+   source: (table) => `duckdb.sql("""${valuesOf(table)}""")`,
    setup: async () => ({ connections: [], drop: async () => {} }),
-   tables: async (pkg) => {
-      const connection = await pkg.getMalloyConnection("duckdb");
-      const result = await connection.runSQL(
-         "SELECT table_name FROM information_schema.tables",
-      );
-      return result.rows.map((r) => String(r.table_name));
+   // The package's own sandbox, never closed here: the package serves on it.
+   look: async (pkg) => {
+      const c = await pkg.getMalloyConnection("duckdb");
+      return {
+         dialectName: c.dialectName,
+         runSQL: (sql: string) =>
+            c.runSQL(sql) as Promise<{ rows: Record<string, unknown>[] }>,
+      };
    },
 };
 
 let postgresDb: string | undefined;
 
+const postgresAt = (name: string) => {
+   const parsed = new URL(POSTGRES_URL!);
+   return new PostgresConnection({
+      name,
+      connectionString: `postgres://${parsed.username}:${parsed.password}@${parsed.host}/${postgresDb}`,
+   });
+};
+
 const POSTGRES: Warehouse = {
    label: "Postgres",
-   source: "warehouse.table('public.orders')",
+   source: (table) => `warehouse.table('public.${table}')`,
    setup: async () => {
       const db = `simulation_${process.pid}_${Date.now()}`;
       postgresDb = db;
@@ -83,13 +126,10 @@ const POSTGRES: Warehouse = {
          password: decodeURIComponent(parsed.password),
          databaseName: db,
       };
-      const seed = new PostgresConnection({
-         name: "seed",
-         connectionString: `postgres://${parsed.username}:${parsed.password}@${parsed.host}/${db}`,
-      });
-      await seed.runSQL(
-         `CREATE TABLE orders AS SELECT * FROM (VALUES ${ROWS}) AS t(id, region, amount)`,
-      );
+      const seed = postgresAt("seed");
+      for (const table of Object.keys(TABLES)) {
+         await seed.runSQL(`CREATE TABLE ${table} AS ${valuesOf(table)}`);
+      }
       await seed.close();
       return {
          connections: [
@@ -103,31 +143,31 @@ const POSTGRES: Warehouse = {
          },
       };
    },
-   tables: async () => {
-      const parsed = new URL(POSTGRES_URL!);
-      const c = new PostgresConnection({
-         name: "look",
-         connectionString: `postgres://${parsed.username}:${parsed.password}@${parsed.host}/${postgresDb}`,
-      });
-      try {
-         const result = await c.runSQL(
-            "SELECT row_to_json(t) AS row FROM (SELECT table_name FROM information_schema.tables WHERE table_schema = 'public') t",
-         );
-         return result.rows.map((r) =>
-            String((r as { row?: { table_name?: string } }).row?.table_name),
-         );
-      } finally {
-         await c.close();
-      }
-   },
+   look: async () => postgresAt("look") as unknown as Look,
 };
 
-/** The package: a `#(materialize)` source, a `#@ persist` rollup and a gated entry point. */
+/** The tables `look`'s engine holds now. */
+async function tablesIn(look: Look): Promise<string[]> {
+   const sql =
+      look.dialectName === "postgres"
+         ? "SELECT row_to_json(t) AS row FROM (SELECT table_name FROM information_schema.tables WHERE table_schema = 'public') t"
+         : "SELECT table_name FROM information_schema.tables";
+   const result = await look.runSQL(sql);
+   return result.rows.map((r) => String(r.table_name));
+}
+
+/**
+ * The package: a `#(materialize)` source, a `#@ persist` rollup, a gated
+ * entry point, chained builds over each (a `#(materialize)` extension and a
+ * `#@ persist` over a persist), a `#(rollup)` whose grain a join_one keys on
+ * (so its build checks the key), and a persist over the types Malloy's own
+ * spelling loses.
+ */
 const model = (
-   source: string,
+   w: Warehouse,
    extra = "",
 ) => `##! experimental { persistence givens }
-source: orders is ${source} extend { primary_key: id }
+source: orders is ${w.source("orders")} extend { primary_key: id }
 
 #(materialize)
 source: orders_m is orders extend {
@@ -139,6 +179,36 @@ source: orders_m is orders extend {
 source: by_region is orders -> {
   group_by: region
   aggregate: total is amount.sum()
+}
+
+#(materialize)
+source: orders_m_east is orders_m extend {
+  where: region = 'east'
+  dimension: loud is upper(region)
+}
+
+#@ persist name="region_top"
+source: region_top is by_region -> {
+  select: region, total
+  where: total > 5
+}
+
+source: crew is ${w.source("crew_src")} extend {
+  primary_key: flight_id
+  #(rollup) grain=["flight_id"]
+  measure: crew_size is size.sum()
+}
+
+source: flights is ${w.source("flights_src")} extend {
+  primary_key: id
+  join_one: crew with id
+  measure: flight_count is count()
+}
+
+#@ persist name="typed"
+source: typed is ${w.source("typed_src")} -> {
+  group_by: d, r, t
+  aggregate: n is count(), s is d.sum()
 }
 
 #(secure)
@@ -187,7 +257,7 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
          fs.mkdirSync(envPath);
          sourceDir = path.join(rootDir, "src", "pkg");
          writePackageFiles(sourceDir, {
-            "model.malloy": model(warehouse.source),
+            "model.malloy": model(warehouse),
          });
          // Mounted in place, as watch mode mounts a package.
          fs.symlinkSync(sourceDir, path.join(envPath, "pkg"), "dir");
@@ -222,11 +292,25 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
          expect(mz.materializationDigest()?.mode).toBe("simulated");
          const build = mz.simulatedBuild()!;
          const tables = [...build.tables.values()];
-         expect(tables.map((t) => t.sourceName).sort()).toEqual([
-            "by_region",
-            "orders_m",
-         ]);
+         expect(tables.map((t) => nameOf(t.sourceName)).sort()).toEqual(
+            [
+               "by_region",
+               "crew rollup",
+               "orders_m",
+               "orders_m_east",
+               "region_top",
+               "typed",
+            ].sort(),
+         );
+         // Every read made, the chained builds' included: their reads are
+         // over the SQL with the upstream inlined, never its table.
+         expect(build.notes).toEqual([]);
          for (const t of tables) {
+            expect(t.readSQL).not.toContain(
+               tables.find(
+                  (u) => u !== t && t.buildSQL.includes(u.physicalTableName),
+               )?.physicalTableName ?? "\u0000",
+            );
             expect(t.entry.mode).toBe("simulated");
             expect(t.entry.builtAt).toBe(build.builtAt);
             expect(t.entry.physicalTableName).not.toContain("preview_");
@@ -247,8 +331,17 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
             expect(facts.get("storedTypes")?.basis).toBe("predicted");
             expect(facts.get("table")?.basis).toBe("predicted");
             expect(facts.get("freshness")?.basis).toBe("not_knowable_locally");
-            expect(facts.get("collation")?.basis).toBe("exact");
+            expect(
+               item.facts
+                  ?.filter((f) => f.fact === "collation")
+                  .map((f) => f.basis),
+            ).toEqual(["exact"]);
          }
+         // A chained build reads its upstream's table at the name the build
+         // would write.
+         const east = tables.find((t) => t.sourceName === "orders_m_east")!;
+         const parent = tables.find((t) => t.sourceName === "orders_m")!;
+         expect(east.buildSQL).toContain(parent.physicalTableName);
       });
 
       it("answers a query routed to a simulated table from live", async () => {
@@ -295,9 +388,131 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
          ).rejects.toThrow();
       });
 
+      it("predicts the native types a real build's table holds", async () => {
+         const p = await pkg();
+         const look = await warehouse.look(p);
+         try {
+            for (const t of mz(p).filter((x) => x.tier === "database")) {
+               const name = `cmp_${t.sourceName.replace(/\W/g, "_")}`;
+               await look.runSQL(`CREATE TABLE ${name} AS ${t.readSQL}`);
+               const read = await readOneTable(look as never, name);
+               if ("unread" in read.columns) throw new Error("unread");
+               const built = new Map(
+                  read.columns.columns.map((c) => [c.name, c.nativeType ?? ""]),
+               );
+               for (const c of t.columns) {
+                  // Postgres's `pg_typeof` names no modifier.
+                  const want = (built.get(c.name) ?? "").toLowerCase();
+                  const got = c.nativeType.toLowerCase();
+                  expect({
+                     table: t.sourceName,
+                     column: c.name,
+                     type: got,
+                  }).toEqual({
+                     table: t.sourceName,
+                     column: c.name,
+                     type: got.includes("(")
+                        ? want
+                        : want.replace(/\(.*\)$/, ""),
+                  });
+               }
+               await look.runSQL(`DROP TABLE ${name}`);
+            }
+            const typed = mz(p).find((x) => x.sourceName === "typed")!;
+            const types = new Map(
+               typed.columns.map((c) => [c.name, c.nativeType.toLowerCase()]),
+            );
+            expect(
+               [...types.values()].some(
+                  (v) => v.startsWith("decimal") || v.startsWith("numeric"),
+               ),
+            ).toBe(true);
+            expect(types.get("r")).toMatch(/^(float|real)$/);
+         } finally {
+            await look.close?.();
+         }
+      });
+
+      it("predicts a rollup's key check, with only counts", async () => {
+         const p = await pkg();
+         const rollup = mz(p).find((t) =>
+            t.sourceName.startsWith("crew__rollup"),
+         )!;
+         expect(rollup.keys).toEqual([
+            {
+               contractKey: "rollup:flight_id",
+               check: { unique: true, level: "rollup" },
+               counts: { found: 0 },
+            },
+         ]);
+         const item = p
+            .materialization()
+            .materializationSummary()!
+            .items.find((i) => i.kind === "rollup")!;
+         expect(item.facts?.find((f) => f.fact === "keyUniqueness")).toEqual({
+            fact: "keyUniqueness",
+            value: "rollup:flight_id: unique",
+            basis: "predicted",
+            method: "aggregate",
+         });
+      });
+
+      it("answers a chained source's query from live", async () => {
+         const p = await pkg();
+         const { result } = await run(
+            p,
+            "run: orders_m_east -> { group_by: loud; aggregate: total }",
+         );
+         expect(result.compactResult).toEqual([{ loud: "EAST", total: 17.5 }]);
+         expect(result.path?.servedBy.mode).toBe("simulated");
+         const top = await run(
+            p,
+            "run: region_top -> { select: region, total; order_by: region }",
+         );
+         expect(top.result.compactResult).toEqual([
+            { region: "east", total: 17.5 },
+         ]);
+         expect(top.result.path?.servedBy.measuredOn).toBe("live");
+      });
+
+      it("refuses an index query on a source whose table is simulated, as with none built", async () => {
+         const p = await pkg();
+         await expect(
+            p.getModel("model.malloy")!.runQuery(
+               unrecordedAudit(),
+               {
+                  query: "run: orders_m -> { group_by: region }",
+                  queryMetadataInput: { queryClass: "index" },
+               } as never,
+               QueryPrivileges.of({}),
+            ),
+         ).rejects.toBeInstanceOf(IndexSourceUnbuiltError);
+      });
+
+      it("forgets what it read on reload_package, and not on a save", async () => {
+         const caches = (
+            env as unknown as {
+               simulationCaches: Map<string, SimulationCache>;
+            }
+         ).simulationCaches;
+         const cache = caches.get("pkg")!;
+         const clear = spyOn(cache, "clear");
+         try {
+            await env.getPackage(parsePackageName("pkg"), true);
+            expect(clear).not.toHaveBeenCalled();
+            await env.getPackage(parsePackageName("pkg"), true, {
+               refreshSchemas: true,
+            });
+            expect(clear).toHaveBeenCalledTimes(1);
+         } finally {
+            clear.mockRestore();
+         }
+      });
+
       it("writes nothing: no table, no run record, no ledger row", async () => {
          const p = await pkg();
-         const names = await warehouse.tables(p);
+         const look = await warehouse.look(p);
+         const names = await tablesIn(look).finally(() => look.close?.());
          for (const t of mz(p)) {
             expect(names).not.toContain(t.physicalTableName);
          }
@@ -318,7 +533,7 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
          const before = (await pkg()).materialization().simulatedBuild()!;
          writeModel(
             model(
-               warehouse.source,
+               warehouse,
                `
 #@ persist name="by_id"
 source: by_id is orders -> { group_by: id; aggregate: total is amount.sum() }
@@ -330,8 +545,18 @@ source: by_id is orders -> { group_by: id; aggregate: total is amount.sum() }
          const after = reloaded.materialization().simulatedBuild()!;
          expect(after).not.toBe(before);
          expect(
-            [...after.tables.values()].map((t) => t.sourceName).sort(),
-         ).toEqual(["by_id", "by_region", "orders_m"]);
+            [...after.tables.values()].map((t) => nameOf(t.sourceName)).sort(),
+         ).toEqual(
+            [
+               "by_id",
+               "by_region",
+               "crew rollup",
+               "orders_m",
+               "orders_m_east",
+               "region_top",
+               "typed",
+            ].sort(),
+         );
          const { result } = await run(
             reloaded,
             "run: by_id -> { select: id, total; order_by: id }",
@@ -347,7 +572,7 @@ source: by_id is orders -> { group_by: id; aggregate: total is amount.sum() }
       it("keeps the previous simulation, stale, on a save that does not compile", async () => {
          const before = await pkg();
          const build = before.materialization().simulatedBuild();
-         writeModel(`${model(warehouse.source)}\nsource: broken is nope\n`);
+         writeModel(`${model(warehouse)}\nsource: broken is nope\n`);
          await expect(
             env.getPackage(parsePackageName("pkg"), true),
          ).rejects.toThrow();
@@ -357,10 +582,15 @@ source: by_id is orders -> { group_by: id; aggregate: total is amount.sum() }
          expect(env.getRefusedReloads().has("pkg")).toBe(true);
          const { result } = await run(kept, QUERY);
          expect(result.path?.servedBy.mode).toBe("simulated");
-         writeModel(model(warehouse.source));
+         writeModel(model(warehouse));
          await env.getPackage(parsePackageName("pkg"), true);
       });
    });
+}
+
+/** A table's name, a generated rollup's by its base. */
+function nameOf(sourceName: string): string {
+   return sourceName.startsWith("crew__rollup") ? "crew rollup" : sourceName;
 }
 
 /** The simulated tables of `pkg`. */
@@ -376,7 +606,7 @@ describe("with simulation off", () => {
          const envPath = path.join(rootDir, "env");
          fs.mkdirSync(envPath);
          const sourceDir = path.join(rootDir, "src", "pkg");
-         writePackageFiles(sourceDir, { "model.malloy": model(DUCKDB.source) });
+         writePackageFiles(sourceDir, { "model.malloy": model(DUCKDB) });
          fs.symlinkSync(sourceDir, path.join(envPath, "pkg"), "dir");
          const env = await Environment.create("e", envPath, [], []);
          const p = await env.getPackage(parsePackageName("pkg"), false);
@@ -404,3 +634,208 @@ describe("with simulation off", () => {
       }
    });
 });
+
+describe("a watched package with a manifestLocation", () => {
+   it("is not simulated: it serves live, as its warning says", async () => {
+      const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "simulation-ml-"));
+      const { restore } = installSettings({
+         env: { PUBLISHER_MATERIALIZE_SIMULATE: "true" },
+      });
+      try {
+         const envPath = path.join(rootDir, "env");
+         fs.mkdirSync(envPath);
+         const sourceDir = path.join(rootDir, "src", "pkg");
+         writePackageFiles(
+            sourceDir,
+            { "model.malloy": model(DUCKDB) },
+            {
+               manifest: {
+                  name: "pkg",
+                  manifestLocation: "https://example.invalid/manifest.json",
+               } as never,
+            },
+         );
+         fs.symlinkSync(sourceDir, path.join(envPath, "pkg"), "dir");
+         const env = await Environment.create("e", envPath, [], []);
+         const p = await env.getPackage(parsePackageName("pkg"), false);
+         expect(p.materialization().simulatedBuild()).toBeUndefined();
+         expect(
+            p
+               .materialization()
+               .simulationManifestWarnings()
+               .map((w) => w.code),
+         ).toContain("simulation-manifest-bound");
+         const result = await p
+            .getModel("model.malloy")!
+            .runQuery(
+               unrecordedAudit(),
+               { query: QUERY },
+               QueryPrivileges.of({}),
+            );
+         expect(result.path?.servedBy).toEqual({ kind: "live" });
+         await env.closeAllConnections().catch(() => undefined);
+      } finally {
+         restore();
+         fs.rmSync(rootDir, { recursive: true, force: true });
+      }
+   });
+});
+
+describe.skipIf(!POSTGRES_URL)(
+   "simulated materialization of storage= tables, a DuckLake destination with a Postgres catalog",
+   () => {
+      let rootDir: string;
+      let env: Environment;
+      let drop: () => Promise<void>;
+      let restore: () => void;
+      let catalogDb: string;
+      let dataDir: string;
+      const admin = () =>
+         new PostgresConnection({
+            name: "admin",
+            connectionString: POSTGRES_URL,
+         });
+      const configOf = (db: string) => {
+         const parsed = new URL(POSTGRES_URL!);
+         return {
+            host: parsed.hostname,
+            port: Number(parsed.port || 5432),
+            userName: decodeURIComponent(parsed.username),
+            password: decodeURIComponent(parsed.password),
+            databaseName: db,
+         };
+      };
+
+      beforeAll(async () => {
+         rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "simulation-lake-"));
+         const envPath = path.join(rootDir, "env");
+         fs.mkdirSync(envPath);
+         dataDir = path.join(rootDir, "lake-data");
+         fs.mkdirSync(dataDir);
+         const sourceDir = path.join(rootDir, "src", "pkg");
+         writePackageFiles(sourceDir, {
+            "model.malloy": `##! experimental.persistence
+source: orders is warehouse.table('public.orders') extend { primary_key: id }
+
+#@ persist storage="lake" name="daily"
+source: daily is orders -> {
+  group_by: region
+  aggregate: total is amount.sum(), n is count()
+}
+
+#(materialize) storage="lake"
+source: orders_lake is orders extend {
+  measure: total is amount.sum()
+}
+`,
+         });
+         fs.symlinkSync(sourceDir, path.join(envPath, "pkg"), "dir");
+         ({ restore } = installSettings({
+            env: { PUBLISHER_MATERIALIZE_SIMULATE: "true" },
+         }));
+         const set = await POSTGRES.setup();
+         drop = set.drop;
+         catalogDb = `${postgresDb}_lake`;
+         const a = admin();
+         await a.runSQL(`CREATE DATABASE ${catalogDb}`);
+         await a.close();
+         // The lake exists, as a host's does; it holds no table. A served
+         // copy compiles over a catalog it can attach read-only.
+         const c = configOf(catalogDb);
+         const lake = new MalloyDuckDBConnection(
+            "make_lake",
+            ":memory:",
+            rootDir,
+         );
+         await lake.runSQL(
+            "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
+         );
+         await lake.runSQL(
+            `ATTACH 'ducklake:postgres:host=${c.host} port=${c.port} dbname=${c.databaseName} user=${c.userName} password=${c.password}' AS made (DATA_PATH '${dataDir}/')`,
+         );
+         await lake.runSQL("DETACH made");
+         await lake.close();
+         env = await Environment.create(
+            "e",
+            envPath,
+            set.connections as never,
+            [
+               {
+                  name: "lake",
+                  type: "ducklake",
+                  ducklakeConnection: {
+                     catalog: { postgresConnection: configOf(catalogDb) },
+                     storage: { bucketUrl: dataDir },
+                  },
+               } as never,
+            ],
+         );
+      });
+
+      afterAll(async () => {
+         await env.closeAllConnections().catch(() => undefined);
+         const a = admin();
+         await a
+            .runSQL(`DROP DATABASE IF EXISTS ${catalogDb} WITH (FORCE)`)
+            .catch(() => undefined);
+         await a.close();
+         await drop();
+         restore();
+         fs.rmSync(rootDir, { recursive: true, force: true });
+      });
+
+      it("predicts and binds the storage= tables, answers live, and writes nothing to the destination", async () => {
+         const p = await env.getPackage(parsePackageName("pkg"), false);
+         const tables = mz(p);
+         expect(tables.map((t) => [t.sourceName, t.tier]).sort()).toEqual([
+            ["daily", "storage"],
+            ["orders_lake", "storage"],
+         ]);
+         const daily = tables.find((t) => t.sourceName === "daily")!;
+         expect(daily.entry.storageDestinationName).toBe("lake");
+         expect(daily.columns.map((c) => [c.name, c.type])).toEqual([
+            ["region", "VARCHAR"],
+            ["total", "DECIMAL(38,0)"],
+            ["n", "BIGINT"],
+         ]);
+         const ask = (query: string) =>
+            p
+               .getModel("model.malloy")!
+               .runQuery(unrecordedAudit(), { query }, QueryPrivileges.of({}));
+         const result = await ask(
+            "run: daily -> { aggregate: grand is total.sum() }",
+         );
+         expect(result.compactResult).toEqual([{ grand: 21 }]);
+         expect(result.servedFrom).toBe("storage");
+         expect(result.path?.servedBy.mode).toBe("simulated");
+         expect(result.path?.servedBy.measuredOn).toBe("live");
+         // Ordering a string the destination compares bytewise, where the
+         // source compares it under a deterministic collation, is declined,
+         // as it would be over a built table: a faithful prediction.
+         const ordered = await ask(
+            "run: daily -> { select: region, total; order_by: region }",
+         );
+         expect(ordered.compactResult).toEqual([
+            { region: "east", total: 17.5 },
+            { region: "west", total: 3.5 },
+         ]);
+         expect(ordered.path?.servedBy.kind).toBe("live");
+         expect(ordered.path?.considered[0]?.reason).toBe("NOT_SERVED");
+         // The destination is untouched: no table in the lake's catalog, no
+         // data file.
+         const look = new PostgresConnection({
+            name: "look",
+            connectionString: `${POSTGRES_URL!.replace(/\/[^/]*$/, "")}/${catalogDb}`,
+         });
+         try {
+            const rows = await look.runSQL(
+               "SELECT row_to_json(t) AS row FROM (SELECT count(*) AS n FROM ducklake_table) t",
+            );
+            expect(Number((rows.rows[0] as { n: unknown }).n)).toBe(0);
+         } finally {
+            await look.close();
+         }
+         expect(fs.readdirSync(dataDir)).toEqual([]);
+      });
+   },
+);
