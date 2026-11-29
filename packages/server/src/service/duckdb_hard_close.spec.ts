@@ -921,7 +921,8 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          await deadInstanceClosed(activeDB).then(
             () => (callsWhenClosed = closes.calls),
          );
-         expect(callsWhenClosed).toBeGreaterThan(0);
+         // The death module is the only closer: db-duckdb's detach is skipped for a dead instance's handles.
+         expect(callsWhenClosed).toBe(1);
          expect(orphan.probe.disconnects).toBe(1);
          expect(failingProbe.disconnects).toBe(1);
          expect(abandonedDuckDBInstanceCount()).toBe(0);

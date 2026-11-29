@@ -407,11 +407,7 @@ export function onDuckDBInstanceDead(
    };
 }
 
-/**
- * Resolves "closed" when every handle of a dead instance is disconnected and
- * the instance is closed, or "abandoned" when it is kept for good; at once, as
- * "closed", for one that is not dead or already closed.
- */
+/** How a dead instance ended, once it has; at once, as "closed", for one not dead or already closed. */
 export function deadInstanceClosed(
    activeDB: DuckDBActiveInstance,
 ): Promise<DeadInstanceOutcome> {
@@ -632,12 +628,7 @@ function releaseDeadHandle(dead: DeadInstance, handle: object): void {
    closeIfDrained(dead);
 }
 
-/**
- * Close a dead instance whose pending connect ended without leaving a handle on
- * it (sharing's placeholder was the last thing in its list), which no handle
- * release will ever do. Nothing for an instance that is abandoned, never died,
- * or still has a pinned handle.
- */
+/** Close a dead instance whose pending connect left no handle on it, which no handle release will do. */
 export function releaseDeadInstanceIfIdle(
    activeDB: DuckDBActiveInstance,
 ): void {

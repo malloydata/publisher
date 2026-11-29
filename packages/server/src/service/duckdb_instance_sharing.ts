@@ -95,11 +95,9 @@ interface OpenFile {
 }
 
 const openFiles = new Map<string, OpenFile>();
-/**
- * The dead instance of each file whose instance died of a fatal error. The
- * file reopens only once that instance has closed: never a second open of one
- * file.
- */
+/** The instance each connection's last open registered or joined, as read when its init settled. */
+const registeredOn = new WeakMap<object, ActiveDB>();
+/** Dead instances by file: a file reopens only after its dead instance closes, never a second open of it. */
 const deadFiles = new Map<string, ActiveDB>();
 /**
  * A first open of a file in flight. A second connection to the same file waits
@@ -150,10 +148,7 @@ export class DuckDBInstanceSettingsChangedError extends Error {
    }
 }
 
-/**
- * Raised, retryable (503), while a file's invalidated instance is still
- * draining: its file reopens once the last connection on it has closed.
- */
+/** A file's invalidated instance is still draining: retryable (503) until its last connection closes. */
 export class DuckDBInstanceDrainingError extends ServiceUnavailableError {
    constructor(file: string) {
       super(
@@ -165,11 +160,7 @@ export class DuckDBInstanceDrainingError extends ServiceUnavailableError {
    }
 }
 
-/**
- * Raised when a file's instance was invalidated by a fatal error and cannot be
- * closed (a connection on it may hold a transaction), so the file cannot be
- * opened again in this process.
- */
+/** A file's invalidated instance cannot be closed (a transaction may be open), so only a restart reopens it. */
 export class DuckDBInstanceInvalidatedError extends Error {
    constructor(file: string) {
       super(
@@ -263,11 +254,16 @@ export function installDuckDBInstanceSharing(): void {
       return;
    }
 
-   // A dead instance leaves the share key and the open-files map at once, so
-   // the next open gets a fresh instance; a file waits for the dead one to close.
+   // A dead instance leaves the share key and open-files map at once; its file waits for it to close.
    onDuckDBInstanceDead((dead) => {
       for (const [file, open] of openFiles) {
-         if (open.activeDB === dead) deadFiles.set(file, open.activeDB);
+         if (open.activeDB !== dead) continue;
+         deadFiles.set(file, open.activeDB);
+         void deadInstanceClosed(dead).then((outcome) => {
+            if (outcome === "closed" && deadFiles.get(file) === open.activeDB) {
+               deadFiles.delete(file);
+            }
+         });
       }
       dropAliases(dead as ActiveDB);
    });
@@ -301,6 +297,10 @@ export function installDuckDBInstanceSharing(): void {
       this: DuckDBConnectionInternals,
    ): Promise<void> {
       return init.call(this).then(async () => {
+         // Read before the awaits below: a joiner can kill the instance meanwhile, dropping its share key.
+         const registered = DuckDBConnection.activeDBs[this.shareKey];
+         if (registered) registeredOn.set(this, registered);
+         else registeredOn.delete(this);
          const restricted =
             this.normalized.lockConfiguration === true ||
             (this.normalized.securityPolicy ?? "none") !== "none";
@@ -432,12 +432,7 @@ export function installDuckDBInstanceSharing(): void {
             cached
                ? pinnedWhile(cached, () => init.call(this))
                : init.call(this)
-         ).then(() =>
-            bindHandle(
-               this,
-               cached ?? DuckDBConnection.activeDBs[this.shareKey],
-            ),
-         );
+         ).then(() => bindHandle(this, cached ?? registeredOn.get(this)));
       }
 
       const pending = pendingOpens.get(file);
@@ -505,8 +500,7 @@ export function installDuckDBInstanceSharing(): void {
             : init.call(this).then(() => true)
       ).then((live) => {
          if (!live) return;
-         const activeDB =
-            open?.activeDB ?? DuckDBConnection.activeDBs[this.shareKey];
+         const activeDB = open?.activeDB ?? registeredOn.get(this);
          bindHandle(this, activeDB);
          if (activeDB && !this.setupError && !isDeadDuckDBInstance(activeDB)) {
             openFiles.set(file, { instanceKey, activeDB });
@@ -557,11 +551,11 @@ export function installDuckDBInstanceSharing(): void {
 
    proto.detachInstance = function (this: DuckDBConnectionInternals): void {
       const handle = this.connection;
-      // A repeat close has nothing to detach, and db-duckdb's detach would run against whatever the share key holds now.
+      // A repeat close has nothing to detach; db-duckdb's detach would run against whatever the share key holds now.
       if (!handle) return;
       const bound = instanceOfHandle(handle);
       if (bound && isDeadDuckDBInstance(bound)) {
-         // db-duckdb's detach reads the share key, which may hold a fresh instance; the death module closes this one once its list is empty.
+         // db-duckdb's detach reads the share key, which may hold a fresh instance; the death module closes this one.
          bound.connections = bound.connections.filter((c) => c !== handle);
          return;
       }
@@ -574,12 +568,7 @@ export function installDuckDBInstanceSharing(): void {
 
 let bindingWarned = false;
 
-/**
- * Tie the handle a connection's open produced to `activeDB`, the instance its
- * open joined (a dead instance has left the share key), so a fatal error on the
- * handle marks that instance and no other (duckdb_hard_close.ts). Nothing to
- * bind when the open failed or its instance was already released.
- */
+/** Tie a connection's handle to `activeDB`, the instance its open joined (a dead one has left the share key), so a fatal error marks that instance only. */
 function bindHandle(
    connection: DuckDBConnectionInternals,
    activeDB: ActiveDB | undefined,
@@ -803,6 +792,11 @@ export function openDuckDBFilesForTesting(): string[] {
       if (!isLive(open)) openFiles.delete(file);
    }
    return [...openFiles.keys()];
+}
+
+/** Test seam: the files whose dead instance has not closed yet. */
+export function deadDuckDBFilesForTesting(): string[] {
+   return [...deadFiles.keys()];
 }
 
 /** Test seam: shorten how long a close waits for an open; undefined resets. */

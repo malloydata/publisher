@@ -2,13 +2,22 @@
 // SPDX-License-Identifier: MIT
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import {
+   afterEach,
+   beforeAll,
+   beforeEach,
+   describe,
+   expect,
+   it,
+   mock,
+} from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import {
    canonicalDuckDBFile,
    dbDuckDBInternalsMatch,
+   deadDuckDBFilesForTesting,
    DuckDBInstanceDrainingError,
    DuckDBInstanceInvalidatedError,
    DuckDBInstanceSettingsChangedError,
@@ -816,6 +825,8 @@ describe("package-load workers", () => {
 });
 
 describe("a DuckDB instance that died of a fatal error", () => {
+   beforeAll(() => installDuckDBHardClose());
+
    afterEach(() => {
       resetDuckDBDeathForTests();
       resetLivenessForTests();
@@ -833,6 +844,11 @@ describe("a DuckDB instance that died of a fatal error", () => {
       expect(activeDBOf(a)).toBeUndefined();
       expect(openFilesHere()).toEqual([]);
       await deadInstanceClosed(dead);
+      // Once closed, the file's dead entry is pruned.
+      await settle();
+      expect(deadDuckDBFilesForTesting()).not.toContain(
+         canonicalDuckDBFile(file)!,
+      );
 
       if (!canReopenAfterClose) return;
       const b = open({ databasePath: file });
@@ -936,6 +952,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
       expect(error).toBeInstanceOf(DuckDBInstanceDrainingError);
       expect(error).toBeInstanceOf(ServiceUnavailableError);
       expect(livenessFault()).toBe(false);
+      expect(deadDuckDBFilesForTesting()).toContain(canonicalDuckDBFile(file)!);
 
       held.release();
       await pending;
@@ -1008,5 +1025,54 @@ describe("a DuckDB instance that died of a fatal error", () => {
       await (late as unknown as { connecting: Promise<void> }).connecting;
       expect(await deadInstanceClosed(dead)).toBe("closed");
       expect(held.closed()).toBe(true);
+   });
+});
+
+describe("a first open still in its preload when a joiner kills the instance", () => {
+   beforeAll(() => installDuckDBHardClose());
+
+   afterEach(() => resetDuckDBDeathForTests());
+
+   it("is bound to that instance, closed, and lets it drain", async () => {
+      const options = {
+         databasePath: ":memory:",
+         workingDirectory: dir,
+         lockConfiguration: true,
+      };
+      // Hold the first statement a restricted open runs after db-duckdb registers its instance.
+      const probe = open({ databasePath: ":memory:" });
+      await probe.runSQL("SELECT 1");
+      const nativeProto = Object.getPrototypeOf(handleOf(probe)) as Handle;
+      const run = nativeProto.run;
+      let releasePreload!: () => void;
+      const preloadGate = new Promise<void>((resolve) => {
+         releasePreload = resolve;
+      });
+      let held = false;
+      nativeProto.run = function (this: Handle, sql: string) {
+         if (!held && sql.includes("SET GLOBAL TimeZone")) {
+            held = true;
+            return preloadGate.then(() => run.call(this, sql));
+         }
+         return run.call(this, sql);
+      };
+      try {
+         const first = open(options);
+         await waitFor(() => activeDBOf(first) !== undefined);
+         const dead = activeDBOf(first);
+         const joiner = open(options);
+         await (joiner as unknown as { connecting: Promise<void> }).connecting;
+         expect(activeDBOf(joiner)).toBe(dead);
+
+         await kill(joiner);
+         expect(activeDBOf(first)).toBeUndefined();
+         releasePreload();
+         await (first as unknown as { connecting: Promise<void> }).connecting;
+         expect(await deadInstanceClosed(dead)).toBe("closed");
+         expect((first as unknown as { closed: boolean }).closed).toBe(true);
+      } finally {
+         nativeProto.run = run;
+         releasePreload();
+      }
    });
 });
