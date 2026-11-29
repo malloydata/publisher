@@ -103,6 +103,7 @@ import {
    type PackageMaterialization,
    SimulationCache,
    simulateBuild,
+   simulationNoteMessage,
 } from "./materialization";
 import { Package, upstreamWithdrawalSentences } from "./package";
 import { canonicalJson } from "./package_revision";
@@ -2567,16 +2568,14 @@ export class Environment {
             },
          });
          for (const n of build.notes) {
-            logger.info(
-               "Simulated materialization could not make a read; what it would have given stays unknown",
-               {
-                  environmentName: this.environmentName,
-                  packageName,
-                  sourceName: n.sourceName,
-                  step: n.step,
-                  code: n.code,
-               },
-            );
+            logger.info(simulationNoteMessage(n), {
+               environmentName: this.environmentName,
+               packageName,
+               sourceName: n.sourceName,
+               step: n.step,
+               code: n.code,
+               ...(n.upstreamName ? { upstreamName: n.upstreamName } : {}),
+            });
          }
          mz.applySimulation(build);
          const { tableNameManifest, storageEntries } = splitManifestEntries(

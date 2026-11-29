@@ -10,10 +10,16 @@
  * downstream's predicted table out, so its query is answered live, as after a
  * real run that refused it. A unique leaf key keeps it.
  *
+ * The drop cascades, in run order, as a run's refusal does: a table built over
+ * one the simulation took out is refused as a missing upstream
+ * (`upstream_not_built`), so a chain pair -> p -> p2 loses p and p2 alike.
+ *
  * On DuckDB (the package's own sandbox) for a database view over a database
- * pair table; on a Postgres warehouse with a DuckLake destination (when
+ * pair table, and a chain of `#(materialize)` extensions over it; on a
+ * Postgres warehouse with a DuckLake destination (when
  * `PUBLISHER_TEST_POSTGRES_URL` names a server) for a `storage=` view and
- * `#@ persist` source over a pair table in their destination.
+ * `#@ persist` source over a pair table in their destination, and a
+ * `#@ persist` source over that one.
  */
 
 import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
@@ -65,9 +71,31 @@ source: p is orders -> {
   group_by: id
   aggregate: n is count(), price_avg is items.price.avg()
 }
+
+#@ persist${storage}
+source: p2 is p -> {
+  group_by: many is n > 1
+  aggregate: orders_n is count()
+}
 `
-      : ""
+      : `
+#(materialize)
+source: pe is orders extend {
+  dimension: cust_up is upper(cust)
+}
+
+#(materialize)
+source: pe2 is pe extend {
+  dimension: cust_low is lower(cust_up)
+}
+`
 }`;
+
+/** What the simulation noted of `sourceName`, by step. */
+const notedSteps = (p: Package, sourceName: string) =>
+   (p.materialization().simulatedBuild()?.notes ?? [])
+      .filter((n) => n.sourceName === sourceName)
+      .map((n) => n.step);
 
 const simulated = (p: Package) =>
    [...(p.materialization().simulatedBuild()?.tables.values() ?? [])]
@@ -145,6 +173,32 @@ for (const duplicate of [true, false]) {
                const result = await ask(p, VIEW_QUERY);
                expect(result.path?.servedBy.kind).toBe("live");
             }
+         },
+      );
+
+      it(
+         duplicate
+            ? "leaves the extension over the pair table out, and the extension over that one with it, so their queries are answered live"
+            : "predicts the extension over the pair table and the extension over that one",
+         async () => {
+            const p = await env.getPackage(parsePackageName("pkg"), false);
+            const names = simulated(p);
+            expect(names.includes("pe")).toBe(!duplicate);
+            expect(names.includes("pe2")).toBe(!duplicate);
+            expect(notedSteps(p, "pe")).toEqual(duplicate ? ["pair_leaf"] : []);
+            expect(notedSteps(p, "pe2")).toEqual(
+               duplicate ? ["upstream_not_built"] : [],
+            );
+            const kinds: string[] = [];
+            for (const query of [
+               "run: pe -> { group_by: cust_up; aggregate: n is count(); order_by: cust_up }",
+               "run: pe2 -> { group_by: cust_low; aggregate: n is count(); order_by: cust_low }",
+            ]) {
+               const result = await ask(p, query);
+               kinds.push(String(result.path?.servedBy.kind));
+            }
+            if (duplicate) expect(kinds).toEqual(["live", "live"]);
+            else expect(kinds).not.toContain("live");
          },
       );
    });
@@ -237,18 +291,24 @@ for (const duplicate of POSTGRES_URL ? [true, false] : []) {
 
       it(
          duplicate
-            ? "predicts the pair table and leaves the view and the #@ persist source out, so their queries are answered live"
-            : "predicts the pair table and both results over it",
+            ? "predicts the pair table and leaves the view, the #@ persist source and the one over it out, so their queries are answered live"
+            : "predicts the pair table, both results over it, and the #@ persist source over that one",
          async () => {
             const p = await env.getPackage(parsePackageName("pkg"), false);
             const names = simulated(p);
             expect(names.some((n) => n.startsWith("orders"))).toBe(true);
             expect(names.includes("s__by_id__view")).toBe(!duplicate);
             expect(names.includes("p")).toBe(!duplicate);
+            expect(names.includes("p2")).toBe(!duplicate);
+            expect(notedSteps(p, "p")).toEqual(duplicate ? ["pair_leaf"] : []);
+            expect(notedSteps(p, "p2")).toEqual(
+               duplicate ? ["upstream_not_built"] : [],
+            );
             if (duplicate) {
                for (const query of [
                   VIEW_QUERY,
                   "run: p -> { select: id, n, price_avg; order_by: id }",
+                  "run: p2 -> { select: many, orders_n; order_by: many }",
                ]) {
                   const result = await ask(p, query);
                   expect(result.path?.servedBy.kind).toBe("live");

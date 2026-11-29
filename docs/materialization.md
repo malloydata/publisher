@@ -2138,6 +2138,15 @@ its build SQL selects, `count()` against `count(distinct key)`, so a NULL or rep
 verdicts are recorded on the predicted contract, so the bind reads them (the primary key and its
 column) as it reads a build's.
 
+**A table a run would refuse is not predicted.** A build over a pair table (a persisted view, named
+query or `#@ persist` source, an extension table, a `storage=` `#@ persist` stacked on it in its
+destination) relies on the pair table's leaf key check; when the predicted check fails or records no
+result, the table is left out (`pair_leaf`). A table whose build would not render is left out
+(`render`). And, in build order, every table whose stored upstream was left out is left out too
+(`upstream_not_built`), as a run refuses a build whose upstream it did not build, so a chain
+loses every table past the first refusal. A table left out is answered live, and the server logs it at
+`info` with its step, its source and the upstream.
+
 **Watch mode.** A save that compiles re-runs the plan, the simulated build and the bind. A save that
 does not compile keeps the previous simulation serving, and the package is `stale: true` until a
 save compiles. Only packages watch mode mounts in place are simulated (one with a
