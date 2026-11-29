@@ -110,7 +110,8 @@ export function serverBaseUrl(server: string): string {
 
 /**
  * Absolute URL of a file inside a package, as Publisher serves it:
- * `<data origin>/environments/<env>/packages/<pkg>/<path>`.
+ * `<data origin>/environments/<env>/packages/<pkg>/<path>`, or with a version,
+ * `<data origin>/environments/<env>/packages/<pkg>/versions/<version>/public/<path>`.
  *
  * The one home for this string. Both the data app viewer's iframe and the
  * "this is not a model" page point at it, and hand-building it in each place is
@@ -122,9 +123,9 @@ export function serverBaseUrl(server: string): string {
  * would otherwise produce `public/public/<file>`, which 404s. The server's own
  * redirect drops it for the same reason.
  *
- * `versionId` pins a published version: the static route reads it from the
- * URL, and a page's runtime reads it there to pin its own queries. Absent, the
- * server serves `latest`.
+ * `versionId` pins a published version in the path, so the page's relative
+ * asset URLs stay inside it and its runtime reads it there to pin its own
+ * queries. Absent, the server serves `latest`.
  */
 export function packageFileUrl({
    server,
@@ -142,11 +143,13 @@ export function packageFileUrl({
    const relative = path.startsWith("public/")
       ? path.slice("public/".length)
       : path;
-   const url =
+   return (
       `${serverBaseUrl(server)}/environments/${encodeURIComponent(
          environmentName,
-      )}/packages/${encodeURIComponent(packageName)}/` + relative;
-   return versionId === undefined
-      ? url
-      : `${url}${url.includes("?") ? "&" : "?"}versionId=${encodeURIComponent(versionId)}`;
+      )}/packages/${encodeURIComponent(packageName)}/` +
+      (versionId === undefined
+         ? ""
+         : `versions/${encodeURIComponent(versionId)}/public/`) +
+      relative
+   );
 }

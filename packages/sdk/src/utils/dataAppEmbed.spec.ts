@@ -51,14 +51,19 @@ describe("packageFileUrl", () => {
          "https://pub.example.com/environments/env/packages/pkg/index.html",
       );
    });
-   it("pins a version in the query string, encoding build metadata", () => {
+   it("pins a version in the path, encoding build metadata", () => {
       expect(at("index.html", "1.2.0+build.5")).toBe(
-         "https://pub.example.com/environments/env/packages/pkg/index.html?versionId=1.2.0%2Bbuild.5",
+         "https://pub.example.com/environments/env/packages/pkg/versions/1.2.0%2Bbuild.5/public/index.html",
       );
    });
-   it("adds the version to a path that already has a query", () => {
+   it("drops a leading public/ from a pinned path as well", () => {
+      expect(at("public/sub/app.html", "1.2.0")).toBe(
+         "https://pub.example.com/environments/env/packages/pkg/versions/1.2.0/public/sub/app.html",
+      );
+   });
+   it("keeps a path's own query after a pinned path", () => {
       expect(at("app.html?tab=2", "1.2.0")).toBe(
-         "https://pub.example.com/environments/env/packages/pkg/app.html?tab=2&versionId=1.2.0",
+         "https://pub.example.com/environments/env/packages/pkg/versions/1.2.0/public/app.html?tab=2",
       );
    });
 });
