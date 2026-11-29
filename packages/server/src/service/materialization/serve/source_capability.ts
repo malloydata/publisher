@@ -53,7 +53,7 @@ import {
 } from "../domain/collation";
 import { DUCKDB_COLLATE_DEFINITIONS } from "../domain/collation";
 import { collationReaderOf } from "./collation";
-import type { BigQueryBuildUnread } from "../domain/collation";
+import type { BigQueryBuildUnread, CapabilityRound } from "../domain/collation";
 import {
    BigQueryCatalog,
    MAX_DATASET_READS,
@@ -305,7 +305,8 @@ interface CapabilityReadFailures {
  * the database once. {@link end} it when every model's read is done, or
  * {@link stop} it when the package is released.
  */
-export class CapabilityReadRound {
+export class CapabilityReadRound implements CapabilityRound {
+   readonly kind = "capability-read-round" as const;
    private readonly ios = new Map<string, Promise<HeldCatalogIO>>();
    private readonly sent = new Map<string, number>();
    private readonly failed = new Map<string, Map<string, number>>();
@@ -398,7 +399,7 @@ interface CapabilityReadArgs {
     * The round this read shares connections and answers with; absent, the
     * read is a round of its own.
     */
-   readonly round?: CapabilityReadRound;
+   readonly round?: CapabilityRound;
    readonly modelDef: ModelDef;
    /** Compiles a query in the model as it serves (`Model.authorQueryLoader`). */
    readonly load: (query: string) => QueryMaterializer;
@@ -419,7 +420,10 @@ interface CapabilityReadArgs {
 export async function readStringCapabilities(
    args: CapabilityReadArgs,
 ): Promise<StringCapabilities> {
-   if (args.round) return readWithin(args.round, args);
+   // The one CapabilityRound there is; a model hands it on as the token.
+   if (args.round instanceof CapabilityReadRound) {
+      return readWithin(args.round, args);
+   }
    const round = new CapabilityReadRound();
    try {
       return await readWithin(round, args);

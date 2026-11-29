@@ -35,7 +35,6 @@ export {
    planChainBuildText,
 } from "./serve/served_copy_serve";
 export { bigqueryBuildCompareBinary } from "./serve/collation/bigquery_build";
-export type { CapabilityReadRound } from "./serve/source_capability";
 export {
    readColumnCollations,
    readTableStats,

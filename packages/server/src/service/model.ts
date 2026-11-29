@@ -180,7 +180,7 @@ import {
 } from "./materialization/serve/storage_bindings";
 import type { MaterializePlan } from "./materialization/domain/table_plans";
 import { RollupVariantServe } from "./materialization/serve/rollup_variants";
-import type { CapabilityReadRound } from "./materialization";
+import type { CapabilityRound } from "./materialization/domain/collation";
 import {
    planSourceRollups,
    rollupGateEnforcedAtRead,
@@ -393,7 +393,7 @@ export class Model {
               load: (query: string) => QueryMaterializer;
               connection: (name: string) => Promise<Connection>;
               givens?: Record<string, unknown>;
-              round?: CapabilityReadRound;
+              round?: CapabilityRound;
            },
         ) => Promise<void>)
       | undefined;
@@ -3173,7 +3173,7 @@ export class Model {
     * the stored columns' types, and, when it is enabled, the served copy's
     * compile. `round` is as {@link refreshStringCapabilities} takes it.
     */
-   public async prepareServedCopy(round?: CapabilityReadRound): Promise<void> {
+   public async prepareServedCopy(round?: CapabilityRound): Promise<void> {
       // Each source's chain, for the path report: recorded once per
       // compile, so a query looks its source's up.
       this.sourceChains();
@@ -3202,7 +3202,7 @@ export class Model {
     * package's sessions and answers with its other models' reads.
     */
    public async refreshStringCapabilities(
-      round?: CapabilityReadRound,
+      round?: CapabilityRound,
    ): Promise<void> {
       const refresh = this.stringCapabilityReader;
       const materializer = this.modelMaterializer;
