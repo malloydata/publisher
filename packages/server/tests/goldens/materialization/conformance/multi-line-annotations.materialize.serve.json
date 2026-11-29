@@ -84,7 +84,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "f1dee6fcac5854ef5cbc18ffe4c360fd800e9d68696ddab1c2c15deef9e85584",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   DATE_TRUNC('month', base.\"order_month\") as \"order_month\",\n   COALESCE(SUM(base.\"total\"),0) as \"grand\"\nFROM \"lake\".\"pkg__m__annotated__p38fc3983\" as base\nGROUP BY 1,2\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:648b1b32e2017770",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -160,7 +160,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "f1dee6fcac5854ef5cbc18ffe4c360fd800e9d68696ddab1c2c15deef9e85584",
-          "tableSql": "SELECT \n   DATE_TRUNC('month', base.\"order_month\") as \"order_month\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"lake\".\"pkg__m__annotated__p38fc3983\" as base\nGROUP BY 1\nORDER BY 1 desc NULLS LAST\n",
+          "tableSql": "sha256:8b778ad2b75323f3",
           "tier": "storage",
           "via": "served_copy"
         },

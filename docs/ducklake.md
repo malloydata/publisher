@@ -528,6 +528,16 @@ record names no sink; a log collector maps it. Its fields, each left out when th
 | `threads` | The `duckdb.threads` setting: the thread count a DuckDB instance of the process opens with. Left out under `off`, and when the cap could not be applied (a `@malloydata/db-duckdb` release that changed the internals Publisher patches, which Publisher logs at startup); a connection that sets its own `threads` is not reflected. |
 | `worker` | The host name of the process that ran it: the pod's name in Kubernetes. |
 
+A read served from a storage destination (a served copy of a materialized source, a stored rollup, a
+persisted view or a persisted query) is recorded with `surface: "serve"` under the destination: `connection`
+is the destination's configured name, never the internal name a served copy reads it under, and `catalog` is
+the destination's own `catalog.metadataSchema`, the catalog its attach was built from. A `managed`
+connection that shares the destination's name is not recorded for that read too: each statement is
+recorded once, under the one source it ran on. A query that runs more than one statement (a stored run that
+fails and is answered live) records each one: the stored statement under the destination, the live one under
+its connection when that connection is `managed`. A table served from the source warehouse (the database
+tier) runs on that connection and is recorded only when the connection is `managed`.
+
 A same-catalog build and a chained build are recorded; a passthrough build is not, since its time is
 mostly the source warehouse's. Raw SQL on a `managed` connection is recorded when it runs; one refused
 because it is not a single SELECT never ran and is not. A statement that fails is recorded too, with

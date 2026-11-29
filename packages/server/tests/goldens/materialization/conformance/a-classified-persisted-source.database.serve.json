@@ -113,7 +113,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "7faf16dcee23ae32da24c3501e44774f7e91f7c67c06dac0e640e8c9937b12c2",
-          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"classified\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:ff3c073adc579b47",
           "tier": "database",
           "via": "served_copy"
         },
@@ -193,7 +193,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "7faf16dcee23ae32da24c3501e44774f7e91f7c67c06dac0e640e8c9937b12c2",
-          "tableSql": "SELECT \n   CAST(base.\"customer_id\" AS BIGINT) as \"customer_id\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"classified\" as base\nGROUP BY 1\nORDER BY 1 ASC NULLS LAST\n",
+          "tableSql": "sha256:2291b2f07936e8eb",
           "tier": "database",
           "via": "served_copy"
         },

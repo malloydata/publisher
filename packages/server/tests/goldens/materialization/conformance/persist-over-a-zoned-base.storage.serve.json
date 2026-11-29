@@ -103,7 +103,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "2ea58d1747888cfe4c616813579a380b00f03d1a4bbfd28942e6665ee41bc306",
-          "tableSql": "SELECT \n   EXTRACT(hour FROM (base.\"created_at\")::TIMESTAMPTZ AT TIME ZONE 'America/New_York') as \"h\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"inherits_zone\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:5418dd9c89078a83",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -188,7 +188,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "2ea58d1747888cfe4c616813579a380b00f03d1a4bbfd28942e6665ee41bc306",
-          "tableSql": "SELECT \n   ((DATE_TRUNC('day', (base.\"created_at\")::TIMESTAMPTZ AT TIME ZONE 'America/New_York')) AT TIME ZONE 'America/New_York')::TIMESTAMP as \"d\",\n   COALESCE(SUM(base.\"amount\"),0) as \"total\"\nFROM \"lake\".\"inherits_zone\" as base\nGROUP BY 1\nORDER BY 1 ASC NULLS LAST\n",
+          "tableSql": "sha256:1e80de133b42bedd",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -267,7 +267,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "3cbd1059d9a03ac598fb3304141ff1896a1ff3cac14141df8d7ae75f46294a3a",
-          "tableSql": "SELECT \n   base.\"h\" as \"h\",\n   COUNT(1) as \"n\"\nFROM \"lake\".\"sets_zone\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
+          "tableSql": "sha256:580b80c8b8c58ac5",
           "tier": "storage",
           "via": "served_copy"
         },

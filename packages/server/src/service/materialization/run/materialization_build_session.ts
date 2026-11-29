@@ -101,6 +101,7 @@ import {
 import { hardCloseWhenIdle } from "../../duckdb_hard_close";
 import { withStatementGate } from "../../duckdb_statement_gate";
 import { managedSearchPathSql } from "../../dialects/ducklake";
+import { showAliasAsConnection } from "../../dialects/postgres";
 import { serializeSQL } from "../../single_select";
 import { fileOutsideScope } from "../../same_catalog_tables";
 import {
@@ -1237,6 +1238,16 @@ export async function buildSourceIntoStorage(params: {
                   sourceType,
                   federated.handle,
                );
+            } catch (e) {
+               // A read that echoes the source's internal alias names the
+               // connection instead.
+               throw federated.privateAlias
+                  ? showAliasAsConnection(
+                       e,
+                       federated.privateAlias,
+                       sourceConnection.name ?? "src",
+                    )
+                  : e;
             } finally {
                await stopTrackingJobs();
                await passthroughBuildOf(sourceType)?.release?.(
