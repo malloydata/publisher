@@ -511,6 +511,18 @@ describe("flags", () => {
          expect(
             Settings.load({ argv: [], env: {}, cwd: dir }).warnings,
          ).toEqual([]);
+         // Blank is unset too, in the file and in a variable.
+         fs.writeFileSync(
+            file,
+            JSON.stringify({ retrieval: { egress: { preset: " " } } }),
+         );
+         expect(
+            Settings.load({
+               argv: [],
+               env: { PUBLISHER_RETRIEVAL_EGRESS_PRESET: "" },
+               cwd: dir,
+            }).warnings,
+         ).toEqual([]);
       } finally {
          fs.rmSync(dir, { recursive: true, force: true });
       }

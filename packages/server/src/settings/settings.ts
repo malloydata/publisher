@@ -506,6 +506,12 @@ class Loader {
     * than dropped in silence.
     */
    private warnAboutRetired(): void {
+      // Unset as for every setting: null, or a blank string.
+      const isSet = (value: unknown): boolean => {
+         if (value === undefined || value === null) return false;
+         if (typeof value === "string") return value.trim() !== "";
+         return true;
+      };
       const fileHas = (key: string): boolean => {
          let node: unknown = this.file;
          for (const part of key.split(".")) {
@@ -514,12 +520,11 @@ class Loader {
             }
             node = (node as Record<string, unknown>)[part];
          }
-         // Null in the file is unset, as for every setting.
-         return node !== null;
+         return isSet(node);
       };
       for (const retired of RETIRED_SETTINGS) {
          const names = [
-            ...retired.env.filter((name) => this.env[name] !== undefined),
+            ...retired.env.filter((name) => isSet(this.env[name])),
             ...this.argv.filter((arg) =>
                retired.flags.some((flag) => namesFlag(arg)(flag)),
             ),
