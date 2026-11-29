@@ -2485,8 +2485,11 @@ export class Environment {
     * it does without simulation (live, since nothing binds under it).
     */
    private async simulates(pkg: Package): Promise<boolean> {
+      // A package with a `manifestLocation` serves live under simulation,
+      // as its `simulation-manifest-bound` warning says.
       return (
          pkg.getVersionId() === undefined &&
+         !pkg.getManifestLocation() &&
          (await this.isWatchMountedPackage(pkg.getPackageName()))
       );
    }

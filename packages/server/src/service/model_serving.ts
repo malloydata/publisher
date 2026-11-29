@@ -62,6 +62,7 @@ import {
    manifestUnderCompilerKey,
    readsUnderCompilerKeys,
    underCompilerKeys,
+   EMPTY_SNAPSHOT,
    pin,
    type Pinned,
    readsByAddress,
@@ -890,14 +891,20 @@ export class ModelServing {
       const { request } = ctx;
       if (request.queryMetadataInput?.queryClass !== "index") return;
       const { prepared, answer, governed } = args;
-      if (answer.leg !== "live") return;
+      // A simulated table does not exist: under simulation every table is
+      // unbuilt, so an index query is refused as it would be with nothing
+      // bound, whether or not it routes to one.
+      const simulated = ctx.mode === "simulated";
+      if (answer.leg !== "live" && !simulated) return;
       const catalog = this.host
          .servingHost(args.servedCopy)
          .materializedTables();
       const unbuilt = await unbuiltIndexSource({
          runnable: prepared.liveRunnable,
          modelDef: this.host.modelDef(),
-         pinned: args.pinned,
+         pinned: simulated
+            ? pin(EMPTY_SNAPSHOT, args.pinned.asOf)
+            : args.pinned,
          plan: catalog && {
             plannedEntityId: (id) => catalog.planned.get(id)?.sourceEntityId,
             refused: (id) => catalog.refused?.has(id) ?? false,
@@ -905,10 +912,18 @@ export class ModelServing {
       });
       if (!unbuilt) return;
       try {
-         // Binds the givens, a grafted gate's among them; no SQL runs.
+         // Binds the givens, a grafted gate's among them; no SQL runs. A
+         // routed runnable (a simulated table's) reads its tables through
+         // the answer's map and the pinned manifest.
          await governed.runnable.getPreparedResult({
             givens: prepared.surfaceGivens,
-            buildManifest: EMPTY_BUILD_MANIFEST,
+            buildManifest:
+               answer.leg === "live"
+                  ? EMPTY_BUILD_MANIFEST
+                  : (pinnedManifest(args.pinned) ?? EMPTY_BUILD_MANIFEST),
+            ...(answer.leg !== "live" && answer.answer.virtualMap
+               ? { virtualMap: answer.answer.virtualMap }
+               : {}),
          });
       } catch (error) {
          this.failQuery(ctx, governed, answer, error);
@@ -1532,7 +1547,9 @@ export class ModelServing {
          ...(args.connection
             ? { "malloy.model.query.connection": args.connection }
             : {}),
-         ...(args.servedFrom
+         // A simulated table's answer is never a stored hit: its rows came
+         // from live, so it carries no `served_from`, only its mode.
+         ...(args.servedFrom && args.mode !== "simulated"
             ? { "malloy.model.query.served_from": args.servedFrom }
             : {}),
          // Only beside a stored answer: a simulated table's is never a
