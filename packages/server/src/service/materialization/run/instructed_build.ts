@@ -54,6 +54,8 @@ import type {
 import type { InlineUniquenessCheck } from "../domain/table_plans";
 import { pairLeafContractKeys } from "../domain/table_plans";
 import {
+   assertKeyable,
+   assertNoUnboundParameter,
    assertPlacementNamed,
    assertTierEligible,
    buildSQLOf,
@@ -144,11 +146,6 @@ import {
 } from "./reclaimer";
 import { selfAssignTableName } from "./build_table_names";
 import { statementRunOptions } from "./build_query_tag";
-import {
-   dropOwnNameView,
-   provenOwnView,
-   replaceOwnViewStatements,
-} from "./leftover_name_views";
 import { packageOwner } from "./table_mark_sql";
 import { atTableSite, type TableSiteContext } from "./table_site";
 import {
@@ -158,7 +155,6 @@ import {
    hasAuthorTableName,
    markOwnedTable,
    packageRecordsName,
-   TABLE_OWNED_ELSEWHERE,
    TableOwnershipError,
    type OwnedTableTarget,
 } from "./table_ownership";
@@ -684,9 +680,7 @@ export class InstructedBuild {
    /**
     * Refuse an auto-run's build at the author's `name=` unless the name is
     * free or this package's (assertTableOwnable). This package's records are
-    * read only for a table with no mark. A `name=` view an earlier release
-    * of this package left at the name is dropped here, under the name's lock
-    * (leftover_name_views.ts), so the build puts its table in its place.
+    * read only for a table with no mark.
     */
    private async assertOwnable(
       run: InstructedRun,
@@ -695,17 +689,17 @@ export class InstructedBuild {
       sourceName: string,
       target: OwnedTableTarget,
       connection: MalloyConnection,
-   ): Promise<string[] | undefined> {
+   ): Promise<void> {
       const packageRuns = run.packageRuns;
       const pkg = runPackageOf(run);
       const owner = packageOwnerOf(run);
       let reached = false;
-      const replacesView = await atTableSite(
+      await atTableSite(
          target,
          tableSiteContext(run, connection),
          async (site) => {
             reached = true;
-            const { ownView } = await assertTableOwnable(
+            await assertTableOwnable(
                site,
                target,
                owner,
@@ -715,51 +709,6 @@ export class InstructedBuild {
                   !!pkg &&
                   packageRecordsName(await packageRuns(), target),
             );
-            if (!ownView) return undefined;
-            // This package's own view from an earlier release: replaced by
-            // the table only while the warehouse proves it still reads the
-            // table its mark names (a view repointed in place keeps its
-            // comment, and is someone's).
-            const view = await provenOwnView(
-               site,
-               target.physicalTableName,
-               owner,
-            );
-            if (!view) {
-               throw new TableOwnershipError(
-                  TABLE_OWNED_ELSEWHERE,
-                  `'${sourceName}' is not built (${TABLE_OWNED_ELSEWHERE}): ` +
-                     `its name= '${target.physicalTableName}' holds a name= view ` +
-                     `this package made in an earlier release, which no longer ` +
-                     `provably reads the table its mark names, so it is left as ` +
-                     `it is. It is answered live. Drop the view if nothing needs it.`,
-               );
-            }
-            // DuckDB and Postgres drop it in the build's own transaction.
-            const statements = replaceOwnViewStatements(view, site);
-            if (statements) return statements;
-            if (
-               !(await dropOwnNameView(
-                  site,
-                  target.physicalTableName,
-                  owner,
-                  view.target,
-               ))
-            ) {
-               throw new Error(
-                  `'${sourceName}' is not built: its name= ` +
-                     `'${target.physicalTableName}' changed while it was ` +
-                     `checked. The next build checks it again.`,
-               );
-            }
-            logger.info(
-               "Dropped this package's leftover name= view to build its table there",
-               {
-                  sourceName,
-                  physicalTableName: target.physicalTableName,
-               },
-            );
-            return undefined;
          },
       );
       if (!reached) {
@@ -771,7 +720,6 @@ export class InstructedBuild {
             async () => false,
          );
       }
-      return replacesView;
    }
 
    /**
@@ -1161,18 +1109,16 @@ export class InstructedBuild {
       let buildStartedAt: number | undefined;
       const checkBuildAndMark = async (): Promise<ManifestEntry> => {
          // A `name=` another package holds fails the source before anything
-         // is written, the uniqueness check included. This package's own
-         // leftover view at the name is dropped by the build's own
-         // transaction before its table takes the name (DuckDB, Postgres).
-         const replacesView = ownedTarget
-            ? await this.assertOwnable(
-                 run,
-                 authorNamedInstructions(run).get(instruction) ??
-                    persistSource.name,
-                 ownedTarget,
-                 connection,
-              )
-            : undefined;
+         // is written, the uniqueness check included.
+         if (ownedTarget) {
+            await this.assertOwnable(
+               run,
+               authorNamedInstructions(run).get(instruction) ??
+                  persistSource.name,
+               ownedTarget,
+               connection,
+            );
+         }
 
          // A view or query over a pair table relies on the leaf key check
          // its upstream's table recorded: refused before anything is
@@ -1226,7 +1172,6 @@ export class InstructedBuild {
             // boundary can never be read against different SQL.
             contentSourceEntityId: sourceEntityId,
             planFacts: run.planFacts,
-            ...(replacesView ? { replacesView } : {}),
             ...(storedBase ? { storedBase } : {}),
             ...(overStoredUpstreams ? { overStoredUpstreams } : {}),
             ...storedInDestinationOf(compiled.tables[persistSource.sourceID]),
@@ -1329,8 +1274,11 @@ export class InstructedBuild {
          // off) takes the database gate, unless auto-run already cleared the
          // source for this tier. Never both: the storage gate already runs
          // the same IR walk.
-         // Its own placement, never a sibling's (assertPlacementNamed).
+         // Its own placement and parameters, never a sibling's
+         // (assertPlacementNamed, assertNoUnboundParameter).
          assertPlacementNamed(persistSource);
+         assertNoUnboundParameter(persistSource);
+         assertKeyable(persistSource);
          const cleared = run.clearedTiers?.get(persistSource.sourceID);
          if (storage ? cleared !== "storage" : cleared === undefined) {
             assertTierEligible(

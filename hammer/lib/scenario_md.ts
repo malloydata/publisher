@@ -34,9 +34,13 @@
 //   ## Preview [<pkg>]                   + `- <source>[.<view>]: serves|live|awaiting_build` lines ->
 //                                        POST /packages?dryRun=true on the package's own tree,
 //                                        asserting each source's serve verdict, or one view's
-//   ## Republish [refused] [<pkg>]       [body: `cites: <substring>`]  -> POST /packages (the
-//                                        author-in-the-loop publish gate); `refused` asserts a 4xx
-//   ## Bind [<pkg>] [(empty|clear|bad|from=<publisher>)]  -> orchestrator manifestLocation PATCH
+//   ## Republish [refused] [<pkg>]       [body: `cites: <substring>`]  -> POST /packages with the
+//                                        package's own tree as its location (the author-in-the-loop
+//                                        publish gate); `refused` asserts a 4xx
+//   ## Bind [<pkg>] [(empty|clear|bad|lost|from=<publisher>)]  -> orchestrator manifestLocation PATCH;
+//                                        `bad` asserts the PATCH is refused (400 MANIFEST_NOT_FOUND)
+//                                        and applied nothing; `lost` deletes the bound manifest file
+//   ## Binding [<pkg>]                   + `status: <manifestBindingStatus>` -> the package's /status entry
 //   ## Query <label> [(again|refused)]   + ```malloy (or reuse last) + Expect: GFM table
 //                                        [body: `givens: NAME=v; OTHER=v` to supply runtime
 //                                        givens; `columns: exact` to assert the Expect table's
@@ -71,7 +75,7 @@
 // registers the package under that environment.
 // Front matter: `id`, `package`, `title`, `tags: a, b`, `requires: dialect:x`.
 
-import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "fs";
 import os from "os";
 import path from "path";
 import { Rest } from "./rest";
@@ -290,11 +294,19 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        variant: "full" | "empty" | "clear" | "bad";
+        variant: "full" | "empty" | "clear" | "bad" | "lost";
         from?: string;
         fresh?: number;
         asof?: string;
         fallback?: string;
+     }
+   | {
+        /** `## Binding [<pkg>]`: the manifestBindingStatus its /status entry reports. */
+        kind: "binding";
+        pub?: string;
+        env: string;
+        pkg: string;
+        status: string;
      }
    | {
         kind: "publisher";
@@ -419,8 +431,18 @@ const SECTION_SPEC: Record<string, { attrs?: string[]; keys?: string[] }> = {
    republish: { attrs: ["refused"], keys: ["cites"] },
    compile: { attrs: ["pkg", "refused"], keys: ["cites"] },
    bind: {
-      attrs: ["bad", "empty", "clear", "from", "fresh", "asof", "fallback"],
+      attrs: [
+         "bad",
+         "lost",
+         "empty",
+         "clear",
+         "from",
+         "fresh",
+         "asof",
+         "fallback",
+      ],
    },
+   binding: { keys: ["status"] },
    manifest: { attrs: ["pkg"] },
    restart: { attrs: ["init"] },
    // Package versions: publish one, move latest, archive, and assert the list.
@@ -1137,14 +1159,37 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
             // Simulate the orchestrator binding a manifest: full = re-serve the
             // last build's manifest via manifestLocation; empty = a present-but-
             // empty manifest (host says "nothing to serve" → live); clear =
-            // manifestLocation:null (revert to the publisher's local-store rebind).
+            // manifestLocation:null (revert to the publisher's local-store rebind);
+            // bad = a refused PATCH naming a manifest that is not there; lost =
+            // the bound manifest's file disappears from the store, no PATCH.
+            const variants = ["bad", "lost", "empty", "clear"].filter(
+               (v) => attrs[v],
+            );
+            if (variants.length > 1) {
+               throw new Error(
+                  `${sec.header}: (${variants.join(", ")}) are alternatives — pick one`,
+               );
+            }
+            // `bad` and `lost` write no manifest, so a manifest-shaping attribute
+            // would be silently ignored.
+            const shaping = ["from", "fresh", "asof", "fallback"].filter(
+               (a) => attrs[a] !== undefined,
+            );
+            if ((attrs.bad || attrs.lost) && shaping.length) {
+               throw new Error(
+                  `${sec.header}: (${shaping.join(", ")}) shapes a manifest that ` +
+                     `(${attrs.bad ? "bad" : "lost"}) never writes`,
+               );
+            }
             const variant = attrs.bad
                ? "bad"
-               : attrs.empty
-                 ? "empty"
-                 : attrs.clear
-                   ? "clear"
-                   : "full";
+               : attrs.lost
+                 ? "lost"
+                 : attrs.empty
+                   ? "empty"
+                   : attrs.clear
+                     ? "clear"
+                     : "full";
             // `fresh=<seconds>` / `asof=<iso>` / `fallback=<live|stale_ok|fail>`
             // stamp freshness fields onto each bound entry — for exercising the
             // freshness gate (age = now - asof vs the window).
@@ -1159,6 +1204,22 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                   attrs.fresh !== undefined ? Number(attrs.fresh) : undefined,
                asof: attrs.asof as string | undefined,
                fallback: attrs.fallback as string | undefined,
+            });
+            break;
+         }
+         case "binding": {
+            const status = firstKey(sec.body, "status");
+            if (!status) {
+               throw new Error(
+                  `${sec.header}: needs \`status: <unbound|bound|bind_failed>\``,
+               );
+            }
+            steps.push({
+               kind: "binding",
+               pub,
+               env,
+               pkg: arg.trim() || defaultPackage,
+               status,
             });
             break;
          }
@@ -1780,6 +1841,26 @@ function validateSubstitutions(header: string, body: string[]): void {
          }
       }
    }
+}
+
+/**
+ * What a package says it is bound to: its configured `manifestLocation` (the
+ * package resource) and the `manifestBindingStatus` its /status entry reports
+ * (the latest version's entry when it has several).
+ */
+async function bindingState(
+   rest: Rest,
+   pkg: string,
+): Promise<{ manifestLocation: unknown; manifestBindingStatus: unknown }> {
+   const resource = await rest.getPackage(pkg);
+   const entries = await rest.statusEntries(pkg);
+   const entry =
+      entries.find((e) => !e.versionId || e.versionId === resource.versionId) ??
+      entries[0];
+   return {
+      manifestLocation: resource.manifestLocation ?? null,
+      manifestBindingStatus: entry?.manifestBindingStatus ?? null,
+   };
 }
 
 function firstKey(body: string[], key: string): string | undefined {
@@ -2934,13 +3015,58 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                   // route (see RestClient.clearManifest).
                   await rest.clearManifest(step.pkg);
                } else if (step.variant === "bad") {
-                  // Bind an unreachable manifestLocation (a file:// URI that does
-                  // not exist). The publisher must fetch-fail and fall back to
-                  // serving live rather than erroring the package — the degraded
-                  // path in bindManifest ("serving live" on fetch failure).
-                  await rest.patchPackage(step.pkg, {
+                  // PATCH an unreachable manifestLocation (a file:// URI that does
+                  // not exist). The PATCH is refused with 400 MANIFEST_NOT_FOUND
+                  // and applies nothing: the package keeps its manifestLocation and
+                  // binding, and serves what it served. (A publish naming such a
+                  // manifest still answers 200 with bind_failed, and a load degrades
+                  // to live — see `lost` + `## Restart` for that path.)
+                  const label = `bind ${step.pkg} (bad)`;
+                  const before = await bindingState(rest, step.pkg);
+                  const res = await rest.tryPatchPackage(step.pkg, {
                      manifestLocation: `file:///hammer/nonexistent/${step.pkg}-missing.json`,
                   });
+                  assert.eq(`${label}: refused status`, res.status, 400);
+                  assert.eq(
+                     `${label}: refusal reason`,
+                     res.body.reason,
+                     "MANIFEST_NOT_FOUND",
+                  );
+                  const after = await bindingState(rest, step.pkg);
+                  assert.eq(
+                     `${label}: manifestLocation unchanged`,
+                     after.manifestLocation,
+                     before.manifestLocation,
+                  );
+                  assert.eq(
+                     `${label}: manifestBindingStatus unchanged`,
+                     after.manifestBindingStatus,
+                     before.manifestBindingStatus,
+                  );
+               } else if (step.variant === "lost") {
+                  // The host's manifest store loses the bound manifest: delete the
+                  // file the package's manifestLocation names, and PATCH nothing.
+                  // What serves now is unchanged until the next load, which has to
+                  // fetch it again (`## Restart`).
+                  const location = (await rest.getPackage(step.pkg))
+                     .manifestLocation;
+                  if (
+                     typeof location !== "string" ||
+                     !location.startsWith("file://")
+                  ) {
+                     throw new Error(
+                        `## Bind ${step.pkg} (lost): the package has no file:// ` +
+                           `manifestLocation to lose (got ${JSON.stringify(location)}); ` +
+                           `bind a manifest first`,
+                     );
+                  }
+                  const file = new URL(location).pathname;
+                  if (!existsSync(file)) {
+                     throw new Error(
+                        `## Bind ${step.pkg} (lost): ${file} is already gone`,
+                     );
+                  }
+                  unlinkSync(file);
                } else {
                   // `from=<publisher>` sources the manifest from ANOTHER publisher's
                   // build — the cluster pattern: one worker builds the table, the
@@ -3142,11 +3268,21 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                break;
             }
             case "republish": {
-               // POST /packages to re-publish through the author-in-the-loop gate
-               // (addPackage), which — unlike startup/reload — is strict: a
-               // colliding package is rejected here.
+               // POST /packages with the package's own tree as its location, to
+               // publish through the author-in-the-loop gate (addPackage),
+               // which, unlike startup/reload, is strict: a colliding package
+               // is rejected here. The same tree again is a placement.
                const rest = await serverFor(step.pub, step.env);
-               const res = await rest.addPackage(step.pkg);
+               const published = await rest.publishFrom(
+                  step.pkg,
+                  ctx.packageDir(step.pkg, step.env),
+               );
+               const res = published.ok
+                  ? { ok: true as const }
+                  : {
+                       ok: false as const,
+                       error: JSON.stringify(published.body),
+                    };
                if (step.refused) {
                   assert.ok(
                      `republish ${step.pkg}: refused`,
@@ -3278,6 +3414,19 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                         : JSON.stringify(res.body).slice(0, 300),
                   );
                }
+               break;
+            }
+            case "binding": {
+               const rest = await serverFor(step.pub, step.env);
+               const { manifestBindingStatus } = await bindingState(
+                  rest,
+                  step.pkg,
+               );
+               assert.eq(
+                  `binding ${step.pkg}: manifestBindingStatus`,
+                  manifestBindingStatus,
+                  step.status,
+               );
                break;
             }
             case "versions": {

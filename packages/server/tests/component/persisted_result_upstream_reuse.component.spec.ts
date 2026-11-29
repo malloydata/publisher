@@ -28,11 +28,6 @@ import { createDuckDBRepository } from "../../src/storage/duckdb/DuckDBRepositor
 import { initializeSchema } from "../../src/storage/duckdb/schema";
 import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
-import { resetMaterializationTelemetryForTesting } from "../../src/materialization_metrics";
-import {
-   startMetricsHarness,
-   type MetricsHarness,
-} from "../../src/test_helpers/metrics_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 
@@ -80,8 +75,6 @@ describe("a persisted view or query over a persisted source reads its table", ()
    let pkg: Package;
    let strict: Materialization;
    let relaxed: Materialization;
-   let metrics: MetricsHarness;
-   let recomputes: number;
 
    const ask = async (query: string) => {
       const result = await pkg
@@ -127,7 +120,6 @@ describe("a persisted view or query over a persisted source reads its table", ()
          },
       }).restore;
       await freshLoadPool();
-      metrics = await startMetricsHarness();
       root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pr-")));
       const envPath = path.join(root, "env");
       fs.mkdirSync(envPath);
@@ -164,23 +156,12 @@ describe("a persisted view or query over a persisted source reads its table", ()
       );
       // `a` first, so each result has a stored upstream to (not) read.
       await build({ sourceNames: ["a"] });
-      resetMaterializationTelemetryForTesting();
       strict = await build({});
-      recomputes = await metrics.collectCounter(
-         "publisher_materialization_upstream_recompute_total",
-         {
-            reason: "persisted_result",
-            build: "chained",
-            outcome: "recomputed",
-         },
-      );
       // Rebuilt, so the relaxed run's entries are its own.
-
       relaxed = await build({ forceRefresh: true });
    }, 300_000);
 
    afterAll(async () => {
-      await metrics?.shutdown();
       await env?.closeAllConnections().catch(() => undefined);
       await db?.close();
       fs.rmSync(root, { recursive: true, force: true });
@@ -199,7 +180,6 @@ describe("a persisted view or query over a persisted source reads its table", ()
          expect(e.upstreamReuse).toBe("reused");
          expect(e.upstreamRecomputeReason).toBeUndefined();
       }
-      expect(recomputes).toBe(0);
    });
 
    it("records each as reused on a relaxed rebuild too", () => {

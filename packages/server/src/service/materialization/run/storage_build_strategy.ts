@@ -15,7 +15,11 @@
  */
 
 import type { ExtensionParent } from "./incremental_apply";
-import { splitSourceID, type StoredInDestination } from "../domain/table_plans";
+import {
+   pairLeafContractKeys,
+   splitSourceID,
+   type StoredInDestination,
+} from "../domain/table_plans";
 import {
    plannedModelDefOf,
    sourceDefOf,
@@ -39,7 +43,7 @@ import { errorCodeOf } from "../../../error_code";
 import {
    recordStoredColumnTypeMismatch,
    recordChainedStorageBuild,
-   recordStoredTypeFallback,
+   recordBuildColumnsLeftOut,
    recordEligibilityRefused,
 } from "../../../materialization_metrics";
 import { errMessage } from "../../../utils";
@@ -147,6 +151,8 @@ import type { ChainBuildRequest } from "../domain/chain_build";
 import type { Collation } from "../domain/collation";
 import { storageContract } from "./column_contract_capture";
 import { ContractCaptureFailedError } from "../../../errors";
+import { assertPairLeafKeysPassed, pairLeafRefusal } from "./pair_leaf_gate";
+import { pairRerootJoins } from "../text/pair_reroot";
 import {
    storageBuildReadsConnectionType,
    unreadableSourceConnectionMessage,
@@ -236,12 +242,6 @@ export interface StorageBuildRequest {
     * ({@link upstreamReuseFromManifest}).
     */
    baseReuse?: Pick<ManifestEntry, "upstreamReuse">;
-   /**
-    * Statements that drop this package's own leftover `name=` view at the
-    * name, run first in the transaction that creates the table
-    * (leftover_name_views.ts), so a failed build leaves the view.
-    */
-   replacesView?: string[];
    /** See SourceBuildOptions.storedBase. */
    storedBase?: StoredRollupBase;
    /** See SourceBuildOptions.storedInDestination. */
@@ -342,9 +342,6 @@ async function buildFromWarehouse(
             environmentPath: environment.getEnvironmentPath(),
             queryMetadata,
             incremental: refresh,
-            ...(params.replacesView
-               ? { replacesView: params.replacesView }
-               : {}),
             ...(params.signal ? { signal: params.signal } : {}),
          });
       // A same-catalog build reads and writes only the store, so its seconds
@@ -454,6 +451,12 @@ function refuseAfterStackFailure(
       destinationConnection,
    } = ctx;
    const { persistSource } = params;
+   // A pair upstream whose leaf key check failed or is not recorded
+   // (leafChecked): refused as its type, as the database build is.
+   if (err instanceof SchemaIncompatibleError) {
+      recordChainedStorageBuild("strict_refused");
+      throw err;
+   }
    // Redact: a failed read-write ATTACH or CTAS can echo the SQL,
    // catalog `password=` included, into the run `error` or the log.
    const safeDetail = redactConnectionSecrets(
@@ -537,6 +540,68 @@ function refuseAfterStackFailure(
    throw err instanceof ChainedPackageStaleError
       ? new ChainedPackageStaleError(message)
       : new ChainedShapeNotCarriedError(message);
+}
+
+/**
+ * The stored upstreams a chained build's text may re-root (`upstreams`),
+ * judged by the pair-table leaf gate (pair_leaf_gate.ts): the text re-roots
+ * a pair table with its join put back, which relies on the leaf key check its
+ * build recorded. One the build reads (one of its `stops`) without that record refuses
+ * the build (`schema_incompatible`); one it does not read is left out of the
+ * text, so no path through another source reaches it unchecked. Every other
+ * upstream is kept.
+ */
+function leafChecked(
+   downstream: string,
+   upstreams: readonly Binding[],
+   run: {
+      stops: readonly { sourceID: string }[];
+      currentEntries: Record<string, ManifestEntry | undefined>;
+      planFacts: ChainedPlanFacts;
+   },
+): Binding[] {
+   const { stops, currentEntries, planFacts } = run;
+   const isStop = (id: string) => stops.some((s) => s.sourceID === id);
+   return upstreams.filter((b) => {
+      const plan = pairPlanOf(b.sourceIDs ?? [], planFacts);
+      if (!plan) return true;
+      const leafKeys = pairLeafContractKeys(plan);
+      const entry = currentEntries[b.virtualHandle];
+      if ((b.sourceIDs ?? []).some(isStop) || isStop(plan.sourceID)) {
+         assertPairLeafKeysPassed(downstream, plan.sourceName, leafKeys, entry);
+         return true;
+      }
+      return (
+         pairLeafRefusal(downstream, plan.sourceName, leafKeys, entry) ===
+         undefined
+      );
+   });
+}
+
+/**
+ * The `#(materialize)` pair-table plan (an inlined join_many) one of
+ * `sourceIDs` names, by its build source's sourceID or its author's.
+ */
+function pairPlanOf(
+   sourceIDs: readonly string[],
+   planFacts: ChainedPlanFacts,
+): MaterializePlan | undefined {
+   const plans = planFacts.materializePlans ?? {};
+   return sourceIDs
+      .flatMap((id) => [
+         plans[id],
+         ...Object.values(plans).filter((p) => p.sourceID === id),
+      ])
+      .find((p) => p !== undefined && (p.pair || p.pairBlocks));
+}
+
+/** The joins `sourceID`'s pair table holds, for the build's reach. */
+function pairJoinsHeld(
+   sourceID: string,
+   planFacts: ChainedPlanFacts,
+): ReadonlySet<string> | undefined {
+   const plan = pairPlanOf([sourceID], planFacts);
+   return plan ? new Set(pairRerootJoins(plan)) : undefined;
 }
 
 /**
@@ -628,8 +693,12 @@ function storedParentsReached(
    // Stored tables the downstream reads, directly or transitively. One absent
    // from this destination's parents is named here, before any compile, which
    // would report only "undefined object".
-   const reached = reachPersisted(lift, persistSource.name, (_name, sourceID) =>
-      planFacts.persistSourceIds.has(sourceID),
+   const reached = reachPersisted(
+      lift,
+      persistSource.name,
+      (_name, sourceID) => planFacts.persistSourceIds.has(sourceID),
+      // A pair table's join is read from the table, with the join put back.
+      (sourceID) => pairJoinsHeld(sourceID, planFacts),
    );
    // The stops that are upstreams: one sharing the root's address is the
    // table being built (a persisted extension and its base), not a parent.
@@ -852,27 +921,22 @@ export class StorageBuildStrategy
    /**
     * Drop the table on an isolated read-write session on its destination
     * (see {@link dropStorageTable}), and in the same session its backup
-    * name, which an earlier release's `name=` view replacement used.
+    * name, which an earlier release's build could leave after a crash.
     */
    async drop(site: StorageSite, table: DroppedTable): Promise<void> {
-      try {
-         await dropStorageTable({
-            destinationName: site.destinationName,
-            destinationConnection: site.destinationConnection,
-            physicalTableName: table.physicalTableName,
-            environmentPath: site.environmentPath,
-            ...(table.leftoversOf !== undefined
-               ? {
-                    alsoDrop: [
-                       `${table.physicalTableName}${backupSuffix(table.leftoversOf)}`,
-                    ],
-                 }
-               : {}),
-         });
-      } catch (err) {
-         if (!table.onDropFailed) throw err;
-         await table.onDropFailed(err);
-      }
+      await dropStorageTable({
+         destinationName: site.destinationName,
+         destinationConnection: site.destinationConnection,
+         physicalTableName: table.physicalTableName,
+         environmentPath: site.environmentPath,
+         ...(table.leftoversOf !== undefined
+            ? {
+                 alsoDrop: [
+                    `${table.physicalTableName}${backupSuffix(table.leftoversOf)}`,
+                 ],
+              }
+            : {}),
+      });
    }
 
    /**
@@ -1252,7 +1316,6 @@ export class StorageBuildStrategy
                        environment,
                        physicalTableName,
                        planFacts,
-                       params.replacesView,
                        ctx.stackedRefresh,
                     )
                   : (
@@ -1270,9 +1333,6 @@ export class StorageBuildStrategy
                           instruction.sourceEntityId,
                        lift,
                        {
-                          ...(params.replacesView
-                             ? { replacesView: params.replacesView }
-                             : {}),
                           ...(params.stringReads
                              ? { stringReads: params.stringReads }
                              : {}),
@@ -1391,9 +1451,6 @@ export class StorageBuildStrategy
                   virtualMap: text.virtualMap,
                   physicalTableName,
                   environmentPath: environment.getEnvironmentPath(),
-                  ...(params.replacesView
-                     ? { replacesView: params.replacesView }
-                     : {}),
                }),
          );
          recordChainedStorageBuild("parent_reuse");
@@ -1427,9 +1484,8 @@ export class StorageBuildStrategy
       rootAddress: string,
       lift: ReturnType<typeof authorModelLiftContext>,
       /** See StorageBuildRequest's fields of the same names. */
-      options: { replacesView?: string[]; stringReads?: StringReads } = {},
+      options: { stringReads?: StringReads } = {},
    ): Promise<StorageBuildResult> {
-      const { replacesView } = options;
       const { upstreams, currentEntries } = storedUpstreamsIn(
          destinationName,
          builtEntries,
@@ -1504,7 +1560,6 @@ export class StorageBuildStrategy
                ),
                physicalTableName,
                environmentPath: environment.getEnvironmentPath(),
-               ...(replacesView ? { replacesView } : {}),
             }),
          );
       }
@@ -1554,7 +1609,8 @@ export class StorageBuildStrategy
          });
       }
       const byAddress = new Map<string, Record<string, string[] | undefined>>();
-      for (const b of upstreams) {
+      const checked = { stops, currentEntries, planFacts };
+      for (const b of leafChecked(persistSource.name, upstreams, checked)) {
          const names = byAddress.get(b.virtualHandle) ?? {};
          names[b.sourceName] = b.sourceIDs;
          byAddress.set(b.virtualHandle, names);
@@ -1597,7 +1653,6 @@ export class StorageBuildStrategy
                virtualMap: text.virtualMap,
                physicalTableName,
                environmentPath: environment.getEnvironmentPath(),
-               ...(replacesView ? { replacesView } : {}),
             }),
          );
       } catch (err) {
@@ -1674,6 +1729,15 @@ export class StorageBuildStrategy
                   `it is; a later build proves it or refuses it at plan.`,
             );
          }
+         // A pair table is read with its join put back, which relies on the
+         // leaf key check its build recorded: refused before anything is
+         // written when it failed or is not recorded (pair_leaf_gate.ts).
+         assertPairLeafKeysPassed(
+            persistSource.name,
+            name,
+            u.pairLeafKeys ?? [],
+            entry,
+         );
          handles.set(
             u.handle,
             quoteManifestTablePath(
@@ -1721,9 +1785,6 @@ export class StorageBuildStrategy
             virtualMap: new Map([[stored.connection, handles]]),
             physicalTableName: ctx.physicalTableName,
             environmentPath: environment.getEnvironmentPath(),
-            ...(params.replacesView
-               ? { replacesView: params.replacesView }
-               : {}),
          }),
       );
    }
@@ -1748,8 +1809,6 @@ export class StorageBuildStrategy
       environment: BuildEnvironment,
       physicalTableName: string,
       planFacts: ChainedPlanFacts,
-      /** See StorageBuildRequest.replacesView. */
-      replacesView?: string[],
       /** An incremental extension's delta over the parent's table. */
       incremental?: StackedIncrementalRefresh,
    ): Promise<StorageBuildResult> {
@@ -1845,7 +1904,6 @@ export class StorageBuildStrategy
                ]),
                physicalTableName,
                environmentPath: environment.getEnvironmentPath(),
-               ...(replacesView ? { replacesView } : {}),
                ...(parentDestination !== destinationName
                   ? {
                        readOnly: [
@@ -1998,7 +2056,7 @@ function reportLeftOutColumns(
    if (leftOut.length === 0) return;
    for (const c of leftOut) {
       const mapped = duckdbTypeToMalloyType(c.type);
-      recordStoredTypeFallback(
+      recordBuildColumnsLeftOut(
          "unmapped" in mapped ? mapped.unmapped : "unrecognized",
       );
    }

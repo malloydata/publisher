@@ -100,6 +100,8 @@ import type { RollupPlan } from "../domain/rollup_measures";
 import {
    isPersistedResultSourceID,
    materializeKindOf,
+   pairKeyColumns,
+   pairLevelRowColumn,
    isRollupOrigin,
    originOfTable,
    splitSourceID,
@@ -118,7 +120,6 @@ import {
    extensionFullRefreshFinding,
    extensionKeepsMovedRowsFinding,
 } from "./materialize_plan";
-import { pairKeyColumns, pairLevelRowColumn } from "./build_file_generator";
 import { runContainedLeg, type LegOutcome } from "./leg_containment";
 import {
    persistedViewCompanionHref,
@@ -310,21 +311,17 @@ import {
 // modules; re-exported here for build_plan's importers.
 export {
    addressSQL,
-   addressText,
    buildSQLOf,
-   buildTargetOf,
    compiledSourceIDOf,
    compilerBuildId,
    computeSourceEntityId,
    foldDistinctTableNames,
    planAddresses,
    plannedSources,
-   setTestAddressForTarget,
    sourceBuildsOf,
 } from "./addressing";
 export {
    materializePlansOf,
-   sourcesInBuildOrder,
    type SourceBuild,
 } from "../domain/compiled_build_plan";
 export type { TableFolds } from "./addressing";
@@ -356,14 +353,6 @@ export type { BuildPlanPackage };
  * annotation findings typed as the planner reports them.
  */
 export type CompiledBuildPlan = PlannedBuild<PackageAnnotationFinding>;
-
-/**
- * Which planner plans `#@ persist` sources: `v2`, the persist leg and its
- * companion (persist_plan.ts, persist_compile.ts). Reported by the
- * conformance runner's plan snapshot, so a plan-diff knows which pair of
- * planners it compares.
- */
-export const PERSIST_LEG = "v2" as const;
 
 /**
  * A compiled build plan {@link finishBuildPlan} finished: its folds and

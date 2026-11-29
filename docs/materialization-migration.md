@@ -32,8 +32,9 @@ DuckDB warehouse: built, served with `via: "served_copy"`, and compared to live.
 
 ## What is deprecated, and when
 
-Moving to `#(materialize)` is optional. `#@ persist` itself is not deprecated: a v1 package keeps its
-meaning, and `#@ persist` on a view stays the way to persist a view. `#@ -persist` is not deprecated
+**Write new work in v2:** `#(materialize)` on a source, `#(rollup)` on a measure, and `#@ persist`
+only on a view or a named query. Moving existing v1 code is optional: a v1 `#@ persist` on a source
+keeps its meaning, and `#@ persist` on a view stays the way to persist a view. `#@ -persist` is not deprecated
 either: it is Malloy core's own opt-out, which Malloy's persistence documentation teaches, and
 Publisher keeps honouring it under `#(materialize)` too ([below](#persist-opt-out)). One v1 form has
 no future in v2:
@@ -673,9 +674,8 @@ it. The build plan, the manifest and reuse all key on it.
 - **A rolling window deletes as well as appends.** An incremental refresh of a source with a
   rolling window deletes the rows below the new cut-off in the same transaction.
 - **No `name=` view.** A run that names a `#(materialize)` table by generation makes no view at
-  `name=`. One an earlier release made carries the comment `malloy-publisher:name-view …`; a sweeper
-  must not drop it as an orphan table, and Publisher drops this package's own only with the table it
-  provably reads
+  `name=`. One an earlier release made carries the comment `malloy-publisher:name-view …`; Publisher no
+  longer drops or replaces it, so drop it by hand once nothing reads it
   ([leftover `name=` views](materialization.md#the-name-view-materialization-v2)).
   Generations and promote arrive in phase 5. See
   [the plan's control-plane contract](materialization-v2-plan.md#ownership).

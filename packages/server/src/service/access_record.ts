@@ -43,7 +43,6 @@ import { settings } from "../settings";
 import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
 import { readQueryFieldReads } from "./classification";
 import { readPreparedQuery } from "./governance/ir/prepared_query";
-import { accessRecordSink } from "./access_record_sink";
 import { workloadShapeOf, type WorkloadShape } from "./workload_shape";
 
 const MAX_RECORDED_ERROR_CHARS = 2000;
@@ -344,9 +343,20 @@ interface AccessPath {
       tier?: "database" | "storage";
       tableId?: string;
       via?: "served_copy";
+      /**
+       * How that table came to be: `simulated` for a table simulated
+       * materialization predicted, never built, whose rows came from live.
+       * Such an answer is never a stored hit.
+       */
+      mode?: string;
+      /** What the answer was measured on: `table`, or `live`. */
+      measuredOn?: "table" | "live";
    };
    considered: AccessPathCandidate[];
 }
+
+/** The modes a path report's `mode` names; anything else is dropped. */
+const MODES = new Set(["simulated", "local", "draft", "published"]);
 
 /** The mechanisms a path report's `origin` names; anything else is dropped. */
 const ORIGINS = new Set(["persist", "materialize", "view", "query", "rollup"]);
@@ -370,6 +380,8 @@ export function accessPathOf(report: {
       tier?: string;
       tableId?: string;
       via?: string;
+      mode?: string;
+      measuredOn?: string;
    };
    considered: readonly {
       tableId: string;
@@ -400,6 +412,16 @@ export function accessPathOf(report: {
          // The one value it can take; anything else is dropped.
          ...(report.servedBy.via === "served_copy"
             ? { via: "served_copy" as const }
+            : {}),
+         // Coded values only. The SQL that read the table (`tableSql`) is
+         // left out: a gate's given values are literals in it.
+         ...(report.servedBy.mode !== undefined &&
+         MODES.has(report.servedBy.mode)
+            ? { mode: report.servedBy.mode }
+            : {}),
+         ...(report.servedBy.measuredOn === "table" ||
+         report.servedBy.measuredOn === "live"
+            ? { measuredOn: report.servedBy.measuredOn }
             : {}),
       },
       considered: report.considered.map((c) => ({
@@ -438,6 +460,13 @@ export interface AccessRecord extends Partial<QueryAccessSummary> {
    status: number;
    durationMs: number;
    servedFrom?: string | null;
+   /**
+    * `simulated`: the table `servedFrom` names was predicted by simulated
+    * materialization and never built, so the rows, latency and cost came
+    * from live. Such an answer is never a stored hit, so a workload analysis
+    * reading the log must not count it as one. Absent otherwise.
+    */
+   mode?: "simulated";
    executionTimeMs?: number;
    /**
     * Warehouse bytes the query scanned, where the backend reports them inline
@@ -469,8 +498,6 @@ export interface AccessRecord extends Partial<QueryAccessSummary> {
  */
 export function emitAccessRecord(record: AccessRecord): void {
    logger.info("Access record", record);
-   // The workload log's local store, when it is on; it never throws.
-   accessRecordSink()?.add(record);
    const span = trace.getActiveSpan();
    if (!span) return;
    span.setAttributes({
@@ -514,6 +541,8 @@ export interface QueryAudit {
    summary?: QueryAccessSummary;
    version?: string;
    servedFrom?: string | null;
+   /** See {@link AccessRecord.mode}. */
+   mode?: "simulated";
    executionTimeMs?: number;
    scannedBytes?: number;
    path?: AccessPath;
@@ -620,6 +649,7 @@ export async function withAccessRecord<T>(
       ...(audit.servedFrom !== undefined
          ? { servedFrom: audit.servedFrom }
          : {}),
+      ...(audit.mode ? { mode: audit.mode } : {}),
       ...(audit.executionTimeMs !== undefined
          ? { executionTimeMs: audit.executionTimeMs }
          : {}),

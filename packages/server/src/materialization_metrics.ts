@@ -149,25 +149,17 @@ export type MaterializationOutcome = (typeof MATERIALIZATION_OUTCOMES)[number];
 type ManifestBindOutcome = "success" | "failure" | "timeout";
 
 /**
- * `publisher_query_route_total{leg}`: the legs, and `live`. `materialized` is
- * the served copy's leg, named as the path report names what it answers
- * (`kind: materialized`).
+ * `publisher_query_route_total{leg}`: the router's legs, named as the router
+ * names them (`served` is the served copy), and `live`.
  */
 export const ROUTE_LEGS = [
    "view",
    "query",
    "rollup",
-   "materialized",
+   "served",
    "live",
 ] as const;
 type RouteLeg = (typeof ROUTE_LEGS)[number];
-
-/** The route metric's `leg` for a router variant kind (the served copy's is `materialized`). */
-export function routeLegOf(
-   kind: "view" | "query" | "served" | "rollup" | "live",
-): RouteLeg {
-   return kind === "served" ? "materialized" : kind;
-}
 /** `publisher_query_route_total{outcome}`. */
 export const ROUTE_OUTCOMES = ["used", "skipped", "fallback"] as const;
 type RouteOutcome = (typeof ROUTE_OUTCOMES)[number];
@@ -188,12 +180,9 @@ export const ROUTE_REASONS = [
    "TIME_ZONE",
    "CROSS_CONNECTION",
    "COUNT_SEMANTICS",
+   "COMPARISON_SEMANTICS",
    "STALE",
    "READ_FAILED",
-   // Retained SkipReasons, no longer produced: listed so the enum stays covered.
-   "WARNED",
-   "CONTRACT",
-   "RUN_FAILED",
 ] as const satisfies readonly ("NONE" | SkipReason)[];
 export type RouteReason = (typeof ROUTE_REASONS)[number];
 // Every public SkipReason is a route reason (the array above lists no other).
@@ -278,10 +267,6 @@ export type EligibilityRefusalReason =
  * path to the warehouse, a shape the build could not carry, a string the
  * destination compares otherwise), so the build failed rather than
  * recomputing its upstreams from raw.
- *
- * Retained label values, no longer produced (no build reads its upstreams'
- * definitions in place of their tables): `inline_fallback` and
- * `strict_shape_fallback`.
  */
 type ChainedStorageBuildOutcome =
    | "parent_reuse"
@@ -380,6 +365,17 @@ const manifestBindDegradedCounter = lazyCounter(
       "(build-side seed). A misconfiguration that breaks the source on a " +
       "case-folding engine (Snowflake); alertable.",
 );
+const bindRenamedEntriesCounter = lazyCounter(
+   "publisher_materialization_bind_renamed_entries_total",
+   "Manifest entries the bind read under another source's name: an entry " +
+      "named after a source that has left the plan, bound under each " +
+      "`#@ persist` source the plan holds at the entry's address (an " +
+      "extension that once only inherited `#@ persist` was planned at its " +
+      "base's address). Counted per entry per bind, so a rebind of an " +
+      "unchanged manifest counts again. While it stays at zero across a " +
+      "deployment, no manifest still needs the rename and the rule can be " +
+      "retired.",
+);
 const duplicateTargetSkipCounter = lazyCounter(
    "publisher_materialization_duplicate_target_skipped_total",
    "Sources skipped because the physical table they name was already built in " +
@@ -404,6 +400,15 @@ const tableCollisionCounter = lazyCounter(
       "from another source's data. A wrong answer, not wasted work — page on " +
       "this one. Counted, then refused before any write.",
 );
+const notRerootedCounter = lazyCounter(
+   "publisher_materialization_not_rerooted_total",
+   "Bound materialized sources a model's served copy holds and does not " +
+      "re-root on their table, with no served-copy-not-served reason to say " +
+      "why (serve verdict reason `not_rerooted`). A Publisher defect, not an " +
+      "author mistake: queries on the source are answered live. Once per " +
+      "source per compile of a served copy that leaves it. Label: tier " +
+      "('database'|'storage').",
+);
 const dropTablesCounter = lazyCounter(
    "publisher_materialization_drop_tables_total",
    "Physical tables dropped. Labels: outcome ('success'|'failure'), tier " +
@@ -423,7 +428,7 @@ const scheduledFireCounter = lazyCounter(
 const queryRouteCounter = lazyCounter(
    "publisher_query_route_total",
    "The router's decision on each leg it considered for a query, counted once " +
-      "the query is answered. Labels: leg ('view'|'query'|'rollup'|'materialized'|'live'; " +
+      "the query is answered. Labels: leg ('view'|'query'|'rollup'|'served'|'live'; " +
       "'query' is a persisted named query), " +
       "outcome ('used'|'skipped'|'fallback': a chosen leg whose run failed and " +
       "was answered live), reason ('NONE' when used, else the path report's " +
@@ -436,7 +441,7 @@ const queryRouteDuration = lazyHistogram(
    "Wall-clock time the router spent choosing how to answer a query, for a " +
       "query with at least one serving leg that applied: the row-level veto " +
       "and each leg's compile, up to the leg chosen. Not the query's run. " +
-      "Label: leg ('view'|'query'|'rollup'|'materialized'|'live'), the one that " +
+      "Label: leg ('view'|'query'|'rollup'|'served'|'live'), the one that " +
       "answered.",
 );
 const keyCheckCounter = lazyCounter(
@@ -514,10 +519,12 @@ const eligibilityRefusedCounter = lazyCounter(
       "(api-doc.yaml lists the values and which are retained and no " +
       "longer produced).",
 );
-const serveShapeTypeFallbackCounter = lazyCounter(
-   "publisher_storage_serve_shape_type_fallback_total",
-   "Captured DuckDB column types mapped to json in a stored table's declared " +
-      "type (type fidelity loss). " +
+const buildColumnsLeftOutCounter = lazyCounter(
+   "publisher_storage_build_columns_left_out_total",
+   "Columns a storage= build stored that no Malloy type declares faithfully, " +
+      "so they are left out of the stored source's declaration and a query " +
+      "reading one answers live. Counted once per column per build, when the " +
+      "build lands its table or builds over a parent's. " +
       "Label: kind ('array'|'unrecognized').",
 );
 const storedColumnTypeMismatchCounter = lazyCounter(
@@ -532,22 +539,16 @@ const chainedStorageBuildCounter = lazyCounter(
    "publisher_storage_chained_build_total",
    "Chained storage= source builds (a source reading a storage-materialized " +
       "upstream). Label: outcome ('parent_reuse'|'strict_refused'|" +
-      "'infra_failure'; 'inline_fallback' and 'strict_shape_fallback' are " +
-      "retained but no longer produced: no build recomputes its upstreams " +
-      "from raw).",
+      "'infra_failure').",
 );
 const uncheckedUpstreamReadCounter = lazyCounter(
-   "publisher_materialization_upstream_recompute_total",
-   "Builds that read a stored upstream's database table unchecked: a host's " +
+   "publisher_materialization_upstream_read_unchecked_total",
+   "Stored upstream tables a build read unchecked, one per upstream per " +
+      "build: a host's " +
       "reference carried no nativeSchema (a storage= one, no contract), so the " +
-      "table's columns could not be " +
-      "checked against its build. No build recomputes an upstream, so this is " +
-      "the only reason and outcome produced. Labels: reason " +
-      "('reference_types_unrecorded'), build ('chained' for a build over the " +
-      "upstream, 'rollup' for a database rollup over its stored base), and " +
-      "outcome ('read_unchecked'). The reasons 'moved', 'unreadable', " +
-      "'types_unrecorded' and 'persisted_result' and the outcome 'recomputed' " +
-      "are retired: such a build is refused.",
+      "table's columns could not be checked against its build. Label: build " +
+      "('chained' for a build over the upstream, 'rollup' for a database " +
+      "rollup over its stored base).",
 );
 
 /**
@@ -803,6 +804,14 @@ export function recordManifestBindDegraded(): void {
    manifestBindDegradedCounter().add(1);
 }
 
+/**
+ * Record manifest entries the bind read under another source's name, because
+ * the source each names has left the plan. Nothing recorded for zero.
+ */
+export function recordBindRenamedEntries(count: number): void {
+   if (count > 0) bindRenamedEntriesCounter().add(count);
+}
+
 /** Record a best-effort physical-table drop, and why it was dropped. */
 export function recordDropTables(
    outcome: "success" | "failure",
@@ -894,13 +903,15 @@ export function recordEligibilityRefused(
 }
 
 /**
- * Record a captured DuckDB column type that could not map onto a Malloy basic
- * type and was carried as json in a stored table's declared type — a
- * type-fidelity loss specific to the storage tier. `array` = a collection/array type; `unrecognized`
- * = an unknown/nested/struct/enum/blob type.
+ * Record a column a `storage=` build stored that no Malloy type declares
+ * faithfully, left out of its source's declaration (a type-fidelity loss
+ * specific to the storage tier). `array` = a collection/array type;
+ * `unrecognized` = an unknown/nested/struct/enum/blob type.
  */
-export function recordStoredTypeFallback(kind: "array" | "unrecognized"): void {
-   serveShapeTypeFallbackCounter().add(1, { kind });
+export function recordBuildColumnsLeftOut(
+   kind: "array" | "unrecognized",
+): void {
+   buildColumnsLeftOutCounter().add(1, { kind });
 }
 
 /**
@@ -932,7 +943,7 @@ export function recordQueryRoute(
  * Record how a chained `storage=` source was built (see
  * {@link ChainedStorageBuildOutcome}). Only fired for a source that actually
  * reads a storage-materialized upstream — a single-source build emits nothing
- * here. The parent_reuse : inline_fallback ratio shows how often stacking on
+ * here. The parent_reuse : strict_refused ratio shows how often stacking on
  * the parent works.
  */
 export function recordChainedStorageBuild(
@@ -946,11 +957,16 @@ export function recordChainedStorageBuild(
  * {@link uncheckedUpstreamReadCounter}). Once per build per upstream.
  */
 export function recordUpstreamReadUnchecked(build: "chained" | "rollup"): void {
-   uncheckedUpstreamReadCounter().add(1, {
-      reason: "reference_types_unrecorded",
-      build,
-      outcome: "read_unchecked",
-   });
+   uncheckedUpstreamReadCounter().add(1, { build });
+}
+
+/**
+ * Record a bound source the served copy left unserved for no named reason
+ * (see {@link notRerootedCounter}). Once per source per compile of a copy
+ * that leaves it.
+ */
+export function recordNotRerooted(tier: BuildTier): void {
+   notRerootedCounter().add(1, { tier });
 }
 
 /** Visible for tests. Drops cached instruments so a fresh MeterProvider can capture emissions. */

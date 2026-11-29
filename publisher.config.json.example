@@ -8,7 +8,6 @@
   "frameAncestors": "'self'",
   "callerHeader": "x-publisher-caller",
   "trustPageContextHeader": false,
-  "packageVersioning": "on",
   "versionPromotion": "on-publish",
   "packageInlineFields": "on",
   "modelPage": "explorer",
@@ -76,8 +75,7 @@
   },
   "materialization": {
     "schedulerEnabled": false,
-    "schedulerIntervalMs": 60000,
-    "schedulerMaxFiresPerTick": 10
+    "schedulerIntervalMs": 60000
   },
   "allow": {
     "proxyConnections": false,
@@ -95,11 +93,6 @@
   "shutdown": {
     "drainDurationSeconds": 0,
     "gracefulCloseTimeoutSeconds": 0
-  },
-  "workloadLog": {
-    "store": "off",
-    "retentionDays": 30,
-    "maxRows": 1000000
   },
   "retrieval": {
     "llm": {
@@ -126,9 +119,6 @@
       "dimensions": null,
       "minSimilarity": null,
       "connectionSchemaIndexingEnabled": null
-    },
-    "egress": {
-      "preset": null
     },
     "dimensionValues": {
       "enabled": null,

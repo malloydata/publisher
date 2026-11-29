@@ -426,12 +426,8 @@ for (const mechanism of POSTGRES_URL ? MECHANISMS : []) {
             return JSON.parse(JSON.stringify(rows)) as unknown;
          });
          uncontractedCount = await metrics.collectCounter(
-            "publisher_materialization_upstream_recompute_total",
-            {
-               reason: "reference_types_unrecorded",
-               build: "chained",
-               outcome: "read_unchecked",
-            },
+            "publisher_materialization_upstream_read_unchecked_total",
+            { build: "chained" },
          );
          // A standalone run puts every table back on record, then, out of
          // band, every raw row goes: a downstream recomputed from raw would

@@ -98,17 +98,6 @@ export const server = [
       notes: "Data-app pages carry an injected `publisher-context` block naming their environment, package, version, API base and the hosts that may embed them. With this on, the request header `x-publisher-page-context` (JSON with any of `environment`, `package`, `apiBase`) overrides those fields, for a gateway that serves Publisher under other names or paths. The hosts are never overridden: they come from `frameAncestors`, so one list decides both the CSP and the page's host bus. An invalid header is ignored whole and logged. Responses that read it carry `Vary: x-publisher-page-context`. Leave it off unless the gateway strips the header from client requests, since any client could otherwise set it.",
    }),
    setting({
-      key: "packageVersioning",
-      type: oneOf(["off", "on"]),
-      default: "on",
-      description:
-         "on publishes a package from a location as the version its publisher.json declares; off installs it in place. A transition setting #1381 removes.",
-      notes: "`on` or `off`: whether a publish from a location publishes an immutable [package version](package-versions.md) numbered by its `publisher.json` `version` (a missing or non-semver `version` is then a 400), or installs the package in place as before versions. A transition setting: a future release removes it and requires a `version` ([#1381](https://github.com/malloydata/publisher/issues/1381)). Versions published while it was on keep serving when it is off. Any other value fails startup.",
-      // The design gives a transition setting no flag.
-      noFlag: true,
-      aliases: { env: ["PUBLISHER_PACKAGE_VERSIONING"] },
-   }),
-   setting({
       key: "versionPromotion",
       type: oneOf(["on-publish", "explicit"]),
       default: "on-publish",

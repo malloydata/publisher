@@ -20,13 +20,15 @@
  * would record. Stats and the default collation are catalog statements of
  * their own (`warehouse_sql.ts`). DuckDB's stats count (`count(*)`), which a
  * caller may decline (`countRows: false`) and which runs under the caller's
- * abort signal. On BigQuery, an account refused a dataset's
- * `INFORMATION_SCHEMA` (scoped to the dataset with data access only) is
- * answered from the table's own `tables.get` (`bigquery_table_get.ts`), with
- * the same identities.
+ * abort signal; a DuckLake connection's never count, and read its catalog's
+ * metadata tables instead (`ducklake_table_stats.ts`). On BigQuery, an
+ * account refused a dataset's `INFORMATION_SCHEMA` (scoped to the dataset
+ * with data access only) is answered from the table's own `tables.get`
+ * (`bigquery_table_get.ts`), with the same identities.
  *
  * Every answer carries `method` and `asOf`; a band appears only on an
- * estimate (Postgres `reltuples`). What a connection cannot answer is said:
+ * estimate (Postgres `reltuples`, a DuckLake count whose catalog leaves
+ * deletes unaccounted). What a connection cannot answer is said:
  * stats as `unsupported` with a reason, collations as
  * `collationUnsupported` (Snowflake has no collation reader). No field holds
  * a row value. A table that is not there throws {@link TableNotFoundError},
@@ -39,7 +41,7 @@ import { errorCodeOf } from "../../../error_code";
 import { BadRequestError, TableNotFoundError } from "../../../errors";
 import { logger } from "../../../logger";
 import { bigqueryTableGet } from "../../bigquery_table_get";
-import { connectionTypeOf } from "../../connection_type";
+import { connectionConfigOf, connectionTypeOf } from "../../connection_type";
 import {
    refusedOnLockedInstance,
    runAsInternalStatement,
@@ -53,6 +55,8 @@ import {
 import { capabilitiesOf } from "../domain/dialect";
 import { isStringNativeType } from "../stored_column_types";
 import { readOneTable } from "./database_column_read";
+import { DUCKLAKE } from "../../dialects/ducklake";
+import { readDuckLakeTableStats } from "./ducklake_table_stats";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import {
    catalogInstant,
@@ -105,6 +109,8 @@ interface TableMetadataRequest {
    signal?: AbortSignal;
    /** False: answer `unsupported` rather than count a DuckDB table's rows. */
    countRows?: boolean;
+   /** A DuckLake connection's configured `catalog.metadataSchema`. */
+   ducklakeMetadataSchema?: string;
    /** The clock `asOf` reads; a spec's. */
    now?: () => Date;
 }
@@ -165,9 +171,24 @@ function readsPerDataset(dialect: string): boolean {
    return capabilitiesOf(dialect).stringCollation === "dataset";
 }
 
-/** Whether a dialect's stats read counts rows rather than reading a catalog. */
-export function statsCountRows(dialect: string): boolean {
-   return tableStatsRead(dialect, ["t"])?.method === "counted";
+/**
+ * Whether a connection's stats read only its DuckLake catalog's metadata
+ * (a `ducklake` connection), never the table: no access record, and never a
+ * count.
+ */
+function statsReadDuckLakeCatalog(connectionType?: string): boolean {
+   return connectionType === DUCKLAKE.type;
+}
+
+/** Whether a connection's stats read counts rows rather than reading a catalog. */
+export function statsCountRows(
+   dialect: string,
+   connectionType?: string,
+): boolean {
+   return (
+      !statsReadDuckLakeCatalog(connectionType) &&
+      tableStatsRead(dialect, ["t"])?.method === "counted"
+   );
 }
 
 /**
@@ -388,6 +409,15 @@ export async function readTableStats(
       return unsupported(request, dialectNotRead(request, "Table stats"));
    }
    const { parts } = resolvedTable(request);
+   // The type recorded with the connection when the caller names none, so a
+   // DuckLake table is never counted for want of it.
+   if (
+      statsReadDuckLakeCatalog(
+         request.connectionType ?? connectionTypeOf(request.connection),
+      )
+   ) {
+      return duckLakeStats(request, parts);
+   }
    const read = tableStatsRead(dialect, parts);
    if (!read) {
       throw new TableNotFoundError(`Table ${request.tablePath} not found`);
@@ -443,6 +473,53 @@ export async function readTableStats(
       );
    }
    return { ...base, method: read.method, ...found };
+}
+
+/**
+ * A DuckLake table's stats from its catalog's metadata tables, never a count:
+ * a view answers unsupported, as a table the catalog cannot size does.
+ */
+async function duckLakeStats(
+   request: TableMetadataRequest,
+   parts: readonly string[],
+): Promise<TableStats> {
+   const kind = await relationKindOf(request, parts);
+   if (kind !== undefined && kind !== "table") {
+      return unsupported(
+         request,
+         `Stats are not read for ${withArticle(kind)}`,
+      );
+   }
+   const found = await readDuckLakeTableStats(
+      (sql) => catalogRows(request.connection, sql, request.signal),
+      parts,
+      request.ducklakeMetadataSchema ?? recordedMetadataSchema(request),
+      request.connection.dialectName,
+   );
+   if (found === undefined) {
+      return unsupported(
+         request,
+         "Stats are read from the DuckLake catalog, which does not hold this table",
+      );
+   }
+   if ("unsupported" in found) return unsupported(request, found.unsupported);
+   return {
+      status: "answered",
+      resource: request.tablePath,
+      asOf: asOfOf(request),
+      method: "catalog",
+      ...found,
+   };
+}
+
+/** The metadata schema recorded with a DuckLake connection's configuration. */
+function recordedMetadataSchema(
+   request: TableMetadataRequest,
+): string | undefined {
+   const config = connectionConfigOf(request.connection) as
+      | { ducklakeConnection?: { catalog?: { metadataSchema?: string } } }
+      | undefined;
+   return config?.ducklakeConnection?.catalog?.metadataSchema;
 }
 
 /** The `tables.get` types whose row counts are their own. */

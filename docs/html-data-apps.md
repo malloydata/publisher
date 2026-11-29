@@ -226,10 +226,10 @@ The third argument, `opts`, is optional:
 | `queryName` | string | Run a saved query or view by name. Pair with `sourceName` for a view on a source; alone it runs a model-level query |
 | `environment`, `package` | string | Override the environment or package the query targets, for pages not served under `/environments/<env>/packages/<pkg>/` or `/apps/<env>/<pkg>/` |
 | `givens` | object | A name→value map bound as Malloy [`given:`](./givens.md) runtime parameters for this query. Merged over the page's givens store (`Publisher.setGivens`), so a key set here wins |
-| `versionId` | string | Query this published version of the package instead of its `latest` (with [package versioning](./package-versions.md) on). A page served at a version already queries that version of its own package |
+| `versionId` | string | Query this published version of the package instead of its `latest` (see [package versions](./package-versions.md)). A page served at a version already queries that version of its own package |
 
-**Versions.** With [package versioning](./package-versions.md) on, a page is
-served from one version, `latest` at the short URL, and pins every query it
+**Versions.** A page is served from one
+[package version](./package-versions.md), `latest` at the short URL, and pins every query it
 makes to its own package to that version (see [URLs and versions](#urls-and-versions)). A query that
 sets `opts.package` to another package gets that package's `latest`, and
 `opts.versionId` pins a single query. A page whose HTML predates the injected

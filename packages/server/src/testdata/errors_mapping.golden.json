@@ -467,6 +467,37 @@
       ]
     }
   },
+  "VersionRegistryUnboundError": {
+    "class": "VersionRegistryUnboundError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "Environment acme has no version registry bound yet, so it cannot publish a package version. Retry once the environment is added; if it persists, check the server log for why its database row was not written."
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Environment acme has no version registry bound yet, so it cannot publish a package version. Retry once the environment is added; if it persists, check the server log for why its database row was not written.",
+      "suggestions": [
+        "Retry once the environment is added; if it persists, the server log says why its database row was not written."
+      ],
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "Environment acme has no version registry bound yet, so it cannot publish a package version. Retry once the environment is added; if it persists, check the server log for why its database row was not written.",
+      "suggestions": [
+        "Retry once the environment is added; if it persists, the server log says why its database row was not written."
+      ],
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "NotImplementedError": {
     "class": "NotImplementedError",
     "http": {

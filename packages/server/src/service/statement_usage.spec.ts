@@ -7,6 +7,10 @@ import { hostname } from "node:os";
 import { logger } from "../logger";
 import { installSettings } from "../test_helpers/settings_env";
 import { prepareAndRun } from "./query_execution";
+import {
+   destinationOfAlias,
+   servedCopyAlias,
+} from "./materialization/serve/served_copy_config";
 import { buildQueryMetadataInput } from "./query_metadata";
 import {
    emitStatementUsage,
@@ -204,9 +208,12 @@ describe("which connections are metered", () => {
          pkg: { getDeclaredQueryMetadata: () => null },
          noLayersLogMessage: "x",
       });
+   const ducklake = (metadataSchema: string) => ({
+      ducklakeConnection: { catalog: { metadataSchema } },
+   });
 
    it("meters a managed connection and a storage destination, nothing else", () => {
-      const metered = input({
+      const source = input({
          getApiConnection: (name: string) => {
             if (name === "sales") return { managed: true };
             if (name === "warehouse") return {};
@@ -216,18 +223,15 @@ describe("which connections are metered", () => {
             if (name !== "lake") throw new Error("not a destination");
             return {};
          },
-      }).meteredConnection!;
-      expect(metered("sales")).toBe(true);
-      expect(metered("lake")).toBe(true);
-      expect(metered("warehouse")).toBe(false);
-      expect(metered("unknown")).toBe(false);
+      }).meteredSource!;
+      expect(source("sales")).toEqual({ connection: "sales" });
+      expect(source("lake")).toEqual({ connection: "lake" });
+      expect(source("warehouse")).toBe(undefined);
+      expect(source("unknown")).toBe(undefined);
    });
 
    it("names the catalog of a managed connection and of a storage destination", () => {
-      const ducklake = (metadataSchema: string) => ({
-         ducklakeConnection: { catalog: { metadataSchema } },
-      });
-      const catalog = input({
+      const source = input({
          getApiConnection: (name: string) => {
             if (name === "sales") return { managed: true, ...ducklake("db_a") };
             // A customer's own DuckLake connection is not metered, so its
@@ -239,11 +243,134 @@ describe("which connections are metered", () => {
             if (name !== "lake") throw new Error("not a destination");
             return ducklake("db_b");
          },
-      }).meteredCatalog!;
-      expect(catalog("sales")).toBe("db_a");
-      expect(catalog("lake")).toBe("db_b");
-      expect(catalog("warehouse")).toBe(undefined);
-      expect(catalog("unknown")).toBe(undefined);
+      }).meteredSource!;
+      expect(source("sales")?.catalog).toBe("db_a");
+      expect(source("lake")?.catalog).toBe("db_b");
+      expect(source("warehouse")).toBe(undefined);
+      expect(source("unknown")).toBe(undefined);
+   });
+
+   describe("a connection and a storage destination that share a name", () => {
+      const readers = (connection: object) =>
+         input({
+            getApiConnection: (name: string) => {
+               if (name === "lake") return connection;
+               throw new Error("not a connection");
+            },
+            getStorageDestination: (name: string) => {
+               if (name !== "lake") throw new Error("not a destination");
+               return ducklake("operator_catalog");
+            },
+         }).meteredSource!;
+
+      it("does not meter an unmanaged connection, or name the destination's catalog for it", () => {
+         expect(readers(ducklake("tenant_catalog"))("lake")).toBe(undefined);
+      });
+
+      it("meters a managed connection with its own catalog, not the destination's", () => {
+         expect(
+            readers({ managed: true, ...ducklake("tenant_catalog") })("lake"),
+         ).toEqual({ connection: "lake", catalog: "tenant_catalog" });
+      });
+
+      it("meters the managed connection a hosted environment names like its destination", () => {
+         // Hosted: a destination `credible` and a managed connection view
+         // `credible` share the name by design, and the connection is billed.
+         const source = input({
+            getApiConnection: (name: string) => {
+               if (name === "credible") {
+                  return { managed: true, ...ducklake("db_view") };
+               }
+               throw new Error("not a connection");
+            },
+            getStorageDestination: (name: string) => {
+               if (name !== "credible") throw new Error("not a destination");
+               return ducklake("db_lake");
+            },
+         }).meteredSource!;
+         expect(source("credible")).toEqual({
+            connection: "credible",
+            catalog: "db_view",
+         });
+      });
+
+      it("meters a managed connection with no catalog of its own without borrowing the destination's", () => {
+         expect(readers({ managed: true })("lake")).toEqual({
+            connection: "lake",
+            catalog: undefined,
+         });
+      });
+   });
+
+   describe("a read served from a storage destination", () => {
+      // The served copy, a stored rollup and a persisted view or query each
+      // read a destination under an alias only this process knows; their
+      // statement carries the alias, never the destination's name.
+      const alias = servedCopyAlias("credible");
+      /** The hosted shape: destination `credible`, managed connection `credible`. */
+      const hosted = (destinationCatalog = "lake_catalog") =>
+         input({
+            getApiConnection: (name: string) => {
+               if (name === "credible") {
+                  return { managed: true, ...ducklake("view_catalog") };
+               }
+               throw new Error("not a connection");
+            },
+            getStorageDestination: (name: string) => {
+               if (name !== "credible") throw new Error("not a destination");
+               return ducklake(destinationCatalog);
+            },
+            storageDestinationOfServedAlias: (name: string) =>
+               destinationOfAlias(name),
+         }).meteredSource!;
+
+      it("is the destination, by its configured name and its own catalog, never the alias", () => {
+         expect(hosted()(alias)).toEqual({
+            connection: "credible",
+            catalog: "lake_catalog",
+         });
+      });
+
+      it("names the catalog the destination is configured, and so attached, with: a legacy one before cutover", () => {
+         // Before an environment's cutover the destination can still point at
+         // a legacy catalog while the managed connection points at the new one.
+         expect(hosted("legacy_catalog")(alias)?.catalog).toBe(
+            "legacy_catalog",
+         );
+      });
+
+      it("is never the managed connection that shares the destination's name", () => {
+         // One statement, one source: the served read is the destination's,
+         // and a live statement through the connection is the connection's.
+         const source = hosted();
+         expect(source(alias)?.catalog).toBe("lake_catalog");
+         expect(source("credible")?.catalog).toBe("view_catalog");
+      });
+
+      it("meters nothing for an alias of a destination this environment does not hold", () => {
+         const source = input({
+            getApiConnection: () => {
+               throw new Error("not a connection");
+            },
+            getStorageDestination: () => {
+               throw new Error("not a destination");
+            },
+            storageDestinationOfServedAlias: (name: string) =>
+               destinationOfAlias(name),
+         }).meteredSource!;
+         expect(source(alias)).toBe(undefined);
+      });
+
+      it("meters nothing for an alias when the route reads no destinations", () => {
+         const source = input({
+            getApiConnection: () => {
+               throw new Error("not a connection");
+            },
+            storageDestinationOfServedAlias: (name: string) =>
+               destinationOfAlias(name),
+         }).meteredSource!;
+         expect(source(alias)).toBe(undefined);
+      });
    });
 });
 
@@ -317,7 +444,7 @@ describe("bytes_out and a record that waits for its response", () => {
       expect(records()[0]).not.toHaveProperty("bytes_out");
    });
 
-   it("withStatementUsage emits at once, with no bytes_out: a build, load or copy answers no rows", async () => {
+   it("withStatementUsage emits at once, with no bytes_out: a build or load answers no rows", async () => {
       const { spy, records } = captureUsage();
       restore = () => spy.mockRestore();
       await withStatementUsage({ ...base, surface: "build" }, async () => 1);
@@ -351,8 +478,10 @@ describe("prepareAndRun emits usage only for a metered connection", () => {
                   maxRows: 10,
                   queryMetadata: () => undefined,
                   usage: {
-                     metered: (n) => n === "sales",
-                     catalog: (n) => `db_${n}`,
+                     source: (n: string) =>
+                        n === "sales"
+                           ? { connection: n, catalog: `db_${n}` }
+                           : undefined,
                      environment: "e",
                      package: "p",
                   },
@@ -379,29 +508,67 @@ describe("prepareAndRun emits usage only for a metered connection", () => {
       });
    }
 
-   it("a metering check that throws never fails the query", async () => {
-      const result = await prepareAndRun(
-         runnable("sales"),
-         {},
-         {
-            abortSignal: undefined,
-            maxRows: 10,
-            queryMetadata: () => undefined,
-            usage: {
-               metered: () => {
-                  throw new Error("lookup failed");
-               },
-               environment: "e",
+   it("a statement on a served-copy alias is recorded once, under the destination, and the alias appears nowhere", async () => {
+      const alias = servedCopyAlias("credible");
+      const { meteredSource } = buildQueryMetadataInput({
+         environmentName: "e",
+         environment: {
+            getApiConnection: (name: string) => {
+               if (name === "credible") {
+                  return {
+                     managed: true,
+                     ducklakeConnection: {
+                        catalog: { metadataSchema: "view_catalog" },
+                     },
+                  };
+               }
+               throw new Error("not a connection");
             },
+            getStorageDestination: (name: string) => {
+               if (name !== "credible") throw new Error("not a destination");
+               return {
+                  ducklakeConnection: {
+                     catalog: { metadataSchema: "lake_catalog" },
+                  },
+               };
+            },
+            storageDestinationOfServedAlias: destinationOfAlias,
          },
-      );
-      expect(result.result).toEqual({ data: { rowCount: 2 } } as never);
-   });
-
-   it("a catalog lookup that throws still records the statement", async () => {
+         pkg: { getDeclaredQueryMetadata: () => null },
+         noLayersLogMessage: "x",
+      });
       const { spy, records } = captureUsage();
       try {
          const run = await prepareAndRun(
+            runnable(alias),
+            {},
+            {
+               abortSignal: undefined,
+               maxRows: 10,
+               queryMetadata: () => undefined,
+               usage: { source: meteredSource!, environment: "e" },
+            },
+         );
+         run.usage?.emit(3);
+         expect(records()).toHaveLength(1);
+         expect(records()[0]).toMatchObject({
+            connection: "credible",
+            catalog: "lake_catalog",
+            surface: "serve",
+            status: "ok",
+         });
+         expect(JSON.stringify(records())).not.toContain(
+            "__publisher_storage_",
+         );
+      } finally {
+         spy.mockRestore();
+      }
+   });
+
+   it("a metering lookup that throws never fails the query, and records nothing", async () => {
+      const { spy, records } = captureUsage();
+      try {
+         const result = await prepareAndRun(
             runnable("sales"),
             {},
             {
@@ -409,17 +576,16 @@ describe("prepareAndRun emits usage only for a metered connection", () => {
                maxRows: 10,
                queryMetadata: () => undefined,
                usage: {
-                  metered: () => true,
-                  catalog: () => {
+                  source: () => {
                      throw new Error("lookup failed");
                   },
                   environment: "e",
                },
             },
          );
-         run.usage?.emit();
-         expect(records()).toHaveLength(1);
-         expect(records()[0].catalog).toBeUndefined();
+         expect(result.result).toEqual({ data: { rowCount: 2 } } as never);
+         expect(result.usage).toBe(undefined);
+         expect(records()).toEqual([]);
       } finally {
          spy.mockRestore();
       }

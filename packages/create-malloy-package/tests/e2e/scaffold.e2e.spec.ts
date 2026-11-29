@@ -224,6 +224,10 @@ beforeAll(async () => {
          BIND_HOST,
          "--watch-env",
          "default",
+         // The generated start simulates materialization beside watch mode;
+         // the server refuses simulation it cannot honour, so serving at all
+         // proves the scaffolded workspace boots with it on.
+         "--materialize-simulate",
       ],
       {
          cwd: tmp,
@@ -266,6 +270,42 @@ describe("generated project serves against a real server", () => {
             `Server is serving but did not mount "sales". Packages: ` +
                `${JSON.stringify(names)}. Log:\n${serverLog}`,
          );
+      }
+   });
+
+   test("the generated boot runs with simulated materialization on", () => {
+      const start = JSON.parse(
+         fs.readFileSync(path.join(tmp, "package.json"), "utf8"),
+      ).scripts.start as string;
+      expect(start.split(/\s+/)).toContain("--materialize-simulate");
+      // The server's own settings line, so this reads what it applied.
+      expect(serverLog).toContain(
+         "materialize.simulate=true from --materialize-simulate",
+      );
+   });
+
+   test("a #(materialize) source in the seeded package is simulated", async () => {
+      const model = path.join(tmp, "sales", "sales.malloy");
+      const original = fs.readFileSync(model, "utf8");
+      try {
+         fs.writeFileSync(
+            model,
+            `${original}\n#(materialize)\nsource: sales_by_category is sales -> {\n` +
+               `  group_by: category\n  aggregate: total_amount\n}\n`,
+         );
+         await getJson(`${pkgBase()}?reload=true`);
+         const status = await getJson<{
+            materializationSummary?: {
+               mode?: string;
+               counts?: { built?: number };
+            };
+         }>(`${pkgBase()}/status`);
+         // Simulated: counted built, with no table written.
+         expect(status.materializationSummary?.mode).toBe("simulated");
+         expect(status.materializationSummary?.counts?.built).toBe(1);
+      } finally {
+         fs.writeFileSync(model, original);
+         await getJson(`${pkgBase()}?reload=true`);
       }
    });
 

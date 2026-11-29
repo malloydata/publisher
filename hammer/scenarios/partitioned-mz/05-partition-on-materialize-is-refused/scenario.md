@@ -18,7 +18,6 @@ alone and answered live; only a valid one Publisher cannot build is.
 
 ## Publisher
 
-- PUBLISHER_PACKAGE_VERSIONING: off
 
 ## Data orders_pg.pcs_orders
 

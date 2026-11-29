@@ -28,7 +28,7 @@ import {
 } from "./materialization_build_session";
 import { cleanupStorageFiles, listStorageTables } from "./storage_admin";
 import { storageSourceConnection } from "./storage_build_strategy";
-import { copyStorageTable, loadStorageTable } from "./storage_table_load";
+import { loadStorageTable } from "./storage_table_load";
 
 /**
  * A storage destination's handling by its connection type: whether it is
@@ -237,22 +237,6 @@ const load = (dest: ApiConnection) =>
          mode: "create",
       }),
    );
-const copy = (dest: ApiConnection, source: ApiConnection) =>
-   traced(() =>
-      copyStorageTable({
-         destinationName: "lake",
-         destinationConnection: dest,
-         schemaName: "main",
-         tableName: "t",
-         source: {
-            catalogName: "old",
-            connection: source,
-            schemaName: "main",
-            tableName: "t",
-         },
-         mode: "create",
-      }),
-   );
 /** A build from a stubbed Postgres warehouse; the session's opening SETs too. */
 async function build(dest: ApiConnection): Promise<Record<string, unknown>> {
    const result = await outcome(async () => {
@@ -434,15 +418,6 @@ describe("a storage destination is handled by its type", () => {
             'DESCRIBE "lake"."main"."t"',
          ],
       });
-      // The stand-in source has no table, so the copy fails at its CREATE,
-      // after attaching both catalogs.
-      expect(await copy(lake, connectionOf("ducklake"))).toMatchObject({
-         name: "Error",
-         attaches: ["read-write lake", "read-only __copy_source"],
-         statements: expect.arrayContaining([
-            'CREATE TABLE "lake"."main"."t" AS SELECT * FROM "__copy_source"."main"."t"',
-         ]),
-      });
       expect(await build(lake)).toEqual({
          value: ["x INTEGER"],
          attaches: ["read-write lake"],
@@ -498,11 +473,6 @@ describe("a storage destination is handled by its type", () => {
          name: "BadRequestError",
          ...NONE,
       });
-      expect(await copy(duck, connectionOf("ducklake"))).toEqual({
-         error: "Only a DuckLake catalog is a copy's source or destination.",
-         name: "BadRequestError",
-         ...NONE,
-      });
       expect(await sameCatalogBuild(duck)).toMatchObject({
          error: expect.stringContaining(
             "Cannot materialize a 'duckdb' source into a storage destination: the native query-passthrough build supports",
@@ -529,11 +499,6 @@ describe("a storage destination is handled by its type", () => {
          });
          expect(await load(dest)).toEqual({
             error: "Storage destination 'lake' is not DuckLake; only a DuckLake catalog takes a load.",
-            name: "BadRequestError",
-            ...NONE,
-         });
-         expect(await copy(dest, connectionOf("ducklake"))).toEqual({
-            error: "Only a DuckLake catalog is a copy's source or destination.",
             name: "BadRequestError",
             ...NONE,
          });

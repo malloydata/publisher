@@ -11,8 +11,9 @@ import {
    deriveContract,
    keyCheckPassed,
    parseContract,
-   weakestStringCompare,
+   weakestStringVerdict,
    contractKeyName,
+   type ColumnContract,
    keyUniquenessOfContract,
 } from "./column_contract";
 
@@ -345,16 +346,20 @@ describe("contractDefect", () => {
    });
 });
 
-describe("weakestStringCompare", () => {
+describe("weakestStringVerdict's compare", () => {
+   const weakest = (contracts: (ColumnContract | undefined)[]) =>
+      weakestStringVerdict(
+         contracts.map((contract) => ({ contract, sourceEntityId: "" })),
+      ).compare;
    it("is the weakest string compare, none for a missing contract", () => {
       const exact = parseContract(one)!;
       const equality = parseContract({
          ...one,
          columns: [{ ...one.columns[0], compare: "equality" }],
       })!;
-      expect(weakestStringCompare([exact])).toBe("exact");
-      expect(weakestStringCompare([exact, equality])).toBe("equality");
-      expect(weakestStringCompare([exact, undefined])).toBe("none");
+      expect(weakest([exact])).toBe("exact");
+      expect(weakest([exact, equality])).toBe("equality");
+      expect(weakest([exact, undefined])).toBe("none");
    });
 });
 
