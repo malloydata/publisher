@@ -69,7 +69,7 @@ import { observePackageStates } from "./package_state_metrics";
 import { EnvironmentStore } from "./service/environment_store";
 import { removeStaleBuildDirs } from "./service/materialization";
 import { MaterializationScheduler } from "./service/materialization/run/materialization_scheduler";
-import { simulationActive } from "./service/simulation";
+import { simulationActive, simulationWatchFailure } from "./service/simulation";
 import { MaterializationService } from "./service/materialization/run/materialization_service";
 import { PackageMemoryGovernor } from "./service/package_memory_governor";
 import { startWorkloadLogFromSettings } from "./service/workload_log_store";
@@ -80,6 +80,7 @@ import { createMainApp } from "./routes/main_app";
 import { createMcpApp } from "./routes/mcp";
 import type { AppServices } from "./app_services";
 import { externalEnv, type Settings } from "./settings";
+import { initFailedLine } from "./pg_helpers";
 import { acceptBundledExperimentalDialects } from "./service/experimental_dialects";
 
 /** The settings the root reads directly; the config getters it calls read the installed ones. */
@@ -512,6 +513,13 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
                   `Failed to start watch mode for environment "${envName}"`,
                   { error },
                );
+               // A simulating server watching nothing would author nothing.
+               const failure = simulationWatchFailure(envName, error);
+               if (failure !== undefined) {
+                  logger.error(failure);
+                  process.stderr.write(initFailedLine(failure));
+                  process.exit(1);
+               }
             }
          }
       });

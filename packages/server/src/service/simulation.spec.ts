@@ -37,6 +37,7 @@ import {
    refuseUnderSimulation,
    simulationActive,
    simulationStartupRefusal,
+   simulationWatchFailure,
 } from "./simulation";
 import { VersionService } from "./versions/version_service";
 
@@ -89,6 +90,45 @@ describe("startup with simulation on", () => {
       expect(message).toContain("--watch-env <environment>");
    });
 
+   it("refuses a server whose watched environment the config does not declare", () => {
+      const message = simulationStartupRefusal({
+         simulate: true,
+         frozenConfig: false,
+         watchEnvironments: ["dev"],
+         configuredEnvironments: ["examples"],
+      });
+      expect(message).toContain('no watched environment ("dev")');
+      expect(message).toContain('it declares "examples"');
+      expect(message).toContain("--watch-env <environment>");
+      expect(
+         simulationStartupRefusal({
+            simulate: true,
+            frozenConfig: false,
+            watchEnvironments: ["dev"],
+            configuredEnvironments: [],
+         }),
+      ).toContain("it declares none");
+   });
+
+   it("starts when one of the watched environments is declared, or the config was unreadable", () => {
+      expect(
+         simulationStartupRefusal({
+            simulate: true,
+            frozenConfig: false,
+            watchEnvironments: ["missing", "dev"],
+            configuredEnvironments: ["dev"],
+         }),
+      ).toBeUndefined();
+      expect(
+         simulationStartupRefusal({
+            simulate: true,
+            frozenConfig: false,
+            watchEnvironments: ["dev"],
+            configuredEnvironments: undefined,
+         }),
+      ).toBeUndefined();
+   });
+
    it("starts a watching, unfrozen server, and never refuses with it off", () => {
       expect(
          simulationStartupRefusal({
@@ -113,6 +153,24 @@ describe("the setting off", () => {
    it("is the default, and refuses nothing", () => {
       expect(simulationActive()).toBe(false);
       expect(() => refuseUnderSimulation("anything")).not.toThrow();
+   });
+
+   it("only logs a watch-mode start that fails", () => {
+      expect(simulationWatchFailure("dev", new Error("gone"))).toBeUndefined();
+   });
+});
+
+describe("a watch-mode start that fails, simulation on", () => {
+   useSettings(SIMULATE);
+
+   it("is a line naming the environment and the cause, for startup to exit with", () => {
+      const line = simulationWatchFailure(
+         "dev",
+         new Error("Environment dev not found"),
+      );
+      expect(line).toContain('environment "dev"');
+      expect(line).toContain("Environment dev not found");
+      expect(line).toContain("--no-materialize-simulate");
    });
 });
 
