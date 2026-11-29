@@ -145,8 +145,8 @@ and adds nothing to the page's markup.
 | `Publisher.embed` | `(selector, options)` | `{ iframe, destroy(), send(type, payload), on(type, fn) }` |
 | `Publisher.context` | property | `{ environment, package }` inferred from the URL, else taken from the injected [page context](#page-context) |
 | `Publisher.setToken` | `(token \| null)` | `undefined`; the token then applies to all later queries on the page |
-| `Publisher.on` | `(type, fn)` | an unsubscribe function; `fn(payload, meta)` handles a message from the host, and what it returns answers a request |
-| `Publisher.emit` | `(type, payload?)` | `true` if the event was posted, `false` if there is no host to hear it |
+| `Publisher.on` | `(type, fn)` | an unsubscribe function; `fn(payload, meta)` handles a message from the host (`app.*` or `givens.set`; any other type throws a `TypeError`), and what it returns answers a request |
+| `Publisher.emit` | `(type, payload?)` | `true` if the event was posted or queued, `false` if the bus is off, no host can bind, or the payload cannot be cloned; `type` must be `app.*`, else a `TypeError` |
 | `Publisher.givens` | property | a copy of the page's givens store |
 | `Publisher.setGivens` | `(givens)` | `undefined`; merges `givens` into the store, notifies `onGivensChange` listeners, emits `givens.changed`. Does nothing when the store would not change |
 | `Publisher.onGivensChange` | `(fn)` | an unsubscribe function; `fn(givens)` runs after a `setGivens` that changes the store |
@@ -157,7 +157,7 @@ and adds nothing to the page's markup.
 | `Publisher.colorSchemeApplied` | `(mode)` | `undefined`; tells the framing page the page has drawn `mode` |
 
 `on`, `emit` and the givens members are the page's side of the [host
-bus](#talking-to-the-host). `on` and `emit` do nothing on a page that nobody
+bus](#talking-to-the-host). `on` handles nothing and `emit` returns `false` on a page that nobody
 embeds; the givens store (`setGivens`, `givens`, `onGivensChange`) works with or
 without a host.
 
@@ -309,9 +309,8 @@ version's assets too, not `latest`'s. The rules:
   current version, never a redirect, so a bookmark keeps following `latest`. An
   `.html` or `.htm` file (or a directory's `index.html`) carries the
   [page context](#page-context) whose `versionId` names that version, which
-  pins the page's queries. The page and every other file are sent with
-  `Cache-Control: no-cache`, revalidated on each load, because `latest` moves. Its
-  relative assets resolve at the short URL, so they come from `latest` as well.
+  pins the page's queries. Its relative assets resolve at the short URL, so they
+  come from `latest` as well.
 - **`?versionId=` on the short URL redirects.** A page opened at
   `…/index.html?versionId=1.2.0` answers `302` to version 1.2.0's URL
   (`no-store`, the rest of the query kept) when the package has that version, so
@@ -319,7 +318,12 @@ version's assets too, not `latest`'s. The rules:
   the package serves `latest`, with no redirect. Assets at the short URL are
   served directly, from `latest` or from the version `?versionId=` names.
 - **`latest` in the path** (`…/versions/latest/public/…`) serves the version
-  `latest` names now, directly and with `no-cache`, whatever `?versionId=` says.
+  `latest` names now, directly, whatever `?versionId=` says.
+- **Every response revalidates.** Each data-app static response, a page or an
+  asset, at the short URL or under a version, is `Cache-Control: private,
+  no-cache` with an `ETag`, and none is `immutable`: a deleted version's id can be
+  published again with other content ([package-versions.md](package-versions.md)),
+  so a copy cached under that id could be stale bytes.
 - **The path wins.** On a versioned URL `?versionId=` is ignored, because a
   proxy that resolves a version appends its own to every request and the path is
   what names it.
@@ -329,8 +333,9 @@ version's assets too, not `latest`'s. The rules:
   slash form.
 
 A page can be opened at a versioned URL directly. The [data-app
-listing](#listing-a-packages-data-apps) of a versioned package links the short
-form with `?versionId=<version>`, so opening it redirects to that version's URL.
+listing](#listing-a-packages-data-apps) of a versioned package links
+`…/versions/<version>/public/<file>` itself, so a page opened from it keeps its
+relative assets inside that version.
 
 Relative links that stay inside `public/` work the same at both URLs. One that
 climbs out of `public/` (`../..` above the package root) lands somewhere else under
@@ -340,8 +345,11 @@ a page's links inside `public/`.
 ### Page context
 
 Every HTML file Publisher serves from `public/` (`.html` and `.htm`, including a
-directory's index) has a JSON block spliced into it, so the runtime reads where
-it is instead of guessing from the URL:
+directory's index) has a JSON block spliced into it when it is loaded as a page,
+so the runtime reads where it is instead of guessing from the URL. The request
+decides: the block is added when its `Sec-Fetch-Dest` header is `document`,
+`iframe` or `frame`, or is absent; for any other destination (a `fetch("./card.html")`
+says `empty`) the file is sent unchanged. Responses carry `Vary: Sec-Fetch-Dest`.
 
 ```html
 <script type="application/json" id="publisher-context">
@@ -371,40 +379,44 @@ the page keeps only the legacy size message.
 
 The block is ASCII only (`<`, `>`, `&`, U+2028/9 and every non-ASCII character
 are written as `\uXXXX`), so no name can close the element, and the page's bytes
-are never decoded: the page's charset does not matter. The block goes right after
-the doctype, so the page stays out of quirks mode; only a byte-order mark,
-whitespace and comments (within the first 64 KiB) may come before the doctype
-for it to be found. A page with no doctype gets the block at its start, past a
-UTF-8 byte-order mark. Before `<html>` or `<head>` is fine: the parser puts the
-element into the head. A UTF-16 page and one over 2 MiB are sent unchanged (the
-runtime still pins the version from the versioned path). An HTML response
-carries a weak `ETag`
+are never decoded: the page's charset does not matter. The block goes after
+the doctype, so the page stays out of quirks mode, then after a leading
+`<html …>` and a leading `<head …>` when the page has them, so their attributes
+survive (a script placed before an authored `<head>` would make the parser open a
+head of its own and drop the authored tag's attributes). Only a byte-order mark,
+whitespace and comments (within the first 64 KiB) may come before them for them
+to be found. A page with no doctype, `<html>` or `<head>`, a fragment included,
+gets the block at its start, past a UTF-8 byte-order mark. A UTF-16 page and one
+over 2 MiB are sent unchanged (the runtime still pins the version from the
+versioned path). An HTML response carries a weak `ETag`
 (a hash of the file's size and modification time, a format version and the
 injected block, so a matching `If-None-Match` is answered `304` after a `stat`,
 without reading the file; replicas copy a package without keeping its
 timestamps, so a request that lands on another replica is just a `200`, and, as
 with `express.static`, a same-size file swapped in with its old modification
-time can get a stale `304` in watch mode), `Cache-Control: no-cache` so every
-load revalidates; a `Range` request gets the whole page, since byte offsets
-into a rewritten body mean nothing. Other files are sent as they are.
+time can get a stale `304` in watch mode) and `Cache-Control: private, no-cache`
+so every load revalidates; a `Range` request gets the whole page, since byte
+offsets into a rewritten body mean nothing. Other files are sent as they are,
+with the same `Cache-Control` and Express's own `ETag`.
 
 **Serving Publisher behind a gateway.** A gateway that exposes Publisher under
 other names or another path can set the context itself. With the
 `trustPageContextHeader` setting on (`PUBLISHER_TRUST_PAGE_CONTEXT_HEADER=true`
 or `--trust-page-context-header`; default off), the request header
-`x-publisher-page-context`, a JSON object with any of `environment`, `package`,
-`apiBase` and `hostOrigins`, overrides those fields in the injected block.
+`x-publisher-page-context`, a JSON object with any of `environment`, `package`
+and `apiBase`, overrides those fields in the injected block. It cannot override
+`hostOrigins`: those come from `frameAncestors` alone, so one setting decides
+both the CSP and who the bus talks to.
 Each value is validated: names are non-empty strings of at most 256 characters
-without control characters, `apiBase` is a path starting with a single `/`
-(no scheme, `//`, backslash or control character), and `hostOrigins` is a short
-list of sources that pass the same rule as `frameAncestors`. One bad field makes
+without control characters, and `apiBase` is a path starting with a single `/`
+(no scheme, `//`, backslash or control character). One bad field makes
 the whole header invalid: it is ignored and a warning is logged. Every HTML
 response served with the setting on carries `Vary: x-publisher-page-context`,
 so a shared cache keeps the variants apart.
 
 **The gateway must strip `x-publisher-page-context` from client requests**
 before adding its own. With the setting on, whoever can set the header chooses
-the names, API base and embedding hosts of the page they are sent, which is a
+the names and API base of the page they are sent, which is a
 gateway's decision and not a client's. Leave the setting off unless a trusted
 tier sits in front of Publisher; with it off the header is never read.
 
@@ -419,8 +431,8 @@ the internal ones. The block still supplies `versionId`, `apiBase` and
 `hostOrigins`, and its names are used when the URL matches neither shape.
 
 A page with no block at all (one over 2 MiB or in UTF-16, which the server sends
-unchanged, a copy cached before the server injected it, or one served through
-something that rewrites it away) uses the URL alone. Served from
+unchanged, one fetched by script, a copy cached before the server injected it, or
+one served through something that rewrites it away) uses the URL alone. Served from
 `/versions/<v>/public/`, it still pins `<v>` for every query to its own package
 and never live-reloads (`latest` and `live` there name no version, so they pin
 nothing and live reload stays on). Under either shape `query` and `queryFull` use the names
@@ -436,27 +448,36 @@ By default the runtime sends the browser's cookies with every request
 to a logged-in user authenticates as that user with no extra code.
 
 To authenticate with a bearer token instead, a host hands the page one over the
-[bus](#talking-to-the-host): `Publisher.embed(..., { getToken })` sends
-`auth.token` once the page is ready and again whenever the page asks. When a
-query gets a `401` and the page holds a nonce (it was embedded with one), the
-runtime waits up to 5 seconds for the host to bind, then sends the request
-`auth.token.request`. A host with `getToken` answers it with `{ token }`; a host
-with none answers `unhandled`, and the query fails with its `401` at once rather
-than after a wait. The runtime also accepts an `auth.token` event as the answer,
-waits at most 10 seconds for either, and retries the query once; several
-queries that fail together share one request, and a retry is never retried. A
-page with no nonce, so no host to ask (cookie auth, nothing embedding it),
-fails at once. A page with a nonce whose host never binds waits those 5 seconds
-on each `401` before failing.
+[bus](#talking-to-the-host): `Publisher.embed(..., { getToken })` puts it in the
+reply that binds the page, and gives it again when the page asks. The host never
+pushes a token: a token reaches the page only in that bind reply and in the
+reply to the page's `auth.token.request`, and an identity switch reloads the
+frame. A query waits for the bind first, so the first request already carries the
+token. When a query gets a `401`:
+
+- while the page's proof is outstanding, it waits for the host's reply, and
+  retries at once if that reply brought a new token;
+- if the page already holds a newer token than the request carried, it retries at
+  once;
+- otherwise it sends the request `auth.token.request`, waits up to 10 seconds
+  for the host's `{ token }`, and retries once.
+
+A host with no `getToken` answers `unhandled`, and the query fails with its
+`401` at once. Several queries that fail together share one request, and a retry
+is never retried. A long-lived page therefore pays one `401` and one token
+request each time its token expires; size token lifetimes for that. A page with
+no nonce, so no host to ask (cookie auth, nothing embedding it), fails at once. A
+page whose host never binds waits 5 seconds from the runtime's start for the
+first query, then runs without the host.
 `Publisher.setToken(token)` still works for a page that has a token from
 elsewhere; pass `null` to clear it and fall back to cookies.
 
 The older route, the `token` option of `Publisher.embed`, appends the token to
 the iframe URL as `embed_token` for the page to read and hand to `setToken`. It
-is **deprecated**: a token in a URL lands in browser history, `Referer` headers
-and server logs, where one delivered over the bus does not. It keeps working.
-Either way the token is held in the page's JavaScript, so any script the page
-loads can read it (see [Security model](#security-model)).
+is **deprecated** and is removed at 1.0.0: a token in a URL lands in browser
+history, `Referer` headers and server logs, where one delivered over the bus
+does not. Either way the token is held in the page's JavaScript, so any script
+the page loads can read it (see [Security model](#security-model)).
 
 What the Publisher server enforces on these routes is the package's own model
 governance: filter and runtime-parameter (given) rules, `private:` fields, and
@@ -492,8 +513,8 @@ Options:
 | Option | Type | Effect |
 |---|---|---|
 | `src` | string (required) | URL of the page to embed |
-| `getToken` | `() => string \| Promise<string>` | The page's bearer token, sent over the bus after the page is ready and again when it asks. Preferred over `token` |
-| `token` | string | **Deprecated.** Appended to `src` as an `embed_token` query parameter for the embedded page to read |
+| `getToken` | `() => string \| Promise<string>` | The page's bearer token, sent in the bind reply and again when the page asks. Called each time a token is needed, so it may mint a fresh one. Preferred over `token` |
+| `token` | string | **Deprecated, removed at 1.0.0.** Appended to `src` as an `embed_token` query parameter for the embedded page to read |
 | `height` | number or string | Fixed height (`number` is treated as pixels). Omit it to auto-size. |
 | `allow` | string | Value for the iframe's `allow` attribute (permissions policy). Defaults to `clipboard-write; fullscreen`; pass `""` for none |
 | `sandbox` | string | Value for the iframe's `sandbox` attribute. It replaces the whole default below, so keep `allow-scripts` (without it the frame is blank) and `allow-same-origin` (without it cookie auth fails). Pass `allow-scripts allow-same-origin allow-forms` to turn off downloads and new tabs. Do not add `allow-popups-to-escape-sandbox` or `allow-top-navigation`: either lets the page, or a tab it opens, redirect the host page |
@@ -543,78 +564,124 @@ the runtime speaks for you. A page that nobody embeds never sends anything.
 **Envelope.** Every message, in both directions, is
 
 ```json
-{ "protocol": "publisher", "v": 1, "type": "givens.set", "id": "h1", "payload": { } }
+{ "protocol": "publisher", "v": 1, "type": "givens.set", "id": "h1", "payload": { "givens": { "region": "EMEA" } } }
 ```
-
-A message from the page also carries `"nonce": "…"`, the one it read from its URL
-([below](#talking-to-the-host)); a message from the host never does.
 
 An `id` makes it a request. The answer repeats the `type` and `id` and adds
 `"reply": true` with either a `payload` or `"error": { "code", "message" }`. A
 request nobody handles is answered with error code `unhandled` (a handler that
-throws gives `handler_error`); an event nobody handles is dropped. A message
-with another `protocol`, a `v` other than `1`, or a missing `type` is ignored.
+throws gives `handler_error`); an event nobody handles is dropped. Readers are
+tolerant: an unknown event is ignored, an unknown request gets `unhandled`,
+unknown fields are ignored, and an error code a reader does not know counts as a
+generic failure. A message with another `protocol`, a `v` other than `1`, or a
+missing `type` is ignored.
 
-**Handshake.** The host sends `hello` (a request). The page checks that the
-message came from `window.parent` at one of its `hostOrigins`, binds to that
-origin, and replies with `{ handles, runtime }`, the event types it handles and
-the runtime's revision. From then on it posts only to that origin, never to
-`*`, and ignores any other. The page answers a `hello` whenever one arrives, and
-when its script runs it offers a `ready` event (same payload) to each *exact*
-origin in `hostOrigins`; a post with the wrong target origin is silently
-dropped, so this reaches only the right one. The host says `hello` once when it
-attaches to a frame that has a `src` and once on every `load` of the frame, and
-answers a page's `ready` with one; nothing retries. So **load the runtime with a
-script tag** in the page's HTML, not injected after the frame's `load` event, or
-the page will have missed the host's `hello` and have only its own `ready` to
-start the handshake. `send` waits for the page's reply and rejects after
-5 seconds, which is also what an older runtime that never replies looks like.
+**Handshake.** Two channels carry the bus. Window messages, always posted to one
+exact origin and never to `*`, carry only the handshake. Everything after it
+travels on a `MessagePort`.
+
+1. **Offer.** When its script runs, the page posts `offer` (no payload) to each
+   origin that may host it: every exact origin in `hostOrigins`, and its parent's
+   origin when that matches a pattern in `hostOrigins` (read from
+   `location.ancestorOrigins`, else from the referrer), which is how a wildcard
+   host such as `https://*.example.com` hears it. A post with the wrong target
+   origin is silently dropped, so offering to each candidate reaches only the
+   right one. A page with no nonce neither offers nor accepts a hello.
+2. **Hello.** The host answers every offer, and every `load` of its iframe, with
+   `hello` (no payload), transferring exactly one fresh port; it also says hello
+   when it is created. The page takes a `hello` only from `window.parent` at one of
+   its `hostOrigins`, and uses the first port if it is sent more than one. The
+   latest `hello` is the port it sends on, and it keeps handling every port it was
+   given.
+3. **Proof.** On the port the page sends the request `hello` with `{ nonce, doc,
+   handles }`: the nonce from its URL (below), a `doc` id it makes once per
+   document, and the event types it handles. It goes out at `DOMContentLoaded` or
+   at the page's first query, whichever comes first, so a deferred script has
+   registered its handlers before the host reads `handles`.
+4. **Bind.** The host's reply to the proof is the bind, `{ token?, givens? }`, sent
+   once per document: `token` when the host has one, and `givens` (the host's held
+   givens) when they are non-empty and `handles` includes `givens.set`. The same
+   document proving again is answered with an empty reply. **A host sends nothing
+   on a port until the nonce checks out**, so a document that navigated into the
+   frame, and never saw the nonce, gets nothing.
+
+On the bind the page dispatches the host's givens through its `givens.set`
+handlers, so they win over defaults the page set at startup, then takes the
+token. A page whose bind reply carried no givens and whose store is not empty
+sends `givens.changed` with its store, which is how a host learns the givens a
+page starts with.
+
+**The page sends only on a port the host has answered.** Events it sends before
+then (`Publisher.emit`, `givens.changed`, `handles.changed`) queue and are
+delivered in order once the host answers. If no host binds within the 5 second
+bind wait, the queue is dropped. `Publisher.emit` returns `true` when the event
+was posted or queued, and `false` when the bus is off, no host can bind, or the
+payload cannot be cloned.
+
+**Queries wait for the bind**, up to 5 seconds from the runtime's start, so the
+host's token and givens ride the first request and the first render has the
+host's state. There is no wait on a page with no nonce, with the bus off, or whose
+parent's origin is known and matches no `hostOrigins` pattern. If no host binds,
+the query goes ahead without one.
 
 **A reload keeps the givens.** A reloaded page starts with an empty givens
 store. The host remembers the givens it last sent with `givens.set` (merged in
 order, a `null` removing a key) or last received in `givens.changed`, whichever
-is newer, and sends them back with `givens.set` each time the page binds after
-the first. `Publisher.embed` and `createDataAppBridge` both do this.
+is newer, and gives them to each new document: in the bind reply when the page
+already handles `givens.set`, and otherwise with a `givens.set` once it first
+does. `Publisher.embed` and `createDataAppBridge` both do this.
 
 **The nonce.** The host puts a random `#publisher-nonce=<n>` in the iframe's
 URL fragment (a fragment, so it never reaches a log or a `Referer`; `embed` does it
-for you; with `createDataAppBridge` you load the frame from `srcWithNonce(src)`). The page reads it once at load, removes it
-from its own URL with `history.replaceState` (any other fragment content, such as a hash router's route, is left exactly as it was), keeps it in memory, and echoes
-it as `nonce` in every message it sends. Before the runtime's own live-reload `location.reload()` it puts the nonce back in the URL, so the reloaded page can
-prove itself again; a reload the runtime did not start (the browser's own, from inside the frame) loses it, so reload a frame by setting its `src` again. The host drops any message without the
-right one, along with any whose `source` is not the iframe's window or whose
-origin is not the page's. **The host never sends the nonce**, so a document that
-navigates into the frame after the page loaded cannot learn it by listening and
-cannot speak for the page.
+for you; with `createDataAppBridge` you load the frame from
+`withDataAppNonce(src, nonce)`). The page reads it once at load, removes it
+from its own URL with `history.replaceState` (any other fragment content, such as a hash router's route, is left exactly as it was), keeps it in memory, and
+sends it once, in the proof. Before the runtime's own live-reload `location.reload()` it puts the nonce back in the URL, so the reloaded page can
+prove itself again; a reload the runtime did not start (the browser's own, from inside the frame) loses it, so reload a frame by setting its `src` again. **The host never sends the nonce**, and once the proof
+checks out the port is the capability: only the document that took the port can
+read it, so a token or a reply goes nowhere if that document has navigated away.
+
+**Names.** Everything outside `app.*` belongs to Publisher, and a host and its
+pages agree on their own types under `app.*` (there is no vendor prefix). A local
+call that names anything else throws a `TypeError`:
+
+| Call | Takes |
+|---|---|
+| `Publisher.on` | `app.*`, `givens.set` |
+| `Publisher.emit` | `app.*` |
+| host `on` | `app.*`, `query.ran`, `givens.changed`, `version.unavailable`, `handles.changed` |
+| host `send` | `app.*`, `givens.set` |
 
 **Events and requests.**
 
 | Type | Direction | Payload | Notes |
 |---|---|---|---|
-| `hello` | host → page | none | Request; the reply is `{ handles: string[], runtime: string }` |
-| `ready` | page → host | `{ handles, runtime }` | Sent unsolicited, and again whenever the set of handlers changes (once per task however many change) |
-| `auth.token` | host → page | `{ token: string }` | Built in; the page uses it as its bearer token. Reply `{ applied: true }` |
-| `auth.token.request` | page → host | none | Request: a query got `401`. A host with `getToken` replies `{ token }`; one without replies `unhandled`, which fails the query at once. The runtime waits up to 10 seconds, and also accepts an `auth.token` event |
-| `givens.set` | host → page | `{ givens: { name: value } }` | Merges into the givens store and notifies `onGivensChange` listeners; a `null` value removes that key. Reply `{ applied: true, givens }` (the whole store). Until the page has called `onGivensChange` it is answered `unhandled` and applies nothing |
-| `givens.changed` | page → host | `{ givens }` | The whole store, after a `setGivens` that changes the store |
-| `query.ran` | page → host | `{ model, sourceName?, queryName?, query?, givens, versionId, rowCount, ms }` | After every successful query. `query` is the first 2000 characters of the Malloy text; `rowCount` is `null` when the result shape is unknown; `versionId` is `null` when unpinned |
+| `offer` | page → host | none | Window message; the page's offer of a handshake |
+| `hello` | host → page | none | Window message carrying one port |
+| `hello` | page → host | `{ nonce, doc, handles }` | Request on the port; the reply is the bind `{ token?, givens? }` |
+| `handles.changed` | page → host | `{ handles }` | The set of types the page handles changed (once per task however many change) |
+| `givens.set` | host → page | `{ givens: { name: value } }` | Merges into the givens store and notifies `onGivensChange` listeners; a `null` value removes that key. Reply `{ applied: true, givens }` (the whole store). Until the page has called `onGivensChange` (or registered its own `givens.set` handler) it is answered `unhandled` and applies nothing |
+| `givens.changed` | page → host | `{ givens }` | The whole store, after a `setGivens` that changes the store, and after a bind with no givens when the store is not empty |
+| `query.ran` | page → host | `{ environment, package, modelPath, sourceName?, queryName?, query?, givens, versionId, rowCount, elapsedMs }` | After every successful query. `query` is the first 2000 characters of the Malloy text; `rowCount` is `null` when the result shape is unknown; `versionId` is `null` when unpinned |
 | `version.unavailable` | page → host | `{ versionId, reason }` | Once, when a query at the page's own version answers `VERSION_NOT_FOUND` or `VERSION_ARCHIVED`. The query still rejects as usual |
+| `auth.token.request` | page → host | none | Request: a query got `401`. A host with `getToken` replies `{ token }`; one without replies `unhandled`, which fails the query at once. The runtime waits up to 10 seconds |
+| `app.*` | either | yours | Custom types a host and its pages agree on |
 
-Any other `type` is open: a page and its host may agree on their own.
+**`query.ran` sends the text of every query the page runs, and the givens they
+ran with, to the host.** That is the point (a host can show or log what the
+viewer is looking at), and it is why the host must be one the deployment trusts:
+a host that `frameAncestors` allows receives them with no further check or
+per-query consent, and `hostOrigins` is the list of who that is.
 
-**`query.ran` sends the text of the page's queries, and the givens they ran
-with, to the bound host.** That is the point (a host can show or log what the
-viewer is looking at), and it is why the host must be one the deployment
-trusts: `hostOrigins` is the list of who that is.
-
-**Capabilities are the handlers a page registers.** `ready.handles` lists the
-types the page has a handler for, so a host, or an agent acting through it,
-offers only what the page will act on. A page adds one with
-`Publisher.on(type, fn)`: `fn(payload, meta)` may return a value (or a promise),
-which becomes the reply to a request. The built-in `givens.set` handler is
-advertised only once the page has called `Publisher.onGivensChange`, so a host
-is never offered a filter command the page would ignore. This is how a host
-drives a page's filters:
+**Capabilities are the handlers a page registers.** The proof's `handles` and
+each `handles.changed` list the types the page has a handler for, so a host, or
+an agent acting through it, offers only what the page will act on. A page adds
+one with `Publisher.on(type, fn)`: `fn(payload, meta)` may return a value (or a
+promise), which becomes the reply to a request. The built-in `givens.set`
+handler is advertised only once the page has called `Publisher.onGivensChange`,
+so a host is never offered a filter command the page would ignore; a page that
+registers its own `Publisher.on("givens.set", fn)` replaces it, and then updates
+the store itself with `setGivens`. This is how a host drives a page's filters:
 
 ```js
 // in the page: apply filters, whether the viewer clicked or the host asked
@@ -624,7 +691,7 @@ filterSelect.onchange = () => Publisher.setGivens({ region: filterSelect.value }
 // in the host
 const app = Publisher.embed("#dashboard", { src, getToken });
 await app.send("givens.set", { givens: { region: "EMEA" } });
-app.on("query.ran", (ran) => console.log(ran.model, ran.rowCount, ran.ms));
+app.on("query.ran", (ran) => console.log(ran.modelPath, ran.rowCount, ran.elapsedMs));
 ```
 
 `setGivens({ region: null })` removes the key `region` from the store (a `null` value
@@ -633,27 +700,32 @@ dropped and removes nothing.
 
 `embed`'s `on(type, fn)` handles the page's events and requests and returns an
 unsubscribe; `send(type, payload)` resolves with the reply's payload and rejects
-with an `Error` (carrying `.code`) for an error reply or a timeout. A `send` made
-before the frame's first `load` is queued and posts once the page has answered
-`hello`.
+with an `Error` (carrying `.code`) for an error reply or a timeout, and rejects
+if the payload cannot be cloned. A `send` made before the page has proved itself
+is queued and posts once it has.
 
 **React hosts.** `createDataAppBridge` in `@malloy-publisher/sdk` is the same
 host side for an `<iframe>` you render yourself:
 `createDataAppBridge(iframe, { src, getToken, nonce? })` (`origin` may replace
-`src`) returns `{ nonce, srcWithNonce(src), send, on, ready, handles(),
+`src`; a blank one is refused) returns `{ nonce, send, on, ready, handles(),
 destroy() }`. The page proves the nonce that is in the URL it loaded, so make the
 nonce first (`createDataAppNonce()`), build the iframe's `src` with
 `withDataAppNonce(src, nonce)`, and pass the same `nonce` to the bridge; see
 [embedded-data-apps.md](embedded-data-apps.md#hosting-an-html-data-app-from-react)
-for the effect. A bridge created after the iframe already has its `src` greets the
-frame at once, since no `load` is coming. It also exports the types of the envelope and of each event
-payload above (`PublisherEnvelope`, `PublisherPayloads`, `PublisherQueryRan`).
-It and `Publisher.embed` implement one protocol and are tested against one
-shared fixture of envelopes.
+for the effect. A bridge says hello when it is created, which covers an iframe
+that has already loaded, and again on each offer and `load`;
+`Publisher.embed` makes its own iframe, so it says hello on load and on the page's
+offer. Use one bridge per iframe at a time: destroy the old one first, and pass
+the same `nonce` on a remount. `getToken` is called again each time a token is
+needed, so a React host reads it through a ref. The SDK also exports the types of
+the envelope and of each event payload above (`PublisherEnvelope`,
+`PublisherPayloads`, `PublisherQueryRan`). It and `Publisher.embed` implement one
+protocol and are tested against one shared fixture of messages.
 
-**Resize is separate.** The size message (`{ type: "publisher:resize", height }`)
-predates the bus, is not an envelope, and works with or without it, including
-when `hostOrigins` is empty. Once a host has said `hello`, the page posts it to
+**Resize and color scheme are separate.** The size message (`{ type:
+"publisher:resize", height }`) and the `publisher:color-scheme*` messages are plain
+window messages, not envelopes, and work with or without the bus, including when
+`hostOrigins` is empty. Once a host has said `hello`, the page posts its resize to
 that host's origin rather than to `*`.
 
 ## Live reload
@@ -728,8 +800,7 @@ the page's `<title>` tag, falling back to `path`. An entry also carries
 `fit: "viewport"` when the page opts into filling the viewer with
 `<meta name="publisher:fit" content="viewport">` (see
 [Full-screen apps in the data app viewer](#full-screen-apps-in-the-data-app-viewer)), and
-omits the field otherwise. `resource` is the short form, with `?versionId=<version>` for a package with versions; opening it
-redirects to that version's own URL (see [URLs and versions](#urls-and-versions)). The listing covers `.html` and `.htm` files up to
+omits the field otherwise. `resource` is `…/versions/<version>/public/<file>` for a package with versions, and the short form for one without (see [URLs and versions](#urls-and-versions)). The listing covers `.html` and `.htm` files up to
 three directories deep and is empty for a package with no `public/` directory.
 
 ## The package manifest
@@ -764,18 +835,20 @@ the manifest field reference is [packages.md](packages.md).
   authorize annotations). The static, data-apps, and events routes do not add
   their own auth, so do not place anything sensitive under `public/`.
 - **The host bus is fail-closed and bound to one origin.** It is off unless
-  `frameAncestors` names a usable origin. A page accepts messages only from
-  `window.parent` at an allowed origin, binds to the first host that says
-  `hello`, and posts only to that origin, never `*`. The host accepts messages
-  only from the iframe it made, at the page's origin, carrying the page's nonce,
-  which the host itself never sends. The check is on origin, not on who is
-  trusted: anything on an allowed origin that can frame the page can drive its
-  filters and read what its `query.ran` events carry, so list only origins you
-  would give the viewer's data to.
+  `frameAncestors` names a usable origin. A page takes a `hello` only from
+  `window.parent` at an allowed origin, carrying exactly one port, and posts the
+  handshake only to such an origin, never `*`. The host accepts a proof only from
+  a port it transferred to the iframe it made, at the page's origin, carrying the
+  page's nonce, which the host itself never sends. The check is on origin, not on
+  who is trusted: anything on an allowed origin that can frame the page can drive
+  its filters, and **it receives the text and givens of every query the page
+  runs** in `query.ran`, so list only origins you would give the viewer's data to.
 - **A token on the bus is still visible to the page's scripts.** Moving it out
   of the URL keeps it from history, `Referer` and logs, but the runtime holds it
-  in JavaScript and every script the page loads can read it. Keep tokens
-  short-lived and scoped to the embed, and load only first-party code.
+  in JavaScript and every script the page loads can read it. The host never
+  pushes a token, so a page holds the one from its bind reply or its last
+  `auth.token.request`; keep tokens short-lived and scoped to the embed, and load
+  only first-party code.
 - **Every host post names an exact origin.** The host never posts to `*`, so the
   bus does not work with a frame whose origin is opaque (sandboxed without
   `allow-same-origin`): its origin cannot be named, and a stock Publisher rejects
@@ -783,21 +856,17 @@ the manifest field reference is [packages.md](packages.md).
   `allow-scripts allow-same-origin allow-forms`. Containing a page's own
   JavaScript from the rest of its origin is the per-package-origin design in
   [security-posture.md](security-posture.md#known-gaps), not an option of the bus.
-- **A reload can still race a token.** Before posting a token, or a reply to a
-  page's request, the host checks that the frame has not loaded again since the
-  work began, after every `await`, and the nonce means a document without it
-  cannot ask. But `load` fires only after a navigated document has finished
-  loading, so a token that resolves while the frame is navigating, before that
-  `load`, can still reach the new document if it is at the same origin. The nonce
-  protects the *page's* messages to the host, not the host's posts to the
-  frame. Per-package origins (so a navigated document cannot be at the page's
-  origin) close the window, as would posting through a `MessageChannel` port the
-  page proves the nonce to, which is a possible follow-up. Until then keep tokens
-  short-lived and scoped to the embed.
+- **A navigated document gets nothing.** The host sends nothing on a port until
+  the nonce checks out, and only the document that took the port can read it, so a
+  document that navigates into the frame after the page loaded has no port to
+  read, however soon it arrives and wherever it is served from. It cannot prove
+  the nonce either: the host never sends it. A token or reply posted to a port whose document is gone goes
+  nowhere. Per-package origins would still keep such a document from reading the
+  page's cookies and storage, which the bus does not address.
 - **`x-publisher-page-context` is a trust boundary.** With
-  `trustPageContextHeader` on, the header decides a page's names, API base and
-  embedding hosts. Turn it on only behind a gateway that strips it from client
-  requests.
+  `trustPageContextHeader` on, the header decides a page's names and API base. It
+  cannot change the embedding hosts, which come from `frameAncestors`. Turn it on
+  only behind a gateway that strips it from client requests.
 
 ## Reference
 

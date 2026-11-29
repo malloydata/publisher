@@ -7910,9 +7910,13 @@ components:
         resource:
           type: string
           description:
-            Canonical URL to the served data app. Root-relative and does
-            NOT carry the /api/v0 prefix, because a data app is a static asset
-            served off the server root rather than an API resource.
+            URL of the served data app. Root-relative and does NOT carry the
+            /api/v0 prefix, because a data app is a static asset served off the
+            server root rather than an API resource. For a package with
+            published versions it is the versioned path,
+            `/environments/{environmentName}/packages/{packageName}/versions/{versionId}/public/{path}`,
+            so the page's relative files stay inside that version; for one
+            without, the short form.
         packageName:
           type: string
           description: Name of the package containing this data app
@@ -7923,15 +7927,15 @@ components:
           readOnly: true
           description: >-
             The published version this data app was listed from. Absent for a
-            package that has no published versions. A link that must keep opening
-            this version after `latest` moves carries it as `?versionId=`, as
-            `resource` does. The static route serving the page reads it only
-            when it names a version the package has: otherwise (a package with
-            no versions, or a `versionId` that is no version of this package)
-            it serves the files of `latest`, so a router that forwards a page's
+            package that has no published versions. `resource` names it in its
+            path, so a link keeps opening this version after `latest` moves, and
+            the files the page loads by relative URL come from it too. The short
+            URL reads a `?versionId=` only when it names a version the package
+            has, and redirects to that version's path; otherwise (a package with
+            no versions, or a `versionId` that is no version of this package) it
+            serves the files of `latest`, so a router that forwards a page's
             query string unchanged keeps working. The page's queries, through
-            the data-app runtime, follow the same rule. Files the page loads by
-            relative URL carry no `?versionId=`, so they come from `latest`.
+            the data-app runtime, follow the version the page was served from.
         path:
           type: string
           description: Relative path to the HTML file within its package directory

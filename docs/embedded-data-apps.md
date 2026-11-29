@@ -35,7 +35,9 @@ through `Publisher.embed`) uses `createDataAppBridge` from the SDK, the host sid
 
 The page proves the nonce that is in the URL it loaded, so the nonce has to exist before the
 iframe's `src` does, and the bridge has to be given that same nonce. In React, make it once per
-mount, put it in `src`, and create the bridge in an effect once the element is there:
+mount, put it in `src`, and create the bridge in an effect once the element is there. Read
+`getToken` through a ref: the bridge calls it again each time a token is needed, so the effect
+should not depend on it, and a new function must not rebuild the bridge:
 
 ```tsx
 import {
@@ -48,6 +50,11 @@ import {
 function DataApp({ src, mintToken }: { src: string; mintToken: () => Promise<string> }) {
    const iframeRef = useRef<HTMLIFrameElement>(null);
    const [bridge, setBridge] = useState<DataAppBridge>();
+   // The bridge calls getToken each time a token is needed; the ref keeps the effect from re-running when mintToken changes.
+   const tokenRef = useRef(mintToken);
+   useEffect(() => {
+      tokenRef.current = mintToken;
+   }, [mintToken]);
    // One nonce per mounted frame. A new src gets a new frame (the key below), so a new nonce.
    const nonce = useMemo(() => createDataAppNonce(), [src]);
    const frameSrc = useMemo(() => withDataAppNonce(src, nonce), [src, nonce]);
@@ -56,11 +63,11 @@ function DataApp({ src, mintToken }: { src: string; mintToken: () => Promise<str
       const b = createDataAppBridge(iframeRef.current!, {
          src,
          nonce, // the one frameSrc carries; a fresh random nonce would never match the page
-         getToken: mintToken,
+         getToken: () => tokenRef.current(),
       });
       setBridge(b);
       return () => b.destroy();
-   }, [src, nonce, mintToken]);
+   }, [src, nonce]);
 
    return (
       <iframe
@@ -72,22 +79,30 @@ function DataApp({ src, mintToken }: { src: string; mintToken: () => Promise<str
    );
 }
 // elsewhere: await bridge.send("givens.set", { givens: { region: "EMEA" } });
-//            const off = bridge.on("query.ran", (ran) => log(ran.model, ran.rowCount));
+//            const off = bridge.on("query.ran", (ran) => log(ran.modelPath, ran.rowCount));
 ```
 
 Options are `src` (or `origin`; it must have an http(s) origin, since every post names that exact
-origin), `getToken` (the bearer token: pushed once the page is ready and returned in the reply to
-the page's `auth.token.request`, in place of an `embed_token` in the URL; without it that request
-is answered `unhandled` and the page's 401 fails at once) and `nonce`. The bridge accepts only
-messages that carry the nonce, from that iframe's window, at that origin. Pass `nonce` whenever
-the bridge is created again for an iframe that has already loaded (an effect that re-runs on a
-changed `mintToken`): the page reads its nonce once at load, so a bridge with a new random one
-could never match it. A bridge created after the iframe has its `src` greets the frame at once,
-because no `load` event is coming. It returns `{ nonce, srcWithNonce, send, on, ready, handles,
-destroy }` (`srcWithNonce(src)` is `withDataAppNonce(src, nonce)`) and the SDK exports the
-envelope and payload types (`PublisherEnvelope`, `PublisherPayloads`, `PublisherQueryRan`). Call
-`destroy()` when the iframe unmounts. A `send` made before the frame's first `load` is queued and
-posts once the page has answered.
+origin, and a blank one is refused), `getToken` and `nonce`.
+
+`getToken` returns the page's bearer token, or a promise of it. It goes to the page in the reply
+that binds it and in the reply to the page's `auth.token.request`, in place of an `embed_token` in
+the URL; without it that request is answered `unhandled` and the page's 401 fails at once. **The
+host never pushes a fresh token**, so a long-lived page pays one 401 plus one token request each
+time its token expires. Size token lifetimes for that.
+
+The bridge answers only a port it transferred to that iframe, and a proof that carries the nonce.
+Pass `nonce` whenever the bridge is created again for an iframe that has already loaded: the page
+reads its nonce once at load, so a bridge with a new random one could never match it. Keep one
+bridge per iframe at a time, and `destroy()` the old one before creating the next. A bridge says
+hello when it is created, which covers an iframe that has already loaded, and again on each offer
+from the page and each `load`. It returns `{ nonce, send, on, ready, handles, destroy }` and the SDK
+exports `withDataAppNonce(src, nonce)` and the envelope and payload types (`PublisherEnvelope`,
+`PublisherPayloads`, `PublisherQueryRan`). A host `on` takes `app.*`, `query.ran`,
+`givens.changed`, `version.unavailable` and `handles.changed`, and `send` takes `app.*` and
+`givens.set`; any other type throws a `TypeError`. `query.ran` carries each query's text and givens
+to the host. Call `destroy()` when the iframe unmounts. A `send` made before the page has proved
+itself is queued and posts once it has.
 
 ## Advanced reference: `examples/data-app`
 
