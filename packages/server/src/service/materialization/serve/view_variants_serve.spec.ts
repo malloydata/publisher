@@ -11,7 +11,7 @@ import {
    pinnedOf,
    storedViewBinding,
 } from "../../../test_helpers/persisted_result_fixture";
-import { gateSwitches } from "../../../config";
+import { DEPLOYED_GATE_SWITCHES } from "../domain/gate_policy";
 import { LegDecline } from "../domain/leg_decline";
 import { makeLegs } from "./leg";
 import { ReadAdmission } from "./read_admission";
@@ -281,7 +281,7 @@ describe("PersistedViewServe (database)", () => {
       });
       // The path report does not carry it.
       expect(answer.viewTable).not.toHaveProperty("asOfBuild");
-      const admission = new ReadAdmission(query, gateSwitches());
+      const admission = new ReadAdmission(query, DEPLOYED_GATE_SWITCHES);
       // Past an entry-point gate: an access decision, declined.
       expect((await admission.decide("view", answer, true)).verdict).toEqual({
          admit: false,

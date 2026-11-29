@@ -827,19 +827,8 @@ export function liveCompare(live: Collation | undefined): ContractCompare {
 
 /**
  * The weakest `compare` over the string columns of the stored tables a
- * build read; `none` when any of them has no contract. A table with no
- * string column reads `exact`.
- */
-export function weakestStringCompare(
-   upstreams: readonly (ColumnContract | undefined)[],
-): ContractCompare {
-   return weakestStringVerdict(
-      upstreams.map((contract) => ({ contract, sourceEntityId: "" })),
-   ).compare;
-}
-
-/**
- * {@link weakestStringCompare}, with how it was obtained: a `none` is
+ * build read (`none` when any of them has no contract; a table with no
+ * string column reads `exact`), with how it was obtained: a `none` is
  * `unread` when every `none` it takes is one a rebuild of its table may
  * read otherwise ({@link stringVerdictUnread}, or a table with no contract,
  * which its next build rebuilds), naming those tables and the ones their

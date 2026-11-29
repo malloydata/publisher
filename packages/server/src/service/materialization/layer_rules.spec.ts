@@ -1077,6 +1077,9 @@ describe("the domain model's ratchets", () => {
          "RoutedExtra",
          "routedAnswer",
          "explainDecline",
+         "gateSwitches",
+         "planSwitches",
+         "PERSIST_LEG",
       ];
       const files = walk(SRC_DIR).filter((f) => !isSpec(f));
       const code = files.map((f) => codeLines(f).join("\n"));

@@ -44,7 +44,7 @@ import {
 import { replaceOwnViewStatements } from "./run/leftover_name_views";
 import { relationProbeSupported } from "./run/warehouse_sql";
 import { ownedElsewhere } from "./run/table_ownership";
-import { v1StoredColumnsOf } from "./serve/bind";
+import { persistStoredColumnsOf } from "./serve/bind";
 import { bigIntegerReadOf, liveKeepsBigIntegers } from "./stored_column_types";
 
 const DIALECTS = [
@@ -281,7 +281,8 @@ const NESTED_FIELDS = [
 ];
 
 function v1KeepsNest(dialect: string): boolean {
-   const columns = v1StoredColumnsOf({ dialect, fields: NESTED_FIELDS }) ?? [];
+   const columns =
+      persistStoredColumnsOf({ dialect, fields: NESTED_FIELDS }) ?? [];
    return columns.some((c) => c.name === "tags");
 }
 

@@ -19,6 +19,7 @@ import {
    AccessDeniedError,
    BadRequestError,
    CompileRefusedError,
+   DatabaseBusyError,
    ModelCompilationError,
    NotQueryableError,
    PackageManifestError,
@@ -1473,11 +1474,13 @@ async function loadPackageInWorker(ctx: CompileContext) {
    } catch (error) {
       // Same split as Package.loadViaWorker: compile errors and an
       // unusable publisher.json keep their 4xx mapping, and only an
-      // infrastructure failure reads as a worker outage.
+      // infrastructure failure reads as a worker outage. A busy database
+      // keeps its own 503 kind, which names the connection.
       if (
          error instanceof MalloyError ||
          error instanceof ModelCompilationError ||
-         error instanceof PackageManifestError
+         error instanceof PackageManifestError ||
+         error instanceof DatabaseBusyError
       ) {
          throw error;
       }
