@@ -53,13 +53,13 @@
     "sourceID": "west_spend",
     "class": "unexpected",
     "digest": "942e242e7c5f0e5ee817fdffaa4d7239c1af29a038cea45c21289d6556759a52",
-    "detail": "Reviewed: persist-not-built reworded on main after v0.18.6 to name the fix; the refusal and its reason are unchanged. finding on the base only: [persist-not-built] #@ persist source \"west_spend\" is not built, so it is answered live: it is built over its upstreams' tables in its st..."
+    "detail": "Accepted by Kyle (2026-11-28). Reviewed: persist-not-built reworded on main after v0.18.6 to name the fix; the refusal and its reason are unchanged. finding on the base only: [persist-not-built] #@ persist source \"west_spend\" is not built, so it is answered live: it is built over its upstreams' tables in its st..."
   },
   {
     "package": "persist-chained-hidden",
     "sourceID": "west_spend",
     "class": "unexpected",
     "digest": "dd2e4b8959805e2d45e334878b48d26aecd48748f9cc019019b02fd8883508d8",
-    "detail": "Reviewed: persist-not-built reworded on main after v0.18.6 to name the fix; the refusal and its reason are unchanged. finding on the candidate only: [persist-not-built] #@ persist source \"west_spend\" is not built, so it is answered live: it is built over its upstreams' tables in its st..."
+    "detail": "Accepted by Kyle (2026-11-28). Reviewed: persist-not-built reworded on main after v0.18.6 to name the fix; the refusal and its reason are unchanged. finding on the candidate only: [persist-not-built] #@ persist source \"west_spend\" is not built, so it is answered live: it is built over its upstreams' tables in its st..."
   }
 ]
