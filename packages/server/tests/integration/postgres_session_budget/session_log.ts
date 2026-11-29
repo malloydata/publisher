@@ -111,7 +111,10 @@ export function maxOpenAtOnce(sessions: Session[], exitGapMs: number): number {
    for (const s of sessions) {
       const end = s.end === undefined ? Infinity : s.end - exitGapMs;
       if (end <= s.start) {
-         events.push([s.start, 1], [s.start, -1]);
+         // Open for an instant, so it still overlaps whatever is open at its
+         // start. Ending it at its own start would sort its close before its
+         // open and drop it from the count.
+         events.push([s.start, 1], [s.start + 0.5, -1]);
          continue;
       }
       events.push([s.start, 1], [end, -1]);
@@ -141,6 +144,15 @@ export function longestHandoffOverlap(sessions: Session[]): number {
       longest = Math.max(longest, prevEnd - byStart[i].start);
    }
    return longest;
+}
+
+/**
+ * Whether `session` is a held collation session: it opens the read-only
+ * transaction each collation read runs in (after the connection's own setup
+ * SQL). Needs the role's `log_statement`, which the spec sets.
+ */
+export function isHeldCollationSession(session: Session): boolean {
+   return session.statements.some((s) => s.startsWith("BEGIN READ ONLY"));
 }
 
 /** Reads the container's log through `docker logs`. */

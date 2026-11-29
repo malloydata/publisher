@@ -21,6 +21,7 @@ import { fixtureDDL, writePackage } from "./fixture";
 import {
    describeSessions,
    dockerLogReader,
+   isHeldCollationSession,
    LOG_LINE_PREFIX,
    longestHandoffOverlap,
    maxOpenAtOnce,
@@ -75,8 +76,25 @@ const CEILINGS = {
     * of the load's collation reads (79 before that session was shared).
     */
    sessionsPerColdLoad: 30,
-   /** Sessions three packages loading at once open, together (179 before). */
-   sessionsThreeLoads: 32,
+   /**
+    * Three packages loading at once, counted by kind (179 sessions in all
+    * before the collation reads shared a session):
+    * - schema reads: the 27 table and 2 `.sql()` reads, one session each.
+    *   The connection's schema cache serves the other two packages' reads.
+    * - held collation sessions: one per load's round, so 3. A round gives its
+    *   session to a query waiting on the pool; when the waiter is another
+    *   round, they used to pass the one slot back and forth, a new session per
+    *   statement (44 in one run). The ceiling leaves room for a handoff or
+    *   three, and fails on that.
+    */
+   threeLoadsSchemaReadSessions: 29,
+   threeLoadsCollationSessions: 6,
+   /**
+    * Ten reloads at once of a package served from a `location`: it is a
+    * published version, so `?reload=true` answers before it reads the
+    * database.
+    */
+   sessionsTenReloadsOfAVersion: 0,
    /** Logins refused, summed over every step but the busy one. */
    refusals: 0,
 };
@@ -358,12 +376,20 @@ describe.skipIf(!enabled && !required)(
             expect(res.map((r) => r.status)).toEqual([200, 200, 200]);
          });
          expectAtOnce(step);
-         expect(step.sessions.length).toBeLessThanOrEqual(
-            CEILINGS.sessionsThreeLoads,
+         const collation = step.sessions.filter(isHeldCollationSession);
+         const schemaReads = step.sessions.length - collation.length;
+         console.log(
+            `[session budget] three loads: schema reads ${schemaReads}, held collation sessions ${collation.length}`,
+         );
+         expect(schemaReads).toBeLessThanOrEqual(
+            CEILINGS.threeLoadsSchemaReadSessions,
+         );
+         expect(collation.length).toBeLessThanOrEqual(
+            CEILINGS.threeLoadsCollationSessions,
          );
       });
 
-      it("ten reloads of one package at once", async () => {
+      it("ten reloads of a published version at once", async () => {
          let baseline = 0;
          const step = await measure("ten reloads", async () => {
             const server = await spawn(["p1"]);
@@ -385,9 +411,11 @@ describe.skipIf(!enabled && !required)(
          const reloads =
             parseSessionLog(readLog(), role).sessions.length - baseline;
          console.log(`[session budget] ten reloads alone: ${reloads}`);
-         // Ten reloads at once must cost no more than one cold load: the count
-         // must not grow with the number of loads of one package.
-         expect(reloads).toBeLessThanOrEqual(CEILINGS.sessionsPerColdLoad);
+         // A published version's reload reads nothing from the database, so
+         // ten of them at once open no session at all.
+         expect(reloads).toBeLessThanOrEqual(
+            CEILINGS.sessionsTenReloadsOfAVersion,
+         );
       });
 
       it("ten queries at once", async () => {

@@ -43,6 +43,7 @@ on:
       - "packages/server/src/service/package.ts"
       - "packages/server/src/service/postgres_conninfo.ts"
       - "packages/server/tests/integration/postgres_session_budget/**"
+      - "packages/server/tests/harness/spawn_server.ts"
       # Materialization: the manifest's read-cost value, each dialect's
       # catalog read of a database table's column types, and the specs that
       # need a real Postgres (a DuckLake catalog, a Postgres warehouse, the run
@@ -104,6 +105,7 @@ on:
       - "packages/server/src/service/package.ts"
       - "packages/server/src/service/postgres_conninfo.ts"
       - "packages/server/tests/integration/postgres_session_budget/**"
+      - "packages/server/tests/harness/spawn_server.ts"
       # Materialization: the manifest's read-cost value, each dialect's
       # catalog read of a database table's column types, and the specs that
       # need a real Postgres (a DuckLake catalog, a Postgres warehouse, the run
