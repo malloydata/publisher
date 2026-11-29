@@ -49,6 +49,7 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
+import { markUnrecoverable } from "../liveness";
 import { logger } from "../logger";
 import { DUCKDB_FATAL_ERROR, fatalErrorType } from "./duckdb_fatal";
 import { firstDuckDBWord, tokenizeDuckDBSQL } from "./duckdb_lockdown";
@@ -367,6 +368,9 @@ export function isInvalidatedDuckDBConnection(connection: Connection): boolean {
    return activeDB !== undefined && deadInstances.has(activeDB);
 }
 
+/** Past this many abandoned instances (each a leaked pool and buffers), only a restart frees the process. */
+const MAX_ABANDONED_INSTANCES = 4;
+
 /** Dead instances kept for good because a handle on them may hold a transaction. */
 export function abandonedDuckDBInstanceCount(): number {
    let count = 0;
@@ -524,11 +528,25 @@ function deadInstanceOf(handle: object): DeadInstance | undefined {
    return dead;
 }
 
+/** Keep `dead` and its handles for good, once; the instance past the cap fails liveness. */
+function abandon(dead: DeadInstance): void {
+   if (dead.abandoned) return;
+   dead.abandoned = true;
+   if (abandonedDuckDBInstanceCount() > MAX_ABANDONED_INSTANCES) {
+      markUnrecoverable("abandoned_cap");
+   }
+}
+
 /** Whether any handle left on a dead instance may hold a transaction; once true, it stays true. */
 function mustAbandon(dead: DeadInstance): boolean {
-   dead.abandoned ||= [...dead.handles].some(
-      (candidate) => mayHoldTransaction.get(candidate) === true,
-   );
+   if (
+      !dead.abandoned &&
+      [...dead.handles].some(
+         (candidate) => mayHoldTransaction.get(candidate) === true,
+      )
+   ) {
+      abandon(dead);
+   }
    return dead.abandoned;
 }
 
@@ -699,7 +717,7 @@ export function hardCloseWhenIdle(connection: DuckDBConnection): void {
       } catch (error) {
          outcomes.set(connection, "failed");
          // Its native state is unknown: reopening the instance's file could open it twice.
-         if (dead) dead.abandoned = true;
+         if (dead) abandon(dead);
          logger.warn("Failed to disconnect a retired DuckDB connection", {
             connection: connection.name,
             error: error instanceof Error ? error.message : String(error),

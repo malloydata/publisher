@@ -1,0 +1,37 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Whether a DuckDB instance has failed in a way the process cannot recover
+ * from, which `/health/liveness` reports so the pod is restarted.
+ *
+ * A leaf (it imports only the logger) so the DuckDB modules, which `health`
+ * reaches through the environment, can mark a fault without a cycle.
+ */
+
+import { logger } from "./logger";
+
+/** What made the process unrecoverable: too many abandoned instances, a file instance refused as invalidated, or a store that could not reopen. */
+export type UnrecoverableSource = "abandoned_cap" | "file_instance" | "store";
+
+const marked = new Set<UnrecoverableSource>();
+
+/** Fail liveness for good. Idempotent per source, and logged once per source. */
+export function markUnrecoverable(source: UnrecoverableSource): void {
+   if (marked.has(source)) return;
+   marked.add(source);
+   // The source only, never a DuckDB error message, which can quote a value.
+   logger.error("A DuckDB instance cannot be recovered; liveness now fails", {
+      code: "duckdb_instance_unrecoverable",
+      source,
+   });
+}
+
+/** Whether any source marked the process unrecoverable. */
+export function livenessFault(): boolean {
+   return marked.size > 0;
+}
+
+export function resetLivenessForTests(): void {
+   marked.clear();
+}

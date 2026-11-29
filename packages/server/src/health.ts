@@ -10,6 +10,7 @@ import { Express, NextFunction, Request, Response } from "express";
 import { Server } from "http";
 import { components } from "./api";
 import { shutdownSDK } from "./instrumentation";
+import { livenessFault } from "./liveness";
 import { logger } from "./logger";
 import { invalidBooleanMessage, parseBooleanParam } from "./query_param_utils";
 export type OperationalState =
@@ -256,18 +257,27 @@ export function registerHealthEndpoints(
    app: Express,
    options: HealthEndpointOptions = {},
 ): void {
+   // Always 200, even with a liveness fault: the worker's startup probe reads this.
    app.get("/health", (_req: Request, res: Response) => {
       res.status(200).json({
          status: "UP",
          components: {
-            livenessState: { status: "UP" },
+            livenessState: { status: livenessFault() ? "DOWN" : "UP" },
             readinessState: { status: ready ? "UP" : "DOWN" },
          },
          groups: ["livenessState", "readinessState"],
       });
    });
 
+   // A reason code and nothing more, as readiness argues below: probes are often reachable where the API is not.
    app.get("/health/liveness", (_req: Request, res: Response) => {
+      if (livenessFault()) {
+         res.status(503).json({
+            status: "DOWN",
+            reason: "duckdb_instance_unrecoverable",
+         });
+         return;
+      }
       res.status(200).json({ status: "UP" });
    });
 

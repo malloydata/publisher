@@ -1050,7 +1050,7 @@ Every listener (REST, MCP, and admin when it is on) answers three Kubernetes-sty
 
 | Probe | Answers |
 | --- | --- |
-| `GET /health/liveness` | `200 {"status":"UP"}` while the process is up. |
+| `GET /health/liveness` | `200 {"status":"UP"}` while the process is up, `503 {"status":"DOWN","reason":"duckdb_instance_unrecoverable"}` once a DuckDB instance has failed in a way the process cannot recover from (a restart is the fix). A fatal DuckDB error the process recovers from never fails it, and `GET /health` keeps answering `200`, reporting `livenessState` as `DOWN`. |
 | `GET /health/readiness` | `200 {"status":"UP"}` once initialization finished and until SIGTERM, `503 {"status":"DOWN"}` otherwise. A package that failed to load does not fail it, so one broken package never takes a pod's healthy packages out of rotation. |
 | `GET /health/readiness?strict=true` | As above, and also `503` while any configured environment or package failed to load, or a package serves a stale model after a reload that did not compile. The body names each one and nothing more: `{"status":"DOWN","loadErrors":[{"environment":"prod","package":"sales","stale":false}],"details":"GET /api/v0/status names the cause of each under loadErrors."}`. |
 

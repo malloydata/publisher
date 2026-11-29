@@ -8,6 +8,7 @@ import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { livenessFault } from "../liveness";
 import * as lockdown from "./duckdb_lockdown";
 import {
    abandonedDuckDBInstanceCount,
@@ -767,5 +768,71 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
       });
       Bun.gc(true);
       expect(handle.deref()).toBeDefined();
+   });
+
+   it("liveness stays UP after a recovered fatal error", async () => {
+      await inTempDir(async (dir) => {
+         const connection = await openIn(dir);
+         failOn(connection, INTERNAL_ERROR);
+         await expect(connection.runSQL("SELECT 2")).rejects.toThrow();
+         await retire(connection);
+         expect(hardCloseOutcome(connection)).toBe("disconnected");
+         expect(livenessFault()).toBe(false);
+      });
+   });
+
+   it("liveness fails on the fifth abandoned instance, whichever way it is abandoned, and not before", async () => {
+      const dirs: string[] = [];
+      const freed: Array<() => void> = [];
+      const newDir = () => {
+         const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hard-close-"));
+         dirs.push(dir);
+         return dir;
+      };
+      try {
+         let lastSibling!: DuckDBConnection;
+         for (let abandoned = 1; abandoned <= 4; abandoned++) {
+            const dir = newDir();
+            const failing = await openIn(dir);
+            lastSibling = await openIn(dir);
+            freed.push(
+               failOn(failing, INTERNAL_ERROR, (sql) => sql.includes("COMMIT"))
+                  .disconnect,
+               failOn(lastSibling, "", () => false).disconnect,
+            );
+            await expect(failing.runSQL("BEGIN; COMMIT")).rejects.toThrow();
+            await retire(failing);
+            expect(hardCloseOutcome(failing)).toBe("abandoned");
+            expect(abandonedDuckDBInstanceCount()).toBe(abandoned);
+            expect(livenessFault()).toBe(false);
+         }
+
+         // Abandoning another handle of an instance already abandoned adds none.
+         await retire(lastSibling);
+         expect(hardCloseOutcome(lastSibling)).toBe("abandoned");
+         expect(abandonedDuckDBInstanceCount()).toBe(4);
+         expect(livenessFault()).toBe(false);
+
+         // A disconnect that fails abandons its instance too.
+         const fifth = await openIn(newDir());
+         failOn(fifth, INTERNAL_ERROR);
+         await expect(fifth.runSQL("SELECT 2")).rejects.toThrow();
+         const handle = handleOf(fifth);
+         const real = handle.disconnectSync;
+         handle.disconnectSync = () => {
+            throw new Error("disconnect exploded");
+         };
+         freed.push(() => real.call(handle));
+         await retire(fifth);
+         expect(hardCloseOutcome(fifth)).toBe("failed");
+         expect(abandonedDuckDBInstanceCount()).toBe(5);
+         expect(livenessFault()).toBe(true);
+      } finally {
+         // No real transaction was ever opened, so the handles can be freed.
+         for (const free of freed) free();
+         resetDuckDBDeathForTests();
+         for (const dir of dirs)
+            fs.rmSync(dir, { recursive: true, force: true });
+      }
    });
 });

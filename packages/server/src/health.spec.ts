@@ -14,6 +14,7 @@ import {
 import express from "express";
 import { Server } from "http";
 import request from "supertest";
+import { markUnrecoverable, type UnrecoverableSource } from "./liveness";
 import { logger } from "./logger";
 import { __setPackageLoadPoolForTests } from "./package_load/package_load_pool";
 import {
@@ -369,5 +370,56 @@ describe("performGracefulShutdownAfterDrain", () => {
 
       expect(calls.some((c) => c.startsWith("info:Waiting"))).toBe(false);
       expect(calls.slice(-2)).toEqual(["close", "exit:0"]);
+   });
+});
+
+// The preload resets the fault after each test, so none leaks into the next.
+describe("liveness when a DuckDB instance cannot be recovered", () => {
+   it("answers 200 UP while nothing is unrecoverable", async () => {
+      const res = await request(appFor(await freshHealth())).get(
+         "/health/liveness",
+      );
+      expect([res.status, res.body]).toEqual([200, { status: "UP" }]);
+   });
+
+   it.each<UnrecoverableSource>(["abandoned_cap", "file_instance", "store"])(
+      "answers 503 once %s marks the process unrecoverable",
+      async (source) => {
+         const health = await freshHealth();
+         health.markReady();
+         markUnrecoverable(source);
+         const res = await request(appFor(health)).get("/health/liveness");
+         expect(res.status).toBe(503);
+      },
+   );
+
+   it("carries the reason code only", async () => {
+      markUnrecoverable("file_instance");
+      const res = await request(appFor(await freshHealth())).get(
+         "/health/liveness",
+      );
+      expect(res.body).toEqual({
+         status: "DOWN",
+         reason: "duckdb_instance_unrecoverable",
+      });
+   });
+
+   it("leaves readiness as it was and /health at 200 with livenessState DOWN", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      markUnrecoverable("store");
+      const app = appFor(health);
+      const probed = await request(app).get("/health");
+      expect(probed.status).toBe(200);
+      expect(probed.body.components).toEqual({
+         livenessState: { status: "DOWN" },
+         readinessState: { status: "UP" },
+      });
+      expect(probed.body.groups).toEqual(["livenessState", "readinessState"]);
+      const readiness = await request(app).get("/health/readiness");
+      expect([readiness.status, readiness.body]).toEqual([
+         200,
+         { status: "UP" },
+      ]);
    });
 });
