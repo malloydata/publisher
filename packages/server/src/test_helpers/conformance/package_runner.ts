@@ -74,6 +74,7 @@ import {
    tierGateInputs,
 } from "../../service/materialization/plan/eligibility_collect";
 import {
+   assertNoUnboundParameter,
    assertPlacementNamed,
    assertTierEligible,
 } from "../../service/materialization/plan/materialization_eligibility";
@@ -935,6 +936,7 @@ async function buildAll(
                );
             }
             assertPlacementNamed(planned);
+            assertNoUnboundParameter(planned);
             assertTierEligible(planned, !!storage, gateInputs);
             const warehouse = await warehouseFor(entry.connectionName);
             if (storage) {

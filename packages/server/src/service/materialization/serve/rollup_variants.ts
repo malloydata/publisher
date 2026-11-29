@@ -143,7 +143,8 @@ import {
    sourceFieldJoinReads,
    type QueryLevelFacts,
 } from "../../governance/ir/prepared_query";
-import { packageFiles } from "../text/package_files";
+import { servedPackageFiles } from "../text/package_files";
+import { compiledTextsOf } from "../../../utils";
 import { fieldPathsIn } from "./gate_paths";
 import { entryGates, gateIdentifiers } from "./gate_reads";
 import {
@@ -204,6 +205,7 @@ import {
    storageLookupOf,
    underCompilerKeys,
 } from "../domain/binding";
+import { freshTwinReadsDatabase } from "../domain/placement";
 import type { ServedCopyJoinBasis } from "./served_copy_serve";
 import {
    isDeclineOf,
@@ -1838,7 +1840,9 @@ export class RollupVariantServe {
     * the source's own database. Keyed by the rollup's own `sourceID`, never
     * by its name; the binding decides the tier (storageLookupOf). While no
     * storage destination is configured, a database table bound beside a
-    * storage one answers, as with the storage tier removed.
+    * storage one answers, as with the storage tier removed; and a stale
+    * storage table gives way to a fresh database twin, as on the served copy
+    * (freshTwinReadsDatabase).
     */
    private storageLookup(
       plan: RollupVariantPlan,
@@ -1851,14 +1855,21 @@ export class RollupVariantServe {
          "rollup",
          plan.storage !== undefined,
       );
-      if (!lookup || this.host.serveDestinationConfig()) return lookup;
+      if (!lookup) return lookup;
       const planned = sourceID
          ? this.host.catalog()?.planned.get(sourceID)
          : undefined;
-      return planned &&
-         Object.hasOwn(pinned.snapshot.entries, planned.sourceEntityId)
-         ? undefined
-         : lookup;
+      const entityId = planned?.sourceEntityId;
+      if (!this.host.serveDestinationConfig()) {
+         return entityId !== undefined &&
+            Object.hasOwn(pinned.snapshot.entries, entityId)
+            ? undefined
+            : lookup;
+      }
+      const databaseFresh =
+         entityId !== undefined &&
+         Object.hasOwn(pinned.compilerManifest.entries, entityId);
+      return freshTwinReadsDatabase(lookup, databaseFresh) ? undefined : lookup;
    }
 
    /** The rollup's table at the pin: a fresh storage binding, or a planned database one. */
@@ -2130,7 +2141,12 @@ export class RollupVariantServe {
       }
       const { localName } = use;
       // The package's own files, read only when a file is read.
-      const authorFiles = packageFiles(packagePath, modelPath, packageConfig);
+      const authorFiles = servedPackageFiles(
+         packagePath,
+         modelPath,
+         packageConfig,
+         compiledTextsOf(this.host.modelDef()),
+      );
       const overlay = new Map<string, string>();
       // The rollup with its merged measures, then the author's source with
       // the join re-pointed at it.
@@ -2198,10 +2214,11 @@ ${sourceOverRollup(read.plan, use, servedName, "")}`;
          declaration,
       );
       overlay.set(queryModelURL.href, modelText);
-      const { materializer, model, runtime } = await packageFiles(
+      const { materializer, model, runtime } = await servedPackageFiles(
          packagePath,
          modelPath,
          config,
+         compiledTextsOf(this.host.modelDef()),
       ).compile(queryModelURL, overlay);
       // Its model and runtime: where `govern()` grafts the query source's
       // gates when the branch answers past them.
@@ -2261,10 +2278,11 @@ ${imports}
 ${declaration}
 `,
       );
-      const { materializer, model, runtime } = await packageFiles(
+      const { materializer, model, runtime } = await servedPackageFiles(
          ctx.packagePath,
          ctx.modelPath,
          basis.config,
+         compiledTextsOf(this.host.modelDef()),
       ).compile(ctx.queryModelURL, overlay);
       return {
          materializer,
@@ -2533,10 +2551,11 @@ ${gates}${over}`;
       url: string,
    ): Promise<string | undefined> {
       try {
-         return await packageFiles(
+         return await servedPackageFiles(
             ctx.packagePath,
             ctx.modelPath,
             ctx.packageConfig,
+            compiledTextsOf(this.host.modelDef()),
          ).read(url);
       } catch {
          return undefined;

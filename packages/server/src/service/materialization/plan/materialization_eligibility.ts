@@ -25,6 +25,7 @@
  * caller.
  */
 
+import { isUnkeyable } from "./addressing";
 import { sourceDefOf } from "../../governance/ir/compiled_model";
 import type { PersistSource } from "@malloydata/malloy";
 import { DEPLOYED_GATE_SWITCHES, tableKeepsGates } from "../domain/gate_policy";
@@ -40,7 +41,10 @@ import {
    declaresEmptyStorage,
    deriveAnnotationFields,
    deriveColumns,
+   boundInvocationReason,
+   readsBoundArgument,
    unboundParameterNamesOf,
+   unboundParameterReason,
 } from "./persist_source_fields";
 import {
    isPersistedResultSourceID,
@@ -126,34 +130,7 @@ export function assertMaterializationEligible(
 
    assertStorageBuildReadsConnection(persistSource, options.connectionTypes);
 
-   // Fail closed: an unreadable parameter surface is a refusal.
-   let unbound: string[];
-   try {
-      unbound = unboundParameterNamesOf(sourceDefOf(persistSource));
-   } catch (err) {
-      throw new MaterializationEligibilityError({
-         reason: "free_parameter",
-         message:
-            `Source '${sourceName}' cannot be materialized into a storage ` +
-            `destination: its parameter surface could not be determined ` +
-            `(${err instanceof Error ? err.message : String(err)}), so the ` +
-            `publisher cannot prove the source has no free parameters. This is ` +
-            `refused for safety. Drop 'storage=' to serve it live from the ` +
-            `source warehouse.`,
-      });
-   }
-   if (unbound.length > 0) {
-      throw new MaterializationEligibilityError({
-         reason: "free_parameter",
-         message:
-            `Source '${sourceName}' cannot be materialized into a storage ` +
-            `destination: it has unbound parameter(s) ` +
-            `${unbound.map((p) => `'${p}'`).join(", ")}. A source with a free ` +
-            `parameter is a template instantiated per query, so there is no ` +
-            `single relation to materialize. Bind the parameter to a constant, ` +
-            `or drop 'storage=' to serve it live from the source warehouse.`,
-      });
-   }
+   assertNoUnboundParameter(persistSource);
 
    const classified = admitGivenPositions(persistSource);
    if (!classified.ok) {
@@ -1035,6 +1012,87 @@ export interface TierGateInputs {
     * reads the current time.
     */
    accessReads?: readonly string[];
+}
+
+/**
+ * The refusal of `source` alone when Malloy could not key its build
+ * (`isUnkeyable`) and computing its address threw `err`, so one source that
+ * cannot be keyed never fails a whole run, whatever shape made it so: named
+ * `bound_invocation_unkeyable` for an extension of a bound invocation
+ * (readsBoundArgument), else `address_unresolved`. Undefined for any other failure,
+ * which the caller rethrows.
+ */
+export function unkeyableRefusal(
+   source: PersistSource,
+   err: unknown,
+): MaterializationEligibilityError | undefined {
+   if (!isUnkeyable(source)) return undefined;
+   let bound = false;
+   try {
+      bound = readsBoundArgument(sourceDefOf(source));
+   } catch {
+      bound = false;
+   }
+   return new MaterializationEligibilityError({
+      reason: bound ? "bound_invocation_unkeyable" : "address_unresolved",
+      message:
+         `'${source.name}' cannot be materialized: ` +
+         (bound
+            ? boundInvocationReason(source.name)
+            : `its build cannot be keyed as a stored relation (${err instanceof Error ? err.message : String(err)})`) +
+         ". It is not built and serves live; the package's other sources are built.",
+   });
+}
+
+/**
+ * Refuse a source Malloy could not key (`isUnkeyable`) alone, by name
+ * ({@link unkeyableRefusal}): a host's instruction for it is refused as a
+ * self-instructed run's is, so neither run fails for it.
+ *
+ * @throws {MaterializationEligibilityError} when the source is refused.
+ */
+export function assertKeyable(source: PersistSource): void {
+   const refusal = unkeyableRefusal(
+      source,
+      new Error("Malloy could not key its build"),
+   );
+   if (refusal) throw refusal;
+}
+
+/**
+ * Refuse a source with an unbound parameter (`free_parameter`), on every
+ * tier, whether or not its rows read it: such a source is never stored. A
+ * source whose parameters are all bound is unaffected. Fail closed: a
+ * parameter surface that cannot be read is a refusal.
+ *
+ * Not part of {@link assertTierEligible}, on purpose, as
+ * {@link assertPlacementNamed} is not: that gate is also read for every
+ * other source on a database table's address (the sibling rule), and an
+ * unbound parameter is one source's own: it refuses that source alone, and a
+ * bound sibling with the same SQL still builds and serves. Called beside
+ * assertPlacementNamed wherever a source is judged for its own build.
+ *
+ * @throws {MaterializationEligibilityError} when the source is refused.
+ */
+export function assertNoUnboundParameter(source: PersistSource): void {
+   let unbound: string[];
+   try {
+      unbound = unboundParameterNamesOf(sourceDefOf(source));
+   } catch (err) {
+      throw new MaterializationEligibilityError({
+         reason: "free_parameter",
+         message:
+            `'${source.name}' cannot be materialized: its parameter surface ` +
+            `could not be determined (${err instanceof Error ? err.message : String(err)}), ` +
+            `so it cannot be proven to have no unbound parameter. It serves live.`,
+      });
+   }
+   if (unbound.length > 0) {
+      throw new MaterializationEligibilityError({
+         reason: "free_parameter",
+         message: `'${source.name}' cannot be materialized: ${unboundParameterReason(source.name, unbound)}. It serves live.`,
+      });
+   }
 }
 
 /**

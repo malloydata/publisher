@@ -876,6 +876,12 @@ such a source is planned and built. A source whose tables cannot be known (an
 retyped under it is not seen, and is handled at the bind as below. Each build records what it
 read on its manifest entry (`upstreamSchemas`).
 
+A reload or a save that fails to compile keeps the previous model serving, reported `stale`, with
+every table it reads: what Publisher compiles over that model to answer a query (a rollup's query,
+a persisted view's or query's call) is compiled from the files as that model read them, not from
+the broken files on disk, so a rollup keeps answering from its table as the served copy does,
+whether or not it had answered a query since the save.
+
 A reload or publish that refetches the schemas and then fails to compile (a column a source
 reads was dropped, say) keeps the previous model serving, reported `stale`. It still reads the
 upstream tables again, and each source whose build names a column that changed or is gone stops
@@ -1084,6 +1090,12 @@ The code says which outcome it is:
 | Fails the load, never a warning                                               | `*-invalid`, `*-unknown-key`, `*-retired-key`, `*-unparseable`, `persist-not-materializable`, `rollup-not-a-measure`, `rollup-unknown-grain`, `rollup-not-mergeable`, `materialization-table-collision`, `materialization-near-miss` |
 | Refused alone, severity `warn`, and a `refusedSources` record with its reason | `persist-not-built`, `materialize-not-built`, `rollup-not-built`, `persist-view-not-built`, `persist-query-not-built`                                                                                                                |
 
+**A source with an unbound parameter is never stored.** A source that declares a parameter with no value (`source: s(x::number) is …`) is refused `free_parameter` on every mechanism and tier (database and `storage=` `#@ persist`, `#(materialize)`, a `#(rollup)` of it), whether or not its rows read the parameter, and its queries are answered live. A source whose parameters are all bound (`source: east is s(x is 1) -> { select: * }`) is an ordinary source.
+
+**An extension of a bound invocation of a source that reads its parameter is refused by name.** `#(materialize)`, a `#(rollup)`, a persisted view or a persisted named query on `source: e is s(x is 50) extend { … }` (or on a source that extends one), where `s` reads `x` (a `where: amount > x`, a field), cannot be keyed as a stored relation. It is refused `bound_invocation_unkeyable` on both tiers (an extension of a `#(materialize)` source refused so is refused `upstream_table_unusable`, as an extension of any unbuilt parent is), with the mechanism's `*-not-built` warning and a `refused` serve verdict, and its queries are answered live. Write it as a query source over the invocation, `source: e is s(x is 50) -> { select: * } extend { … }`, which is stored, or persist that query shape with `#@ persist`. An extension of a call whose source reads no parameter (`ignores_x(x is 50) extend { … }`), or one that only joins such a call, is stored as before.
+
+**One source that cannot be keyed never stops a run.** Should a source whose build Malloy cannot key reach a run, of a shape not refused at plan, the run refuses that source alone (`bound_invocation_unkeyable`, else `address_unresolved`), and builds every other source of the package; a host-instructed run records it as that instruction's error, the same way.
+
 Warnings about the deployment rather than one item carry codes of their own, such as `materialization-destination-missing`.
 
 Renamed and retired codes:
@@ -1276,7 +1288,9 @@ storage table, or beside a storage table the served copy cannot read whole, such
 column the source exposes). A storage table that holds a column it cannot read back as live answers
 it (a list stored as its text) is still read, for the queries that do not read that column; a query
 that does is answered live. Its verdict is judged on that tier. A rollup, persisted view or persisted
-query reads its storage binding first.
+query bound in both tiers is read the same way: its storage table while it is fresh (or past its
+window with `freshness.fallback="stale_ok"`), else a fresh database table beside it; with neither,
+it is answered live.
 
 | `verdict`        | Meaning                                                                                                                                                                                                               |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1962,7 +1976,7 @@ source: flights is duckdb.table('flights') extend {
 - **Where it is stored.** Without `storage=`, in the source's own warehouse; with `storage=`, in that destination. The table is built from the source's own rows, never from a table the source itself is persisted to, and rebuilt whole. A `storage=` view over an upstream stored in that destination (a `#@ persist` source, or a `#(materialize)` table other than a pair table, an extension's own table included) is built there over the upstream's table.
 - **Fails the publish and the load** (`persist-view-invalid`): an incremental key (`watermark=`, `merge_key=`), an `@env.` reference, an empty `storage=`, or a `name=` that ends the way Publisher's own names do. A `#@` line that does not parse is `persist-view-unparseable`, an unknown key is `persist-unknown-key`, and the retired `partition=` and `realization=` are `persist-retired-key`. A `#@` line spanning several lines is still refused alone (`persist-view-not-built`).
 - **Not built, with a warning** (`persist-view-not-built`, severity `warn`, and the view is answered live): a view whose result reads a given (reason `reads_given`, as for any build that reads one) or reads the current time over a gated source (`current_time`; an ungated one is built as of its build, [Sources that read the current time](#sources-that-read-the-current-time)): it differs per caller; a view whose result nests, on either tier (reason `nested_result`: a nest's stored rows cannot be rebuilt exactly, so no read could use its table; persist a view over the same data without the nest instead); and, on a source with a row-level gate (`#(access_filter)`, or an `#(authorize)` that filters rows), a view that does not group by every field the gate reads, under its own name, in one grouping stage with no `limit:`, no `all()` or `exclude()` and no `calculate:`. That last one is a warning, not an error, because the gate may be added later by another author.
-- **Gates.** A query on a gated source is not answered from a persisted view: it is answered live, and the view over a gated source is not built on either tier (`persist-view-not-built`, reason `access_filter` for a row filter, `authorize` for a lock), since it could not be read past the gate, so no table holds the gated groups. Reading a persisted view past a gate stays off until a security review. Publisher does not authenticate callers: the gate holds only behind the gateway that sets the givens from a verified identity ([operating model](security-posture.md#operating-model-a-microservice-behind-your-gateway)).
+- **Gates.** A query on a gated source is not answered from a persisted view: it is answered live, and the view over a gated source is not built on either tier (`persist-view-not-built`, reason `access_filter` for a row filter, `authorize` for a lock), since it could not be read past the gate, so no table holds the gated groups. The same holds for a gate on a source the view's source only joins, whether the view reads that join or not: live does not apply such a gate (gates are never walked through a join), but a table is never built over a gate it reaches, on any mechanism, so the view and a persisted query refuse exactly the same shapes. Reading a persisted view past a gate stays off until a security review. Publisher does not authenticate callers: the gate holds only behind the gateway that sets the givens from a verified identity ([operating model](security-posture.md#operating-model-a-microservice-behind-your-gateway)).
 - **The path report.** A query that calls a persisted view lists its table first, as `kind: "view"`: `used` when it answered (`servedBy.kind` is `view`), else skipped with `NOT_BUILT`, `STALE`, `ROW_LEVEL_GATE`, `SHAPE_MISMATCH` (the query is not a call of the view as written) or `MISSING_FIELD`. A query that calls no persisted view does not list one. A `storage=` view's answer reports `servedFrom: "storage"`, a database one's `servedFrom: "database"`.
 - **The build plan** lists each persisted view as a generated source named `<source>__<view>__view`; its serve verdict reads `The persisted view \`<view>\` of \`<source>\``, reached through the source.
 

@@ -122,6 +122,12 @@ import {
    type RefusalKey,
 } from "../../annotation_reader";
 import type { RefusedReason } from "../domain/types";
+import {
+   boundInvocationReason,
+   unkeyableInChain,
+   unboundParameterNamesOf,
+   unboundParameterReason,
+} from "./persist_source_fields";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { storedMalloyType } from "../stored_column_types";
 import {
@@ -988,6 +994,13 @@ interface RollupFacts {
    joinsRead(path: readonly string[]): string[] | undefined;
    /** The base's dialect. */
    dialect: string | undefined;
+   /**
+    * The base's unbound parameters (unreadable: one named so). A base with
+    * one is never rolled up.
+    */
+   unboundParameters: string[];
+   /** The base extends a bound invocation it cannot be keyed over (readsBoundArgument). */
+   readsBoundArgument: boolean;
    unservable(
       reason: RefusedReason,
       decl: Declaration,
@@ -1138,8 +1151,22 @@ function rollupFactsOf(
       joinsRead,
       dialect: typeof def.dialect === "string" ? def.dialect : undefined,
       compositeRowFilter: rowFilterOnComposite(def, map.model()),
+      unboundParameters: unboundParametersOf(def),
+      readsBoundArgument: unkeyableInChain(map, node.sourceID) !== undefined,
       unservable,
    };
+}
+
+/**
+ * {@link RollupFacts.unboundParameters} of a base. Fail-closed: a parameter
+ * surface that cannot be read reads as one unbound parameter.
+ */
+function unboundParametersOf(def: unknown): string[] {
+   try {
+      return unboundParameterNamesOf(def);
+   } catch {
+      return ["(unreadable)"];
+   }
 }
 
 /**
@@ -1171,6 +1198,21 @@ function declarationRefusal(
          sourceName,
          measure: decl.measure,
       };
+   }
+   // A source with an unbound parameter is never stored, read or not.
+   if (facts.unboundParameters.length > 0) {
+      return unservable(
+         "free_parameter",
+         decl,
+         unboundParameterReason(sourceName, facts.unboundParameters),
+      );
+   }
+   if (facts.readsBoundArgument) {
+      return unservable(
+         "bound_invocation_unkeyable",
+         decl,
+         boundInvocationReason(sourceName),
+      );
    }
    const timeRead = facts.windowed
       ? "the source's rows read the current time (a `where:` with `now` or a relative time filter such as `f'last 7 days'`, a rolling window)"
