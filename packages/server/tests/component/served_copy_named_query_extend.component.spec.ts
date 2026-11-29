@@ -103,16 +103,37 @@ source: user_sessions is _recent extend {
 }
 `;
 
+/**
+ * A refinement whose base the copy drops after the prep: `mid` reads a
+ * filtering base, so it is refused at the first pass, and `dn`, decided at
+ * the prep to read `mid`'s table by name, reads it as written instead.
+ */
+const BASE_DROPPED = `##! experimental.persistence
+${EVENTS}
+
+source: _recent is events extend { where: user_id > 1 }
+
+#@ persist name="mid"
+source: mid is _recent extend {
+  measure: c is count()
+}
+
+#@ persist name="dn"
+source: dn is mid extend {
+  measure: c2 is count()
+}
+`;
+
 /** A second file importing it, and a notebook, as a real package has. */
 const IMPORTER = `import "engagement.malloy"
-source: sessions_plus is user_sessions extend {
-  measure: c is count()
+source: imported_events is events extend {
+  measure: event_count is count()
 }
 `;
 const NOTEBOOK = `>>>malloy
 import "engagement.malloy"
 >>>malloy
-run: user_sessions -> { aggregate: c is count() }
+run: events -> { aggregate: c is count() }
 `;
 
 /** Each source's table, with 100 per row in `n`: no live answer has it. */
@@ -121,6 +142,8 @@ const TABLES: Record<string, string> = {
       "SELECT 1 AS user_id, DATE '2024-01-01' AS d UNION ALL SELECT 2, DATE '2024-01-08'",
    user_sessions:
       "SELECT 1 AS user_id, DATE '2024-01-01' AS d, 100::BIGINT AS n UNION ALL SELECT 2, DATE '2024-01-08', 100::BIGINT",
+   mid: "SELECT 1 AS user_id, DATE '2024-01-01' AS d UNION ALL SELECT 2, DATE '2024-01-08'",
+   dn: "SELECT 1 AS user_id, DATE '2024-01-01' AS d UNION ALL SELECT 2, DATE '2024-01-08'",
 };
 
 let root: string;
@@ -329,5 +352,22 @@ describe("a persist declared as a refinement of a named query", () => {
       const answer = await total(pkg);
       expect(answer.t).toBe(1);
       expect(answer.servedBy?.kind ?? "live").toBe("live");
+   }, 300_000);
+});
+
+describe("a persisted refinement the served copy leaves as written", () => {
+   it("whose base a later pass dropped: says so, rather than nothing", async () => {
+      const { pkg } = await publishAndBind(BASE_DROPPED);
+      const reasonsOf = (name: string) =>
+         servedCopyWarnings(pkg)
+            .filter((w) => w.model === MODEL_PATH && w.subject === name)
+            .map((w) => w.reason);
+      expect(reasonsOf("mid")).toEqual(["refinement_left_as_written"]);
+      expect(reasonsOf("dn")).toEqual(["refinement_left_as_written"]);
+      const verdict = verdictOf(pkg, "dn");
+      expect(
+         verdict.notServedIn?.find((n) => n.model === MODEL_PATH)?.reasons,
+      ).toEqual(["refinement_left_as_written"]);
+      expect(verdict.message).not.toContain("not_rerooted");
    }, 300_000);
 });

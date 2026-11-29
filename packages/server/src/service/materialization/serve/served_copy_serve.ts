@@ -2581,6 +2581,7 @@ export class ServedCopyServe {
          if (state.candidates.length === 0) {
             // Nothing left to compile: a pair table dropped was the only one.
             problems.push(...state.pairsDropped);
+            problems.push(...baseDroppedProblems(throughBase, [], problems));
             return {
                key,
                generation,
@@ -3134,6 +3135,7 @@ export class ServedCopyServe {
          servedMap,
          problems,
       );
+      problems.push(...baseDroppedProblems(throughBase, candidates, problems));
       const compiled: Compiled = {
          key,
          generation,
@@ -5478,6 +5480,36 @@ function refusalProblems(
          },
       ];
    });
+}
+
+/**
+ * Each source left as written to read a re-rooted base by name
+ * (`throughBase`, decided before the passes) whose base a later pass dropped
+ * (`fields_not_carried`, a refusal, the ladder), and that has no problem of
+ * its own: it reads that base as written too, so its table is unread, and
+ * it says so (`refinement_left_as_written`), as one that never read a
+ * re-rooted base does.
+ */
+function baseDroppedProblems(
+   throughBase: NonNullable<Compiled["throughBase"]>,
+   candidates: readonly { reroot: AuthorReroot }[],
+   problems: readonly ServedCopyProblem[],
+): ServedCopyProblem[] {
+   const ids = new Set(candidates.map((c) => c.reroot.sourceID));
+   const names = new Set(candidates.map((c) => c.reroot.sourceName));
+   return throughBase
+      .filter(
+         (t) =>
+            !t.chain.some((id) => ids.has(id)) &&
+            !(t.baseName !== undefined && names.has(t.baseName)) &&
+            !ids.has(t.sourceID) &&
+            !problems.some((p) => p.sourceID === t.sourceID),
+      )
+      .map((t) => ({
+         sourceName: t.sourceName,
+         sourceID: t.sourceID,
+         reason: "refinement_left_as_written" as const,
+      }));
 }
 
 /**
