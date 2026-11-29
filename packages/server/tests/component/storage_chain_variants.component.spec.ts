@@ -284,8 +284,8 @@ source: s is orders extend {
       upstream: "orders",
       downstream: /^s__by_order__view$/,
       query: `run: s -> by_order ${PAIR_AS_TEXT}`,
-      refused:
-         "its upstream 'orders' is a pair table, one row per pair of an inlined join_many, which a view or query is not yet built over in its destination",
+      // Built over the pair table with its join put back: with the raw rows
+      // emptied, a build from raw would store and serve no rows.
    },
    {
       label: "a storage= persisted query over a pair table in its destination",
@@ -299,8 +299,8 @@ query: q is orders -> { ${PAIR_AGGREGATES} }
       upstream: "orders",
       downstream: /^q__query$/,
       query: `run: q ${PAIR_AS_TEXT}`,
-      refused:
-         "its upstream 'orders' is a pair table, one row per pair of an inlined join_many, which a view or query is not yet built over in its destination",
+      // Built over the pair table with its join put back: with the raw rows
+      // emptied, a build from raw would store and serve no rows.
    },
    {
       label: "a storage= persisted view over a #(materialize) table in its destination",

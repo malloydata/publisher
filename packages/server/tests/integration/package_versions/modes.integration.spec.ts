@@ -254,10 +254,8 @@ const route = (name: string): Route => {
 };
 
 describe("package versions across promotion modes and package kinds", () => {
-   // Versioning on for the suite, with the promotion a case sets over it.
-   const variables: Record<string, string | undefined> = {
-      PUBLISHER_PACKAGE_VERSIONING: "on",
-   };
+   // The promotion a case sets.
+   const variables: Record<string, string | undefined> = {};
    let restoreSettings: (() => void) | undefined;
    function installSuiteVariables(): void {
       restoreSettings?.();

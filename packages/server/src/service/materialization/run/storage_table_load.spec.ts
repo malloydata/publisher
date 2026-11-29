@@ -459,11 +459,11 @@ describe("objectUnreadable: the reader failures a retry cannot cure", () => {
 });
 
 /**
- * The write every load and copy ends in, on a file-catalog DuckLake attached
- * under the destination's name: the one part of either that runs without a
+ * The write every table PUT ends in, on a file-catalog DuckLake attached
+ * under the destination's name: the one part of it that runs without a
  * Postgres catalog.
  */
-describe("writeTableAs: the load's and the copy's write", () => {
+describe("writeTableAs: a table PUT's write", () => {
    let lake: ReturnType<typeof createIsolatedBuildSession> | undefined;
    afterEach(async () => {
       if (!lake) return;
@@ -595,28 +595,6 @@ describe("writeTableAs: the load's and the copy's write", () => {
       await expect(writeTableAs(conn, params("create"), bad)).rejects.toThrow(
          /Conversion Error/,
       );
-   });
-
-   it("writes a partitioned table with its partition spec", async () => {
-      const conn = await attached();
-      const result = await writeTableAs(
-         conn,
-         params("create"),
-         ROWS,
-         undefined,
-         [{ column: "label", transform: "identity" }],
-      );
-      expect(result.rowCount).toBe(2);
-      const files = await conn.runSQL(
-         "SELECT data_file FROM ducklake_list_files('lake', 't', schema => 's')",
-      );
-      const dirs = (files.rows as { data_file: string }[])
-         .map(
-            (r) =>
-               /\/(label=[^/]+)\//.exec(r.data_file.replaceAll("\\", "/"))?.[1],
-         )
-         .sort();
-      expect(dirs).toEqual(["label=a", "label=b"]);
    });
 });
 

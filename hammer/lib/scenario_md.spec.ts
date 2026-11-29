@@ -315,6 +315,7 @@ describe("scenario grammar: every step must verify something", () => {
          "delete",
          "forget",
          "destination",
+         "binding",
       ]) {
          expect(stepMustAssert(kind)).toBe(true);
       }
@@ -628,6 +629,45 @@ run: daily -> { select: total }
             "t",
          ),
       ).toThrow(/requires a "source" column/);
+   });
+});
+
+describe("scenario grammar: manifest binding", () => {
+   it("reads (bad) and (lost) as bind variants, and ## Binding's status", () => {
+      const parsed = parseMarkdownForTest(
+         `${FRONT}\n## Bind (bad)\n\n## Bind p (lost)\n\n## Binding\n\nstatus: bind_failed\n`,
+         "t",
+      );
+      expect(
+         parsed.steps.map((s) => {
+            const b = s as {
+               kind: string;
+               pkg: string;
+               variant?: string;
+               status?: string;
+            };
+            return [b.kind, b.pkg, b.variant ?? b.status];
+         }),
+      ).toEqual([
+         ["bind", "p", "bad"],
+         ["bind", "p", "lost"],
+         ["binding", "p", "bind_failed"],
+      ]);
+   });
+
+   it("refuses two bind variants at once, or a shaping attribute on bad/lost", () => {
+      expect(() =>
+         parseMarkdownForTest(`${FRONT}\n## Bind (bad, lost)\n`, "t"),
+      ).toThrow(/alternatives/);
+      expect(() =>
+         parseMarkdownForTest(`${FRONT}\n## Bind (lost, fallback=live)\n`, "t"),
+      ).toThrow(/never writes/);
+   });
+
+   it("requires a status on ## Binding", () => {
+      expect(() => parseMarkdownForTest(`${FRONT}\n## Binding\n`, "t")).toThrow(
+         /needs `status:/,
+      );
    });
 });
 

@@ -283,12 +283,12 @@ describe("persist-not-materializable: parameterized sources are never malformed"
       });
    });
 
-   it("a query-shaped source with an unbound parameter it does not read, database tier: planned (Malloy keys it)", async () => {
+   it("a query-shaped source with an unbound parameter it does not read, database tier: refused free_parameter (Malloy keys it, but a source with an unbound parameter is never stored)", async () => {
       expect(outcome(await plan(QUERY_PARAM('name="s_t"')))).toEqual({
          findings: [],
          gate: "",
-         planned: ["s"],
-         refused: [],
+         planned: [],
+         refused: ["s: free_parameter"],
          omitted: [],
       });
    });

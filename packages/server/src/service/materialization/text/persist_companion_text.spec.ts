@@ -27,8 +27,6 @@ import { overlayKey } from "../../overlay_key";
 import { persistBlankedFiles } from "./persist_blanking";
 import {
    appendedAt,
-   authorLineOf,
-   PERSIST_COMPANION_LINE_SHIFT,
    persistBuildSourceName,
    persistCompanionText,
 } from "./persist_companion";
@@ -137,13 +135,11 @@ source: b__persist is b
       expect(out.refused.map((r) => r.sourceName).sort()).toEqual(["w", "y"]);
    });
 
-   it("names its build sources and maps a line back across the flag", () => {
+   it("names its build sources", () => {
       expect(persistBuildSourceName("s")).toBe("s__persist");
       expect(persistBuildSourceName("s", new Set(["s__persist"]))).toBe(
          "s__persist_2",
       );
-      expect(PERSIST_COMPANION_LINE_SHIFT).toBe(1);
-      expect(authorLineOf(5)).toBe(4);
    });
 });
 

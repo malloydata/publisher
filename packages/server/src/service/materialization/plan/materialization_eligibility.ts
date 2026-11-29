@@ -25,9 +25,9 @@
  * caller.
  */
 
+import { isUnkeyable } from "./addressing";
 import { sourceDefOf } from "../../governance/ir/compiled_model";
 import type { PersistSource } from "@malloydata/malloy";
-import { gateSwitches } from "../../../config";
 import { tableKeepsGates } from "../domain/gate_policy";
 import {
    gateRefusalReason,
@@ -41,7 +41,10 @@ import {
    declaresEmptyStorage,
    deriveAnnotationFields,
    deriveColumns,
+   boundInvocationReason,
+   readsBoundArgument,
    unboundParameterNamesOf,
+   unboundParameterReason,
 } from "./persist_source_fields";
 import {
    isPersistedResultSourceID,
@@ -127,34 +130,7 @@ export function assertMaterializationEligible(
 
    assertStorageBuildReadsConnection(persistSource, options.connectionTypes);
 
-   // Fail closed: an unreadable parameter surface is a refusal.
-   let unbound: string[];
-   try {
-      unbound = unboundParameterNamesOf(sourceDefOf(persistSource));
-   } catch (err) {
-      throw new MaterializationEligibilityError({
-         reason: "free_parameter",
-         message:
-            `Source '${sourceName}' cannot be materialized into a storage ` +
-            `destination: its parameter surface could not be determined ` +
-            `(${err instanceof Error ? err.message : String(err)}), so the ` +
-            `publisher cannot prove the source has no free parameters. This is ` +
-            `refused for safety. Drop 'storage=' to serve it live from the ` +
-            `source warehouse.`,
-      });
-   }
-   if (unbound.length > 0) {
-      throw new MaterializationEligibilityError({
-         reason: "free_parameter",
-         message:
-            `Source '${sourceName}' cannot be materialized into a storage ` +
-            `destination: it has unbound parameter(s) ` +
-            `${unbound.map((p) => `'${p}'`).join(", ")}. A source with a free ` +
-            `parameter is a template instantiated per query, so there is no ` +
-            `single relation to materialize. Bind the parameter to a constant, ` +
-            `or drop 'storage=' to serve it live from the source warehouse.`,
-      });
-   }
+   assertNoUnboundParameter(persistSource);
 
    const classified = admitGivenPositions(persistSource);
    if (!classified.ok) {
@@ -482,20 +458,17 @@ export function assertDatabasePersistNotAuthorizeGated(
    // serving grafts exactly what a live query would.
    if (
       origin === "persist" &&
-      tableKeepsGates(
-         {
-            kind: "persist",
-            tier: "database",
-            v1: true,
-            gate: {
-               rowLevel: gateOutcome?.classification === "row_level",
-               attributed: gateOutcome?.attributed === true,
-               // Refused above, with its own message.
-               inheritedRowFilter: false,
-            },
+      tableKeepsGates({
+         kind: "persist",
+         tier: "database",
+         declaredByPersist: true,
+         gate: {
+            rowLevel: gateOutcome?.classification === "row_level",
+            attributed: gateOutcome?.attributed === true,
+            // Refused above, with its own message.
+            inheritedRowFilter: false,
          },
-         gateSwitches(),
-      )
+      })
    ) {
       return;
    }
@@ -889,26 +862,25 @@ export function gateEnforcedAtRead(
       // A v1 `#@ persist` source, asked only as `storage=`. A persisted
       // view's or query's build (its companion file) is not one.
       if (!storage || isPersistedResultSourceID(sourceID)) return false;
-      return tableKeepsGates(
-         { kind: "persist", tier: "storage", v1: true, gate },
-         gateSwitches(),
-      );
-   }
-   return tableKeepsGates(
-      {
-         kind: "materialize",
-         // Database only when neither the caller nor the plan says storage:
-         // Own-gate keeping admits a database table alone, so a doubt reads as
-         // storage.
-         tier:
-            !storage && materialized.persist?.storage === undefined
-               ? "database"
-               : "storage",
-         v1: false,
+      return tableKeepsGates({
+         kind: "persist",
+         tier: "storage",
+         declaredByPersist: true,
          gate,
-      },
-      gateSwitches(),
-   );
+      });
+   }
+   return tableKeepsGates({
+      kind: "materialize",
+      // Database only when neither the caller nor the plan says storage:
+      // Own-gate keeping admits a database table alone, so a doubt reads as
+      // storage.
+      tier:
+         !storage && materialized.persist?.storage === undefined
+            ? "database"
+            : "storage",
+      declaredByPersist: false,
+      gate,
+   });
 }
 
 /**
@@ -1039,6 +1011,87 @@ export interface TierGateInputs {
 }
 
 /**
+ * The refusal of `source` alone when Malloy could not key its build
+ * (`isUnkeyable`) and computing its address threw `err`, so one source that
+ * cannot be keyed never fails a whole run, whatever shape made it so: named
+ * `bound_invocation_unkeyable` for an extension of a bound invocation
+ * (readsBoundArgument), else `address_unresolved`. Undefined for any other failure,
+ * which the caller rethrows.
+ */
+export function unkeyableRefusal(
+   source: PersistSource,
+   err: unknown,
+): MaterializationEligibilityError | undefined {
+   if (!isUnkeyable(source)) return undefined;
+   let bound = false;
+   try {
+      bound = readsBoundArgument(sourceDefOf(source));
+   } catch {
+      bound = false;
+   }
+   return new MaterializationEligibilityError({
+      reason: bound ? "bound_invocation_unkeyable" : "address_unresolved",
+      message:
+         `'${source.name}' cannot be materialized: ` +
+         (bound
+            ? boundInvocationReason(source.name)
+            : `its build cannot be keyed as a stored relation (${err instanceof Error ? err.message : String(err)})`) +
+         ". It is not built and serves live; the package's other sources are built.",
+   });
+}
+
+/**
+ * Refuse a source Malloy could not key (`isUnkeyable`) alone, by name
+ * ({@link unkeyableRefusal}): a host's instruction for it is refused as a
+ * self-instructed run's is, so neither run fails for it.
+ *
+ * @throws {MaterializationEligibilityError} when the source is refused.
+ */
+export function assertKeyable(source: PersistSource): void {
+   const refusal = unkeyableRefusal(
+      source,
+      new Error("Malloy could not key its build"),
+   );
+   if (refusal) throw refusal;
+}
+
+/**
+ * Refuse a source with an unbound parameter (`free_parameter`), on every
+ * tier, whether or not its rows read it: such a source is never stored. A
+ * source whose parameters are all bound is unaffected. Fail closed: a
+ * parameter surface that cannot be read is a refusal.
+ *
+ * Not part of {@link assertTierEligible}, on purpose, as
+ * {@link assertPlacementNamed} is not: that gate is also read for every
+ * other source on a database table's address (the sibling rule), and an
+ * unbound parameter is one source's own: it refuses that source alone, and a
+ * bound sibling with the same SQL still builds and serves. Called beside
+ * assertPlacementNamed wherever a source is judged for its own build.
+ *
+ * @throws {MaterializationEligibilityError} when the source is refused.
+ */
+export function assertNoUnboundParameter(source: PersistSource): void {
+   let unbound: string[];
+   try {
+      unbound = unboundParameterNamesOf(sourceDefOf(source));
+   } catch (err) {
+      throw new MaterializationEligibilityError({
+         reason: "free_parameter",
+         message:
+            `'${source.name}' cannot be materialized: its parameter surface ` +
+            `could not be determined (${err instanceof Error ? err.message : String(err)}), ` +
+            `so it cannot be proven to have no unbound parameter. It serves live.`,
+      });
+   }
+   if (unbound.length > 0) {
+      throw new MaterializationEligibilityError({
+         reason: "free_parameter",
+         message: `'${source.name}' cannot be materialized: ${unboundParameterReason(source.name, unbound)}. It serves live.`,
+      });
+   }
+}
+
+/**
  * Refuse a `#@ persist` source whose `storage=` names no destination
  * (declaration.ts): a destination left blank names no place to build, so it is
  * refused, never built in the source's own warehouse instead.
@@ -1134,13 +1187,12 @@ export function assertTierEligible(
       });
    }
    // A persisted view's or query's table over a gated source is read past
-   // the gate only by its own leg, which passes a gate only with gated
-   // sources on (the view leg; the query leg never), and they are off until
-   // a security review. Off, the table would be built and never read past
-   // the gate, so it is refused, on this tier as on `storage=`.
+   // the gate only by its own leg, which never passes a gate (the view leg,
+   // `legMayPassGate`; the query leg has no row). The table would be built
+   // and never read past the gate, so it is refused, on this tier as on
+   // `storage=`.
    if (
       isPersistedResultSourceID(source.sourceID) &&
-      !gateSwitches().gatedSources &&
       referencesAuthorize(source)
    ) {
       throw new MaterializationEligibilityError({

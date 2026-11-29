@@ -59,6 +59,12 @@ export interface MaterializationSummaryInput {
    };
    /** The last build's failures this server knows, by sourceEntityId. */
    failures?: Readonly<Record<string, { reason: string }>>;
+   /**
+    * Under simulated materialization, what it states of each table it
+    * predicted, by sourceEntityId: each item's `facts` carry them, and its
+    * `table` and `builtAt` facts are `predicted`, since no table exists.
+    */
+   simulatedFacts?: ReadonlyMap<string, MaterializationItem["facts"]>;
 }
 
 /**
@@ -146,7 +152,6 @@ function unjudgedTier(storageBound: boolean, declaredStorage: boolean) {
       storageFresh: true,
       databaseBound: false,
       databaseFresh: false,
-      servedCopy: false,
       declaredStorage,
    });
 }
@@ -251,19 +256,19 @@ function plannedItem(
          ? (storageTable?.destinationName ?? declaredStorage)
          : source.connectionName;
    const facts: MaterializationItem["facts"] = [];
+   // A simulated table was never created: what names it is a prediction.
+   const basis = input.mode === "simulated" ? "predicted" : "exact";
    if (boundTable?.table) {
-      facts.push({ fact: "table", value: boundTable.table, basis: "exact" });
+      facts.push({ fact: "table", value: boundTable.table, basis });
    }
    if (boundTable?.builtAt) {
-      facts.push({
-         fact: "builtAt",
-         value: boundTable.builtAt,
-         basis: "exact",
-      });
+      facts.push({ fact: "builtAt", value: boundTable.builtAt, basis });
    }
+   facts.push(...(input.simulatedFacts?.get(source.sourceEntityId) ?? []));
    return {
       ...identity,
       sourceID,
+      ...(source.sourceEntityId && { sourceEntityId: source.sourceEntityId }),
       ...(source.modelPath && { modelPath: source.modelPath }),
       tier,
       ...(destination && { destination }),

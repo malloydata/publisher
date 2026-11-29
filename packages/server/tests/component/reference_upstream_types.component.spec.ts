@@ -206,12 +206,8 @@ describe("a host's reference is checked against the nativeSchema it carries", ()
          warn.mockRestore();
       }
       untypedCount = await metrics.collectCounter(
-         "publisher_materialization_upstream_recompute_total",
-         {
-            reason: "reference_types_unrecorded",
-            build: "chained",
-            outcome: "read_unchecked",
-         },
+         "publisher_materialization_upstream_read_unchecked_total",
+         { build: "chained" },
       );
    }, 300_000);
 

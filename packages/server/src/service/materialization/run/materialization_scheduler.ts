@@ -39,6 +39,12 @@ interface ScheduleState {
 }
 
 /**
+ * Most packages one tick fires, a stampede guard: a burst of due packages
+ * fires over several ticks, and a capped package fires on a later one.
+ */
+const MAX_FIRES_PER_TICK = 10;
+
+/**
  * Standalone materialization scheduler: fires a loaded package's
  * `materialization.schedule` cron so a publisher with no control plane can
  * rebuild on a cadence.
@@ -70,6 +76,7 @@ export class MaterializationScheduler {
    private readonly state = new Map<string, ScheduleState>();
    /** Versions whose unreadable publisher.json was already warned about. */
    private readonly unreadableVersions = new Set<string>();
+   private readonly maxFiresPerTick: number;
 
    constructor(
       private readonly host: Pick<MaterializationHost, "getLoadedEnvironments">,
@@ -78,6 +85,7 @@ export class MaterializationScheduler {
       cron?: CronEvaluator,
    ) {
       this.cron = cron ?? new CronEvaluator();
+      this.maxFiresPerTick = config.maxFiresPerTick ?? MAX_FIRES_PER_TICK;
    }
 
    /** Begin the periodic sweep. Idempotent; the interval is `unref`'d. */
@@ -90,7 +98,7 @@ export class MaterializationScheduler {
          this.timer as ReturnType<typeof setInterval> & { unref?: () => void }
       ).unref?.();
       logger.info(
-         `MaterializationScheduler started (interval=${this.config.tickIntervalMs}ms, maxFiresPerTick=${this.config.maxFiresPerTick})`,
+         `MaterializationScheduler started (interval=${this.config.tickIntervalMs}ms, maxFiresPerTick=${this.maxFiresPerTick})`,
       );
    }
 
@@ -195,7 +203,7 @@ export class MaterializationScheduler {
          );
          if (nowMs < armed.nextFireAtMs) return; // not due yet
 
-         if (sweep.fired >= this.config.maxFiresPerTick) {
+         if (sweep.fired >= this.maxFiresPerTick) {
             // Stampede guard: leave it due; it fires on a later tick.
             return;
          }

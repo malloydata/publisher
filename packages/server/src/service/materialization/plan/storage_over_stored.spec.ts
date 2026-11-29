@@ -190,32 +190,70 @@ query: q is m -> { group_by: region; aggregate: n is count() }
       ).find((r) => r.name === name.split("__")[0] || r.name === name);
    };
 
-   it("is refused at plan over a pair table, which holds a row per pair", async () => {
-      const refused = await refusalOf(
-         {
-            "m.malloy": `##! experimental { persistence }
+   const PAIR = `##! experimental { persistence }
 source: items is duckdb.sql("select 1 as item_id, 1 as order_id, 2.5 as price") extend {
   primary_key: item_id
 }
 #(materialize) storage="lake" inline=["items"]
-source: orders is duckdb.sql("select 1 as id, 'x' as cust") extend {
+source: orders is duckdb.sql("select 1 as id, 'x' as cust, 4.0 as amount") extend {
   primary_key: id
   join_many: items is items on items.order_id = id
+  measure: total is amount.sum()
+}
+`;
+
+   it("is planned over a pair table, its text re-rooting the table with its join put back", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `${PAIR}
+source: s is orders extend {
+  #@ persist storage="lake"
+  view: by_cust is {
+    group_by: cust
+    aggregate: total, n is count(), price_sum is items.price.sum(), avg_amount is amount.avg()
+  }
 }
 
 #@ persist storage="lake"
-query: q is orders -> { group_by: id; aggregate: n is count() }
+query: q is orders -> { group_by: id; aggregate: n is count(), items_n is items.count() }
 `,
-         },
-         "q__query",
-      );
-      expect(refused?.reason).toBe(UPSTREAM_TABLE_UNUSABLE_REASON);
-      expect(refused?.message).toContain(
-         "its upstream 'orders' is a pair table, one row per pair of an inlined join_many",
-      );
+      });
+      const plan = derivePackagePlan(c, null).plan!;
+      expect(plan.refusedSources ?? {}).toEqual({});
+      for (const name of ["s__by_cust__view", "q__query"]) {
+         const table = Object.values(c.tables).find(
+            (t) => t.source.name === name,
+         ) as
+            | {
+                 storedInDestination?: Stored & {
+                    files: [string, string][];
+                    upstreams: { pairLeafKeys?: string[] }[];
+                 };
+              }
+            | undefined;
+         const stored = table?.storedInDestination;
+         expect(stored?.downstreamName).toBe(name);
+         expect(stored?.upstreams.map((u) => u.sourceID.split("@")[0])).toEqual(
+            ["orders"],
+         );
+         // The build relies on the leaf key check the pair table recorded.
+         expect(stored?.upstreams[0].pairLeafKeys).toEqual([
+            "leaf:items.item_id",
+         ]);
+         // One row per parent (the parent-row flag), and the join put back
+         // as a join_many over the same table, keyed by the leaf's key: never
+         // the flat record the served copy reads.
+         const text = (stored?.files ?? []).map(([, t]) => t).join("\n");
+         expect(text).toContain("where: __parent_row");
+         expect(text).toMatch(
+            /join_many: items is \w+\.virtual\('publisher_stand_in_0'\)::\w+ -> \{/,
+         );
+         expect(text).toContain("where: items__item_id is not null");
+         expect(text).toContain("primary_key: item_id");
+         expect(text).not.toContain("join_many: items is items");
+      }
    });
 
-   it("is refused at plan over an extension of a pair parent, built over the pair table", async () => {
+   it("is still refused at plan over an extension of a pair parent, built over the pair table", async () => {
       const files = {
          "m.malloy": `##! experimental { persistence }
 source: items is duckdb.sql("select 1 as item_id, 1 as order_id, 2.5 as price") extend {

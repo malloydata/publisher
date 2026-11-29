@@ -79,8 +79,11 @@
         },
         "servedBy": {
           "kind": "view",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "view",
           "tableId": "a634b528cb34b67c79aaa476de57cdfa5f64b1c47abd877843a927606a776a4b",
+          "tableSql": "sha256:0971a71bf339951b",
           "tier": "storage"
         },
         "warnings": []
@@ -151,8 +154,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792",
+          "tableSql": "sha256:c06be882bc3e22a3",
           "tier": "storage",
           "via": "served_copy"
         },

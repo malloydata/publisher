@@ -45,12 +45,10 @@ describe("the dry run's verdicts", () => {
       try {
          const pkg = (await loader.bind({ includeRollups: true })).pkg;
          const verdicts = await pkg.previewServeVerdicts();
-         // The deprecated names carry the same values, this release only.
+         // The deprecated cutoverPath / cutoverReason names are gone.
          for (const v of verdicts) {
-            expect([v.cutoverPath, v.cutoverReason]).toEqual([
-               v.servePath,
-               v.servePathReason,
-            ]);
+            expect(v).not.toHaveProperty("cutoverPath");
+            expect(v).not.toHaveProperty("cutoverReason");
          }
          return Object.fromEntries(
             verdicts.map((v) => [

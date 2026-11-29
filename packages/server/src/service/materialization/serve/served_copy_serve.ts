@@ -63,6 +63,7 @@ import {
 import { createEventLoopYielder } from "../../event_loop_yield";
 import type { ModelConnectionInput } from "../../model_runtime";
 import { packageFiles } from "../text/package_files";
+import { pairRerootJoins } from "../text/pair_reroot";
 import {
    detachedNode,
    reachableSourceIDs,
@@ -1570,7 +1571,7 @@ export class ServedCopyServe {
          if (!stored) return undefined;
          ({ columns, columnsLeftOut, inlinedJoins } = stored);
       } else {
-         const stored = v1ColumnsOf(subject);
+         const stored = persistColumnsOf(subject);
          if (!stored) return undefined;
          ({ columns, columnsLeftOut } = stored);
       }
@@ -1994,13 +1995,25 @@ export class ServedCopyServe {
          compiledTextReader(modelDef, this.packagePath),
       );
       const problems: ServedCopyProblem[] = [];
-      const { candidates } = this.rerootCandidates(
+      // A pair table is read with its join put back, one row per parent, as
+      // a view over it builds in the warehouse (text/pair_reroot.ts): read
+      // flat, as a query reads it, an aggregate the downstream writes would
+      // count each parent once per child. Its build relies on the leaf key
+      // check its table recorded, which the run judges (pair_leaf_gate.ts).
+      const candidates = this.rerootCandidates(
          bindings.filter((b) => b.kind !== "rollup"),
          map,
          lift,
          problems,
          0,
-      );
+      ).candidates.map((c) => {
+         const plan = c.reroot.pair
+            ? this.materializePlans[c.reroot.sourceID]
+            : undefined;
+         return plan
+            ? { ...c, reroot: { ...c.reroot, pairJoinedBack: plan } }
+            : c;
+      });
       const why = (detail: string): ChainBuildText => ({ declined: detail });
       if (candidates.length === 0) {
          return why(
@@ -2031,7 +2044,12 @@ export class ServedCopyServe {
               }
             : {}),
          bindings,
-         reroots: candidates.map((c) => c.reroot),
+         reroots: candidates.map((c) => ({
+            ...c.reroot,
+            ...(c.reroot.pairJoinedBack
+               ? { storedJoins: pairRerootJoins(c.reroot.pairJoinedBack) }
+               : {}),
+         })),
          importsOf: compiledImports(modelDef),
       });
       if ("declined" in set) return set;
@@ -4019,7 +4037,7 @@ function materializedColumnsOf(
    // A stored column whose type is not live's (the upstream column's type
    // changed under the same content address, or the table was altered): read
    // through a faithful cast, else left out so only a query reading it
-   // answers live, as a v1 table's is (v1ColumnsOf). Never declared as the
+   // answers live, as a v1 table's is (persistColumnsOf). Never declared as the
    // stored type, which would answer a number as text.
    const typePlan = materializedReadPlan(
       plan.columns.flatMap((c) => {
@@ -4312,7 +4330,7 @@ function driftsFromLive(storedType: string, field: unknown): boolean {
  * cast on read or left out (`columnsLeftOut`) where its stored type is not
  * the field's. Undefined, with a `column_types` problem, when none is left.
  */
-function v1ColumnsOf(
+function persistColumnsOf(
    subject: RerootSubject,
 ): { columns: ServedColumn[]; columnsLeftOut: string[] } | undefined {
    const { binding, node, sourceName, def, fieldsByName, timeframeOf } =
@@ -4333,7 +4351,7 @@ function v1ColumnsOf(
    // compiles and removes it again. Should the text not remove it, the access
    // check below finds a public field the author's source lacks and leaves
    // the source as written.
-   const narrowed = v1StoredColumns(binding.schema, def.fields);
+   const narrowed = persistStoredColumns(binding.schema, def.fields);
    // A column the served copy cannot read as its declared type: cast on read
    // when a cast is faithful, else left out so only a query reading it
    // answers live.
@@ -5388,7 +5406,7 @@ export function storedColumnsWithAccess(
  * names ({@link storedColumnsWithAccess}), then each one none names. The one
  * list the served copy re-roots on and the type warning checks.
  */
-export function v1StoredColumns(
+export function persistStoredColumns(
    schema: readonly { name: string; type: string }[],
    fields: readonly unknown[] | undefined,
 ): { name: string; type: string }[] {

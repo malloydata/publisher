@@ -109,8 +109,301 @@ describe("diffPlans", () => {
          "E10_declaring_file_layers",
          "E11_preaggregate_judged_as_rollup",
          "E12_incremental_judged_on_refused",
+         "E13_unbound_parameter_refused",
+         "E14_unkeyable_refused_by_name",
+         "E15_storage_over_pair_table_planned",
          "unexpected",
       ]);
+   });
+
+   describe("E14: a source dropped silently as unkeyable, now refused by name", () => {
+      const ID = "e@<pkg>/m.malloy";
+      const message =
+         '#(materialize) on source "e" is not built, so the source is served live: it extends a bound invocation of a source that reads the parameter it binds';
+      const candidate = snapshot({
+         persistLeg: "v2",
+         refused: {
+            [ID]: {
+               name: "e",
+               reason: "bound_invocation_unkeyable",
+               tier: "database",
+               message,
+            },
+         },
+         findings: [
+            {
+               code: "materialize-not-built",
+               subject: "e",
+               message,
+               tier: "warn",
+            } as SnapshotFinding,
+         ],
+      });
+
+      it("its omission, its refusal and its warning, from a v2 base", () => {
+         const rows = diffAny(
+            snapshot({
+               persistLeg: "v2",
+               omittedSources: [{ sourceID: ID, reason: "unkeyable" }],
+            }),
+            candidate,
+         );
+         expect(classes(rows)).toEqual([
+            "E14_unkeyable_refused_by_name",
+            "E14_unkeyable_refused_by_name",
+            "E14_unkeyable_refused_by_name",
+         ]);
+         expect(onlyExpected(rows)).toBe(true);
+      });
+
+      it("a rollup the base left out as its companion failed, and the table names a base that could derive none now derives", () => {
+         const rollup =
+            "r__rollup__b__12345678@<pkg>/m.malloy.preaggregate.malloy";
+         const rows = diffAny(
+            snapshot({
+               persistLeg: "v2",
+               sources: {
+                  "base@<pkg>/m.malloy": source({
+                     name: "base",
+                     tableName: undefined,
+                  }),
+               },
+               omittedSources: [
+                  { sourceID: ID, reason: "unkeyable" },
+                  { sourceID: rollup, reason: "rollup_companion_failed" },
+               ],
+            }),
+            snapshot({
+               ...candidate,
+               refused: {
+                  ...candidate.refused,
+                  "r.total@<pkg>/m.malloy": {
+                     name: "r.total",
+                     reason: "bound_invocation_unkeyable",
+                     message,
+                  },
+               },
+            }),
+         );
+         expect(onlyExpected(rows)).toBe(true);
+         expect(
+            rows.filter((r) => r.sourceID === "base@<pkg>/m.malloy"),
+         ).toEqual([
+            expect.objectContaining({
+               class: "E14_unkeyable_refused_by_name",
+               detail: expect.stringContaining("tableName moved"),
+            }),
+         ]);
+      });
+
+      it("a table name that moves while the base derived others is unexpected", () => {
+         const rows = diffAny(
+            snapshot({
+               persistLeg: "v2",
+               sources: {
+                  "base@<pkg>/m.malloy": source({ name: "base" }),
+                  "o@<pkg>/m.malloy": source({
+                     name: "o",
+                     tableName: undefined,
+                  }),
+               },
+               omittedSources: [{ sourceID: ID, reason: "unkeyable" }],
+            }),
+            snapshot({
+               ...candidate,
+               sources: {
+                  "base@<pkg>/m.malloy": source({ name: "base" }),
+                  "o@<pkg>/m.malloy": source({ name: "o" }),
+               },
+            }),
+         );
+         expect(
+            rows
+               .filter((r) => r.sourceID === "o@<pkg>/m.malloy")
+               .map((r) => r.class),
+         ).toEqual(["unexpected"]);
+      });
+
+      it("a persisted view's and a persisted query's warnings, named by their own subjects", () => {
+         const view = "v@<pkg>/m.malloy.persist-view.malloy";
+         const query = "q__query@<pkg>/m.malloy.persist-view.malloy";
+         const refusalOf = (name: string) => ({
+            name,
+            reason: "bound_invocation_unkeyable",
+            tier: "database",
+            message,
+         });
+         const rows = diffAny(
+            snapshot({
+               persistLeg: "v2",
+               omittedSources: [
+                  {
+                     sourceID: view.replace("v@", "s__by__view@"),
+                     reason: "unkeyable",
+                  },
+                  { sourceID: query, reason: "unkeyable" },
+               ],
+            }),
+            snapshot({
+               persistLeg: "v2",
+               refused: {
+                  [view.replace("v@", "s__by__view@")]:
+                     refusalOf("s__by__view"),
+                  [query]: refusalOf("q__query"),
+               },
+               findings: [
+                  {
+                     code: "persist-view-not-built",
+                     subject: "s -> by",
+                     message,
+                     tier: "warn",
+                  },
+                  {
+                     code: "persist-query-not-built",
+                     subject: "q",
+                     message,
+                     tier: "warn",
+                  },
+               ] as SnapshotFinding[],
+            }),
+         );
+         expect(onlyExpected(rows)).toBe(true);
+         expect(new Set(classes(rows))).toEqual(
+            new Set(["E14_unkeyable_refused_by_name"]),
+         );
+      });
+
+      it("a source the base planned, or omitted for another reason, refused so is unexpected", () => {
+         for (const base of [
+            snapshot({
+               persistLeg: "v2",
+               sources: {
+                  "base@<pkg>/m.malloy": source({ name: "base" }),
+                  [ID]: source({ name: "e" }),
+               },
+            }),
+            snapshot({
+               persistLeg: "v2",
+               omittedSources: [{ sourceID: ID, reason: "projection_failed" }],
+            }),
+         ]) {
+            const rows = diffAny(base, candidate);
+            expect(rows.every((r) => r.class === "unexpected")).toBe(true);
+         }
+      });
+   });
+
+   describe("E13: a source with an unbound parameter, now refused free_parameter", () => {
+      const ID = "p@<pkg>/m.malloy";
+      const refusal = {
+         name: "p",
+         reason: "free_parameter",
+         tier: "database",
+         message:
+            "'p' cannot be materialized: it declares unbound parameter(s) 'x'; a source with an unbound parameter is not stored. Bind it (`p(x is …)`) to store it. It serves live.",
+      };
+      const finding = {
+         code: "persist-not-built",
+         subject: "p",
+         message: refusal.message,
+         tier: "warn",
+      } as SnapshotFinding;
+      const unboundParameters = { [ID]: ["x"] };
+      const base = snapshot({
+         sources: {
+            "base@<pkg>/m.malloy": source({ name: "base" }),
+            [ID]: source({ name: "p" }),
+         },
+      });
+      const candidate = snapshot({
+         refused: { [ID]: refusal },
+         findings: [finding],
+         unboundParameters,
+      });
+
+      it("a database #@ persist source the base planned: its refusal and its warning, from a v1 or a v2 base", () => {
+         for (const rows of [
+            diffPlans(base, candidate),
+            diffAny(
+               { ...base, persistLeg: "v2" },
+               { ...candidate, persistLeg: "v2" },
+            ),
+         ]) {
+            expect(classes(rows)).toEqual([
+               "E13_unbound_parameter_refused",
+               "E13_unbound_parameter_refused",
+            ]);
+            expect(onlyExpected(rows)).toBe(true);
+         }
+      });
+
+      it("a rollup the base left out when its companion failed, now refused", () => {
+         const rows = diffAny(
+            snapshot({
+               persistLeg: "v2",
+               omittedSources: [
+                  {
+                     sourceID:
+                        "p__rollup__status__039c82df@<pkg>/m.malloy.preaggregate.malloy",
+                     reason: "rollup_companion_failed",
+                  },
+               ],
+            }),
+            snapshot({
+               persistLeg: "v2",
+               refused: {
+                  "p.total@<pkg>/m.malloy.preaggregate.malloy": {
+                     ...refusal,
+                     name: "p.total",
+                  },
+               },
+               unboundParameters,
+            }),
+         );
+         expect(classes(rows)).toEqual([
+            "E13_unbound_parameter_refused",
+            "E13_unbound_parameter_refused",
+         ]);
+      });
+
+      it("a bound source newly refused free_parameter is unexpected: no side records an unbound parameter on it", () => {
+         const bound = snapshot({
+            refused: { [ID]: refusal },
+            findings: [finding],
+            // Another source's unbound parameter is no evidence for this
+            // one, nor is a same-named source's in another file.
+            unboundParameters: {
+               "other@<pkg>/m.malloy": ["x"],
+               "p@<pkg>/other.malloy": ["x"],
+            },
+         });
+         for (const rows of [
+            diffPlans(base, bound),
+            diffAny(
+               { ...base, persistLeg: "v2" },
+               { ...bound, persistLeg: "v2" },
+            ),
+         ]) {
+            expect(classes(rows)).toEqual(["unexpected", "unexpected"]);
+            expect(onlyExpected(rows)).toBe(false);
+         }
+      });
+
+      it("a refusal of another reason, and a free_parameter finding with no refusal, stay unexpected", () => {
+         expect(
+            classes(
+               diffPlans(
+                  base,
+                  snapshot({
+                     refused: { [ID]: { ...refusal, reason: "authorize" } },
+                  }),
+               ),
+            ),
+         ).toEqual(["unexpected"]);
+         expect(
+            classes(diffPlans(snapshot(), snapshot({ findings: [finding] }))),
+         ).toEqual(["unexpected"]);
+      });
    });
 
    it("E1: an extension that left the plan, at a retained source's address", () => {
@@ -626,6 +919,94 @@ describe("diffPlans", () => {
       expect(classes(diffPlans(base, candidate))).toEqual([
          "E7_persist_over_materialize_planned",
       ]);
+   });
+
+   describe("E15: a storage= result over a pair table in its destination, now planned", () => {
+      const PAIR = "orders@<pkg>/m.malloy";
+      const VIEW = "s__by_id__view@<pkg>/m.malloy.persist-view.malloy";
+      const pair = (storage: string | undefined) =>
+         source({
+            name: "orders",
+            origin: "materialize",
+            kind: "pair",
+            annotationFields: storage ? { storage } : {},
+            sourceEntityId: "b".repeat(64),
+         });
+      const view = source({
+         name: "s__by_id__view",
+         origin: "view",
+         kind: "view",
+         annotationFields: { storage: "lake" },
+         sourceEntityId: "c".repeat(64),
+         dependsOn: [PAIR],
+      });
+      const notBuilt = {
+         code: "persist-view-not-built",
+         subject: "s -> by_id",
+         message:
+            '#@ persist on view "by_id" of source "s" is not built, so the view is served live',
+         tier: "warn",
+      };
+      const advisory = {
+         code: "materialization-destination-missing",
+         subject: "s__by_id__view",
+         message:
+            'declares storage="lake", but this environment configures no storage destination of that name',
+         tier: "warn",
+      };
+      const base = (over: Partial<PlanSnapshot> = {}) =>
+         snapshot({
+            persistLeg: "v2",
+            sources: { [PAIR]: pair("lake") },
+            refused: {
+               [VIEW]: {
+                  name: "s__by_id__view",
+                  reason: "upstream_table_unusable",
+               },
+            },
+            findings: [notBuilt],
+            ...over,
+         });
+      const candidate = (upstream = pair("lake"), v = view) =>
+         snapshot({
+            persistLeg: "v2",
+            sources: { [PAIR]: upstream, [VIEW]: v },
+            findings: [advisory],
+         });
+
+      it("the source, its warning gone and its table's advisory, from a v2 base", () => {
+         const rows = diffAny(base(), candidate());
+         expect(classes(rows)).toEqual([
+            "E15_storage_over_pair_table_planned",
+            "E15_storage_over_pair_table_planned",
+            "E15_storage_over_pair_table_planned",
+         ]);
+         expect(onlyExpected(rows)).toBe(true);
+      });
+
+      it("not over a plain #(materialize) table, nor one in another destination, nor a source the base did not refuse", () => {
+         const plain = { ...pair("lake"), kind: "materialize" };
+         for (const rows of [
+            diffAny(base(), candidate(plain)),
+            diffAny(base(), candidate(pair("other"))),
+            diffAny(base({ refused: {} }), candidate()),
+         ]) {
+            expect(classes(rows)).toContain("unexpected");
+            expect(classes(rows)).not.toContain(
+               "E15_storage_over_pair_table_planned",
+            );
+         }
+      });
+
+      it("not a database view over a pair table", () => {
+         const rows = diffAny(
+            base(),
+            candidate(pair("lake"), { ...view, annotationFields: {} }),
+         );
+         expect(classes(rows)).not.toContain(
+            "E15_storage_over_pair_table_planned",
+         );
+      });
    });
 
    it("E8: a new edge to a persisted .sql() source", () => {

@@ -91,8 +91,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "ced04b2336c2cf76901620ecf674c5152d408fad1d03e7774cd61f272389778e",
+          "tableSql": "sha256:8137b29e043a2248",
           "tier": "storage",
           "via": "served_copy"
         },

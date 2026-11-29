@@ -544,6 +544,24 @@ function httpError(
    };
 }
 
+/**
+ * A publish to an environment whose version registry is not bound yet (its
+ * database row was not written): answered 503, since a publish from a
+ * location is always a version and this environment cannot record one now.
+ */
+export class VersionRegistryUnboundError extends Error {
+   get kind(): "version_registry_unbound" {
+      return "version_registry_unbound";
+   }
+
+   constructor(environmentName: string) {
+      super(
+         `Environment ${environmentName} has no version registry bound yet, so it cannot publish a package version. Retry once the environment is added; if it persists, check the server log for why its database row was not written.`,
+      );
+      this.name = "VersionRegistryUnboundError";
+   }
+}
+
 /** A loaded package whose build plan could not be derived at load. */
 export class BuildPlanUnavailableError extends Error {
    get kind(): "build_plan_unavailable" {
@@ -2100,6 +2118,7 @@ interface ErrorByKind {
    package_version: PackageVersionError;
    build_plan_unavailable: BuildPlanUnavailableError;
    build_plan_refreshing: BuildPlanRefreshingError;
+   version_registry_unbound: VersionRegistryUnboundError;
    not_implemented: NotImplementedError;
    bad_request: BadRequestError;
    table_ownership: TableOwnershipError;
@@ -2197,6 +2216,7 @@ const ERROR_CLASSES: {
    package_version: PackageVersionError,
    build_plan_unavailable: BuildPlanUnavailableError,
    build_plan_refreshing: BuildPlanRefreshingError,
+   version_registry_unbound: VersionRegistryUnboundError,
    not_implemented: NotImplementedError,
    bad_request: BadRequestError,
    table_ownership: TableOwnershipError,
@@ -2582,6 +2602,16 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry in a few seconds: the build plan is being re-derived after a connection change.",
+         ],
+      },
+      mcpSetup: "package",
+   },
+   version_registry_unbound: {
+      status: 503,
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Retry once the environment is added; if it persists, the server log says why its database row was not written.",
          ],
       },
       mcpSetup: "package",

@@ -101,8 +101,11 @@
         },
         "servedBy": {
           "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "rollup",
           "tableId": "5c1c053fa54529388c833f7ecd094d930dbe6d35bbd41903bd6e2ea7b1ae870e",
+          "tableSql": "sha256:2596aed99bc8eb77",
           "tier": "database"
         },
         "warnings": []
@@ -173,8 +176,11 @@
         },
         "servedBy": {
           "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "rollup",
           "tableId": "5c1c053fa54529388c833f7ecd094d930dbe6d35bbd41903bd6e2ea7b1ae870e",
+          "tableSql": "sha256:c673116df2e58893",
           "tier": "database"
         },
         "warnings": []
@@ -245,8 +251,11 @@
         },
         "servedBy": {
           "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "rollup",
           "tableId": "2f2aed1542b2e149ed951f3e604311ce8e823dc4c0278a2e77709ed9b731b12a",
+          "tableSql": "sha256:d784daa4f1e00919",
           "tier": "database"
         },
         "warnings": []
@@ -317,8 +326,11 @@
         },
         "servedBy": {
           "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "rollup",
           "tableId": "c444edfd5a5741c760d9495684adbea67c59fc03012797c891f6ac0ae9f3eaa1",
+          "tableSql": "sha256:48af0c155c72f26a",
           "tier": "database"
         },
         "warnings": []

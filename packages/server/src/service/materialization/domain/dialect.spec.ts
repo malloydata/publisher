@@ -29,7 +29,6 @@ const DECIDED: Record<Flag, DialectName[]> = {
    // A kept table a probe cannot see may be hidden by a grant, not gone.
    catalogHidesTables: ["mysql", "snowflake"],
    transactionalSwap: ["duckdb", "postgres"],
-   dependencyGuard: ["postgres"],
    relationProbe: [
       "databricks",
       "duckdb",
@@ -71,6 +70,10 @@ const DECIDED: Record<Flag, DialectName[]> = {
    // A string column's comparison is read only where it can be: BigQuery is
    // byte-exact, DuckDB and Postgres are probed (`serve/admission_lookup.ts`).
    stringCollation: ["duckdb", "postgres", "standardsql"],
+   // A SELECT is described without running it or creating an object only
+   // here (simulated materialization reads nothing elsewhere): decided per
+   // dialect, never inferred from another capability.
+   describesWithoutRunning: ["duckdb", "postgres", "standardsql"],
    // BigQuery and Postgres refuse GROUP BY on some types (F-45); a pair
    // table's build groups.
    ungroupableTypes: ["postgres", "standardsql"],
@@ -106,6 +109,24 @@ describe("the dialect table", () => {
          expect([...dialectsWith(capability as Flag)].sort()).toEqual(dialects);
       });
    }
+
+   it("decides describesWithoutRunning for every dialect whose collations are read, and never infers it", () => {
+      // A dialect whose collations become read must be decided here too:
+      // described (its connector runs nothing to describe), or declined.
+      const DECLINED: DialectName[] = [];
+      for (const name of dialectsWith("stringCollation")) {
+         expect({
+            dialect: name,
+            decided:
+               DECIDED.describesWithoutRunning.includes(name) ||
+               DECLINED.includes(name),
+         }).toEqual({ dialect: name, decided: true });
+      }
+      // And no dialect describes that is not decided above.
+      for (const name of dialectsWith("describesWithoutRunning")) {
+         expect(DECIDED.describesWithoutRunning).toContain(name);
+      }
+   });
 
    it("reads a named dialect's row", () => {
       for (const name of Object.keys(CAPABILITIES) as DialectName[]) {

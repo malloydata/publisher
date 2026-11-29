@@ -17,11 +17,9 @@ derived names (`--root`, `--mcp-port`, `PUBLISHER_HOST`); this one sets a switch
 only by its derived variable, and checks it does what the file key does: a
 frozen config refuses a publish through the API.
 
-Package versioning is off on both publishers: `## Republish` re-publishes in place (`POST /packages` with no location), which a versioned package refuses with `PACKAGE_IS_VERSIONED`. This scenario is about the setting's name, not versions.
 
 ## Publisher frozen
 
-- PUBLISHER_PACKAGE_VERSIONING: off
 - PUBLISHER_FROZEN_CONFIG: true
 
 ## Data orders_pg.sdn_orders
@@ -45,7 +43,6 @@ cites: frozenConfig
 
 ## Publisher open
 
-- PUBLISHER_PACKAGE_VERSIONING: off
 - PUBLISHER_FROZEN_CONFIG: false
 
 ## Republish sdn

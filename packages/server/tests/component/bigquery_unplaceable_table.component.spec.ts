@@ -104,11 +104,7 @@ afterEach(() => {
 });
 
 async function load(conn: string, connections: Map<string, Connection>) {
-   restore = installSettings({
-      env: {
-         PUBLISHER_PACKAGE_VERSIONING: "off",
-      },
-   }).restore;
+   restore = installSettings({ env: {} }).restore;
    work = fs.mkdtempSync(path.join(os.tmpdir(), "bq-unplaceable-"));
    const dir = path.join(work, "pkg");
    writePackageFiles(

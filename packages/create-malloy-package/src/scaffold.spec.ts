@@ -15,7 +15,8 @@ import {
 } from "./scaffold";
 import { REQUIRED_NODE_RANGE } from "./node_version";
 import { countSkills, skillsDir } from "@malloy-publisher/skills";
-import { flagsTakingAValue } from "../../server/src/settings/settings";
+import { flagsTakingAValue, namesOf } from "../../server/src/settings/settings";
+import { REGISTRY } from "../../server/src/settings/registry";
 
 /**
  * Derived from the payload, never hardcoded: a count in here would fail the
@@ -267,6 +268,27 @@ describe("scaffold: default package", () => {
       expect(pkg.scripts.start).toContain("--config ./publisher.config.json");
       expect(pkg.scripts.start).toContain("--watch-env default");
       expect(pkg.scripts.start).not.toContain("--init");
+   });
+
+   test("start and reset simulate materialization beside watch mode", () => {
+      const result = run();
+      const pkg = readJson("package.json") as {
+         scripts: { start: string; reset: string };
+      };
+      for (const script of [pkg.scripts.start, pkg.scripts.reset]) {
+         const tokens = script.split(/\s+/);
+         expect(tokens).toContain("--materialize-simulate");
+         // The server refuses simulation with no watched environment.
+         expect(tokens).toContain("--watch-env");
+      }
+      expect(result.startCommand).toContain("--materialize-simulate");
+   });
+
+   test("a start script written before simulation is still adopted", () => {
+      writePackageJson({ start: OUR_START });
+      const result = run();
+      expect(result.hasStartScript).toBe(true);
+      expect(result.declinedStartScript).toBeUndefined();
    });
 
    test("generated package.json records the Node floor Publisher needs", () => {
@@ -1156,6 +1178,19 @@ describe("SERVER_VALUE_FLAGS drift against packages/server", () => {
    });
 });
 
+describe("--materialize-simulate against packages/server", () => {
+   test("is a switch the server's settings registry reads, with its --no- form", () => {
+      // The generated start passes it and the documented opt-out passes the
+      // --no- form, so both must be names of the one boolean setting.
+      const entry = REGISTRY.find((e) => e.key === "materialize.simulate");
+      expect(entry).toBeDefined();
+      const flags = namesOf(entry!).flags.map((flag) => flag.name);
+      expect(flags).toContain("--materialize-simulate");
+      expect(flags).toContain("--no-materialize-simulate");
+      expect(flagsTakingAValue()).not.toContain("--materialize-simulate");
+   });
+});
+
 describe("scaffold: reset script", () => {
    test("reset carries --init and start does not", () => {
       const result = run();
@@ -1661,6 +1696,29 @@ describe("scaffold: which existing start script counts as ours", () => {
       // Not "nothing to do with Publisher": it is Publisher, on 0.0.0.0.
       expect(result.declinedStartScript?.reason).not.toBe("not-publisher");
    });
+
+   /**
+    * A retired flag that took a value still consumes the argument after it on
+    * the server, so a --host right after one is that flag's value and the bind
+    * is 0.0.0.0. Read as loopback, the decline would be reported as a merely
+    * different invocation and the exposure warning suppressed.
+    */
+   for (const retired of [
+      "--retrieval-egress-preset",
+      "--persist-storage-mode",
+   ]) {
+      test(`a --host swallowed by the retired ${retired} is no host at all`, () => {
+         writePackageJson({
+            start:
+               `npx -y @malloy-publisher/server --server_root . ` +
+               `--config ./publisher.config.json ${retired} --host 127.0.0.1 ` +
+               `--watch-env default`,
+         });
+         const result = run();
+         expect(result.hasStartScript).toBe(false);
+         expect(result.declinedStartScript?.reason).toBe("no-host-flag");
+      });
+   }
 
    /**
     * The workspace's own briefing must not assert a bind address for a script

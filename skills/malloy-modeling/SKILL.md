@@ -91,6 +91,8 @@ Present these to the user, with answers:
 
 The user confirming this checklist is what makes the model governed. A summary of what you built is not a checkpoint.
 
+**Once the model works, and before it is published, validate its materializations.** If the user wants it faster or cheaper, or it already carries `#(materialize)`, `#(rollup)` or a persisted view or query, follow `skill:malloy-materialization` § Validate before publish on this local server: `compile_model` at `scope: "package"` (its `materializationSummary`), save and read each item's `materializationSummary` row on the `reload_package` response (`get_status` carries the `materialization` digest of counts and items not served), run the author's queries with `execute_query` and read their path reports, show the tradeoff table (that skill's `reference/estimating.md`), and apply only what the user approves. Tune with annotations on the model as it is; a shape change is a last resort, approved on its own with its diff.
+
 Publishing is out of scope for open-source v1. Self-hosters move a finished model into a served package via git and the host's publish path; see `skill:malloy-publish` for the local-to-served handoff.
 
 **Two paths to a model: both produce the same fully documented result:**
@@ -120,6 +122,7 @@ Publishing is out of scope for open-source v1. Self-hosters move a finished mode
 | "Model from an Excel workbook" (formulas or pivots) | 8-step with prior art via `skill:malloy-excel-review` |
 | "Explore this data", "what's interesting?", "show me the top X" | `skill:malloy-analysis` (no specific question) |
 | "Build a dashboard", "build a notebook", "create views" on existing model | `skill:malloy-reports` for a saved report (`layout=grid` for a dashboard, `layout=linear` for a notebook), written at the package root; `skill:malloy-charts` for views in the model |
+| "Make it faster", "materialize this", "is it ready to publish?" on a working model | `skill:malloy-materialization` (§ Validate before publish; `reference/estimating.md` for whether and what to materialize) |
 | "Build a model but not sure what metrics" | `skill:malloy-model-as-you-go`: answer their first real question, codify what it assumed, repeat |
 
 **If the user's first message is a data question** (not "build me a model"), route to `skill:malloy-model-as-you-go`. It answers with `skill:malloy-analysis` and grows the model from what each answer assumed, so there is nothing to formalize afterwards.

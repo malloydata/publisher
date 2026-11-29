@@ -34,7 +34,7 @@ export const admin = [
       description:
          "Ms the admin API keeps a request, its headers and an idle keep-alive open.",
       defaultText: "`600000` (10 min)",
-      notes: "How long the admin listener lets a request run before closing its connection. A table copy or a file load answers only when the table is written, so a large table needs longer than the main API's ten minutes; raise this for the caller's largest copy, and keep the caller's own timeout above it. Applies to the admin listener alone: the main API and MCP listeners keep ten minutes.",
+      notes: "How long the admin listener lets a request run before closing its connection. A table PUT or a load answers only when the table is written, so a large table needs longer than the main API's ten minutes; raise this for the caller's largest write, and keep the caller's own timeout above it. Applies to the admin listener alone: the main API and MCP listeners keep ten minutes.",
    }),
    // Strings because DuckDB parses them; assertDuckDBResourceConfig checks them at boot.
    setting({
@@ -42,16 +42,16 @@ export const admin = [
       type: string(),
       default: "1.5GB",
       description:
-         "Most memory one admin table load or copy session may use, as a DuckDB size (1.5GB).",
-      notes: "The `memory_limit` of the DuckDB session an admin table load or copy runs in, as a flat DuckDB size (`1.5GB`, `512MB`). The session uses the lower of this and `PUBLISHER_DUCKDB_MEMORY_LIMIT`, so a pod whose general limit is smaller is never raised by the default: to give a load more than 1.5GB, raise both. A keyed load and a keyless replace both size their comparison passes to half of the session's effective limit. Validated at startup.",
+         "Most memory one admin table load or table PUT session may use, as a DuckDB size (1.5GB).",
+      notes: "The `memory_limit` of the DuckDB session an admin table load or table PUT runs in, as a flat DuckDB size (`1.5GB`, `512MB`). The session uses the lower of this and `PUBLISHER_DUCKDB_MEMORY_LIMIT`, so a pod whose general limit is smaller is never raised by the default: to give a load more than 1.5GB, raise both. A keyed load and a keyless replace both size their comparison passes to half of the session's effective limit. Validated at startup.",
    }),
    setting({
       key: "admin.maxTempDirectorySize",
       type: string(),
       default: "6GiB",
       description:
-         "Most spill one admin table load or copy session may write, as a DuckDB size (6GiB).",
-      notes: "The `max_temp_directory_size` of the DuckDB session an admin table load or copy runs in, as a flat DuckDB size (`6GiB`, `20GB`). Keep it under the pod's ephemeral storage. A load or table PUT that outgrows it (or the memory limit) answers `422 LOAD_TOO_LARGE`; a full disk is a `500`. Validated at startup.",
+         "Most spill one admin table load or table PUT session may write, as a DuckDB size (6GiB).",
+      notes: "The `max_temp_directory_size` of the DuckDB session an admin table load or table PUT runs in, as a flat DuckDB size (`6GiB`, `20GB`). Keep it under the pod's ephemeral storage. A load or table PUT that outgrows it (or the memory limit) answers `422 LOAD_TOO_LARGE`; a full disk is a `500`. Validated at startup.",
    }),
    setting({
       key: "admin.catalogDatabase",

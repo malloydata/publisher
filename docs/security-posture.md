@@ -45,10 +45,15 @@ stands in front of Publisher and does all of the following:
    - raw SQL against a connection;
    - a connection's table stats route (`…/connections/{connectionName}/schemas/{schemaName}/tables/{tablePath}/stats`,
      on every prefix, from the release that adds it). It returns no row value, but it describes
-     the size of any table the connection can read, the model's gates aside. On DuckDB the row
-     count is counted from the table, so that answer writes an access record with
-     `decision: "ungated"`, as raw SQL's does. The table read's `include=collations` adds only the
+     the size of any table the connection can read, the model's gates aside. On DuckDB and
+     MotherDuck the row count is counted from the table, so that answer writes an access record
+     with `decision: "ungated"`, as raw SQL's does. On DuckLake it is read from the catalog's
+     metadata and writes none. The table read's `include=collations` adds only the
      columns' types and collations, and is allowed or blocked with the table read itself;
+   - the MCP `search_database_schema` tool given a `tableName`, which returns the same stats for
+     that table (exact DuckLake and BigQuery row counts and bytes, Postgres and Snowflake catalog
+     figures; never a counted DuckDB or MotherDuck one), the model's gates aside, as the stats
+     route does;
    - `/compile` at `file` or `package` scope, and the MCP `compile_model` tool at the same scopes;
    - the `x-publisher-bypass-authorize` header;
    - the operator write routes: creating, updating or deleting an environment or package, writing a
@@ -480,7 +485,7 @@ What it does not cover, so a multi-tenant deployment still has to:
   connection) runs only as a single SELECT, CTEs included, decided by DuckDB's parser: at the
   connection SQL routes, and, for a model, when the package loads (a `.sql()` source must be one
   SELECT and a raw SQL expression one expression of one SELECT, or the package does not load). What still writes inside a connection's roots is the operator's `setupSQL`
-  and Publisher's own work (a `#@ persist` build, a temporary table it creates around a caller's
+  and Publisher's own work (a materialization build, a temporary table it creates around a caller's
   SELECT).
 - **A single SELECT can still change state.** The gate decides by statement shape, so a SELECT
   that calls a function with a side effect is not refused: `checkpoint()`, `nextval()`, or a
@@ -531,7 +536,7 @@ What it does not cover, so a multi-tenant deployment still has to:
   it does not decide which SQL a caller may run. An egress policy denying link-local addresses is
   the network-layer backstop.
 
-**7. With package versioning on, an older version keeps its own governance.** A published
+**7. An older version keeps its own governance.** A published
 version serves its own files, so its own `#(authorize)` gates, row filters and `index.malloy`
 curation. A gate or a hidden source added in a new version does not reach the older ones: a
 request that names an older version with `versionId` is answered under that version's rules

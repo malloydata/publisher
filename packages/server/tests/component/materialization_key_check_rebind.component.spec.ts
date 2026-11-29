@@ -100,11 +100,7 @@ async function fixture(
    seed: string[],
    versioned: boolean,
 ): Promise<Fixture> {
-   const restore = installSettings({
-      env: {
-         PUBLISHER_PACKAGE_VERSIONING: versioned ? "on" : "off",
-      },
-   }).restore;
+   const restore = installSettings({ env: {} }).restore;
    const token = Math.random().toString(36).slice(2, 8);
    const catalog = `key_rebind_lake_${token}`;
    const warehouseDb = `key_rebind_wh_${token}`;

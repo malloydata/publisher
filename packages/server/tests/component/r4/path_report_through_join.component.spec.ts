@@ -68,6 +68,9 @@ export { order_facts, c_only }
               tableId?: string;
               tier?: string;
               via?: string;
+              mode?: string;
+              measuredOn?: string;
+              tableSql?: string;
            }
          | undefined;
    }
@@ -88,6 +91,9 @@ export { order_facts, c_only }
          tier: "database",
          tableId: facts!.tableId,
          via: "served_copy",
+         mode: "local",
+         measuredOn: "table",
+         tableSql: expect.any(String),
       });
    });
 });

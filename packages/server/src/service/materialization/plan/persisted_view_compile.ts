@@ -26,6 +26,11 @@
  * onto its source's own table.
  */
 
+import {
+   boundInvocationReason,
+   readsBoundArgument,
+   unkeyableInChain,
+} from "./persist_source_fields";
 import type {
    Model as MalloyModel,
    ModelMaterializer,
@@ -76,6 +81,7 @@ import {
    persistedViewCompanionHref,
 } from "../text/read_text";
 import {
+   pairLeafContractKeys,
    splitSourceID,
    type OverStoredBase,
    type PersistedQueryPlan,
@@ -113,7 +119,6 @@ import {
    type StorageOverStored,
 } from "./storage_over_stored";
 import type { RefusedReason } from "../domain/types";
-import { pairLeafContractKeys } from "./pair_reroot";
 import { gateRefusalReason } from "../domain/gate_refusal";
 
 interface GeneratedPersistedViews {
@@ -210,7 +215,8 @@ async function persistedViewRefusalReason(
    modelDef: unknown,
    materializer: ModelMaterializer,
 ): Promise<{ reason: string; refusal: RefusedReason } | undefined> {
-   const node = SourceMap.of(modelDef).node(plan.sourceID);
+   const map = SourceMap.of(modelDef);
+   const node = map.node(plan.sourceID);
    const localName = node?.name;
    if (!node || !localName) {
       return {
@@ -218,6 +224,9 @@ async function persistedViewRefusalReason(
          refusal: "run_target_unsupported",
       };
    }
+   // Its source's build cannot be keyed: the view is never built over it.
+   const unkeyable = unkeyableRefusal(map, plan.sourceID, localName);
+   if (unkeyable) return unkeyable;
    const def = node.def as {
       fields?: unknown;
       filterList?: unknown;
@@ -372,6 +381,28 @@ function joinedGateRoutes(
 const GATE_NOTE_ROUTES = new Set(["access_filter", "authorize"]);
 
 /**
+ * The refusal of a persisted view or query whose source extends a bound
+ * invocation it cannot be keyed over (`unkeyableInChain`), named
+ * `bound_invocation_unkeyable` as on every mechanism; undefined otherwise.
+ */
+function unkeyableRefusal(
+   map: SourceMap,
+   sourceID: string,
+   sourceName: string,
+): { reason: string; refusal: RefusedReason } | undefined {
+   const at = unkeyableInChain(map, sourceID);
+   if (at === undefined) return undefined;
+   const why = boundInvocationReason(sourceName);
+   return {
+      reason:
+         at === sourceID
+            ? `its source ${why.replace(/^it /, "")}`
+            : `its source extends '${map.node(at)?.name ?? at}', which ${why.replace(/^it /, "")}`,
+      refusal: "bound_invocation_unkeyable",
+   };
+}
+
+/**
  * The routes of the gate notes the source `sourceID` names carries that its
  * own statement did not write: Malloy copies a base's notes onto an
  * extension (`ops2 is ops extend { … }`), where the gate walk reads them as
@@ -496,6 +527,22 @@ async function persistedQueryRefusalReason(
          reason: "its source cannot be read",
          refusal: "run_target_unsupported",
       };
+   // Its run target's build cannot be keyed: the query is never built over
+   // it.
+   const unkeyable =
+      plan.sourceID !== undefined
+         ? unkeyableRefusal(
+              SourceMap.of(modelDef),
+              plan.sourceID,
+              node?.name ?? plan.sourceName ?? plan.queryName,
+           )
+         : readsBoundArgument(def)
+           ? {
+                reason: boundInvocationReason(plan.queryName),
+                refusal: "bound_invocation_unkeyable" as const,
+             }
+           : undefined;
+   if (unkeyable) return unkeyable;
    // A result that reads the current time is stored as of its build and
    // rebuilt on every run; a gate anywhere refuses the query below.
    const last = stages[stages.length - 1];

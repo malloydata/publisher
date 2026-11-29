@@ -11,6 +11,7 @@ import {
    AgentNotFoundError,
    BadRequestError,
    BuildPlanRefreshingError,
+   VersionRegistryUnboundError,
    BuildPlanUnavailableError,
    ChainedShapeNotCarriedError,
    ContractCaptureFailedError,
@@ -168,6 +169,10 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "BuildPlanRefreshingError",
       () => new BuildPlanRefreshingError("build plan is being re-derived"),
+   ],
+   [
+      "VersionRegistryUnboundError",
+      () => new VersionRegistryUnboundError("acme"),
    ],
    [
       "NotImplementedError",
