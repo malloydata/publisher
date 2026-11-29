@@ -78,6 +78,19 @@ export interface GateReads {
     */
    readonly unresolved: boolean;
    /**
+    * The givens the gate texts name (`$NAME`), when they are every given the
+    * gates and row scope compare: absent when the rows are also scoped by a
+    * `where:`, which may read others. A reader judging the caller's given
+    * values reads every given when it is absent.
+    */
+   readonly givenNames?: ReadonlySet<string>;
+   /**
+    * A gate text or a `where:` term holds a number literal not every engine
+    * reads exactly (a fraction, an exponent, an integer past 64 bits): a
+    * stored read comparing an exact number column with it answers live.
+    */
+   readonly doubleLiteral?: boolean;
+   /**
     * The rows the query reads are scoped by a `where:` (the source's own, one
     * it extends, a composite member's, or a query-shaped source's base's or
     * stage's): its columns are read here as a gate's are.
