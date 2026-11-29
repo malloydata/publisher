@@ -77,8 +77,14 @@ export function withoutMetrics<T>(fn: () => Promise<T>): Promise<T> {
  * Worker, whose every later message Node delivers in the async context it
  * was constructed in (Bun delivers none), so one constructed in a suppressed
  * scope would leave every later job it serves unmetered.
+ *
+ * For synchronous construction only: an async body would run, with
+ * everything it awaits, unsuppressed, so a promise-returning `fn` is a type
+ * error.
  */
-export function withMetrics<T>(fn: () => T): T {
+export function withMetrics<T>(
+   fn: () => T & (T extends PromiseLike<unknown> ? never : unknown),
+): T {
    return metricsSuppressed.exit(fn);
 }
 

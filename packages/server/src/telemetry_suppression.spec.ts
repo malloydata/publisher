@@ -61,6 +61,14 @@ describe("withoutMetrics", () => {
          counter().add(10);
       });
       expect(seen).toEqual([false, true]);
+      // An async body is refused at the type level: it would run, with
+      // everything it awaits, unsuppressed.
+      if (seen.length < 0) {
+         // @ts-expect-error a promise-returning callback is not allowed
+         withMetrics(async () => 1);
+         // @ts-expect-error nor one returning a promise it made
+         withMetrics(() => Promise.resolve(1));
+      }
       expect(
          await harness.collectCounter("publisher_test_suppression_total"),
       ).toBe(1);
