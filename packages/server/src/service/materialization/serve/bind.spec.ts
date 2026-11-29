@@ -655,6 +655,8 @@ describe("bindStorageEntries: an entry named after a source that left the plan",
       ).toEqual([["deals_base", ["deals_base@m"], expect.any(String)]]);
       expect(bound.bindings[0].tablePath).toContain("deals_t");
       expect(bound.otherDefinition).toEqual([]);
+      // Counted, so the rule's retirement can be read off the metric.
+      expect(bound.renamed).toBe(1);
    });
 
    it("still needs that source to be eligible", () => {
@@ -665,6 +667,8 @@ describe("bindStorageEntries: an entry named after a source that left the plan",
       expect(bound.declined.map((d) => [d.sourceName, d.reason])).toEqual([
          ["deals_base", "refused"],
       ]);
+      // Renamed, then refused: the rule still fired.
+      expect(bound.renamed).toBe(1);
    });
 
    it("binds it under every #@ persist source at its address the plan admits, declining only when none is", () => {
@@ -713,6 +717,8 @@ describe("bindStorageEntries: an entry named after a source that left the plan",
          ["deals_alpha", ["deals_alpha@m"], expect.stringContaining("deals_t")],
          ["deals_base", ["deals_base@m"], expect.stringContaining("deals_t")],
       ]);
+      // One entry, renamed once, however many holders it binds under.
+      expect(both.renamed).toBe(1);
       // Neither: declined, under the smallest.
       const neither = bindShared([], {
          "deals_alpha@m": "it reads a given",
@@ -739,6 +745,7 @@ describe("bindStorageEntries: an entry named after a source that left the plan",
          "gone",
          "gone",
       ]);
+      expect(bound.renamed).toBe(0);
    });
 });
 

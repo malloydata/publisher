@@ -57,6 +57,7 @@ import type { ChainBuildRequest, ChainBuildText } from "./domain/chain_build";
 import { logger } from "../../logger";
 import { callerVisibleText } from "../../package_relative_text";
 import {
+   recordBindRenamedEntries,
    recordIncompatibleDetected,
    recordSourceBound,
    recordSourceDeclined,
@@ -1966,6 +1967,7 @@ export class PackageMaterialization {
          admitted.bindings.map((b) => b.virtualHandle),
       ))
          recordSourceBound();
+      recordBindRenamedEntries(admitted.renamed);
       for (const sourceName of admitted.otherDefinition) {
          // Its own table is missing: the one there is another definition's.
          recordSourceDeclined("missing_table");

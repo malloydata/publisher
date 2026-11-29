@@ -153,6 +153,12 @@ export function bindStorageEntries(args: {
    /** Entries built from another definition of their source, by source name. */
    otherDefinition: string[];
    declined: StorageBindDecline[];
+   /**
+    * Entries bound under a `#@ persist` holder of their address because the
+    * source each names has left the plan ({@link renamedLeftPlanEntries}),
+    * for the facade's counter.
+    */
+   renamed: number;
 } {
    const { plan, eligibility } = args;
    const sourceIDsFor = planSourceIds(plan?.sources ?? {});
@@ -176,6 +182,7 @@ export function bindStorageEntries(args: {
    // A renamed entry's other holders the plan admits, by the address and the
    // holder it was bound under: each is bound too, so none serves live.
    const alsoHeld = new Map<string, string[]>();
+   let renamed = 0;
    for (const [key, written] of Object.entries(args.entries)) {
       const offered = rename(written);
       const entry =
@@ -184,6 +191,7 @@ export function bindStorageEntries(args: {
          offered[0];
       if (planned(entry)) {
          own[key] = entry;
+         if (entry.sourceName !== written.sourceName) renamed++;
          const others = offered
             .filter(
                (e) =>
@@ -305,7 +313,7 @@ export function bindStorageEntries(args: {
          ? { ...binding, holdsOnlyUngatedRows: true }
          : binding,
    );
-   return { bindings: marked, otherDefinition, declined };
+   return { bindings: marked, otherDefinition, declined, renamed };
 }
 
 /**
