@@ -603,6 +603,36 @@ function fieldKey(field: unknown): string {
 }
 
 /**
+ * The joins an extension adds: its join fields minus the ones its base
+ * already carries, matched by the name a shape refers to them by.
+ */
+function ownJoins(def: MappedSourceDef, ctx: ReachContext): unknown[] {
+   const baseName =
+      typeof def.extends === "string"
+         ? ctx.sourceNameById.get(def.extends)
+         : undefined;
+   const baseFields = new Set(
+      (baseName ? (ctx.contents[baseName]?.fields ?? []) : []).map(fieldKey),
+   );
+   return (def.fields ?? []).filter((f) => !baseFields.has(fieldKey(f)));
+}
+
+/**
+ * The joins a source with no `extends` adds: all its join fields, less
+ * those of the base the compiler's shared structure names, if any.
+ */
+function joinsBeyondInferredBase(
+   def: MappedSourceDef,
+   ctx: ReachContext,
+): unknown[] {
+   const inferred = inferredExtendedSource(def, ctx) as
+      | MappedSourceDef
+      | undefined;
+   const baseFields = new Set((inferred?.fields ?? []).map(fieldKey));
+   return (def.fields ?? []).filter((f) => !baseFields.has(fieldKey(f)));
+}
+
+/**
  * What a source reaches, walking from `name` through the sources it is built
  * from and stopping at each persist source, as `isPersisted` (answered from the
  * build plan) says.
@@ -711,18 +741,6 @@ export function reachPersisted(
          );
       }
    };
-   // The joins an extension adds: its join fields minus the ones its base
-   // already carries, matched by the name a shape refers to them by.
-   const ownJoins = (def: MappedSourceDef): unknown[] => {
-      const baseName =
-         typeof def.extends === "string"
-            ? ctx.sourceNameById.get(def.extends)
-            : undefined;
-      const baseFields = new Set(
-         (baseName ? (ctx.contents[baseName]?.fields ?? []) : []).map(fieldKey),
-      );
-      return (def.fields ?? []).filter((f) => !baseFields.has(fieldKey(f)));
-   };
    // `sourceName` is undefined for an embedded definition. `via` is the source
    // that referenced this one, which the reason names alongside the leaf.
    const visit = (
@@ -750,7 +768,16 @@ export function reachPersisted(
          persisted.set(sourceID, { name: sourceName, sourceID });
          // Its table is its base's; only what it adds is computed over it.
          if (typeof def.extends === "string") {
-            followJoins(ownJoins(def), sourceName);
+            followJoins(ownJoins(def, ctx), sourceName);
+         } else if (def.type !== "query_source") {
+            // A stored table or `.sql()` source (a persisted `.sql()` one,
+            // or a `#(materialize)` one, `src is conn.sql(…) extend {
+            // join_one: cur is crm_current … }`) holds no join in its
+            // table, and records no edge for its joins of its own, as its
+            // joins are applied when it is read: a build reading through
+            // it joins them over their tables, so it reaches them. (A
+            // query-shaped stop records its joins as its own edges.)
+            followJoins(joinsBeyondInferredBase(def, ctx), sourceName);
          }
          return;
       }
@@ -765,7 +792,7 @@ export function reachPersisted(
       if (behind !== undefined) {
          persisted.set(behind.sourceID, behind);
          if (typeof def.extends === "string") {
-            followJoins(ownJoins(def), label);
+            followJoins(ownJoins(def, ctx), label);
          }
          return;
       }
@@ -784,15 +811,19 @@ export function reachPersisted(
             | undefined;
          if (inferred) {
             follow(inferred, label);
-            const baseFields = new Set((inferred.fields ?? []).map(fieldKey));
-            followJoins(
-               (def.fields ?? []).filter((f) => !baseFields.has(fieldKey(f))),
-               label,
-            );
+            followJoins(joinsBeyondInferredBase(def, ctx), label);
             return;
          }
-         // A table or a SQL source: nothing stored stands behind it.
+         // A table or a SQL source: nothing stored stands behind it. One
+         // the build reads through (`d_raw is conn.table('orders') extend {
+         // join_one: cur is crm_current … }`, read by a `->` stage) brings
+         // its joins with it, so a stored source joined there is reached
+         // too. The root's own joins are not followed: they are applied
+         // when the root is read, over its table, not by its build. Malloy's
+         // walk (v1) did record an edge for them; this walk deliberately
+         // does not.
          reachRaw(label, via);
+         if (!root) followJoins(def.fields, label);
          return;
       }
       follow(base, label);

@@ -2473,11 +2473,15 @@ async function persistOverMaterialized(
            ? undefined
            : "its build over them did not compile to the planned table (a Publisher bug worth reporting)";
    if (why === undefined && "stored" in compiled) return compiled.stored;
+   const names = upstreams.map((id) => `'${map.node(id)?.name ?? id}'`);
+   // refuseUncomparableStrings adds "a downstream is never built by
+   // recomputing its upstreams from raw".
    return {
       unusable:
-         `its upstreams are stored in its storage= destination ` +
-         `'${destination}', where it is built over their tables, and ${why}; ` +
-         `a downstream is never built by recomputing its upstreams from raw`,
+         `its upstream${names.length === 1 ? "" : "s"} ${names.join(", ")} ` +
+         `${names.length === 1 ? "is a #(materialize) table" : "are #(materialize) tables"} ` +
+         `in its storage= destination '${destination}', which this ` +
+         `#@ persist source is not yet built over: ${why}`,
    };
 }
 
