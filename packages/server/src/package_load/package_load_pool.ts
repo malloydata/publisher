@@ -1050,11 +1050,11 @@ export class PackageLoadPool {
    /**
     * `read` of `tables`, with each table the database refused at once
     * ({@link databaseRefusedRead}) read again, at most
-    * {@link REFUSED_READ_RETRIES} times, after a growing random wait. Stops
-    * early when the job ends or another read already found its database
-    * busy. At most 4 reads per table: no caller retries a busy load on top
-    * of these (a rebind does not, since a busy reload of a serving package
-    * keeps it serving).
+    * {@link REFUSED_READ_RETRIES} times, after a growing random wait. Only a
+    * load retries: a served copy's pass reads once. Stops early when the job
+    * ends or another read already found its database busy. At most 4 reads
+    * per table: no caller retries a busy load on top of these (a rebind does
+    * not, since a busy reload of a serving package keeps it serving).
     *
     * `read` takes the time a retry asks from (`performance.now()`, the clock
     * a refreshing load's `refreshRequestedAt` is read on), so a refreshing
@@ -1077,6 +1077,9 @@ export class PackageLoadPool {
       errors: Record<string, string>;
    }> {
       const result = await read(tables);
+      // A served copy's pass reads once, as the inline pass it stands in for
+      // does, so its answer never depends on whether a worker was idle.
+      if (ctx.kind !== "load") return result;
       const running = () =>
          this.jobs.get(ctx.jobId) === ctx && ctx.databaseBusy === undefined;
       for (let attempt = 0; attempt < REFUSED_READ_RETRIES; attempt++) {
