@@ -109,8 +109,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "7faf16dcee23ae32da24c3501e44774f7e91f7c67c06dac0e640e8c9937b12c2",
+          "tableSql": "SELECT \n   base.\"region\" as \"region\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"lake\".\"classified\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -186,8 +189,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "persist",
           "tableId": "7faf16dcee23ae32da24c3501e44774f7e91f7c67c06dac0e640e8c9937b12c2",
+          "tableSql": "SELECT \n   CAST(base.\"customer_id\" AS HUGEINT) as \"customer_id\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"lake\".\"classified\" as base\nGROUP BY 1\nORDER BY 1 ASC NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },

@@ -80,8 +80,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "71f8495dea14f21de55246d492a02ed7d2988d3cf10cf50157d9c94d37d2eb99",
+          "tableSql": "SELECT \n   base.\"seg_up\" as \"seg_up\",\n   COALESCE(SUM(base.\"total\"),0) as \"t\"\nFROM \"lake\".\"pkg__m__by_customer__pcad9934e\" as base\nGROUP BY 1\nORDER BY 2 desc NULLS LAST\n",
           "tier": "storage",
           "via": "served_copy"
         },

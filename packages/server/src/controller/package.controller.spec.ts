@@ -1940,9 +1940,23 @@ describe("PackageController.dryRunPackage", () => {
       return { controller, seen, getEnvironment };
    }
 
+   /** A loaded package's facade: `verdicts` previewed, and no summary. */
+   const facade = (
+      verdicts: unknown[] = [],
+      summary: (verdicts: unknown[]) => unknown = () => undefined,
+   ) => ({
+      materialization: () => ({
+         previewServeVerdicts: async () => verdicts,
+         materializationSummary: (draft: unknown, judged: unknown[]) => {
+            // The dry run judges its own verdicts; it plans no draft.
+            expect(draft).toBeUndefined();
+            return summary(judged);
+         },
+      }),
+   });
    const loadedPackage = {
       getPackageMetadata: () => ({ name: "pkg", warnings: [] }),
-      previewServeVerdicts: async () => [],
+      ...facade(),
       getBuildPlan: () => null,
    };
    const body = { name: "pkg", location: "gs://bucket/pkg.zip" };
@@ -1981,18 +1995,39 @@ describe("PackageController.dryRunPackage", () => {
          verdict: "awaiting_build",
          message: "`orders` will serve from its table once a build binds it.",
       };
+      const summary = {
+         mode: "local",
+         counts: {
+            built: 0,
+            awaiting_build: 1,
+            not_buildable: 0,
+            refused: 0,
+            failed: 0,
+         },
+         items: [{ name: "orders", state: "awaiting_build" }],
+      };
+      let judged: unknown[] | undefined;
       const { controller } = controllerWith(async (options) =>
          options.describe(
             {
                ...loadedPackage,
-               previewServeVerdicts: async () => [verdict],
+               ...facade([verdict], (verdicts) => {
+                  judged = verdicts;
+                  return summary;
+               }),
                getBuildPlan: () => buildPlan,
             },
             undefined,
          ),
       );
       const answer = await controller.dryRunPackage("env", body);
-      expect(answer).toMatchObject({ buildPlan, serveVerdicts: [verdict] });
+      expect(answer).toMatchObject({
+         buildPlan,
+         serveVerdicts: [verdict],
+         materializationSummary: summary,
+      });
+      // The summary is judged over the very verdicts the answer carries.
+      expect(judged).toEqual([verdict]);
    });
 
    it("with versioning on, reads the tree's version and names it in the answer", async () => {
