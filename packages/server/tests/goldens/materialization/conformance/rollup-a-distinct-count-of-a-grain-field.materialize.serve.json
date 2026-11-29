@@ -1,0 +1,639 @@
+{
+  "bind": {
+    "buildErrors": {},
+    "built": [
+      {
+        "name": "orders__rollup__customer_id_region__a9f844a2",
+        "tier": "storage"
+      },
+      {
+        "name": "orders__rollup__customers_segment_region__f4c3cf90",
+        "tier": "storage"
+      }
+    ],
+    "verdicts": [],
+    "warnings": []
+  },
+  "queries": [
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "buyers"
+          },
+          {
+            "classifications": [],
+            "path": "customer_id"
+          },
+          {
+            "classifications": [],
+            "path": "region"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "customer_id",
+            "region"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "6a7b963f6b348193",
+          "kind": "reduce",
+          "measures": [
+            "buyers"
+          ],
+          "source": "orders",
+          "stages": 1
+        },
+        "source": "orders"
+      },
+      "equalToLive": true,
+      "malloy": "run: orders -> { group_by: region, customer_id; aggregate: buyers }",
+      "path": {
+        "considered": [
+          {
+            "kind": "rollup",
+            "origin": "rollup",
+            "outcome": "used",
+            "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "region",
+            "customer_id"
+          ],
+          "measures": [
+            "buyers"
+          ],
+          "sourceName": "orders"
+        },
+        "servedBy": {
+          "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "rollup",
+          "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa",
+          "tableSql": "sha256:dfca2f89768b956b",
+          "tier": "storage"
+        },
+        "warnings": []
+      },
+      "query": "the query grain equal to the rollup's",
+      "servedBy": "rollup",
+      "servedFrom": "storage",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "buyers"
+          },
+          {
+            "classifications": [],
+            "path": "region"
+          },
+          {
+            "classifications": [],
+            "path": "revenue"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "region"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "34b7cad54d37fe15",
+          "kind": "reduce",
+          "measures": [
+            "buyers",
+            "revenue"
+          ],
+          "source": "orders",
+          "stages": 1
+        },
+        "source": "orders"
+      },
+      "equalToLive": true,
+      "malloy": "run: orders -> { group_by: region; aggregate: buyers, revenue }",
+      "path": {
+        "considered": [
+          {
+            "kind": "rollup",
+            "origin": "rollup",
+            "outcome": "used",
+            "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "region"
+          ],
+          "measures": [
+            "buyers",
+            "revenue"
+          ],
+          "sourceName": "orders"
+        },
+        "servedBy": {
+          "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "rollup",
+          "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa",
+          "tableSql": "sha256:9a39417f91937ceb",
+          "tier": "storage"
+        },
+        "warnings": []
+      },
+      "query": "a coarser grain, beside a sum",
+      "servedBy": "rollup",
+      "servedFrom": "storage",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "buyers"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "4d7a4ffeb79ddc2d",
+          "kind": "reduce",
+          "measures": [
+            "buyers"
+          ],
+          "source": "orders",
+          "stages": 1
+        },
+        "source": "orders"
+      },
+      "equalToLive": true,
+      "malloy": "run: orders -> { aggregate: buyers }",
+      "path": {
+        "considered": [
+          {
+            "kind": "rollup",
+            "origin": "rollup",
+            "outcome": "used",
+            "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [],
+          "measures": [
+            "buyers"
+          ],
+          "sourceName": "orders"
+        },
+        "servedBy": {
+          "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "rollup",
+          "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa",
+          "tableSql": "sha256:6772187bb9a6e67b",
+          "tier": "storage"
+        },
+        "warnings": []
+      },
+      "query": "no grain at all",
+      "servedBy": "rollup",
+      "servedFrom": "storage",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "buyers"
+          },
+          {
+            "classifications": [],
+            "path": "customer_id"
+          },
+          {
+            "classifications": [],
+            "path": "region"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "region"
+          ],
+          "filteredDimensions": [
+            "customer_id"
+          ],
+          "filters": [
+            ">(customer_id,?)"
+          ],
+          "key": "a2c4bee16571c2bc",
+          "kind": "reduce",
+          "measures": [
+            "buyers"
+          ],
+          "source": "orders",
+          "stages": 1
+        },
+        "source": "orders"
+      },
+      "equalToLive": true,
+      "malloy": "run: orders -> { where: customer_id > 3; group_by: region; aggregate: buyers }",
+      "path": {
+        "considered": [
+          {
+            "kind": "rollup",
+            "origin": "rollup",
+            "outcome": "used",
+            "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [
+            "customer_id"
+          ],
+          "groupedBy": [
+            "region"
+          ],
+          "measures": [
+            "buyers"
+          ],
+          "sourceName": "orders"
+        },
+        "servedBy": {
+          "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "rollup",
+          "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa",
+          "tableSql": "sha256:cc9dca32152798e9",
+          "tier": "storage"
+        },
+        "warnings": []
+      },
+      "query": "a filter on the counted field",
+      "servedBy": "rollup",
+      "servedFrom": "storage",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "region"
+          },
+          {
+            "classifications": [],
+            "path": "shipped_buyers"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "region"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "87be8fa20fcf25fd",
+          "kind": "reduce",
+          "measures": [
+            "shipped_buyers"
+          ],
+          "source": "orders",
+          "stages": 1
+        },
+        "source": "orders"
+      },
+      "equalToLive": true,
+      "malloy": "run: orders -> { group_by: region; aggregate: shipped_buyers }",
+      "path": {
+        "considered": [
+          {
+            "kind": "rollup",
+            "origin": "rollup",
+            "outcome": "used",
+            "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "region"
+          ],
+          "measures": [
+            "shipped_buyers"
+          ],
+          "sourceName": "orders"
+        },
+        "servedBy": {
+          "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "rollup",
+          "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa",
+          "tableSql": "sha256:bed8380a2b313879",
+          "tier": "storage"
+        },
+        "warnings": []
+      },
+      "query": "a filtered distinct count",
+      "servedBy": "rollup",
+      "servedFrom": "storage",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "region"
+          },
+          {
+            "classifications": [],
+            "path": "revenue_per_buyer"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "region"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "56a1973922be130d",
+          "kind": "reduce",
+          "measures": [
+            "revenue_per_buyer"
+          ],
+          "source": "orders",
+          "stages": 1
+        },
+        "source": "orders"
+      },
+      "equalToLive": true,
+      "malloy": "run: orders -> { group_by: region; aggregate: revenue_per_buyer }",
+      "path": {
+        "considered": [
+          {
+            "kind": "rollup",
+            "origin": "rollup",
+            "outcome": "used",
+            "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "region"
+          ],
+          "measures": [
+            "revenue_per_buyer"
+          ],
+          "sourceName": "orders"
+        },
+        "servedBy": {
+          "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "rollup",
+          "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa",
+          "tableSql": "sha256:021f1076ce5bc149",
+          "tier": "storage"
+        },
+        "warnings": []
+      },
+      "query": "a ratio of a sum and a distinct count",
+      "servedBy": "rollup",
+      "servedFrom": "storage",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "region"
+          },
+          {
+            "classifications": [],
+            "path": "segments"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "region"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "a8394c3e603632ff",
+          "kind": "reduce",
+          "measures": [
+            "segments"
+          ],
+          "source": "orders",
+          "stages": 1
+        },
+        "source": "orders"
+      },
+      "equalToLive": true,
+      "malloy": "run: orders -> { group_by: region; aggregate: segments }",
+      "path": {
+        "considered": [
+          {
+            "kind": "rollup",
+            "origin": "rollup",
+            "outcome": "used",
+            "tableId": "6c1fa2b7d07c6d59b4afb9296587794bd65205a2c96eebea44eec4b7d3f02bac"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "region"
+          ],
+          "measures": [
+            "segments"
+          ],
+          "sourceName": "orders"
+        },
+        "servedBy": {
+          "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "rollup",
+          "tableId": "6c1fa2b7d07c6d59b4afb9296587794bd65205a2c96eebea44eec4b7d3f02bac",
+          "tableSql": "sha256:d6977c8df2861ce6",
+          "tier": "storage"
+        },
+        "warnings": []
+      },
+      "query": "a distinct count through a join_one",
+      "servedBy": "rollup",
+      "servedFrom": "storage",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "buyers"
+          },
+          {
+            "classifications": [],
+            "path": "status"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [],
+          "filteredDimensions": [
+            "status"
+          ],
+          "filters": [
+            "=(status,?)"
+          ],
+          "key": "12d9b2ce8b76ef96",
+          "kind": "reduce",
+          "measures": [
+            "buyers"
+          ],
+          "source": "orders",
+          "stages": 1
+        },
+        "source": "orders"
+      },
+      "equalToLive": true,
+      "malloy": "run: orders -> { where: status = 'placed'; aggregate: buyers }",
+      "path": {
+        "considered": [
+          {
+            "detail": "the query reads `status`, which the rollup's grain does not keep",
+            "kind": "rollup",
+            "origin": "rollup",
+            "outcome": "skipped",
+            "reason": "GRAIN_TOO_COARSE",
+            "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
+          },
+          {
+            "detail": "the query reads `status`, which the rollup's grain does not keep",
+            "kind": "rollup",
+            "origin": "rollup",
+            "outcome": "skipped",
+            "reason": "GRAIN_TOO_COARSE",
+            "tableId": "6c1fa2b7d07c6d59b4afb9296587794bd65205a2c96eebea44eec4b7d3f02bac"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [
+            "status"
+          ],
+          "groupedBy": [],
+          "measures": [
+            "buyers"
+          ],
+          "sourceName": "orders"
+        },
+        "servedBy": {
+          "kind": "live"
+        },
+        "warnings": []
+      },
+      "query": "a filter outside the grain (live)",
+      "servedBy": "live",
+      "servedFrom": null,
+      "switch": "on"
+    }
+  ]
+}

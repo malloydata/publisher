@@ -1,0 +1,73 @@
+// conformance: rollup: a distinct count of a grain field [materialize]: files generated while serving
+
+// ==== <pkg>/m.malloy (text 1 of 2)
+##! experimental { access_modifiers persistence virtual_source }
+
+type: orders__rollup__customer_id_region__a9f844a2__type is {
+   customer_id::number,
+   region::string,
+   buyers__partial::number,
+   revenue__partial::number,
+   revenue_per_buyer__partial0::number,
+   revenue_per_buyer__partial1::number,
+   shipped_buyers__partial::number
+}
+source: orders__rollup__customer_id_region__a9f844a2__served is __served_copy_alias_of_lake.virtual('c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa')::orders__rollup__customer_id_region__a9f844a2__type extend {
+  internal rename:
+    customer_id__tf is customer_id
+  dimension:
+    customer_id is customer_id__tf::"HUGEINT"
+  measure:
+    #(rollup) grain=["region", "customer_id"] storage="lake"
+    buyers is count(customer_id) { where: buyers__partial > 0 }
+    #(rollup) grain=["region", "customer_id"] storage="lake"
+    revenue is revenue__partial.sum()
+    #(rollup) grain=["region", "customer_id"] storage="lake"
+    revenue_per_buyer is revenue_per_buyer__partial0.sum() / count(customer_id) { where: revenue_per_buyer__partial1 > 0 }
+    #(rollup) grain=["region", "customer_id"] storage="lake"
+    shipped_buyers is count(customer_id) { where: shipped_buyers__partial > 0 }
+}
+source: orders is orders__rollup__customer_id_region__a9f844a2__served include { internal: buyers__partial, revenue__partial, revenue_per_buyer__partial0, revenue_per_buyer__partial1, shipped_buyers__partial public: * }
+
+// ==== <pkg>/m.malloy (text 2 of 2)
+##! experimental { access_modifiers persistence virtual_source }
+
+type: orders__rollup__customers_segment_region__f4c3cf90__type is {
+   customers__segment::string,
+   region::string,
+   segments__partial::number
+}
+source: orders__rollup__customers_segment_region__f4c3cf90__served is __served_copy_alias_of_lake.virtual('6c1fa2b7d07c6d59b4afb9296587794bd65205a2c96eebea44eec4b7d3f02bac')::orders__rollup__customers_segment_region__f4c3cf90__type extend {
+  measure:
+    #(rollup) grain=["region", "customers.segment"] storage="lake"
+    segments is count(customers__segment) { where: segments__partial > 0 }
+}
+source: orders is orders__rollup__customers_segment_region__f4c3cf90__served include { internal: segments__partial, customers__segment public: * } extend {
+  dimension:
+    customers is {
+      segment is customers__segment
+    }
+}
+
+// ==== <pkg>/m.malloy.rollup-author.malloy
+##! experimental { persistence }
+import "raw.malloy"
+
+source: orders is orders_raw extend {
+  join_one: customers is customers_raw with customer_id
+  #(rollup) grain=["region", "customer_id"] storage="lake"
+  measure: buyers is count(customer_id)
+  #(rollup) grain=["region", "customer_id"] storage="lake"
+  measure: shipped_buyers is count(customer_id) { where: status = 'shipped' }
+  #(rollup) grain=["region", "customer_id"] storage="lake"
+  measure: revenue is amount.sum()
+  #(rollup) grain=["region", "customer_id"] storage="lake"
+  measure: revenue_per_buyer is amount.sum() / count(customer_id)
+  #(rollup) grain=["region", "customers.segment"] storage="lake"
+  measure: segments is count(customers.segment)
+}
+
+// ==== <pkg>/m.malloy.rollup.malloy
+##! experimental { access_modifiers persistence virtual_source }
+import { orders_raw, customers_raw, lines_raw } from "raw.malloy"
+import { orders } from "m.malloy"

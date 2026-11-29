@@ -1,0 +1,488 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "duckdb",
+        "dependsOn": {
+          "orders__rollup__customer_id_region__a9f844a2@<pkg>/m.malloy.preaggregate.malloy": [],
+          "orders__rollup__customers_segment_region__f4c3cf90@<pkg>/m.malloy.preaggregate.malloy": []
+        },
+        "order": [
+          "orders__rollup__customer_id_region__a9f844a2@<pkg>/m.malloy.preaggregate.malloy",
+          "orders__rollup__customers_segment_region__f4c3cf90@<pkg>/m.malloy.preaggregate.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "orders__rollup__customer_id_region__a9f844a2@<pkg>/m.malloy.preaggregate.malloy": "rollup",
+      "orders__rollup__customers_segment_region__f4c3cf90@<pkg>/m.malloy.preaggregate.malloy": "rollup"
+    },
+    "materializePlans": {},
+    "rollupPlans": {
+      "orders__rollup__customer_id_region__a9f844a2@<pkg>/m.malloy.preaggregate.malloy": {
+        "baseDeclaredName": "orders",
+        "baseGated": false,
+        "baseSourceID": "orders@<pkg>/m.malloy",
+        "baseSourceName": "orders",
+        "fanOutDimensions": [],
+        "grainDimensions": [
+          "customer_id",
+          "region"
+        ],
+        "internalGrain": [],
+        "measures": [
+          {
+            "name": "buyers",
+            "partialName": "buyers__partial",
+            "reaggregate": "sum"
+          },
+          {
+            "name": "revenue",
+            "partialName": "revenue__partial",
+            "reaggregate": "sum"
+          },
+          {
+            "name": "revenue_per_buyer",
+            "partialName": "revenue_per_buyer__partial0",
+            "reaggregate": "sum"
+          },
+          {
+            "name": "shipped_buyers",
+            "partialName": "shipped_buyers__partial",
+            "reaggregate": "sum"
+          }
+        ],
+        "rollupMeasures": [
+          {
+            "fanOutDimensions": [],
+            "merged": {
+              "column": "buyers__partial",
+              "counted": "customer_id",
+              "kind": "distinct_partial"
+            },
+            "name": "buyers",
+            "partials": [
+              {
+                "column": "buyers__partial",
+                "leaf": {
+                  "aggregate": "distinct",
+                  "counted": [
+                    "customer_id"
+                  ],
+                  "expr": {
+                    "args": [
+                      {
+                        "kind": "path",
+                        "path": [
+                          "customer_id"
+                        ]
+                      }
+                    ],
+                    "kind": "call",
+                    "name": "count"
+                  },
+                  "joinPath": [],
+                  "reads": [
+                    [
+                      "customer_id"
+                    ]
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "fanOutDimensions": [],
+            "merged": {
+              "column": "revenue__partial",
+              "kind": "partial",
+              "reaggregate": "sum"
+            },
+            "name": "revenue",
+            "partials": [
+              {
+                "column": "revenue__partial",
+                "leaf": {
+                  "aggregate": "sum",
+                  "expr": {
+                    "args": [],
+                    "fn": "sum",
+                    "kind": "method",
+                    "path": [
+                      "amount"
+                    ]
+                  },
+                  "joinPath": [],
+                  "reads": [
+                    [
+                      "amount"
+                    ]
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "fanOutDimensions": [],
+            "merged": {
+              "kind": "binary",
+              "left": {
+                "column": "revenue_per_buyer__partial0",
+                "kind": "partial",
+                "reaggregate": "sum"
+              },
+              "op": "/",
+              "right": {
+                "column": "revenue_per_buyer__partial1",
+                "counted": "customer_id",
+                "kind": "distinct_partial"
+              }
+            },
+            "name": "revenue_per_buyer",
+            "partials": [
+              {
+                "column": "revenue_per_buyer__partial0",
+                "leaf": {
+                  "aggregate": "sum",
+                  "expr": {
+                    "args": [],
+                    "fn": "sum",
+                    "kind": "method",
+                    "path": [
+                      "amount"
+                    ]
+                  },
+                  "joinPath": [],
+                  "reads": [
+                    [
+                      "amount"
+                    ]
+                  ]
+                }
+              },
+              {
+                "column": "revenue_per_buyer__partial1",
+                "leaf": {
+                  "aggregate": "distinct",
+                  "counted": [
+                    "customer_id"
+                  ],
+                  "expr": {
+                    "args": [
+                      {
+                        "kind": "path",
+                        "path": [
+                          "customer_id"
+                        ]
+                      }
+                    ],
+                    "kind": "call",
+                    "name": "count"
+                  },
+                  "joinPath": [],
+                  "reads": [
+                    [
+                      "customer_id"
+                    ]
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "fanOutDimensions": [],
+            "merged": {
+              "column": "shipped_buyers__partial",
+              "counted": "customer_id",
+              "kind": "distinct_partial"
+            },
+            "name": "shipped_buyers",
+            "partials": [
+              {
+                "column": "shipped_buyers__partial",
+                "leaf": {
+                  "aggregate": "distinct",
+                  "counted": [
+                    "customer_id"
+                  ],
+                  "expr": {
+                    "expr": {
+                      "args": [
+                        {
+                          "kind": "path",
+                          "path": [
+                            "customer_id"
+                          ]
+                        }
+                      ],
+                      "kind": "call",
+                      "name": "count"
+                    },
+                    "kind": "filtered",
+                    "where": [
+                      {
+                        "kind": "binary",
+                        "left": {
+                          "kind": "path",
+                          "path": [
+                            "status"
+                          ]
+                        },
+                        "op": "=",
+                        "right": {
+                          "kind": "string",
+                          "value": "shipped"
+                        }
+                      }
+                    ]
+                  },
+                  "joinPath": [],
+                  "reads": [
+                    [
+                      "customer_id"
+                    ],
+                    [
+                      "status"
+                    ]
+                  ]
+                }
+              }
+            ]
+          }
+        ],
+        "rollupSourceName": "orders__rollup__customer_id_region__a9f844a2",
+        "storage": "lake",
+        "variant": true
+      },
+      "orders__rollup__customers_segment_region__f4c3cf90@<pkg>/m.malloy.preaggregate.malloy": {
+        "baseDeclaredName": "orders",
+        "baseGated": false,
+        "baseSourceID": "orders@<pkg>/m.malloy",
+        "baseSourceName": "orders",
+        "fanOutDimensions": [],
+        "grainDimensions": [
+          "customers.segment",
+          "region"
+        ],
+        "grainJoinKeyChecks": [
+          {
+            "connectionName": "duckdb",
+            "join": "customers",
+            "keyColumn": "id",
+            "sourceID": "customers_raw@<pkg>/raw.malloy",
+            "sql": "SELECT \n   base.\"id\" as \"id\",\n   COUNT(1) as \"key_rows__check\"\nFROM (\n  SELECT CAST(id AS BIGINT) AS id, name, segment, home_region,\n         CAST(signup_date AS DATE) AS signup_date\n  FROM read_csv('data/customers.csv', header=true, all_varchar=true)\n) as base\nWHERE base.\"id\" IS NOT NULL\nGROUP BY 1\nHAVING (COUNT(1))>1\nORDER BY 2 desc NULLS LAST\nLIMIT 1\n"
+          }
+        ],
+        "internalGrain": [],
+        "joinOneGrain": [
+          {
+            "grain": [
+              "customers.segment"
+            ],
+            "join": "customers"
+          }
+        ],
+        "measures": [
+          {
+            "name": "segments",
+            "partialName": "segments__partial",
+            "reaggregate": "sum"
+          }
+        ],
+        "pathColumns": [
+          {
+            "column": "customers__segment",
+            "field": "segment",
+            "grain": "customers.segment",
+            "join": "customers"
+          }
+        ],
+        "rollupMeasures": [
+          {
+            "fanOutDimensions": [],
+            "merged": {
+              "column": "segments__partial",
+              "counted": "customers__segment",
+              "kind": "distinct_partial"
+            },
+            "name": "segments",
+            "partials": [
+              {
+                "column": "segments__partial",
+                "leaf": {
+                  "aggregate": "distinct",
+                  "counted": [
+                    "customers",
+                    "segment"
+                  ],
+                  "expr": {
+                    "args": [
+                      {
+                        "kind": "path",
+                        "path": [
+                          "customers",
+                          "segment"
+                        ]
+                      }
+                    ],
+                    "kind": "call",
+                    "name": "count"
+                  },
+                  "joinPath": [],
+                  "reads": [
+                    [
+                      "customers",
+                      "segment"
+                    ]
+                  ]
+                }
+              }
+            ]
+          }
+        ],
+        "rollupSourceName": "orders__rollup__customers_segment_region__f4c3cf90",
+        "storage": "lake",
+        "variant": true
+      }
+    },
+    "sourceGateOutcomes": {
+      "orders__rollup__customer_id_region__a9f844a2@<pkg>/m.malloy.preaggregate.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "orders__rollup__customers_segment_region__f4c3cf90@<pkg>/m.malloy.preaggregate.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "orders__rollup__customer_id_region__a9f844a2@<pkg>/m.malloy.preaggregate.malloy": "m.malloy",
+      "orders__rollup__customers_segment_region__f4c3cf90@<pkg>/m.malloy.preaggregate.malloy": "m.malloy"
+    }
+  },
+  "loadWarnings": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "duckdb",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "orders__rollup__customer_id_region__a9f844a2@<pkg>/m.malloy.preaggregate.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "orders__rollup__customers_segment_region__f4c3cf90@<pkg>/m.malloy.preaggregate.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "orders__rollup__customer_id_region__a9f844a2@<pkg>/m.malloy.preaggregate.malloy": {
+        "annotationFields": {
+          "storage": "lake"
+        },
+        "columns": [
+          {
+            "name": "customer_id",
+            "type": "number"
+          },
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "buyers__partial",
+            "type": "number"
+          },
+          {
+            "name": "revenue__partial",
+            "type": "number"
+          },
+          {
+            "name": "revenue_per_buyer__partial0",
+            "type": "number"
+          },
+          {
+            "name": "revenue_per_buyer__partial1",
+            "type": "number"
+          },
+          {
+            "name": "shipped_buyers__partial",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "orders__rollup__customer_id_region__a9f844a2",
+        "origin": "rollup",
+        "preaggregate": {
+          "baseSourceName": "orders",
+          "grainDimensions": [
+            "customer_id",
+            "region"
+          ],
+          "measures": [
+            "buyers",
+            "revenue",
+            "revenue_per_buyer",
+            "shipped_buyers"
+          ]
+        },
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa",
+        "sourceID": "orders__rollup__customer_id_region__a9f844a2@<pkg>/m.malloy.preaggregate.malloy",
+        "sql": "sha256:3a9fffc617a5856a"
+      },
+      "orders__rollup__customers_segment_region__f4c3cf90@<pkg>/m.malloy.preaggregate.malloy": {
+        "annotationFields": {
+          "storage": "lake"
+        },
+        "columns": [
+          {
+            "name": "customers__segment",
+            "type": "string"
+          },
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "segments__partial",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "orders__rollup__customers_segment_region__f4c3cf90",
+        "origin": "rollup",
+        "preaggregate": {
+          "baseSourceName": "orders",
+          "grainDimensions": [
+            "customers.segment",
+            "region"
+          ],
+          "measures": [
+            "segments"
+          ]
+        },
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "6c1fa2b7d07c6d59b4afb9296587794bd65205a2c96eebea44eec4b7d3f02bac",
+        "sourceID": "orders__rollup__customers_segment_region__f4c3cf90@<pkg>/m.malloy.preaggregate.malloy",
+        "sql": "sha256:38df46087e4e09d8"
+      }
+    }
+  }
+}
