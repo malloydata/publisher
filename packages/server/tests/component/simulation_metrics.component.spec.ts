@@ -10,9 +10,12 @@
  * The query's own duration is still recorded, labelled
  * `malloy.materialization.mode: simulated`, as before.
  *
- * A simulated load and query of a package records nothing that a load and
- * query of the same package with simulation off does not, beyond that
- * labelled query duration. A real run's served query still counts its route.
+ * A simulated load and query of a package records every series a load and
+ * query of the same package with simulation off records, with the same
+ * counts, and nothing more, once the labelled query durations are folded
+ * into their unlabelled series: on DuckDB, and on a Postgres warehouse with
+ * a DuckLake destination when `PUBLISHER_TEST_POSTGRES_URL` names a server.
+ * A real run's served query still counts its route.
  */
 
 import {
@@ -23,6 +26,8 @@ import {
    expect,
    it,
 } from "bun:test";
+import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
+import { PostgresConnection } from "@malloydata/db-postgres";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -90,12 +95,28 @@ afterEach(async () => {
    await harness.shutdown();
 });
 
+/** A package to load and query, on the connections and destinations it needs. */
+interface Fixture {
+   model: string;
+   queries: readonly string[];
+   connections: unknown[];
+   destinations: unknown[];
+}
+
+const DUCKDB: Fixture = {
+   model: MODEL,
+   queries: QUERIES,
+   connections: [],
+   destinations: [],
+};
+
 /**
  * Load the package from a watched mount, simulation on or off, run every
  * query, and return what the whole registry recorded.
  */
 async function loadAndQuery(
    simulate: boolean,
+   fixture: Fixture,
 ): Promise<Record<string, number>> {
    const rootDir = fs.mkdtempSync(
       path.join(os.tmpdir(), "simulation-metrics-"),
@@ -103,18 +124,23 @@ async function loadAndQuery(
    const envPath = path.join(rootDir, "env");
    fs.mkdirSync(envPath);
    const sourceDir = path.join(rootDir, "src", "pkg");
-   writePackageFiles(sourceDir, { "model.malloy": MODEL });
+   writePackageFiles(sourceDir, { "model.malloy": fixture.model });
    fs.symlinkSync(sourceDir, path.join(envPath, "pkg"), "dir");
    const { restore } = installSettings({
       env: { PUBLISHER_MATERIALIZE_SIMULATE: simulate ? "true" : "false" },
    });
-   const env = await Environment.create("e", envPath, [] as never, [] as never);
+   const env = await Environment.create(
+      "e",
+      envPath,
+      fixture.connections as never,
+      fixture.destinations as never,
+   );
    try {
       const p = await env.getPackage(parsePackageName("pkg"), false);
       expect(p.materialization().materializationSummary()?.mode).toBe(
          simulate ? "simulated" : "local",
       );
-      for (const query of QUERIES) await ask(p, query);
+      for (const query of fixture.queries) await ask(p, query);
       return await harness.collectAll();
    } finally {
       await env.closeAllConnections().catch(() => undefined);
@@ -123,30 +149,207 @@ async function loadAndQuery(
    }
 }
 
-const SIMULATED_LABEL = '"malloy.materialization.mode":"simulated"';
+const SIMULATED_MODE = "malloy.materialization.mode";
+
+/**
+ * `recorded` with each query duration labelled simulated folded into the
+ * same series without that label, as a server with simulation off records
+ * it: the one series simulation is meant to add.
+ */
+function withSimulatedLabelFolded(
+   recorded: Record<string, number>,
+): Record<string, number> {
+   const out: Record<string, number> = {};
+   for (const [key, value] of Object.entries(recorded)) {
+      const at = key.indexOf("{");
+      const name = key.slice(0, at);
+      const attributes = JSON.parse(key.slice(at)) as Record<string, unknown>;
+      if (attributes[SIMULATED_MODE] === "simulated") {
+         delete attributes[SIMULATED_MODE];
+         delete attributes["malloy.model.query.measured_on"];
+      }
+      const folded = `${name}${JSON.stringify(attributes)}`;
+      out[folded] = (out[folded] ?? 0) + value;
+   }
+   return out;
+}
+
+/** What a simulated and a simulation-off load and query of `fixture` record. */
+async function bothRecorded(fixture: () => Fixture): Promise<{
+   simulated: Record<string, number>;
+   live: Record<string, number>;
+}> {
+   const simulated = await loadAndQuery(true, fixture());
+   await harness.shutdown();
+   harness = await startMetricsHarness();
+   resetMaterializationTelemetryForTesting();
+   const live = await loadAndQuery(false, fixture());
+   return { simulated, live };
+}
+
+/** The assertions every fixture shares. */
+function expectNothingSimulationAdds(recorded: {
+   simulated: Record<string, number>;
+   live: Record<string, number>;
+}): void {
+   const { simulated, live } = recorded;
+   // Simulation predicted tables and routed queries to them.
+   expect(
+      Object.keys(simulated).some((k) =>
+         k.includes(`"${SIMULATED_MODE}":"simulated"`),
+      ),
+   ).toBe(true);
+   expect(
+      Object.keys(simulated).filter((k) =>
+         k.startsWith("publisher_query_route_"),
+      ),
+   ).toEqual([]);
+   // Every series, and every count, as with simulation off.
+   expect(withSimulatedLabelFolded(simulated)).toEqual(live);
+}
 
 describe("simulated materialization and the metric registry", () => {
-   it("records nothing a load and query with simulation off does not, beyond the query durations labelled simulated", async () => {
-      const simulated = await loadAndQuery(true);
-      await harness.shutdown();
-      harness = await startMetricsHarness();
-      resetMaterializationTelemetryForTesting();
-      const live = await loadAndQuery(false);
-      // Simulation predicted tables and routed queries to them.
-      expect(
-         Object.keys(simulated).some((k) => k.includes(SIMULATED_LABEL)),
-      ).toBe(true);
-      const extra = Object.keys(simulated).filter(
-         (k) => !(k in live) && !k.includes(SIMULATED_LABEL),
-      );
-      expect(extra).toEqual([]);
-      expect(
-         Object.keys(simulated).filter((k) =>
-            k.startsWith("publisher_query_route_"),
-         ),
-      ).toEqual([]);
+   it("records every series and count a load and query with simulation off records, and nothing more, beyond the query durations labelled simulated (DuckDB)", async () => {
+      expectNothingSimulationAdds(await bothRecorded(() => DUCKDB));
    });
 });
+
+const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
+
+describe.skipIf(!POSTGRES_URL)(
+   "simulated materialization and the metric registry, with a storage= destination (Postgres, DuckLake)",
+   () => {
+      const token = `${process.pid}_${Date.now()}`;
+      const parsed = new URL(POSTGRES_URL ?? "postgres://x@localhost/x");
+      const pg = {
+         host: parsed.hostname,
+         port: Number(parsed.port || 5432),
+         userName: decodeURIComponent(parsed.username),
+         password: decodeURIComponent(parsed.password),
+      };
+      const admin = () =>
+         new PostgresConnection({
+            name: "admin",
+            connectionString: POSTGRES_URL,
+         });
+      const databases: string[] = [];
+
+      /** A fresh warehouse and lake, so neither run sees the other's. */
+      async function storageFixture(n: number): Promise<Fixture> {
+         const warehouseDb = `simmetrics_wh_${token}_${n}`;
+         const catalogDb = `simmetrics_lake_${token}_${n}`;
+         databases.push(warehouseDb, catalogDb);
+         const a = admin();
+         for (const db of [warehouseDb, catalogDb]) {
+            await a.runSQL(`CREATE DATABASE ${db}`);
+         }
+         await a.close();
+         const seed = new PostgresConnection({
+            name: "seed",
+            connectionString: `${parsed.protocol}//${parsed.username}:${parsed.password}@${parsed.host}/${warehouseDb}`,
+         });
+         await seed.runSQL(
+            "CREATE TABLE public.sm_items AS SELECT * FROM (VALUES (100, 1, 3.0), (101, 1, 4.5), (102, 2, 6.0), (103, 3, 1.5)) AS t(item_id, order_id, price)",
+         );
+         await seed.runSQL(
+            "CREATE TABLE public.sm_orders AS SELECT * FROM (VALUES (1, 'x'), (2, 'x'), (3, 'y'), (4, 'z')) AS t(id, cust)",
+         );
+         await seed.close();
+         const dataDir = fs.mkdtempSync(
+            path.join(os.tmpdir(), "simmetrics-lake-"),
+         );
+         const lake = new MalloyDuckDBConnection("make_lake", ":memory:");
+         await lake.runSQL(
+            "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
+         );
+         await lake.runSQL(
+            `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS made (DATA_PATH '${dataDir}/')`,
+         );
+         await lake.runSQL("DETACH made");
+         await lake.close();
+         return {
+            model: STORAGE_MODEL,
+            queries: STORAGE_QUERIES,
+            connections: [
+               {
+                  name: "warehouse",
+                  type: "postgres",
+                  postgresConnection: { ...pg, databaseName: warehouseDb },
+               },
+            ],
+            destinations: [
+               {
+                  name: "lake",
+                  type: "ducklake",
+                  ducklakeConnection: {
+                     catalog: {
+                        postgresConnection: { ...pg, databaseName: catalogDb },
+                     },
+                     storage: { bucketUrl: dataDir },
+                  },
+               },
+            ],
+         };
+      }
+
+      afterAll(async () => {
+         const a = admin();
+         for (const db of databases) {
+            await a
+               .runSQL(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`)
+               .catch(() => undefined);
+         }
+         await a.close();
+      });
+
+      it("records every series and count a load and query with simulation off records, and nothing more, beyond the query durations labelled simulated", async () => {
+         const simulated = await loadAndQuery(true, await storageFixture(1));
+         await harness.shutdown();
+         harness = await startMetricsHarness();
+         resetMaterializationTelemetryForTesting();
+         const live = await loadAndQuery(false, await storageFixture(2));
+         expectNothingSimulationAdds({ simulated, live });
+      }, 120_000);
+   },
+);
+
+/** A `storage=` pair table, `#@ persist` sources over it and over that, and a database one. */
+const STORAGE_MODEL = `##! experimental.persistence
+source: items is warehouse.table('public.sm_items') extend {
+  primary_key: item_id
+}
+
+#(materialize) storage="lake" inline=["items"]
+source: orders is warehouse.table('public.sm_orders') extend {
+  primary_key: id
+  join_many: items is items on items.order_id = id
+}
+
+#@ persist storage="lake"
+source: p is orders -> {
+  group_by: id
+  aggregate: n is count(), price_avg is items.price.avg()
+}
+
+#@ persist storage="lake"
+source: p2 is p -> {
+  group_by: many is n > 1
+  aggregate: c is count()
+}
+
+#@ persist
+source: d is warehouse.table('public.sm_orders') -> {
+  group_by: cust
+  aggregate: k is count()
+}
+`;
+
+const STORAGE_QUERIES = [
+   "run: p -> { select: id, n; order_by: id }",
+   "run: p2 -> { select: many, c; order_by: many }",
+   "run: d -> { select: cust, k; order_by: cust }",
+   "run: orders -> { group_by: cust; aggregate: price_sum is items.price.sum(); order_by: cust }",
+];
 
 describe("a real run's served query still counts its route", () => {
    let restore: () => void;
