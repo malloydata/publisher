@@ -608,14 +608,19 @@ export function planAddresses(plan: {
  * The content address of `source`, planned at `sourceID`, as its plan
  * recorded it ({@link PlanAddresses}): the address a build, a key check or
  * a manifest lookup keys the table by. A plan that recorded none (one a spec
- * assembles), a table it could not address, or a source that is not the
- * table planned at `sourceID` is addressed here, as
- * {@link computeSourceEntityId} addresses it over `target` (absent, the
- * compile's own lookup), so a failure throws its own error.
+ * assembles), a table it could not address, a source that is not the table
+ * planned at `sourceID`, or a `target` other than that table's own is
+ * addressed here, as {@link computeSourceEntityId} addresses it over `target`
+ * (absent, the compile's own lookup), so a failure throws its own error.
  */
 export function plannedAddressOf(
    plan: {
-      tables: Readonly<Record<string, { source: PersistSource } | undefined>>;
+      tables: Readonly<
+         Record<
+            string,
+            { source: PersistSource; target?: BuildTarget } | undefined
+         >
+      >;
       connectionDigests: Record<string, string>;
       tableFolds?: TableFolds;
       upstreamSchemas?: UpstreamSchemaReadings;
@@ -625,8 +630,10 @@ export function plannedAddressOf(
    source: PersistSource,
    target?: BuildTarget,
 ): string {
+   const table = plan.tables[sourceID];
    const planned =
-      plan.tables[sourceID]?.source === source
+      table?.source === source &&
+      (target === undefined || target === table.target)
          ? plan.addresses?.[sourceID]
          : undefined;
    if (typeof planned === "string") return planned;
