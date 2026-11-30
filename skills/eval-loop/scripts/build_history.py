@@ -208,8 +208,8 @@ def main(argv: list[str] | None = None) -> int:
     if failed:
         print(f"  ! could not register on {base}: {failed}", file=sys.stderr)
         return 1
-    print(f"  eval runs:  {base}/environments/{env}/packages/{out.name}/optimization/")
-    print(f"  production: {base}/environments/{env}/packages/{out.name}/history/")
+    # One app at the package root reads both models.
+    print(f"  data app:   {base}/environments/{env}/packages/{out.name}/")
     print(f"  report:     {base}/{env}/{out.name}/optimization_report")
     return 0
 
