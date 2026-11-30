@@ -133,10 +133,6 @@ beforeEach(async () => {
          }
          return false;
       },
-      removePackageRecord: async (packageName) => {
-         const row = await repo.getPackageByName(ENV_ID, packageName);
-         if (row) await repo.deletePackage(row.id);
-      },
    });
    // The store installs this resolver (bindVersionRegistry), over the same
    // registry query.
