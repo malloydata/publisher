@@ -194,6 +194,7 @@ describe("the SQL parser's cached instance", () => {
       await classifySelect("SELECT 1");
       const create = spyOn(DuckDBInstance, "create");
       const connect = spyOn(DuckDBInstance.prototype, "connect");
+      const close = spyOn(DuckDBInstance.prototype, "closeSync");
       const warn = spyOn(logger, "warn");
       try {
          connect.mockResolvedValueOnce(
@@ -201,6 +202,9 @@ describe("the SQL parser's cached instance", () => {
          );
          await expect(classifySelect("SELECT 1")).rejects.toThrow("INTERNAL");
          expect(create).not.toHaveBeenCalled();
+         // Never closed: a close under a sibling parse still inside connect() crashes the process.
+         await new Promise((resolve) => setImmediate(resolve));
+         expect(close).not.toHaveBeenCalled();
 
          expect(await classifySelect("SELECT 1")).toEqual({ selects: 1 });
          expect(create).toHaveBeenCalledTimes(1);
@@ -214,6 +218,7 @@ describe("the SQL parser's cached instance", () => {
       } finally {
          create.mockRestore();
          connect.mockRestore();
+         close.mockRestore();
          warn.mockRestore();
       }
    });
