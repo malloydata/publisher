@@ -374,3 +374,65 @@ describe("reachPersisted through a table or SQL source's joins", () => {
       expect(reached.rawLeaves).toEqual(["src"]);
    });
 });
+
+describe("reachPersisted with the joins a stored table holds (storedJoins)", () => {
+   // A pair table: a stored table source whose table holds one join inlined
+   // (`pair_held`, the join it was built with), beside one it does not
+   // (`crm_current`, applied when it is read). A build over the table reads
+   // the held join from it, so the walk does not follow that one. The run's
+   // storage build and the chain build text pass it (#2116).
+   const contents = {
+      orders: tableDef("orders"),
+      items: tableDef("items"),
+      crm_current: persistedDef("crm_current", "orders"),
+      pair_held: persistedDef("pair_held", "items"),
+      pair: {
+         ...tableDef("pair"),
+         fields: [joinField("pair_held"), joinField("crm_current")],
+      },
+      over_pair: queryDef("over_pair", "pair"),
+   };
+   const isPersisted = persistedIn("crm_current", "pair_held", "pair");
+
+   it("follows every join of a stored table source when no join is held", () => {
+      const reached = reachPersisted(
+         modelCtx(contents),
+         "over_pair",
+         isPersisted,
+      );
+      expect(reached.persisted).toEqual([
+         stop("pair"),
+         stop("pair_held"),
+         stop("crm_current"),
+      ]);
+   });
+
+   it("leaves out a join the stop's table holds, and still follows the rest", () => {
+      const reached = reachPersisted(
+         modelCtx(contents),
+         "over_pair",
+         isPersisted,
+         (sourceID) =>
+            sourceID === modelId("pair") ? new Set(["pair_held"]) : undefined,
+      );
+      expect(reached.persisted).toEqual([stop("pair"), stop("crm_current")]);
+      expect(reached.visited).not.toContain("pair_held");
+   });
+
+   it("reads held joins only for the stop that holds them", () => {
+      const reached = reachPersisted(
+         modelCtx(contents),
+         "over_pair",
+         isPersisted,
+         (sourceID) =>
+            sourceID === modelId("crm_current")
+               ? new Set(["pair_held"])
+               : undefined,
+      );
+      expect(reached.persisted).toEqual([
+         stop("pair"),
+         stop("pair_held"),
+         stop("crm_current"),
+      ]);
+   });
+});
