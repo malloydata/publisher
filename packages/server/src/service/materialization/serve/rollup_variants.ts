@@ -120,6 +120,7 @@ import { routeOfNote } from "../../annotation_reader";
 import { experimentalFlagKeys } from "../../motly";
 import { doubleQuotedString, identifier } from "../../malloy_text";
 import {
+   argumentsOtherThanDefaults,
    fieldNameReads,
    sourceDelta,
    type SourceDelta,
@@ -664,6 +665,22 @@ export class RollupVariantServe {
             };
          }
       }
+      // A source that invokes the rolled-up one with other arguments reads
+      // other rows than its rollup, which was built at its declaration's.
+      if (ownPlans.length > 0) {
+         const bound = boundArgumentsDecline(
+            struct,
+            SourceMap.of(modelDef).node(ownPlans[0].baseSourceID)?.def,
+            ownPlans[0].baseSourceName,
+         );
+         if (bound) {
+            first = bound;
+            for (const plan of ownPlans) {
+               members.set(plan.rollupSourceName, bound);
+            }
+            ownPlans = [];
+         }
+      }
       // The views the query reads by name: the one its text runs,
       // and each it nests, carried onto the variant as the author wrote them,
       // so the view's own query is what compiles against the rollup and is
@@ -816,6 +833,7 @@ export class RollupVariantServe {
             ? new Set(joins.map((j) => j.name))
             : filter.joins,
          primaryKeyOf(map.node(sourceID)?.def),
+         (id) => map.node(id)?.def,
       );
       if (memo) {
          memo.joinBranches ??= new Map();
@@ -2654,6 +2672,41 @@ const PIPELINE_CONTEXT_KEYS = new Set([
 function pipelineSignature(pipeline: unknown): string {
    return JSON.stringify(pipeline, (key, value) =>
       PIPELINE_CONTEXT_KEYS.has(key) ? undefined : value,
+   );
+}
+
+/**
+ * Why a query on `struct` cannot read the rollups of `baseDef`, the source
+ * they aggregate, because it invokes that source with other arguments
+ * (`segs(k is 'q')`, or `source: segq is segs(k is 'q') extend { … }`), or
+ * undefined. The rollups were built over the base as declared: at its own
+ * parameters' defaults, or, for a base that extends an invocation, the
+ * arguments it binds. Any other argument reads other rows, as a `where:`
+ * does (`checkExtension`), so `GRAIN_TOO_COARSE`. The rule `inline=` and
+ * the join branch apply (`argumentsOtherThanDefaults`).
+ */
+export function boundArgumentsDecline(
+   struct: unknown,
+   baseDef: unknown,
+   baseName: string,
+): LegDecline | undefined {
+   const base = baseDef as
+      | { parameters?: object; arguments?: object }
+      | undefined;
+   const bound = argumentsOtherThanDefaults(
+      (struct as { arguments?: unknown } | undefined)?.arguments,
+      { parameters: { ...base?.parameters, ...base?.arguments } },
+   );
+   if (bound.length === 0) return undefined;
+   const params = bound.map((p) => `\`${p}\``).join(", ");
+   return new LegDecline(
+      "rollup_grain_too_coarse",
+      `the query's source invokes \`${baseName}\` with arguments (${params}), ` +
+         `and its rollup was built over \`${baseName}\` as declared, at its ` +
+         "default arguments, so its rows are not the rows the query reads; " +
+         "the query answers live. Query the source without the arguments to " +
+         "read its rollup",
+      { shapeCheck: true },
    );
 }
 

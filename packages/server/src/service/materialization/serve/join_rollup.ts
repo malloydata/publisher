@@ -70,7 +70,8 @@
 
 import { requireUnique, type KeyVerdict } from "../domain/key_check";
 import type { SourceJoin } from "../text/source_map";
-import type { RollupVariantPlan } from "../domain/table_plans";
+import { argumentsOtherThanDefaults } from "../../governance/ir/source_graph";
+import { splitSourceID, type RollupVariantPlan } from "../domain/table_plans";
 import type { MeasureExpr } from "../domain/rollup_measures";
 import type {
    QueryLevelFacts,
@@ -113,13 +114,16 @@ export function allowGivenTermJoinsForTests(): () => void {
  * The branches a join of the query's source offers: the join's rollups,
  * each with why it cannot be used, if it cannot. `sourceFilterReads` holds
  * the joins the source's own `where:` reads; `parentPrimaryKey` is the query
- * source's declared primary key, if it has one.
+ * source's declared primary key, if it has one; `declarationOf` gives a
+ * joined source's own definition by its sourceID, whose parameters' defaults
+ * its rollup was built at (none: a join with arguments is refused).
  */
 export function joinRollupBranches(
    joins: readonly SourceJoin[],
    plansByBase: ReadonlyMap<string, readonly RollupVariantPlan[]>,
    sourceFilterReads: ReadonlySet<string>,
    parentPrimaryKey: string | undefined,
+   declarationOf: (sourceID: string) => unknown = () => undefined,
 ): { branch: JoinRollupBranch; refusal?: JoinRollupRefusal }[] {
    const out: { branch: JoinRollupBranch; refusal?: JoinRollupRefusal }[] = [];
    for (const join of joins) {
@@ -145,7 +149,13 @@ export function joinRollupBranches(
                ? keyRepeatRefusal(join, parentPrimaryKey)
                : {}),
             // The condition's own refusal, when it has one, is the reason given.
-            ...refusalOf(join, plan, joins, sourceFilterReads),
+            ...refusalOf(
+               join,
+               plan,
+               joins,
+               sourceFilterReads,
+               declarationOf(join.sourceID),
+            ),
          });
       }
    }
@@ -181,6 +191,7 @@ function refusalOf(
    plan: RollupVariantPlan,
    joins: readonly SourceJoin[],
    sourceFilterReads: ReadonlySet<string>,
+   declaration: unknown,
 ): { refusal?: JoinRollupRefusal } {
    const refuse = (
       code: JoinRollupRefusal["code"],
@@ -215,6 +226,8 @@ function refusalOf(
          `\`${name}\` is not joined on one field of each side, so its rollup's rows cannot stand in for its rows`,
       );
    }
+   const bound = boundArgumentsDetail(join, declaration);
+   if (bound) return refuse("rollup_count_semantics", bound);
    if (!plan.grainDimensions.includes(join.keyColumn)) {
       return refuse(
          "rollup_grain_too_coarse",
@@ -250,6 +263,30 @@ function refusalOf(
       );
    }
    return {};
+}
+
+/**
+ * Why a join that invokes its source with arguments other than its
+ * declaration's defaults (`segs(k is 'q')`) cannot read that source's rollup,
+ * or undefined: the rollup was built over the source as declared, so at
+ * those defaults, and its rows are not the rows the join reads. The variant
+ * joins the rollup by name, so it cannot pass the arguments on. The rule
+ * `inline=` applies to a join (`argumentsOtherThanDefaults`).
+ */
+function boundArgumentsDetail(
+   join: SourceJoin,
+   declaration: unknown,
+): string | undefined {
+   const bound = argumentsOtherThanDefaults(join.arguments, declaration);
+   if (bound.length === 0) return undefined;
+   const named = splitSourceID(join.sourceID ?? "")?.name ?? join.name;
+   const params = bound.map((p) => `\`${p}\``).join(", ");
+   return (
+      `\`${join.name}\` joins \`${named}\` with arguments (${params}), and the ` +
+      `rollup of \`${named}\` was built over it as declared, at its default ` +
+      "arguments, so its rows are not the rows the join reads; the join " +
+      "answers live. Remove the arguments to read the join from its rollup"
+   );
 }
 
 /**
