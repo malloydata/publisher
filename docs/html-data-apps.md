@@ -577,8 +577,8 @@ request nobody handles is answered with error code `unhandled` (a handler that
 throws gives `handler_error`); an event nobody handles is dropped. Readers are
 tolerant: an unknown event is ignored, an unknown request gets `unhandled`,
 unknown fields are ignored, and an error code a reader does not know counts as a
-generic failure. The one exception is `alreadyBound` on the reply to a proof (see
-Handshake, step 4): a page must honor it. A message with another
+generic failure. A reply to a proof of a kind the page does not know is an ack
+(see Handshake, step 4). A message with another
 `protocol`, a `v` other than `1` (the major version of the bus), or a missing
 `type` is ignored.
 
@@ -613,17 +613,16 @@ travels on a `MessagePort`.
    until the newest hello's port has proved, so a page that proved once would
    bind, and then answer no `send` after the iframe's load.
 4. **Bind, or ack.** The host's reply to the first proof it accepts from a
-   document is the bind, `{ token?, givens? }`, sent once per document per host
+   document is the bind, `{ kind: "bind", token?, givens? }`, sent once per document per host
    after `getToken` settles (a host answers a proof within 10 seconds of
    receiving it, since `getToken` is bounded at 10 seconds): `token` (bare, with no `Bearer `) when the host has one, and
    `givens` (the host's held givens) when they are non-empty and `handles` includes
    `givens.set`. A later proof of that document (the iframe's `load` says hello a
    second time, so a page proves twice) is answered at once with the ack,
-   `{ alreadyBound: true }`: no token, no givens, only the word that the host holds
-   that port too. **`alreadyBound` is part of the 1.0 handshake and a page must
-   honor it**: it is the one exception to "unknown fields are ignored", because a
-   page that ignored it would read the ack as an empty bind and release its queries
-   with no token and none of the host's givens. **A host sends nothing on a port
+   `{ kind: "ack" }`: no token, no givens, only the word that the host holds
+   that port too. **A page binds only on `kind: "bind"`**: a reply of any other
+   kind, with no `kind`, or that is not an object is an ack, which applies no
+   token or givens and releases no query. **A host sends nothing on a port
    until the nonce checks out**, so a document that navigated into the frame, and
    never saw the nonce, gets nothing.
 
@@ -712,8 +711,8 @@ call that names anything else throws a `TypeError`:
 | `offer` | page → host | none | Window message; the page's offer of a handshake |
 | `hello` | host → page | none | Window message carrying one port |
 | `hello` | page → host | `{ nonce, doc, handles }` | Request on the port, the proof |
-| `hello` (reply, the bind) | host → page | `{ token?, givens? }` | To the first proof of a document; `token` is bare, with no `Bearer ` |
-| `hello` (reply, the ack) | host → page | `{ alreadyBound: true }` | To a later proof of a document the host has accepted; a page must not take it for a bind |
+| `hello` (reply, the bind) | host → page | `{ kind: "bind", token?, givens? }` | To the first proof of a document; `token` is bare, with no `Bearer ` |
+| `hello` (reply, the ack) | host → page | `{ kind: "ack" }` | To a later proof of a document the host has accepted; a reply of any other kind is read as this one |
 | `handles.changed` | page → host | `{ handles }` | The set of types the page handles changed (once per task however many change) |
 | `givens.set` | host → page | `{ givens: { name: value } }` | Merges into the givens store and notifies `onGivensChange` listeners; a `null` value removes that key. Reply `{ applied: true, givens }` (the whole store). Until the page has called `onGivensChange` (or registered its own `givens.set` handler) it is answered `unhandled` and applies nothing |
 | `givens.changed` | page → host | `{ givens }` | The whole store, after a `setGivens` that changes the store, and to a host that has not heard it (at its bind, or its ack) when the store is not empty and the bind brought no givens |

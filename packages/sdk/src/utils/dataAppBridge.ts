@@ -11,8 +11,9 @@
 // and every iframe load with `hello`, transferring a fresh MessagePort. All else rides the port.
 // The page proves the nonce on it with the request `hello`, and the host sends nothing on a port
 // until that checks out, so a document that navigated into the frame gets nothing. The reply to
-// the proof is the bind { token?, givens? }, once per document; a later proof of that document is
-// answered { alreadyBound: true }, which only tells the page the host holds that port too.
+// the proof is the bind { kind: "bind", token?, givens? }, once per document per host; a later proof
+// of that document is answered the ack { kind: "ack" }, which only tells the page the host holds that
+// port too. A page binds only on a bind and takes any other reply for an ack.
 
 /** Payload of each known event type. */
 export interface PublisherPayloads {
@@ -46,13 +47,14 @@ export interface PublisherHelloProof extends HandlesPayload {
 
 /** The host's reply to the proof, the bind: what the new document starts with. */
 export interface PublisherHelloReply {
+   kind: "bind";
    token?: string;
    givens?: Record<string, unknown>;
 }
 
-/** The host's reply to a proof of a document it already bound: not a bind, and a page must not take it for one. */
+/** The host's reply to a proof of a document it already bound: the host holds this port too, and nothing else. */
 export interface PublisherHelloAck {
-   alreadyBound: true;
+   kind: "ack";
 }
 
 export interface PublisherGivensPayload {
@@ -459,7 +461,7 @@ export function createDataAppBridge(
          opts.getToken ? fetchToken().catch(() => undefined) : undefined,
       ).then((token) => {
          if (gone || doc !== forDoc) return;
-         const state: PublisherHelloReply = {};
+         const state: PublisherHelloReply = { kind: "bind" };
          if (token) state.token = String(token);
          const givens = takeGivens();
          if (givens) state.givens = givens;
@@ -514,8 +516,8 @@ export function createDataAppBridge(
       if (fresh) {
          bindReply(port, m.id, doc!);
       } else {
-         // Not the bind, which goes once per document: only the page's word that the host holds this port too.
-         const ack: PublisherHelloAck = { alreadyBound: true };
+         // The bind goes once per document per host; a later proof gets only the word that the host holds this port too.
+         const ack: PublisherHelloAck = { kind: "ack" };
          hostPost(port, "hello", ack, { id: m.id, reply: true });
          setHandles(handlesOf(p));
       }

@@ -18,6 +18,9 @@ import {
    type DataAppBridge,
    type DataAppBridgeOptions,
    PublisherBridgeError,
+   type PublisherHelloAck,
+   type PublisherHelloReply,
+   type PublisherPayloads,
    withDataAppNonce,
 } from "./dataAppBridge";
 import fixture from "./dataAppBus.fixture.json";
@@ -280,7 +283,7 @@ describe("a frame that had already loaded, and a remount", () => {
          ["window", "hello", false],
          ["p2", "hello", true],
       ]);
-      expect(since[1].payload).toEqual({ token: "tok-2" });
+      expect(since[1].payload).toEqual({ kind: "bind", token: "tok-2" });
       expect(await outcome(second.bridge.ready)).toEqual({
          value: { handles: ["givens.set"] },
       });
@@ -345,6 +348,33 @@ describe("what a host may send and listen for", () => {
       expect(() => m.bridge.on("auth.token.request", () => {})).toThrow(
          TypeError,
       );
+   });
+
+   it("types a hello's reply by its kind: a bind has the token and givens, an ack has neither, and a proof has no kind", () => {
+      // @ts-expect-error a reply with no kind is neither
+      const unkinded: PublisherHelloReply = { token: "t" };
+      // @ts-expect-error an ack is not a bind
+      const notAck: PublisherHelloAck = { kind: "bind" };
+      // Parameters, so that nothing is narrowed by an assignment before the check.
+      const narrows = (
+         reply: PublisherHelloReply | PublisherHelloAck,
+         hello: PublisherPayloads["hello"],
+      ) => {
+         // @ts-expect-error an unnarrowed reply may be an ack, which has no token
+         void reply.token;
+         if (reply.kind === "bind") {
+            const token: string | undefined = reply.token;
+            void token;
+         }
+         // @ts-expect-error a proof or an ack has no token either
+         void hello.token;
+         if ("kind" in hello && hello.kind === "bind") {
+            const givens: Record<string, unknown> | undefined = hello.givens;
+            void givens;
+         }
+      };
+      narrows({ kind: "bind", token: "t" }, { kind: "ack" });
+      expect([unkinded, notAck].length).toBe(2);
    });
 });
 
@@ -425,6 +455,7 @@ describe("the token", () => {
       m.proof();
       await settle();
       expect(m.ofType("hello").find((t) => t.reply)!.payload).toEqual({
+         kind: "bind",
          token: "tok-first",
       });
       expect(seen).toEqual(["mine"]);
@@ -443,7 +474,9 @@ describe("the token", () => {
       m.proof();
       m.fromPage(undefined, envelope("auth.token.request", { id: "r1" }));
       await settle();
-      expect(m.ofType("hello").find((t) => t.reply)!.payload).toEqual({});
+      expect(m.ofType("hello").find((t) => t.reply)!.payload).toEqual({
+         kind: "bind",
+      });
       expect(m.ofType("auth.token.request")[0].error.code).toBe("unhandled");
    });
 });

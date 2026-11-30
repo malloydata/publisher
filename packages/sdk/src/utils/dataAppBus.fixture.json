@@ -4,7 +4,7 @@
       "The host says hello by window message and transfers a MessagePort; the runner labels the page's end of hello number N \"pN\". \"$NONCE\" is the host's nonce, \"$ID\" the id of the last request the host posted, \"$UNCLONEABLE\" a function. Window messages come from the frame at appOrigin unless a step says otherwise.",
       "Steps: load (the frame's load event); offer {origin?, source?: iframe|other, message?} (a window message, by default the page's offer); proof {port?, doc?, handles?, nonce?: \"$NONCE\" by default, null omits it, id?} (the page's hello request, whose payload is {nonce, doc, handles}, on a port, by default the latest); fromPage {port?, message} (anything else the page posts on a port); send {type, payload?} as a name (host.send); result NAME is {pending | resolves | rejectsWithCode | rejectsWithName | rejectsWith (a message substring)}; advance ms; destroy; resolveToken / rejectToken (answer every getToken still pending, when getToken is \"deferred\"); tokenCalls N (getToken has been called N times in all); seen {type, equals} (the payloads host.on(type) has received, in order); portsClosed / portsOpen [labels] (the host's end of each); forget (drop what the host has posted so far); expect [...] (what the host posted since the last expect or forget, in order, or in any order with \"unordered\": true).",
       "An expected post is {via: \"window\" | \"pN\", type, id?, reply?, payload?, error?, ports?, targetOrigin?}: type, via, reply and id must match, payload and error (its code) must match or be absent in both, ports counts the ports a window post transfers, and a window post must target targetOrigin, which is appOrigin unless the step names another.",
-      "The reply to a proof is the bind { token?, givens? }, once per document, or { alreadyBound: true }, the ack, to a proof of a document the host already bound: it carries no token and no givens, and goes at once.",
+      "The reply to a proof is the bind { kind: \"bind\", token?, givens? }, once per document per host, or the ack { kind: \"ack\" }, to a proof of a document the host already bound: it carries no token and no givens, and goes at once.",
       "A scenario's getToken is a token string, \"throws\", \"deferred\", or absent (the host has none); \"on\" lists the types it listens for with host.on.",
       "offers: a window message from an origin and source, and whether the host answers it with a hello. names: the types host.send and host.on accept, and the ones they refuse with a TypeError thrown at once, before any promise exists."
    ],
@@ -205,7 +205,7 @@
                      "type": "hello",
                      "id": "proof-p1",
                      "reply": true,
-                     "payload": { "token": "tok-1" }
+                     "payload": { "kind": "bind", "token": "tok-1" }
                   }
                ]
             },
@@ -213,7 +213,7 @@
          ]
       },
       {
-         "name": "a cookie host, with no getToken, still binds, with an empty reply",
+         "name": "a cookie host, with no getToken, still binds: its bind is { kind: \"bind\" }, with no token",
          "steps": [
             { "load": true },
             { "forget": true },
@@ -225,7 +225,7 @@
                      "type": "hello",
                      "id": "proof-p1",
                      "reply": true,
-                     "payload": {}
+                     "payload": { "kind": "bind" }
                   }
                ]
             }
@@ -245,7 +245,7 @@
                      "type": "hello",
                      "id": "proof-p1",
                      "reply": true,
-                     "payload": {}
+                     "payload": { "kind": "bind" }
                   }
                ]
             }
@@ -352,7 +352,7 @@
          ]
       },
       {
-         "name": "a proof of a document the host has accepted gets {alreadyBound} at once, while its bind still waits on getToken; the bind follows on the first port",
+         "name": "a proof of a document the host has accepted gets {kind: \"ack\"} at once, while its bind still waits on getToken; the bind follows on the first port",
          "getToken": "deferred",
          "steps": [
             { "load": true },
@@ -369,7 +369,7 @@
                      "type": "hello",
                      "id": "proof-p2",
                      "reply": true,
-                     "payload": { "alreadyBound": true }
+                     "payload": { "kind": "ack" }
                   }
                ]
             },
@@ -381,7 +381,7 @@
                      "type": "hello",
                      "id": "proof-p1",
                      "reply": true,
-                     "payload": { "token": "tok-1" }
+                     "payload": { "kind": "bind", "token": "tok-1" }
                   }
                ]
             },
@@ -424,7 +424,11 @@
                      "type": "hello",
                      "id": "proof-p1",
                      "reply": true,
-                     "payload": { "token": "tok-1", "givens": { "a": 1 } }
+                     "payload": {
+                        "kind": "bind",
+                        "token": "tok-1",
+                        "givens": { "a": 1 }
+                     }
                   }
                ]
             },
@@ -469,7 +473,7 @@
                      "type": "hello",
                      "id": "proof-p2",
                      "reply": true,
-                     "payload": { "alreadyBound": true }
+                     "payload": { "kind": "ack" }
                   }
                ]
             },
@@ -481,7 +485,11 @@
                      "type": "hello",
                      "id": "proof-p1",
                      "reply": true,
-                     "payload": { "token": "tok-1", "givens": { "a": 1 } }
+                     "payload": {
+                        "kind": "bind",
+                        "token": "tok-1",
+                        "givens": { "a": 1 }
+                     }
                   }
                ]
             }
@@ -505,7 +513,7 @@
                      "type": "hello",
                      "id": "proof-p2",
                      "reply": true,
-                     "payload": { "alreadyBound": true }
+                     "payload": { "kind": "ack" }
                   }
                ]
             },
@@ -531,7 +539,7 @@
                      "type": "hello",
                      "id": "proof-p1",
                      "reply": true,
-                     "payload": { "token": "tok-1" }
+                     "payload": { "kind": "bind", "token": "tok-1" }
                   }
                ]
             },
@@ -543,7 +551,7 @@
                      "type": "hello",
                      "id": "proof-p2",
                      "reply": true,
-                     "payload": { "alreadyBound": true }
+                     "payload": { "kind": "ack" }
                   }
                ]
             },
@@ -570,7 +578,7 @@
                      "type": "hello",
                      "id": "proof-p2",
                      "reply": true,
-                     "payload": { "token": "tok-1" }
+                     "payload": { "kind": "bind", "token": "tok-1" }
                   }
                ]
             },
@@ -634,7 +642,7 @@
                      "type": "hello",
                      "id": "proof-p2",
                      "reply": true,
-                     "payload": { "token": "tok-1" }
+                     "payload": { "kind": "bind", "token": "tok-1" }
                   }
                ]
             },
@@ -722,7 +730,10 @@
                      "type": "hello",
                      "id": "proof-p3",
                      "reply": true,
-                     "payload": { "givens": { "region": "LATAM" } }
+                     "payload": {
+                        "kind": "bind",
+                        "givens": { "region": "LATAM" }
+                     }
                   }
                ]
             }
@@ -754,7 +765,7 @@
                      "type": "hello",
                      "id": "proof-p3",
                      "reply": true,
-                     "payload": { "alreadyBound": true }
+                     "payload": { "kind": "ack" }
                   }
                ]
             },
@@ -778,6 +789,7 @@
                      "id": "proof-p2",
                      "reply": true,
                      "payload": {
+                        "kind": "bind",
                         "token": "tok-2",
                         "givens": { "region": "APAC", "page": 1, "host": 1 }
                      }
@@ -829,7 +841,7 @@
                      "type": "hello",
                      "id": "proof-p3",
                      "reply": true,
-                     "payload": { "token": "tok-1" }
+                     "payload": { "kind": "bind", "token": "tok-1" }
                   }
                ]
             },
@@ -859,7 +871,7 @@
                      "type": "hello",
                      "id": "proof-p1",
                      "reply": true,
-                     "payload": {}
+                     "payload": { "kind": "bind" }
                   }
                ]
             },
@@ -904,7 +916,7 @@
                      "type": "hello",
                      "id": "proof-p1",
                      "reply": true,
-                     "payload": { "givens": { "a": 1 } }
+                     "payload": { "kind": "bind", "givens": { "a": 1 } }
                   }
                ]
             },
@@ -939,7 +951,7 @@
                      "type": "hello",
                      "id": "proof-p2",
                      "reply": true,
-                     "payload": {}
+                     "payload": { "kind": "bind" }
                   }
                ]
             },
@@ -977,7 +989,7 @@
                      "type": "hello",
                      "id": "proof-p2",
                      "reply": true,
-                     "payload": { "alreadyBound": true }
+                     "payload": { "kind": "ack" }
                   }
                ]
             }
@@ -997,7 +1009,7 @@
                      "type": "hello",
                      "id": "proof-p1",
                      "reply": true,
-                     "payload": { "token": "tok-1" }
+                     "payload": { "kind": "bind", "token": "tok-1" }
                   }
                ]
             },
@@ -1028,7 +1040,11 @@
                      "type": "hello",
                      "id": "proof-p2",
                      "reply": true,
-                     "payload": { "token": "tok-1", "givens": { "a": 1 } }
+                     "payload": {
+                        "kind": "bind",
+                        "token": "tok-1",
+                        "givens": { "a": 1 }
+                     }
                   }
                ]
             },
@@ -1042,7 +1058,11 @@
                      "type": "hello",
                      "id": "proof-p3",
                      "reply": true,
-                     "payload": { "token": "tok-1", "givens": { "a": 1 } }
+                     "payload": {
+                        "kind": "bind",
+                        "token": "tok-1",
+                        "givens": { "a": 1 }
+                     }
                   }
                ]
             },
@@ -1080,7 +1100,7 @@
                      "type": "hello",
                      "id": "proof-p2",
                      "reply": true,
-                     "payload": { "givens": { "a": 1, "c": 3 } }
+                     "payload": { "kind": "bind", "givens": { "a": 1, "c": 3 } }
                   }
                ]
             }
@@ -1118,7 +1138,7 @@
                      "type": "hello",
                      "id": "proof-p2",
                      "reply": true,
-                     "payload": { "givens": { "a": 2, "z": 9 } }
+                     "payload": { "kind": "bind", "givens": { "a": 2, "z": 9 } }
                   }
                ]
             }
@@ -1156,7 +1176,7 @@
                      "type": "hello",
                      "id": "proof-p2",
                      "reply": true,
-                     "payload": { "givens": { "a": 2, "b": 1 } }
+                     "payload": { "kind": "bind", "givens": { "a": 2, "b": 1 } }
                   }
                ]
             }
@@ -1213,6 +1233,7 @@
                      "id": "proof-p1",
                      "reply": true,
                      "payload": {
+                        "kind": "bind",
                         "token": "tok-1",
                         "givens": { "region": "west" }
                      }
@@ -1268,6 +1289,7 @@
                      "id": "proof-p1",
                      "reply": true,
                      "payload": {
+                        "kind": "bind",
                         "token": "tok-1",
                         "givens": { "a": 1, "host": 1 }
                      }
@@ -1355,7 +1377,7 @@
                      "type": "hello",
                      "id": "proof-p2",
                      "reply": true,
-                     "payload": { "givens": { "a": 1, "b": 9 } }
+                     "payload": { "kind": "bind", "givens": { "a": 1, "b": 9 } }
                   }
                ]
             }
@@ -1387,7 +1409,11 @@
                      "type": "hello",
                      "id": "proof-p1",
                      "reply": true,
-                     "payload": { "token": "tok-1", "givens": { "a": 1 } }
+                     "payload": {
+                        "kind": "bind",
+                        "token": "tok-1",
+                        "givens": { "a": 1 }
+                     }
                   }
                ]
             },
@@ -1402,7 +1428,11 @@
                      "type": "hello",
                      "id": "proof-p2",
                      "reply": true,
-                     "payload": { "token": "tok-2", "givens": { "a": 1 } }
+                     "payload": {
+                        "kind": "bind",
+                        "token": "tok-2",
+                        "givens": { "a": 1 }
+                     }
                   }
                ]
             }
@@ -1443,7 +1473,7 @@
                      "type": "hello",
                      "id": "proof-p2",
                      "reply": true,
-                     "payload": { "givens": { "a": 1 } }
+                     "payload": { "kind": "bind", "givens": { "a": 1 } }
                   }
                ]
             }
@@ -1523,7 +1553,7 @@
                      "type": "hello",
                      "id": "proof-p2",
                      "reply": true,
-                     "payload": {}
+                     "payload": { "kind": "bind" }
                   }
                ]
             },
@@ -1757,7 +1787,7 @@
                      "type": "hello",
                      "id": "proof-p1",
                      "reply": true,
-                     "payload": { "token": "tok-1" }
+                     "payload": { "kind": "bind", "token": "tok-1" }
                   },
                   {
                      "via": "p1",
@@ -1788,7 +1818,7 @@
                      "type": "hello",
                      "id": "proof-p1",
                      "reply": true,
-                     "payload": {}
+                     "payload": { "kind": "bind" }
                   }
                ]
             },
@@ -1846,7 +1876,11 @@
                      "type": "hello",
                      "id": "proof-p2",
                      "reply": true,
-                     "payload": { "token": "tok-1", "givens": { "a": 1 } }
+                     "payload": {
+                        "kind": "bind",
+                        "token": "tok-1",
+                        "givens": { "a": 1 }
+                     }
                   }
                ]
             }

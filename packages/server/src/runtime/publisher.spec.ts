@@ -174,7 +174,9 @@ interface Boot {
       ports?: unknown[];
       data?: unknown;
    }): Hello;
-   // The host's reply to a proof: the bind.
+   // The host's reply to a proof: `payload` as given, whatever it is.
+   proofReply(h: Hello, payload: unknown): Promise<void>;
+   // The bind, { kind: "bind", ...payload }; a payload of its own `kind` makes it another reply.
    bind(h?: Hello, payload?: Json): Promise<void>;
    // The host posting on a port the page was handed.
    toPage(data: unknown, h?: Hello): Promise<void>;
@@ -326,12 +328,17 @@ function boot(
          );
          return h;
       },
+      proofReply: (h, payload) =>
+         toPage(
+            envelope("hello", { id: proofOf(h).id, reply: true, payload }),
+            h,
+         ),
       bind: (h = hellos.at(-1)!, payload = {}) =>
          toPage(
             envelope("hello", {
                id: proofOf(h).id,
                reply: true,
-               payload,
+               payload: { kind: "bind", ...payload },
             }),
             h,
          ),
@@ -1902,10 +1909,10 @@ describe("bind", () => {
 });
 
 // What the host says to a proof: an ack for a document it already accepted, a bind otherwise.
-const ack = (page: Boot, h: Hello) => page.bind(h, { alreadyBound: true });
+const ack = (page: Boot, h: Hello) => page.bind(h, { kind: "ack" });
 
 describe("a proof reply", () => {
-   it("that says alreadyBound is an ack: it releases no query, applies no token or givens, and does not bind", async () => {
+   it("of kind ack releases no query, applies no token or givens, and does not bind", async () => {
       const page = boot();
       page.Publisher.onGivensChange(() => {});
       const first = page.hello();
@@ -1913,7 +1920,7 @@ describe("a proof reply", () => {
       const query = page.Publisher.query("m.malloy", "run: x");
       await flush();
       await page.bind(second, {
-         alreadyBound: true,
+         kind: "ack",
          token: "stray",
          givens: { stray: 1 },
       });
@@ -1926,6 +1933,43 @@ describe("a proof reply", () => {
       expect(JSON.parse(page.fetched[0].init.body).givens).toEqual({
          region: "EMEA",
       });
+   });
+
+   describe("that is neither a bind nor an ack", () => {
+      const replies: [string, unknown][] = [
+         [
+            "an unknown kind",
+            { kind: "future", token: "stray", givens: { stray: 1 } },
+         ],
+         ["no kind", { token: "stray", givens: { stray: 1 } }],
+         ["an empty payload", {}],
+         ["a string", "bind"],
+         ["an array", [{ kind: "bind" }]],
+         ["null", null],
+      ];
+      for (const [what, payload] of replies) {
+         it(`is taken for an ack, when it is ${what}: it moves the page to its port and posts what was held, and binds nothing`, async () => {
+            const page = boot();
+            page.Publisher.onGivensChange(() => {});
+            const h = page.hello();
+            const query = page.Publisher.query("m.malloy", "run: x");
+            page.Publisher.emit("app.a", 1); // held for the first answer
+            await flush();
+            expect(page.postedOfType("app.a")).toEqual([]);
+            await page.proofReply(h, payload);
+            expect(page.postedOfType("app.a").map((p) => p.port)).toEqual([1]);
+            page.Publisher.emit("app.b", 2);
+            expect(page.postedOfType("app.b").map((p) => p.port)).toEqual([1]);
+            expect(page.fetched).toEqual([]); // no query is released
+            expect(plain(page.Publisher.givens)).toEqual({}); // no givens applied
+            await page.clock.advance(4999); // the 5 s bind wait still runs
+            expect(page.fetched).toEqual([]);
+            await page.clock.advance(1);
+            await query;
+            expect(page.fetched).toHaveLength(1);
+            expect(page.fetched[0].init.headers.Authorization).toBeUndefined();
+         });
+      }
    });
 
    it("is not an answer for a query's 401 either: it waits on the bind, not on the ack", async () => {
@@ -1979,14 +2023,18 @@ describe("a proof reply", () => {
             envelope("hello", {
                id: page.proofOf(first).id,
                reply: true,
-               payload: { token: "tok-1", givens: { region: "EMEA" } },
+               payload: {
+                  kind: "bind",
+                  token: "tok-1",
+                  givens: { region: "EMEA" },
+               },
             }),
          );
          second.host.postMessage(
             envelope("hello", {
                id: page.proofOf(second).id,
                reply: true,
-               payload: { alreadyBound: true },
+               payload: { kind: "ack" },
             }),
          );
          await flush();
@@ -3622,6 +3670,19 @@ describe("the page runtime wired to each host, through the fake channel", () => 
             expect(JSON.parse(page.fetched[0].init.body).givens).toEqual({
                region: "APAC",
             });
+            host.destroy();
+         });
+
+         it("binds a page whose host has no getToken at once, with no token, so its first query is not left waiting", async () => {
+            const hostPage = bootHost();
+            const link = frameLink(hostPage.win);
+            const host = mountHost(hostPage, link);
+            const page = pageIn(link, host.src);
+            const query = page.Publisher.query("m.malloy", "run: x");
+            await settleTasks(); // no clock moves: only the bind can release the query
+            await query;
+            expect(page.fetched).toHaveLength(1);
+            expect(page.fetched[0].init.headers.Authorization).toBeUndefined();
             host.destroy();
          });
 

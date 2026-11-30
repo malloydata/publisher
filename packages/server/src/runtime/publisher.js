@@ -59,13 +59,14 @@
 // `offer` (to its parent's origin when that is known and allowed, else to each exact host origin); the
 // host answers every offer and every iframe load with `hello`, transferring a MessagePort. All else rides
 // the port. On each hello the page proves itself with the request `hello` { nonce, doc, handles }, at
-// DOMContentLoaded or its first query. The reply is the bind { token?, givens? }, once per document
-// per host, or, to a proof of a document the host already bound, the ack { alreadyBound: true }, which
-// a page must not take for a bind. The host sends nothing on a port until the nonce checks out, so a
-// document that navigated into the frame gets nothing. The page sends only on the port of the newest
-// proof the host has replied to: while a newer proof is unanswered it holds what it would post (events and
-// requests) for up to 15 s from the proof, a host answering one within 10 s, and then posts it on the port
-// that did answer; before any reply it holds for up to 5 s from start, then drops it. A query
+// DOMContentLoaded or its first query. The reply is the bind { kind: "bind", token?, givens? }, once per
+// document per host, or, to a proof of a document the host already bound, the ack { kind: "ack" }; a page
+// binds only on a bind, and takes any other reply for an ack. The host sends nothing on a port until the
+// nonce checks out, so a document that navigated into the frame gets nothing. The page sends only on the
+// port of the newest proof the host has replied to: while a newer proof is unanswered it holds what it
+// would post (events and requests) for up to 15 s from the proof, a host answering one within 10 s, and
+// then posts it on the port that did answer; before any reply it holds for up to 5 s from start, then
+// drops it. A query
 // waits up to 5 s from start for the bind; on a 401 it retries once, at once if a newer token arrived,
 // else after auth.token.request (10 s from its post), which a page whose proof is still unanswered sends
 // after the reply. Page → host: handles.changed, givens.changed (the page's own givens too, at each bind
@@ -697,8 +698,8 @@
          resolveBound(true);
       }
    }
-   // The host's answer to a proof. Its port becomes the one we send on when newer, and what was held for it goes. An ack,
-   // { alreadyBound: true }, only says the host holds this port too; any other answer is the bind.
+   // The host's answer to a proof. Its port becomes the one we send on when newer, and what was held for it goes. Only
+   // { kind: "bind" } binds; any other answer is taken for an ack, which says only that the host holds this port too.
    function onProofReply(m, entry) {
       entry.proofId = null;
       clearTimeout(entry.holdTimer);
@@ -707,7 +708,7 @@
          return;
       }
       var state = isPlainObject(m.payload) ? m.payload : {};
-      var bind = state.alreadyBound !== true;
+      var bind = state.kind === "bind";
       if (entry.n > sendFrom) {
          // A bind on a newer port is a new host's first word: all it has heard of the page is its proof.
          if (bind) {
@@ -1431,7 +1432,7 @@
             options.getToken ? fetchToken().catch(function () {}) : undefined,
          ).then(function (token) {
             if (gone || doc !== forDoc) return;
-            var state = {};
+            var state = { kind: "bind" };
             if (token) state.token = String(token);
             var givens = takeGivens();
             if (givens) state.givens = givens;
@@ -1490,13 +1491,8 @@
          if (fresh) {
             bindReply(port, m.id, doc);
          } else {
-            // Not the bind, which goes once per document: only the page's word that the host holds this port too.
-            hostPost(
-               port,
-               "hello",
-               { alreadyBound: true },
-               { id: m.id, reply: true },
-            );
+            // The bind goes once per document per host; a later proof gets only the word that the host holds this port too.
+            hostPost(port, "hello", { kind: "ack" }, { id: m.id, reply: true });
             setHandles(handlesOf(p));
          }
       }
