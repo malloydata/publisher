@@ -63,6 +63,29 @@ describe("keyTypeProblem: whether a key's two sides compare in one type", () => 
          ),
       ).toEqual({ problem: "different", proven: true });
    });
+   it("accepts two floats only of one recorded native type", () => {
+      const float = { type: "number", numberType: "float" };
+      expect(
+         keyTypeProblem(
+            { ...float, rawType: "FLOAT64" },
+            { ...float, rawType: "FLOAT64" },
+         ),
+      ).toBeUndefined();
+      // A DECIMAL(38,0) and a DOUBLE both record `float` on DuckDB.
+      for (const [a, b] of [
+         [float, float],
+         [{ ...float, rawType: "NUMERIC" }, float],
+         [
+            { ...float, rawType: "NUMERIC" },
+            { ...float, rawType: "FLOAT64" },
+         ],
+      ]) {
+         expect(keyTypeProblem(a, b)).toEqual({
+            problem: "different",
+            proven: false,
+         });
+      }
+   });
    it("refuses a side with no recorded type or width, as unproven", () => {
       expect(keyTypeProblem(bigint, undefined)).toEqual({
          problem: "different",

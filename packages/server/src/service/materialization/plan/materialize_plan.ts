@@ -67,7 +67,6 @@ import { hiddenAccess } from "../../governance/ir/compiled_model";
 import {
    describeKeyType,
    keyTypeProblem,
-   SCALAR_KEY_TYPES,
    type KeySide,
    type KeyType,
 } from "../../governance/ir/key_type";
@@ -665,7 +664,14 @@ function inlinedJoinColumns(
 }
 
 /** The Malloy types a pair table can store as a typed null (`null::<type>`). */
-const NULLABLE_TYPES: ReadonlySet<string> = SCALAR_KEY_TYPES;
+const NULLABLE_TYPES: ReadonlySet<string> = new Set([
+   "string",
+   "number",
+   "boolean",
+   "date",
+   "timestamp",
+   "timestamptz",
+]);
 
 /**
  * The joins an `inline=` entry names, from the source down (`"items"`, or a
@@ -772,6 +778,8 @@ function inlinedPathOf(
          map,
       );
       if (bound) return { reason: bound };
+      const typed = keyTypeRefusal(entry, next, true);
+      if (typed) return { reason: typed };
       path.push(next);
    }
    return { path };
@@ -788,8 +796,9 @@ function quotedName(name: string): string {
  * condition reading no other join, joining a declared source with the
  * arguments its declaration reads ({@link boundArgumentsRefusal}); a join_one
  * keyed by one equality on a column of it (what the uniqueness check groups
- * by), compared in that column's own type ({@link keyTypeRefusal}). What a
- * join_many needs beyond this is {@link pairRefusal}'s.
+ * by); any join keyed by one such equality compared in the key column's own
+ * type ({@link keyTypeRefusal}). What a join_many needs beyond this is
+ * {@link pairRefusal}'s.
  */
 function inlineRefusal(
    name: string,
@@ -850,12 +859,10 @@ function inlineRefusal(
       map,
    );
    if (bound) return bound;
-   if (join.relationship !== "one") return undefined;
+   if (join.relationship !== "one") return keyTypeRefusal(name, join, false);
    const typed =
       join.keyColumn !== undefined
-         ? join.keySides
-            ? keyTypeRefusal(name, join.keyColumn, join.keySides)
-            : undefined
+         ? keyTypeRefusal(name, join, false)
          : compositeKeyRefusal(name, join);
    if (typed) return typed;
    return (
@@ -1147,37 +1154,57 @@ function compositeKeyRefusal(
             "the expression as a dimension of this source and compare to that"
          );
       }
-      const typed = keyTypeRefusal(name, c.column, c);
+      const typed = keyTypeRefusal(name, join, false, c);
       if (typed) return typed;
    }
    return undefined;
 }
 
 /**
- * Why an inlined join_one's key equality may match one source row to two
- * joined rows its uniqueness check tells apart, or undefined when it cannot.
- * The check groups the joined column in its own type, so it proves one row
- * per value of that type; the join's `=` compares in that type only when
- * the other side has exactly that type too ({@link keyTypeProblem}).
- * Otherwise the warehouse converts a side first, and two bigints the check
- * keeps apart can both equal one double. A key of a type the check is not
- * proven on is refused too.
+ * Why an inlined join's key equality may match one row on one side to two
+ * rows the build tells apart on the other, or undefined when it cannot. A
+ * join_one's uniqueness check groups the joined column in its own type, so
+ * it proves one row per value of that type; a pair table's levels and key
+ * checks take each joined row to meet the rows of one value of its key. The
+ * join's `=` compares in that type only when the other side has exactly that
+ * type too ({@link keyTypeProblem}). Otherwise the warehouse converts a side
+ * first, and two bigints the build keeps apart can both equal one double. A
+ * key of a type the checks are not proven on is refused too. `entry` is the
+ * `inline=` entry, `hop` set when `join` is a join past its first.
+ * `component` is one column of a join_one keyed by several, checked by the
+ * same rule in place of the join's single key.
  */
 function keyTypeRefusal(
-   name: string,
-   keyColumn: string,
-   sides: { joined: KeyType | undefined; joining: KeySide },
+   entry: string,
+   join: SourceJoin,
+   hop: boolean,
+   component?: {
+      column: string;
+      joined: KeyType | undefined;
+      joining: KeySide;
+   },
 ): string | undefined {
+   const keyColumn = component ? component.column : join.keyColumn;
+   const sides = component ?? join.keySides;
+   if (keyColumn === undefined || sides === undefined) return undefined;
    const problem = keyTypeProblem(sides.joined, sides.joining.type);
    if (!problem) return undefined;
-   const key = quotedName(`${name}.${keyColumn}`);
+   const name = quotedName(join.name);
+   const one = join.relationship === "one";
+   const key = quotedName(`${join.name}.${keyColumn}`);
+   const joinedType = sides.joined
+      ? describeKeyType(sides.joined)
+      : "of no recorded type";
+   const named = hop
+      ? `inline= names ${quotedName(entry)}, whose ${name}`
+      : `inline= names ${name},`;
    if (problem.problem === "unsupported") {
       return (
-         `inline= names ${quotedName(name)}, whose key ${key} ` +
-         `(${sides.joined ? describeKeyType(sides.joined) : "of no recorded type"}) ` +
+         `${named} ${hop ? "is keyed on" : "whose key"} ${key} (${joinedType}) ` +
          "is not a string, number, boolean, date, timestamp or timestamptz, " +
-         "the types its uniqueness check is proven for, so the join answers " +
-         "live. Key it on a column of one of those types to inline it"
+         `the types its ${one ? "uniqueness check is" : "pair table's key checks are"} ` +
+         "proven for, so the join answers live. Key it on a column of one of " +
+         "those types to inline it"
       );
    }
    const { label, type } = sides.joining;
@@ -1189,15 +1216,16 @@ function keyTypeRefusal(
            : "an expression whose type the model does not record";
    const why = problem.proven
       ? "so the warehouse converts one to the other's type before " +
-        `comparing, and two rows of ${quotedName(name)} its uniqueness check ` +
-        "tells apart can match one source row"
-      : "so its uniqueness check cannot prove the two compare in one type";
+        "comparing, and " +
+        (one
+           ? `two rows of ${name} its uniqueness check tells apart can match one source row`
+           : `one row of ${name} can match two rows its pair table keeps apart`)
+      : `so its ${one ? "uniqueness check" : "pair table"} cannot prove the two compare in one type`;
    return (
-      `inline= names ${quotedName(name)}, whose condition compares ${key} ` +
-      `(${sides.joined ? describeKeyType(sides.joined) : "of no recorded type"}) ` +
-      `to ${other}, ${why}; the join answers live. Compare ${key} to a ` +
-      "field of exactly its type, such as a dimension of this source that " +
-      "casts to it, to inline it"
+      `${named} ${hop ? "has a condition that compares" : "whose condition compares"} ` +
+      `${key} (${joinedType}) to ${other}, ${why}; the join answers live. ` +
+      `Compare ${key} to a field of exactly its type, such as a dimension ` +
+      `${hop ? "of the joined source before it" : "of this source"} that casts to it, to inline it`
    );
 }
 
@@ -1238,15 +1266,12 @@ function boundArgumentsRefusal(
       splitSourceID(join.sourceID ?? "")?.name ?? join.name,
    );
    const params = bound.map(quotedName).join(", ");
-   const call = `${source.slice(1, -1)}(${bound.map((p) => `${p} is …`).join(", ")})`;
    return (
       `${subject} joins ${source} with arguments (${params}), and the build ` +
       `checks the uniqueness of its key on ${source} as declared, at its ` +
       "default arguments, so the check could pass while the rows the join " +
-      "reads repeat a key; the join answers live. Remove the arguments, or " +
-      "join a query source over the invocation " +
-      `(\`source: ${source.slice(1, -1)}_bound is ${call} -> { select: * }\`) ` +
-      "to inline it"
+      "reads repeat a key; the join answers live. Remove the arguments to " +
+      "inline it"
    );
 }
 

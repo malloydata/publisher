@@ -43,7 +43,6 @@ const ARGS_AND_TYPES = `##! experimental.parameters
 source: adsp(p::number is 5) is duckdb.sql("""
   select * from (values (1, 'a', 5), (1, 'a', 6), (1, 'a', 6)) as t(id, c, cost)
 """) extend { where: cost = p }
-source: adsp6 is adsp(p is 6) -> { select: * }
 source: lines(p::number is 5) is duckdb.sql("""
   select * from (values (1, 1, 5), (2, 1, 6)) as t(line_id, order_id, cost)
 """) extend { primary_key: line_id; where: cost = p }
@@ -76,8 +75,21 @@ describe("inline= over a joined source invoked with arguments", () => {
                "the build checks the uniqueness of its key on `adsp` as declared, " +
                "at its default arguments, so the check could pass while the rows " +
                "the join reads repeat a key; the join answers live. Remove the " +
-               "arguments, or join a query source over the invocation " +
-               "(`source: adsp_bound is adsp(p is …) -> { select: * }`) to inline it",
+               "arguments to inline it",
+         );
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "refuses the default written another way (`p is 5.0` against `5`): only the declaration's own text is the default",
+      async () => {
+         const { plans, refused } = await planOf(
+            inlining("j", "  join_one: j is adsp(p is 5.0) on j.id = id"),
+         );
+         expect(plans).toEqual([]);
+         expect(refused[0].reason).toMatch(
+            /^inline= names `j`, which joins `adsp` with arguments \(`p`\)/,
          );
       },
       { timeout: 30000 },
@@ -103,10 +115,6 @@ describe("inline= over a joined source invoked with arguments", () => {
    for (const [label, join] of [
       ["no arguments, its defaults", "join_one: j is adsp on j.id = id"],
       ["its defaults written out", "join_one: j is adsp(p is 5) on j.id = id"],
-      [
-         "a query source over the invocation",
-         "join_one: j is adsp6 on j.id = id",
-      ],
    ] as const) {
       it(
          `plans a join_one to a parameterized source with ${label}`,
@@ -128,7 +136,7 @@ describe("inline= join_one key types", () => {
          "a bigint key against a double",
          "join_one: j is big on j.k = kf",
          "inline= names `j`, whose condition compares `j.k` (number, bigint) " +
-            "to `kf` (number, float), so the warehouse converts one to the " +
+            "to `kf` (number, float or decimal), so the warehouse converts one to the " +
             "other's type before comparing, and two rows of `j` its uniqueness " +
             "check tells apart can match one source row; the join answers " +
             "live. Compare `j.k` to a field of exactly its type, such as a " +
@@ -137,7 +145,7 @@ describe("inline= join_one key types", () => {
       [
          "an integer key against a float",
          "join_one: j is big on j.i = f",
-         /compares `j\.i` \(number, integer\) to `f` \(number, float\)/,
+         /compares `j\.i` \(number, integer\) to `f` \(number, float or decimal\)/,
       ],
       [
          "a string key against a number",
@@ -166,7 +174,14 @@ describe("inline= join_one key types", () => {
       [
          "a number key against a cast to number, of no recorded width",
          "join_one: j is big on j.f = kf::number",
-         /compares `j\.f` \(number, float\) to a cast to number, of a width the model does not record/,
+         /compares `j\.f` \(number, float or decimal\) to a cast to number, of a width the model does not record/,
+      ],
+      [
+         // DuckDB records DOUBLE and DECIMAL alike (`float`, no native type),
+         // so even two doubles are not proven to compare without a conversion.
+         "a float key against a float, whose native types are not recorded",
+         "join_one: j is big on j.f = f",
+         /compares `j\.f` \(number, float or decimal\) to `f` \(number, float or decimal\), so its uniqueness check cannot prove/,
       ],
       [
          "a key of a type outside the scalar key types",
@@ -215,7 +230,6 @@ describe("inline= join_one key types", () => {
          'join_one: j is big on j.k = kf_big\n  dimension: kf_big is kf::"BIGINT"',
          "k",
       ],
-      ["a float key against a float", "join_one: j is big on j.f = f", "f"],
       // An exact widening: every integer equals one bigint.
       [
          "a bigint key against an integer",
@@ -243,9 +257,9 @@ describe("inline= join_one key types", () => {
    }
 
    it(
-      "does not type-check a join_many's key, which no uniqueness check reads",
+      "refuses a join_many keyed across types, whose pair table takes each row of it to meet one parent key",
       async () => {
-         const { refused } = await planOf(`
+         const { plans, refused } = await planOf(`
 ${ARGS_AND_TYPES}
 #(materialize) storage="lake" inline=["j"]
 source: orders is base extend {
@@ -253,7 +267,38 @@ source: orders is base extend {
   join_many: j is big on j.k = kf
 }
 `);
-         expect(refused).toEqual([]);
+         expect(plans).toEqual([]);
+         expect(refused[0].reason).toBe(
+            "inline= names `j`, whose condition compares `j.k` (number, " +
+               "bigint) to `kf` (number, float or decimal), so the warehouse " +
+               "converts one to the other's type before comparing, and one " +
+               "row of `j` can match two rows its pair table keeps apart; the " +
+               "join answers live. Compare `j.k` to a field of exactly its " +
+               "type, such as a dimension of this source that casts to it, to " +
+               "inline it",
+         );
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "refuses a path whose join past the first is keyed across types",
+      async () => {
+         const { plans, refused } = await planOf(`
+${ARGS_AND_TYPES}
+source: big_lines is big extend {
+  join_many: lines is base on lines.kf = k
+}
+#(materialize) storage="lake" inline=["j.lines"]
+source: orders is base extend {
+  primary_key: id
+  join_many: j is big_lines on j.k = kb
+}
+`);
+         expect(plans).toEqual([]);
+         expect(refused[0].reason).toMatch(
+            /^inline= names `j\.lines`, whose `lines` has a condition that compares `lines\.kf` \(number, float or decimal\) to `k` \(number, bigint\)/,
+         );
       },
       { timeout: 30000 },
    );
