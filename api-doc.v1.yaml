@@ -2209,16 +2209,11 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
           description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`."
-        "409":
-          $ref: "#/components/responses/Conflict"
-          description: "The version's skill sets and workflows could not be read when it loaded (a folder the server could not
-            list), so none is served until it reloads; the message names the cause. `reason`: `SKILL_SETS_UNAVAILABLE`."
         "410":
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2272,15 +2267,11 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
           description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`."
-        "409":
-          $ref: "#/components/responses/Conflict"
-          description: "The version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. `reason`: `SKILL_SETS_UNAVAILABLE`."
         "410":
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2345,15 +2336,11 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
           description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`, `SKILL_SET_NOT_SERVED` (the manifest declares the set and Publisher refuses it, or refuses its whole declaration; the message is the refusal, the same text as the version's warning for it), `SKILL_SET_NOT_DECLARED`."
-        "409":
-          $ref: "#/components/responses/Conflict"
-          description: "The version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. `reason`: `SKILL_SETS_UNAVAILABLE`. A name the `publisher.json` never declared is still a 404."
         "410":
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. A name the `publisher.json` never declared is still a 404."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2416,15 +2403,11 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
           description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`, `SKILL_SET_NOT_SERVED` (the manifest declares the set and Publisher refuses it, or refuses its whole declaration; the message is the refusal, the same text as the version's warning for it), `SKILL_SET_NOT_DECLARED`."
-        "409":
-          $ref: "#/components/responses/Conflict"
-          description: "The version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. `reason`: `SKILL_SETS_UNAVAILABLE`. A name the `publisher.json` never declared is still a 404."
         "410":
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. A name the `publisher.json` never declared is still a 404."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2489,15 +2472,11 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
           description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`, `WORKFLOW_NOT_SERVED` (the manifest declares the workflow and Publisher refuses it, or refuses its whole declaration; the message is the refusal, the same text as the version's warning for it), `WORKFLOW_NOT_DECLARED`."
-        "409":
-          $ref: "#/components/responses/Conflict"
-          description: "The version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. `reason`: `SKILL_SETS_UNAVAILABLE`. A name the `publisher.json` never declared is still a 404."
         "410":
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. A name the `publisher.json` never declared is still a 404."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2551,18 +2530,11 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
           description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`."
-        "409":
-          $ref: "#/components/responses/Conflict"
-          description: "The version declares a `default` skill set, and the load could not read the version's skill sets (a set's
-            folder or a workflow's instructions file the server could not read, or a walk that threw), so the skills are refused,
-            bundled names included, because a `default` skill can replace a bundled one; the message names the cause. `reason`:
-            `SKILL_SETS_UNAVAILABLE`."
         "410":
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version declares a `default` skill set, and the load could not read the version's skill sets (a set's folder or a workflow's instructions file the server could not read, or a walk that threw), so the skills are refused, bundled names included, because a `default` skill can replace a bundled one; the message names the cause."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2637,18 +2609,11 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
           description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`."
-        "409":
-          $ref: "#/components/responses/Conflict"
-          description: "The version declares a `default` skill set, and the load could not read the version's skill sets (a set's
-            folder or a workflow's instructions file the server could not read, or a walk that threw), so the skills are refused,
-            bundled names included, because a `default` skill can replace a bundled one; the message names the cause. `reason`:
-            `SKILL_SETS_UNAVAILABLE`."
         "410":
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version declares a `default` skill set, and the load could not read the version's skill sets (a set's folder or a workflow's instructions file the server could not read, or a walk that threw), so the skills are refused, bundled names included, because a `default` skill can replace a bundled one; the message names the cause."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -9586,7 +9551,8 @@ components:
         versionId:
           $ref: "#/components/schemas/VersionId"
           readOnly: true
-          description: The version that answered, with `latest` resolved.
+          description: "The version that answered, with `latest` resolved. A workflow has no `contentHash`: the version's is on
+            `VersionStatus`, and each skill set's `contentHash` is that set's own."
         instructions:
           type: string
           description: The instructions file's Markdown, at most 16 KiB. A workflow always has them.
@@ -9608,10 +9574,6 @@ components:
           description: "`sha256:<hex>` over this workflow's name, description, the hash of its instructions, and each listed
             set's name and `contentHash`, in the order listed, so a runner can prove which definition ran. Editing another
             workflow, a set this one does not list, or a model, does not move it."
-        contentHash:
-          type: string
-          description: "SHA-256 (hex) of the version's content this definition was read from: the version's
-            `VersionStatus.contentHash`, which is not the `contentHash` of any one set (a set's own is on the set)."
       required:
         - resource
         - name
@@ -9620,7 +9582,6 @@ components:
         - skillSets
         - warnings
         - definitionHash
-        - contentHash
 
     WorkflowList:
       type: object
