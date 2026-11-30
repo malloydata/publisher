@@ -67,7 +67,8 @@ this design breaking, D9 included. Everything pending ships in that release: the
 - deleting the v1 walk.
 
 The one temporary piece is a bind rule for manifests named after inherited-only extensions (D4). It
-ships in that release and is deleted once every cell has replanned.
+ships in that release and is deleted once every cell has replanned. (It shipped in 0.18.7 and has
+since been deleted; see step 3 of section 5.)
 
 ## 1. Where `#@ persist` is planned today
 
@@ -959,7 +960,10 @@ refusal, and phase 2.
    the flip release and has replanned. A standalone server that upgrades straight past the flip
    release to that one serves an affected base live until its next build. That build writes the
    entry under a name in the current plan, so it recovers without action. The deletion release's
-   notes say so.
+   notes say so. **Done:** the rule and its counter are deleted, before the counter was confirmed
+   at zero everywhere. An auto-run carries a current table under the name its entry records, so
+   "its next build" is the next run that rebuilds the table (a forced refresh, a freshness window,
+   an edit), not the next run.
 
 ### `#@ preaggregate` as a synonym of `#(rollup)`
 
