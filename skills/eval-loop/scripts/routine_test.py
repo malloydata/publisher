@@ -326,5 +326,13 @@ class Secondary(unittest.TestCase):
                          {"cases": 3, "answered": 1, "toolCalls": 3.0, "failedQueries": 1.0})
 
 
+class ImproveBlocked(unittest.TestCase):
+    def test_an_edit_stopped_before_measuring_needs_a_person(self):
+        self.assertTrue(routine.improve_blocked({"edits": [{"why": "key check failed"}], "measured": 0}))
+        self.assertFalse(routine.improve_blocked({"edits": [{}], "measured": 1}))
+        self.assertFalse(routine.improve_blocked({"edits": []}))
+        self.assertFalse(routine.improve_blocked(None))
+
+
 if __name__ == "__main__":
     unittest.main()

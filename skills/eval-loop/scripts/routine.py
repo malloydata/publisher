@@ -54,7 +54,8 @@ the last line printed. The exit status says whether the number can be used:
   3  could not start (the set's config, or no run to take queries from)
   4  done, and something needs a person: a case was voided twice and left
      out, the diagnosis was skipped at the cost cap, a stored answer's rows
-     changed, or a query errored. The number is recorded
+     changed, a query errored, or improve made an edit that something stopped
+     before it was measured. The number is recorded
   5  the run did not finish, stopped at the cost cap, or more than half its
      cases are voided, so there is no number
 """
@@ -184,6 +185,13 @@ def improve_said(imp: dict[str, Any]) -> str:
         if imp.get("capped"):
             said += f". {imp['capped'][0].upper()}{imp['capped'][1:]}"
     return said
+
+
+def improve_blocked(imp: dict[str, Any] | None) -> bool:
+    """An edit was made and none reached the acceptance check: something
+    stopped it (the answer key's check, a doubted key, a leaked answer) that
+    a person has to settle, so the routine exits 4, not 0."""
+    return bool(imp and imp.get("edits") and not imp.get("measured") and not imp.get("accepted"))
 
 
 def improve_outcome(imp: dict[str, Any]) -> str:
@@ -389,6 +397,8 @@ class Routine:
                                   f"over --max-cost-usd {self.a.max_cost_usd:g}, so it was not "
                                   f"diagnosed. Fix: eval.py diagnose --set {self.a.set_dir} "
                                   f"--label {self.label}")
+        if improve_blocked(self.result.get("improve")):
+            return NEEDS_A_LOOK, said
         voided = n["truncated"] + n["contaminated"]
         if voided:
             # Each was answered twice and is still voided. The number stands
@@ -445,6 +455,8 @@ class Routine:
                                   f"rows and {len(c['broke'])} now error, against {c['baseline']}")
         if n["errors"]:
             return NEEDS_A_LOOK, f"{said}. {n['errors']} query(ies) errored"
+        if improve_blocked(self.result.get("improve")):
+            return NEEDS_A_LOOK, said
         return DONE, said
 
     def improve_unready(self) -> str | None:

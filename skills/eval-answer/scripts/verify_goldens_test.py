@@ -40,6 +40,16 @@ def case(qid="q1", required=None, any_of=None, acceptable=None, must_not_use=Non
 
 
 class RequiredIds(unittest.TestCase):
+    def test_a_group_of_undeclared_columns_is_a_review_not_a_finding(self):
+        # Blocked a live improve edit: the group named products.retail_price, a
+        # column the source exposes and no line of the model declares.
+        f = unknown_name_findings(
+            [case(any_of=[["dimension:order_items:list_price", "dimension:nowhere:list_price"]])], MODEL)
+        self.assertEqual(len(f), 1)
+        self.assertTrue(f[0].startswith("review q1:"), f[0])
+        f = unknown_name_findings([case(any_of=[["measure:nowhere:x"]])], MODEL)
+        self.assertTrue(f[0].startswith("q1: no id in requiredAnyOf"), f[0])
+
     def test_an_id_the_model_has_is_no_finding(self):
         f = unknown_name_findings(
             [case(required=["measure:order_items:total_sales"])], MODEL)

@@ -1362,7 +1362,19 @@ def unknown_name_findings(cases: list[dict[str, Any]], text: str) -> list[str]:
                            f"as a retrieval miss; fix the id, or make it a "
                            f"requiredAnyOf group naming both packages' ids")
         for g in exp.get("requiredAnyOf") or []:
-            if isinstance(g, list) and g and not any(_id_named(e, text) for e in g):
+            if not (isinstance(g, list) and g) or any(_id_named(e, text) for e in g):
+                continue
+            implicit = [e for e in g if _maybe_implicit(e, text)]
+            if implicit:
+                # The same case as a `required` column above: a source exposes
+                # it without naming it, so the grep cannot see it. A finding
+                # here blocked an improve edit that never touched it.
+                out.append(f"review {qid}: no id in requiredAnyOf group "
+                           f"[{', '.join(g)}] is in the model text, and "
+                           f"{', '.join(implicit)} may be a column its source "
+                           f"exposes without declaring it. check_findable.py "
+                           f"settles it")
+            else:
                 out.append(f"{qid}: no id in requiredAnyOf group "
                            f"[{', '.join(g)}] names anything in the model under "
                            f"test")
