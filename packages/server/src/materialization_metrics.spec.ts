@@ -83,6 +83,7 @@ import {
    INCREMENTAL_NO_MERGE_KEY_CODE,
    INCREMENTAL_SHARED_ADDRESS_CODE,
 } from "./service/materialization/plan/incremental_policy";
+import { GATE_FIELD_THROUGH_JOIN_NO_FRESHNESS_CODE } from "./service/materialization/plan/gate_join_freshness";
 import {
    SOURCE_DECLINE_REASONS,
    servedCopyOutcomes,
@@ -740,11 +741,18 @@ describe("labels filled from runtime values", () => {
       expect(ANNOTATION_FINDING_CODES as readonly string[]).toContain(
          INCREMENTAL_NO_MERGE_KEY_CODE,
       );
-      // Every other code set aside is written outside the counted
-      // producers (the annotation readers and the planners).
+      // One other code a counted producer writes is not a finding at all:
+      // the planner's gate-join freshness warning, which the package lists
+      // beside its findings, never through annotationFindingWarnings. Every
+      // other code set aside is written outside the counted producers (the
+      // annotation readers and the planners).
+      const planWarnings = Object.entries(OTHER_WARNING_CODES)
+         .filter(([, why]) => why === PLAN_WARNING)
+         .map(([c]) => c);
+      expect(planWarnings).toEqual([GATE_FIELD_THROUGH_JOIN_NO_FRESHNESS_CODE]);
       const { literals } = codeSites();
       for (const [code, why] of Object.entries(OTHER_WARNING_CODES)) {
-         if (why === SET_ASIDE) continue;
+         if (why === SET_ASIDE || why === PLAN_WARNING) continue;
          for (const file of literals.get(code) ?? []) {
             expect([code, COUNTED_PRODUCER.test(file)]).toEqual([code, false]);
          }
@@ -1019,6 +1027,8 @@ const SERVE_VERDICT =
    "a serve verdict's warning, about a table, not an annotation";
 const RUN_CHECK = "an incremental build's check, found by a run";
 const BOUND = "a warning on what is bound, found by a build or a bind";
+const PLAN_WARNING =
+   "a planner's package warning, listed beside the findings, not one of them";
 
 /**
  * The codes a producer writes that the annotation-findings metric never
@@ -1041,6 +1051,7 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "materialize-extension-generation-unproven": RUN_CHECK,
    "persist-reads-current-time": BOUND,
    "rollup-join-one-key-repeated": BOUND,
+   "gate-field-through-join-no-freshness": PLAN_WARNING,
 };
 
 /**
@@ -1112,6 +1123,8 @@ function codeSites(): {
    // In a counted producer, any `code: "<words>-<words>"`, whatever its
    // first word: a finding with a new prefix is still a finding.
    const codeField = /\bcode:\s*"([a-z][a-z0-9]*(?:-[a-z0-9]+)+)"/g;
+   // And any `<NAME>_CODE = "<words>-<words>"` constant there.
+   const codeConstant = /_CODE\s*=\s*"([a-z][a-z0-9-]+)"/g;
    // A template or a concatenation that fills in part of a code: a word
    // joined by a hyphen to a filled-in part, whatever the words are.
    const builtTail = /\$\{\}(?:-[a-z0-9]+)+`$/;
@@ -1131,7 +1144,10 @@ function codeSites(): {
    for (const [file, text] of sourceFiles()) {
       const counted = COUNTED_PRODUCER.test(file);
       for (const m of text.matchAll(literal)) add(m[1], file);
-      if (counted) for (const m of text.matchAll(codeField)) add(m[1], file);
+      if (counted) {
+         for (const m of text.matchAll(codeField)) add(m[1], file);
+         for (const m of text.matchAll(codeConstant)) add(m[1], file);
+      }
       for (const [template] of text.matchAll(/`(?:[^`\\]|\\.)*`/g)) {
          if (!template.includes("${")) continue;
          const shape = template.replace(/\$\{(?:[^{}]|\{[^{}]*\})*\}/g, "${}");
