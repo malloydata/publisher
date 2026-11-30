@@ -1597,7 +1597,7 @@ export class ConnectionController {
             // connector, not just streaming ones.
             recordQueryCapExceeded("rows", "connection_sql");
             throw new PayloadTooLargeError(
-               `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_MAX_QUERY_ROWS.`,
+               `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_QUERY_MAX_ROWS.`,
             );
          }
 

@@ -832,7 +832,7 @@ export async function withDestinationSession<T>(
 }
 
 /**
- * The bounds for an admin table load or copy, which runs beside the server's
+ * The bounds for an admin table load, which runs beside the server's
  * other work in a pod sized for it: a memory cap below the pod's (the
  * operator's own `duckdb.memoryLimit` when that is lower), a spill cap under
  * its ephemeral storage, unordered output (so the writer streams), and
