@@ -3231,10 +3231,68 @@ function refuseUncomparableStrings<
       : withoutSources(compiled, findings, dropped);
 }
 
+/** Each planned table's compiler key by sourceID, cached per tables record. */
+const twinCompilerKeys = new WeakMap<object, Map<string, string | undefined>>();
+
+/**
+ * Whether a same-SQL twin of the upstream at `upstreamID` (one compiler key,
+ * another place) is placed where `table` builds while that upstream is not.
+ * The render cannot tell twins apart, since they share the key, but a run
+ * hands a build the twin in its own place under it (a warehouse build is
+ * never handed a `storage=` table: run/source_build.ts), so the build reads
+ * the twin's table, never the upstream's.
+ */
+function twinPlacedWhereBuilt(
+   tables: Readonly<
+      Record<string, Pick<TablePlan, "source" | "target"> | undefined>
+   >,
+   table: Pick<TablePlan, "source">,
+   upstreamID: string,
+): boolean {
+   try {
+      const placementOf = (source: PersistSource) =>
+         declaredStorage(source)?.trim() || undefined;
+      const upstream = tables[upstreamID]!;
+      const here = placementOf(table.source);
+      if (placementOf(upstream.source) === here) return false;
+      let keys = twinCompilerKeys.get(tables);
+      if (!keys) {
+         keys = new Map();
+         twinCompilerKeys.set(tables, keys);
+      }
+      const keyOf = (id: string): string | undefined => {
+         if (!keys.has(id)) {
+            const t = tables[id];
+            let key: string | undefined;
+            try {
+               key = t ? compilerBuildId(t.source, t.target) : undefined;
+            } catch {
+               key = undefined;
+            }
+            keys.set(id, key);
+         }
+         return keys.get(id);
+      };
+      const key = keyOf(upstreamID);
+      if (key === undefined) return false;
+      return Object.entries(tables).some(
+         ([id, twin]) =>
+            id !== upstreamID &&
+            twin !== undefined &&
+            placementOf(twin.source) === here &&
+            keyOf(id) === key,
+      );
+   } catch {
+      return false;
+   }
+}
+
 /**
  * Whether `table`'s build SQL reads the table of the planned upstream at
  * `upstreamID`, rendered with that upstream's table in its manifest. A
- * render that fails reads it (fail closed). A persisted source's edge may be
+ * render that fails reads it (fail closed); an upstream whose same-SQL twin
+ * is placed where `table` builds, while it is not, is never read
+ * ({@link twinPlacedWhereBuilt}). A persisted source's edge may be
  * a join only its read applies, which its build never reads: the plan's
  * refusals and simulation's prediction (simulated_build.ts) both ask this.
  */
@@ -3263,6 +3321,7 @@ export function buildReadsTable(
 ): boolean {
    const upstream = compiled.tables[upstreamID];
    if (!upstream) return false;
+   if (twinPlacedWhereBuilt(compiled.tables, table, upstreamID)) return false;
    const probe = "publisher_placement_probe";
    try {
       const manifest = new Manifest();

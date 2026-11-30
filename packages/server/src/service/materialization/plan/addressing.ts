@@ -417,7 +417,12 @@ export function withDownstreamEdges(
  * falls through to `pc`'s table only while `pb`'s is missing.
  */
 export function withMaterializeReadEdges<
-   T extends { kind: string; source: PersistSource; materialize?: unknown },
+   T extends {
+      kind: string;
+      source: PersistSource;
+      target?: BuildTarget;
+      materialize?: MaterializeInlines;
+   },
 >(
    builds: readonly SourceBuild[],
    tables: Readonly<Record<string, T | undefined>>,
@@ -450,17 +455,20 @@ export function withMaterializeReadEdges<
                     !reads.includes(id) &&
                     readsTable(table, id, reads),
               );
-      found =
+      const read =
          table === undefined || first.length < 2
-            ? first.sort()
-            : first
-                 .filter((id) =>
-                    readsTable(table, id, [
-                       ...reads,
-                       ...first.filter((other) => other !== id),
-                    ]),
-                 )
-                 .sort();
+            ? first
+            : first.filter((id) =>
+                 readsTable(table, id, [
+                    ...reads,
+                    ...first.filter((other) => other !== id),
+                 ]),
+              );
+      found = (
+         table?.materialize === undefined
+            ? read
+            : withoutUninlinedTwins(read, reads, table.materialize, tables)
+      ).sort();
       edges.set(key, found);
       return found;
    };
@@ -475,6 +483,73 @@ export function withMaterializeReadEdges<
          dependsOn[sourceID] = added.length > 0 ? [...reads, ...added] : reads;
       }
       return changed ? { ...build, dependsOn } : build;
+   });
+}
+
+/** What {@link withoutUninlinedTwins} reads of a `#(materialize)` plan. */
+interface MaterializeInlines {
+   uniquenessChecks?: readonly { joinedSourceID: string }[];
+   pair?: MaterializePairPath;
+   pairBlocks?: { blocks: readonly MaterializePairPath[] };
+}
+
+interface MaterializePairPath {
+   childSourceID: string;
+   hops?: readonly { sourceID: string }[];
+}
+
+/** The sourceIDs of the joins a `#(materialize)` plan inlines, as it names them. */
+function inlinedSourceIDs(plan: MaterializeInlines): Set<string> {
+   const out = new Set(
+      (plan.uniquenessChecks ?? []).map((c) => c.joinedSourceID),
+   );
+   for (const pair of plan.pairBlocks?.blocks ??
+      (plan.pair ? [plan.pair] : [])) {
+      out.add(pair.childSourceID);
+      for (const hop of pair.hops ?? []) out.add(hop.sourceID);
+   }
+   return out;
+}
+
+/**
+ * `found` without each source that only a reference join reaches when a
+ * same-SQL twin in its place (one compiler key, one placement) is inlined or
+ * already an edge: the render cannot tell them apart, and either one's table
+ * answers the key, so the inlined one is the upstream. Twins neither of
+ * which is known to be inlined are both kept.
+ */
+function withoutUninlinedTwins(
+   found: readonly string[],
+   reads: readonly string[],
+   plan: MaterializeInlines,
+   tables: Readonly<
+      Record<
+         string,
+         { source: PersistSource; target?: BuildTarget } | undefined
+      >
+   >,
+): string[] {
+   const inlined = inlinedSourceIDs(plan);
+   const placeOf = (id: string): string | undefined => {
+      const t = tables[id];
+      if (!t) return undefined;
+      try {
+         return JSON.stringify([
+            compilerBuildId(t.source, t.target),
+            declaredStorage(t.source)?.trim() ?? "",
+         ]);
+      } catch {
+         return undefined;
+      }
+   };
+   const kept = new Set([...reads, ...found.filter((id) => inlined.has(id))]);
+   const keptPlaces = new Set(
+      [...kept].map(placeOf).filter((p) => p !== undefined),
+   );
+   return found.filter((id) => {
+      if (kept.has(id)) return true;
+      const place = placeOf(id);
+      return place === undefined || !keptPlaces.has(place);
    });
 }
 
