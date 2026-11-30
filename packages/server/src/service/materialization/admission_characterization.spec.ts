@@ -44,6 +44,7 @@ import {
    keepsGatesWhenReadExact,
    type ReadFacts,
 } from "./domain/admission";
+import { declineOfCode } from "./domain/leg_decline";
 import { gateColumnTypeExact, type TableRead } from "./domain/gate_policy";
 import { keptTableAddresses, ungatedTableAddresses } from "./serve/bind";
 import * as gateReads from "./serve/gate_reads";
@@ -1138,6 +1139,50 @@ describe("an admission decline's caller detail names nothing of the fixture", ()
          expect(c.callerDetail).not.toMatch(NAMES);
       }
    });
+});
+
+/**
+ * The as-of-build reason is reached by a table stored as of its build, which
+ * the fixture's other reads are not: its caller detail is the one fixed
+ * sentence on every leg, with no fixture name, and the public reason is the
+ * leg's (`NOT_SERVED` for the served copy, `ROW_LEVEL_GATE` for the others).
+ */
+describe("an as-of-build access decline's caller detail names nothing of the fixture", () => {
+   const SENTENCE =
+      "the query carries a gate or reads a given, and reads a table stored as of its build";
+   const NAMES =
+      /\b(id|region|amount|at|base|open|duckdb|lake|t_database|t_storage|addr-database|addr-storage|nocase)\b/;
+   const PUBLIC = {
+      served: { reason: "NOT_SERVED", code: "served_copy" },
+      rollup: { reason: "ROW_LEVEL_GATE" },
+      view: { reason: "ROW_LEVEL_GATE" },
+      query: { reason: "ROW_LEVEL_GATE" },
+   } as const;
+
+   for (const leg of LEGS) {
+      for (const read of ["database", "storage"] as const) {
+         it(`on the ${leg} leg, reading a ${read} table`, async () => {
+            const skipped: ConsideredVariant[] = [];
+            await withDefaults(() =>
+               routed({
+                  leg,
+                  shape: "no gate",
+                  query: "{ where: id = $N; select: id }",
+                  tables: [
+                     table(read, { asOfBuild: true } as Partial<Binding>),
+                  ],
+                  onSkipped: (c) => skipped.push(c),
+               }),
+            );
+            expect(skipped).toHaveLength(1);
+            const c = skipped[0];
+            expect(c.code).toMatch(/_as_of_build_access$/);
+            expect(c.callerDetail).toBe(SENTENCE);
+            expect(c.callerDetail).not.toMatch(NAMES);
+            expect(declineOfCode(c.code)).toEqual(PUBLIC[leg]);
+         });
+      }
+   }
 });
 
 /**
