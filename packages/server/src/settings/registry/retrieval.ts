@@ -12,7 +12,6 @@ import {
    DEFAULT_LLM_MAX_CALLS_PER_SYNC,
    DEFAULT_LLM_TIMEOUT_MS,
    DIMENSION_VALUE_DEFAULTS,
-   EGRESS_PRESETS,
 } from "../../retrieval/defaults";
 import { setting } from "../setting";
 import { boolean, integer, number, oneOf, string, structured } from "../types";
@@ -24,7 +23,6 @@ import { boolean, integer, number, oneOf, string, structured } from "../types";
  * since `provider` decides which other fields apply. So a leaf has no default
  * here where the block's validation supplies one (an `llm` block needs a
  * provider before its limits mean anything); its `defaultText` says what it is.
- * `indexing.maxEntities` does nothing since #1469 and gets no variable.
  */
 export const retrieval = [
    setting({
@@ -105,7 +103,7 @@ export const retrieval = [
       type: oneOf(EMBEDDING_PROVIDER_NAMES),
       description:
          "Embedding provider; unset reads the OpenAI-compatible settings.",
-      notes: "Which provider serves embeddings. Unset: an OpenAI-compatible endpoint, set by `retrieval.embedding.baseUrl` and the rest. It decides which other `retrieval.embedding` fields apply: every provider but `openai` needs `model`, `openai-compatible` needs `baseUrl`, and `vertex` needs `projectId` and `location`. A `google` or `vertex` provider never reads `EMBEDDING_MODEL`, `EMBEDDING_API_BASE` or `EMBEDDING_DIMENSIONS`, which were only ever the OpenAI-compatible provider's.",
+      notes: "Which provider serves embeddings. Unset: an OpenAI-compatible endpoint, set by `retrieval.embedding.baseUrl` and the rest. It decides which other `retrieval.embedding` fields apply: every provider but `openai` needs `model`, `openai-compatible` needs `baseUrl`, and `vertex` needs `projectId` and `location`. A `google` or `vertex` provider never reads `PUBLISHER_RETRIEVAL_EMBEDDING_MODEL`, `PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL` or `PUBLISHER_RETRIEVAL_EMBEDDING_DIMENSIONS`, which were only ever the OpenAI-compatible provider's.",
       defaultText: "_unset_ (OpenAI-compatible)",
       aliases: { file: ["retrieval.embedding.provider"] },
    }),
@@ -136,15 +134,6 @@ export const retrieval = [
          "Text put before indexed text, as written; a change re-embeds every package.",
       defaultText: "empty",
       aliases: { file: ["retrieval.embedding.documentPrefix"] },
-   }),
-   setting({
-      key: "retrieval.egress.preset",
-      type: oneOf(EGRESS_PRESETS),
-      description:
-         "No longer read: #(index) alone decides whether a dimension's values reach the embedding provider and LLM. Setting it logs a startup warning.",
-      notes: "Retired. An earlier release sent `#(index)` values to the embedding provider and the LLM only under `full`. Now the `#(index)` tag decides, as it does on a hosted index. To keep values on the machine, leave `EMBEDDING_API_KEY` unset, set `retrieval.fcj.valueEmbeddings` to `false` in the package's `publisher.json`, or set `retrieval.dimensionValues.enabled` to `false`. Access predicates (`#(access_filter)`, `#(authorize)`) never leave.",
-      defaultText: "_ignored_",
-      aliases: { file: ["retrieval.egress.preset"] },
    }),
    setting({
       key: "retrieval.dimensionValues.enabled",
@@ -226,7 +215,7 @@ export const retrieval = [
       default: false,
       description:
          "Let search_database_schema send a connection's table and column names to the embedding provider.",
-      notes: "Allows `search_database_schema` to send a connection's schema name, table names, column names and column types, plus the agent's search text, to the embedding endpoint for semantic ranking. Never row values. A second switch on top of `EMBEDDING_API_KEY`, which alone covers only your own model text; unset, schema search still works and ranks lexically. Accepts `1`/`true`/`yes`/`on` and `0`/`false`/`no`/`off`. It is read when the tool is called, not at startup, so an unrecognised value does not stop the server: the tool logs a warning and ranks lexically for that call. See \"Semantic ranking for search_database_schema\" below.",
+      notes: "Allows `search_database_schema` to send a connection's schema name, table names, column names and column types, plus the agent's search text, to the embedding endpoint for semantic ranking. Never row values. A second switch on top of `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY`, which alone covers only your own model text; unset, schema search still works and ranks lexically. Accepts `1`/`true`/`yes`/`on` and `0`/`false`/`no`/`off`. It is read when the tool is called, not at startup, so an unrecognised value does not stop the server: the tool logs a warning and ranks lexically for that call. See \"Semantic ranking for search_database_schema\" below.",
       aliases: { env: ["EMBEDDING_INDEX_CONNECTION_SCHEMA"] },
    }),
    setting({

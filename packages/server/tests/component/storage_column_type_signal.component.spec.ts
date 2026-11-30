@@ -76,7 +76,7 @@ let harness: MetricsHarness;
 
 beforeEach(async () => {
    restore = installSettings({
-      env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+      env: {},
    }).restore;
    // `storage=` on the sandbox is refused; it stands in for a warehouse.
    restoreTypes = recordConnectionsAsForTests({ duckdb: "postgres" });
@@ -320,7 +320,11 @@ describe("a database table read again after a transient failure", () => {
       }
       const mz = pkg.materialization();
       // The retry's read succeeds, and finds the table as built.
-      mz.readDatabaseColumns = async (retried) =>
+      (
+         mz as unknown as {
+            binding: Pick<typeof mz, "readDatabaseColumns">;
+         }
+      ).binding.readDatabaseColumns = async (retried) =>
          new Map(
             Object.keys(retried).map((id) => [
                id,

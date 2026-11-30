@@ -37,7 +37,11 @@ import {
    recordQueryMetadataDropped,
 } from "../query_metadata_metrics";
 
-import { usageCatalog, type UsageCatalogSource } from "./statement_usage";
+import {
+   usageCatalog,
+   type MeteredSource,
+   type UsageCatalogSource,
+} from "./statement_usage";
 
 export type { QueryMetadata };
 
@@ -533,16 +537,13 @@ export interface ModelQueryMetadataInput {
       enforced?: QueryMetadata | null;
    } | null;
    /**
-    * Whether a statement on this connection is metered: a storage destination,
-    * or a connection an orchestrator marked `managed`. Supplied by the
-    * controller with the layers above; absent means nothing is metered.
+    * Where a statement on this connection name is metered, as its usage
+    * record names it (see {@link meteringReaders}): a storage destination, or
+    * a connection an orchestrator marked `managed`; undefined when it is not
+    * metered. Supplied by the controller with the layers above; absent means
+    * nothing is metered.
     */
-   meteredConnection?: (connectionName: string) => boolean;
-   /**
-    * The DuckLake catalog a metered connection attaches, for its usage record;
-    * undefined when it is not a DuckLake one. Supplied with `meteredConnection`.
-    */
-   meteredCatalog?: (connectionName: string) => string | undefined;
+   meteredSource?: (connectionName: string) => MeteredSource | undefined;
    /**
     * The package's declared bag — the least specific author-declared layer.
     * Supplied by the controller, which owns the package; the model knows only
@@ -569,6 +570,9 @@ export function buildQueryMetadataInput(args: {
       };
       /** Throws for a name that is not a configured storage destination. */
       getStorageDestination?(destinationName: string): UsageCatalogSource;
+      storageDestinationOfServedAlias?(
+         connectionName: string,
+      ): string | undefined;
    };
    pkg: { getDeclaredQueryMetadata(): QueryMetadata | null };
    request?: QueryMetadata;
@@ -610,49 +614,72 @@ export interface MeteringEnvironment {
    };
    /** Throws for a name that is not a configured storage destination. */
    getStorageDestination?(destinationName: string): UsageCatalogSource;
+   /**
+    * The storage destination a served copy reads under `connectionName`, its
+    * internal alias (`served_copy_config.ts`); undefined for any other name.
+    */
+   storageDestinationOfServedAlias?(connectionName: string): string | undefined;
 }
 
 /**
- * Which connections a statement is metered on, and the catalog each names: a
- * connection marked `managed`, or a storage destination a stored source runs
- * on. Every route that runs a model's statements passes these in its
- * {@link ModelQueryMetadataInput}; a route that leaves them out meters nothing.
+ * Where each statement is metered, by the connection name it ran on: a
+ * connection marked `managed`, or a storage destination a stored answer is
+ * read from. Every route that runs a model's statements passes this in its
+ * {@link ModelQueryMetadataInput}; a route that leaves it out meters nothing.
+ *
+ * A statement carries one connection name, so it resolves to one source and
+ * is recorded at most once:
+ *
+ *  - A served-copy alias is the destination it stands for: a read served
+ *    from storage (the served copy, a stored rollup, a persisted view or
+ *    query). The record names the destination by its configured name, never
+ *    the alias, with the catalog in the destination's own config, which is
+ *    the config its attach was built from (`Environment` rebuilds the
+ *    attached destinations from the same list it looks one up in). The
+ *    connection namespace is never consulted, so a managed connection that
+ *    shares the destination's name (the hosted shape) is not recorded too.
+ *  - A name that is a connection is decided by that connection alone: it is
+ *    metered only when `managed`, with its own catalog.
+ *  - Any other name is looked up as a destination.
  */
 export function meteringReaders(
    environment: MeteringEnvironment,
-): Pick<ModelQueryMetadataInput, "meteredConnection" | "meteredCatalog"> {
+): Pick<ModelQueryMetadataInput, "meteredSource"> {
+   const destination = (destinationName: string): MeteredSource | undefined => {
+      if (!environment.getStorageDestination) return undefined;
+      try {
+         return {
+            connection: destinationName,
+            catalog: usageCatalog(
+               environment.getStorageDestination(destinationName),
+            ),
+         };
+      } catch {
+         return undefined;
+      }
+   };
    return {
-      meteredConnection: (connectionName) => {
+      meteredSource: (connectionName) => {
+         const served =
+            environment.storageDestinationOfServedAlias?.(connectionName);
+         if (served !== undefined) return destination(served);
+         let connection:
+            | (UsageCatalogSource & { managed?: boolean })
+            | undefined;
          try {
-            if (environment.getApiConnection(connectionName).managed === true) {
-               return true;
-            }
-         } catch {
-            // Not a connection; a served stored source runs on its destination.
-         }
-         try {
-            environment.getStorageDestination?.(connectionName);
-            return environment.getStorageDestination !== undefined;
-         } catch {
-            return false;
-         }
-      },
-      meteredCatalog: (connectionName) => {
-         // The same order as `meteredConnection`: the managed connection of
-         // that name, else the storage destination a stored source runs on.
-         try {
-            const connection = environment.getApiConnection(connectionName);
-            if (connection.managed === true) return usageCatalog(connection);
+            connection = environment.getApiConnection(connectionName);
          } catch {
             // Not a connection.
          }
-         try {
-            return usageCatalog(
-               environment.getStorageDestination?.(connectionName),
-            );
-         } catch {
-            return undefined;
+         if (connection) {
+            return connection.managed === true
+               ? {
+                    connection: connectionName,
+                    catalog: usageCatalog(connection),
+                 }
+               : undefined;
          }
+         return destination(connectionName);
       },
    };
 }

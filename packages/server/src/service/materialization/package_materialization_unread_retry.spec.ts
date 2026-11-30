@@ -11,7 +11,15 @@
  * `UnreadRetry` collaborator must leave every case here as it is.
  */
 
-import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test";
+import {
+   afterEach,
+   beforeEach,
+   describe,
+   expect,
+   it,
+   jest,
+   spyOn,
+} from "bun:test";
 import {
    makeBuildPlan,
    makePlanOutcome,
@@ -20,6 +28,9 @@ import {
 import type { FreshnessManifest, ObservedColumns } from "./domain/types";
 import { PackageMaterialization } from "./package_materialization";
 import { contractFor } from "../../test_helpers/contract_fixture";
+import { logger } from "../../logger";
+import { resetMaterializationTelemetryForTesting } from "../../materialization_metrics";
+import { startMetricsHarness } from "../../test_helpers/metrics_harness";
 
 const ADDRESS = "build-orders";
 
@@ -149,6 +160,76 @@ describe("the unread-table retry", () => {
       expect(pending()).toBe(false);
       await advance(10 * 60_000);
       expect(state.reads).toBe(2);
+   });
+
+   it("counts each retry, what it read and its commit, and warns once it gives up", async () => {
+      const harness = await startMetricsHarness();
+      resetMaterializationTelemetryForTesting();
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         const retries = (outcome: string) =>
+            harness.collectCounter(
+               "publisher_materialization_read_retry_total",
+               { tier: "database", outcome },
+            );
+         const reads = (outcome: string) =>
+            harness.collectCounter(
+               "publisher_materialization_table_read_total",
+               { trigger: "retry", tier: "database", outcome },
+            );
+         // One that recovers: its second retry reads the table.
+         const recovering = await facade();
+         recovering.m.bind({
+            database: entries(),
+            databaseAsGiven: true,
+            observed: unread(),
+         });
+         await advance(1000);
+         recovering.state.readable = true;
+         await advance(2000);
+         expect(await retries("scheduled")).toBe(2);
+         expect(await retries("recovered")).toBe(1);
+         expect(await reads("unread")).toBe(1);
+         expect(await reads("read")).toBe(1);
+         expect(
+            await harness.collectCounter(
+               "publisher_materialization_rebind_total",
+               { trigger: "retry", outcome: "success" },
+            ),
+         ).toBe(2);
+         recovering.m.dispose();
+
+         // One that never reads: ten tries, then it gives up, once.
+         const stuck = await facade();
+         stuck.m.bind({
+            database: entries(),
+            databaseAsGiven: true,
+            observed: unread(),
+         });
+         await advance(10 * 60_000);
+         expect(await retries("exhausted")).toBe(1);
+         expect(
+            (warn.mock.calls as unknown as unknown[][]).filter(
+               ([message]) =>
+                  message ===
+                  "Gave up reading bound tables again; they answer live until the next bind",
+            ),
+         ).toEqual([
+            [
+               "Gave up reading bound tables again; they answer live until the next bind",
+               {
+                  packageName: "pkg",
+                  tier: "database",
+                  attempts: 10,
+                  tableCount: 1,
+               },
+            ],
+         ]);
+      } finally {
+         warn.mockRestore();
+         resetMaterializationTelemetryForTesting();
+         await harness.shutdown();
+      }
    });
 
    it("schedules nothing for a bind that read every table, or that read none (a hand-made bind)", async () => {

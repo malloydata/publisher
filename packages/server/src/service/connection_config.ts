@@ -20,6 +20,10 @@ import { configBoolean } from "./dialects/bigquery";
 import type { CoreConnectionEntry, NamedConnection } from "./dialects/types";
 import { logger } from "../logger";
 import { resolveCloudStorageCredentials } from "./gcs_s3_utils";
+import { simulationActive } from "./simulation";
+import { DUCKLAKE } from "./dialects/ducklake";
+import { PUBLISHER } from "./dialects/publisher";
+import { reservedCatalogNameRefusal } from "./reserved_catalog_names";
 import {
    ALLOW_UNVERIFIED_SSH_HOST_KEY_ENV,
    allowUnverifiedHostKey,
@@ -150,6 +154,65 @@ export function validateConnectionSqlFields(
    });
 }
 
+/**
+ * Why each name of `connection` that becomes a DuckDB catalog alias is one
+ * DuckDB reserves (reserved_catalog_names.ts): a DuckLake connection's own
+ * name, which its catalog is attached as, and each `attachedDatabases[]` name
+ * of a database type (postgres, bigquery, snowflake), which is attached under
+ * it. Nothing else is attached by its name: a Postgres connection named
+ * `main`, or a `gcs`, `s3` or `azure` entry (only a secret, named from it), is
+ * not refused.
+ */
+export function reservedAttachNameRefusals(
+   connection: Partial<ApiConnection>,
+): string[] {
+   const refusals: string[] = [];
+   if (connection.type === DUCKLAKE.type) {
+      const refusal = reservedCatalogNameRefusal(
+         connection.name,
+         `The name of DuckLake connection "${connection.name}"`,
+      );
+      if (refusal !== undefined) refusals.push(refusal);
+   }
+   const attached = connection.duckdbConnection?.attachedDatabases;
+   if (Array.isArray(attached)) {
+      attached.forEach((attachedDb, index) => {
+         const entry = attachedDb as { name?: unknown; type?: unknown } | null;
+         if (!attachesUnderItsName(entry?.type)) return;
+         const refusal = reservedCatalogNameRefusal(
+            entry?.name,
+            `attachedDatabases[${index}].name on connection "${connection.name}"`,
+         );
+         if (refusal !== undefined) refusals.push(refusal);
+      });
+   }
+   return refusals;
+}
+
+/** Whether an `attachedDatabases[]` entry of `type` is ATTACHed under its name. */
+export function attachesUnderItsName(type: unknown): boolean {
+   return (
+      typeof type === "string" &&
+      connectionDialectOf(type)?.attached !== undefined
+   );
+}
+
+/**
+ * Throws the first {@link reservedAttachNameRefusals} entry. Called where a
+ * connection is authored (a create, an update, a test, an environment write),
+ * never at config load: such a config may predate the check, and a load
+ * failure would take its whole environment down. Load only warns
+ * ({@link assembleEnvironmentConnections}); a DuckLake connection's attach
+ * then refuses its name (assertAttachableCatalogName), failing that one
+ * connection, and an attached database under one is skipped.
+ */
+export function validateReservedAttachNames(
+   connection: Partial<ApiConnection>,
+): void {
+   const [refusal] = reservedAttachNameRefusals(connection);
+   if (refusal !== undefined) throw new Error(refusal);
+}
+
 // Narrows the environment-author API surface: rejects securityPolicy,
 // allowedDirectories, etc., and admits setupSQL only behind
 // PUBLISHER_ALLOW_DUCKDB_SETUP_SQL. It is NOT a filesystem isolation boundary:
@@ -193,7 +256,7 @@ export function validateDuckdbApiSurface(connection: ApiConnection): void {
    }
    if (getExtensionFetchPolicy() === "local-only") {
       throw new Error(
-         `setupSQL is not allowed on DuckDB connection "${connection.name}" when EXTENSION_FETCH_POLICY is "local-only".`,
+         `setupSQL is not allowed on DuckDB connection "${connection.name}" when PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY is "local-only".`,
       );
    }
 }
@@ -421,6 +484,24 @@ export const DECLARABLE_STORAGE_DESTINATION_TYPES: ReadonlySet<string> =
    new Set(["ducklake"]);
 
 /**
+ * Whether a destination may be declared as `type`: one of
+ * {@link DECLARABLE_STORAGE_DESTINATION_TYPES}, or, under simulated
+ * materialization only, a proxy to another Publisher's connection (the
+ * host's lake). Every lookup of a destination by name skips such an entry
+ * (Environment.getStorageDestination), so it is never built into, dropped
+ * from or queried through.
+ */
+function isDeclarableDestinationType(type: string): boolean {
+   return declarableDestinationTypes().includes(type);
+}
+
+/** The destination types that may be declared now, as a rejection lists them. */
+function declarableDestinationTypes(): string[] {
+   const types = [...DECLARABLE_STORAGE_DESTINATION_TYPES];
+   return simulationActive() ? [...types, PUBLISHER.type] : types;
+}
+
+/**
  * Subdirectory of the environment root that storage destinations use as their
  * working directory, apart from the directory connections use.
  *
@@ -429,8 +510,9 @@ export const DECLARABLE_STORAGE_DESTINATION_TYPES: ReadonlySet<string> =
  * connection name. A connection and a destination may share a name and a
  * config, so without separate roots they would share one pooled instance, and
  * `ATTACH OR REPLACE … AS <name>` would let one replace the other's attach and
- * a query read across the two. (If malloydata/malloy#3006 changes the share
- * key, re-check that it still excludes the name.)
+ * a query read across the two. Publisher's own isolation scope
+ * (duckdb_instance_sharing.ts) keeps them apart too, whatever the share key
+ * digests; the separate root keeps their files apart.
  *
  * Dot-prefixed like `.staging`/`.retired`, so a walk that enumerates an
  * environment for package trees cannot mistake it for one.
@@ -568,12 +650,12 @@ export function validateStorageDestinations(
          });
          continue;
       }
-      if (!type || !DECLARABLE_STORAGE_DESTINATION_TYPES.has(type)) {
+      if (!type || !isDeclarableDestinationType(type)) {
          rejected.push({
             name,
             reason:
                `the type "${type}" is not a supported destination type ` +
-               `(supported: ${[...DECLARABLE_STORAGE_DESTINATION_TYPES].join(", ")}).`,
+               `(supported: ${declarableDestinationTypes().join(", ")}).`,
          });
          continue;
       }
@@ -586,6 +668,12 @@ export function validateStorageDestinations(
             name,
             reason: `the name "duckdb" is reserved for per-package sandboxes.`,
          });
+         continue;
+      }
+      // A destination is attached on its build session as its own name.
+      const reservedName = reservedCatalogNameRefusal(name, "The name");
+      if (reservedName !== undefined) {
+         rejected.push({ name, reason: reservedName });
          continue;
       }
       if (seen.has(name)) {
@@ -824,6 +912,11 @@ export function assembleEnvironmentConnections(
 
       processedConnections.add(connection.name);
       validateDuckdbApiSurface(connection);
+      for (const refusal of reservedAttachNameRefusals(connection)) {
+         logger.warn(
+            `${refusal} Publisher will not attach a database under it.`,
+         );
+      }
       validateConnectionShape(connection, origin);
       warnOnConnectionQueryMetadata(connection);
 

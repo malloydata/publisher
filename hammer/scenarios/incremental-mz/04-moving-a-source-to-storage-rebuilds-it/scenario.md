@@ -19,8 +19,6 @@ key: the source computes the same rows and keeps the same name.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.ivx_orders
 
 | order_id:int | batch:int | amount:num |

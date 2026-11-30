@@ -25,6 +25,7 @@ import type { Package } from "../../src/service/package";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import { recordConnectionsAsForTests } from "../../src/service/connection_type";
+import { rollupEntityIds } from "../../src/test_helpers/rollup_entity_ids";
 
 let rootDir: string;
 let envPath: string;
@@ -33,7 +34,6 @@ let restoreSettings: () => void;
 beforeEach(async () => {
    restoreSettings = installSettings({
       env: {
-         PERSIST_STORAGE_MODE: "on",
          PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
       },
    }).restore;
@@ -101,7 +101,7 @@ source: orders is duckdb.sql("""
 
 /** Build every planned rollup (one table per address) and bind it database. */
 async function buildRollups(pkg: Package): Promise<string> {
-   const ids = [...pkg.materialization().getPreaggregateEntityIds()];
+   const ids = [...rollupEntityIds(pkg)];
    expect(ids).toHaveLength(1);
    const rollup = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
       (s) => s.sourceEntityId === ids[0],
@@ -150,6 +150,9 @@ describe("a rollup on a source an index.malloy re-exports", () => {
             origin: "rollup",
             tier: "database",
             tableId: rollupId,
+            mode: "local",
+            measuredOn: "table",
+            tableSql: expect.any(String),
          });
          expect(result.path?.considered).toEqual([
             {
@@ -188,13 +191,7 @@ describe("a #@ preaggregate measure reused in a persisted query", () => {
          "model.malloy": INHERITED_MODEL,
          "index.malloy": 'import "model.malloy"\nexport { orders, daily }\n',
       });
-      expect(pkg.getModel("model.malloy")?.preaggregateViolations()).toEqual(
-         [],
-      );
-      expect(pkg.getModel("index.malloy")?.preaggregateViolations()).toEqual(
-         [],
-      );
-      expect(pkg.materialization().formatInvalidPreaggregatePolicy()).toBe("");
+      // It loaded: the gate refused nothing.
       expect(planEntry(pkg, "daily").origin).not.toBe("rollup");
    });
 
@@ -212,9 +209,14 @@ source: misplaced is orders extend {
          (error: unknown) =>
             error instanceof Error ? error.message : String(error),
       );
-      expect(refusal).toContain("model.malloy: `big` on `misplaced`");
+      // D8: the line is read as #(rollup), so the refusal is #(rollup)'s
+      // (`rollup-not-a-measure`), naming the spelling the author wrote.
+      expect(refusal).toContain(
+         'model.malloy: #@ preaggregate is on "big" of source "misplaced", which is not a measure',
+      );
+      expect(refusal).toContain("[rollup-not-a-measure]");
       expect(refusal).not.toContain("index.malloy:");
-      expect(refusal?.match(/carries `#@ preaggregate`/g)).toHaveLength(1);
+      expect(refusal?.match(/which is not a measure/g)).toHaveLength(1);
    });
 });
 
@@ -285,6 +287,9 @@ describe("serving after a connection edit and a rebuild", () => {
          tier: "database",
          tableId: after,
          via: "served_copy",
+         mode: "local",
+         measuredOn: "table",
+         tableSql: expect.stringContaining("built_after"),
       });
       expect(
          pkg
@@ -487,16 +492,21 @@ describe("the verdicts, path report, preview and warnings agree on one package",
       expect(r.path?.servedBy.kind).toBe("rollup");
 
       // The locked extension shares its base's table and is read past its
-      // own lock, from storage, as a database one is (G3).
-      expect(verdictOf("daily_s_locked")).toMatchObject({
-         verdict: "serves",
-         tier: "storage",
-      });
+      // own lock, from storage, as a database one is (G3). E1: it only
+      // inherits #@ persist, so it has no verdict of its own and is served
+      // through daily_s's table.
+      expect(verdicts.filter((v) => v.sourceName === "daily_s_locked")).toEqual(
+         [],
+      );
       const locked = await query(
          "run: daily_s_locked -> { group_by: r2; aggregate: x is t.sum() }",
          { ROLES: ["admin"] },
       );
       expect(locked.servedFrom).toBe("storage");
+      expect(locked.path?.servedBy).toMatchObject({
+         kind: "materialized",
+         tableId: planEntry(pkg, "daily_s").sourceEntityId,
+      });
 
       // A source that inherits a row filter is refused on every tier. Its
       // verdict says live because the gate refused it, and no table of it

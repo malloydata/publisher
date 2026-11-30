@@ -54,11 +54,13 @@ import {
 import { managedSchemas, normalizeReadableSchemas } from "../connection_type";
 import { managedCatalogMessage } from "../managed_catalog_scope";
 import { quoteIdentifier } from "../quoting";
+import { assertAttachableCatalogName } from "../reserved_catalog_names";
 import {
    METADATA_CATALOG_PREFIX,
    recordedCatalogSettings,
    recordedSchemaPaths,
    ScopeContainmentError,
+   recordManagedScope,
    storageSecretScope,
 } from "./ducklake_catalog";
 import { catalogKey, reconcileDataInlining } from "./ducklake_inlining";
@@ -587,6 +589,9 @@ async function attachDuckLakeWithMode(
    ducklakeConfig: components["schemas"]["DucklakeConnection"],
    options: DestinationAttachMode,
 ): Promise<boolean> {
+   // An attach under a DuckDB-reserved catalog name can damage a shared
+   // instance, so one is refused before anything runs.
+   assertAttachableCatalogName(dbName);
    // Never implicitly auto-install, whatever the policy: the DuckLake stack is
    // installed explicitly below.
    await applyExtensionSessionSettings(connection, {
@@ -848,6 +853,10 @@ async function secureCatalogStorage(
       for (const root of roots ?? []) {
          if (root) allowForLockdown(connection, root);
       }
+      const allowed = (roots ?? []).filter((r): r is string => !!r);
+      if (managedView && allowed.length > 0) {
+         recordManagedScope(connection, dbName, allowed);
+      }
    }
    if (storage) {
       // The storage secret, scoped to the catalog's prefix. After the ATTACH,
@@ -876,6 +885,7 @@ async function secureCatalogStorage(
          await attachCloudStorage(connection, storage, options.origin, scope);
          // The lock allows exactly what the secret is scoped to.
          for (const prefix of scope) allowForLockdown(connection, prefix);
+         if (managedView) recordManagedScope(connection, dbName, scope);
       } catch (error) {
          // Once the instance is locked the catalog is the locker's, attached
          // and scoped, and nothing could ATTACH it again: detaching it would

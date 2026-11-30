@@ -4,8 +4,7 @@
 /**
  * P3/P4: a `#(rollup)` rollup in a `storage=` destination read past a
  * row-level gate, through the real package path (plan, bind, router,
- * `govern()`), with the gated-sources switch off (G3: the base's own gates)
- * and on (any gate proven on the grain).
+ * `govern()`), under G3: the base's own gates.
  *
  * The rollup's variant redeclares the queried source over the stored rollup
  * in an overlay of its declaring file, with its gates written on it, so
@@ -231,8 +230,8 @@ interface Case {
    name: string;
    malloy: string;
    callers: Record<string, Givens>;
-   /** With the switch off and on: whether an admitted caller is answered from the rollup. */
-   fromRollup?: { off: boolean; on: boolean; caller: string };
+   /** Whether an admitted caller is answered from the rollup. */
+   fromRollup?: { served: boolean; caller: string };
 }
 
 const byCat = (s: string) =>
@@ -243,14 +242,14 @@ const CASES: Case[] = [
       name: "a column",
       malloy: byCat("by_region"),
       callers: REGION_CALLERS,
-      fromRollup: { off: true, on: true, caller: "east" },
+      fromRollup: { served: true, caller: "east" },
    },
    {
       name: "a column, grouped by the gate column",
       malloy:
          "run: by_region -> { group_by: region, category; aggregate: total; order_by: category }",
       callers: REGION_CALLERS,
-      fromRollup: { off: true, on: true, caller: "west" },
+      fromRollup: { served: true, caller: "west" },
    },
    {
       name: "a column, a pipeline",
@@ -302,7 +301,7 @@ const CASES: Case[] = [
          "no rows": { REG: "east" },
          "missing given": {},
       },
-      fromRollup: { off: true, on: true, caller: "EAST" },
+      fromRollup: { served: true, caller: "EAST" },
    },
    ...ZONES.map((tz) => ({
       name: `a day truncation${tz ? `, ${tz.trim()}` : ""}`,
@@ -314,9 +313,7 @@ const CASES: Case[] = [
          "no rows": { ON_DAY: "2025-06-01 00:00:00" },
          "missing given": {},
       },
-      ...(tz === ""
-         ? { fromRollup: { off: true, on: true, caller: "jan 5" } }
-         : {}),
+      ...(tz === "" ? { fromRollup: { served: true, caller: "jan 5" } } : {}),
    })),
    ...ZONES.map((tz) => ({
       name: `a day truncation grouped by the day${tz ? `, ${tz.trim()}` : ""}`,
@@ -336,19 +333,19 @@ const CASES: Case[] = [
          "no rows": { ACCT: 8 },
          "missing given": {},
       },
-      fromRollup: { off: true, on: true, caller: "...993" },
+      fromRollup: { served: true, caller: "...993" },
    },
    {
       name: "an internal gate field",
       malloy: byCat("by_internal"),
       callers: REGION_CALLERS,
-      fromRollup: { off: true, on: true, caller: "east" },
+      fromRollup: { served: true, caller: "east" },
    },
    {
       name: "a lock beside a row filter",
       malloy: byCat("by_lock_filter"),
       callers: REGION_CALLERS,
-      fromRollup: { off: true, on: true, caller: "east" },
+      fromRollup: { served: true, caller: "east" },
    },
    {
       name: "a lock beside a given-reading where:",
@@ -360,13 +357,13 @@ const CASES: Case[] = [
          "the lock refuses": { ROLE: "viewer", CAT: "A" },
          "missing given": { ROLE: "admin" },
       },
-      fromRollup: { off: true, on: true, caller: "admin A" },
+      fromRollup: { served: true, caller: "admin A" },
    },
    {
       name: "an inherited row filter",
       malloy: byCat("by_inherited"),
       callers: REGION_CALLERS,
-      fromRollup: { off: false, on: true, caller: "east" },
+      fromRollup: { served: false, caller: "east" },
    },
    {
       name: "an extension's own row filter on a grain field",
@@ -385,7 +382,7 @@ const CASES: Case[] = [
          "east 7": { REGION: "east", ACCT: 7 },
          "missing given": { REGION: "east" },
       },
-      fromRollup: { off: false, on: false, caller: "east 7" },
+      fromRollup: { served: false, caller: "east 7" },
    },
    {
       name: "an extension renaming the gate column",
@@ -400,7 +397,7 @@ const CASES: Case[] = [
          "jan 5": { ON_DAY: "2026-01-05 00:00:00" },
          "missing given": {},
       },
-      fromRollup: { off: false, on: false, caller: "jan 4" },
+      fromRollup: { served: false, caller: "jan 4" },
    })),
    {
       name: "a TIMESTAMPTZ gate column",
@@ -411,7 +408,7 @@ const CASES: Case[] = [
          "no rows": { AT: "2025-01-01 00:00:00" },
          "missing given": {},
       },
-      fromRollup: { off: false, on: false, caller: "jan 4 04:00" },
+      fromRollup: { served: false, caller: "jan 4 04:00" },
    },
    {
       name: "a NOCASE gate",
@@ -422,7 +419,7 @@ const CASES: Case[] = [
          EAST: { REGION: "EAST" },
          West: { REGION: "West" },
       },
-      fromRollup: { off: false, on: false, caller: "east" },
+      fromRollup: { served: false, caller: "east" },
    },
    {
       name: "a NOCASE where: beside a gate",
@@ -432,7 +429,7 @@ const CASES: Case[] = [
          "A excl east": { CAT: "A", EXCL: "east" },
          "B excl east": { CAT: "B", EXCL: "east" },
       },
-      fromRollup: { off: false, on: false, caller: "A excl east" },
+      fromRollup: { served: false, caller: "A excl east" },
    },
    {
       name: "a composite with its own row filter",
@@ -465,96 +462,88 @@ function difference(live: Outcome, served: Outcome): string | undefined {
 /** Every comparison the matrix made, for the report. */
 const tally = { compared: 0, differences: 0, fromRollup: 0, denied: 0 };
 
-for (const gatedSources of [false, true]) {
-   describe(`P3/P4: storage= rollups past a row-level gate, every caller equal to live (gated sources ${gatedSources ? "on" : "off"})`, () => {
-      let restore: () => void;
-      let loader: Awaited<ReturnType<typeof loadFixture>>;
-      let fixture: LoadedFixture;
-      const live = new Map<string, Outcome>();
-      const served = new Map<string, Outcome[]>();
-      const key = (c: Case, caller: string) => `${c.name}\u0000${caller}`;
+describe("P3/P4: storage= rollups past a row-level gate, every caller equal to live", () => {
+   let restore: () => void;
+   let loader: Awaited<ReturnType<typeof loadFixture>>;
+   let fixture: LoadedFixture;
+   const live = new Map<string, Outcome>();
+   const served = new Map<string, Outcome[]>();
+   const key = (c: Case, caller: string) => `${c.name}\u0000${caller}`;
 
-      beforeAll(async () => {
-         restore = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: String(gatedSources),
-            },
-         }).restore;
-         await freshLoadPool();
-         loader = await loadFixture({ "m.malloy": MODEL });
-         for (const c of CASES) {
-            for (const [caller, givens] of Object.entries(c.callers)) {
-               live.set(
-                  key(c, caller),
-                  await loader.run("m.malloy", c.malloy, givens),
-               );
-            }
-         }
-         fixture = await loader.bind({ includeRollups: true });
-         // Interleaved and repeated across callers.
-         for (const round of [0, 1]) {
-            for (const c of CASES) {
-               const callers = Object.keys(c.callers);
-               for (const caller of round === 0
-                  ? callers
-                  : [...callers].reverse()) {
-                  const outcomes = served.get(key(c, caller)) ?? [];
-                  outcomes.push(
-                     await fixture.run("m.malloy", c.malloy, c.callers[caller]),
-                  );
-                  served.set(key(c, caller), outcomes);
-               }
-            }
-         }
-      }, 900_000);
-
-      afterAll(async () => {
-         await fixture?.dispose();
-         await loader?.dispose().catch(() => {});
-         restore?.();
-         await freshLoadPool();
-         if (process.env.P3P4_TALLY) {
-            // eslint-disable-next-line no-console
-            console.log(
-               `P3P4_TALLY gs=${gatedSources} ${JSON.stringify(tally)}`,
+   beforeAll(async () => {
+      restore = installSettings({
+         env: {},
+      }).restore;
+      await freshLoadPool();
+      loader = await loadFixture({ "m.malloy": MODEL });
+      for (const c of CASES) {
+         for (const [caller, givens] of Object.entries(c.callers)) {
+            live.set(
+               key(c, caller),
+               await loader.run("m.malloy", c.malloy, givens),
             );
          }
-      });
-
-      it("builds every storage= rollup it should, and no other", () => {
-         expect(fixture.buildErrors).toEqual({});
-      });
-
-      for (const c of CASES) {
-         it(`${c.name}: every caller gets live's answer`, () => {
-            for (const caller of Object.keys(c.callers)) {
-               const want = live.get(key(c, caller))!;
-               for (const got of served.get(key(c, caller)) ?? []) {
-                  const diff = difference(want, got);
-                  tally.compared++;
-                  if (diff !== undefined) tally.differences++;
-                  if ("error" in got) tally.denied++;
-                  else if (got.answer.servedBy === "rollup") tally.fromRollup++;
-                  expect(
-                     diff,
-                     `${caller}: ${diff ?? ""}\n${show(got)}`,
-                  ).toBeUndefined();
-               }
+      }
+      fixture = await loader.bind({ includeRollups: true });
+      // Interleaved and repeated across callers.
+      for (const round of [0, 1]) {
+         for (const c of CASES) {
+            const callers = Object.keys(c.callers);
+            for (const caller of round === 0
+               ? callers
+               : [...callers].reverse()) {
+               const outcomes = served.get(key(c, caller)) ?? [];
+               outcomes.push(
+                  await fixture.run("m.malloy", c.malloy, c.callers[caller]),
+               );
+               served.set(key(c, caller), outcomes);
             }
-         });
-         if (c.fromRollup) {
-            const want = gatedSources ? c.fromRollup.on : c.fromRollup.off;
-            const caller = c.fromRollup.caller;
-            it(`${c.name}: an admitted caller is answered ${want ? "from the rollup" : "live"}`, () => {
-               const got = served.get(key(c, caller))![0];
-               expect("answer" in got, show(got)).toBe(true);
-               if (!("answer" in got)) return;
-               if (want) expect(got.answer.servedBy).toBe("rollup");
-               else expect(got.answer.servedBy).not.toBe("rollup");
-            });
          }
       }
+   }, 900_000);
+
+   afterAll(async () => {
+      await fixture?.dispose();
+      await loader?.dispose().catch(() => {});
+      restore?.();
+      await freshLoadPool();
+      if (process.env.P3P4_TALLY) {
+         // eslint-disable-next-line no-console
+         console.log(`P3P4_TALLY ${JSON.stringify(tally)}`);
+      }
    });
-}
+
+   it("builds every storage= rollup it should, and no other", () => {
+      expect(fixture.buildErrors).toEqual({});
+   });
+
+   for (const c of CASES) {
+      it(`${c.name}: every caller gets live's answer`, () => {
+         for (const caller of Object.keys(c.callers)) {
+            const want = live.get(key(c, caller))!;
+            for (const got of served.get(key(c, caller)) ?? []) {
+               const diff = difference(want, got);
+               tally.compared++;
+               if (diff !== undefined) tally.differences++;
+               if ("error" in got) tally.denied++;
+               else if (got.answer.servedBy === "rollup") tally.fromRollup++;
+               expect(
+                  diff,
+                  `${caller}: ${diff ?? ""}\n${show(got)}`,
+               ).toBeUndefined();
+            }
+         }
+      });
+      if (c.fromRollup) {
+         const want = c.fromRollup.served;
+         const caller = c.fromRollup.caller;
+         it(`${c.name}: an admitted caller is answered ${want ? "from the rollup" : "live"}`, () => {
+            const got = served.get(key(c, caller))![0];
+            expect("answer" in got, show(got)).toBe(true);
+            if (!("answer" in got)) return;
+            if (want) expect(got.answer.servedBy).toBe("rollup");
+            else expect(got.answer.servedBy).not.toBe("rollup");
+         });
+      }
+   }
+});

@@ -28,3 +28,36 @@ FROM public.rss_orders as base
 WHERE true
 GROUP BY 1
 ORDER BY 1 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/rss/rss.malloy
+##! experimental.persistence
+##! experimental.persistence
+##! experimental.givens
+
+given: REGION :: filter<string> is f''
+
+source: orders is orders_pg.table('public.rss_orders')
+
+                                          
+source: by_date is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+}
+
+source: scoped is orders extend {
+  where: region ~ $REGION
+}
+
+                                         
+source: scoped_rollup is scoped -> {
+  group_by: order_date
+  aggregate: t is amount.sum()
+}
+
+#@ persist name="rss_by_date" storage=lake
+source: by_date__persist is by_date
+
+#@ persist name="rss_scoped" storage=lake
+source: scoped_rollup__persist is scoped_rollup

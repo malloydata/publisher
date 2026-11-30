@@ -26,3 +26,31 @@ FROM (
 ) as base
 GROUP BY 1,2,3,4
 ORDER BY 1 desc NULLS LAST
+
+-- generated files
+
+-- ==== <pkg>/m.malloy
+##! experimental.persistence
+##! experimental { persistence }
+import "raw.malloy"
+
+                         
+source: monthly is orders_raw -> {
+  group_by:
+    #(doc) "Calendar month of the order"
+    order_month is order_date.month
+    created_hour is created_at.hour
+    order_week is order_date.week
+    region
+  aggregate:
+    total is amount.sum()
+    # percent
+    discount_rate is discount.avg()
+} extend {
+  #(doc) "Share of all orders' amount"
+  # percent
+  measure: share is total.sum() / all(total.sum())
+}
+
+#@ persist name="monthly"
+source: monthly__persist is monthly

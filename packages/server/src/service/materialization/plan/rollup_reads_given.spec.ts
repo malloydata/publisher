@@ -58,7 +58,7 @@ describe("#(rollup) rollups whose given-reading where: cannot be re-applied", ()
       pool = new PackageLoadPool(1);
       await __setPackageLoadPoolForTests(pool);
       restore = installSettings({
-         env: { PUBLISHER_MATERIALIZE: "true" },
+         env: {},
       }).restore;
       tempDir = writeTempPackage(
          {},

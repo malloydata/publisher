@@ -27,3 +27,29 @@ SELECT
 FROM public.nw_orders as base
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/nw/nw.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.nw_orders')
+
+                       
+source: daily is orders -> {
+  group_by: category
+  aggregate: total is amount.sum()
+}
+
+          
+source: database_daily is orders -> {
+  group_by: category
+  aggregate: n is count()
+}
+
+#@ persist storage=lake
+source: daily__persist is daily
+
+#@ persist
+source: database_daily__persist is database_daily

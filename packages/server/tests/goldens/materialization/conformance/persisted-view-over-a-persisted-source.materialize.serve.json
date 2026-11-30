@@ -14,7 +14,7 @@
     "warnings": [
       {
         "code": "persist-view-not-built",
-        "message": "#@ persist on view \"by_region\" of source \"pv_base\" is not built, so the view is served live: its upstream 'pv_base' is stored in the storage= destination 'lake', whose table a build in the warehouse cannot read, and a downstream is never built by recomputing its upstream from raw; it is answered live, over 'pv_base''s table.",
+        "message": "#@ persist on view \"by_region\" of source \"pv_base\" is not built, so the view is served live: its upstream 'pv_base' is stored in the storage= destination 'lake', whose table a build in the warehouse cannot read, and a downstream is never built by recomputing its upstream from raw; it is answered live.",
         "subject": "pv_base -> by_region"
       }
     ]
@@ -81,154 +81,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2",
-          "tier": "storage",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "the view called",
-      "servedBy": "materialized",
-      "servedFrom": "storage",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "status"
-          },
-          {
-            "classifications": [],
-            "path": "total"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "status"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "57ea481a789a7722",
-          "kind": "reduce",
-          "measures": [
-            "total"
-          ],
-          "source": "pv_base",
-          "stages": 1
-        },
-        "source": "pv_base"
-      },
-      "equalToLive": true,
-      "malloy": "run: pv_base -> { group_by: status; aggregate: total }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "materialize",
-            "outcome": "used",
-            "tableId": "cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "status"
-          ],
-          "measures": [
-            "total"
-          ],
-          "sourceName": "pv_base"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "materialize",
-          "tableId": "cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2",
-          "tier": "storage",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "the persisted source itself",
-      "servedBy": "materialized",
-      "servedFrom": "storage",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "region"
-          },
-          {
-            "classifications": [],
-            "path": "total"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "region"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "49ee357469c87aee",
-          "kind": "reduce",
-          "measures": [
-            "total"
-          ],
-          "source": "pv_base",
-          "stages": 1
-        },
-        "source": "pv_base"
-      },
-      "equalToLive": true,
-      "malloy": "run: pv_base -> by_region",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "materialize",
-            "outcome": "used",
-            "tableId": "cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "region"
-          ],
-          "measures": [
-            "total"
-          ],
-          "sourceName": "pv_base"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "materialize",
-          "tableId": "cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2",
+          "tableSql": "sha256:00541249c99c816a",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -300,8 +157,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2",
+          "tableSql": "sha256:fe0e64c305465a8a",
           "tier": "storage",
           "via": "served_copy"
         },

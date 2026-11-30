@@ -368,8 +368,6 @@ function scenario(tier: Tier, bigTo: "double" | "text") {
    beforeAll(async () => {
       restore = installSettings({
          env: {
-            PUBLISHER_MATERIALIZE: "true",
-            PERSIST_STORAGE_MODE: "off",
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
          },
       }).restore;
@@ -420,7 +418,7 @@ function scenario(tier: Tier, bigTo: "double" | "text") {
          }
       }
       await f.pkg.reloadAllModels(
-         f.pkg.materialization().boundDatabaseEntries() ?? {},
+         f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
       );
    }, 300_000);
    afterAll(async () => {

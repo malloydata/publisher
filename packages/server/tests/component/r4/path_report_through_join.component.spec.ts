@@ -36,7 +36,7 @@ describe("the path report names the queried source's table through a join", () =
    beforeAll(async () => {
       // The default: the v1 cutover on, PUBLISHER_MATERIALIZE unset.
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on" },
+         env: {},
       }).restore;
       await freshLoadPool();
       const shape = SHAPES.find((s) => s.name === SHAPE)!;
@@ -68,6 +68,9 @@ export { order_facts, c_only }
               tableId?: string;
               tier?: string;
               via?: string;
+              mode?: string;
+              measuredOn?: string;
+              tableSql?: string;
            }
          | undefined;
    }
@@ -88,6 +91,9 @@ export { order_facts, c_only }
          tier: "database",
          tableId: facts!.tableId,
          via: "served_copy",
+         mode: "local",
+         measuredOn: "table",
+         tableSql: expect.any(String),
       });
    });
 });

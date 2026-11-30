@@ -110,38 +110,33 @@ export class DatabaseTier
     * Drop the table, quoted as the build quoted it so what built also drops,
     * then the staging table a crash between its create and the swap can
     * leave, and the previous copy a crash between the swap's two renames
-    * can leave.
+    * can leave. The leftovers are dropped even when the table's own drop
+    * fails (another object, such as a view, holds its name), and that
+    * failure is thrown after them, as the storage tier does.
     */
    async drop(site: DatabaseSite, table: DroppedTable): Promise<void> {
       const { connection, runOptions } = site;
       const dialect = connection.dialectName;
-      try {
-         await connection.runSQL(
-            `DROP TABLE IF EXISTS ${quoteTablePath(
-               table.physicalTableName,
-               dialect,
-            )}`,
+      const dropTable = (name: string) =>
+         connection.runSQL(
+            `DROP TABLE IF EXISTS ${quoteTablePath(name, dialect)}`,
             runOptions,
          );
+      let dropErr: unknown;
+      try {
+         await dropTable(table.physicalTableName);
       } catch (err) {
-         if (!table.onDropFailed) throw err;
-         await table.onDropFailed(err);
+         dropErr = err;
       }
-      if (table.leftoversOf === undefined) return;
-      await connection.runSQL(
-         `DROP TABLE IF EXISTS ${quoteTablePath(
+      if (table.leftoversOf !== undefined) {
+         await dropTable(
             `${table.physicalTableName}${stagingSuffix(table.leftoversOf)}`,
-            dialect,
-         )}`,
-         runOptions,
-      );
-      await connection.runSQL(
-         `DROP TABLE IF EXISTS ${quoteTablePath(
+         );
+         await dropTable(
             `${table.physicalTableName}${backupSuffix(table.leftoversOf)}`,
-            dialect,
-         )}`,
-         runOptions,
-      );
+         );
+      }
+      if (dropErr !== undefined) throw dropErr;
    }
 
    /** On the warehouse connection itself. */
@@ -164,7 +159,6 @@ export class DatabaseTier
          buildSQL,
          runOptions,
          incrementalRefresh,
-         replacesView,
          signal,
       } = request;
       const sourceEntityId = instruction.sourceEntityId;
@@ -259,7 +253,6 @@ export class DatabaseTier
          stagingTableName,
          backupTableName: `${physicalTableName}${backupSuffix(sourceEntityId)}`,
          connectionName: persistSource.connectionName,
-         ...(replacesView ? { replacesView } : {}),
       });
 
       // Visible to later downstreams in this run, under the SAME quoted path
@@ -339,7 +332,8 @@ export class DatabaseTier
  * through the connection's own schema reader and spelled as a `storage=`
  * entry's are (DuckDB's names; `storedColumnsOfOutput`). Undefined when the
  * read fails or yields nothing: the build stands, and the served copy derives
- * the columns from the compiled source instead (database_bindings.ts).
+ * the columns from the compiled source instead (`persistStoredColumnsOf`,
+ * serve/bind.ts).
  */
 export async function capturedDatabaseSchema(args: {
    connection: Pick<MalloyConnection, "fetchSchemaForTables">;
@@ -363,7 +357,11 @@ export async function capturedDatabaseSchema(args: {
             {
                sourceName: args.sourceName,
                physicalTableName: key,
-               error: read.errors[key],
+               // The driver's message stays off the log.
+               code:
+                  read.errors[key] !== undefined
+                     ? "schema_read_failed"
+                     : "no_columns",
             },
          );
          return undefined;
@@ -430,8 +428,6 @@ interface SwapArgs {
    stagingTableName: string;
    backupTableName: string;
    connectionName: string;
-   /** Run first in the swap's transaction: see DatabaseBuildRequest. */
-   replacesView?: string[];
 }
 
 /**
@@ -447,13 +443,6 @@ export async function swapIntoPlace(args: SwapArgs): Promise<void> {
    if (capabilitiesOf(args.dialect).transactionalSwap) {
       await swapInTransaction(args);
       return;
-   }
-   if (args.replacesView?.length) {
-      // Only DuckDB and Postgres are given these, whose swap is one
-      // transaction; anywhere else they run just before it.
-      for (const sql of args.replacesView) {
-         await args.connection.runSQL(sql, args.runOptions);
-      }
    }
    await swapByRenamingAside(args);
 }
@@ -484,11 +473,9 @@ async function swapInTransaction({
    physicalTableName,
    stagingTableName,
    connectionName,
-   replacesView,
 }: SwapArgs): Promise<void> {
    const run = (sql: string) => connection.runSQL(sql, runOptions);
    const swap = transactionalSwapSql(dialect, {
-      before: replacesView ?? [],
       quotedPhysical: quoteTablePath(physicalTableName, dialect),
       quotedStaging: quoteTablePath(stagingTableName, dialect),
       renameTarget: quoteRenameTarget(physicalTableName, dialect),
@@ -523,14 +510,6 @@ async function swapInTransaction({
          stagingTableName,
          connectionName,
       });
-      if (replacesView?.length && dependedOn(failure)) {
-         throw new Error(
-            `the table cannot take the name '${physicalTableName}': the name= ` +
-               `view this package left there in an earlier release has views of ` +
-               `its own over it, so dropping it would drop them too. Nothing was ` +
-               `changed. Drop or repoint those views, then build again.`,
-         );
-      }
       throw failure;
    }
 }

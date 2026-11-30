@@ -23,8 +23,6 @@ table, and `weekly` on `daily`'s, which its planning model never names.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.tim_orders
 
 | order_id:int | order_date:date | amount:num |

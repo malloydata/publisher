@@ -126,7 +126,7 @@ describePg("an incremental table left out of the last run (Postgres)", () => {
 
    beforeAll(async () => {
       const { restore } = installSettings({
-         env: { PUBLISHER_MATERIALIZE: "true", PERSIST_STORAGE_MODE: "off" },
+         env: {},
       });
       await freshLoadPool();
       const storage = await openTempStorage("hn-", { id: "env-1", name: ENV });
@@ -210,7 +210,7 @@ describePg("an incremental table left out of the last run (Postgres)", () => {
       );
       runs.third = await build({});
       await pkg.reloadAllModels(
-         pkg.materialization().boundDatabaseEntries() ?? {},
+         pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
       );
       served = await ask();
       live = (

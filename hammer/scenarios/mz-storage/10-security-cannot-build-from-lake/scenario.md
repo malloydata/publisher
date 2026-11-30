@@ -27,8 +27,6 @@ own words — no SQL its author wrote runs on a read-write lake session.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Model sec3.malloy
 
 A persist source that tries to read from the lake destination.

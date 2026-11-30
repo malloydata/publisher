@@ -21,7 +21,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "customer_dim@<pkg>/dims.malloy": "materialize",
       "order_facts@<pkg>/facts.malloy": "materialize"

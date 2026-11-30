@@ -1118,35 +1118,6 @@ describe("executeInstructedBuild", () => {
       );
    }
 
-   it("warns, and still builds, when two definitions collide on one table and PERSIST_COLLISION_ENFORCE=false", async () => {
-      // The opt-out, matching the load/publish collision gate: a deployment
-      // that keeps a package with a latent collision keeps its rebuilds.
-      const warn = sinon.stub(logger, "warn");
-      const { restore } = installSettings({
-         env: { PERSIST_COLLISION_ENFORCE: "false" },
-      });
-      try {
-         const runSQL = sinon.stub().resolves();
-         await collidingBuild(runSQL);
-
-         expect(
-            createsFrom(runSQL).filter((s) => s.includes("rollup")),
-         ).toHaveLength(2);
-         expect(
-            warn
-               .getCalls()
-               .some((c) =>
-                  String(c.args[0]).includes(
-                     "Two definitions are materializing into one table",
-                  ),
-               ),
-         ).toBe(true);
-      } finally {
-         restore();
-         warn.restore();
-      }
-   });
-
    it.each([[["main.rollup", "rollup"]], [["rollup", "main.rollup"]]] as [
       [string, string],
    ][])(
@@ -1245,11 +1216,11 @@ describe("executeInstructedBuild", () => {
       const harness = await startMetricsHarness();
       resetMaterializationTelemetryForTesting();
       const warn = sinon.stub(logger, "warn");
-      const { restore } = installSettings({
-         env: { PERSIST_COLLISION_ENFORCE: "false" },
-      });
       try {
-         await collidingBuild(sinon.stub().resolves());
+         // Refused, and metered before the refusal.
+         await expect(collidingBuild(sinon.stub().resolves())).rejects.toThrow(
+            /both materialize into table 'rollup'/,
+         );
          expect(
             await harness.collectCounter(
                "publisher_materialization_table_collision_total",
@@ -1263,20 +1234,19 @@ describe("executeInstructedBuild", () => {
             ),
          ).toBe(0);
       } finally {
-         restore();
          warn.restore();
          resetMaterializationTelemetryForTesting();
          await harness.shutdown();
       }
    });
 
-   it("refuses that collision by default (PERSIST_COLLISION_ENFORCE), before any write", async () => {
-      // The refusal is the whole point of the flag, so it has to land before the
-      // first CTAS: a mid-loop throw would leave the pair's first table already
-      // replaced, and nothing puts the overwritten rows back — the failure path
-      // reclaims storage tables only, and a reclaim cannot restore data.
+   it("refuses that collision, before any write", async () => {
+      // The refusal has to land before the first CTAS: a mid-loop throw would
+      // leave the pair's first table already replaced, and nothing puts the
+      // overwritten rows back — the failure path reclaims storage tables only,
+      // and a reclaim cannot restore data.
       const { restore } = installSettings({
-         env: { PERSIST_COLLISION_ENFORCE: "true" },
+         env: {},
       });
       const runSQL = sinon.stub().resolves();
       try {
@@ -1431,7 +1401,6 @@ describe("executeInstructedBuild", () => {
       async function downstreamSees(opts: {
          upStorage?: string;
          seed: Record<string, unknown>;
-         mode?: string;
          hostInstructed?: boolean;
          /** The downstream does not read `up` (default: it does). */
          downIgnoresUp?: boolean;
@@ -1501,9 +1470,7 @@ describe("executeInstructedBuild", () => {
             [["up"], ["down"]],
             new Map([["duckdb", connection]]),
          );
-         const { restore } = installSettings({
-            env: { PERSIST_STORAGE_MODE: opts.mode ?? "on" },
-         });
+         const { restore } = installSettings({});
          try {
             const result = await callExecute(
                compiled,
@@ -1584,28 +1551,6 @@ describe("executeInstructedBuild", () => {
             connectionName: "duckdb",
          },
       };
-
-      it("reads every upstream as a warehouse table while storage mode is off", async () => {
-         const { seen } = await downstreamSees({
-            upStorage: "lake",
-            mode: "off",
-            seed: oldWarehouseTable,
-         });
-         expect(seen?.buildManifest?.entries?.up?.tableName).toBe(
-            '"analytics"."up_v1"',
-         );
-      });
-
-      it("reads a storage= upstream as stored under write-only, so its warehouse table is not rendered", async () => {
-         const { seen, reason } = await refusedHaving({
-            upStorage: "lake",
-            mode: "write-only",
-            seed: oldWarehouseTable,
-         });
-         expect(seen).toBeDefined();
-         expect(seen?.buildManifest?.entries?.up).toBeUndefined();
-         expect(reason).toContain("supplied at the wrong tier");
-      });
 
       it("refuses a database build whose upstream was supplied at the wrong tier, naming both tiers", async () => {
          // The only instructed source fails, so the run itself fails, with it.
@@ -1741,6 +1686,95 @@ describe("executeInstructedBuild", () => {
             "its persisted upstream 'up' has no table this build can read",
          );
          expect(reason).not.toContain("not found in manifest");
+      });
+
+      // A failed or refused upstream's entry is mirrored into the run's
+      // entries (the `ManifestEntry.error` deprecation window) with no
+      // destination: a downstream that reads it fails as its upstream
+      // having failed in this run, never as a host-supplied wrong tier.
+      it("fails a host-instructed downstream of a storage= upstream that failed in this run as that failure, not the wrong tier", async () => {
+         const connection = {
+            runSQL: sinon.stub().resolves(),
+            dialectName: "duckdb",
+         } as unknown as MalloyConnection;
+         const up = fakeSource({
+            name: "up",
+            sourceEntityId: "up",
+            annotationFields: { storage: "lake" },
+         });
+         const down = fakeSource({
+            name: "down",
+            sourceEntityId: "bdownaaaaaaaaaa",
+            onGetSQL: (o) => {
+               const m = (
+                  o as {
+                     buildManifest?: {
+                        strict?: boolean;
+                        entries?: Record<string, unknown>;
+                     };
+                  }
+               ).buildManifest;
+               if (m?.strict && !m.entries?.up) {
+                  throw Object.assign(
+                     new Error("Persisted source 'up' not found in manifest"),
+                     { code: "runtime-manifest-strict-miss" },
+                  );
+               }
+               if (m?.entries?.up) return "SELECT * FROM up_table";
+            },
+         });
+         const compiled = compiledWith(
+            { up, down },
+            [["up"], ["down"]],
+            new Map([["duckdb", connection]]),
+         );
+         const { restore } = installSettings({
+            env: {},
+         });
+         try {
+            const reason = await reasonOf(
+               callExecute(
+                  compiled,
+                  [
+                     {
+                        sourceEntityId: "up",
+                        materializedTableId: "mt-u",
+                        physicalTableName: "up__g005",
+                        realization: "COPY",
+                        destination: "lake",
+                     },
+                     {
+                        sourceEntityId: "bdownaaaaaaaaaa",
+                        materializedTableId: "mt-d",
+                        physicalTableName: "down_v1",
+                        realization: "COPY",
+                     },
+                  ],
+                  {
+                     // The previous generation's stored table, as the host
+                     // supplies it.
+                     up: {
+                        sourceEntityId: "up",
+                        physicalTableName: "up__g004",
+                        connectionName: "duckdb",
+                        storageDestinationName: "lake",
+                     },
+                  },
+                  undefined,
+                  true,
+               ),
+            );
+            // The upstream's storage build fails (the fake declares no
+            // columns); its mirror in the run's entries has no destination.
+            expect(reason).toContain("up: Source 'up' cannot be materialized");
+            expect(reason).toContain(
+               "down: Failed to materialize source 'down': its persisted upstream 'up' failed to build in this run: Source 'up' cannot be materialized",
+            );
+            expect(reason).not.toContain("the host supplied an upstream entry");
+            expect(reason).not.toContain("supplied at the wrong tier");
+         } finally {
+            restore();
+         }
       });
 
       it("still renders a database upstream's warehouse table", async () => {

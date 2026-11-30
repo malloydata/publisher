@@ -28,7 +28,7 @@ import {
 } from "../domain/column_contract";
 import { packageRelativeSourceID } from "../text/read_text";
 import { assertPairLeafKeysPassed } from "./pair_leaf_gate";
-import { instructionTier } from "../domain/placement";
+import { entryStorageTier, instructionTier } from "../domain/placement";
 import {
    instructedTable,
    placedLeafKey,
@@ -47,16 +47,19 @@ import { movedSinceBuild, storedUpstreamMove } from "./database_column_read";
 import { readStoredEntries } from "./stored_table_read";
 import type {
    StoredInDestination,
+   GrainJoinKeyCheck,
    ParentKeyCheck,
    RollupKeyCheck,
 } from "../domain/table_plans";
 import type { InlineUniquenessCheck } from "../domain/table_plans";
 import { pairLeafContractKeys } from "../domain/table_plans";
 import {
+   assertKeyable,
+   assertNoUnboundParameter,
    assertPlacementNamed,
    assertTierEligible,
    buildSQLOf,
-   computeSourceEntityId,
+   plannedAddressOf,
    upstreamSchemasOfSource,
    type RunPlan,
    tierGateInputs,
@@ -78,13 +81,8 @@ import {
    SchemaIncompatibleError,
 } from "../../../errors";
 import { logger } from "../../../logger";
-import {
-   type KeyCheckKind,
-   recordDuplicateTargetSkipped,
-   recordKeyCheck,
-   recordManifestBindDegraded,
-} from "../../../materialization_metrics";
-import { getPersistStorageMode } from "../../../config";
+import { recordKeyCheck, recordManifestBindDegraded } from "./run_telemetry";
+import type { KeyCheckKind } from "../../../materialization_metrics";
 import { withSpan } from "../../../telemetry";
 import { errMessage } from "../../../utils";
 import {
@@ -101,6 +99,7 @@ import {
    storedColumnTypeMismatches,
 } from "../stored_column_types";
 import {
+   edgesBySourceID,
    materializePlansOf,
    sourcesInDependencyOrder,
 } from "../domain/compiled_build_plan";
@@ -123,7 +122,7 @@ import {
    type PendingRefusal,
    type ResolvedInstruction,
 } from "./materialization_instructed_run";
-import { freshnessOf } from "../domain/freshness";
+import { pastDeclaredWindow } from "./freshness_stamp";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import {
    allSourcesRefusedError,
@@ -144,11 +143,6 @@ import {
 } from "./reclaimer";
 import { selfAssignTableName } from "./build_table_names";
 import { statementRunOptions } from "./build_query_tag";
-import {
-   dropOwnNameView,
-   provenOwnView,
-   replaceOwnViewStatements,
-} from "./leftover_name_views";
 import { packageOwner } from "./table_mark_sql";
 import { atTableSite, type TableSiteContext } from "./table_site";
 import {
@@ -158,7 +152,6 @@ import {
    hasAuthorTableName,
    markOwnedTable,
    packageRecordsName,
-   TABLE_OWNED_ELSEWHERE,
    TableOwnershipError,
    type OwnedTableTarget,
 } from "./table_ownership";
@@ -175,6 +168,7 @@ import {
    reportSourceFailed,
    reportSourceRefused,
 } from "./run_telemetry";
+import { splitSourceID } from "../domain/table_plans";
 
 /** The tiers a key check runs through, where its table lives. */
 const DATABASE = new DatabaseTier();
@@ -232,7 +226,7 @@ async function checkBuiltKeys(
             notUnique:
                "A stored source holds its primary key more than once or NULL; its queries through a storage #(rollup) rollup read as a join_many are answered live",
          },
-         { source: persistSource.name, keyColumn: stored.keyColumn },
+         { sourceName: persistSource.name, keyColumn: stored.keyColumn },
       );
       const subject = relative?.(persistSource.sourceID);
       if (record && subject) {
@@ -289,17 +283,6 @@ interface GatedSource {
    sourceEntityId: string;
    /** The physical table it writes ({@link tableKey}). */
    target: string;
-}
-
-/** sourceID -> the sourceIDs it reads, merged across every connection's build. */
-function upstreamsBySourceID(builds: RunPlan["builds"]): Map<string, string[]> {
-   const out = new Map<string, string[]>();
-   for (const build of builds) {
-      for (const [sourceID, reads] of Object.entries(build.dependsOn ?? {})) {
-         out.set(sourceID, [...(out.get(sourceID) ?? []), ...reads]);
-      }
-   }
-   return out;
 }
 
 /**
@@ -514,7 +497,7 @@ export class InstructedBuild {
          uniqueness,
          packageRuns,
       } = options;
-      const { builds, tables, connectionDigests, connections } = compiled;
+      const { builds, tables, connections } = compiled;
       const index = indexInstructions(instructions, tables);
       const run: InstructedRun = {
          compiled,
@@ -534,10 +517,7 @@ export class InstructedBuild {
          // Once per run: it depends only on the plan.
          planFacts: {
             ...chainedPlanFacts(
-               tables,
-               connectionDigests,
-               compiled.tableFolds,
-               compiled.upstreamSchemas,
+               compiled,
                // A host can imply a destination the annotation does not declare,
                // so the instruction decides a source's current tier.
                (sourceID, sourceEntityId) =>
@@ -553,7 +533,7 @@ export class InstructedBuild {
          failures: {},
          resolvedInstructions: new Set(),
          failedBySourceID: new Map(),
-         upstreamsBySourceID: upstreamsBySourceID(builds),
+         upstreamsBySourceID: edgesBySourceID(builds),
          failedReasons: [],
          refusals: [],
          pendingRefusals: [],
@@ -566,14 +546,7 @@ export class InstructedBuild {
          ...(packageRuns ? { packageRuns } : {}),
          signal,
       };
-      assertNoTableCollisions(
-         builds,
-         tables,
-         connectionDigests,
-         index,
-         compiled.tableFolds,
-         compiled.upstreamSchemas,
-      );
+      assertNoTableCollisions(builds, compiled, index);
 
       let settled: ReturnType<typeof settleRefusals> = {
          refusalsInFailures: 0,
@@ -683,9 +656,7 @@ export class InstructedBuild {
    /**
     * Refuse an auto-run's build at the author's `name=` unless the name is
     * free or this package's (assertTableOwnable). This package's records are
-    * read only for a table with no mark. A `name=` view an earlier release
-    * of this package left at the name is dropped here, under the name's lock
-    * (leftover_name_views.ts), so the build puts its table in its place.
+    * read only for a table with no mark.
     */
    private async assertOwnable(
       run: InstructedRun,
@@ -694,17 +665,17 @@ export class InstructedBuild {
       sourceName: string,
       target: OwnedTableTarget,
       connection: MalloyConnection,
-   ): Promise<string[] | undefined> {
+   ): Promise<void> {
       const packageRuns = run.packageRuns;
       const pkg = runPackageOf(run);
       const owner = packageOwnerOf(run);
       let reached = false;
-      const replacesView = await atTableSite(
+      await atTableSite(
          target,
          tableSiteContext(run, connection),
          async (site) => {
             reached = true;
-            const { ownView } = await assertTableOwnable(
+            await assertTableOwnable(
                site,
                target,
                owner,
@@ -714,51 +685,6 @@ export class InstructedBuild {
                   !!pkg &&
                   packageRecordsName(await packageRuns(), target),
             );
-            if (!ownView) return undefined;
-            // This package's own view from an earlier release: replaced by
-            // the table only while the warehouse proves it still reads the
-            // table its mark names (a view repointed in place keeps its
-            // comment, and is someone's).
-            const view = await provenOwnView(
-               site,
-               target.physicalTableName,
-               owner,
-            );
-            if (!view) {
-               throw new TableOwnershipError(
-                  TABLE_OWNED_ELSEWHERE,
-                  `'${sourceName}' is not built (${TABLE_OWNED_ELSEWHERE}): ` +
-                     `its name= '${target.physicalTableName}' holds a name= view ` +
-                     `this package made in an earlier release, which no longer ` +
-                     `provably reads the table its mark names, so it is left as ` +
-                     `it is. It is answered live. Drop the view if nothing needs it.`,
-               );
-            }
-            // DuckDB and Postgres drop it in the build's own transaction.
-            const statements = replaceOwnViewStatements(view, site);
-            if (statements) return statements;
-            if (
-               !(await dropOwnNameView(
-                  site,
-                  target.physicalTableName,
-                  owner,
-                  view.target,
-               ))
-            ) {
-               throw new Error(
-                  `'${sourceName}' is not built: its name= ` +
-                     `'${target.physicalTableName}' changed while it was ` +
-                     `checked. The next build checks it again.`,
-               );
-            }
-            logger.info(
-               "Dropped this package's leftover name= view to build its table there",
-               {
-                  sourceName,
-                  physicalTableName: target.physicalTableName,
-               },
-            );
-            return undefined;
          },
       );
       if (!reached) {
@@ -770,7 +696,6 @@ export class InstructedBuild {
             async () => false,
          );
       }
-      return replacesView;
    }
 
    /**
@@ -970,7 +895,7 @@ export class InstructedBuild {
       reportSourceBuilt(
          {
             kind: buildKindOf(compiled, persistSource.sourceID),
-            tier: entry.storageDestinationName ? "storage" : "database",
+            tier: entryStorageTier(entry),
             sourceEntityId,
             sourceName: persistSource.name,
             physicalTableName: instruction.physicalTableName,
@@ -1003,13 +928,7 @@ export class InstructedBuild {
       graphConnectionName: string,
    ): GatedSource | undefined {
       const { compiled } = run;
-      const resolved = resolveInstruction(
-         run.index,
-         persistSource,
-         compiled.connectionDigests,
-         compiled.tableFolds,
-         compiled.upstreamSchemas,
-      );
+      const resolved = resolveInstruction(run.index, persistSource, compiled);
       if (!resolved) return undefined;
       const { instruction, orchestrated } = resolved;
       run.resolvedInstructions.add(instruction);
@@ -1023,12 +942,11 @@ export class InstructedBuild {
       // identity. A sourceID match has not computed it yet.
       const sourceEntityId =
          resolved.sourceEntityId ??
-         computeSourceEntityId(
+         plannedAddressOf(
+            compiled,
+            persistSource.sourceID,
             persistSource,
-            compiled.connectionDigests,
             compiled.tables[persistSource.sourceID]?.target,
-            compiled.tableFolds,
-            compiled.upstreamSchemas,
          );
 
       // A host-supplied name its dialect cannot quote (it does not parse, or
@@ -1087,10 +1005,8 @@ export class InstructedBuild {
       // One physical table, written once. A base and its extension (`#@
       // persist` is inherited) compile to the same address, and a source used
       // across models appears in several builds. Only the same-content case is
-      // decided here; DIFFERENT definitions on one table were reported (and
-      // refused unless PERSIST_COLLISION_ENFORCE=false) by
-      // assertNoTableCollisions, so reaching here means the deployment opted
-      // out, to warn and write anyway.
+      // decided here; DIFFERENT definitions on one table were reported and
+      // refused by assertNoTableCollisions.
       const target = tableKey(
          instructedTable(instruction, graphConnectionName),
          tableNamesFoldCase(
@@ -1101,7 +1017,6 @@ export class InstructedBuild {
       const written = run.writtenTargets.get(target);
       if (written && written.sourceEntityId === sourceEntityId) {
          // Another route to the same table: nothing to build or record.
-         recordDuplicateTargetSkipped();
          logger.debug("Skipping a source whose table this run built", {
             sourceName: persistSource.name,
             builtAs: written.sourceName,
@@ -1162,18 +1077,16 @@ export class InstructedBuild {
       let buildStartedAt: number | undefined;
       const checkBuildAndMark = async (): Promise<ManifestEntry> => {
          // A `name=` another package holds fails the source before anything
-         // is written, the uniqueness check included. This package's own
-         // leftover view at the name is dropped by the build's own
-         // transaction before its table takes the name (DuckDB, Postgres).
-         const replacesView = ownedTarget
-            ? await this.assertOwnable(
-                 run,
-                 authorNamedInstructions(run).get(instruction) ??
-                    persistSource.name,
-                 ownedTarget,
-                 connection,
-              )
-            : undefined;
+         // is written, the uniqueness check included.
+         if (ownedTarget) {
+            await this.assertOwnable(
+               run,
+               authorNamedInstructions(run).get(instruction) ??
+                  persistSource.name,
+               ownedTarget,
+               connection,
+            );
+         }
 
          // A view or query over a pair table relies on the leaf key check
          // its upstream's table recorded: refused before anything is
@@ -1227,7 +1140,6 @@ export class InstructedBuild {
             // boundary can never be read against different SQL.
             contentSourceEntityId: sourceEntityId,
             planFacts: run.planFacts,
-            ...(replacesView ? { replacesView } : {}),
             ...(storedBase ? { storedBase } : {}),
             ...(overStoredUpstreams ? { overStoredUpstreams } : {}),
             ...storedInDestinationOf(compiled.tables[persistSource.sourceID]),
@@ -1238,8 +1150,7 @@ export class InstructedBuild {
          });
          // A manifest travels without its build plan, so this is the only
          // signal that a table belongs to a rollup in no model file; served
-         // as an ordinary binding it would be silently dropped (see
-         // preaggregation_serve_bindings).
+         // as an ordinary binding it would be silently dropped.
          if (compiled.tables[persistSource.sourceID]?.rollup) {
             built = { ...built, origin: "rollup" as const };
          }
@@ -1326,14 +1237,16 @@ export class InstructedBuild {
          // storage gate the plan uses, so no path into a storage build is
          // ungated; host-supplied ones are gated too, not trusted. Skipped
          // when the mode is off: the destination refusal owns that.
-         const storage =
-            instructionTier(instruction, getPersistStorageMode()) === "storage";
+         const storage = instructionTier(instruction) === "storage";
          // Every other instruction (database, or any build while the mode is
          // off) takes the database gate, unless auto-run already cleared the
          // source for this tier. Never both: the storage gate already runs
          // the same IR walk.
-         // Its own placement, never a sibling's (assertPlacementNamed).
+         // Its own placement and parameters, never a sibling's
+         // (assertPlacementNamed, assertNoUnboundParameter).
          assertPlacementNamed(persistSource);
+         assertNoUnboundParameter(persistSource);
+         assertKeyable(persistSource);
          const cleared = run.clearedTiers?.get(persistSource.sourceID);
          if (storage ? cleared !== "storage" : cleared === undefined) {
             assertTierEligible(
@@ -1415,9 +1328,7 @@ function authorNamedInstructions(
          const instruction = resolveInstruction(
             run.index,
             source,
-            run.compiled.connectionDigests,
-            run.compiled.tableFolds,
-            run.compiled.upstreamSchemas,
+            run.compiled,
          )?.instruction;
          if (
             instruction?.physicalTableName === selfAssignTableName(source) &&
@@ -1668,7 +1579,11 @@ function recordUnresolvedInstructions(
             kind: buildKindOf(run.compiled, instruction.sourceID),
             tier,
             sourceEntityId: key,
-            sourceName: instruction.sourceID?.split("@")[0] ?? key,
+            sourceName:
+               (instruction.sourceID !== undefined
+                  ? (splitSourceID(instruction.sourceID)?.name ??
+                    instruction.sourceID)
+                  : undefined) ?? key,
             method: "full",
             ...(instruction.destination
                ? { destination: instruction.destination }
@@ -1823,7 +1738,7 @@ function recordPendingRefusal(
       refused: refusalRecord(
          persistSource,
          err,
-         instruction.destination ? "storage" : "database",
+         instructionTier(instruction),
          run.compiled.tables[persistSource.sourceID]?.modelPath,
          run.compiled.tables[persistSource.sourceID]?.kind,
       ),
@@ -1851,13 +1766,7 @@ function databaseRefusalOn(
       for (const [id, { source, target }] of Object.entries(compiled.tables)) {
          let sourceAddress: string;
          try {
-            sourceAddress = computeSourceEntityId(
-               source,
-               compiled.connectionDigests,
-               target,
-               compiled.tableFolds,
-               compiled.upstreamSchemas,
-            );
+            sourceAddress = plannedAddressOf(compiled, id, source, target);
          } catch {
             // No address, so no table it could share.
             continue;
@@ -1943,12 +1852,11 @@ async function storedJoinOf(
       const joined = compiled.tables[check.joinedSourceID];
       if (!compile || !joined || !check.sql) return undefined;
       if (run.incremental?.declarations[check.joinedSourceID]) return undefined;
-      const address = computeSourceEntityId(
+      const address = plannedAddressOf(
+         compiled,
+         check.joinedSourceID,
          joined.source,
-         compiled.connectionDigests,
          joined.target,
-         compiled.tableFolds,
-         compiled.upstreamSchemas,
       );
       const entry = run.entries[address];
       if (
@@ -2018,7 +1926,10 @@ async function storedJoinOf(
  * The key checks of a rollup just built, recorded against the table written:
  * its own (a join_one keyed on its grain) and its base's
  * primary key, both over the base's rows on the source's own connection, the
- * rows a build from the author's definition groups; and the primary key of
+ * rows a build from the author's definition groups; the key of each join_one
+ * its grain reads, over the joined source's rows there as they are when the
+ * check runs (a separate query, so a change since the build is read, not the
+ * build's join); and the primary key of
  * each query source that reads a database rollup through a join_many on it.
  *
  * A build that stacked on a stored upstream (`upstreamReuse: "reused"`)
@@ -2067,6 +1978,32 @@ async function checkRollupKeys(
          };
       }
    }
+   for (const check of groupsBaseRows
+      ? rollupGrainJoinKeyChecksOf(compiled, sourceID)
+      : []) {
+      if (check.connectionName !== connectionName) continue;
+      const record = await checkKeyAndWarn(
+         "grain_join",
+         () => DATABASE.checkKey({ connection }, check),
+         {
+            notRun:
+               "A #(rollup) rollup's grain join key check did not run; queries that read nothing through the join are answered live",
+            notUnique:
+               "A source joined by a #(rollup) rollup's grain holds the join's key more than once; queries that read nothing through the join are answered live",
+         },
+         {
+            rollup: persistSource.name,
+            join: check.join,
+            keyColumn: check.keyColumn,
+         },
+      );
+      if (record) {
+         keys[contractKeyName("grain_join", check.join, check.keyColumn)] = {
+            unique: record.unique,
+            level: "grain_join",
+         };
+      }
+   }
    const parents = await checkParentKeys(
       rollupParentKeyChecksOf(compiled, sourceID).filter(
          (check) => groupsBaseRows || check.sourceID !== baseSourceID,
@@ -2096,6 +2033,20 @@ function rollupKeyCheckOf(
          | { keyCheck?: RollupKeyCheck }
          | undefined
    )?.keyCheck;
+}
+
+/** The grain join key checks a run builds for the rollup `sourceID`. */
+function rollupGrainJoinKeyChecksOf(
+   compiled: RunPlan,
+   sourceID: string,
+): GrainJoinKeyCheck[] {
+   return (
+      (
+         compiled.tables[sourceID]?.rollup as
+            | { grainJoinKeyChecks?: GrainJoinKeyCheck[] }
+            | undefined
+      )?.grainJoinKeyChecks ?? []
+   );
 }
 
 /** The query source key checks a run builds for the rollup `sourceID`. */
@@ -2331,15 +2282,14 @@ function baseFreshEnough(
    baseAddress: string,
    baseEntry: ManifestEntry,
 ): boolean {
-   const window = run.freshness?.windowSecondsAt(rollupAddress);
-   if (window === undefined) return true;
-   if (run.builtAddresses.has(baseAddress)) return true;
-   if (baseEntry.dataAsOf === undefined) return false;
-   return (
-      freshnessOf(
-         { dataAsOf: baseEntry.dataAsOf, freshnessWindowSeconds: window },
-         run.freshness!.at,
-      ) === "fresh"
+   const freshness = run.freshness;
+   if (freshness === undefined || run.builtAddresses.has(baseAddress)) {
+      return true;
+   }
+   return !pastDeclaredWindow(
+      baseEntry,
+      { freshnessWindowSeconds: freshness.windowSecondsAt(rollupAddress) },
+      freshness.at,
    );
 }
 
@@ -2469,12 +2419,11 @@ function assertPairLeafKeysOfUpstream(
       try {
          entry =
             run.entries[
-               computeSourceEntityId(
+               plannedAddressOf(
+                  compiled,
+                  rerootedSourceID!,
                   upstream.source,
-                  compiled.connectionDigests,
                   upstream.target,
-                  compiled.tableFolds,
-                  compiled.upstreamSchemas,
                )
             ];
       } catch {
@@ -2514,12 +2463,11 @@ function assertPairLeafKeysOfParent(
       try {
          entry =
             run.entries[
-               computeSourceEntityId(
+               plannedAddressOf(
+                  compiled,
+                  over.sourceID,
                   parent.source,
-                  compiled.connectionDigests,
                   parent.target,
-                  compiled.tableFolds,
-                  compiled.upstreamSchemas,
                )
             ];
       } catch {
@@ -2581,22 +2529,24 @@ async function overStoredBaseSource(
    const { compiled } = run;
    const table = compiled.tables[persistSource.sourceID];
    if (table?.kind !== "rollup" || !table.overStoredBase) return undefined;
-   // The table it reads: its base's, or that of the `#(materialize)` source
-   // its base extends, which its compile re-roots.
+   // The table it reads: its base's, that of the `#(materialize)` source its
+   // base extends, which its compile re-roots, or that of the `#@ persist`
+   // source a base that only inherits it is a chain over (its upstream).
    const baseID =
-      table.overStoredBase.rerootedSourceID ?? table.rollup.baseSourceID;
+      table.overStoredBase.rerootedSourceID ??
+      table.overStoredBase.upstreamSourceIDs?.[0] ??
+      table.rollup.baseSourceID;
    const base = baseID === undefined ? undefined : compiled.tables[baseID];
    if (!base || (base.kind !== "persist" && base.kind !== "materialize")) {
       return undefined;
    }
    let baseAddress: string;
    try {
-      baseAddress = computeSourceEntityId(
+      baseAddress = plannedAddressOf(
+         compiled,
+         baseID!,
          base.source,
-         compiled.connectionDigests,
          base.target,
-         compiled.tableFolds,
-         compiled.upstreamSchemas,
       );
    } catch {
       return undefined;
@@ -2675,7 +2625,11 @@ async function storedRollupBase(
    if (table?.kind !== "rollup" || !table.storedBase) return undefined;
    const destination = gated.instruction.destination;
    if (!destination) return undefined;
-   const base = compiled.tables[table.storedBase.baseSourceID];
+   // An extension that only inherits `#@ persist` reads its owner's table.
+   const base =
+      compiled.tables[
+         table.storedBase.tableSourceID ?? table.storedBase.baseSourceID
+      ];
    // A `#@ persist` base, or a `#(materialize)` base's plain table (a pair
    // table holds a row per pair, never the base's rows).
    if (!base || (base.kind !== "persist" && base.kind !== "materialize")) {
@@ -2683,12 +2637,11 @@ async function storedRollupBase(
    }
    let address: string;
    try {
-      address = computeSourceEntityId(
+      address = plannedAddressOf(
+         compiled,
+         table.storedBase.tableSourceID ?? table.storedBase.baseSourceID,
          base.source,
-         compiled.connectionDigests,
          base.target,
-         compiled.tableFolds,
-         compiled.upstreamSchemas,
       );
    } catch {
       return undefined;
@@ -2758,7 +2711,12 @@ async function storedRollupBase(
    }
    return {
       baseSourceID: table.storedBase.baseSourceID,
-      baseName: base.source.name,
+      // Bound under the base's own name: an inheriting extension's, when it
+      // reads its owner's table.
+      baseName:
+         table.storedBase.tableSourceID !== undefined
+            ? table.rollup.baseSourceName
+            : base.source.name,
       address,
       entry: entry!,
       companion: table.storedBase.companion,
@@ -2870,11 +2828,12 @@ function upstreamTypesOption(
    return upstreamTypes ? { upstreamTypes } : {};
 }
 
-/** A view's or query's proven build in its destination, as a build option. */
+/** A view's, query's or `#@ persist` source's proven build in its destination, as a build option. */
 function storedInDestinationOf(
    table: InstructedRun["compiled"]["tables"][string] | undefined,
 ): { storedInDestination?: StoredInDestination } {
-   return table?.kind === "view" && table.storedInDestination
+   return (table?.kind === "view" || table?.kind === "persist") &&
+      table.storedInDestination
       ? { storedInDestination: table.storedInDestination }
       : {};
 }

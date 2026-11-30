@@ -9,6 +9,7 @@
  */
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { spawn } from "child_process";
 import { createHash } from "crypto";
 import {
    copyFileSync,
@@ -34,14 +35,19 @@ import {
    attachDuckLakeReadOnly,
    attachDuckLakeReadWrite,
 } from "../../../src/service/connection";
-import { createIsolatedBuildSession } from "../../../src/service/materialization/run/materialization_build_session";
+import {
+   createIsolatedBuildSession,
+   inTransaction,
+} from "../../../src/service/materialization/run/materialization_build_session";
 import { canonicalSha } from "../../../src/service/package_revision";
 import {
    CommittedLoadError,
+   FlushOutcomeUnknownError,
    type LoadRefusalError,
    mergeStatements,
    mergeStorageTable,
 } from "../../../src/service/materialization/run/storage_table_load";
+import { startFaultProxy, type FaultProxy } from "./fault_proxy";
 import { SUPERUSER, superuser } from "./superuser";
 
 const DB = `loads_it_${process.pid}`;
@@ -123,24 +129,34 @@ describe.skipIf(!SUPERUSER)("loads", () => {
       ).rows;
    }
 
-   /** A DuckLake session on the catalog database, as a replica's would be. */
-   async function attached(
+   /** A DuckLake session on a catalog database (the suite's by default), with its own disposer. */
+   async function openSession(
       name: string,
       mode: "read" | "write",
       catalog = CATALOG,
-   ): Promise<DuckDBConnection> {
+      connectionString = conninfo,
+   ) {
       const { session, dispose } = createIsolatedBuildSession(name);
       disposers.push(dispose);
       const config = {
          catalog: {
-            postgresConnection: { connectionString: conninfo },
+            postgresConnection: { connectionString },
             metadataSchema: catalog,
          },
       } as Parameters<typeof attachDuckLakeReadOnly>[2];
       await (
          mode === "read" ? attachDuckLakeReadOnly : attachDuckLakeReadWrite
       )(session, catalog, config);
-      return session;
+      return { session, dispose };
+   }
+
+   /** A DuckLake session on the catalog database, as a replica's would be. */
+   async function attached(
+      name: string,
+      mode: "read" | "write",
+      catalog = CATALOG,
+   ): Promise<DuckDBConnection> {
+      return (await openSession(name, mode, catalog)).session;
    }
 
    const load = async (
@@ -232,7 +248,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
       await admin.createCatalog({
          name: CATALOG,
          dataPath,
-         encrypted: false,
+         encrypted: true,
          schemas: ["s"],
       });
       fixtures = new DuckDBConnection(
@@ -267,6 +283,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          const second = await parquet(
             "SELECT * FROM (VALUES (2, 'changed'), (5, 'v5'), (6, 'new')) t(id, v)",
          );
+         expect(await dataFiles("basic")).toBeGreaterThan(0);
          expect(await merge("basic", [second])).toMatchObject({
             rowsInserted: 1,
             rowsReplaced: 1,
@@ -283,6 +300,14 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             { id: 5, v: "v5" },
             { id: 6, v: "new" },
          ]);
+         expect(await merge("basic", [second])).toMatchObject({
+            rowsInserted: 0,
+            rowsReplaced: 0,
+            rowsUnchanged: 3,
+            rowsDeleted: 0,
+            rowCount: 6,
+            cursorMax: null,
+         });
       });
 
       it("keeps the latest row of a key, across objects by their order and within one by its row", async () => {
@@ -745,6 +770,33 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          ]);
       });
 
+      it("replays a merge load's key after a replace load ended the data files its delete files were written against", async () => {
+         const first = await outcome("rp_after_replace", [
+            await rowsObject("a"),
+         ]);
+         expect(first.created).toBe(true);
+         // The merge rewrites one of the three rows, so it writes a delete file against the first load's data file.
+         const b = await rowsObject("b", 1);
+         const merged = await outcome("rp_after_replace", [b], "k");
+         expect(merged).toMatchObject({
+            created: true,
+            load: { rowsReplaced: 1 },
+         });
+         // A replace deletes everything first, which ends those data files and leaves the merge's delete files unread.
+         await outcome("rp_after_replace", [await rowsObject("c")], undefined, {
+            mode: "replace",
+            maxDeletedRows: 100,
+         });
+         const replay = await outcome("rp_after_replace", [b], "k");
+         expect(replay.created).toBe(true);
+         expect(replay.load.id).toBe(merged.load.id);
+         expect(await rowsOf("rp_after_replace")).toEqual([
+            { id: 1, v: "c1" },
+            { id: 2, v: "c2" },
+            { id: 3, v: "c3" },
+         ]);
+      });
+
       it("keeps a record only as long as its snapshot", async () => {
          await admin.createCatalog({
             name: "idem_exp",
@@ -852,6 +904,8 @@ describe.skipIf(!SUPERUSER)("loads", () => {
       });
 
       describe("the reads it makes of the catalog database", () => {
+         /** What each fence the loads below ran answered. */
+         const fenced: { ended: number; stuck: number[] }[] = [];
          /** How many queries `run` makes on the table lock's own connection. */
          async function lockReads(run: () => Promise<unknown>) {
             const lock = spyOn(admin, "withTableLock");
@@ -874,6 +928,12 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                               reads++;
                               return held.pgAfterCommit(query);
                            },
+                           fence: async () => {
+                              reads++;
+                              const answer = await held.fence();
+                              fenced.push(answer);
+                              return answer;
+                           },
                         }),
                   ) as ReturnType<typeof fn>,
             );
@@ -885,20 +945,22 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             }
          }
 
-         it("adds one read to a load that commits and two to a keyed one, one to a keyed no-op or replay, and none to a no-op", async () => {
+         it("adds one read to a load that commits and a keyed no-op, two to a keyed load that commits, three to a replay, and none to a no-op", async () => {
             const a = await rowsObject("a");
             const b = await rowsObject("b");
             await merge("rd_count", [a]);
             const noop = await lockReads(() => outcome("rd_count", [a]));
-            expect(noop).toBe(3);
+            // The load's own reads and the fence's query, which has nothing to end.
+            expect(noop).toBe(4);
             expect(await lockReads(() => outcome("rd_count", [b]))).toBe(
                noop + 1,
             );
             expect(await lockReads(() => outcome("rd_count", [a], "k"))).toBe(
                noop + 2,
             );
+            // A replay also reads the next load's snapshot, to bound the check, and the files its load wrote.
             expect(await lockReads(() => outcome("rd_count", [a], "k"))).toBe(
-               noop + 1,
+               noop + 3,
             );
             expect(await lockReads(() => outcome("rd_count", [a], "j"))).toBe(
                noop + 1,
@@ -906,6 +968,9 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             expect(
                await lockReads(() => refusal(outcome("rd_count", [b], "k"))),
             ).toBe(noop);
+            // On the success path the fence ends nothing.
+            expect(fenced.length).toBeGreaterThan(0);
+            expect(fenced).toEqual(fenced.map(() => ({ ended: 0, stuck: [] })));
          });
 
          it("makes one read for a load's record on a GET, beside the catalog's existence check", async () => {
@@ -2236,6 +2301,874 @@ describe.skipIf(!SUPERUSER)("loads", () => {
       );
    });
 
+   describe("a session that cannot finish its transaction", () => {
+      /** The first rejection of `run`, or undefined when it resolves. */
+      const failure = (run: Promise<unknown>) =>
+         run.then(
+            () => undefined,
+            (e: unknown) => e as Error,
+         );
+
+      /**
+       * Runs the Postgres scenario of the fatal-session fixture in a child
+       * process, which DuckDB aborts when a session is not contained, so a
+       * regression fails this case alone. `whenOpen` runs once the child
+       * reports its transaction open, and the child proceeds after it.
+       */
+      function fixture(
+         scenario: "fatal" | "dead",
+         connectionString: string,
+         table: string,
+         whenOpen?: () => Promise<void>,
+      ) {
+         return new Promise<{
+            status: number | null;
+            signal: NodeJS.Signals | null;
+            stdout: string;
+            stderr: string;
+            result?: Record<string, unknown>;
+         }>((resolve, reject) => {
+            const child = spawn(
+               process.execPath,
+               [
+                  join(
+                     __dirname,
+                     "../../../src/test_helpers/fatal_session_fixture.ts",
+                  ),
+                  "postgres",
+                  scenario,
+                  table,
+               ],
+               {
+                  cwd: join(__dirname, "../../.."),
+                  env: {
+                     ...process.env,
+                     FATAL_FIXTURE_CONNINFO: connectionString,
+                  },
+               },
+            );
+            let stdout = "";
+            let stderr = "";
+            let opened = false;
+            const timer = setTimeout(() => {
+               child.kill("SIGKILL");
+               reject(new Error(`The fixture timed out:\n${stderr}`));
+            }, 120_000);
+            child.stderr.on("data", (chunk) => (stderr += chunk));
+            child.stdout.on("data", (chunk) => {
+               stdout += chunk;
+               if (!whenOpen || opened || !stdout.includes("OPEN\n")) return;
+               opened = true;
+               whenOpen().then(
+                  () => child.stdin.write("go\n"),
+                  (error) => {
+                     child.kill("SIGKILL");
+                     reject(error);
+                  },
+               );
+            });
+            child.on("close", (status, signal) => {
+               clearTimeout(timer);
+               const line = stdout
+                  .split("\n")
+                  .find((l) => l.startsWith("RESULT "));
+               try {
+                  resolve({
+                     status,
+                     signal,
+                     stdout,
+                     stderr,
+                     result: line && JSON.parse(line.slice("RESULT ".length)),
+                  });
+               } catch (error) {
+                  reject(error);
+               }
+            });
+         });
+      }
+
+      /** Terminates every other backend of `database` and waits for each to exit (the signal alone returns before it has); whether each did. */
+      async function killBackends(database: string): Promise<boolean[]> {
+         const rows = await superuser(
+            "SELECT pg_terminate_backend(pid, 5000) AS terminated FROM pg_stat_activity " +
+               `WHERE datname = '${database}' AND pid <> pg_backend_pid()`,
+            database,
+         );
+         return rows.map((row) => row.terminated === true);
+      }
+
+      /** Asserted outside any transaction body, where a failed expectation would pass as the expected error. */
+      function expectKilled(killed: boolean[]) {
+         expect(killed.length).toBeGreaterThan(0);
+         expect(killed.every(Boolean)).toBe(true);
+      }
+
+      /**
+       * A catalog on its own database holding `s.dead` (1, 2, 3), dropped after
+       * `run`: a case that kills the metadata connections cannot share the suite's.
+       */
+      async function withDeadCatalog(
+         suffix: string,
+         run: (catalog: {
+            conninfo: string;
+            database: string;
+            dataPath: string;
+            admin: CatalogAdmin;
+            rowsAfter: () => Promise<Record<string, unknown>[]>;
+         }) => Promise<void>,
+      ) {
+         const database = `loads_dead${suffix}_${process.pid}`;
+         const deadConninfo = `${SUPERUSER} dbname=${database}`;
+         const deadPath = join(root, `dead${suffix}-data`);
+         await superuser(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
+         await superuser(`CREATE DATABASE ${database}`);
+         try {
+            const deadAdmin = new CatalogAdmin({
+               catalogDatabase: deadConninfo,
+            });
+            await deadAdmin.createCatalog({
+               name: CATALOG,
+               dataPath: deadPath,
+               encrypted: true,
+               schemas: ["s"],
+            });
+            await deadAdmin.loadTable(CATALOG, "s", "dead", {
+               mode: "merge",
+               key: ["id"],
+               objects: [
+                  await parquet(
+                     "SELECT i AS id, 'v' || i AS v FROM range(1, 4) t(i)",
+                     deadPath,
+                  ),
+               ],
+            });
+            await run({
+               conninfo: deadConninfo,
+               database,
+               dataPath: deadPath,
+               admin: deadAdmin,
+               rowsAfter: async () =>
+                  sql(
+                     (
+                        await openSession(
+                           `loads_dead${suffix}_read`,
+                           "read",
+                           CATALOG,
+                           deadConninfo,
+                        )
+                     ).session,
+                     `SELECT id::INTEGER AS id FROM ${CATALOG}.s.dead ORDER BY id`,
+                  ),
+            });
+         } finally {
+            await superuser(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
+         }
+      }
+
+      it("fails on a fatal DuckDB error, rolls back through Postgres, and leaves the table to the next merge", async () => {
+         const first = await parquet(
+            "SELECT i AS id, 'v' || i AS v FROM range(1, 4) t(i)",
+         );
+         await merge("fatal", [first]);
+         expect(await dataFiles("fatal")).toBeGreaterThan(0);
+         const run = await fixture("fatal", conninfo, `${CATALOG}.s.fatal`);
+         // Exit 134 is the abort of DuckDB 1.5's destructor, which the session contains.
+         expect({ status: run.status, stderr: run.stderr }).toMatchObject({
+            status: 0,
+         });
+         expect(
+            run.result?.transaction,
+            "The second read no longer fails: DuckDB fixed duckdb#24311 (v2.0.0), so this case needs another fatal trigger",
+         ).toContain("INTERNAL Error");
+         expect(await rowsOf("fatal")).toEqual([
+            { id: 1, v: "v1" },
+            { id: 2, v: "v2" },
+            { id: 3, v: "v3" },
+         ]);
+         const second = await parquet(
+            "SELECT * FROM (VALUES (3, 'changed'), (4, 'v4')) t(id, v)",
+         );
+         expect(await merge("fatal", [second])).toMatchObject({
+            rowsInserted: 1,
+            rowsReplaced: 1,
+            rowCount: 4,
+         });
+      });
+
+      it("fails when the catalog's metadata connection dies mid-transaction, and the catalog serves the next operation", async () => {
+         await withDeadCatalog("", async (dead) => {
+            const { session, dispose } = await openSession(
+               "loads_dead",
+               "write",
+               CATALOG,
+               dead.conninfo,
+            );
+            const table = `${CATALOG}.s.dead`;
+            let killed: boolean[] = [];
+            const error = await failure(
+               inTransaction(session, table, async () => {
+                  await session.runSQL(`INSERT INTO ${table} VALUES (99, 'x')`);
+                  killed = await killBackends(dead.database);
+                  await session.runSQL(
+                     `INSERT INTO ${table} VALUES (100, 'y')`,
+                  );
+               }),
+            );
+            expectKilled(killed);
+            expect(error).toBeInstanceOf(Error);
+            await dispose();
+            expect(await dead.rowsAfter()).toEqual([
+               { id: 1 },
+               { id: 2 },
+               { id: 3 },
+            ]);
+            const next = await dead.admin.loadTable(CATALOG, "s", "dead", {
+               mode: "merge",
+               key: ["id"],
+               objects: [
+                  await parquet(
+                     "SELECT * FROM (VALUES (4, 'v4')) t(id, v)",
+                     dead.dataPath,
+                  ),
+               ],
+            });
+            expect(next.load).toMatchObject({ rowsInserted: 1 });
+         });
+      });
+
+      it("disposes a session whose transaction is still open when its metadata connection is dead, without aborting the process", async () => {
+         await withDeadCatalog("_open", async (dead) => {
+            const run = await fixture(
+               "dead",
+               dead.conninfo,
+               `${CATALOG}.s.dead`,
+               async () => expectKilled(await killBackends(dead.database)),
+            );
+            // Exit 134 is DuckLake's destructor rollback throwing past the disconnect.
+            expect({
+               status: run.status,
+               signal: run.signal,
+               stderr: run.stderr,
+            }).toMatchObject({ status: 0 });
+            expect(run.result).toEqual({ disposed: true });
+            expect(await dead.rowsAfter()).toEqual([
+               { id: 1 },
+               { id: 2 },
+               { id: 3 },
+            ]);
+            const next = await dead.admin.loadTable(CATALOG, "s", "dead", {
+               mode: "merge",
+               key: ["id"],
+               objects: [
+                  await parquet(
+                     "SELECT * FROM (VALUES (4, 'v4')) t(id, v)",
+                     dead.dataPath,
+                  ),
+               ],
+            });
+            expect(next.load).toMatchObject({ rowsInserted: 1 });
+         });
+      });
+
+      /**
+       * A DuckLake commit whose reply is lost (DuckLake issue 1985) deletes the
+       * files it wrote though Postgres committed. Each case breaks a commit
+       * through a proxy in front of the catalog database, and asserts what the
+       * table reads and how many snapshots the load added.
+       */
+      describe("a COMMIT whose reply is lost", () => {
+         const pgHost = /host=(\S+)/.exec(SUPERUSER!)?.[1] ?? "127.0.0.1";
+         const pgPort = Number(/port=(\d+)/.exec(SUPERUSER!)?.[1] ?? 5432);
+         let proxy: FaultProxy;
+         /** The admin whose catalog connections, its lock's too, go through the proxy. */
+         let proxied: CatalogAdmin;
+         let proxiedConninfo: string;
+         const BASE = [
+            { id: 1, v: "a" },
+            { id: 2, v: "b" },
+            { id: 3, v: "c" },
+         ];
+         const ALL = [...BASE, { id: 4, v: "d" }, { id: 5, v: "e" }];
+
+         beforeAll(async () => {
+            proxy = await startFaultProxy({ host: pgHost, port: pgPort });
+            proxiedConninfo = conninfo.replace(
+               /port=\d+/,
+               `port=${proxy.port}`,
+            );
+            proxied = new CatalogAdmin({ catalogDatabase: proxiedConninfo });
+         });
+         afterAll(async () => {
+            await proxy.close();
+         });
+
+         const sleep = (ms: number) =>
+            new Promise((resolve) => setTimeout(resolve, ms));
+
+         /** Waits for `ready`; the case's own synchronization with a backend. */
+         async function until(
+            what: string,
+            ready: () => boolean | Promise<boolean>,
+         ) {
+            const deadline = Date.now() + 30_000;
+            while (!(await ready())) {
+               if (Date.now() > deadline) throw new Error(`Timed out: ${what}`);
+               await sleep(50);
+            }
+         }
+
+         const body = (objects: string[], extra = {}) => ({
+            mode: "merge",
+            key: ["id"],
+            objects,
+            ...extra,
+         });
+
+         /** The table holding BASE, and the snapshot it stood at. */
+         async function seeded(
+            table: string,
+            catalog = CATALOG,
+            base?: string,
+         ) {
+            const object = await parquet(
+               "SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'c')) t(id, v)",
+               base,
+            );
+            await admin.loadTable(catalog, "s", table, body([object]));
+            return Number(
+               (
+                  await superuser(
+                     `select max(snapshot_id)::int as m from ${catalog}.ducklake_snapshot`,
+                     DB,
+                  )
+               )[0].m,
+            );
+         }
+
+         /** What each snapshot after `above` changed, as kinds: one entry per snapshot. */
+         async function changesSince(
+            above: number,
+            catalog = CATALOG,
+            database = DB,
+         ) {
+            return (
+               await superuser(
+                  `select changes_made from ${catalog}.ducklake_snapshot_changes where snapshot_id > ${above} order by snapshot_id`,
+                  database,
+               )
+            ).map((row) => String(row.changes_made).replace(/:\d+/g, ""));
+         }
+
+         /** A commit that takes `ms` once it reaches the catalog database, which holds a load's backend in doubt. */
+         async function slowCommits(ms: number, database = DB) {
+            await superuser(
+               `CREATE OR REPLACE FUNCTION public.lost_commit_sleep() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(${ms / 1000}); RETURN NULL; END $$; ` +
+                  `DROP TRIGGER IF EXISTS lost_commit_sleep ON ${CATALOG}.ducklake_snapshot; ` +
+                  `CREATE CONSTRAINT TRIGGER lost_commit_sleep AFTER INSERT ON ${CATALOG}.ducklake_snapshot DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.lost_commit_sleep()`,
+               database,
+            );
+            return () =>
+               superuser(
+                  `DROP TRIGGER IF EXISTS lost_commit_sleep ON ${CATALOG}.ducklake_snapshot`,
+                  database,
+               );
+         }
+
+         /** The load backends of `database` in a COMMIT, and the lock backends. */
+         const committing = async (database = DB) =>
+            (
+               await superuser(
+                  "SELECT application_name AS app FROM pg_stat_activity WHERE application_name LIKE 'publisher-load:%' " +
+                     `AND datname = '${database}' AND state = 'active' AND query ILIKE 'commit%'`,
+                  database,
+               )
+            ).map((row) => String(row.app));
+         // `connectPgClient` names every client as a lock's, this helper's own among them.
+         const lockHolders = async (database = DB) =>
+            (
+               await superuser(
+                  "SELECT pid FROM pg_stat_activity WHERE application_name = 'publisher-load-lock' AND pid <> pg_backend_pid() " +
+                     `AND datname = '${database}'`,
+                  database,
+               )
+            ).length;
+
+         /** One load of `table` in a child process, which a case can kill mid-COMMIT; this process runs one load at a time. */
+         function loadInChild(
+            connection: string,
+            table: string,
+            request: unknown,
+            key?: string,
+         ) {
+            const child = spawn(
+               process.execPath,
+               [join(__dirname, "../../../src/test_helpers/load_fixture.ts")],
+               {
+                  cwd: join(__dirname, "../../.."),
+                  env: {
+                     ...process.env,
+                     LOAD_FIXTURE_CONNINFO: connection,
+                     LOAD_FIXTURE_REQUEST: JSON.stringify({
+                        catalog: CATALOG,
+                        schema: "s",
+                        table,
+                        body: request,
+                        key,
+                     }),
+                  },
+               },
+            );
+            let stdout = "";
+            child.stdout.on("data", (chunk) => (stdout += chunk));
+            const closed = new Promise<{
+               signal: NodeJS.Signals | null;
+               stdout: string;
+            }>((resolve) =>
+               child.on("close", (_status, signal) =>
+                  resolve({ signal, stdout }),
+               ),
+            );
+            return { closed, kill: () => child.kill("SIGKILL") };
+         }
+
+         const lost = (error: unknown) => {
+            expect(error).toBeInstanceOf(CatalogAdminError);
+            const lostFiles = error as CatalogAdminError;
+            expect([lostFiles.status, lostFiles.reason]).toEqual([
+               424,
+               "LOAD_FILES_LOST",
+            ]);
+            return lostFiles;
+         };
+
+         it("a: answers LOAD_FILES_LOST for a commit whose reply was lost, answers it again to a keyed retry and to any load of the table, and a rebuild repairs it", async () => {
+            const table = "lc_a";
+            const above = await seeded(table);
+            const more = await parquet(
+               "SELECT * FROM (VALUES (4, 'd'), (5, 'e')) t(id, v)",
+            );
+            proxy.arm({ action: "lose-reply" });
+            const first = lost(
+               await failure(
+                  proxied.loadTable(CATALOG, "s", table, body([more]), "K1"),
+               ),
+            );
+            // The commit landed, in the one snapshot after the baseline, and its files are gone.
+            expect(await changesSince(above)).toEqual(["inserted_into_table"]);
+            expect(first.detail).toEqual({
+               id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+               snapshotId: await snapshotId(),
+            });
+            expect(
+               (
+                  await admin.getLoad(
+                     CATALOG,
+                     "s",
+                     table,
+                     String(first.detail!.id),
+                  )
+               ).snapshotId,
+            ).toBe(Number(first.detail!.snapshotId));
+            await expect(rowsOf(table)).rejects.toThrow(
+               /No such file or directory/,
+            );
+            const retry = lost(
+               await failure(
+                  admin.loadTable(CATALOG, "s", table, body([more]), "K1"),
+               ),
+            );
+            expect(retry.detail).toEqual(first.detail);
+            const unkeyed = lost(
+               await failure(
+                  admin.loadTable(CATALOG, "s", table, body([more])),
+               ),
+            );
+            expect(unkeyed.detail).toBeUndefined();
+            expect(await changesSince(above)).toEqual(["inserted_into_table"]);
+            // The rebuild: DELETE, then load it again from its sources, under a new key.
+            await admin.deleteTable(CATALOG, "s", table);
+            const base = await parquet(
+               "SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'c')) t(id, v)",
+            );
+            const rebuilt = await admin.loadTable(
+               CATALOG,
+               "s",
+               table,
+               body([base, more]),
+               "K2",
+            );
+            expect(rebuilt).toMatchObject({
+               created: true,
+               load: { rowsInserted: 5 },
+            });
+            expect(await rowsOf(table)).toEqual(ALL);
+         }, 60_000);
+
+         it("b: answers a plain 500 for a COMMIT that never arrived, and leaves the table as it was", async () => {
+            const table = "lc_b";
+            const above = await seeded(table);
+            const more = await parquet(
+               "SELECT * FROM (VALUES (4, 'd'), (5, 'e')) t(id, v)",
+            );
+            proxy.arm({ action: "drop-before" });
+            const error = await failure(
+               proxied.loadTable(CATALOG, "s", table, body([more])),
+            );
+            expect(error).toBeInstanceOf(Error);
+            expect(error).not.toBeInstanceOf(CatalogAdminError);
+            expect(await changesSince(above)).toEqual([]);
+            expect(await rowsOf(table)).toEqual(BASE);
+         }, 60_000);
+
+         it("c: answers a definitive 500 for a COMMIT held back from the catalog database, which never commits after it", async () => {
+            const table = "lc_c";
+            const above = await seeded(table);
+            const more = await parquet(
+               "SELECT * FROM (VALUES (4, 'd'), (5, 'e')) t(id, v)",
+            );
+            proxy.arm({ action: "drop-after-forward", forwardDelayMs: 1500 });
+            const error = await failure(
+               proxied.loadTable(CATALOG, "s", table, body([more])),
+            );
+            expect(error).not.toBeInstanceOf(CatalogAdminError);
+            // Past the hold: the held COMMIT would have landed by now had its backend lived.
+            await sleep(2500);
+            expect(await changesSince(above)).toEqual([]);
+            expect(await rowsOf(table)).toEqual(BASE);
+         }, 60_000);
+
+         for (const key of [undefined, "dc"]) {
+            it(`double commit: one commit, never two, for ${key ? "a keyed" : "an unkeyed"} retry that runs while the first load's COMMIT is still held back`, async () => {
+               const table = `lc_dc_${key ?? "unkeyed"}`;
+               const above = await seeded(table);
+               const more = await parquet(
+                  "SELECT * FROM (VALUES (4, 'd'), (5, 'e')) t(id, v)",
+               );
+               const HOLD_MS = 4000;
+               proxy.log.length = 0;
+               // The first load runs in a child, whose lock the fault drops, so only the retry's acquire fence can end the backend whose COMMIT is held.
+               proxy.arm({
+                  action: "drop-after-forward",
+                  forwardDelayMs: HOLD_MS,
+                  dropAllConnections: true,
+               });
+               const first = loadInChild(
+                  proxiedConninfo,
+                  table,
+                  body([more]),
+                  key,
+               );
+               await until("the fault", () =>
+                  proxy.log.some((l) => l.entry.includes("FIRED")),
+               );
+               const firedAt = proxy.log.find((l) =>
+                  l.entry.includes("FIRED"),
+               )!.at;
+               await until("the first load's lock to go", async () => {
+                  return (await lockHolders()) === 0;
+               });
+               // The retry's own fence ending the first load's backend is what keeps its held COMMIT from landing.
+               const endedAt: number[] = [];
+               const logWarn = logger.warn.bind(logger);
+               const warn = spyOn(logger, "warn");
+               warn.mockImplementation(((message: string, meta?: unknown) => {
+                  if (
+                     message === "Ended an earlier load's catalog connection" &&
+                     (meta as { ended: number }).ended >= 1
+                  ) {
+                     endedAt.push(Date.now());
+                  }
+                  return logWarn(message, meta);
+               }) as never);
+               let retry;
+               try {
+                  retry = await admin.loadTable(
+                     CATALOG,
+                     "s",
+                     table,
+                     body([more]),
+                     key,
+                  );
+               } finally {
+                  warn.mockRestore();
+               }
+               expect(retry).toMatchObject({
+                  created: true,
+                  load: { rowsInserted: 2 },
+               });
+               // Ended before the held COMMIT could reach Postgres.
+               expect(endedAt).toHaveLength(1);
+               expect(endedAt[0]).toBeLessThan(firedAt + HOLD_MS);
+               const { stdout } = await first.closed;
+               expect(stdout).toMatch(/^FAILED /m);
+               await sleep(Math.max(0, firedAt + HOLD_MS + 1500 - Date.now()));
+               expect(await rowsOf(table)).toEqual(ALL);
+               expect(await changesSince(above)).toEqual([
+                  "inserted_into_table",
+               ]);
+            }, 60_000);
+         }
+
+         it("process death mid-COMMIT, then a retry: one commit, the exact rows", async () => {
+            const table = "lc_death";
+            const above = await seeded(table);
+            const more = await parquet(
+               "SELECT * FROM (VALUES (4, 'd'), (5, 'e')) t(id, v)",
+            );
+            const restore = await slowCommits(4000);
+            try {
+               const writer = loadInChild(conninfo, table, body([more]));
+               await until("the writer's COMMIT", async () => {
+                  return (await committing()).length > 0;
+               });
+               writer.kill();
+               expect((await writer.closed).signal).toBe("SIGKILL");
+               await until("the writer's lock to go", async () => {
+                  return (await lockHolders()) === 0;
+               });
+               const retry = await admin.loadTable(
+                  CATALOG,
+                  "s",
+                  table,
+                  body([more]),
+               );
+               expect(retry).toMatchObject({
+                  created: true,
+                  load: { rowsInserted: 2 },
+               });
+               // Past the COMMIT the dead writer had in flight.
+               await sleep(4500);
+               expect(await rowsOf(table)).toEqual(ALL);
+               expect(await changesSince(above)).toEqual([
+                  "inserted_into_table",
+               ]);
+            } finally {
+               await restore();
+            }
+         }, 60_000);
+
+         it("d2: answers a 500 when every connection dropped mid-COMMIT, then answers its keyed retry definitively, with one commit", async () => {
+            const table = "lc_d2";
+            const above = await seeded(table);
+            const more = await parquet(
+               "SELECT * FROM (VALUES (4, 'd'), (5, 'e')) t(id, v)",
+            );
+            const restore = await slowCommits(4000);
+            try {
+               proxy.log.length = 0;
+               proxy.arm({ action: "lose-reply", dropAllConnections: true });
+               const first = loadInChild(
+                  proxiedConninfo,
+                  table,
+                  body([more]),
+                  "K",
+               );
+               await until("the fault", () =>
+                  proxy.log.some((l) => l.entry.includes("FIRED")),
+               );
+               await until("the dropped lock to go", async () => {
+                  return (await lockHolders()) === 0;
+               });
+               const retry = await admin.loadTable(
+                  CATALOG,
+                  "s",
+                  table,
+                  body([more]),
+                  "K",
+               );
+               expect(retry).toMatchObject({
+                  created: true,
+                  load: { rowsInserted: 2 },
+               });
+               const { stdout } = await first.closed;
+               expect(stdout).toMatch(/^FAILED /m);
+               expect(stdout).not.toContain("LOAD_FILES_LOST");
+               await sleep(4500);
+               expect(await rowsOf(table)).toEqual(ALL);
+               expect(await changesSince(above)).toEqual([
+                  "inserted_into_table",
+               ]);
+            } finally {
+               await restore();
+            }
+         }, 60_000);
+
+         it("answers LOAD_FILES_LOST for a second delete on one data file whose reply was lost", async () => {
+            const table = "lc_del";
+            await seeded(table);
+            const kept = await parquet(
+               "SELECT * FROM (VALUES (1, 'a'), (2, 'b')) t(id, v)",
+            );
+            const replace = (objects: string[]) =>
+               body(objects, { mode: "replace", maxDeletedRows: 1 });
+            // The first delete commits; the second rewrites its delete file, which keeps the first one's begin_snapshot.
+            await admin.loadTable(CATALOG, "s", table, replace([kept]));
+            expect(await rowsOf(table)).toEqual(BASE.slice(0, 2));
+            const above = await snapshotId();
+            const last = await parquet(
+               "SELECT * FROM (VALUES (1, 'a')) t(id, v)",
+            );
+            proxy.arm({ action: "lose-reply" });
+            lost(
+               await failure(
+                  proxied.loadTable(CATALOG, "s", table, replace([last])),
+               ),
+            );
+            expect(await changesSince(above)).toEqual(["deleted_from_table"]);
+            await expect(rowsOf(table)).rejects.toThrow(
+               /No such file or directory/,
+            );
+         }, 60_000);
+
+         it("g: answers LOAD_FILES_LOST when an inlining catalog's flush lost its reply", async () => {
+            const inlining = join(root, "lc_inl");
+            await admin.createCatalog({
+               name: "lc_inl",
+               dataPath: inlining,
+               encrypted: false,
+               dataInliningRowLimit: 100,
+               schemas: ["s"],
+            });
+            const above = await seeded("g", "lc_inl", inlining);
+            const more = await parquet(
+               "SELECT * FROM (VALUES (4, 'd'), (5, 'e')) t(id, v)",
+               inlining,
+            );
+            // The load's own commit goes through; the flush's is the second.
+            proxy.arm({ action: "lose-reply", skip: 1 });
+            const error = lost(
+               await failure(
+                  proxied.loadTable("lc_inl", "s", "g", body([more])),
+               ),
+            );
+            expect(error.detail).toEqual({
+               id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+               snapshotId: expect.any(Number),
+            });
+            expect(await changesSince(above, "lc_inl")).toEqual([
+               "inlined_insert",
+               "inline_flush",
+            ]);
+            const session = await attached("loads_lc_inl", "read", "lc_inl");
+            await expect(
+               sql(
+                  session,
+                  "SELECT id::INTEGER AS id, v FROM lc_inl.s.g ORDER BY id",
+               ),
+            ).rejects.toThrow(/No such file or directory/);
+         }, 60_000);
+
+         it("a flush that failed with its files present stays a 500, and the keyed retry flushes the rows it left inlined", async () => {
+            const inlining = join(root, "lc_flush");
+            await admin.createCatalog({
+               name: "lc_flush",
+               dataPath: inlining,
+               encrypted: false,
+               dataInliningRowLimit: 100,
+               schemas: ["s"],
+            });
+            const above = await seeded("f", "lc_flush", inlining);
+            const more = await parquet(
+               "SELECT * FROM (VALUES (4, 'd'), (5, 'e')) t(id, v)",
+               inlining,
+            );
+            const original = DuckDBConnection.prototype.runSQL;
+            const spy = spyOn(
+               DuckDBConnection.prototype,
+               "runSQL",
+            ).mockImplementation(function (
+               this: DuckDBConnection,
+               ...args: Parameters<typeof original>
+            ) {
+               return args[0].startsWith("CALL ducklake_flush_inlined_data")
+                  ? Promise.reject(new Error("IO Error: flush failed"))
+                  : original.apply(this, args);
+            });
+            const first = await failure(
+               admin.loadTable("lc_flush", "s", "f", body([more]), "K"),
+            );
+            spy.mockRestore();
+            expect(first).toBeInstanceOf(CommittedLoadError);
+            expect(first).not.toBeInstanceOf(CatalogAdminError);
+            expect(first!.message).toContain("flush failed");
+            expect(await changesSince(above, "lc_flush")).toEqual([
+               "inlined_insert",
+            ]);
+            expect(await inlinedRows("lc_flush", "f")).toBe(2);
+            const retry = await admin.loadTable(
+               "lc_flush",
+               "s",
+               "f",
+               body([more]),
+               "K",
+            );
+            expect(retry.created).toBe(true);
+            expect(await inlinedRows("lc_flush", "f")).toBe(0);
+            const session = await attached(
+               "loads_lc_flush",
+               "read",
+               "lc_flush",
+            );
+            expect(
+               await sql(
+                  session,
+                  "SELECT id::INTEGER AS id, v FROM lc_flush.s.f ORDER BY id",
+               ),
+            ).toEqual(ALL);
+         }, 60_000);
+
+         it("two databases with same-named catalogs: a fence in one leaves the other's load running", async () => {
+            await withDeadCatalog("_fence", async (other) => {
+               const tag = await admin.withTableLock(
+                  CATALOG,
+                  "s",
+                  "dead",
+                  async (lock) => lock.tag,
+               );
+               const restore = await slowCommits(3000, other.database);
+               try {
+                  const running = loadInChild(
+                     other.conninfo,
+                     "dead",
+                     body([
+                        await parquet(
+                           "SELECT * FROM (VALUES (4, 'v4')) t(id, v)",
+                           other.dataPath,
+                        ),
+                     ]),
+                  );
+                  await until("the other database's COMMIT", async () => {
+                     return (await committing(other.database)).includes(tag);
+                  });
+                  // The same table name in this database fences the same tag.
+                  const here = await admin.loadTable(
+                     CATALOG,
+                     "s",
+                     "dead",
+                     body([
+                        await parquet(
+                           "SELECT * FROM (VALUES (1, 'a')) t(id, v)",
+                        ),
+                     ]),
+                  );
+                  expect(here.created).toBe(true);
+                  const { stdout } = await running.closed;
+                  expect(stdout).toMatch(/^DONE .*"rowsInserted":1/m);
+               } finally {
+                  await restore();
+               }
+               expect(await other.rowsAfter()).toEqual([
+                  { id: 1 },
+                  { id: 2 },
+                  { id: 3 },
+                  { id: 4 },
+               ]);
+               expect(await rowsOf("dead")).toEqual([{ id: 1, v: "a" }]);
+            });
+         }, 60_000);
+      });
+   });
+
    describe("the compare passes", () => {
       const destination = {
          name: CATALOG,
@@ -2842,6 +3775,36 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          expect(error).not.toBeInstanceOf(CatalogAdminError);
          expect(error.message).toContain("flush failed");
          expect(await snapshotId()).toBe(snapshot);
+      });
+
+      it("carries the snapshot a load that changed nothing read, as the floor of the check of its flush", async () => {
+         const object = await parquet("SELECT 1 AS id, 'a' AS v");
+         await merge("noop_floor", [object]);
+         const original = DuckDBConnection.prototype.runSQL;
+         const spy = spyOn(
+            DuckDBConnection.prototype,
+            "runSQL",
+         ).mockImplementation(function (
+            this: DuckDBConnection,
+            ...args: Parameters<typeof original>
+         ) {
+            return args[0].startsWith("CALL ducklake_flush_inlined_data")
+               ? Promise.reject(new Error("IO Error: flush failed"))
+               : original.apply(this, args);
+         });
+         const read = await snapshotId();
+         const error = await direct("noop_floor", {
+            mode: "merge",
+            key: ["id"],
+            objects: [object],
+         }).then(
+            () => undefined,
+            (e) => e,
+         );
+         spy.mockRestore();
+         expect(error).toBeInstanceOf(FlushOutcomeUnknownError);
+         expect(error.outcome.committedAfter).toBeUndefined();
+         expect(error.fromSnapshot).toBe(read);
       });
 
       it("answers an out-of-memory in the flush after a load that changed nothing as a 500, not a 422 whose advice is for the load", async () => {

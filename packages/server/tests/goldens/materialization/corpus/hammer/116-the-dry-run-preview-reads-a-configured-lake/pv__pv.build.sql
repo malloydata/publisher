@@ -15,3 +15,23 @@ SELECT
 FROM public.pv_orders as base
 GROUP BY 1,2
 ORDER BY 1 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/pv/pv.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.pv_orders')
+
+                                       
+source: daily is orders -> {
+  group_by: order_date, region
+  aggregate: total is amount.sum()
+} extend {
+  view: totals is { aggregate: t is total.sum() }
+  view: by_region is { group_by: region; aggregate: t is total.sum() }
+}
+
+#@ persist name="pv_daily" storage=lake
+source: daily__persist is daily

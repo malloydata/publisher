@@ -38,6 +38,7 @@ import type {
 } from "../domain/types";
 import {
    compatible,
+   dialectReadsCollations,
    parseContract,
    spelledType,
 } from "../domain/column_contract";
@@ -49,7 +50,6 @@ import {
    type CatalogTable,
    collationCatalogBatches,
    nativeTypeCatalogBatches,
-   readsCollations,
 } from "./warehouse_sql";
 
 /**
@@ -118,7 +118,7 @@ export function withCollations(
       const own = collations.get(t.key);
       if (own) {
          out.set(t.key, { ...read, collations: own });
-      } else if (read.dialect && readsCollations(read.dialect)) {
+      } else if (dialectReadsCollations(read.dialect) === true) {
          out.set(t.key, {
             unread: "catalog_query_failed",
             detail: "its column collations did not read",
@@ -128,6 +128,41 @@ export function withCollations(
       }
    }
    return out;
+}
+
+/**
+ * One table's columns, or why they did not read, and its collations, as the
+ * bind reads them over `connection`, the engine that holds it: the read a
+ * build's column contract captures from (`column_contract_capture.ts`) and
+ * the connection resource's column metadata answers from
+ * (`table_metadata_read.ts`), so the two cannot disagree. `collations` is
+ * absent when they did not read, or the engine's are not read. Never throws.
+ */
+export async function readOneTable(
+   connection: ReadConnection,
+   tableName: string,
+   /** See {@link readTableColumns}'s `asDescribed`. */
+   asDescribed = false,
+): Promise<{
+   columns: ObservedColumns;
+   collations: TableCollations | undefined;
+}> {
+   const one = [{ key: "t", connectionName: "c", tableName }];
+   const open = async () => connection;
+   // One after the other: one connection runs one statement at a time.
+   const columns = await readTableColumns({
+      tables: one,
+      connection: open,
+      ...(asDescribed ? { asDescribed } : {}),
+   });
+   const collations = await readTableCollations({
+      tables: one,
+      connection: open,
+   });
+   return {
+      columns: columns.get("t") ?? { unread: "not_read" },
+      collations: collations.get("t"),
+   };
 }
 
 /**

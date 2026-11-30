@@ -70,8 +70,11 @@ function inheritedEnv(): NodeJS.ProcessEnv {
    for (const key of Object.keys(env)) {
       if (
          key === "INITIALIZE_STORAGE" ||
+         key === "PUBLISHER_INITIALIZE_STORAGE" ||
+         key === "PUBLISHER_CONFIG" ||
          key === "PUBLISHER_CONFIG_PATH" ||
-         key.startsWith("SHUTDOWN_")
+         key.startsWith("SHUTDOWN_") ||
+         key.startsWith("PUBLISHER_SHUTDOWN_")
       ) {
          delete env[key];
       }
@@ -104,13 +107,12 @@ class Server {
          cwd: SERVER_DIR,
          env: {
             ...inheritedEnv(),
-            SERVER_ROOT: this.serverRoot,
+            PUBLISHER_ROOT: this.serverRoot,
             PUBLISHER_HOST: "127.0.0.1",
             PUBLISHER_PORT: String(port),
-            MCP_PORT: String(mcpPort),
-            PUBLISHER_PACKAGE_VERSIONING: "on",
+            PUBLISHER_MCP_PORT: String(mcpPort),
             PUBLISHER_VERSION_PROMOTION: "on-publish",
-            PUBLISHER_NO_MCP_CONFIG: "1",
+            PUBLISHER_MCP_CONFIG_FILE_ENABLED: "false",
          },
          stdio: ["ignore", "pipe", "pipe"],
       });

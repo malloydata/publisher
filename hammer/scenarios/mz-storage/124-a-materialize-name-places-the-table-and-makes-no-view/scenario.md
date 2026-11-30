@@ -34,11 +34,6 @@ Proves, against a real DuckLake destination:
   `nvt_daily` a table, untouched, with no view anywhere in the destination;
 - a self-instructed run after the host's build is refused.
 
-## Publisher
-
-- PERSIST_STORAGE_MODE: on
-- PUBLISHER_MATERIALIZE: true
-
 ## Data orders_pg.nvt_orders
 
 | order_id:int | order_date:date | amount:num |

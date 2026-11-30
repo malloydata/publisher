@@ -4,7 +4,7 @@
 /**
  * A `#(materialize)` extension of a pair-table parent (an inlined join_many,
  * a path of two, or two inlined paths as blocks) is built over the parent's
- * table read back one row per parent (its join put back, plan/pair_reroot.ts),
+ * table read back one row per parent (its join put back, text/pair_reroot.ts),
  * never by recomputing the parent from raw.
  *
  *  - The drop-raw proof: the parent is built alone, every raw table is then
@@ -272,8 +272,6 @@ class Fixture {
    async open(): Promise<void> {
       this.restore = installSettings({
          env: {
-            PUBLISHER_MATERIALIZE: "true",
-            PERSIST_STORAGE_MODE: "off",
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
          },
       }).restore;
@@ -487,7 +485,7 @@ for (const tier of tiers) {
          first = await f.build({});
          // The bind every run's commit, a manifest bind and a restart take.
          await f.pkg.reloadAllModels(
-            f.pkg.materialization().boundDatabaseEntries() ?? {},
+            f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
          replanned = await compilePackageBuildPlan(f.pkg);
          second = await f.build({});
@@ -555,7 +553,7 @@ for (const tier of tiers) {
          await f.open();
          await f.build({});
          await f.pkg.reloadAllModels(
-            f.pkg.materialization().boundDatabaseEntries() ?? {},
+            f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
          // The parent's raw rows fixed out of band, its definition unchanged:
          // its bound contract still records the failed check.

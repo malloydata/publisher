@@ -14,7 +14,6 @@
 
 import type { PackageAnnotationFinding } from "../annotation_reader";
 import { components } from "../../api";
-import { getPersistCollisionEnforce } from "../../config";
 import { errorCodeOf } from "../../error_code";
 import { BuildPlanRefreshingError } from "../../errors";
 import { logger } from "../../logger";
@@ -34,11 +33,14 @@ import type {
    RefusedRollup,
    SourceEligibility,
 } from "./domain/package_plan";
+import { computeLoadPlan } from "./plan/build_plan_compile";
 import {
-   computeLoadPlan,
    recordEligibilityRefusals,
-   reportDigestSkipped,
-} from "./plan/build_plan_compile";
+   recordOmissions,
+   reportPlanDiagnostics,
+} from "./run/run_telemetry";
+import { observeUnreturnedPlanFindings } from "../../package_load/unreturned_plan_findings";
+import type { PlanDiagnostic } from "./domain/plan_diagnostic";
 import {
    incrementalPolicySourcesOf,
    loadGateText,
@@ -47,7 +49,15 @@ import type { IncrementalPolicySource } from "./plan/incremental_policy";
 import type { MaterializePlan } from "./domain/table_plans";
 import type { IncrementalDeclaration } from "./domain/incremental";
 import type { BuildPlan } from "./domain/types";
+import type { TargetContainer } from "./domain/target_containers";
 import type { UpstreamSchemaReadings } from "./domain/upstream_schemas";
+
+// A worker load that failed or timed out never returns its plan; the
+// findings it sent as it collected them are logged here, as a returned
+// plan's are.
+observeUnreturnedPlanFindings((diagnostics, packageName) =>
+   reportPlanDiagnostics(diagnostics, packageName),
+);
 
 type ApiPackage = components["schemas"]["Package"];
 
@@ -57,7 +67,7 @@ type ApiPackage = components["schemas"]["Package"];
  * enough for an ordinary package's recompile, short enough that a caller's
  * own timeout never fires first.
  */
-const BUILD_PLAN_REFRESH_WAIT_MS = 10_000;
+export const BUILD_PLAN_REFRESH_WAIT_MS = 10_000;
 
 /** What a {@link PlanLifecycle} reads of the package that holds it. */
 interface PlanLifecycleOwner {
@@ -98,8 +108,16 @@ interface PlanRecord {
    upstreamSchemas: UpstreamSchemaReadings;
    /** Addresses not served while this record serves (see withdraw). */
    withdrawn: ReadonlySet<string>;
+   /**
+    * The addresses in `withdrawn` taken out because a read of an upstream
+    * they are built from failed, so whether it changed is not known (see
+    * withdraw).
+    */
+   withdrawnUnread: ReadonlySet<string>;
    /** See PackagePlan.stringCapabilityReads. */
    stringCapabilityReads: Readonly<Record<string, string>>;
+   /** See PackagePlan.missingContainers. */
+   missingContainers: Readonly<Record<string, TargetContainer>>;
 }
 
 /** A record holding nothing: no plan, both eligibilities unknown. */
@@ -120,7 +138,9 @@ const EMPTY_RECORD: PlanRecord = {
    asOfBuild: {},
    upstreamSchemas: {},
    withdrawn: new Set(),
+   withdrawnUnread: new Set(),
    stringCapabilityReads: {},
+   missingContainers: {},
 };
 
 /**
@@ -169,6 +189,8 @@ export class PlanLifecycle {
    private refreshFailedTransiently = false;
    /** Addresses every derived record starts withdrawn (see {@link holdWithdrawn}). */
    private heldWithdrawn: ReadonlySet<string> = new Set();
+   /** The held addresses withdrawn as unread (see {@link holdWithdrawn}). */
+   private heldWithdrawnUnread: ReadonlySet<string> = new Set();
    /**
     * Set when a connection edit makes the plan stale, and resolved once a
     * re-derivation started after the latest edit has finished.
@@ -265,6 +287,13 @@ export class PlanLifecycle {
    get stringCapabilityReads(): Readonly<Record<string, string>> {
       return this.serving().stringCapabilityReads;
    }
+   /**
+    * The containers the plan in force refused sources for, by sourceID
+    * (PackagePlan.missingContainers).
+    */
+   get missingContainers(): Readonly<Record<string, TargetContainer>> {
+      return this.serving().missingContainers;
+   }
    /** See PackagePlan.asOfBuild. */
    get asOfBuild(): Readonly<Record<string, AsOfBuildSource>> {
       return this.serving().asOfBuild;
@@ -305,18 +334,43 @@ export class PlanLifecycle {
     * is not recompiled (its files no longer compile against the refetched
     * schemas): each query's pin leaves the withdrawn tables out
     * (`domain/binding.ts`, `Snapshot.withdrawn`).
+    *
+    * `unread` are the sources whose upstream that refetch could not read,
+    * so whether it changed is not known: withdrawn too, and recorded as
+    * unread ({@link withdrawnUnread}). They REPLACE the unread set the
+    * record held, so a later refetch that reads an upstream and finds it
+    * unchanged returns its tables to serving; an address withdrawn as
+    * changed stays withdrawn as changed, and a source in both is withdrawn
+    * as changed.
     */
-   withdraw(sourceIDs: readonly string[]): void {
+   withdraw(
+      sourceIDs: readonly string[],
+      unread: readonly string[] = [],
+   ): void {
       const record = this.state.serving;
-      if (!record || sourceIDs.length === 0) return;
-      const withdrawn = new Set([
-         ...record.withdrawn,
-         ...sourceIDs.flatMap((id) => {
+      if (!record) return;
+      if (
+         sourceIDs.length === 0 &&
+         unread.length === 0 &&
+         record.withdrawnUnread.size === 0
+      ) {
+         return;
+      }
+      const addresses = (ids: readonly string[]) =>
+         ids.flatMap((id) => {
             const address = record.plan?.sources[id]?.sourceEntityId;
             return address ? [address] : [];
-         }),
+         });
+      // Withdrawn as changed, before or now: stays so, whatever is unread.
+      const changed = new Set([
+         ...[...record.withdrawn].filter((a) => !record.withdrawnUnread.has(a)),
+         ...addresses(sourceIDs),
       ]);
-      const serving: PlanRecord = { ...record, withdrawn };
+      const withdrawnUnread = new Set(
+         addresses(unread).filter((a) => !changed.has(a)),
+      );
+      const withdrawn = new Set([...changed, ...withdrawnUnread]);
+      const serving: PlanRecord = { ...record, withdrawn, withdrawnUnread };
       this.state = {
          ...this.state,
          serving,
@@ -331,16 +385,35 @@ export class PlanLifecycle {
    }
 
    /**
+    * The addresses in {@link withdrawn} taken out because their upstream
+    * could not be read, so whether it changed is not known.
+    */
+   get withdrawnUnread(): ReadonlySet<string> {
+      return this.serving().withdrawnUnread;
+   }
+
+   /** Whether {@link holdWithdrawn} holds anything now. */
+   get holdingWithdrawn(): boolean {
+      return this.heldWithdrawn.size > 0;
+   }
+
+   /**
     * Carry the addresses withdrawn now into every record derived from here
     * on (`hold` true), or stop carrying them (`hold` false). A package that
     * serves a model kept over an upstream table that changed
     * (`Package.keepLastGoodModels`) holds them, so a derivation in the
     * meantime (a connection edit, a rebind's incompatibility) cannot hand
     * the stored tables built from that upstream back to serving while it is
-    * still changed. Released by the reload that compiles the file again.
+    * still changed (or, for one withdrawn as unread, still not known to be
+    * unchanged). Released only once nothing it protects remains: every
+    * file compiles again and a read of the upstream succeeds
+    * (`Package.reloadAllModels`).
     */
    holdWithdrawn(hold: boolean): void {
       this.heldWithdrawn = hold ? new Set(this.withdrawn) : new Set();
+      this.heldWithdrawnUnread = hold
+         ? new Set(this.withdrawnUnread)
+         : new Set();
    }
 
    /** The plan bindings are matched against: the current one, else the last good one. */
@@ -378,22 +451,32 @@ export class PlanLifecycle {
       workerPlan: LoadPackageOutcome["buildPlan"],
    ): Promise<PlanRecord | undefined> {
       const start = performance.now();
+      // What this thread's derivation finds, kept here so a derivation that
+      // throws still reports what it found before.
+      const found: PlanDiagnostic[] = [];
+      let reported = false;
       try {
-         // A derivation's refusals and skipped digests are reported once,
-         // here, whichever thread derived it, a failed one's included.
+         // A derivation's refusals and findings are reported once, here,
+         // whichever thread derived it, a failed one's included.
          const derived = workerPlan
             ? workerPlan
             : {
                  ok: true as const,
-                 ...(await computeLoadPlan(this.owner.buildPlanPackage)),
+                 ...(await computeLoadPlan(
+                    this.owner.buildPlanPackage,
+                    undefined,
+                    found,
+                 )),
               };
          recordEligibilityRefusals(
             derived.ok
                ? derived.packagePlan.eligibilityRefused
                : derived.eligibilityRefused,
          );
-         reportDigestSkipped(derived.digestSkipped);
+         reported = true;
+         reportPlanDiagnostics(derived.diagnostics, this.owner.packageName());
          if (!derived.ok) throw new Error(derived.error);
+         recordOmissions(derived.packagePlan.plan);
          const record = this.recordOf(derived.packagePlan);
          recordBuildPlanComputeDuration(
             workerPlan ? workerPlan.durationMs : performance.now() - start,
@@ -401,14 +484,14 @@ export class PlanLifecycle {
          );
          return record;
       } catch (err) {
+         if (!reported) {
+            reportPlanDiagnostics(found, this.owner.packageName());
+         }
          recordBuildPlanComputeFailed();
-         logger.warn(
-            `Failed to compute build plan for package ${this.owner.packageName()}`,
-            {
-               packageName: this.owner.packageName(),
-               code: errorCodeOf(err),
-            },
-         );
+         logger.warn("Failed to compute build plan", {
+            packageName: this.owner.packageName(),
+            code: errorCodeOf(err),
+         });
          return undefined;
       }
    }
@@ -441,7 +524,9 @@ export class PlanLifecycle {
          asOfBuild: outcome.asOfBuild ?? {},
          upstreamSchemas: outcome.upstreamSchemas ?? {},
          withdrawn: new Set(this.heldWithdrawn),
+         withdrawnUnread: new Set(this.heldWithdrawnUnread),
          stringCapabilityReads: outcome.stringCapabilityReads ?? {},
+         missingContainers: outcome.missingContainers ?? {},
       };
    }
 
@@ -500,16 +585,22 @@ export class PlanLifecycle {
     * waiters are released only by a refresh that started after the latest
     * edit. Resolves true when the plan was derived, false when it failed;
     * a failure keeps the last good record for serving ({@link PlanState}).
+    * With `keepOnFailure`, a failure leaves the plan in force exactly as it
+    * was: a re-derivation nothing invalidated (a run's plan found a refusal
+    * the warehouse no longer gives) improves on a plan that still holds, so
+    * its failure must not make the package's plan unavailable.
     */
    refresh(
       derive: () => Promise<LoadPackageOutcome["buildPlan"]>,
       {
          retryFailed = false,
          isStale,
+         keepOnFailure = false,
       }: {
          retryFailed?: boolean;
          /** Whether the package serves an older model than its files. */
          isStale?: () => boolean;
+         keepOnFailure?: boolean;
       } = {},
    ): Promise<boolean> {
       const run = this.refreshChain.then(async () => {
@@ -527,7 +618,6 @@ export class PlanLifecycle {
             // this package's, so the re-derivation fails and no run builds it.
             const invalid = workerPlan?.ok
                ? loadGateText(workerPlan.packagePlan, {
-                    enforceCollisions: getPersistCollisionEnforce(),
                     versionScoped: this.versionOwnsTables(),
                  })
                : "";
@@ -547,8 +637,15 @@ export class PlanLifecycle {
             workerPlan = failedPlan(errMessage(err));
          }
          const record = await this.derive(workerPlan);
-         this.refreshFailedTransiently = !record && poolFailed;
-         if (record) {
+         if (
+            !record &&
+            keepOnFailure &&
+            this.connectionsChangedSinceDerived.size === 0
+         ) {
+            // As it was. A connection edit marked since takes the failure
+            // as its own refresh would, below.
+         } else if (record) {
+            this.refreshFailedTransiently = false;
             this.connectionsChangedSinceDerived.clear();
             this.state = {
                current: record,
@@ -557,6 +654,7 @@ export class PlanLifecycle {
                failed: false,
             };
          } else {
+            this.refreshFailedTransiently = poolFailed;
             const { lastGood } = this.state;
             this.state = {
                current: null,
@@ -646,7 +744,7 @@ function failedPlan(error: string): LoadPackageOutcome["buildPlan"] {
       ok: false,
       error,
       durationMs: 0,
-      digestSkipped: [],
+      diagnostics: [],
       eligibilityRefused: {},
    };
 }

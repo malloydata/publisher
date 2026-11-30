@@ -133,35 +133,14 @@ FROM (
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
 
--- ==== source p_sibling
--- sourceID: p_sibling@<pkg>/m.malloy
+-- ==== source p_named_nested
+-- sourceID: p_named_nested@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: abb899ecd520649537a3b9696e66dd32a8c726e4c1b961ca0cc7f7d797a578c6
--- compiler key: abb899ecd520649537a3b9696e66dd32a8c726e4c1b961ca0cc7f7d797a578c6 (the sourceEntityId)
+-- sourceEntityId: 2132b8ba56b26471fd390f5db5b1efafcc536a1b564a521951213e4f8928e006
+-- compiler key: 5581630f251fc69bee0819ff474a90427bd2332f845afe9236e0fc1b1bcee5e4
 -- build SQL:
 SELECT 
-   base."region" as "region",
-   COUNT(1) as "n"
-FROM (
-  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
-         region, status,
-         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
-         CAST(order_date AS DATE) AS order_date,
-         CAST(created_at AS TIMESTAMP) AS created_at,
-         CAST("order" AS BIGINT) AS "order"
-  FROM read_csv('data/orders.csv', header=true, all_varchar=true)
-) as base
-GROUP BY 1
-ORDER BY 2 desc NULLS LAST
-
--- ==== source p_nested
--- sourceID: p_nested@<pkg>/m.malloy
--- connection: duckdb
--- sourceEntityId: abb899ecd520649537a3b9696e66dd32a8c726e4c1b961ca0cc7f7d797a578c6
--- compiler key: abb899ecd520649537a3b9696e66dd32a8c726e4c1b961ca0cc7f7d797a578c6 (the sourceEntityId)
--- build SQL:
-SELECT 
-   base."region" as "region",
+   base."status" as "status",
    COUNT(1) as "n"
 FROM (
   SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
@@ -196,14 +175,35 @@ FROM (
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
 
--- ==== source p_named_nested
--- sourceID: p_named_nested@<pkg>/m.malloy
+-- ==== source p_nested
+-- sourceID: p_nested@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 2132b8ba56b26471fd390f5db5b1efafcc536a1b564a521951213e4f8928e006
--- compiler key: 5581630f251fc69bee0819ff474a90427bd2332f845afe9236e0fc1b1bcee5e4
+-- sourceEntityId: abb899ecd520649537a3b9696e66dd32a8c726e4c1b961ca0cc7f7d797a578c6
+-- compiler key: abb899ecd520649537a3b9696e66dd32a8c726e4c1b961ca0cc7f7d797a578c6 (the sourceEntityId)
 -- build SQL:
 SELECT 
-   base."status" as "status",
+   base."region" as "region",
+   COUNT(1) as "n"
+FROM (
+  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
+         region, status,
+         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
+         CAST(order_date AS DATE) AS order_date,
+         CAST(created_at AS TIMESTAMP) AS created_at,
+         CAST("order" AS BIGINT) AS "order"
+  FROM read_csv('data/orders.csv', header=true, all_varchar=true)
+) as base
+GROUP BY 1
+ORDER BY 2 desc NULLS LAST
+
+-- ==== source p_sibling
+-- sourceID: p_sibling@<pkg>/m.malloy
+-- connection: duckdb
+-- sourceEntityId: abb899ecd520649537a3b9696e66dd32a8c726e4c1b961ca0cc7f7d797a578c6
+-- compiler key: abb899ecd520649537a3b9696e66dd32a8c726e4c1b961ca0cc7f7d797a578c6 (the sourceEntityId)
+-- build SQL:
+SELECT 
+   base."region" as "region",
    COUNT(1) as "n"
 FROM (
   SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
@@ -219,7 +219,7 @@ ORDER BY 2 desc NULLS LAST
 
 -- generated files
 
--- ==== <pkg>/m.malloy
+-- ==== <pkg>/m.malloy (text 1 of 2)
 ##! experimental { persistence composite_sources }
 import "raw.malloy"
 
@@ -257,6 +257,58 @@ source: v1_rollups is orders_raw extend {
   #@ preaggregate { grain="status" storage="lake" }
   measure: v1_nested is amount.max()
 }
+
+-- ==== <pkg>/m.malloy (text 2 of 2)
+##! experimental.persistence
+##! experimental { persistence composite_sources }
+import "raw.malloy"
+
+                         
+source: p_sibling is orders_raw -> { group_by: region; aggregate: n is count() }
+
+                             
+source: p_nested is orders_raw -> { group_by: region; aggregate: n is count() }
+
+                                        
+source: p_named_sibling is orders_raw -> { group_by: status; aggregate: n is count() }
+
+                                                   
+source: p_named_nested is orders_raw -> { group_by: status; aggregate: n is count() }
+
+#(materialize) storage="lake"
+source: m_storage is orders_raw extend { measure: n is count() }
+
+source: views is orders_raw extend {
+  measure: n is count()
+  #@ persist storage="lake"
+  view: v_sibling is { group_by: region; aggregate: n }
+  #@ persist { storage="lake" }
+  view: v_nested is { group_by: status; aggregate: n }
+}
+
+source: rollups is orders_raw extend {
+  #(rollup) grain=["region"] storage="lake"
+  measure: r_storage is amount.sum()
+}
+
+source: v1_rollups is orders_raw extend {
+  #@ preaggregate grain="region" storage="lake"
+  measure: v1_sibling is amount.sum()
+  #@ preaggregate { grain="status" storage="lake" }
+  measure: v1_nested is amount.max()
+}
+
+#@ persist { name="p_named_nested" storage="lake" }
+source: p_named_nested__persist is p_named_nested
+
+#@ persist name="p_named" storage="lake"
+source: p_named_sibling__persist is p_named_sibling
+
+#@ persist { storage="lake" }
+source: p_nested__persist is p_nested
+
+#@ persist storage="lake"
+source: p_sibling__persist is p_sibling
 
 -- ==== <pkg>/m.malloy.materialize.malloy
 ##! experimental.persistence

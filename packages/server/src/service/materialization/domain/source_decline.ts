@@ -6,11 +6,12 @@
  * could not be computed, it refused the source, or the table it holds was
  * built from another definition) and the served copy's (its re-root of the
  * source did not compile, or did not keep what live keeps). Each row is a
- * value of `publisher_served_copy_bind_total`'s `reason` label, so the label
- * and the code that declines can never name different things.
+ * value of the `reason` label of `publisher_served_copy_bind_total` (the
+ * bind's) or `publisher_served_copy_outcome_total` (the served copy's), so
+ * the label and the code that declines can never name different things.
  *
  * A reason whose row says `servesInPart` leaves the source served, with a
- * join read as written or left out; the bind counter counts it `partial`.
+ * join read as written or left out; the served copy counts it `partial`.
  *
  * Pure.
  */
@@ -29,6 +30,9 @@ const SOURCE_DECLINES = {
    column_types: { stage: "served_copy" },
    no_declaration: { stage: "served_copy" },
    definition_not_parsed: { stage: "served_copy" },
+   // Declared by refinement alone over a base whose filter or gate its table
+   // does not hold, and reading no re-rooted base: left as written.
+   refinement_left_as_written: { stage: "served_copy" },
    pair_join_not_found: { stage: "served_copy" },
    pair_not_compiled: { stage: "served_copy" },
    fields_not_carried: { stage: "served_copy" },
@@ -39,10 +43,38 @@ const SOURCE_DECLINES = {
    inline_join_kept: { stage: "served_copy", servesInPart: true },
    reroot_not_compiled: { stage: "served_copy" },
    classification_not_kept: { stage: "served_copy" },
+   // A `.sql()` source reads it through `%{}` on another connection than its
+   // table is read on (a storage destination, a managed catalog's).
+   sql_embed_cross_connection: { stage: "served_copy" },
+   // A `.sql()` source embeds it bare (`%{ x }`), which Malloy allows only of
+   // a persistable source, and its re-root is not one.
+   sql_embed_bare: { stage: "served_copy" },
 } as const satisfies Record<
    string,
    { stage: "bind" | "served_copy"; servesInPart?: true }
 >;
+
+/**
+ * How to serve a source a `.sql()` source's `%{}` reads where the `%{}`
+ * cannot reach its table (`sql_embed_cross_connection`), and one it embeds
+ * bare (`sql_embed_bare`): said by the warning and the serve verdict
+ * alike. Each way is one the component spec serves.
+ */
+export const SQL_EMBED_FIX: Readonly<
+   Record<"sql_embed_cross_connection" | "sql_embed_bare", string>
+> = {
+   sql_embed_cross_connection:
+      "To serve it, persist the `.sql()` source itself with the same `storage=` as the sources " +
+      "its `%{}` reads: the copy then reads the `.sql()` source's own table, and theirs serve too. " +
+      "Or drop `storage=` from the sources it reads, so they are built in their own database, where " +
+      "its `%{}` reads their tables. On a DuckLake or managed connection, which builds no author SQL " +
+      "and places every table itself, build what it reads into a warehouse table and read that with " +
+      "`.table()`.",
+   sql_embed_bare:
+      "To serve it, embed it as a query, `%{ <source> -> { select: * } }` (whose columns are the " +
+      "source's fields, not its SQL's): in the source's own database the copy then reads its table, " +
+      "and in a storage destination the fix for `sql_embed_cross_connection` applies.",
+};
 
 /** Why a source entry is not served. */
 type SourceDeclineReason = keyof typeof SOURCE_DECLINES;
@@ -67,8 +99,11 @@ export type ServedCopyProblemReason = DeclinedAt<"served_copy">;
 const ACTIONABLE_ORDER: readonly string[] = [
    "cross_connection_join",
    "cross_connection_unbuilt",
+   "sql_embed_cross_connection",
+   "sql_embed_bare",
    "inline_join_kept",
    "read_terms_not_kept",
+   "refinement_left_as_written",
    "fields_not_carried",
    "column_types",
    "classification_not_kept",

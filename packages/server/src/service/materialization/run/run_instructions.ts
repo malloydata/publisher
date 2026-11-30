@@ -18,8 +18,8 @@ import {
    servableContract,
 } from "../domain/column_contract";
 import { PACKAGE_SANDBOX_CONNECTION } from "../../connection_config";
-import { storageWritable } from "../domain/placement";
-import { freshnessOf } from "../domain/freshness";
+import { pastDeclaredWindow } from "./freshness_stamp";
+import { instructionTier } from "../domain/placement";
 import type { PersistSource } from "@malloydata/malloy";
 import * as path from "path";
 import { fileURLToPath } from "url";
@@ -42,15 +42,15 @@ import {
 import {
    isPersistedQuerySourceID,
    pairLeafContractKeys,
+   splitSourceID,
    type MaterializePlan,
 } from "../domain/table_plans";
-import { getPersistStorageMode } from "../../../config";
 import {
    BuildInstructionsInvalidError,
    MaterializationEligibilityError,
 } from "../../../errors";
 import { logger } from "../../../logger";
-import { recordEligibilityRefused } from "../../../materialization_metrics";
+import { recordEligibilityRefused } from "./run_telemetry";
 import {
    packageTableSuffix,
    versionedTableName,
@@ -58,18 +58,22 @@ import {
    type WriteTarget,
 } from "../../versions/materialization_scope";
 import {
+   assertNoUnboundParameter,
    assertPlacementNamed,
    assertTierEligible,
-   computeSourceEntityId,
-   declaredStorage,
+   plannedAddressOf,
    foldDistinctTableNames,
    planAddresses,
    type RunPlan,
    sharedTables,
    storedColumnNames,
    tierGateInputs,
+   unkeyableRefusal,
 } from "./run_plan";
-import { sourcesInBuildOrder } from "../domain/compiled_build_plan";
+import {
+   edgesBySourceID,
+   sourcesInBuildOrder,
+} from "../domain/compiled_build_plan";
 import {
    BuildInstruction,
    BuildPlan,
@@ -179,28 +183,19 @@ function gateSources(
          compiled.addresses ?? planAddresses({ ...compiled, tableFolds }),
    });
    for (const build of compiled.builds) {
-      for (const persistSource of sourcesInBuildOrder(build, compiled.tables)) {
+      for (const { sourceID, source: persistSource } of sourcesInBuildOrder(
+         build,
+         compiled.tables,
+      )) {
          const pulled = pulledIn.has(persistSource.sourceID);
          if (!pulled) {
             if (include && !include.has(persistSource.name)) continue;
          }
 
-         // A source that DECLARES `storage=` must never silently downgrade
-         // to a database CTAS into its own warehouse when
-         // PERSIST_STORAGE_MODE=off: the author did not ask for that, and
-         // production grants read-only warehouse access. It serves LIVE and
-         // Package.storageWarnings reports it. A plain `#@ persist` is
-         // unaffected; database is its intent.
-         if (
-            !storageWritable(getPersistStorageMode()) &&
-            declaredStorage(persistSource)
-         ) {
-            continue;
-         }
-
          const destination = resolveStorageDestination(persistSource);
          const isRollup = !!compiled.tables[persistSource.sourceID]?.rollup;
-         // Gate BEFORE computeSourceEntityId: an unbound parameter or a given
+         let sourceEntityId: string;
+         // Gate BEFORE addressing it: an unbound parameter or a given
          // makes its getSQL() throw opaquely.
          //
          // A refused source is SKIPPED and recorded, not thrown for, so one
@@ -212,15 +207,16 @@ function gateSources(
          // every caller.
          try {
             assertPlacementNamed(persistSource);
+            assertNoUnboundParameter(persistSource);
             assertTierEligible(
                persistSource,
                !!destination,
                tierGateInputs(compiled),
             );
             // Two sources an author's name= puts on one table: refused
-            // alone, never built, so neither overwrites the other (only
-            // reachable under PERSIST_COLLISION_ENFORCE=false; otherwise the
-            // package does not load).
+            // alone, never built, so neither overwrites the other (a
+            // package that declares one does not load, so this guards a
+            // plan derived some other way).
             const sharing = shared.get(persistSource.sourceID);
             if (sharing !== undefined) {
                throw new MaterializationEligibilityError({
@@ -228,6 +224,13 @@ function gateSources(
                   message: sharing,
                });
             }
+            sourceEntityId = keyedAddressOf(persistSource, () =>
+               plannedAddressOf(
+                  { ...compiled, tableFolds },
+                  sourceID,
+                  persistSource,
+               ),
+            );
          } catch (err) {
             if (!(err instanceof MaterializationEligibilityError)) throw err;
             if (include && !pulled) throw err;
@@ -235,7 +238,7 @@ function gateSources(
                refused[persistSource.sourceID] = refusalRecord(
                   persistSource,
                   err,
-                  destination ? "storage" : "database",
+                  instructionTier({ destination }),
                   compiled.tables[persistSource.sourceID]?.modelPath,
                   compiled.tables[persistSource.sourceID]?.kind,
                );
@@ -254,24 +257,27 @@ function gateSources(
             }
             continue;
          }
-         cleared.set(
-            persistSource.sourceID,
-            destination ? "storage" : "database",
-         );
-         sources.push({
-            persistSource,
-            sourceEntityId: computeSourceEntityId(
-               persistSource,
-               compiled.connectionDigests,
-               undefined,
-               tableFolds,
-               compiled.upstreamSchemas,
-            ),
-            destination,
-         });
+         cleared.set(persistSource.sourceID, instructionTier({ destination }));
+         sources.push({ persistSource, sourceEntityId, destination });
       }
    }
    return { sources, refused, refusals, cleared };
+}
+
+/**
+ * `address()`, the content address of `source`, or, for a source Malloy could
+ * not key (`isUnkeyable`), a refusal of it alone: one source that cannot be
+ * keyed never fails the whole self-instructed run, whatever shape made it
+ * so. Named `bound_invocation_unkeyable` for an extension of a bound
+ * invocation (`unkeyableInChain`), else `address_unresolved`. Any other failure is
+ * rethrown.
+ */
+function keyedAddressOf(source: PersistSource, address: () => string): string {
+   try {
+      return address();
+   } catch (err) {
+      throw unkeyableRefusal(source, err) ?? err;
+   }
 }
 
 /**
@@ -286,8 +292,7 @@ function modelPathOf(
    persistSource: PersistSource,
    packagePath: string | undefined,
 ): string {
-   const at = persistSource.sourceID.indexOf("@");
-   const url = at >= 0 ? persistSource.sourceID.slice(at + 1) : "";
+   const url = splitSourceID(persistSource.sourceID)?.url ?? "";
    if (packagePath && url.startsWith("file:")) {
       try {
          const file = authorModelPath(fileURLToPath(url));
@@ -527,7 +532,7 @@ function tableNameCollision(
             `answered live.`,
          reason: "table_name_collision",
       }),
-      destination ? "storage" : "database",
+      instructionTier({ destination }),
       compiled.tables[persistSource.sourceID]?.modelPath,
       compiled.tables[persistSource.sourceID]?.kind,
    );
@@ -1112,7 +1117,7 @@ export function deriveSelfInstructions(
                : options,
          })
       ) {
-         carried[sourceEntityId] = prior!;
+         carried[sourceEntityId] = underHolder(prior!, persistSource, compiled);
          carriedInstructions.set(sourceEntityId, instruction);
          // A table at the author's `name=` may have been written by
          // another package since (or before the mark existed).
@@ -1186,6 +1191,66 @@ export function deriveSelfInstructions(
 }
 
 /**
+ * A carried entry, recorded under `holder` (the source this run would build
+ * the address for) when the source the entry names has left the plan.
+ *
+ * A content address does not include its source's name, so an entry can hold
+ * a current source's table under a name the plan no longer has: a `storage=`
+ * `#@ persist` source renamed with its SQL unchanged, one of two sources that
+ * share an address deleted, or an extension that only inherited `#@ persist`
+ * (planned at its base's address before 0.18.7). The bind reads an entry only
+ * under the name it records, so without this the source answers live until
+ * the table is rebuilt. Only the name moves: the table, its physical name and
+ * every other field are kept, so nothing is rebuilt or reclaimed.
+ *
+ * The holder is the first source at the address in the plan's build order,
+ * the one a rebuild of the address would record (a later one is a duplicate
+ * the build skips); the bind then serves every source at the address under
+ * it, as it serves a table that source built.
+ *
+ * Re-stamped only where nothing but the name can differ:
+ * - a `storage=` entry: a database entry is bound by its address, whatever
+ *   it names, so it is left as it is;
+ * - a `#@ persist` entry (`origin` absent or `persist`) for a `#@ persist`
+ *   holder: a `#(materialize)`, view, query or rollup table is left as it is;
+ * - on the holder's connection (its destination and physical name are equal
+ *   already, or the entry would not be carried);
+ * - with no incremental state (`refresh`, `ledger`), which is the source's;
+ * - naming no source the plan holds, refused ones included: an entry naming
+ *   one is that source's, and the bind decides it.
+ * Eligibility, gates and freshness are not the entry's: the bind and the
+ * freshness stamp judge them from the current plan, as for a table the holder
+ * built.
+ */
+export function underHolder(
+   prior: ManifestEntry,
+   holder: PersistSource,
+   compiled: RunPlan,
+): ManifestEntry {
+   const table = compiled.tables[holder.sourceID];
+   // Every name the plan holds a table for, refused sources included.
+   const plannedNames = new Set(
+      Object.values(compiled.tables).map((t) => t.source.name),
+   );
+   const restamp =
+      prior.sourceName !== undefined &&
+      prior.sourceName !== holder.name &&
+      !plannedNames.has(prior.sourceName) &&
+      !!prior.storageDestinationName &&
+      (prior.origin === undefined || prior.origin === "persist") &&
+      table?.kind === "persist" &&
+      // Defence in depth: `TablePlan` gives a `persist` table no `rollup`,
+      // so the kind check above already excludes one.
+      !table.rollup &&
+      prior.connectionName === holder.connectionName &&
+      prior.refresh === undefined &&
+      // Defence in depth for an entry Publisher wrote, whose `refresh` is
+      // present whenever its `ledger` is; not for one a host wrote.
+      prior.ledger === undefined;
+   return restamp ? { ...prior, sourceName: holder.name } : prior;
+}
+
+/**
  * Claim a readable name this run derived, where it lives, for one table
  * (`derived`, by placed leaf key): false when another table this run writes
  * already holds it.
@@ -1216,12 +1281,7 @@ function upstreamClosure(
 ): Set<string> {
    const out = new Set<string>();
    if (!include) return out;
-   const reads = new Map<string, readonly string[]>();
-   for (const build of compiled.builds) {
-      for (const [id, deps] of Object.entries(build.dependsOn)) {
-         reads.set(id, [...(reads.get(id) ?? []), ...deps]);
-      }
-   }
+   const reads = edgesBySourceID(compiled.builds);
    const queue = Object.entries(compiled.tables)
       .filter(([, t]) => include.has(t.source.name))
       .map(([id]) => id);
@@ -1280,14 +1340,16 @@ function rebuildStaleUpstreams(
       for (const upstream of rule.upstreamsOf(address)) {
          const prior = carried[upstream];
          if (prior !== undefined) {
-            const stale =
-               prior.dataAsOf === undefined ||
-               freshnessOf(
-                  { dataAsOf: prior.dataAsOf, freshnessWindowSeconds: window },
-                  rule.at,
-               ) !== "fresh";
             // A fresh carried table's own anchor already covers what it read.
-            if (!stale) continue;
+            if (
+               !pastDeclaredWindow(
+                  prior,
+                  { freshnessWindowSeconds: window },
+                  rule.at,
+               )
+            ) {
+               continue;
+            }
             const instruction = carriedInstructions.get(upstream);
             if (instruction === undefined) continue;
             delete carried[upstream];

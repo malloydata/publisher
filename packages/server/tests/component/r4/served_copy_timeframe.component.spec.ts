@@ -11,7 +11,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -93,7 +92,6 @@ function timeframes(fields: { name: string; type: unknown }[]) {
 describe("R4: a stored timeframe truncation keeps its timeframe in the served copy", () => {
    let fixture: R4Fixture;
    let persisted: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": model, "base.malloy": baseModel },

@@ -1,0 +1,15 @@
+{
+  "rollups": [],
+  "refused": [
+    "orders.joined_total: join_not_in_grain"
+  ],
+  "gate": [],
+  "findings": [
+    {
+      "code": "rollup-not-built",
+      "subject": "orders.joined_total",
+      "tier": "unservable",
+      "message": "#(rollup) on measure \"joined_total\" of source \"orders\" is not built, so the measure is served live: it aggregates through join `customers`, whose key `customer_id` is not in the grain, so a joined row could be counted in two groups."
+    }
+  ]
+}
