@@ -231,7 +231,7 @@ info:
 
 
     Headers a gateway must strip: `x-publisher-bypass-authorize`. When the deployment sets
-    `PUBLISHER_BYPASS_AUTHORIZE_SECRET`, a request carrying that secret in this header skips gate evaluation on `:query`
+    `PUBLISHER_AUTHORIZE_BYPASS_SECRET`, a request carrying that secret in this header skips gate evaluation on `:query`
     and `:compile`, the `#(authorize)` lock and the `#(access_filter)` filter alike: the one input that turns a gate's
     403 into a 200. With the variable unset the header is refused. It exists for an internal service the deployment
     trusts (an indexer), so the gateway removes it from every inbound request and only that service, behind the
@@ -5309,7 +5309,7 @@ components:
       description: >
         DuckDB database connection configuration: attached foreign databases, and optional setup SQL for anything they
         do not cover (e.g. ATTACH commands for external lakehouses). Setup SQL must be enabled with
-        PUBLISHER_ALLOW_DUCKDB_SETUP_SQL=true and is refused under EXTENSION_FETCH_POLICY=local-only. Database files,
+        PUBLISHER_ALLOW_DUCKDB_SETUP_SQL=true and is refused under PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY=local-only. Database files,
         working directories, filesystem/network policy, extension loading, temp directories, and resource knobs remain
         owned by Publisher.
       properties:
