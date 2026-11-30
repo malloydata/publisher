@@ -716,7 +716,7 @@ interface UpstreamRelation {
 }
 
 /** The {@link UpstreamRelation} of a run's planned tables. */
-function upstreamRelationOf(
+export function upstreamRelationOf(
    planned: readonly PlannedInstruction[],
    runPlan: RunPlan,
    reads: BuildReads = buildReadsOf(runPlan),
@@ -738,7 +738,7 @@ function upstreamRelationOf(
  * simulated has no contract, so the contract writer keeps no upstream type
  * (`gateExactThrough`), as for a real build over a table with none.
  */
-function stackedOnContracts(
+export function stackedOnContracts(
    planned: PlannedInstruction,
    relation: UpstreamRelation,
    entries: Readonly<Record<string, ManifestEntry>>,
