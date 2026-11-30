@@ -80,7 +80,7 @@ Expect:
 
 ## Warns
 
-cites: it reads the source warehouse (regions) through 'daily_regional'
+cites: it reads 'regions' from the warehouse through 'daily_regional'
 
 ## Build (orchestrated, pkg=owr)
 

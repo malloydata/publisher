@@ -1,0 +1,282 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "duckdb",
+        "dependsOn": {
+          "with_day@<pkg>/m.malloy": []
+        },
+        "order": [
+          "with_day@<pkg>/m.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "with_day@<pkg>/m.malloy": "materialize"
+    },
+    "materializePlans": {
+      "with_day@<pkg>/m.malloy": {
+        "buildSourceName": "with_day__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "customer_id",
+            "computed": false,
+            "dimension": "customer_id"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "status",
+            "computed": false,
+            "dimension": "status"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "discount",
+            "computed": false,
+            "dimension": "discount"
+          },
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "created_at",
+            "computed": false,
+            "dimension": "created_at"
+          },
+          {
+            "column": "order",
+            "computed": false,
+            "dimension": "order"
+          },
+          {
+            "column": "d__region",
+            "computed": true,
+            "dimension": "region",
+            "join": "d"
+          },
+          {
+            "column": "d__order_date",
+            "computed": true,
+            "dimension": "order_date",
+            "join": "d"
+          },
+          {
+            "column": "d__day_total",
+            "computed": true,
+            "dimension": "day_total",
+            "join": "d"
+          },
+          {
+            "column": "d__day_orders",
+            "computed": true,
+            "dimension": "day_orders",
+            "join": "d"
+          }
+        ],
+        "inline": [
+          "d"
+        ],
+        "nameDefaulted": true,
+        "persist": {
+          "name": "with_day",
+          "storage": "lake"
+        },
+        "sourceID": "with_day@<pkg>/m.malloy",
+        "sourceName": "with_day",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "customer_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "status",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "discount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "created_at",
+            "type": "TIMESTAMP"
+          },
+          {
+            "name": "order",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "d__region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "d__order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "d__day_total",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "d__day_orders",
+            "type": "BIGINT"
+          }
+        ],
+        "uniquenessChecks": [
+          {
+            "collationKeys": [
+              {
+                "column": "region",
+                "scope": "instance"
+              }
+            ],
+            "connectionName": "duckdb",
+            "join": "d",
+            "joinedSourceID": "region_day@<pkg>/m.malloy",
+            "keyColumns": [
+              "region",
+              "order_date"
+            ],
+            "queryName": "with_day__mat__unique__d",
+            "sql": "WITH __stage0 AS (\n  SELECT \n     base.\"region\" as \"region\",\n     base.\"order_date\" as \"order_date\",\n     COALESCE(SUM(base.\"amount\"),0) as \"day_total\",\n     COUNT(1) as \"day_orders\"\n  FROM (\n    SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,\n           region, status,\n           CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,\n           CAST(order_date AS DATE) AS order_date,\n           CAST(created_at AS TIMESTAMP) AS created_at,\n           CAST(\"order\" AS BIGINT) AS \"order\"\n    FROM read_csv('data/orders.csv', header=true, all_varchar=true)\n  ) as base\n  GROUP BY 1,2\n  ORDER BY 2 desc NULLS LAST\n)\nSELECT \n   base.\"region\" as \"region\",\n   base.\"order_date\" as \"order_date\",\n   COUNT(1) as \"matches\"\nFROM __stage0 as base\nWHERE base.\"region\" IS NOT NULL and base.\"order_date\" IS NOT NULL\nGROUP BY 1,2\nHAVING (COUNT(1))>1\nORDER BY 2 desc NULLS LAST\nLIMIT 1\n"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "with_day@<pkg>/m.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "with_day@<pkg>/m.malloy": "m.malloy"
+    }
+  },
+  "loadWarnings": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "duckdb",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "with_day@<pkg>/m.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "with_day@<pkg>/m.malloy": {
+        "annotationFields": {
+          "name": "with_day",
+          "storage": "lake"
+        },
+        "columns": [
+          {
+            "name": "id",
+            "type": "number"
+          },
+          {
+            "name": "customer_id",
+            "type": "number"
+          },
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "status",
+            "type": "string"
+          },
+          {
+            "name": "amount",
+            "type": "number"
+          },
+          {
+            "name": "discount",
+            "type": "number"
+          },
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "created_at",
+            "type": "timestamp"
+          },
+          {
+            "name": "order",
+            "type": "number"
+          },
+          {
+            "name": "d__region",
+            "type": "string"
+          },
+          {
+            "name": "d__order_date",
+            "type": "date"
+          },
+          {
+            "name": "d__day_total",
+            "type": "number"
+          },
+          {
+            "name": "d__day_orders",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "with_day",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20",
+        "sourceID": "with_day@<pkg>/m.malloy",
+        "sql": "sha256:ac2da36f9ff00e31"
+      }
+    }
+  }
+}

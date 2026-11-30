@@ -54,7 +54,7 @@ A materialized source's identity is its **`sourceEntityId`**: a content address 
 | `refresh="incremental" watermark="col" [merge_key="a,b"] [lookback="2 days"]` | refresh by bounded delta instead of a full rebuild; `lookback=` re-reads late rows (needs `merge_key=` and a date or timestamp watermark) | `reference/refresh.md` |
 | `freshness.window="24h" freshness.fallback="live"` | per-source freshness objective | `reference/refresh.md` |
 | `queryMetadata.<key>="v"` | per-source cost-attribution properties | `reference/policy.md` |
-| `inline=["j"]` | store a join_one as `j__<field>` columns, or a join_many as a pair table | the main skill |
+| `inline=["j"]` | store a join_one as `j__<field>` columns (keyed by one equality, or several joined by `and`), or a join_many as a pair table | the main skill |
 | `#@ -persist` (on a reader) | opt a reader out of the table | above |
 | `#(rollup) grain=["a", "b"]` (on a measure) | store a derived rollup | `reference/storage.md` |
 

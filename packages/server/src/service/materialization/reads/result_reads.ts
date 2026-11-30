@@ -779,11 +779,6 @@ class ResultReadWalk {
            );
    }
 
-   /**
-    * A join the query reaches: its `on` compares by equality, and its
-    * primary key (and its owner's) is how a fanned-out aggregate counts
-    * distinct rows.
-    */
    /** Judge each join `path` names from `scope` (an aggregate's `structPath`). */
    private joinsAlong(scope: Scope, path: unknown): void {
       if (scope.kind !== "source" || !Array.isArray(path)) return;
@@ -801,6 +796,11 @@ class ResultReadWalk {
       }
    }
 
+   /**
+    * A join the query reaches: its `on` compares by equality, and its
+    * primary key (and its owner's) is how a fanned-out aggregate counts
+    * distinct rows.
+    */
    private join(
       owner: unknown,
       j: FieldLike,
