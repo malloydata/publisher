@@ -218,11 +218,8 @@ describe("value index build", () => {
 });
 
 describe("value index build with a DuckDB instance being replaced", () => {
-   it("names a draining or replaced refusal as failed, so it is read again, and an invalidated one as skipped", async () => {
-      const refusing: IndexValueFetcher = async (req) => {
-         if (req.source === "cities") {
-            throw new DuckDBInstanceReplacingError();
-         }
+   it("names a replaced refusal as failed, so it is read again, and an invalidated one as skipped", async () => {
+      const refusing: IndexValueFetcher = async () => {
          throw new DuckDBInstanceReplacingError();
       };
       const transient = await buildValueIndex({

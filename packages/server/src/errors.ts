@@ -2874,7 +2874,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Do not rewrite the query or retry it in a loop: this server cannot reopen the connection's DuckDB database until it restarts.",
-            "Under an orchestrator that watches /health/liveness the server restarts on its own; retry after that. A local or npx server must be restarted by hand, so ask the user to restart it.",
+            "Under a supervisor that restarts the server when /health/liveness fails, it restarts on its own; retry after that. A local or npx server must be restarted by hand, so ask the user to restart it.",
          ],
       },
       mcpSetup: "resource",

@@ -350,16 +350,18 @@ describe("liveness when a DuckDB instance cannot be recovered", () => {
       expect([res.status, res.body]).toEqual([200, { status: "UP" }]);
    });
 
-   it.each<UnrecoverableSource>(["abandoned_cap", "file_instance", "store"])(
-      "answers 503 once %s marks the process unrecoverable",
-      async (source) => {
-         const health = await freshHealth();
-         health.markReady();
-         markUnrecoverable(source);
-         const res = await request(appFor(health)).get("/health/liveness");
-         expect(res.status).toBe(503);
-      },
-   );
+   it.each<UnrecoverableSource>([
+      "abandoned_cap",
+      "file_instance",
+      "drain_overdue",
+      "store",
+   ])("answers 503 once %s marks the process unrecoverable", async (source) => {
+      const health = await freshHealth();
+      health.markReady();
+      markUnrecoverable(source);
+      const res = await request(appFor(health)).get("/health/liveness");
+      expect(res.status).toBe(503);
+   });
 
    it("carries the reason code only", async () => {
       markUnrecoverable("file_instance");

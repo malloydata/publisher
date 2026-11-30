@@ -2289,14 +2289,22 @@ export function buildEnvironmentMalloyConfig(
             ...proxyConnectionCache.values(),
             ...postgresConnectionCache.values(),
          ];
+         const close = async (promise: Promise<Connection>) => {
+            await closeOnce(await promise);
+         };
          const closeResults = await Promise.allSettled([
             malloyConfig.shutdown("close"),
-            ...wrapperPromises.map(async (promise) => {
-               const connection = await promise;
-               await closeOnce(connection);
-            }),
+            ...wrapperPromises.map(close),
             ...evictions,
          ]);
+         // A lookup that waited on an eviction rebuilds into this generation once it settles, after the snapshot above.
+         closeResults.push(
+            ...(await Promise.allSettled(
+               [...duckDBCache.values()]
+                  .filter((promise) => !wrapperPromises.includes(promise))
+                  .map(close),
+            )),
+         );
          // Every DuckDB connection this generation created is closed now, so
          // free each native database as soon as its last query settles.
          hardCloseOwnedDuckDBConnections(malloyConfig);

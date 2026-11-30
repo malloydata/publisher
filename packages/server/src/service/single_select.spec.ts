@@ -193,6 +193,7 @@ describe("the SQL parser's cached instance", () => {
       await classifySelect("SELECT 1");
       const create = spyOn(DuckDBInstance, "create");
       const connect = spyOn(DuckDBInstance.prototype, "connect");
+      const close = spyOn(DuckDBInstance.prototype, "closeSync");
       const warn = spyOn(logger, "warn");
       try {
          connect.mockResolvedValueOnce(
@@ -200,15 +201,23 @@ describe("the SQL parser's cached instance", () => {
          );
          await expect(classifySelect("SELECT 1")).rejects.toThrow("INTERNAL");
          expect(create).not.toHaveBeenCalled();
+         // The dead parser is closed, not left to the GC; each one holds a thread.
+         await new Promise((resolve) => setImmediate(resolve));
+         expect(close).toHaveBeenCalledTimes(1);
 
          expect(await classifySelect("SELECT 1")).toEqual({ selects: 1 });
          expect(create).toHaveBeenCalledTimes(1);
-         expect(warn).toHaveBeenCalledTimes(1);
-         expect(JSON.stringify(warn.mock.calls)).not.toContain("simulated");
+         expect(warn.mock.calls as unknown[][]).toEqual([
+            [
+               "The SQL parser's DuckDB instance was invalidated; resetting",
+               { code: "duckdb_parser_invalidated", fatalType: "INTERNAL" },
+            ],
+         ]);
          expect(livenessFault()).toBe(false);
       } finally {
          create.mockRestore();
          connect.mockRestore();
+         close.mockRestore();
          warn.mockRestore();
       }
    });

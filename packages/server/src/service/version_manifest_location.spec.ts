@@ -805,25 +805,20 @@ describe("a local run of a host-bound package or version", () => {
       expect(await total(pkg)).toBe(1);
    });
 
-   it("retries a draining or replaced DuckDB refusal of a store rebind like a busy one, and unloads on an invalidated one", async () => {
+   it("retries a replaced DuckDB refusal of a store rebind like a busy one, and unloads on an invalidated one", async () => {
       await publish("1.0.0");
       await loadedVersion("1.0.0");
       const cache = versions().cache;
 
-      for (const refusal of [
-         new DuckDBInstanceReplacingError(),
-         new DuckDBInstanceReplacingError(),
-      ]) {
-         let calls = 0;
-         expect(
-            await env.rebindVersionFromStore(PKG, "1.0.0", async () => {
-               calls += 1;
-               if (calls === 1) throw refusal;
-               return {};
-            }),
-         ).toBe(false);
-         expect([calls, cache.isLoaded(PKG, "1.0.0")]).toEqual([2, true]);
-      }
+      let retried = 0;
+      expect(
+         await env.rebindVersionFromStore(PKG, "1.0.0", async () => {
+            retried += 1;
+            if (retried === 1) throw new DuckDBInstanceReplacingError();
+            return {};
+         }),
+      ).toBe(false);
+      expect([retried, cache.isLoaded(PKG, "1.0.0")]).toEqual([2, true]);
 
       // Only a restart heals an invalidated instance: not retried.
       let calls = 0;

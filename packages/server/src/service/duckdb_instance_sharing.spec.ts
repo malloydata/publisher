@@ -1150,6 +1150,9 @@ describe("a DuckDB instance that died of a fatal error", () => {
       const dead = activeDBOf(a);
       const handle = handleOf(a);
       const run = handle.run.bind(handle);
+      // Serving on another file before the abandon, so it is the abandon that must leave it alone.
+      const other = open({ databasePath: path.join(dir, "kept.duckdb") });
+      expect((await other.runSQL("SELECT 1 AS n")).rows).toEqual([{ n: 1 }]);
       await a.runSQL("ATTACH ':memory:' AS x");
       await a.runSQL("BEGIN");
       await kill(a);
@@ -1168,7 +1171,6 @@ describe("a DuckDB instance that died of a fatal error", () => {
             instance,
          });
 
-         const other = open({ databasePath: path.join(dir, "kept.duckdb") });
          expect((await other.runSQL("SELECT 1 AS n")).rows).toEqual([{ n: 1 }]);
          await expect(
             open({ databasePath: file }).runSQL("SELECT 1"),
@@ -1374,8 +1376,8 @@ describe("a real DuckDB invalidation, in a child process", () => {
       for (const round of result.rounds) {
          expectRaised(round.error);
          expect(round.invalidated).toBe(true);
-         // The ROLLBACK after the fatal error finds the wrapper closed by the death.
-         expect(round.rollback).toContain("is closed");
+         // The ROLLBACK after the fatal error finds the wrapper closed by the death, and is refused as retryable.
+         expect(round.rollback).toContain("temporarily unavailable");
          expect(round.freshWrapper).toBe(true);
          expect(round.refusal).toBeNull();
          expect(round.rows).toEqual([1, 2, 3]);
@@ -1390,7 +1392,7 @@ describe("a real DuckDB invalidation, in a child process", () => {
    async function abandonedInTransaction() {
       const { round, abandoned } = await recovered(["lake", "txn"]);
       // The ROLLBACK after the fatal error finds the wrapper closed by the death.
-      expect(round.rollback).toContain("is closed");
+      expect(round.rollback).toContain("temporarily unavailable");
       expect(round.abandoned).toBe(1);
       expect(round.livenessFault).toBe(true);
       expect(round.freshWrapper).toBe(true);

@@ -389,6 +389,36 @@ describe("an environment's DuckDB connection whose instance died", () => {
       }
    });
 
+   it("closes the wrapper a lookup rebuilds after a release took its snapshot, so none outlives the generation", async () => {
+      const owned = spyOn(hardClose, "ownDuckDBConnection");
+      try {
+         const env = environment();
+         const first = await opened(env);
+         await kill(first);
+         // The eviction's close, held until the release has taken its snapshot.
+         let open!: () => void;
+         const gate = new Promise<void>((resolve) => (open = resolve));
+         const close = first.close.bind(first);
+         first.close = () => gate.then(close);
+         const settle = () => new Promise<void>((r) => setImmediate(r));
+         // This lookup evicts `first` and waits on its close, then rebuilds.
+         const waiting = lookup(env).catch((error: unknown) => error);
+         await settle();
+         const released = env.releaseConnections();
+         await settle();
+         open();
+         await Promise.all([released, waiting]);
+
+         const rebuilt = owned.mock.calls
+            .map(([, connection]) => connection as DuckDBConnection)
+            .filter((connection) => connection !== first);
+         expect(rebuilt).toHaveLength(1);
+         expect(hardClose.isDuckDBConnectionClosed(rebuilt[0])).toBe(true);
+      } finally {
+         owned.mockRestore();
+      }
+   });
+
    it("is replaced once when it dies in its session-settings step, and the lookup succeeds on the second attempt", async () => {
       const env = environment();
       const dying: DuckDBConnection[] = [];
