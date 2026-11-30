@@ -4,7 +4,7 @@
 /**
  * A `#(materialize)` source over a `#@ persist` source that inlines a join to
  * a second persisted source reads that source's table in its build, so the
- * plan names it as an upstream (`withMaterializeReadEdges`): Malloy files the
+ * plan names it as an upstream (`withReadEdges`): Malloy files the
  * `#(materialize)` source with the persisted source it extends, whose persist
  * it inherits, and keeps only the dependencies they share, so its own targets
  * drop the joined one. End to end on DuckDB, through a real Environment and

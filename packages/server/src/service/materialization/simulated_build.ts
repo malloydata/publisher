@@ -793,7 +793,7 @@ export function stackedOnContracts(
  * table (`refuseAcrossPlacements`), so such an edge that survives to a run
  * is unread, and skipping it only saves asking.
  *
- * A persisted view's or a rollup's edges (`withDownstreamEdges`) only order
+ * A persisted view's or a rollup's edges (`withReadEdges`) only order
  * the run: without an over-stored build, its SQL reads the warehouse.
  */
 function storedUpstreamsOf(

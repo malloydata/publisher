@@ -7,9 +7,10 @@
  * in the order the plan writes it, not sorted.
  *
  * Credible reads these edges (`BuildPlanGraphProjector`,
- * `PersistDependencyRecorder`, `ScopedTargets`), and the quality pass's PR 2
- * moves where they come from (one structural read set feeding the edges in
- * place of `upstreamsOf`, `persistUpstreams` and `withDownstreamEdges`). The
+ * `PersistDependencyRecorder`, `ScopedTargets`). They come from Malloy's
+ * targets narrowed by each table's structural read set (`targetUpstreams`),
+ * the persist leg's nearest stored upstreams (`persistUpstreams`), and the
+ * edges the targets leave out, added from the read set (`withReadEdges`). The
  * hammer goldens hold only four nodes with two or more edges, and the
  * plan-diff sorts `dependsOn` before it compares, so a reordered or dropped
  * edge on a multi-upstream source went unseen. These shapes pin it: a
@@ -23,7 +24,7 @@
  * The `#(materialize)` that inlines `pb` lists `pa` and `pb`: its build reads
  * `pb`'s table, an edge Malloy's targets drop (it files `ma` with `pa`, whose
  * persist `ma` inherits, and keeps only the dependencies they share), which
- * the plan adds (`withMaterializeReadEdges`). One that references `pb` reads
+ * the plan adds (`withReadEdges`). One that references `pb` reads
  * it only at query time, so its build lists only `pa`. Recorded as the plan
  * is today: a `#(materialize)` chain over a `#@ persist` source lists that
  * source in two graphs. A change to any of these is a plan change to list,

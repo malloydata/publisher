@@ -244,13 +244,11 @@ import {
    resolveConnectionDigests,
    withoutSourceIDs,
    sourceBuildsOf,
-   withDownstreamEdges,
-   withMaterializeReadEdges,
    upstreamSchemasOfSource,
    upstreamTablesOf,
    type PlanAddresses,
 } from "./addressing";
-import { tableReadsOf } from "./table_reads";
+import { tableReadsOf, withReadEdges } from "./table_reads";
 import {
    columnOriginsOf,
    type UpstreamSchemaReadings,
@@ -265,6 +263,7 @@ import {
    type TargetContainerReadings,
 } from "../domain/target_containers";
 import {
+   edgesBySourceID,
    materializePlansOf,
    type CompiledBuildPlan as PlannedBuild,
    type ServedThroughFreshness,
@@ -3093,8 +3092,8 @@ export function finishBuildPlan(
       // A downstream's edges to the tables it is computed from, which its
       // companion's own targets do not name, and a `#(materialize)` table's
       // to each persisted table its build reads that Malloy's targets drop.
-      builds: withMaterializeReadEdges(
-         withDownstreamEdges(kept.builds, kept.tables),
+      builds: withReadEdges(
+         kept.builds,
          kept.tables,
          (table, upstreamID, reads) =>
             buildReadsTable(
@@ -3220,12 +3219,7 @@ function refuseUncomparableStrings<
 >(compiled: T): T {
    const findings: PackageAnnotationFinding[] = [];
    const dropped = new Set<string>();
-   const edges = new Map<string, string[]>();
-   for (const build of compiled.builds) {
-      for (const [id, reads] of Object.entries(build.dependsOn)) {
-         edges.set(id, [...(edges.get(id) ?? []), ...reads]);
-      }
-   }
+   const edges = edgesBySourceID(compiled.builds);
    for (const [sourceID, table] of Object.entries(compiled.tables)) {
       const reads = table.stringReads;
       // A persisted source stacks only when its build reads the table of
@@ -3423,12 +3417,7 @@ function refuseOverMissingUpstreams<
    const dropped = new Set<string>();
    // A persisted source's upstreams: the tables its build reads, as the
    // plan before any refusal had them.
-   const edges = new Map<string, string[]>();
-   for (const build of full.builds) {
-      for (const [id, reads] of Object.entries(build.dependsOn)) {
-         edges.set(id, [...(edges.get(id) ?? []), ...reads]);
-      }
-   }
+   const edges = edgesBySourceID(full.builds);
    // Refused by this pass or one above: in `full` but no longer planned.
    const gone = (id: string) =>
       dropped.has(id) ||

@@ -3,7 +3,7 @@
 
 /**
  * A `#(materialize)` source's edge to each persisted table its build reads
- * (`withMaterializeReadEdges`). Malloy files a `#(materialize)` source over a
+ * (`withReadEdges`). Malloy files a `#(materialize)` source over a
  * `#@ persist` source into that source's build target, since it inherits the
  * persist and compiles to the same SQL, and keeps only the dependencies they
  * share, so its own targets drop a persisted source the `#(materialize)`
