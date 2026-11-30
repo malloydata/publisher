@@ -12,7 +12,11 @@ import * as os from "os";
 import * as path from "path";
 import { livenessFault, resetLivenessForTests } from "../liveness";
 import { logger } from "../logger";
-import { internalErrorToHttpError, isTransientUnavailability } from "../errors";
+import {
+   errorReason,
+   internalErrorToHttpError,
+   isTransientUnavailability,
+} from "../errors";
 import { rawSQL } from "../test_helpers/ducklake_fake";
 import { installSettings } from "../test_helpers/settings_env";
 import { buildEnvironmentMalloyConfig } from "./connection";
@@ -24,7 +28,6 @@ import {
    resetDuckDBDeathForTests,
 } from "./duckdb_hard_close";
 import {
-   DuckDBConnectionUnavailableError,
    DuckDBInstanceDrainingError,
    DuckDBInstanceInvalidatedError,
    setDuckDBLockedReopenWaitMsForTesting,
@@ -74,23 +77,29 @@ function answerOf(error: unknown) {
 describe("the status a query answers for a DuckDB instance's death", () => {
    it("is a 400 for the fatal statement itself, and a 502 with a server-authored message for every later refusal", () => {
       expect(answerOf(new Error(INTERNAL_ERROR)).status).toBe(400);
-      for (const error of [
-         new DuckDBInstanceDrainingError("/f.duckdb"),
-         new DuckDBConnectionUnavailableError("plain"),
-         new DuckDBInstanceInvalidatedError("/f.duckdb"),
-      ]) {
+      for (const [error, reason] of [
+         [
+            new DuckDBInstanceDrainingError("/f.duckdb"),
+            "DUCKDB_INSTANCE_DRAINING",
+         ],
+         [new DuckDBInstanceDrainingError("plain"), "DUCKDB_INSTANCE_DRAINING"],
+         [
+            new DuckDBInstanceInvalidatedError("/f.duckdb"),
+            "DUCKDB_INSTANCE_UNRECOVERABLE",
+         ],
+      ] as const) {
          const answer = answerOf(error);
          // Never 503, which makes a router rerun the query elsewhere.
          expect(answer.status).toBe(502);
          expect(answer.json.message).toBe(error.message);
          expect(answer.json.message).not.toContain("/f.duckdb");
+         // A client tells "retry" from "needs a restart" by this, not by the message.
+         expect(answer.json.reason).toBe(reason);
+         expect(errorReason(error)).toBe(reason);
       }
-      // Draining and replaced clear on their own; an invalidated instance needs a restart.
+      // Draining clears on its own; an invalidated instance needs a restart.
       expect(
          isTransientUnavailability(new DuckDBInstanceDrainingError("/f")),
-      ).toBe(true);
-      expect(
-         isTransientUnavailability(new DuckDBConnectionUnavailableError("c")),
       ).toBe(true);
       expect(
          isTransientUnavailability(new DuckDBInstanceInvalidatedError("/f")),
@@ -468,7 +477,7 @@ describe("a package's DuckDB sandbox whose instance died", () => {
       await expect(fresh.runSQL("SELECT 1")).rejects.toThrow(/closed/);
    });
 
-   it("throws DuckDBConnectionUnavailableError when its replacement dies too, after one retry", async () => {
+   it("throws DuckDBInstanceDrainingError when its replacement dies too, after one retry", async () => {
       const config = packageConfig();
       const first = await sandboxOf(config);
       await first.runSQL("SELECT 1");
@@ -485,7 +494,7 @@ describe("a package's DuckDB sandbox whose instance died", () => {
       try {
          const error = await sandboxOf(config).catch((e: unknown) => e);
 
-         expect(error).toBeInstanceOf(DuckDBConnectionUnavailableError);
+         expect(error).toBeInstanceOf(DuckDBInstanceDrainingError);
          expect(setup).toHaveBeenCalledTimes(2);
       } finally {
          setup.mockRestore();

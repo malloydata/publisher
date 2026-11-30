@@ -274,7 +274,7 @@ export function registerHealthEndpoints(
       if (livenessFault()) {
          res.status(503).json({
             status: "DOWN",
-            reason: "duckdb_instance_unrecoverable",
+            reason: "DUCKDB_INSTANCE_UNRECOVERABLE",
          });
          return;
       }

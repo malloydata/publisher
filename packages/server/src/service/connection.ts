@@ -8,7 +8,7 @@ import "@malloydata/db-databricks";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { errMessage } from "../utils";
 import {
-   DuckDBConnectionUnavailableError,
+   DuckDBInstanceDrainingError,
    installDuckDBInstanceSharing,
    mayHoldAttachments,
    mustEvictDuckDBConnection,
@@ -1916,7 +1916,7 @@ export function buildEnvironmentMalloyConfig(
                   continue;
                }
                if (evictedDuckDBs.get(connection) === "invalidated") {
-                  throw new DuckDBConnectionUnavailableError(name);
+                  throw new DuckDBInstanceDrainingError(name);
                }
                throw error;
             }
@@ -1926,7 +1926,7 @@ export function buildEnvironmentMalloyConfig(
          if (attempt > 0) {
             throw evicted === "catalog_missing"
                ? new DuckLakeCatalogUnavailableError(name)
-               : new DuckDBConnectionUnavailableError(name);
+               : new DuckDBInstanceDrainingError(name);
          }
          await duckDBClosing.get(connection);
       }

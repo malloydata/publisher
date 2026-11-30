@@ -4,7 +4,6 @@
 import { beforeAll, describe, expect, it } from "bun:test";
 import { QueryTimeoutError, ServiceUnavailableError } from "../../errors";
 import {
-   DuckDBConnectionUnavailableError,
    DuckDBInstanceDrainingError,
    DuckDBInstanceInvalidatedError,
 } from "../../service/duckdb_instance_sharing";
@@ -223,7 +222,7 @@ describe("value index build with a DuckDB instance being replaced", () => {
          if (req.source === "cities") {
             throw new DuckDBInstanceDrainingError("/f.duckdb");
          }
-         throw new DuckDBConnectionUnavailableError("plain");
+         throw new DuckDBInstanceDrainingError("plain");
       };
       const transient = await buildValueIndex({
          catalog: fixture.catalog,

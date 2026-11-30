@@ -109,8 +109,8 @@ it in-process: the failing statement errors, and so does every other statement i
 (Publisher interrupts them, so a long query does not hold the replacement), and the next lookup gets a fresh
 instance. A lookup on a file
 whose dead instance is still closing waits up to 45 seconds for it and usually succeeds; past that wait it is refused
-with a transient `502`. When it cannot, `GET /health/liveness`
-answers `503 {"status":"DOWN","reason":"duckdb_instance_unrecoverable"}` and a restart is the fix:
+with a transient `502` (`reason: DUCKDB_INSTANCE_DRAINING`). When it cannot, `GET /health/liveness`
+answers `503 {"status":"DOWN","reason":"DUCKDB_INSTANCE_UNRECOVERABLE"}` and a restart is the fix:
 
 - more than four abandoned instances;
 - a file-backed instance that had to be abandoned because it cannot be closed safely: it attached a catalog
@@ -120,9 +120,10 @@ answers `503 {"status":"DOWN","reason":"duckdb_instance_unrecoverable"}` and a r
   transaction open. Only `duckdb` connections are file-backed; an abandoned `ducklake` or MotherDuck instance is
   replaced on the next lookup and counts toward the first item. Only a materialization swap or incremental apply
   opens an explicit transaction, so a user's query alone cannot trigger this. Until the restart, queries on that
-  connection answer `502`;
+  connection answer `502` with `reason: DUCKDB_INSTANCE_UNRECOVERABLE`;
 - a dead file instance still draining after two full lookup waits, because a call on it ignored the interrupt (an
-  extension blocked on the network, say). Until the restart, queries on that connection answer `502`;
+  extension blocked on the network, say). Until the restart, queries on that connection answer `502` with
+  `reason: DUCKDB_INSTANCE_UNRECOVERABLE`;
 - the `publisher.db` store failing to reopen twice.
 
 See [readiness probes](configuration.md#readiness-probes).

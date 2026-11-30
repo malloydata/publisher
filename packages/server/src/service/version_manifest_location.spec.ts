@@ -34,7 +34,6 @@ import { initializeSchema } from "../storage/duckdb/schema";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { unrecordedAudit } from "./access_record";
 import {
-   DuckDBConnectionUnavailableError,
    DuckDBInstanceDrainingError,
    DuckDBInstanceInvalidatedError,
 } from "./duckdb_instance_sharing";
@@ -815,7 +814,7 @@ describe("a local run of a host-bound package or version", () => {
 
       for (const refusal of [
          new DuckDBInstanceDrainingError("/f.duckdb"),
-         new DuckDBConnectionUnavailableError("plain"),
+         new DuckDBInstanceDrainingError("plain"),
       ]) {
          let calls = 0;
          expect(

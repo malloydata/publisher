@@ -4544,7 +4544,11 @@ components:
         answered short, and a retry fails the same way. With
         `reason: RESULT_SHAPE_MISMATCH` the database answered, but a row does
         not fit the schema Malloy declared for the result, so the result could
-        not be built; the message is fixed and the cause is logged.
+        not be built; the message is fixed and the cause is logged. With
+        `reason: DUCKDB_INSTANCE_DRAINING` or
+        `reason: DUCKDB_INSTANCE_UNRECOVERABLE` the connection's DuckDB
+        instance was invalidated by a fatal error: the first clears shortly,
+        the second only when the server restarts.
       content:
         application/json:
           schema:
@@ -10755,6 +10759,18 @@ components:
             are fine; retrying elsewhere will not help, and neither will
             rewriting the query.
 
+            DUCKDB_INSTANCE_DRAINING, on a 502, means the connection's DuckDB
+            instance was invalidated by a fatal error and is being replaced.
+            The query never ran, and the next one gets a fresh instance, so
+            retry shortly. It is a 502, never a 503, so a router does not
+            rerun the query elsewhere.
+
+            DUCKDB_INSTANCE_UNRECOVERABLE, on a 502, means the connection's
+            DuckDB instance was invalidated by a fatal error and could not be
+            closed safely, so it is not reopened in this process. Retrying
+            fails the same way until the server restarts, and
+            `/health/liveness` answers 503.
+
             RESULT_TRUNCATED, on a 502, means the database returned fewer rows
             than it reported and no row limit cut them: a BigQuery answer
             larger than one results page (about 10 MB) whose later pages were
@@ -10945,7 +10961,8 @@ components:
               * VERSION_ARCHIVED (410): the version is archived.
 
             Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
-            CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND, RESULT_TRUNCATED,
+            CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND,
+            DUCKDB_INSTANCE_DRAINING, DUCKDB_INSTANCE_UNRECOVERABLE, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,

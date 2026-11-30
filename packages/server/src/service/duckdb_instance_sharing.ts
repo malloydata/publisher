@@ -151,30 +151,22 @@ export class DuckDBInstanceSettingsChangedError extends Error {
    }
 }
 
-// The three errors below are a 502, not a 503: a 503 makes a router rerun the
+// The two errors below are a 502, not a 503: a 503 makes a router rerun the
 // query elsewhere against the same database (errors.ts, ConnectionFailedError).
 
-/** A file's invalidated instance is still draining: retry once its last connection closes. */
+/** A DuckDB instance invalidated by a fatal error is being replaced: retry shortly. `target` is the file whose instance still drains, or the connection whose replacement died too. */
 export class DuckDBInstanceDrainingError extends ConnectionError {
-   constructor(readonly file: string) {
+   constructor(readonly target: string) {
       super(
          "This connection's DuckDB instance is being replaced after an " +
             "internal error. Retry shortly.",
-         { callerSafe: true, retryable: true },
+         {
+            callerSafe: true,
+            retryable: true,
+            reason: "DUCKDB_INSTANCE_DRAINING",
+         },
       );
       this.name = "DuckDBInstanceDrainingError";
-   }
-}
-
-/** A DuckDB connection and its replacement were both invalidated by a fatal error. */
-export class DuckDBConnectionUnavailableError extends ConnectionError {
-   constructor(readonly connectionName: string) {
-      super(
-         "This connection's DuckDB instance is being replaced after an " +
-            "internal error. Retry shortly.",
-         { callerSafe: true, retryable: true },
-      );
-      this.name = "DuckDBConnectionUnavailableError";
    }
 }
 
@@ -184,7 +176,7 @@ export class DuckDBInstanceInvalidatedError extends ConnectionError {
       super(
          "This connection's DuckDB instance was invalidated by an internal " +
             "error and cannot be recovered without a server restart.",
-         { callerSafe: true },
+         { callerSafe: true, reason: "DUCKDB_INSTANCE_UNRECOVERABLE" },
       );
       this.name = "DuckDBInstanceInvalidatedError";
    }

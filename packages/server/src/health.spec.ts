@@ -400,7 +400,7 @@ describe("liveness when a DuckDB instance cannot be recovered", () => {
       );
       expect(res.body).toEqual({
          status: "DOWN",
-         reason: "duckdb_instance_unrecoverable",
+         reason: "DUCKDB_INSTANCE_UNRECOVERABLE",
       });
    });
 

@@ -11,7 +11,6 @@ import { PackageNotFoundError, ServiceUnavailableError } from "../errors";
 import { Environment } from "./environment";
 import { Package, packageLoadFailureStatus } from "./package";
 import {
-   DuckDBConnectionUnavailableError,
    DuckDBInstanceDrainingError,
    DuckDBInstanceInvalidatedError,
 } from "./duckdb_instance_sharing";
@@ -815,7 +814,7 @@ describe("packageLoadFailureStatus", () => {
          packageLoadFailureStatus(new DuckDBInstanceDrainingError("/f.duckdb")),
       ).toBe("pool_unavailable");
       expect(
-         packageLoadFailureStatus(new DuckDBConnectionUnavailableError("c")),
+         packageLoadFailureStatus(new DuckDBInstanceDrainingError("c")),
       ).toBe("pool_unavailable");
       expect(
          packageLoadFailureStatus(

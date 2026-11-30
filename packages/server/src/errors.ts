@@ -115,6 +115,10 @@ export type ErrorReason =
    | "CONNECTION_AUTH_FAILED"
    // 424: the model names a connection the environment does not have.
    | "CONNECTION_NOT_FOUND"
+   // 502: the connection's DuckDB instance is being replaced; retry shortly.
+   | "DUCKDB_INSTANCE_DRAINING"
+   // 502: the connection's DuckDB instance cannot be closed safely; a restart clears it.
+   | "DUCKDB_INSTANCE_UNRECOVERABLE"
    // 403: the object store under an environment-configured data path (a
    // storage destination, a DuckLake catalog's data path) refused the
    // database's read; the query and the model are fine, the operator's
@@ -837,13 +841,21 @@ export class ConnectionError extends Error {
     */
    readonly retryable: boolean;
 
+   /** The `reason` the answer carries, for a caller that branches on which refusal it got. */
+   readonly reason: ErrorReason | undefined;
+
    constructor(
       message: string,
-      options?: { callerSafe?: boolean; retryable?: boolean },
+      options?: {
+         callerSafe?: boolean;
+         retryable?: boolean;
+         reason?: ErrorReason;
+      },
    ) {
       super(message);
       this.callerSafe = options?.callerSafe ?? false;
       this.retryable = options?.retryable ?? false;
+      this.reason = options?.reason;
    }
 }
 
@@ -2399,6 +2411,7 @@ const CONNECTION = {
    // distinguish a rejected statement from a transport failure.
    message: (error: ConnectionError) =>
       error.callerSafe ? error.message : GENERIC_UPSTREAM_MESSAGE,
+   reason: (error: ConnectionError) => error.reason,
    log: (error: ConnectionError): LogLine | undefined =>
       error.callerSafe
          ? undefined

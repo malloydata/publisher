@@ -105,7 +105,7 @@ import {
    ownDuckDBConnection,
 } from "./duckdb_hard_close";
 import {
-   DuckDBConnectionUnavailableError,
+   DuckDBInstanceDrainingError,
    mustEvictDuckDBConnection,
 } from "./duckdb_instance_sharing";
 import { formatDuration, logger } from "../logger";
@@ -4901,7 +4901,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   } catch (error) {
                      if (!mustEvictDuckDBConnection(connection)) throw error;
                      if (attempt > 0) {
-                        throw new DuckDBConnectionUnavailableError("duckdb");
+                        throw new DuckDBInstanceDrainingError("duckdb");
                      }
                      continue;
                   }
