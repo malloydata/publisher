@@ -96,7 +96,8 @@ Pass `nonce` whenever the bridge is created again for an iframe that has already
 reads its nonce once at load, so a bridge with a new random one could never match it. Keep one
 bridge per iframe at a time, and `destroy()` the old one before creating the next. A bridge says
 hello when it is created, which covers an iframe that has already loaded, and again on each offer
-from the page and each `load`. It returns `{ nonce, send, on, ready, handles, destroy }` and the SDK
+from the page and each `load`; the page holds what it sends while the new bridge has not yet
+answered its proof, and delivers it to the new bridge. It returns `{ nonce, send, on, ready, handles, destroy }` and the SDK
 exports `withDataAppNonce(src, nonce)` and the envelope and payload types (`PublisherEnvelope`,
 `PublisherPayloads`, `PublisherQueryRan`). A host `on` takes `app.*`, `query.ran`,
 `givens.changed`, `version.unavailable` and `handles.changed`, and `send` takes `app.*` and

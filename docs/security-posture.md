@@ -393,7 +393,8 @@ same origin as the REST API. The consequences follow from that and are all inten
     scheme-only sources and anything with a path are dropped, so a deployment whose only source is
     `*` has no bus.
   - **Origin and source on both sides.** The page takes a `hello` only when `event.source`
-    is `window.parent`, `event.origin` matches the list, and exactly one port rides it; the
+    is `window.parent`, `event.origin` matches the list, and a port rides it (the page uses the
+    first, if it is sent several); the
     handshake messages are posted only to such an origin (never `*`). The host accepts a proof
     only on a port it transferred to the iframe it made, at the page's origin.
   - **A nonce against navigated frames, and a port as the capability.** The host puts a random

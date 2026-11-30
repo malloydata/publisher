@@ -319,9 +319,9 @@ version's assets too, not `latest`'s. The rules:
   served directly, from `latest` or from the version `?versionId=` names.
 - **`latest` in the path** (`…/versions/latest/public/…`) serves the version
   `latest` names now, directly, whatever `?versionId=` says.
-- **Every response revalidates.** Each data-app static response, a page or an
+- **Every response revalidates.** Each data-app file response, a page or an
   asset, at the short URL or under a version, is `Cache-Control: private,
-  no-cache` with an `ETag`, and none is `immutable`: a deleted version's id can be
+  no-cache` with an `ETag` (the `302` above is `no-store`), and none is `immutable`: a deleted version's id can be
   published again with other content ([package-versions.md](package-versions.md)),
   so a copy cached under that id could be stale bytes.
 - **The path wins.** On a versioned URL `?versionId=` is ignored, because a
@@ -412,7 +412,7 @@ without control characters, and `apiBase` is a path starting with a single `/`
 (no scheme, `//`, backslash or control character). One bad field makes
 the whole header invalid: it is ignored and a warning is logged. Every HTML
 response served with the setting on carries `Vary: x-publisher-page-context`,
-so a shared cache keeps the variants apart.
+so a cache keeps the variants apart.
 
 **The gateway must strip `x-publisher-page-context` from client requests**
 before adding its own. With the setting on, whoever can set the header chooses
@@ -573,48 +573,71 @@ request nobody handles is answered with error code `unhandled` (a handler that
 throws gives `handler_error`); an event nobody handles is dropped. Readers are
 tolerant: an unknown event is ignored, an unknown request gets `unhandled`,
 unknown fields are ignored, and an error code a reader does not know counts as a
-generic failure. A message with another `protocol`, a `v` other than `1`, or a
-missing `type` is ignored.
+generic failure. The one exception is `alreadyBound` on the reply to a proof (see
+Handshake, step 4): a page must honor it. A message with another
+`protocol`, a `v` other than `1` (the major version of the bus), or a missing
+`type` is ignored.
 
 **Handshake.** Two channels carry the bus. Window messages, always posted to one
 exact origin and never to `*`, carry only the handshake. Everything after it
 travels on a `MessagePort`.
 
-1. **Offer.** When its script runs, the page posts `offer` (no payload) to each
-   origin that may host it: every exact origin in `hostOrigins`, and its parent's
-   origin when that matches a pattern in `hostOrigins` (read from
-   `location.ancestorOrigins`, else from the referrer), which is how a wildcard
-   host such as `https://*.example.com` hears it. A post with the wrong target
-   origin is silently dropped, so offering to each candidate reaches only the
-   right one. A page with no nonce neither offers nor accepts a hello.
+1. **Offer.** When its script runs, the page posts `offer` (no payload) to its
+   parent's origin when it knows it (read from `location.ancestorOrigins`, else
+   from the referrer; a parent of `"null"`, which Chrome reports for an iframe with
+   `referrerpolicy="no-referrer"`, counts as unknown) and that origin matches a
+   pattern in `hostOrigins`, which is how a wildcard host such as
+   `https://*.example.com` hears it. Only when the parent is unknown does it offer
+   to each exact origin in `hostOrigins` (never a wildcard), since a post with the
+   wrong target origin is silently dropped and reaches only the right one. A known
+   parent that matches no pattern is offered nothing. A page with no nonce neither
+   offers nor accepts a hello.
 2. **Hello.** The host answers every offer, and every `load` of its iframe, with
-   `hello` (no payload), transferring exactly one fresh port; it also says hello
-   when it is created. The page takes a `hello` only from `window.parent` at one of
-   its `hostOrigins`, and uses the first port if it is sent more than one. The
-   latest `hello` is the port it sends on, and it keeps handling every port it was
-   given.
+   `hello` (no payload), transferring a fresh port; `createDataAppBridge` also
+   says hello when it is created, which covers an iframe that has already loaded
+   (`Publisher.embed` makes its own iframe, so it has no such case). A hello carries
+   one port, and the page uses the first and ignores any others. The page takes a
+   `hello` only from `window.parent` at one of its `hostOrigins`. It sends on the
+   port of the newest proof the host has answered (below), and keeps handling every
+   port it was given.
 3. **Proof.** On the port the page sends the request `hello` with `{ nonce, doc,
    handles }`: the nonce from its URL (below), a `doc` id it makes once per
    document, and the event types it handles. It goes out at `DOMContentLoaded` or
    at the page's first query, whichever comes first, so a deferred script has
    registered its handlers before the host reads `handles`.
-4. **Bind.** The host's reply to the proof is the bind, `{ token?, givens? }`, sent
-   once per document: `token` when the host has one, and `givens` (the host's held
-   givens) when they are non-empty and `handles` includes `givens.set`. The same
-   document proving again is answered with an empty reply. **A host sends nothing
-   on a port until the nonce checks out**, so a document that navigated into the
-   frame, and never saw the nonce, gets nothing.
+4. **Bind, or ack.** The host's reply to the first proof it accepts from a
+   document is the bind, `{ token?, givens? }`, sent once per document after
+   `getToken` settles: `token` (bare, with no `Bearer `) when the host has one, and
+   `givens` (the host's held givens) when they are non-empty and `handles` includes
+   `givens.set`. A later proof of that document (the iframe's `load` says hello a
+   second time, so a page proves twice) is answered at once with the ack,
+   `{ alreadyBound: true }`: no token, no givens, only the word that the host holds
+   that port too. **`alreadyBound` is part of the 1.0 handshake and a page must
+   honor it**: it is the one exception to "unknown fields are ignored", because a
+   page that ignored it would read the ack as an empty bind and release its queries
+   with no token and none of the host's givens. **A host sends nothing on a port
+   until the nonce checks out**, so a document that navigated into the frame, and
+   never saw the nonce, gets nothing.
 
-On the bind the page dispatches the host's givens through its `givens.set`
-handlers, so they win over defaults the page set at startup, then takes the
-token. A page whose bind reply carried no givens and whose store is not empty
-sends `givens.changed` with its store, which is how a host learns the givens a
-page starts with.
+On the bind, and only the bind, the page dispatches the host's givens through its
+`givens.set` handlers, so they win over defaults the page set at startup, then
+takes the token, and releases its waiting queries. An ack moves the page onto that
+port and releases what it held for it, and does nothing else. At every bind whose
+reply carried no givens, a page whose store is not empty sends `givens.changed`
+with its store (unless an identical one is already queued), which is how a host,
+or a replacement host, learns the givens a page starts with; and it sends
+`handles.changed` when its handles differ from what it last sent.
 
 **The page sends only on a port the host has answered.** Events it sends before
-then (`Publisher.emit`, `givens.changed`, `handles.changed`) queue and are
-delivered in order once the host answers. If no host binds within the 5 second
-bind wait, the queue is dropped. `Publisher.emit` returns `true` when the event
+then (`Publisher.emit`, `givens.changed`, `handles.changed`, `query.ran`) queue
+and are delivered in order once the host answers. If no host binds within the 5
+second bind wait, the queue is dropped. Once a port has answered, a newer
+proof (a replacement host on a loaded frame, say, where the old host's port is
+closed) is unanswered for a moment, and the page holds everything it would post on
+the old port, requests such as `auth.token.request` included, until the newer
+proof is answered by an ack or a bind, then posts it in order on the new port. If
+no answer comes in 10 seconds it posts what it holds on the old port and stops
+waiting for that proof; a late answer still moves it. `Publisher.emit` returns `true` when the event
 was posted or queued, and `false` when the bus is off, no host can bind, or the
 payload cannot be cloned.
 
@@ -629,7 +652,10 @@ store. The host remembers the givens it last sent with `givens.set` (merged in
 order, a `null` removing a key) or last received in `givens.changed`, whichever
 is newer, and gives them to each new document: in the bind reply when the page
 already handles `givens.set`, and otherwise with a `givens.set` once it first
-does. `Publisher.embed` and `createDataAppBridge` both do this.
+does. Until the document has been given them, its `givens.changed` is only its
+startup defaults and is merged under what the host holds (`{...report, ...held}`),
+so the host's givens win over the defaults of a page that reloaded; after that, a
+report replaces them. `Publisher.embed` and `createDataAppBridge` both do this.
 
 **The nonce.** The host puts a random `#publisher-nonce=<n>` in the iframe's
 URL fragment (a fragment, so it never reaches a log or a `Referer`; `embed` does it
@@ -640,7 +666,9 @@ that history entry's state, and sends it once, in the proof. A reload of the ent
 page that reloads itself, or the browser's "Reload frame", proves itself again; a document that navigates
 into the frame starts a new entry and never sees it. A page that has since moved to another entry (with
 `history.pushState` or a hash change) comes back from a reload without the nonce, and its bus stays off.
-The runtime's own live reload puts the nonce back in the URL first, so it keeps the bus either way. To
+So does a page that replaces its history entry's state (`history.replaceState(null, …)`): that drops the nonce
+for the next reload, so pass `history.state` through instead. The runtime's own live reload puts the nonce
+back in the URL first, so it keeps the bus either way. To
 reload a frame from the host, embed it again: setting the same `src` again changes only the fragment, which
 the browser treats as a scroll, not a reload. **The host never sends the nonce**, and once the proof
 checks out the port is the capability: only the document that took the port can
@@ -663,10 +691,12 @@ call that names anything else throws a `TypeError`:
 |---|---|---|---|
 | `offer` | page → host | none | Window message; the page's offer of a handshake |
 | `hello` | host → page | none | Window message carrying one port |
-| `hello` | page → host | `{ nonce, doc, handles }` | Request on the port; the reply is the bind `{ token?, givens? }` |
+| `hello` | page → host | `{ nonce, doc, handles }` | Request on the port, the proof |
+| `hello` (reply, the bind) | host → page | `{ token?, givens? }` | To the first proof of a document; `token` is bare, with no `Bearer ` |
+| `hello` (reply, the ack) | host → page | `{ alreadyBound: true }` | To a later proof of a document the host has accepted; a page must not take it for a bind |
 | `handles.changed` | page → host | `{ handles }` | The set of types the page handles changed (once per task however many change) |
 | `givens.set` | host → page | `{ givens: { name: value } }` | Merges into the givens store and notifies `onGivensChange` listeners; a `null` value removes that key. Reply `{ applied: true, givens }` (the whole store). Until the page has called `onGivensChange` (or registered its own `givens.set` handler) it is answered `unhandled` and applies nothing |
-| `givens.changed` | page → host | `{ givens }` | The whole store, after a `setGivens` that changes the store, and after a bind with no givens when the store is not empty |
+| `givens.changed` | page → host | `{ givens }` | The whole store, after a `setGivens` that changes the store, and at each bind whose reply carried no givens when the store is not empty |
 | `query.ran` | page → host | `{ environment, package, modelPath, sourceName?, queryName?, query?, givens, versionId, rowCount, elapsedMs }` | After every successful query. `query` is the first 2000 characters of the Malloy text; `rowCount` is `null` when the result shape is unknown; `versionId` is `null` when unpinned |
 | `version.unavailable` | page → host | `{ versionId, reason }` | Once, when a query at the page's own version answers `VERSION_NOT_FOUND` or `VERSION_ARCHIVED`. The query still rejects as usual |
 | `auth.token.request` | page → host | none | Request: a query got `401`. A host with `getToken` replies `{ token }`; one without replies `unhandled`, which fails the query at once. The runtime waits up to 10 seconds |
@@ -841,8 +871,8 @@ the manifest field reference is [packages.md](packages.md).
   their own auth, so do not place anything sensitive under `public/`.
 - **The host bus is fail-closed and bound to one origin.** It is off unless
   `frameAncestors` names a usable origin. A page takes a `hello` only from
-  `window.parent` at an allowed origin, carrying exactly one port, and posts the
-  handshake only to such an origin, never `*`. The host accepts a proof only from
+  `window.parent` at an allowed origin, carrying a port (the first, if it is
+  sent several), and posts the handshake only to such an origin, never `*`. The host accepts a proof only from
   a port it transferred to the iframe it made, at the page's origin, carrying the
   page's nonce, which the host itself never sends. The check is on origin, not on
   who is trusted: anything on an allowed origin that can frame the page can drive
