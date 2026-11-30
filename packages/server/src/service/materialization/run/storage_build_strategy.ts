@@ -747,9 +747,12 @@ function storedParentsReached(
  * or undefined when it may: the destination compares strings byte-exact, so
  * each string the build compares (its plan's `stringReads`) must compare as
  * live does by the contract each upstream's build recorded, which may be
- * this run's own (string_reads.ts). Nothing is probed.
+ * this run's own (string_reads.ts). Nothing is probed. Its words offer a
+ * binary collation as the fix only for an upstream whose dialect reads
+ * collations, from that source's def in `persistSource`'s model.
  */
 function stackCollationRefusal(
+   persistSource: PersistSource,
    stringReads: StringReads | undefined,
    upstreams: readonly {
       sourceIDs: readonly string[];
@@ -761,7 +764,12 @@ function stackCollationRefusal(
       const contract = parseContract(entry?.contract);
       for (const id of sourceIDs) contracts.set(id, contract);
    }
-   return stringReadsRefusal(stringReads, contracts);
+   const map = SourceMap.of(plannedModelDefOf(persistSource));
+   return stringReadsRefusal(stringReads, contracts, (id) =>
+      dialectReadsCollations(
+         (map.node(id)?.def as { dialect?: unknown } | undefined)?.dialect,
+      ),
+   );
 }
 
 /**
@@ -1406,9 +1414,11 @@ export class StorageBuildStrategy
       assertUpstreamVerdictsRead(persistSource, params.stringReads, [
          { sourceIDs: [base.baseSourceID], entry: base.entry },
       ]);
-      const collation = stackCollationRefusal(params.stringReads, [
-         { sourceIDs: [base.baseSourceID], entry: base.entry },
-      ]);
+      const collation = stackCollationRefusal(
+         persistSource,
+         params.stringReads,
+         [{ sourceIDs: [base.baseSourceID], entry: base.entry }],
+      );
       if (collation !== undefined) {
          // Ends in what the author can do, so the recompute rule comes first.
          throw new ChainedShapeNotCarriedError(
@@ -1613,7 +1623,11 @@ export class StorageBuildStrategy
          options.stringReads,
          readEntries,
       );
-      const collation = stackCollationRefusal(options.stringReads, readEntries);
+      const collation = stackCollationRefusal(
+         persistSource,
+         options.stringReads,
+         readEntries,
+      );
       // No build over the parents gives live's rows: refused, never
       // recomputed from raw.
       if (collation !== undefined) {
@@ -1774,7 +1788,11 @@ export class StorageBuildStrategy
       }
       assertUpstreamContracts(persistSource.name, params.stringReads, judged);
       assertUpstreamVerdictsRead(persistSource, params.stringReads, judged);
-      const collation = stackCollationRefusal(params.stringReads, judged);
+      const collation = stackCollationRefusal(
+         persistSource,
+         params.stringReads,
+         judged,
+      );
       if (collation !== undefined) {
          throw new ChainedShapeNotCarriedError(
             `'${persistSource.name}' was not built over its upstreams' ` +

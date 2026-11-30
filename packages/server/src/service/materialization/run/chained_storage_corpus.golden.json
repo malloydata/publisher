@@ -360,7 +360,7 @@
       "upstreams": [
         "regions"
       ],
-      "outcome": "MaterializationEligibilityError: 'orders' reads 'orders' from the warehouse through 'orders', which nothing stores in its storage= destination, so no stored table can stand in for it; materialize 'orders' in the same storage= destination, or drop storage= here and on the upstreams it reads so the chain builds in the warehouse"
+      "outcome": "MaterializationEligibilityError: 'orders' reads a warehouse table that 'orders' declares inline, which nothing stores in its storage= destination, so no stored table can stand in for it; declare that table as a named source, materialize it in the same storage= destination and read it from there, or drop storage= here and on the upstreams it reads so the chain builds in the warehouse"
     },
     {
       "model": "hammer/31-reference-manifest-reuse/rmr/rmr.malloy",

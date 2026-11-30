@@ -562,9 +562,11 @@ source: orders_by_region is (orders_base extend { dimension: r is sql_string("lo
   `run/storage_build_strategy.ts`). Each names the column and the upstream whose table records it,
   says why the byte-exact destination cannot answer as live does (a collation the table records,
   reads never recorded, no contract on record, a warehouse table nothing stores), and ends in the
-  author's action: rebuild the upstream, give the column a binary collation, run the whole package,
-  materialize the warehouse source, or drop `storage=` so the chain builds in the warehouse; one
-  awaiting a capability read says nothing is needed.
+  author's action: rebuild the upstream, give the column a binary collation in the warehouse (only
+  where the upstream's dialect reads collations), materialize the warehouse source (declaring an
+  inline table as a named source first), or drop `storage=` so the chain builds in the warehouse;
+  one awaiting a capability read says the plan is derived again once it lands, and reads never
+  recorded or not traced to a given upstream are named as a Publisher defect to report.
 - **The simulated stacked-build contract:** shipped. A simulated `storage=` build stacked on stored
   tables applies `gateExactThrough` (`mat/domain/column_contract.ts`) to its stacked-on contracts as
   a real build does, so it reports a gate kept only where the real build would. Its string verdicts

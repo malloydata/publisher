@@ -386,13 +386,7 @@ describe("stringReadsVerdict", () => {
          expect(stringReadsVerdict(reads("equality"), over(["up", c]))).toEqual(
             {
                refused:
-                  "it groups or compares 'permission', which the table of its " +
-                  "upstream 'up' records as compared unlike byte order (a " +
-                  "case-insensitive or unknown collation), so the " +
-                  "destination would hold other groups or rows than live " +
-                  "computes; give that column a binary collation in 'up''s " +
-                  "source and rebuild 'up', or drop storage= here and on " +
-                  "'up' so the chain builds in the warehouse",
+                  "it groups or compares 'permission', which the table of its upstream 'up' records as compared unlike byte order (a case-insensitive or unknown collation), so the destination would hold other groups or rows than live computes; drop storage= here and on the upstreams it reads so the chain builds in the warehouse",
             },
          );
       }
@@ -414,12 +408,7 @@ describe("stringReadsVerdict", () => {
       );
       expect(verdict).toEqual({
          refused:
-            "it orders 'permission', which the table of its upstream 'b' " +
-            "records as compared by equality only, so the destination " +
-            "would order its rows otherwise than live does; give that " +
-            "column a binary collation in 'b''s source and rebuild 'b', or " +
-            "drop storage= here and on 'b' so the chain builds in the " +
-            "warehouse",
+            "it orders 'permission', which the table of its upstream 'b' records as compared by equality only, so the destination would order its rows otherwise than live does; drop storage= here and on the upstreams it reads so the chain builds in the warehouse",
       });
    });
 

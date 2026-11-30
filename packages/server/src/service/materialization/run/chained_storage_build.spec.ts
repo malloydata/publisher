@@ -701,15 +701,7 @@ source: mixed is daily extend {
          // built from raw.
          expect(refused.error).toBeInstanceOf(MaterializationEligibilityError);
          expect((refused.error as Error).message).toBe(
-            "'monthly' was not built over its stored upstreams ('daily') in " +
-               "a destination that compares strings byte-exact: it groups " +
-               "or compares 'cat', which the table of its upstream " +
-               "'daily' records as compared unlike byte order (a " +
-               "case-insensitive or unknown collation), so the destination " +
-               "would hold other groups or rows than live computes; give " +
-               "that column a binary collation in 'daily''s source and " +
-               "rebuild 'daily', or drop storage= here and on 'daily' so the " +
-               "chain builds in the warehouse",
+            "'monthly' was not built over its stored upstreams ('daily') in a destination that compares strings byte-exact: it groups or compares 'cat', which the table of its upstream 'daily' records as compared unlike byte order (a case-insensitive or unknown collation), so the destination would hold other groups or rows than live computes; give that column a binary collation in the warehouse (the table's column, or a COLLATE in 'daily''s SQL) and rebuild 'daily', or drop storage= here and on the upstreams it reads so the chain builds in the warehouse",
          );
          expect(refused.models).toEqual([]);
          // Nothing recorded at plan: it never stacks.
@@ -718,10 +710,7 @@ source: mixed is daily extend {
             MaterializationEligibilityError,
          );
          expect((unrecorded.error as Error).message).toEndWith(
-            "in a destination that compares strings byte-exact: the strings it " +
-               "compares were not recorded when its build was planned, so " +
-               "nothing shows they compare there as live does; run the " +
-               "whole package's build, which plans it again and records them",
+            "in a destination that compares strings byte-exact: the strings it compares were not recorded when its build was planned, so nothing shows they compare there as live does; this is a Publisher defect, and nothing in the model causes it, so report it; until it is fixed, dropping storage= here and on the upstreams it reads builds the chain in the warehouse",
          );
          expect(unrecorded.models).toEqual([]);
       });
@@ -806,13 +795,7 @@ source: mixed is daily extend {
                MaterializationEligibilityError,
             );
             expect((refused.error as Error).message).toEndWith(
-               "it groups or compares 'cat', which the table of its upstream " +
-                  "'daily' records as compared unlike byte order (a " +
-                  "case-insensitive or unknown collation), so the " +
-                  "destination would hold other groups or rows than live " +
-                  "computes; give that column a binary collation in " +
-                  "'daily''s source and rebuild 'daily', or drop storage= " +
-                  "here and on 'daily' so the chain builds in the warehouse",
+               "it groups or compares 'cat', which the table of its upstream 'daily' records as compared unlike byte order (a case-insensitive or unknown collation), so the destination would hold other groups or rows than live computes; give that column a binary collation in the warehouse (the table's column, or a COLLATE in 'daily''s SQL) and rebuild 'daily', or drop storage= here and on the upstreams it reads so the chain builds in the warehouse",
             );
          }
       });

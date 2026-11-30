@@ -110,8 +110,9 @@ const unlikeLive = (column: string) =>
    `it groups or compares '${column}', which the table of its upstream 'a' ` +
    `records as compared unlike byte order (a case-insensitive or unknown ` +
    `collation), so the destination would hold other groups or rows than ` +
-   `live computes; give that column a binary collation in 'a''s source and ` +
-   `rebuild 'a', or drop storage= here and on 'a' so the chain builds in ` +
+   `live computes; give that column a binary collation in the warehouse ` +
+   `(the table's column, or a COLLATE in 'a''s SQL) and rebuild 'a', or ` +
+   `drop storage= here and on the upstreams it reads so the chain builds in ` +
    `the warehouse.`;
 
 interface Row {
