@@ -693,8 +693,6 @@ export function persistStoredColumnsOf(
 export interface UnreadTable {
    sourceEntityId: string;
    reason: UnreadReason;
-   /** The driver's message, secrets redacted: for the log alone. */
-   detail?: string;
 }
 
 /**
@@ -780,7 +778,6 @@ export function applyObservedColumns(args: {
          unread.push({
             sourceEntityId: id,
             reason: read.unread,
-            ...(read.detail !== undefined ? { detail: read.detail } : {}),
          });
          left.add(id);
          continue;
@@ -951,7 +948,6 @@ export function holdStorageToContracts(args: {
          unread.push({
             sourceEntityId: id,
             reason: read.unread,
-            ...(read.detail !== undefined ? { detail: read.detail } : {}),
          });
          left.add(id);
          continue;

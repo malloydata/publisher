@@ -454,13 +454,10 @@ export class PlanLifecycle {
          return record;
       } catch (err) {
          recordBuildPlanComputeFailed();
-         logger.warn(
-            `Failed to compute build plan for package ${this.owner.packageName()}`,
-            {
-               packageName: this.owner.packageName(),
-               code: errorCodeOf(err),
-            },
-         );
+         logger.warn("Failed to compute build plan", {
+            packageName: this.owner.packageName(),
+            code: errorCodeOf(err),
+         });
          return undefined;
       }
    }

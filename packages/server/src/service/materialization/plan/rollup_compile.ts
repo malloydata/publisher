@@ -918,7 +918,7 @@ export async function compileParentKeyChecks(
                "parent_key_check_uncompiled",
                "A source's primary key check did not compile; queries it answers through a #(rollup) rollup read through a join are answered live",
                {
-                  source: name,
+                  sourceName: name,
                   keyColumn,
                   code: errorCodeOf(error),
                },
@@ -1065,7 +1065,7 @@ export async function compileGrainJoinKeyChecks(
                      {
                         rollup: plan.rollupSourceName,
                         join,
-                        source: source.name,
+                        sourceName: source.name,
                         keyColumn,
                         code: errorCodeOf(error),
                      },

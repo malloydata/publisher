@@ -1935,7 +1935,6 @@ export class PackageMaterialization {
                packageName: this.owner.packageName(),
                sourceEntityId: miss.sourceEntityId,
                reason: miss.reason,
-               ...(miss.detail !== undefined ? { error: miss.detail } : {}),
             },
          );
       }
@@ -2228,7 +2227,7 @@ export class PackageMaterialization {
             {
                code: STORED_COLUMN_TYPE_MISMATCH_CODE,
                packageName: this.owner.packageName(),
-               source: finding.subject,
+               sourceName: finding.subject,
                kind: finding.binding.kind,
                columns: finding.mismatches,
             },

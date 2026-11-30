@@ -225,7 +225,7 @@ async function checkBuiltKeys(
             notUnique:
                "A stored source holds its primary key more than once or NULL; its queries through a storage #(rollup) rollup read as a join_many are answered live",
          },
-         { source: persistSource.name, keyColumn: stored.keyColumn },
+         { sourceName: persistSource.name, keyColumn: stored.keyColumn },
       );
       const subject = relative?.(persistSource.sourceID);
       if (record && subject) {

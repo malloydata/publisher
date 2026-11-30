@@ -27,6 +27,7 @@ import {
    reportQueryWalk,
 } from "./materialization/serve/read_admission";
 import { recordQueryWalk } from "../materialization_metrics";
+import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
 import { SourceMap, sourceChain } from "./materialization/text/source_map";
 import {
@@ -461,7 +462,7 @@ export async function queryPathFor(
    } catch (err) {
       logger.debug("Path report unavailable", {
          modelPath: host.modelPath,
-         error: err instanceof Error ? err.message : String(err),
+         code: errorCodeOf(err),
       });
       return undefined;
    }
