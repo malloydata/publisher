@@ -35,6 +35,7 @@ import type { Collation, TableCollations } from "./domain/collation";
 import {
    type ColumnContract,
    dialectReadsCollations,
+   parseContract,
 } from "./domain/column_contract";
 import { underCompilerKeys } from "./domain/binding";
 import type { ManifestEntry, ObservedColumns } from "./domain/types";
@@ -517,6 +518,8 @@ async function simulateTable(
       note: (note: SimulationNote) => void;
       budget: ReadBudget;
       destinationCatalogMissing?: (destinationName: string) => Promise<boolean>;
+      /** The contracts of the tables its build stacks on ({@link stackedOnContracts}). */
+      stackedOn?: readonly (ColumnContract | undefined)[];
    },
 ): Promise<SimulatedTable> {
    const { runPlan, sql, builtAt } = context;
@@ -613,6 +616,7 @@ async function simulateTable(
       collations,
       ...(reads.live ? { live: reads.live } : {}),
       upstreamTypes,
+      ...(context.stackedOn ? { stackedOn: context.stackedOn } : {}),
       ...(collationsUnread
          ? {
               collationsUnread: new Set(
@@ -709,6 +713,62 @@ interface UpstreamRelation {
    /** Each table the run would build, by its sourceID. */
    plannedBySourceID: ReadonlyMap<string, PlannedInstruction>;
    reads: BuildReads;
+}
+
+/** The {@link UpstreamRelation} of a run's planned tables. */
+function upstreamRelationOf(
+   planned: readonly PlannedInstruction[],
+   runPlan: RunPlan,
+   reads: BuildReads = buildReadsOf(runPlan),
+): UpstreamRelation {
+   return {
+      runPlan,
+      edges: planEdges(runPlan),
+      plannedBySourceID: new Map(planned.map((p) => [p.sourceID, p])),
+      reads,
+   };
+}
+
+/**
+ * The contracts of the stored tables a `storage=` build stacks on in its
+ * destination, as a run reads them in place of its source, or undefined
+ * when it stacks on none: each `storage=` table in the same destination it
+ * is compiled over ({@link storedUpstreamsOf}'s `direct`), and each along
+ * its edges whose table its build reads. A table in the set that was not
+ * simulated has no contract, so the contract writer keeps no upstream type
+ * (`gateExactThrough`), as for a real build over a table with none.
+ */
+function stackedOnContracts(
+   planned: PlannedInstruction,
+   relation: UpstreamRelation,
+   entries: Readonly<Record<string, ManifestEntry>>,
+): (ColumnContract | undefined)[] | undefined {
+   if (planned.tier !== "storage") return undefined;
+   const inDestination = (id: string) => {
+      const upstream = relation.plannedBySourceID.get(id);
+      return (
+         upstream?.tier === "storage" &&
+         upstream.destinationName === planned.destinationName
+      );
+   };
+   const { direct, edges } = storedUpstreamsOf(planned, relation);
+   const ids = new Set([...direct].filter(inDestination));
+   for (const id of edges) {
+      if (
+         !ids.has(id) &&
+         inDestination(id) &&
+         relation.reads(planned.sourceID, id)
+      ) {
+         ids.add(id);
+      }
+   }
+   if (ids.size === 0) return undefined;
+   return [...ids].map((id) => {
+      const address = relation.plannedBySourceID.get(id)?.address;
+      return address === undefined
+         ? undefined
+         : parseContract(entries[address]?.contract);
+   });
 }
 
 /**
@@ -888,12 +948,7 @@ export function withoutRefusedBuilds(
    note: (note: SimulationNote) => void,
    reads: BuildReads = buildReadsOf(runPlan),
 ): void {
-   const relation: UpstreamRelation = {
-      runPlan,
-      edges: planEdges(runPlan),
-      plannedBySourceID: new Map(planned.map((p) => [p.sourceID, p])),
-      reads,
-   };
+   const relation = upstreamRelationOf(planned, runPlan, reads);
    const plannedAddresses = new Set(planned.map((p) => p.address));
    const addressOf = (sourceID: string) => {
       const address = runPlan.addresses?.[sourceID];
@@ -999,6 +1054,7 @@ async function simulateBuildUnmetered(
    const notes: SimulationNote[] = [];
    const note = (n: SimulationNote) => notes.push(n);
    const budget = new ReadBudget(READ_BUDGET_MS, READ_TIMEOUT_MS);
+   const relation = upstreamRelationOf(planned, runPlan);
    for (const p of planned) {
       let sql: string;
       let readSQL: string;
@@ -1023,6 +1079,7 @@ async function simulateBuildUnmetered(
       const origin = packagePlan.plan?.sources?.[p.sourceID]?.origin as
          | ManifestEntry["origin"]
          | undefined;
+      const stackedOn = stackedOnContracts(p, relation, entries);
       const table = await simulateTable(p, {
          runPlan,
          sql,
@@ -1036,11 +1093,19 @@ async function simulateBuildUnmetered(
          ...(request.destinationCatalogMissing
             ? { destinationCatalogMissing: request.destinationCatalogMissing }
             : {}),
+         ...(stackedOn ? { stackedOn } : {}),
       });
       tables.set(p.address, table);
       entries[p.address] = table.entry;
    }
-   withoutRefusedBuilds(planned, runPlan, tables, entries, note);
+   withoutRefusedBuilds(
+      planned,
+      runPlan,
+      tables,
+      entries,
+      note,
+      relation.reads,
+   );
    request.cache.retain(new Set(planned.map((p) => p.address)));
    return { builtAt, tables, entries, notes, reads: { ...budget.tally } };
 }

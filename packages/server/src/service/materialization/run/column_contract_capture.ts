@@ -32,6 +32,7 @@ import {
    type ColumnContract,
    deriveContract,
    dialectReadsCollations,
+   gateExactThrough,
    parseContract,
    weakestStringVerdict,
 } from "../domain/column_contract";
@@ -276,32 +277,6 @@ export async function storageContract(args: {
 
 /** A warehouse column's type, with the dialect it is named in. */
 type UpstreamType = { dialect: string; nativeType: string };
-
-/**
- * `types` kept only for the columns the stored tables a build read in place
- * of its source copied exactly: each column some table's contract lists
- * under its name, and every contract that lists it records gate-exact. A
- * table with no contract, or one that does not list a column, leaves that
- * column with no type, so its own gate reads as not exact.
- */
-function gateExactThrough(
-   types: ReadonlyMap<string, UpstreamType> | undefined,
-   contracts: readonly (ColumnContract | undefined)[],
-): ReadonlyMap<string, UpstreamType> | undefined {
-   if (!types || contracts.some((c) => c === undefined)) return undefined;
-   const kept = new Map<string, UpstreamType>();
-   for (const [name, type] of types) {
-      const listed = contracts.flatMap((c) =>
-         (c?.columns ?? []).filter(
-            (col) => col.name.toLowerCase() === name.toLowerCase(),
-         ),
-      );
-      if (listed.length > 0 && listed.every((col) => col.gateExact)) {
-         kept.set(name, type);
-      }
-   }
-   return kept.size > 0 ? kept : undefined;
-}
 
 /**
  * How each of `columns` compares where live reads `sql` on `connection`
