@@ -50,7 +50,7 @@ const DECIDED: Record<Flag, DialectName[]> = {
       "trino",
    ],
    needsQualifiedTable: ["standardsql"],
-   nestedColumns: ["duckdb"],
+   nestedColumns: ["duckdb", "standardsql"],
    driverKeepsBigIntegers: ["duckdb"],
    liveRoundsBigIntegersMeasured: ["postgres"],
    liveWritesFloat4Shortest: ["postgres"],
