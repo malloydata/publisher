@@ -304,8 +304,12 @@ query per key, `count()` against `count(distinct key)`, and labels it `predicted
 
 - **Each check reads its own input**, as the build's does (`pairKeyChecks` and `emitUniquenessCheck`
   in `mat/plan/build_file_generator.ts`): a pair table's level-0 check reads the build copy, with
-  given terms and rolling-window bounds left out; an inline `join_one` check, and a pair level above
-  0, reads the joined source from the file that declares it.
+  given terms and rolling-window bounds left out; a pair level above 0 reads the joined source from
+  the file that declares it.
+- **The inline `join_one` check is not predicted.** `plannedKeyChecks` predicts rollup, grain-join,
+  parent, pair-leaf and stored keys only, so a simulated build of an inlined `join_one` (keyed by one
+  column or several) whose joined source repeats its key is predicted to build, where a real build
+  fails on it. A real build is the only check of that key today.
 - **A null key fails**, as it does in the build: `count()` counts the null row and
   `count(distinct key)` does not, so any null key makes them differ.
 - **The binding records both** `primaryKeys` and `primaryKeyColumns`, since `checkedKeyIs`

@@ -37,7 +37,10 @@ import { recordScopeFacts } from "../../../src/service/materialization/serve/sco
 import { storedKeyCheckSql } from "../../../src/service/materialization/text/key_check_text";
 import { expect, it } from "bun:test";
 import { tryCompileMaterializeCompanion } from "../../../src/service/materialization/plan/materialize_compile";
-import { assertInlinedJoinsUnique } from "../../../src/service/materialization/run/inline_uniqueness";
+import {
+   assertInlinedJoinsUnique,
+   keyCollationReader,
+} from "../../../src/service/materialization/run/inline_uniqueness";
 import {
    compileGrainJoinKeyChecks,
    compileParentKeyChecks,
@@ -1002,6 +1005,9 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
             await assertInlinedJoinsUnique(
                materializePlans[source.sourceID],
                duckdb,
+               undefined,
+               undefined,
+               keyCollationReader("duckdb", duckdb),
             );
          } catch (err) {
             checkFailures[source.name] =

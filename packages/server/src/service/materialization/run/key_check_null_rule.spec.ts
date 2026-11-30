@@ -43,7 +43,7 @@ import {
 } from "../plan/rollup_plan";
 import { rollupBaseAlias } from "../text/read_text";
 import type { RollupVariantPlan } from "../domain/table_plans";
-import { storedKeyCheckSql } from "../text/key_check_text";
+import { keyCheckPipeline, storedKeyCheckSql } from "../text/key_check_text";
 
 const duckdb = new DuckDBConnection("key_checks", ":memory:");
 afterAll(() => duckdb.close());
@@ -236,13 +236,13 @@ describe("an inlined join_one's check and a pair table's key check", () => {
                uniquenessChecks: [
                   {
                      join: "regions",
-                     keyColumn: "code",
+                     keyColumns: ["code"],
                      queryName: "orders__mat__unique__regions",
                      joinedSourceID: "regions@file:///pkg/m.malloy",
                   },
                   {
                      join: "",
-                     keyColumn: "id",
+                     keyColumns: ["id"],
                      queryName: "orders__mat__pair_key",
                      joinedSourceID: "orders@file:///pkg/m.malloy",
                      pairLevel: 0,
@@ -322,5 +322,48 @@ source: orders is orders_raw extend {
             ),
          ),
       ).toEqual(FAILS_ON_NULL);
+   });
+});
+
+describe("an inlined join_one's check of a key of several columns", () => {
+   /** Whether the tuple check over these `(a, b)` rows returns a row. */
+   async function tupleFinds(rows: string): Promise<boolean> {
+      const url = "file:///checks/t.malloy";
+      const runtime = new Runtime({
+         urlReader: new InMemoryURLReader(
+            new Map([
+               [
+                  url,
+                  `source: joined is key_checks.sql("""SELECT * FROM (VALUES ${rows}) AS t(a, b)""")\nrun: ${keyCheckPipeline("inline_join_one", "joined", ["a", "b"])}\n`,
+               ],
+            ]),
+         ),
+         connections: new FixedConnectionMap(
+            new Map([["key_checks", duckdb]]),
+            "key_checks",
+         ),
+      });
+      const result = await runtime
+         .loadModel(new URL(url))
+         .loadFinalQuery()
+         .run();
+      return result.data.rowCount > 0;
+   }
+
+   it("passes distinct combinations, a repeated column alone included", async () => {
+      expect(await tupleFinds("(1, 'x'), (1, 'y'), (2, 'x')")).toBe(false);
+   });
+
+   it("fails a repeated combination with no NULL", async () => {
+      expect(await tupleFinds("(1, 'x'), (1, 'x'), (2, 'x')")).toBe(true);
+   });
+
+   it("ignores a combination with a NULL in any column, repeated or not", async () => {
+      // `(1, NULL)` twice and `(NULL, 'x')` twice meet no source row.
+      expect(
+         await tupleFinds(
+            "(1, NULL), (1, NULL), (NULL, 'x'), (NULL, 'x'), (2, 'x')",
+         ),
+      ).toBe(false);
    });
 });
