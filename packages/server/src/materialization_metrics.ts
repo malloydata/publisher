@@ -64,7 +64,9 @@ export function closedLabel<T extends string>(
 
 /**
  * `publisher_annotation_findings_total{code}`: the coded findings on authored
- * annotations a package load counts, every other code counted `other`.
+ * annotations a package load counts, every other code counted `other`. A
+ * spec derives the codes from their producers (the annotation readers and
+ * plan/), so a code added there fails until it is listed here.
  */
 export const ANNOTATION_FINDING_CODES = [
    // An invalid annotation, which fails the load.
@@ -87,12 +89,6 @@ export const ANNOTATION_FINDING_CODES = [
    "rollup-unknown-grain",
    "rollup-not-mergeable",
    "rollup-not-a-measure",
-   "preaggregate-invalid",
-   "preaggregate-unparseable",
-   "preaggregate-unknown-key",
-   "preaggregate-unknown-grain",
-   "preaggregate-not-mergeable",
-   "preaggregate-not-a-measure",
    "materialization-near-miss",
    // A valid annotation not built here.
    "persist-not-built",
@@ -100,17 +96,14 @@ export const ANNOTATION_FINDING_CODES = [
    "persist-query-not-built",
    "materialize-not-built",
    "rollup-not-built",
-   "preaggregate-not-built",
-   "preaggregate-over-stored-base",
-   "preaggregate-join-one-key-repeated",
    "materialization-table-collision",
    // Advisories, which build.
    "materialize-pair-full-refresh",
    "materialize-extension-full-refresh",
+   "materialize-extension-keeps-moved-rows",
    "persist-incremental-no-merge-key",
    "deprecated-preaggregate-annotation",
    "deprecated-rollup-namespace",
-   "deprecated-persist-opt-out",
    "annotation-near-miss",
    "annotation-malformed-route",
    "annotation-gate-near-miss",

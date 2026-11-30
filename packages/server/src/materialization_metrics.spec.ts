@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { readFileSync } from "fs";
+import { readdirSync, readFileSync } from "fs";
 import * as path from "path";
 
 import {
@@ -676,6 +676,39 @@ describe("labels filled from runtime values", () => {
       expect(closedLabel(list, "a")).toBe("a");
       expect(closedLabel(list, "c")).toBe("other");
       expect(closedLabel(list, "")).toBe("other");
+   });
+
+   it("lists exactly the annotation finding codes their producers write", () => {
+      // Every finding code the annotation readers and the planners write, as
+      // a string literal (comments aside), but the one a load does not count.
+      const NOT_COUNTED = new Set([
+         // Package.annotationFindingWarnings leaves it out: it is about the
+         // source's SQL, not its annotation.
+         "persist-incremental-shared-address",
+      ]);
+      const code =
+         /"((?:persist|materialize|rollup|preaggregate|annotation|materialization|deprecated)-[a-z-]*[a-z])"/g;
+      const planDir = path.join(__dirname, "service/materialization/plan");
+      const producers = [
+         path.join(__dirname, "service/annotation_reader.ts"),
+         path.join(__dirname, "service/annotation_near_miss.ts"),
+         ...readdirSync(planDir)
+            .filter((f) => f.endsWith(".ts") && !f.endsWith(".spec.ts"))
+            .map((f) => path.join(planDir, f)),
+      ];
+      const produced = new Set<string>();
+      for (const file of producers) {
+         const text = readFileSync(file, "utf8").replace(
+            /\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
+            "",
+         );
+         for (const m of text.matchAll(code)) {
+            if (!NOT_COUNTED.has(m[1])) produced.add(m[1]);
+         }
+      }
+      expect([...ANNOTATION_FINDING_CODES].sort() as string[]).toEqual(
+         [...produced].sort(),
+      );
    });
 
    it("lists each value once, and never other itself", () => {
