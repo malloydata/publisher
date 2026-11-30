@@ -26,6 +26,7 @@ import {
    type EnvironmentMalloyConfig,
 } from "./connection";
 import {
+   attachmentOwnerCountForTesting,
    DuckDBFileScopeConflictError,
    duckDBIsolationScopeKeyForTesting,
    installDuckDBInstanceSharing,
@@ -163,6 +164,24 @@ describe("two environments with identical connections", () => {
       expect([...(recordB?.databases.keys() ?? [])]).toEqual(["bucket"]);
       // Two builds, two records: neither generation's ATTACH is the other's.
       expect(recordA?.generation).not.toBe(recordB?.generation);
+   });
+
+   it("forget each one's attachment owners once its instance closes", async () => {
+      const before = attachmentOwnerCountForTesting();
+      const envA = buildEnvironmentMalloyConfig(
+         [withBucket] as never,
+         mkdir("a"),
+      );
+      const envB = buildEnvironmentMalloyConfig(
+         [withBucket] as never,
+         mkdir("b"),
+      );
+      await lookup(envA, "duck");
+      await lookup(envB, "duck");
+      expect(attachmentOwnerCountForTesting()).toBe(before + 2);
+      await envA.releaseConnections();
+      await envB.releaseConnections();
+      expect(attachmentOwnerCountForTesting()).toBe(before);
    });
 
    it("attach an identical DuckLake catalog on two instances", async () => {

@@ -151,8 +151,19 @@ const pendingOpens = new Map<string, Promise<void>>();
 const attachmentsOn = new WeakMap<ActiveDB, Map<string, AttachmentRecord>>();
 /** The attach run in progress per instance and connection. */
 const attachRuns = new WeakMap<ActiveDB, Map<string, Promise<unknown>>>();
-/** The connections that have recorded an attachment on any instance. */
-const ownersWithAttachments = new Set<string>();
+/**
+ * Per connection ({@link attachmentOwner}), how many open instances hold a
+ * record of attachments it made. An instance's entries are dropped when it
+ * closes ({@link dropAliases}), so this stays bounded by what is open.
+ */
+const ownersWithAttachments = new Map<string, number>();
+
+/** Count `owner` up (`by` 1) or down (`by` -1) in {@link ownersWithAttachments}. */
+function countAttachmentOwner(owner: string, by: 1 | -1): void {
+   const count = (ownersWithAttachments.get(owner) ?? 0) + by;
+   if (count > 0) ownersWithAttachments.set(owner, count);
+   else ownersWithAttachments.delete(owner);
+}
 let installed = false;
 
 /** How long a close waits for its connection's open before closing anyway. */
@@ -673,6 +684,11 @@ function dropAliases(activeDB: ActiveDB): void {
    for (const [file, open] of openFiles) {
       if (open.activeDB === activeDB) openFiles.delete(file);
    }
+   // Its attachments closed with it.
+   for (const [owner, record] of attachmentsOn.get(activeDB) ?? []) {
+      if (record.databases.size > 0) countAttachmentOwner(owner, -1);
+   }
+   attachmentsOn.delete(activeDB);
 }
 
 /** Close an instance nothing holds any more, and forget it. */
@@ -800,11 +816,13 @@ export function recordAttachments(
       attachmentsOn.set(activeDB, byConnection);
    }
    const owner = attachmentOwner(connection, connectionName);
+   const held = (byConnection.get(owner)?.databases.size ?? 0) > 0;
+   const holds = record.databases.size > 0;
    byConnection.set(owner, {
       generation: record.generation,
       databases: new Map(record.databases),
    });
-   if (record.databases.size > 0) ownersWithAttachments.add(owner);
+   if (holds !== held) countAttachmentOwner(owner, holds ? 1 : -1);
 }
 
 /**
@@ -842,6 +860,11 @@ export function duckDBIsolationScopeKeyForTesting(
    connection: unknown,
 ): string | undefined {
    return connectionScopes.get(connection as object);
+}
+
+/** Test seam: how many connections hold attachment records on open instances. */
+export function attachmentOwnerCountForTesting(): number {
+   return ownersWithAttachments.size;
 }
 
 /** Test seam: the files this process holds open through shared instances. */
