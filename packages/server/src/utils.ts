@@ -571,3 +571,8 @@ export function ignoreDotfiles(file: string): boolean {
 export function errMessage(err: unknown): string {
    return err instanceof Error ? err.message : String(err);
 }
+
+/** The class name of a thrown value: what a log may carry where the message can quote a value. */
+export function errName(err: unknown): string {
+   return err instanceof Error ? err.name : typeof err;
+}

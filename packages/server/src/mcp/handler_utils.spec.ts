@@ -35,6 +35,8 @@ import {
    ResponseUnserializableError,
    ServiceUnavailableError,
    ConnectionPoolExhaustedError,
+   DuckDBInstanceDrainingError,
+   DuckDBInstanceUnrecoverableError,
    UnconfiguredConnectionError,
 } from "../errors";
 import { fakeOf } from "../test_helpers/store_fakes";
@@ -186,6 +188,34 @@ describe("classifyToolError", () => {
          "PUBLISHER_POSTGRES_POOL_MAX",
       );
       expect(JSON.stringify(details.suggestions)).not.toContain("Malloy file");
+   });
+
+   it("homes each DuckDB instance refusal as fixed advice with its reason, never as an internal error", () => {
+      const draining = classifyToolError(
+         "op",
+         "env/pkg",
+         new DuckDBInstanceDrainingError(),
+      );
+      expect(draining.reason).toBe("DUCKDB_INSTANCE_DRAINING");
+      expect(draining.message).toContain("temporarily unavailable");
+      expect(JSON.stringify(draining.suggestions)).toContain("Retry in a few");
+
+      const unrecoverable = classifyToolError(
+         "op",
+         "env/pkg",
+         new DuckDBInstanceUnrecoverableError(),
+      );
+      expect(unrecoverable.reason).toBe("DUCKDB_INSTANCE_UNRECOVERABLE");
+      expect(unrecoverable.message).toContain("server restart");
+      expect(JSON.stringify(unrecoverable.suggestions)).toContain(
+         "retry it in a loop",
+      );
+      for (const details of [draining, unrecoverable]) {
+         expect(details.message).not.toContain("unexpected internal error");
+         expect(JSON.stringify(details.suggestions)).not.toContain(
+            "Malloy file",
+         );
+      }
    });
 
    it("keeps Malloy advice for a raw engine error", () => {

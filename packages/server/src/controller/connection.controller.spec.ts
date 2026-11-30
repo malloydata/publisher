@@ -18,6 +18,7 @@ import {
    ConnectionFailedError,
    ConnectionNotFoundError,
    ConnectionPoolExhaustedError,
+   DuckDBInstanceDrainingError,
    internalErrorToHttpError,
    InvalidArgumentError,
    PackageNotFoundError,
@@ -534,6 +535,70 @@ describe("ConnectionController.getConnectionQueryData pool exhaustion", () => {
       const error = exhausted();
       const runSQL = sinon.stub().rejects(error);
       const { controller } = buildController(runSQL);
+
+      const thrown = await controller
+         .getConnectionQueryData(
+            "env",
+            "conn",
+            "SELECT 1",
+            "",
+            undefined,
+            undefined,
+            undefined,
+            {},
+         )
+         .catch((e: unknown) => e);
+
+      expect(thrown).toBe(error);
+   });
+
+   it("passes a DuckDBInstanceDrainingError from runSQL through unwrapped", async () => {
+      const error = new DuckDBInstanceDrainingError();
+      const runSQL = sinon.stub().rejects(error);
+      const { controller } = buildController(runSQL);
+
+      const thrown = await controller
+         .getConnectionQueryData(
+            "env",
+            "conn",
+            "SELECT 1",
+            "",
+            undefined,
+            undefined,
+            undefined,
+            {},
+         )
+         .catch((e: unknown) => e);
+
+      expect(thrown).toBe(error);
+   });
+
+   it("passes a DuckDBInstanceDrainingError from runSQLStream through unwrapped", async () => {
+      const error = new DuckDBInstanceDrainingError();
+      const fakeConnection = {
+         canStream(): true {
+            return true;
+         },
+         // eslint-disable-next-line require-yield -- the stream fails before its first row
+         async *runSQLStream(): AsyncIterableIterator<QueryRecord> {
+            throw error;
+         },
+      } as unknown as Connection;
+      const fakeStore = fakeOf<ConnectionAdmin>({
+         getEnvironment: sinon.stub().resolves({
+            assertCanAdmitQuery: sinon.stub().returns(undefined),
+            getApiConnection: unmanagedConnection,
+         }),
+      });
+      const controller = new ConnectionController(fakeStore);
+      sinon
+         .stub(
+            controller as unknown as {
+               getMalloyConnection: (...args: unknown[]) => Promise<Connection>;
+            },
+            "getMalloyConnection",
+         )
+         .resolves(fakeConnection);
 
       const thrown = await controller
          .getConnectionQueryData(

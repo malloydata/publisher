@@ -25,6 +25,7 @@ import {
    InvalidArgumentError,
    PackageNotFoundError,
    PayloadTooLargeError,
+   ServiceUnavailableError,
    TableNotFoundError,
    UnconfiguredConnectionError,
 } from "../errors";
@@ -265,9 +266,14 @@ function sqlRunFailure(
    subject?: string,
    environment?: Pick<Environment, "isConfiguredStorageUrl">,
 ): Error {
-   // Already classified (an exhausted pool), with a message written for the
-   // caller.
-   if (error instanceof ConnectionError) return error;
+   // Already classified (an exhausted pool, a DuckDB instance being replaced),
+   // with a message written for the caller.
+   if (
+      error instanceof ConnectionError ||
+      error instanceof ServiceUnavailableError
+   ) {
+      return error;
+   }
    return (
       databaseAccessFailure(error) ??
       // The storage behind a table refused the read: 403, as on the query
@@ -1556,7 +1562,8 @@ export class ConnectionController {
                   // Already classified, with a message written for the caller.
                   if (
                      error instanceof PayloadTooLargeError ||
-                     error instanceof ConnectionError
+                     error instanceof ConnectionError ||
+                     error instanceof ServiceUnavailableError
                   )
                      throw error;
                   // If the timer fired, runWithQueryTimeout replaces this with

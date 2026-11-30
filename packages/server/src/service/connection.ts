@@ -6,9 +6,8 @@ import "@malloydata/db-bigquery";
 import type { BigQueryConnection } from "@malloydata/db-bigquery";
 import "@malloydata/db-databricks";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { errMessage } from "../utils";
+import { errMessage, errName } from "../utils";
 import {
-   DuckDBInstanceDrainingError,
    installDuckDBInstanceSharing,
    mayHoldAttachments,
    mustEvictDuckDBConnection,
@@ -57,6 +56,7 @@ import {
    BadRequestError,
    ConnectionNotFoundError,
    ConnectionPoolExhaustedError,
+   DuckDBInstanceDrainingError,
    noFreeDatabaseSessionMessage,
    TableNotFoundError,
    UnconfiguredConnectionError,
@@ -1855,6 +1855,9 @@ export function buildEnvironmentMalloyConfig(
    ): void {
       if (evictedDuckDBs.has(connection)) return;
       const dead = invalidatedInstanceOf(connection)?.instance;
+      // A draining wrapper bound none: its lookup would name the replacement's.
+      const instanceId =
+         reason === "draining" ? undefined : duckDBInstanceId(connection, dead);
       const instanceKey =
          reason === "catalog_missing"
             ? duckLakeInstanceKey(connection)
@@ -1915,7 +1918,8 @@ export function buildEnvironmentMalloyConfig(
             logger.warn("Failed to close an evicted DuckDB connection", {
                connection: name,
                reason,
-               error: errMessage(error),
+               instance: instanceId,
+               errorName: errName(error),
             }),
          )
          .then(() => {
@@ -1949,10 +1953,10 @@ export function buildEnvironmentMalloyConfig(
    }
 
    /**
-    * A DuckDB connection's first statements, once per wrapper: the extension
-    * pin, and for a networked instance the lock before any caller or model SQL
-    * reaches it (Malloy locks the sandboxed and local tiers itself,
-    * duckdb_lockdown.ts).
+    * A DuckDB connection's session setup, run on every lookup and returning at
+    * once on a pinned or locked one: the extension pin, and for a networked
+    * instance the lock before any caller or model SQL reaches it (Malloy locks
+    * the sandboxed and local tiers itself, duckdb_lockdown.ts).
     */
    async function prepareDuckDBSession(
       connection: DuckDBConnection,
@@ -2036,7 +2040,7 @@ export function buildEnvironmentMalloyConfig(
                   continue;
                }
                if (evictedDuckDBs.get(connection) === "invalidated") {
-                  throw new DuckDBInstanceDrainingError(name);
+                  throw new DuckDBInstanceDrainingError();
                }
                throw error;
             }
@@ -2046,7 +2050,7 @@ export function buildEnvironmentMalloyConfig(
          if (attempt > 0) {
             throw evicted === "catalog_missing"
                ? new DuckLakeCatalogUnavailableError(name)
-               : new DuckDBInstanceDrainingError(name);
+               : new DuckDBInstanceDrainingError();
          }
          await duckDBClosing.get(connection);
       }

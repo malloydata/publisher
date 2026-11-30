@@ -13,9 +13,11 @@ import * as path from "path";
 import { livenessFault, resetLivenessForTests } from "../liveness";
 import { logger } from "../logger";
 import {
+   DuckDBInstanceDrainingError,
+   DuckDBInstanceUnrecoverableError,
    errorReason,
    internalErrorToHttpError,
-   isTransientUnavailability,
+   ServiceUnavailableError,
 } from "../errors";
 import { rawSQL } from "../test_helpers/ducklake_fake";
 import { installSettings } from "../test_helpers/settings_env";
@@ -28,13 +30,12 @@ import {
    resetDuckDBDeathForTests,
 } from "./duckdb_hard_close";
 import {
-   DuckDBInstanceDrainingError,
-   DuckDBInstanceInvalidatedError,
    type DuckDBIsolationScope,
    setDuckDBLockedReopenWaitMsForTesting,
    withDuckDBIsolationScope,
 } from "./duckdb_instance_sharing";
 import * as sessionSetup from "./duckdb_session_setup";
+import { classifyBuildError } from "./materialization/run/build_failure_class";
 import { Package } from "./package";
 import { mapRunError } from "./query_execution";
 
@@ -77,41 +78,53 @@ function answerOf(error: unknown) {
 }
 
 describe("the status a query answers for a DuckDB instance's death", () => {
-   it("is a 400 for the fatal statement itself, and a 502 with a server-authored message for every later refusal", () => {
+   it("is a 400 for the fatal statement itself, and a 503 with Retry-After and a server-authored message for every later refusal", () => {
       expect(answerOf(new Error(INTERNAL_ERROR)).status).toBe(400);
-      for (const [error, reason] of [
+      for (const [error, reason, retryAfter] of [
+         [new DuckDBInstanceDrainingError(), "DUCKDB_INSTANCE_DRAINING", "5"],
          [
-            new DuckDBInstanceDrainingError("/f.duckdb"),
-            "DUCKDB_INSTANCE_DRAINING",
-         ],
-         [new DuckDBInstanceDrainingError("plain"), "DUCKDB_INSTANCE_DRAINING"],
-         [
-            new DuckDBInstanceInvalidatedError("/f.duckdb"),
+            new DuckDBInstanceUnrecoverableError(),
             "DUCKDB_INSTANCE_UNRECOVERABLE",
+            "30",
          ],
       ] as const) {
          const answer = answerOf(error);
-         // Never 503, which makes a router rerun the query elsewhere.
-         expect(answer.status).toBe(502);
+         // A 503, so a router reruns the query on another replica: the fault is this pod's and the query never ran.
+         expect(answer.status).toBe(503);
+         expect(answer.headers).toEqual({ "Retry-After": retryAfter });
          expect(answer.json.message).toBe(error.message);
-         expect(answer.json.message).not.toContain("/f.duckdb");
          // A client tells "retry" from "needs a restart" by this, not by the message.
          expect(answer.json.reason).toBe(reason);
          expect(errorReason(error)).toBe(reason);
       }
-      // Draining clears on its own; an invalidated instance needs a restart.
+      expect(answerOf(new DuckDBInstanceDrainingError()).json.message).toMatch(
+         /temporarily unavailable.*Retry shortly/,
+      );
       expect(
-         isTransientUnavailability(new DuckDBInstanceDrainingError("/f")),
-      ).toBe(true);
-      expect(
-         isTransientUnavailability(new DuckDBInstanceInvalidatedError("/f")),
-      ).toBe(false);
-      expect(
-         answerOf(new DuckDBInstanceDrainingError("/f")).json.message,
-      ).toMatch(/Retry shortly/);
-      expect(
-         answerOf(new DuckDBInstanceInvalidatedError("/f")).json.message,
+         answerOf(new DuckDBInstanceUnrecoverableError()).json.message,
       ).toMatch(/server restart/);
+   });
+
+   it("keeps the 503 of any refusal that says to retry, on every run path, never a 400", () => {
+      expect(
+         answerOf(new ServiceUnavailableError("Memory limit reached")).status,
+      ).toBe(503);
+   });
+
+   it("is transient in this process for a draining instance only, by its type", () => {
+      expect(new DuckDBInstanceDrainingError()).toBeInstanceOf(
+         ServiceUnavailableError,
+      );
+      expect(new DuckDBInstanceUnrecoverableError()).not.toBeInstanceOf(
+         ServiceUnavailableError,
+      );
+   });
+
+   it("is read as a retryable build failure, by the words of its message", () => {
+      expect(classifyBuildError(new DuckDBInstanceDrainingError())).toBe(true);
+      expect(classifyBuildError(new DuckDBInstanceUnrecoverableError())).toBe(
+         true,
+      );
    });
 });
 
@@ -378,7 +391,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
       // The replacement opens the file while the dead instance still drains.
       const refused = await opened(env).catch((error: unknown) => error);
       expect(refused).toBeInstanceOf(DuckDBInstanceDrainingError);
-      expect(answerOf(refused).status).toBe(502);
+      expect(answerOf(refused).status).toBe(503);
       expect(livenessFault()).toBe(false);
 
       await release();
@@ -399,7 +412,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
       expect(reopened).toEqual(["plain", "plain"]);
    });
 
-   it("is not replaced when its file was abandoned: the lookup keeps answering DuckDBInstanceInvalidatedError", async () => {
+   it("is not replaced when its file was abandoned: the lookup keeps answering DuckDBInstanceUnrecoverableError", async () => {
       const reopened: string[] = [];
       const env = environment((name) => reopened.push(name));
       const first = await opened(env);
@@ -415,11 +428,11 @@ describe("an environment's DuckDB connection whose instance died", () => {
 
          for (let i = 0; i < 3; i++) {
             await expect(opened(env)).rejects.toBeInstanceOf(
-               DuckDBInstanceInvalidatedError,
+               DuckDBInstanceUnrecoverableError,
             );
          }
          const refused = await opened(env).catch((error: unknown) => error);
-         expect(answerOf(refused).status).toBe(502);
+         expect(answerOf(refused).status).toBe(503);
          // Only the dead wrapper was evicted; the refused one stays cached.
          expect(reopened).toEqual(["plain"]);
          expect(livenessFault()).toBe(true);
@@ -489,6 +502,48 @@ describe("a package's DuckDB sandbox whose instance died", () => {
       // Disowned: the release closed the replacement only.
       expect(closed.mock.calls.length).toBe(closesBeforeRelease);
       await expect(fresh.runSQL("SELECT 1")).rejects.toThrow(/closed/);
+   });
+
+   it("logs its eviction, and a failed close by type and instance, never by message", async () => {
+      const config = packageConfig();
+      const first = await sandboxOf(config);
+      await first.runSQL("SELECT 1");
+      await kill(first);
+      const info = spyOn(logger, "info").mockImplementation(() => logger);
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      spyOn(first, "close").mockRejectedValue(
+         new TypeError("close failed on 'a quoted value'"),
+      );
+      try {
+         await sandboxOf(config);
+
+         const instance = lockdown.duckDBInstanceId(
+            undefined,
+            hardClose.invalidatedInstanceOf(first)?.instance,
+         );
+         expect(instance).toBeNumber();
+         expect(info.mock.calls as unknown[][]).toContainEqual([
+            "Replacing a DuckDB connection whose instance died, or whose open was refused while the dead instance drained",
+            {
+               connection: "duckdb",
+               origin: "package-sandbox",
+               reason: "invalidated",
+               instance,
+            },
+         ]);
+         expect(warn.mock.calls as unknown[][]).toContainEqual([
+            "Failed to close an evicted DuckDB connection",
+            {
+               connection: "duckdb",
+               reason: "invalidated",
+               instance,
+               errorName: "TypeError",
+            },
+         ]);
+      } finally {
+         info.mockRestore();
+         warn.mockRestore();
+      }
    });
 
    it("replaces a sandbox that died inside its session setup, though the step swallowed the error", async () => {

@@ -115,9 +115,9 @@ export type ErrorReason =
    | "CONNECTION_AUTH_FAILED"
    // 424: the model names a connection the environment does not have.
    | "CONNECTION_NOT_FOUND"
-   // 502: the connection's DuckDB instance is being replaced; retry shortly.
+   // 503: the connection's DuckDB instance is being replaced; retry shortly.
    | "DUCKDB_INSTANCE_DRAINING"
-   // 502: the connection's DuckDB instance cannot be closed safely; a restart clears it.
+   // 503: the connection's DuckDB instance cannot be closed safely; a restart clears it.
    | "DUCKDB_INSTANCE_UNRECOVERABLE"
    // 403: the object store under an environment-configured data path (a
    // storage destination, a DuckLake catalog's data path) refused the
@@ -827,8 +827,9 @@ export class ConnectionNotFoundError extends Error {
 /**
  * The connection is reachable and authenticated but holds no table at that
  * path: the caller's bad reference, so 404. Distinct from
- * {@link ConnectionError} (502) because a 5xx counts against the router's
- * error budget and pages on-call for a typo in someone's model.
+ * {@link ConnectionError} (502 unless its row says otherwise) because a 5xx
+ * counts against the router's error budget and pages on-call for a typo in
+ * someone's model.
  */
 export class TableNotFoundError extends Error {
    get kind(): "table_not_found" {
@@ -853,38 +854,10 @@ export class ConnectionError extends Error {
     */
    readonly callerSafe: boolean;
 
-   /**
-    * True when the refusal clears on its own (a DuckDB instance being replaced
-    * after an internal error), so a caller may retry or re-read later. Still a
-    * 502, never a 503, which makes a router rerun the query elsewhere.
-    * {@link isTransientUnavailability} reads it.
-    */
-   readonly retryable: boolean;
-
-   /** The `reason` the answer carries, for a caller that branches on which refusal it got. */
-   readonly reason: ErrorReason | undefined;
-
-   constructor(
-      message: string,
-      options?: {
-         callerSafe?: boolean;
-         retryable?: boolean;
-         reason?: ErrorReason;
-      },
-   ) {
+   constructor(message: string, options?: { callerSafe?: boolean }) {
       super(message);
       this.callerSafe = options?.callerSafe ?? false;
-      this.retryable = options?.retryable ?? false;
-      this.reason = options?.reason;
    }
-}
-
-/** Whether `error` is a refusal that clears on its own: a 503, or a retryable {@link ConnectionError}. */
-export function isTransientUnavailability(error: unknown): boolean {
-   return (
-      error instanceof ServiceUnavailableError ||
-      (error instanceof ConnectionError && error.retryable)
-   );
 }
 
 /**
@@ -952,6 +925,30 @@ export class ConnectionPoolExhaustedError extends ConnectionError {
    constructor(message: string) {
       super(message, { callerSafe: true });
       this.name = "ConnectionPoolExhaustedError";
+   }
+}
+
+/**
+ * A file's DuckDB instance was invalidated by an internal error and cannot be
+ * closed safely (a transaction may be open on a catalog it attached, or a call
+ * on it never ends), so only a restart reopens it. A 503 though a connection
+ * error: the fault is this pod's own, so a router reruns the query on another
+ * replica, and a restart clears it.
+ */
+export class DuckDBInstanceUnrecoverableError extends ConnectionError {
+   override get kind(): "duckdb_instance_unrecoverable" {
+      return "duckdb_instance_unrecoverable";
+   }
+
+   readonly retryAfterSeconds = 30;
+
+   constructor() {
+      super(
+         "This connection's DuckDB instance was invalidated by an internal " +
+            "error and cannot be recovered without a server restart.",
+         { callerSafe: true },
+      );
+      this.name = "DuckDBInstanceUnrecoverableError";
    }
 }
 
@@ -1917,6 +1914,29 @@ export class DatabaseBusyError extends ServiceUnavailableError {
 }
 
 /**
+ * A DuckDB instance invalidated by an internal error is being replaced, or
+ * died under this statement: the query never ran to an answer, so a 503 to
+ * retry, here once the replacement is up or on another replica. The words
+ * "temporarily unavailable" are how a build classifier reads it as transient.
+ */
+export class DuckDBInstanceDrainingError extends ServiceUnavailableError {
+   override get kind(): "duckdb_instance_draining" {
+      return "duckdb_instance_draining";
+   }
+
+   readonly retryAfterSeconds = 5;
+
+   constructor(options?: ErrorOptions) {
+      super(
+         "This connection's DuckDB instance is temporarily unavailable: it " +
+            "is being replaced after an internal error. Retry shortly.",
+         options,
+      );
+      this.name = "DuckDBInstanceDrainingError";
+   }
+}
+
+/**
  * How a database's own message starts when it refused a read at once for
  * lack of sessions: one comes free within moments, so a load reads again
  * ({@link databaseRefusedRead}) before calling the database busy.
@@ -2136,6 +2156,7 @@ type ConnectionKind =
    | "connection"
    | "connection_failed"
    | "connection_pool_exhausted"
+   | "duckdb_instance_unrecoverable"
    | "result_truncated"
    | "result_shape";
 type NotQueryableKind = "not_queryable" | "off_surface";
@@ -2143,6 +2164,7 @@ type PackageAdmissionKind = "package_admission_refused" | "dry_run_capacity";
 type ServiceUnavailableKind =
    | "service_unavailable"
    | "database_busy"
+   | "duckdb_instance_draining"
    | PackageAdmissionKind;
 type PayloadTooLargeKind = "payload_too_large" | "response_unserializable";
 
@@ -2175,6 +2197,7 @@ interface ErrorByKind {
    connection_failed: ConnectionFailedError;
    unconfigured_connection: UnconfiguredConnectionError;
    connection_pool_exhausted: ConnectionPoolExhaustedError;
+   duckdb_instance_unrecoverable: DuckDBInstanceUnrecoverableError;
    result_truncated: ResultTruncatedError;
    result_shape: ResultShapeError;
    destination_not_found: DestinationNotFoundError;
@@ -2216,6 +2239,7 @@ interface ErrorByKind {
    invalid_state_transition: InvalidStateTransitionError;
    service_unavailable: ServiceUnavailableError;
    database_busy: DatabaseBusyError;
+   duckdb_instance_draining: DuckDBInstanceDrainingError;
    package_admission_refused: PackageAdmissionRefusedError;
    dry_run_capacity: DryRunCapacityError;
    payload_too_large: PayloadTooLargeError;
@@ -2273,6 +2297,7 @@ const ERROR_CLASSES: {
    connection_failed: ConnectionFailedError,
    unconfigured_connection: UnconfiguredConnectionError,
    connection_pool_exhausted: ConnectionPoolExhaustedError,
+   duckdb_instance_unrecoverable: DuckDBInstanceUnrecoverableError,
    result_truncated: ResultTruncatedError,
    result_shape: ResultShapeError,
    destination_not_found: DestinationNotFoundError,
@@ -2314,6 +2339,7 @@ const ERROR_CLASSES: {
    invalid_state_transition: InvalidStateTransitionError,
    service_unavailable: ServiceUnavailableError,
    database_busy: DatabaseBusyError,
+   duckdb_instance_draining: DuckDBInstanceDrainingError,
    package_admission_refused: PackageAdmissionRefusedError,
    dry_run_capacity: DryRunCapacityError,
    payload_too_large: PayloadTooLargeError,
@@ -2476,7 +2502,6 @@ const CONNECTION = {
    // distinguish a rejected statement from a transport failure.
    message: (error: ConnectionError) =>
       error.callerSafe ? error.message : GENERIC_UPSTREAM_MESSAGE,
-   reason: (error: ConnectionError) => error.reason,
    log: (error: ConnectionError): LogLine | undefined =>
       error.callerSafe
          ? undefined
@@ -2764,6 +2789,22 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          ],
       },
    },
+   // A 503 though a connection error: the fault is this pod's own and the
+   // query never ran, so a router reruns it on another replica.
+   duckdb_instance_unrecoverable: {
+      ...CONNECTION,
+      status: 503,
+      reason: "DUCKDB_INSTANCE_UNRECOVERABLE",
+      headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Do not rewrite the query or retry it in a loop: this server cannot reopen the connection's DuckDB database until it restarts.",
+            "Under an orchestrator that watches /health/liveness the server restarts on its own; retry after that. A local or npx server must be restarted by hand, so ask the user to restart it.",
+         ],
+      },
+      mcpSetup: "resource",
+   },
    result_truncated: {
       ...CONNECTION,
       reason: "RESULT_TRUNCATED",
@@ -2866,6 +2907,18 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          suggestions: [
             "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
             "If this persists, reduce the load on that database, or raise PUBLISHER_POSTGRES_POOL_MAX when the message says this server opened all the sessions it may.",
+         ],
+      },
+      mcpSetup: "resource",
+   },
+   duckdb_instance_draining: {
+      status: 503,
+      reason: "DUCKDB_INSTANCE_DRAINING",
+      headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Retry in a few seconds. The query never ran and is fine: the connection's DuckDB instance is being replaced after an internal error.",
          ],
       },
       mcpSetup: "resource",

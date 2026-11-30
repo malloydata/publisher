@@ -8,7 +8,9 @@ import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { DuckDBInstanceDrainingError } from "../errors";
 import { livenessFault } from "../liveness";
+import { logger } from "../logger";
 import * as lockdown from "./duckdb_lockdown";
 import {
    abandonedDuckDBInstanceCount,
@@ -218,6 +220,20 @@ const INTERNAL_ERROR =
    "INTERNAL Error: Attempted to dereference shared_ptr that is NULL!";
 const INVALIDATED_ERROR =
    "FATAL Error: Failed: database has been invalidated because of a previous fatal error. The database must be restarted prior to being used again.";
+
+/** `error` is the retryable refusal a sibling gets when its instance dies under it, caused by what DuckDB said and never quoting it. */
+function expectDrainingFor(error: unknown, cause: RegExp): void {
+   expect(error).toBeInstanceOf(DuckDBInstanceDrainingError);
+   expect((error as Error).message).not.toMatch(/INTERNAL|INTERRUPT|FATAL/);
+   expect(((error as Error).cause as Error).message).toMatch(cause);
+}
+
+/** The meta of each abandon log `spy` caught. */
+function abandonLogs(spy: { mock: { calls: unknown[][] } }): unknown[] {
+   return spy.mock.calls
+      .map(([, meta]) => meta as { code?: string } | undefined)
+      .filter((meta) => meta?.code === "duckdb_instance_abandoned");
+}
 
 /** The node-api handle, as far as these tests drive it. */
 type Handle = {
@@ -436,7 +452,7 @@ describe("DuckDB instance death", () => {
 
          // Every later statement fails with FATAL; the instance dies once.
          held.release();
-         expect(((await pending) as Error).message).toMatch(/^FATAL Error:/);
+         expectDrainingFor(await pending, /^FATAL Error:/);
          expect(dead).toHaveLength(1);
 
          // A closed wrapper still answers.
@@ -613,7 +629,7 @@ describe("DuckDB instance death", () => {
 
             // Its FATAL on the dead instance kills nothing again; it drains, the instance is closed, and only then does the promise resolve.
             held.release();
-            expect(((await pending) as Error).message).toMatch(/^FATAL Error:/);
+            expectDrainingFor(await pending, /^FATAL Error:/);
             await deadInstanceClosed(activeDB);
             expect(callsWhenClosed).toBeGreaterThan(callsWhilePending);
             expect(deaths).toHaveLength(1);
@@ -715,9 +731,7 @@ describe("DuckDB instance death", () => {
                   settle().then(() => undecided),
                ]),
             ).toBe("closed");
-            expect(((await inFlight) as Error).message).toMatch(
-               /^INTERRUPT Error:/,
-            );
+            expectDrainingFor(await inFlight, /^INTERRUPT Error:/);
             // Only the call in flight is interrupted, never the failing handle or an idle one, and its own error kills nothing again.
             expect([
                long.interrupts,
@@ -748,10 +762,295 @@ describe("DuckDB instance death", () => {
          await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
             /^INTERNAL Error:/,
          );
-         expect(((await long) as Error).message).toMatch(/^INTERRUPT Error:/);
+         expectDrainingFor(await long, /^INTERRUPT Error:/);
          expect(await deadInstanceClosed(activeDB)).toBe("closed");
          expect(isInvalidatedDuckDBConnection(busy)).toBe(true);
       });
+   });
+
+   it("a second INTERNAL error racing the first is a retryable refusal, and only the first answers as the fatal statement", async () => {
+      await inTempDir(async (dir) => {
+         const failing = await openIn(dir);
+         const racing = await openIn(dir);
+         failOn(failing, INTERNAL_ERROR);
+         const held = holdStatement(racing, () => {
+            throw new Error(INTERNAL_ERROR);
+         });
+         const second = racing
+            .runSQL("SELECT 5")
+            .catch((error: unknown) => error as Error);
+         await held.started;
+
+         await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
+            /^INTERNAL Error:/,
+         );
+         held.release();
+         expectDrainingFor(await second, /^INTERNAL Error:/);
+      });
+   });
+
+   it("a sibling's open stream, past its first row, is interrupted at a death and refuses as retryable", async () => {
+      await inTempDir(async (dir) => {
+         const failing = await openIn(dir);
+         const sibling = await openIn(dir);
+         const activeDB = activeDBOf(failing);
+         const handle = handleOf(sibling);
+         let end!: (error: Error) => void;
+         const running = new Promise<never>((_, reject) => (end = reject));
+         handle.stream = async () => ({
+            async *yieldRowObjectJson() {
+               yield [{ a: 1 }];
+               await running;
+            },
+         });
+         handle.interrupt = () =>
+            end(new Error("INTERRUPT Error: Interrupted!"));
+         const rows: unknown[] = [];
+         const reading = (async () => {
+            for await (const row of sibling.runSQLStream("SELECT 1")) {
+               rows.push(row);
+            }
+         })().catch((error: unknown) => error);
+         await settle();
+         // Mid-read: the first row is out and the stream is still open.
+         expect(rows).toEqual([{ a: 1 }]);
+
+         failOn(failing, INTERNAL_ERROR);
+         await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
+            /^INTERNAL Error:/,
+         );
+         expectDrainingFor(await reading, /^INTERRUPT Error:/);
+         expect(await deadInstanceClosed(activeDB)).toBe("closed");
+         expect(hardCloseOutcome(sibling)).toBe("disconnected");
+      });
+   });
+
+   it("a stream that opened a transaction on a catalog instance is abandoned, not disconnected, when it fails after a sibling's death closed its wrapper", async () => {
+      await inTempDir(async (dir) => {
+         const failing = await openIn(dir);
+         const streaming = await openIn(dir);
+         const activeDB = activeDBOf(failing);
+         await failing.runSQL("ATTACH ':memory:' AS x");
+         const streamingProbe = failOn(streaming, "", () => false);
+         const failingProbe = failOn(failing, INTERNAL_ERROR, (sql) =>
+            sql.includes("SELECT 2"),
+         );
+         // A stream whose BEGIN is in flight until the test settles it.
+         let fail!: (error: Error) => void;
+         const gate = new Promise<never>((_, reject) => (fail = reject));
+         handleOf(streaming).stream = () => gate;
+         const reading = (async () => {
+            for await (const row of streaming.runSQLStream("BEGIN")) {
+               void row;
+            }
+         })().catch((error: unknown) => error);
+         await settle();
+
+         // The death closes the streaming wrapper, which nulls its handle while the stream is in flight.
+         await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
+            /^INTERNAL Error:/,
+         );
+         await settle();
+         expect(
+            (streaming as unknown as { connection: unknown }).connection,
+         ).toBeNull();
+
+         fail(new Error("INTERRUPT Error: Interrupted!"));
+         const refusal = await reading;
+         expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
+         expect(hardCloseOutcome(streaming)).toBe("abandoned");
+         expectDrainingFor(refusal, /^INTERRUPT Error:/);
+         // The failing wrapper had no transaction and went at the death; the streaming handle never disconnects.
+         expect(failingProbe.disconnects).toBe(1);
+         expect(streamingProbe.disconnects).toBe(0);
+         // No real transaction was ever opened, so the test can free it.
+         streamingProbe.disconnect();
+      });
+   });
+
+   it("a stream whose own error is fatal kills the instance even when its wrapper was retired mid-read", async () => {
+      await inTempDir(async (dir) => {
+         const streaming = await openIn(dir);
+         const activeDB = activeDBOf(streaming);
+         let fail!: (error: Error) => void;
+         const gate = new Promise<never>((_, reject) => (fail = reject));
+         handleOf(streaming).stream = () => gate;
+         const reading = (async () => {
+            for await (const row of streaming.runSQLStream("SELECT 1")) {
+               void row;
+            }
+         })().catch((error: unknown) => error);
+         await settle();
+         // A generation release closes the wrapper under the stream.
+         await streaming.close();
+         expect(isDeadDuckDBInstance(activeDB)).toBe(false);
+
+         fail(new Error(INTERNAL_ERROR));
+         expect(((await reading) as Error).message).toMatch(/^INTERNAL Error:/);
+         expect(isDeadDuckDBInstance(activeDB)).toBe(true);
+         expect(await deadInstanceClosed(activeDB)).toBe("closed");
+      });
+   });
+
+   it("DuckDB's own answer to a ROLLBACK with nothing open clears the transaction flag", async () => {
+      await inTempDir(async (dir) => {
+         const failing = await openIn(dir);
+         const activeDB = activeDBOf(failing);
+         await failing.runSQL("ATTACH ':memory:' AS x");
+         // A BEGIN whose outcome the wrapper cannot tell: it may hold a transaction.
+         failOn(failing, "Binder Error: refused", (sql) => sql === "BEGIN");
+         await expect(failing.runSQL("BEGIN")).rejects.toThrow(/Binder/);
+         // The real DuckDB's words, which the pinned pattern must match.
+         await expect(failing.runSQL("ROLLBACK")).rejects.toThrow(
+            "TransactionContext Error: cannot rollback - no transaction is active",
+         );
+         failOn(failing, INTERNAL_ERROR, (sql) => sql.includes("SELECT 2"));
+         await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
+            /^INTERNAL Error:/,
+         );
+         expect(await deadInstanceClosed(activeDB)).toBe("closed");
+      });
+   });
+
+   it("a failed COMMIT whose message only quotes the no-transaction phrase leaves the transaction flag set", async () => {
+      await inTempDir(async (dir) => {
+         const failing = await openIn(dir);
+         const activeDB = activeDBOf(failing);
+         await failing.runSQL("ATTACH ':memory:' AS x");
+         const probe = failOn(
+            failing,
+            "Binder Error: column no transaction is active does not exist",
+            (sql) => sql === "BEGIN" || sql === "COMMIT",
+         );
+         await expect(failing.runSQL("BEGIN")).rejects.toThrow(/Binder/);
+         await expect(failing.runSQL("COMMIT")).rejects.toThrow(/Binder/);
+         failOn(failing, INTERNAL_ERROR, (sql) => sql.includes("SELECT 2"));
+         await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
+            /^INTERNAL Error:/,
+         );
+         expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
+         expect(probe.disconnects).toBe(0);
+         probe.disconnect();
+      });
+   });
+
+   it("a fatal error never clears the transaction flag, whatever its text says", async () => {
+      await inTempDir(async (dir) => {
+         const failing = await openIn(dir);
+         const activeDB = activeDBOf(failing);
+         await failing.runSQL("ATTACH ':memory:' AS x");
+         const probe = failOn(
+            failing,
+            "Binder Error: refused",
+            (sql) => sql === "BEGIN",
+         );
+         await expect(failing.runSQL("BEGIN")).rejects.toThrow(/Binder/);
+         failOn(
+            failing,
+            "FATAL Error: cannot commit - no transaction is active",
+            (sql) => sql === "COMMIT",
+         );
+         await expect(failing.runSQL("COMMIT")).rejects.toThrow(
+            /^FATAL Error:/,
+         );
+         expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
+         expect(probe.disconnects).toBe(0);
+         probe.disconnect();
+      });
+   });
+
+   it("an instance whose close fails once drained is abandoned, so its file is never reopened", async () => {
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
+      try {
+         await inTempDir(async (dir) => {
+            const failing = await openIn(dir);
+            const activeDB = activeDBOf(failing);
+            const realClose = activeDB.instance.closeSync.bind(
+               activeDB.instance,
+            );
+            activeDB.instance.closeSync = () => {
+               throw new Error("native close failed");
+            };
+            failOn(failing, INTERNAL_ERROR);
+            await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
+               /^INTERNAL Error:/,
+            );
+            expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
+            expect(abandonedDuckDBInstanceCount()).toBe(1);
+            expect(abandonLogs(error)).toEqual([
+               {
+                  code: "duckdb_instance_abandoned",
+                  instance: lockdown.duckDBInstanceId(
+                     undefined,
+                     activeDB.instance,
+                  ),
+                  cause: "failed_close",
+               },
+            ]);
+            activeDB.instance.closeSync = realClose;
+            realClose();
+         });
+      } finally {
+         error.mockRestore();
+      }
+   });
+
+   it("an abandoned instance is logged once at error, naming its instance and why", async () => {
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
+      try {
+         await inTempDir(async (dir) => {
+            // A transaction possibly open on a catalog.
+            const catalog = await openIn(dir);
+            const catalogDB = activeDBOf(catalog);
+            await catalog.runSQL("ATTACH ':memory:' AS x");
+            await catalog.runSQL("BEGIN");
+            const catalogProbe = failOn(catalog, INTERNAL_ERROR, (sql) =>
+               sql.includes("SELECT 2"),
+            );
+            await expect(catalog.runSQL("SELECT 2")).rejects.toThrow(
+               /^INTERNAL Error:/,
+            );
+            expect(await deadInstanceClosed(catalogDB)).toBe("abandoned");
+            catalogProbe.disconnect();
+
+            // A disconnect that threw.
+            fs.mkdirSync(path.join(dir, "second"));
+            const first = await openIn(path.join(dir, "second"));
+            const firstDB = activeDBOf(first);
+            failOn(first, INTERNAL_ERROR);
+            const handle = handleOf(first);
+            const realDisconnect = handle.disconnectSync;
+            handle.disconnectSync = () => {
+               throw new Error("disconnect exploded");
+            };
+            await expect(first.runSQL("SELECT 2")).rejects.toThrow(
+               /^INTERNAL Error:/,
+            );
+            expect(await deadInstanceClosed(firstDB)).toBe("abandoned");
+            realDisconnect.call(handle);
+
+            expect(abandonLogs(error)).toEqual([
+               {
+                  code: "duckdb_instance_abandoned",
+                  instance: lockdown.duckDBInstanceId(
+                     undefined,
+                     catalogDB.instance,
+                  ),
+                  cause: "catalog_transaction",
+               },
+               {
+                  code: "duckdb_instance_abandoned",
+                  instance: lockdown.duckDBInstanceId(
+                     undefined,
+                     firstDB.instance,
+                  ),
+                  cause: "failed_disconnect",
+               },
+            ]);
+         });
+      } finally {
+         error.mockRestore();
+      }
    });
 
    it("a dead plain instance where a handle failed inside BEGIN…COMMIT is closed, not abandoned", async () => {

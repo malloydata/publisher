@@ -24,6 +24,7 @@ import {
    ConnectionError,
    databaseAccessFailure,
    ResultShapeError,
+   ServiceUnavailableError,
    storageAccessFailure,
 } from "../errors";
 import { redactStorageUrls } from "../pg_helpers";
@@ -300,8 +301,10 @@ interface RunErrorContext {
  * sees. Bad client-supplied givens surface as a Malloy `runtime-given-*` error
  * and become a 400 carrying Malloy's message; a `MalloyError`, a
  * {@link ConnectionError} (a truncated page, a misshapen row, an exhausted
- * pool) and any `passThrough` class keeps its own mapping; a database that could not be reached or refused the credentials is
- * a 502/424; anything else is a 400.
+ * pool: 502 unless its row says otherwise), a
+ * {@link ServiceUnavailableError} (503) and any `passThrough` class keeps its
+ * own mapping; a database that could not be reached or refused the credentials
+ * is a 502/424; anything else is a 400.
  */
 export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    // Duck-type on `.code`: MalloyCompileError is not a MalloyError and is not
@@ -327,6 +330,8 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    // A classified database failure (truncated page, misshapen row, exhausted
    // pool, unreachable database) keeps its own status on every run path.
    if (err instanceof ConnectionError) throw err;
+   // A refusal that says "retry" keeps its 503 on every run path.
+   if (err instanceof ServiceUnavailableError) throw err;
    for (const passThrough of ctx.passThrough) {
       if (err instanceof passThrough) throw err;
    }

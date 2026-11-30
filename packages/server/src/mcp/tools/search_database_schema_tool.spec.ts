@@ -58,9 +58,9 @@ import type { EnvironmentStore } from "../../service/environment_store";
 import {
    ConnectionError,
    ConnectionPoolExhaustedError,
+   DuckDBInstanceDrainingError,
    EnvironmentNotFoundError,
 } from "../../errors";
-import { DuckDBInstanceDrainingError } from "../../service/duckdb_instance_sharing";
 import {
    bareTableName,
    canPasteSource,
@@ -765,7 +765,7 @@ describe("metadataFailure", () => {
             new ConnectionPoolExhaustedError("The pool has no free session."),
          ),
       ).toBe("The pool has no free session.");
-      const draining = new DuckDBInstanceDrainingError("/f.duckdb");
+      const draining = new DuckDBInstanceDrainingError();
       expect(metadataFailure(draining)).toBe(draining.message);
       expect(
          metadataFailure(new ConnectionError("host db.internal:5432")),

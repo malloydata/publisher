@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { beforeAll, describe, expect, it } from "bun:test";
-import { QueryTimeoutError, ServiceUnavailableError } from "../../errors";
 import {
    DuckDBInstanceDrainingError,
-   DuckDBInstanceInvalidatedError,
-} from "../../service/duckdb_instance_sharing";
+   DuckDBInstanceUnrecoverableError,
+   QueryTimeoutError,
+   ServiceUnavailableError,
+} from "../../errors";
 import { createCatalogTables } from "../../storage/duckdb/schema";
 import {
    compileFcjFixture,
@@ -220,9 +221,9 @@ describe("value index build with a DuckDB instance being replaced", () => {
    it("names a draining or replaced refusal as failed, so it is read again, and an invalidated one as skipped", async () => {
       const refusing: IndexValueFetcher = async (req) => {
          if (req.source === "cities") {
-            throw new DuckDBInstanceDrainingError("/f.duckdb");
+            throw new DuckDBInstanceDrainingError();
          }
-         throw new DuckDBInstanceDrainingError("plain");
+         throw new DuckDBInstanceDrainingError();
       };
       const transient = await buildValueIndex({
          catalog: fixture.catalog,
@@ -241,7 +242,7 @@ describe("value index build with a DuckDB instance being replaced", () => {
          parts: noParts,
          cap: 100,
          read: read(async () => {
-            throw new DuckDBInstanceInvalidatedError("/f.duckdb");
+            throw new DuckDBInstanceUnrecoverableError();
          }),
       });
       expect(invalidated.report.failed).toEqual([]);

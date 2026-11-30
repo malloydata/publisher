@@ -19,8 +19,6 @@ import {
    canonicalDuckDBFile,
    dbDuckDBInternalsMatch,
    deadDuckDBFilesForTesting,
-   DuckDBInstanceDrainingError,
-   DuckDBInstanceInvalidatedError,
    DuckDBInstanceSettingsChangedError,
    installDuckDBInstanceSharing,
    instanceKeyOf,
@@ -32,8 +30,14 @@ import {
    withThreadCap,
 } from "./duckdb_instance_sharing";
 import { attachmentDigest } from "./connection";
-import { ConnectionError } from "../errors";
+import {
+   DuckDBInstanceDrainingError,
+   DuckDBInstanceUnrecoverableError,
+   ServiceUnavailableError,
+} from "../errors";
 import { livenessFault, resetLivenessForTests } from "../liveness";
+import { logger } from "../logger";
+import { duckDBInstanceId } from "./duckdb_lockdown";
 import * as hardClose from "./duckdb_hard_close";
 import {
    deadInstanceClosed,
@@ -977,7 +981,9 @@ describe("a DuckDB instance that died of a fatal error", () => {
       await a.close();
       await sibling.close();
       held.release();
-      expect(((await pending) as Error).message).toMatch(/^FATAL Error:/);
+      const refusal = (await pending) as Error;
+      expect(refusal).toBeInstanceOf(DuckDBInstanceDrainingError);
+      expect((refusal.cause as Error).message).toMatch(/^FATAL Error:/);
       expect(await deadInstanceClosed(dead)).toBe("closed");
 
       expect(closeFresh).not.toHaveBeenCalled();
@@ -1042,7 +1048,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
             .runSQL("SELECT 1")
             .catch((e: unknown) => e);
          expect(error).toBeInstanceOf(DuckDBInstanceDrainingError);
-         expect(error).toBeInstanceOf(ConnectionError);
+         expect(error).toBeInstanceOf(ServiceUnavailableError);
          expect(livenessFault()).toBe(false);
          expect(deadDuckDBFilesForTesting()).toContain(
             canonicalDuckDBFile(file)!,
@@ -1085,8 +1091,21 @@ describe("a DuckDB instance that died of a fatal error", () => {
       expect(livenessFault()).toBe(false);
 
       // The next one starts after a full window has passed with no drain.
-      const later = await lookup();
-      expect(later).toBeInstanceOf(DuckDBInstanceInvalidatedError);
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
+      let later: unknown;
+      try {
+         later = await lookup();
+         expect(
+            (error.mock.calls as unknown[][]).map(([, meta]) => meta),
+         ).toContainEqual({
+            code: "duckdb_instance_unrecoverable",
+            source: "drain_overdue",
+            instance: duckDBInstanceId(undefined, dead.instance),
+         });
+      } finally {
+         error.mockRestore();
+      }
+      expect(later).toBeInstanceOf(DuckDBInstanceUnrecoverableError);
       expect(livenessFault()).toBe(true);
 
       held.release();
@@ -1094,7 +1113,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
       expect(await deadInstanceClosed(dead)).toBe("closed");
    });
 
-   it("a file whose dead instance was abandoned is refused with DuckDBInstanceInvalidatedError", async () => {
+   it("a file whose dead instance was abandoned is refused with DuckDBInstanceUnrecoverableError", async () => {
       const file = path.join(dir, "abandoned.duckdb");
       const a = open({ databasePath: file });
       await a.runSQL("SELECT 1");
@@ -1112,10 +1131,51 @@ describe("a DuckDB instance that died of a fatal error", () => {
 
          const refused = open({ databasePath: file });
          await expect(refused.runSQL("SELECT 1")).rejects.toBeInstanceOf(
-            DuckDBInstanceInvalidatedError,
+            DuckDBInstanceUnrecoverableError,
          );
          expect(livenessFault()).toBe(true);
       } finally {
+         // No real invalidation happened, so the transaction can go.
+         handle.run = run;
+         handle.disconnectSync();
+         dead.instance.closeSync();
+      }
+   });
+
+   it("an abandoned file names its instance in the liveness log, and a connection on another file keeps serving", async () => {
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
+      const file = path.join(dir, "abandoned-named.duckdb");
+      const a = open({ databasePath: file });
+      await a.runSQL("SELECT 1");
+      const dead = activeDBOf(a);
+      const handle = handleOf(a);
+      const run = handle.run.bind(handle);
+      await a.runSQL("ATTACH ':memory:' AS x");
+      await a.runSQL("BEGIN");
+      await kill(a);
+      try {
+         expect(await deadInstanceClosed(dead)).toBe("abandoned");
+         const instance = duckDBInstanceId(undefined, dead.instance);
+         const logs = (error.mock.calls as unknown[][]).map(([, meta]) => meta);
+         expect(logs).toContainEqual({
+            code: "duckdb_instance_abandoned",
+            instance,
+            cause: "catalog_transaction",
+         });
+         expect(logs).toContainEqual({
+            code: "duckdb_instance_unrecoverable",
+            source: "file_instance",
+            instance,
+         });
+
+         const other = open({ databasePath: path.join(dir, "kept.duckdb") });
+         expect((await other.runSQL("SELECT 1 AS n")).rows).toEqual([{ n: 1 }]);
+         await expect(
+            open({ databasePath: file }).runSQL("SELECT 1"),
+         ).rejects.toBeInstanceOf(DuckDBInstanceUnrecoverableError);
+         expect((await other.runSQL("SELECT 2 AS n")).rows).toEqual([{ n: 2 }]);
+      } finally {
+         error.mockRestore();
          // No real invalidation happened, so the transaction can go.
          handle.run = run;
          handle.disconnectSync();
@@ -1334,7 +1394,7 @@ describe("a real DuckDB invalidation, in a child process", () => {
       expect(round.abandoned).toBe(1);
       expect(round.livenessFault).toBe(true);
       expect(round.freshWrapper).toBe(true);
-      expect(round.refusal).toBe("DuckDBInstanceInvalidatedError");
+      expect(round.refusal).toBe("DuckDBInstanceUnrecoverableError");
       expect(abandoned).toBe(1);
    }
 

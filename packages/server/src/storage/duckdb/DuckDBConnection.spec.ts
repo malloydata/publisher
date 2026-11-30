@@ -301,6 +301,28 @@ describe("DuckDBConnection (storage DAO over @duckdb/node-api)", () => {
          }
       });
 
+      it("a failed close of the dead instance marks liveness and never reopens the file", async () => {
+         resetLivenessForTests();
+         const create = spyOn(DuckDBInstance, "create");
+         const native = internals().connection as unknown as {
+            closeSync(): void;
+         };
+         const close = spyOn(native, "closeSync").mockImplementation(() => {
+            throw new Error("close failed");
+         });
+         try {
+            spyOn(internals().connection, "run").mockRejectedValueOnce(fatal());
+
+            await expect(conn.run("SELECT 1")).rejects.toThrow("INTERNAL");
+            expect(livenessFault()).toBe(true);
+            expect(create).not.toHaveBeenCalled();
+         } finally {
+            close.mockRestore();
+            create.mockRestore();
+            resetLivenessForTests();
+         }
+      });
+
       it("a failed reopen is retried by the next call, which then succeeds", async () => {
          const create = spyOn(DuckDBInstance, "create");
          try {
@@ -361,8 +383,8 @@ describe("DuckDBConnection (storage DAO over @duckdb/node-api)", () => {
                ([, fields]) =>
                   (fields as { code?: string })?.code ===
                   "duckdb_store_invalidated",
-            )?.[1] as { fatalErrorType: string };
-            expect(logged.fatalErrorType).toBe("INTERNAL");
+            )?.[1] as { fatalType: string };
+            expect(logged.fatalType).toBe("INTERNAL");
          } finally {
             error.mockRestore();
          }

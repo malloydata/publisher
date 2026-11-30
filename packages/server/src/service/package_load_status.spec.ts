@@ -8,16 +8,14 @@ import * as path from "path";
 import sinon from "sinon";
 
 import {
+   DuckDBInstanceDrainingError,
+   DuckDBInstanceUnrecoverableError,
    ModelCompilationError,
    PackageNotFoundError,
    ServiceUnavailableError,
 } from "../errors";
 import { Environment } from "./environment";
 import { Package, packageLoadFailureStatus } from "./package";
-import {
-   DuckDBInstanceDrainingError,
-   DuckDBInstanceInvalidatedError,
-} from "./duckdb_instance_sharing";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { parsePackageName } from "./identity";
@@ -803,16 +801,19 @@ describe("Package.status: serving and loading", () => {
 
 describe("packageLoadFailureStatus", () => {
    it("labels a DuckDB instance being replaced as retryable unavailability, and an invalidated one as an error", () => {
-      expect(
-         packageLoadFailureStatus(new DuckDBInstanceDrainingError("/f.duckdb")),
-      ).toBe("pool_unavailable");
-      expect(
-         packageLoadFailureStatus(new DuckDBInstanceDrainingError("c")),
-      ).toBe("pool_unavailable");
+      expect(packageLoadFailureStatus(new DuckDBInstanceDrainingError())).toBe(
+         "pool_unavailable",
+      );
+      // A load statement interrupted at a death: the refusal carries the cause.
       expect(
          packageLoadFailureStatus(
-            new DuckDBInstanceInvalidatedError("/f.duckdb"),
+            new DuckDBInstanceDrainingError({
+               cause: new Error("INTERRUPT Error: Interrupted!"),
+            }),
          ),
+      ).toBe("pool_unavailable");
+      expect(
+         packageLoadFailureStatus(new DuckDBInstanceUnrecoverableError()),
       ).toBe("error");
       expect(
          packageLoadFailureStatus(new ServiceUnavailableError("busy")),

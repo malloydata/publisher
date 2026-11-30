@@ -95,19 +95,24 @@ import {
    ModelCompilationError,
    PackageManifestError,
    PackageNotFoundError,
-   isTransientUnavailability,
+   ServiceUnavailableError,
+   DuckDBInstanceDrainingError,
 } from "../errors";
 import { applyExtensionSessionSettings } from "./duckdb_session_setup";
-import { authorSqlRefusals, sandboxedDuckDBOptions } from "./duckdb_lockdown";
+import {
+   authorSqlRefusals,
+   duckDBInstanceId,
+   sandboxedDuckDBOptions,
+} from "./duckdb_lockdown";
 import {
    closeMalloyConfig,
    disownDuckDBConnection,
    hardCloseWhenIdle,
+   invalidatedInstanceOf,
    isDuckDBConnectionClosed,
    ownDuckDBConnection,
 } from "./duckdb_hard_close";
 import {
-   DuckDBInstanceDrainingError,
    mustEvictDuckDBConnection,
    withDuckDBIsolationScope,
 } from "./duckdb_instance_sharing";
@@ -163,6 +168,7 @@ import { underCompilerKeys } from "./materialization/domain/binding";
 import {
    confinedPackagePath,
    errMessage,
+   errName,
    listPackageTree,
    readPackageURL,
    recordCompiledTexts,
@@ -465,7 +471,7 @@ export function packageLoadFailureStatus(error: unknown): PackageLoadStatus {
    if (error instanceof DatabaseBusyError) {
       return "database_busy";
    }
-   if (isTransientUnavailability(error)) {
+   if (error instanceof ServiceUnavailableError) {
       return "pool_unavailable";
    }
    return "error";
@@ -5044,8 +5050,27 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   if (sandbox && mustEvictDuckDBConnection(sandbox)) {
                      const dead = sandbox;
                      sandbox = undefined;
+                     const diedInstance = invalidatedInstanceOf(dead)?.instance;
+                     const logged = {
+                        connection: "duckdb",
+                        reason: diedInstance ? "invalidated" : "draining",
+                        instance: diedInstance
+                           ? duckDBInstanceId(dead, diedInstance)
+                           : undefined,
+                     };
+                     logger.info(
+                        "Replacing a DuckDB connection whose instance died, or whose open was refused while the dead instance drained",
+                        { ...logged, origin: "package-sandbox" },
+                     );
                      disownDuckDBConnection(malloyConfig, dead);
-                     await dead.close().catch(() => {});
+                     await dead
+                        .close()
+                        .catch((error: unknown) =>
+                           logger.warn(
+                              "Failed to close an evicted DuckDB connection",
+                              { ...logged, errorName: errName(error) },
+                           ),
+                        );
                      hardCloseWhenIdle(dead);
                   }
                   // A closed sandbox (a model still holding a released package)
@@ -5074,7 +5099,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   // A death inside the step, one it swallowed too, replaces the sandbox once.
                   if (mustEvictDuckDBConnection(connection)) {
                      if (attempt > 0) {
-                        throw new DuckDBInstanceDrainingError("duckdb");
+                        throw new DuckDBInstanceDrainingError();
                      }
                      continue;
                   }

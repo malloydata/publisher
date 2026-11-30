@@ -43,7 +43,6 @@ import {
    PackageNotFoundError,
    PackageVersionError,
    ServiceUnavailableError,
-   isTransientUnavailability,
    WriteRollbackFailedError,
    WriteRolledBackError,
    WriteVerifyError,
@@ -3524,7 +3523,7 @@ export class Environment {
                         // then goes out of service on this first busy load,
                         // and loads again on its next read.
                         if (
-                           isTransientUnavailability(error) &&
+                           error instanceof ServiceUnavailableError &&
                            !(error instanceof DatabaseBusyError) &&
                            attempt < REBIND_ATTEMPTS
                         ) {

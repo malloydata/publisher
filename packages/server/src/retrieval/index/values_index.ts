@@ -46,7 +46,7 @@
 
 import type { GivenValue } from "@malloydata/malloy";
 import { createHash } from "crypto";
-import { isTransientUnavailability, QueryTimeoutError } from "../../errors";
+import { QueryTimeoutError, ServiceUnavailableError } from "../../errors";
 import { logger } from "../../logger";
 import type { PackageLookup } from "../../service/environment_ports";
 import { parseEnvironmentName } from "../../service/identity";
@@ -709,7 +709,8 @@ export interface ValueBuildReport {
 /** A read that failed for a reason that clears on its own, so it is worth reading again. */
 function isTransientReadFailure(error: unknown): boolean {
    return (
-      isTransientUnavailability(error) || error instanceof QueryTimeoutError
+      error instanceof ServiceUnavailableError ||
+      error instanceof QueryTimeoutError
    );
 }
 

@@ -47,7 +47,10 @@ import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { getDuckDBThreads } from "../config";
-import { ConnectionError } from "../errors";
+import {
+   DuckDBInstanceDrainingError,
+   DuckDBInstanceUnrecoverableError,
+} from "../errors";
 import { markUnrecoverable } from "../liveness";
 import { logger } from "../logger";
 import {
@@ -63,6 +66,7 @@ import {
 } from "./duckdb_hard_close";
 import {
    differsOnlyInLockedSetup,
+   duckDBInstanceId,
    isInstanceLocked,
    markInstanceLocked,
    openTimeLockdownOptions,
@@ -229,37 +233,6 @@ export class DuckDBInstanceSettingsChangedError extends Error {
    }
 }
 
-// The two errors below are a 502, not a 503: a 503 makes a router rerun the
-// query elsewhere against the same database (errors.ts, ConnectionFailedError).
-
-/** A DuckDB instance invalidated by a fatal error is being replaced: retry shortly. `target` is the file whose instance still drains, or the connection whose replacement died too. */
-export class DuckDBInstanceDrainingError extends ConnectionError {
-   constructor(readonly target: string) {
-      super(
-         "This connection's DuckDB instance is being replaced after an " +
-            "internal error. Retry shortly.",
-         {
-            callerSafe: true,
-            retryable: true,
-            reason: "DUCKDB_INSTANCE_DRAINING",
-         },
-      );
-      this.name = "DuckDBInstanceDrainingError";
-   }
-}
-
-/** A file's invalidated instance cannot be closed (a transaction may be open on a catalog it attached, or a call on it never ends), so only a restart reopens it. */
-export class DuckDBInstanceInvalidatedError extends ConnectionError {
-   constructor(readonly file: string) {
-      super(
-         "This connection's DuckDB instance was invalidated by an internal " +
-            "error and cannot be recovered without a server restart.",
-         { callerSafe: true, reason: "DUCKDB_INSTANCE_UNRECOVERABLE" },
-      );
-      this.name = "DuckDBInstanceInvalidatedError";
-   }
-}
-
 /** Whether `connection` was refused while its file's dead instance drained: sticky until the wrapper is closed. */
 function refusedWhileDraining(connection: DuckDBConnection): boolean {
    return (
@@ -375,8 +348,12 @@ export function installDuckDBInstanceSharing(): void {
          deadFiles.set(file, open);
          void deadInstanceClosed(dead).then((outcome) => {
             // The file stays refused for good, so liveness fails now rather than when a lookup next hits it.
-            if (outcome === "abandoned") markUnrecoverable("file_instance");
-            else if (deadFiles.get(file) === open) {
+            if (outcome === "abandoned") {
+               markUnrecoverable(
+                  "file_instance",
+                  duckDBInstanceId(undefined, dead.instance),
+               );
+            } else if (deadFiles.get(file) === open) {
                deadFiles.delete(file);
             }
          });
@@ -585,14 +562,17 @@ export function installDuckDBInstanceSharing(): void {
                return proto.init.call(this);
             }
             if (outcome === "abandoned") {
-               this.setupError = new DuckDBInstanceInvalidatedError(file);
+               this.setupError = new DuckDBInstanceUnrecoverableError();
             } else if (wasOverdue) {
-               // A call that ignores the interrupt holds it: no restart signal otherwise, only a 502 that never ends.
-               markUnrecoverable("file_instance");
-               this.setupError = new DuckDBInstanceInvalidatedError(file);
+               // A call that ignores the interrupt holds it: no restart signal otherwise, only a refusal that never ends.
+               markUnrecoverable(
+                  "drain_overdue",
+                  duckDBInstanceId(undefined, dead.instance),
+               );
+               this.setupError = new DuckDBInstanceUnrecoverableError();
             } else {
                overdue.add(dead);
-               this.setupError = new DuckDBInstanceDrainingError(file);
+               this.setupError = new DuckDBInstanceDrainingError();
             }
          });
       }

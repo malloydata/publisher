@@ -280,20 +280,18 @@ export class DuckDBConnection {
       this.invalidatedBy = null;
       logger.error("The publisher.db DuckDB instance was invalidated", {
          code: "duckdb_store_invalidated",
-         fatalErrorType: type,
+         fatalType: type,
       });
       // Closing a dead file instance does not checkpoint, so only committed data survives.
       try {
          this.connection?.closeSync();
-      } catch {
-         // best effort: the instance is dead
-      }
-      this.connection = null;
-      try {
          this.instance?.closeSync();
       } catch {
-         // best effort: the instance is dead
+         // A failed close leaves native state unknown: reopening the file could open it twice, so only a restart recovers.
+         markUnrecoverable("store");
+         return;
       }
+      this.connection = null;
       this.instance = null;
       try {
          await this.open();

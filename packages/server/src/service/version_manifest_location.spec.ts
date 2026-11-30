@@ -33,14 +33,12 @@ import { createDuckDBRepository } from "../storage/duckdb/DuckDBRepository";
 import { initializeSchema } from "../storage/duckdb/schema";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { unrecordedAudit } from "./access_record";
-import {
-   DuckDBInstanceDrainingError,
-   DuckDBInstanceInvalidatedError,
-} from "./duckdb_instance_sharing";
 import { Environment } from "./environment";
 import type { EnvironmentStore } from "./environment_store";
 import { MaterializationService } from "./materialization/run/materialization_service";
 import {
+   DuckDBInstanceDrainingError,
+   DuckDBInstanceUnrecoverableError,
    internalErrorToHttpError,
    ManifestBindFailedError,
    MaterializationConflictError,
@@ -813,8 +811,8 @@ describe("a local run of a host-bound package or version", () => {
       const cache = versions().cache;
 
       for (const refusal of [
-         new DuckDBInstanceDrainingError("/f.duckdb"),
-         new DuckDBInstanceDrainingError("plain"),
+         new DuckDBInstanceDrainingError(),
+         new DuckDBInstanceDrainingError(),
       ]) {
          let calls = 0;
          expect(
@@ -832,7 +830,7 @@ describe("a local run of a host-bound package or version", () => {
       expect(
          await env.rebindVersionFromStore(PKG, "1.0.0", async () => {
             calls += 1;
-            throw new DuckDBInstanceInvalidatedError("/f.duckdb");
+            throw new DuckDBInstanceUnrecoverableError();
          }),
       ).toBe(true);
       expect([calls, cache.isLoaded(PKG, "1.0.0")]).toEqual([1, false]);

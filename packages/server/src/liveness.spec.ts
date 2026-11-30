@@ -51,6 +51,24 @@ describe("liveness fault", () => {
       ]);
    });
 
+   it("names the instance that tipped a source, and logs a source once whichever instance follows", () => {
+      markUnrecoverable("drain_overdue", 7);
+      markUnrecoverable("drain_overdue", 8);
+      markUnrecoverable("file_instance", 9);
+      expect(errors).toEqual([
+         {
+            code: "duckdb_instance_unrecoverable",
+            source: "drain_overdue",
+            instance: 7,
+         },
+         {
+            code: "duckdb_instance_unrecoverable",
+            source: "file_instance",
+            instance: 9,
+         },
+      ]);
+   });
+
    it("is cleared by the test reset, after which a source logs again", () => {
       markUnrecoverable("store");
       resetLivenessForTests();

@@ -36,30 +36,7 @@ import {
    QueryTimeoutError,
    ServiceUnavailableError,
    SkillNotFoundError,
-   isTransientUnavailability,
 } from "./errors";
-
-describe("isTransientUnavailability", () => {
-   it("is true for a 503 and a retryable connection error, and for no other connection error", () => {
-      expect(
-         isTransientUnavailability(new ServiceUnavailableError("busy")),
-      ).toBe(true);
-      const retryable = new ConnectionError("replacing", {
-         callerSafe: true,
-         retryable: true,
-      });
-      expect(isTransientUnavailability(retryable)).toBe(true);
-      expect(retryable.callerSafe).toBe(true);
-      expect(internalErrorToHttpError(retryable, { log: false }).status).toBe(
-         502,
-      );
-      expect(isTransientUnavailability(new ConnectionError("x"))).toBe(false);
-      expect(isTransientUnavailability(new ConnectionFailedError("x"))).toBe(
-         false,
-      );
-      expect(isTransientUnavailability(new Error("x"))).toBe(false);
-   });
-});
 
 describe("internalErrorToHttpError", () => {
    it("maps ConnectionAuthError to 424 with a fixed message and no driver text", () => {

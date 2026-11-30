@@ -15,6 +15,7 @@ import { createRequire } from "module";
 import * as os from "os";
 import * as path from "path";
 import sinon from "sinon";
+import { DuckDBInstanceDrainingError } from "../errors";
 import { livenessFault } from "../liveness";
 import { installSettings } from "../test_helpers/settings_env";
 import {
@@ -27,13 +28,13 @@ import {
    type EnvironmentMalloyConfig,
 } from "./connection";
 import {
+   closeMalloyConfig,
    deadInstanceClosed,
    isInvalidatedDuckDBConnection,
 } from "./duckdb_hard_close";
 import {
    attachmentOwnerCountForTesting,
    DuckDBFileScopeConflictError,
-   DuckDBInstanceDrainingError,
    duckDBIsolationScopeKeyForTesting,
    installDuckDBInstanceSharing,
    recordedAttachments,
@@ -142,7 +143,7 @@ function packageConfig(packagePath: string): MalloyConfig {
       packagePath,
       () => new MalloyConfig({ connections: {} }),
    );
-   releases.push(() => config.shutdown("close"));
+   releases.push(() => closeMalloyConfig(config));
    return config;
 }
 
