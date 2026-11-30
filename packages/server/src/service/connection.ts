@@ -62,7 +62,12 @@ import { logAxiosError, logger } from "../logger";
 import { redactConnectionSecretShapes, redactPgSecrets } from "../pg_helpers";
 import { assertSafePackageName } from "../path_safety";
 import {
+   assertAttachableCatalogName,
+   reservedCatalogNameRefusal,
+} from "./reserved_catalog_names";
+import {
    assembleEnvironmentConnections,
+   attachesUnderItsName,
    EnvironmentConnectionMetadata,
    removeUndefined,
 } from "./connection_config";
@@ -535,6 +540,22 @@ async function attachDatabasesToDuckDB(
 
          for (const attachedDb of attachedDatabases) {
             const name = attachedDb.name || "";
+            const reserved = attachesUnderItsName(attachedDb.type)
+               ? reservedCatalogNameRefusal(
+                    name,
+                    `The attached database name on connection "${connectionName}"`,
+                 )
+               : undefined;
+            if (reserved !== undefined) {
+               // Never attached: an attach under a DuckDB-reserved catalog
+               // name can damage a shared instance. Skipped rather than
+               // failing the connection, because a config written before the
+               // API refused these names must keep loading: a `temp` or
+               // `memory` entry used to be skipped as already attached (it is
+               // DuckDB's own catalog), and its connection worked.
+               logger.error(`${reserved} It is not attached.`);
+               continue;
+            }
             const digest = attachmentDigest(attachedDb);
             try {
                const recorded = held.get(name);
@@ -1863,6 +1884,10 @@ export function buildEnvironmentMalloyConfig(
       name: string,
       metadata: EnvironmentConnectionMetadata,
    ): Promise<DuckLakeConnection> {
+      // Before anything opens or looks: `SHOW DATABASES` always lists DuckDB's
+      // own catalogs, so the already-attached check below would answer a
+      // reserved name as attached and never reach the attach's own refusal.
+      assertAttachableCatalogName(name);
       for (let attempt = 0; ; attempt++) {
          let connectionPromise = duckLakeCache.get(name);
          if (!connectionPromise) {

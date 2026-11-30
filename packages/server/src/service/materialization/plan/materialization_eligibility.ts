@@ -927,7 +927,7 @@ function inheritedRowFilterRefusal(
       `extends, not one it declares itself. A table of it would hold every ` +
       `caller's rows, and the served copy, which reads the table in place of ` +
       `the source that declares the gate, cannot apply that gate to it, so ` +
-      `every query would be answered live anyway. It is not built: no ` +
+      `no query would be answered from that table. It is not built: no ` +
       `answer changes. To serve it from a table, declare the row-level gate ` +
       `on this source itself.`
    );
