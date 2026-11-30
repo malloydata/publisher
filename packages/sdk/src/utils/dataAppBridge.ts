@@ -18,7 +18,7 @@
 export interface PublisherPayloads {
    offer: undefined;
    hello: PublisherHelloProof | PublisherHelloReply | PublisherHelloAck;
-   "handles.changed": ReadyPayload;
+   "handles.changed": HandlesPayload;
    "givens.set": PublisherGivensPayload;
    "givens.changed": PublisherGivensPayload;
    "auth.token.request": Record<string, never>;
@@ -33,13 +33,13 @@ export interface PublisherPayloads {
 export type PublisherEventType = keyof PublisherPayloads | `app.${string}`;
 
 /** What the page's first proof and each of its `handles.changed` events carry. */
-export interface ReadyPayload {
+export interface HandlesPayload {
    /** Event types the page has handlers for. */
    handles: string[];
 }
 
 /** The page's request `hello`: it proves the nonce, names the document, and lists its handles. */
-export interface PublisherHelloProof extends ReadyPayload {
+export interface PublisherHelloProof extends HandlesPayload {
    nonce: string;
    doc: string;
 }
@@ -156,7 +156,7 @@ export interface DataAppBridge {
       fn: PublisherHandler<T>,
    ): () => void;
    /** Resolves when a page first proves the nonce; rejects if the bridge is destroyed first. */
-   ready: Promise<ReadyPayload>;
+   ready: Promise<HandlesPayload>;
    /** Event types the page last said it handles. */
    handles(): string[];
    destroy(): void;
@@ -316,14 +316,16 @@ export function createDataAppBridge(
       bound: boolean;
       delivered: boolean;
    } | null = null;
-   // The givens the page should hold: what the host last sent with givens.set (merged) or the page last reported.
-   let heldGivens: Record<string, unknown> | undefined;
+   // The givens the host holds for the page: what it sent with givens.set (merged) and what earlier documents left, apart
+   // from the current document's own latest report, which lies under them until the document has been given the held ones.
+   let heldGivens: Record<string, unknown> = {};
+   let docReport: Record<string, unknown> | null = null;
    let tokenFlight: Promise<unknown> | null = null;
    let gone = false;
    let readySettled = false;
-   let resolveReady: (p: ReadyPayload) => void = () => {};
+   let resolveReady: (p: HandlesPayload) => void = () => {};
    let rejectReady: (e: Error) => void = () => {};
-   const ready = new Promise<ReadyPayload>((resolve, reject) => {
+   const ready = new Promise<HandlesPayload>((resolve, reject) => {
       resolveReady = resolve;
       rejectReady = reject;
    });
@@ -381,15 +383,20 @@ export function createDataAppBridge(
       heldGivens = next;
    }
 
+   // The document's report, which lay under the held givens, becomes part of them.
+   function foldReport() {
+      heldGivens = { ...docReport, ...heldGivens };
+      docReport = null;
+   }
+
    // The held givens, once per document and only once it handles givens.set (a push sooner would be dropped unheard).
    function takeGivens(): Record<string, unknown> | undefined {
       if (!doc || doc.delivered || !doc.handles.includes("givens.set")) {
          return undefined;
       }
       doc.delivered = true;
-      return heldGivens && Object.keys(heldGivens).length > 0
-         ? heldGivens
-         : undefined;
+      foldReport();
+      return Object.keys(heldGivens).length > 0 ? heldGivens : undefined;
    }
 
    function setHandles(handles: string[]) {
@@ -487,6 +494,7 @@ export function createDataAppBridge(
       const fresh = !doc || doc.id !== p.doc;
       if (fresh) {
          doc?.ports.forEach((old) => old.close());
+         foldReport();
          doc = {
             id: p.doc,
             ports: [port],
@@ -590,9 +598,8 @@ export function createDataAppBridge(
          const report = givensOf(m.payload);
          // Until the document has been given the held givens, its report is only its startup defaults, and they lose to them.
          if (report) {
-            heldGivens = doc.delivered
-               ? { ...report }
-               : { ...report, ...heldGivens };
+            if (doc.delivered) heldGivens = { ...report };
+            else docReport = { ...report };
          }
       }
       if (m.type === "handles.changed") setHandles(handlesOf(m.payload));

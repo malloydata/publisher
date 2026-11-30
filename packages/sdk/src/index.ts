@@ -34,6 +34,7 @@ export {
    PublisherBridgeError,
    type DataAppBridge,
    type DataAppBridgeOptions,
+   type HandlesPayload,
    type PublisherEnvelope,
    type PublisherErrorCode,
    type PublisherEventType,
@@ -44,7 +45,6 @@ export {
    type PublisherPayloads,
    type PublisherQueryRan,
    type PublisherReply,
-   type ReadyPayload,
    withDataAppNonce,
 } from "./utils/dataAppBridge";
 export * from "./constants/docLinks";

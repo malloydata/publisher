@@ -1163,6 +1163,342 @@
          ]
       },
       {
+         "name": "a document's later reports replace its earlier ones when the ack flushes them before the bind: the bind carries the last, and a key the page removed stays removed",
+         "getToken": "deferred",
+         "steps": [
+            { "load": true },
+            { "proof": { "doc": "d1", "handles": ["givens.set"] } },
+            { "load": true },
+            { "proof": { "doc": "d1", "handles": ["givens.set"] } },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "region": "east" } }
+                  },
+                  "port": "p2"
+               }
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "region": "west", "year": 2024 } }
+                  },
+                  "port": "p2"
+               }
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "region": "west" } }
+                  },
+                  "port": "p2"
+               }
+            },
+            { "forget": true },
+            { "resolveToken": "tok-1" },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "hello",
+                     "id": "proof-p1",
+                     "reply": true,
+                     "payload": {
+                        "token": "tok-1",
+                        "givens": { "region": "west" }
+                     }
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "a key the page removed from its report is not delivered, and what the host sent still is",
+         "getToken": "deferred",
+         "steps": [
+            { "load": true },
+            { "proof": { "doc": "d1", "handles": ["givens.set"] } },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": { "givens": { "host": 1 } }
+               },
+               "as": "s1"
+            },
+            { "load": true },
+            { "proof": { "doc": "d1", "handles": ["givens.set"] } },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "a": 1, "b": 2 } }
+                  },
+                  "port": "p2"
+               }
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "a": 1 } }
+                  },
+                  "port": "p2"
+               }
+            },
+            { "forget": true },
+            { "resolveToken": "tok-1" },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "hello",
+                     "id": "proof-p1",
+                     "reply": true,
+                     "payload": {
+                        "token": "tok-1",
+                        "givens": { "a": 1, "host": 1 }
+                     }
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "a page that registers onGivensChange late gets its last choice back, not its first",
+         "steps": [
+            { "load": true },
+            { "proof": { "doc": "d1", "handles": [] } },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "region": "east" } }
+                  }
+               }
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "region": "west" } }
+                  }
+               }
+            },
+            { "forget": true },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "handles.changed",
+                     "payload": { "handles": ["givens.set"] }
+                  }
+               }
+            },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "givens.set",
+                     "payload": { "givens": { "region": "west" } }
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "what a document reported and never took givens for goes with the next document's bind, under what the host sent",
+         "steps": [
+            { "load": true },
+            { "proof": { "doc": "d1", "handles": [] } },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "a": 1, "b": 2 } }
+                  }
+               }
+            },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": { "givens": { "b": 9 } }
+               },
+               "as": "s1"
+            },
+            { "load": true },
+            { "forget": true },
+            { "proof": { "doc": "d2", "handles": ["givens.set"] } },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": { "givens": { "a": 1, "b": 9 } }
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "the givens a bind delivered, the page's own report among them, go with the next document's bind",
+         "getToken": "deferred",
+         "steps": [
+            { "load": true },
+            { "proof": { "doc": "d1", "handles": ["givens.set"] } },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "a": 1 } }
+                  },
+                  "port": "p1"
+               }
+            },
+            { "forget": true },
+            { "resolveToken": "tok-1" },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "hello",
+                     "id": "proof-p1",
+                     "reply": true,
+                     "payload": { "token": "tok-1", "givens": { "a": 1 } }
+                  }
+               ]
+            },
+            { "load": true },
+            { "forget": true },
+            { "proof": { "doc": "d2", "handles": ["givens.set"] } },
+            { "resolveToken": "tok-2" },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": { "token": "tok-2", "givens": { "a": 1 } }
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "once a document has been given the held givens, its reports replace them, and a key it removed is not held for the next document",
+         "steps": [
+            { "load": true },
+            { "proof": { "doc": "d1", "handles": ["givens.set"] } },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "a": 1, "b": 2 } }
+                  }
+               }
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "a": 1 } }
+                  }
+               }
+            },
+            { "load": true },
+            { "forget": true },
+            { "proof": { "doc": "d2", "handles": ["givens.set"] } },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": { "givens": { "a": 1 } }
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "what an earlier document reported and never took givens for stays held when the next document reports its own startup givens",
+         "steps": [
+            { "load": true },
+            { "proof": { "doc": "d1", "handles": [] } },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "a": 1, "x": "old" } }
+                  }
+               }
+            },
+            { "load": true },
+            { "proof": { "doc": "d2", "handles": [] } },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "c": 3, "x": "new" } }
+                  }
+               }
+            },
+            { "forget": true },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "handles.changed",
+                     "payload": { "handles": ["givens.set"] }
+                  }
+               }
+            },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "givens.set",
+                     "payload": { "givens": { "a": 1, "x": "old", "c": 3 } }
+                  }
+               ]
+            }
+         ]
+      },
+      {
          "name": "a page that binds without handling givens.set gets the held givens once, when its handles first include it",
          "steps": [
             { "load": true },

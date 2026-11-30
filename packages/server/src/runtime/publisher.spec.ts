@@ -1,7 +1,15 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import {
+   afterEach,
+   beforeEach,
+   describe,
+   expect,
+   it,
+   jest,
+   spyOn,
+} from "bun:test";
 import fs from "fs";
 import { Window } from "happy-dom";
 import path from "path";
@@ -511,14 +519,15 @@ describe("page context", () => {
          url: `${PAGE}/environments/env1/packages/pkg1/index.html?versionId=2.0.0#publisher-nonce=${NONCE}`,
          context: { ...CONTEXT, versionId: null },
       });
-      await page.bind(page.hello(), {});
+      await page.bind(page.hello(), { token: "tok-b" });
       page.replies.push(
-         { status: 401, body: { message: "no token" } },
+         { status: 401, body: { message: "expired" } },
          { body: { versionId: "2.0.0" } },
          rowsResult(1),
       );
       const pending = page.Publisher.query("m.malloy", "run: x");
       await flush();
+      expect(page.fetched[0].init.headers.Authorization).toBe("Bearer tok-b");
       const ask = page.postedOfType("auth.token.request")[0];
       expect(ask).toBeDefined();
       await page.toPage(
@@ -1812,6 +1821,24 @@ describe("bind", () => {
       expect(page.fetched).toHaveLength(2);
    });
 
+   it("sends the proof for a query made after the 5 s bind wait but before DOMContentLoaded, and its 401 waits for the bind", async () => {
+      const page = boot({ loading: true });
+      const h = page.hello();
+      await page.clock.advance(5000);
+      page.replies.push(
+         { status: 401, body: { message: "no token" } },
+         rowsResult(1),
+      );
+      const query = page.Publisher.query("m.malloy", "run: x");
+      await flush();
+      expect(page.postedOfType("hello")).toHaveLength(1);
+      await page.bind(h, { token: "tok" });
+      await query;
+      expect(page.fetched.at(-1)!.init.headers.Authorization).toBe(
+         "Bearer tok",
+      );
+   });
+
    it("waits for a host that has not said hello yet, and binds when it does", async () => {
       const page = boot();
       const query = page.Publisher.query("m.malloy", "run: x");
@@ -1973,6 +2000,16 @@ describe("a proof reply", () => {
          });
          page.Publisher.emit("app.after", 1);
          expect(page.postedOfType("app.after")[0].port).toBe(2);
+         // everything goes to the newer port: the bind's givens, once applied, and the query that ran, in that order
+         expect(
+            page.posted.map((p) => [p.port, p.msg.type] as [number, string]),
+         ).toEqual([
+            [1, "hello"],
+            [2, "hello"],
+            [2, "givens.changed"],
+            [2, "query.ran"],
+            [2, "app.after"],
+         ]);
       } finally {
          overtakeAcrossPorts(false);
       }
@@ -2041,10 +2078,12 @@ describe("a newer proof the host has not answered", () => {
       expect(page.fetched[1].init.headers.Authorization).toBe("Bearer tok-r");
    });
 
-   it("posts on the old port after 10 s when nothing answers, stops waiting for that proof, and still switches on a late reply", async () => {
+   it("posts on the old port only after 15 s, past the 10 s a conforming host may take to answer, when nothing answers, stops waiting for that proof, and still switches on a late reply", async () => {
       const { page, second } = await replaced();
       page.Publisher.emit("app.a", 1);
-      await page.clock.advance(9999);
+      await page.clock.advance(10000);
+      expect(sent(page)).toEqual([[2, "hello"]]);
+      await page.clock.advance(4999);
       expect(sent(page)).toEqual([[2, "hello"]]);
       await page.clock.advance(1);
       expect(sent(page)).toEqual([
@@ -2102,7 +2141,7 @@ describe("a newer proof the host has not answered", () => {
       const pending = page.Publisher.query("m.malloy", "run: x");
       await flush();
       expect(page.postedOfType("auth.token.request")).toEqual([]);
-      await page.clock.advance(10000); // the hold gives up and posts the request on the old port
+      await page.clock.advance(15000); // the hold gives up and posts the request on the old port
       const asks = page.postedOfType("auth.token.request");
       expect(asks.map((a) => a.port)).toEqual([1]);
       await page.clock.advance(5000);
@@ -2120,19 +2159,70 @@ describe("a newer proof the host has not answered", () => {
       expect(page.clock.pending()).toBe(0);
    });
 
-   it("still gives up on a token request 10 s after it was posted", async () => {
+   it("still gives up on a token request 10 s after it was posted, and not before", async () => {
       const { page } = await replaced();
       page.replies.push(unauthorized);
+      let done = false;
       const settled = page.Publisher.query("m.malloy", "run: x").catch(
-         (e: Json) => e,
+         (e: Json) => {
+            done = true;
+            return e;
+         },
       );
       await flush();
-      await page.clock.advance(10000);
+      await page.clock.advance(15000);
       expect(page.postedOfType("auth.token.request")).toHaveLength(1);
       await page.clock.advance(9999);
-      expect(page.fetched).toHaveLength(1);
+      expect(done).toBe(false);
       await page.clock.advance(1);
+      expect(done).toBe(true);
       expect((await settled).status).toBe(401);
+      expect(page.fetched).toHaveLength(1);
+   });
+
+   it("holds for a proof that was sent before any reply, and gives up on it too, when its host is gone and never answers", async () => {
+      const page = boot();
+      const first = page.hello();
+      page.hello(); // proved before any reply, so before there is a port to fall back to
+      await page.bind(first, { token: "tok-1" });
+      page.Publisher.emit("app.a", 1);
+      await page.clock.advance(14999);
+      expect(page.postedOfType("app.a")).toEqual([]);
+      await page.clock.advance(1);
+      expect(page.postedOfType("app.a").map((p) => p.port)).toEqual([1]);
+   });
+
+   it("fails a 401 whose token request is held behind a proof that was sent before any reply and never answered, instead of holding it for good", async () => {
+      const page = boot();
+      const first = page.hello();
+      page.hello();
+      await page.bind(first, { token: "tok-1" });
+      page.replies.push({ status: 401, body: { message: "expired" } });
+      let done = false;
+      const settled = page.Publisher.query("m.malloy", "run: x").catch(
+         (e: Json) => {
+            done = true;
+            return e;
+         },
+      );
+      await flush();
+      expect(page.postedOfType("auth.token.request")).toEqual([]);
+      await page.clock.advance(25000); // the hold gives up at 15 s and posts the request; its wait is 10 s from there
+      expect(done).toBe(true);
+      expect((await settled).status).toBe(401);
+   });
+
+   it("releases a held token request without posting it when the bind that answers the new proof brings a token, and retries with that token", async () => {
+      const { page, second } = await replaced();
+      page.replies.push(unauthorized, rowsResult(1));
+      const pending = page.Publisher.query("m.malloy", "run: x");
+      await flush();
+      expect(page.postedOfType("auth.token.request")).toEqual([]);
+      await page.bind(second, { token: "tok-b" });
+      await pending;
+      expect(page.postedOfType("auth.token.request")).toEqual([]);
+      expect(page.fetched).toHaveLength(2);
+      expect(page.fetched[1].init.headers.Authorization).toBe("Bearer tok-b");
    });
 });
 
@@ -2190,6 +2280,139 @@ describe("what the page tells a host at each bind", () => {
       page.Publisher.on("app.a", () => {});
       await page.bind(page.hello(), {});
       expect(page.postedOfType("handles.changed")).toEqual([]);
+   });
+
+   const heard = (page: Boot, type: string) =>
+      page.postedOfType(type).map((p) => [p.port, p.msg.payload]);
+
+   it("posts the givens and the handles it held for the bind once each, ahead of anything it adds", async () => {
+      const page = boot();
+      const h = page.hello();
+      page.Publisher.on("app.a", () => {});
+      page.Publisher.setGivens({ region: "EMEA" });
+      await flush();
+      expect(page.posted.map((p) => p.msg.type)).toEqual(["hello"]);
+      await page.bind(h, {});
+      expect(heard(page, "handles.changed")).toEqual([
+         [1, { handles: ["app.a"] }],
+      ]);
+      expect(heard(page, "givens.changed")).toEqual([
+         [1, { givens: { region: "EMEA" } }],
+      ]);
+   });
+
+   it("posts the store once when the ack's flush delivers it before the bind, which then adds nothing", async () => {
+      const page = boot();
+      const first = page.hello();
+      const second = page.hello();
+      page.Publisher.setGivens({ region: "EMEA" });
+      await ack(page, second);
+      expect(heard(page, "givens.changed")).toEqual([
+         [2, { givens: { region: "EMEA" } }],
+      ]);
+      await page.bind(first, {}); // on the older port: the same host, which already heard
+      expect(heard(page, "givens.changed")).toHaveLength(1);
+   });
+
+   it("posts a handles change once when the ack comes first and the handlers changed between the two proofs", async () => {
+      const page = boot();
+      const first = page.hello();
+      page.Publisher.on("app.a", () => {});
+      await flush();
+      const second = page.hello(); // its proof carries app.a
+      await ack(page, second);
+      await page.bind(first, {});
+      expect(heard(page, "handles.changed")).toEqual([
+         [2, { handles: ["app.a"] }],
+      ]);
+   });
+
+   it("tells a new host the handles the page changed while a dead port was the one it posted on", async () => {
+      const page = await boundPage();
+      const second = page.hello(); // the replacement host, whose bind is slow
+      page.Publisher.on("app.a", () => {});
+      await page.clock.advance(15000); // the hold gives up: the held handles.changed goes to the closed port
+      expect(heard(page, "handles.changed")).toEqual([
+         [1, { handles: ["app.a"] }],
+      ]);
+      await page.bind(second, {});
+      expect(heard(page, "handles.changed")).toEqual([
+         [1, { handles: ["app.a"] }],
+         [2, { handles: ["app.a"] }],
+      ]);
+   });
+
+   it("says nothing again to a host that heard it all, when its second proof is acked on a newer port", async () => {
+      const page = boot();
+      page.Publisher.on("app.a", () => {});
+      await page.bind(page.hello(), {});
+      page.Publisher.setGivens({ region: "EMEA" });
+      await ack(page, page.hello());
+      expect(heard(page, "givens.changed")).toEqual([
+         [1, { givens: { region: "EMEA" } }],
+      ]);
+      expect(page.postedOfType("handles.changed")).toEqual([]);
+   });
+
+   it("posts a report held for a new host once, when its bind comes before the ack of its second proof", async () => {
+      const page = await boundPage();
+      const second = page.hello();
+      const third = page.hello();
+      page.Publisher.setGivens({ region: "EMEA" });
+      page.Publisher.on("app.a", () => {});
+      await flush();
+      await page.bind(second, {}); // the third proof is still out: nothing is posted yet
+      expect(page.posted.map((p) => p.msg.type)).toEqual(["hello", "hello"]);
+      await ack(page, third);
+      expect(heard(page, "givens.changed")).toEqual([
+         [3, { givens: { region: "EMEA" } }],
+      ]);
+      expect(heard(page, "handles.changed")).toEqual([
+         [3, { handles: ["app.a"] }],
+      ]);
+   });
+
+   it("tells a new host what it has not heard when the ack of its second proof is what releases the page", async () => {
+      const page = await boundPage();
+      page.Publisher.setGivens({ region: "EMEA" });
+      page.Publisher.on("app.a", () => {});
+      await flush();
+      const second = page.hello();
+      const third = page.hello();
+      await page.bind(second, {});
+      await ack(page, third);
+      expect(heard(page, "givens.changed")).toEqual([
+         [1, { givens: { region: "EMEA" } }],
+         [3, { givens: { region: "EMEA" } }],
+      ]);
+      expect(heard(page, "handles.changed")).toEqual([
+         [1, { handles: ["app.a"] }], // the new host's proofs carried them
+      ]);
+   });
+
+   it("says nothing about handles at an ack when the proofs carried them", async () => {
+      const page = boot();
+      page.Publisher.on("app.a", () => {});
+      const first = page.hello();
+      const second = page.hello();
+      await ack(page, second);
+      await page.bind(first, {});
+      expect(page.postedOfType("handles.changed")).toEqual([]);
+   });
+
+   it("tells a new host the givens the page posted to a dead port", async () => {
+      const page = await boundPage();
+      const second = page.hello();
+      page.Publisher.setGivens({ region: "EMEA" });
+      await page.clock.advance(15000);
+      expect(heard(page, "givens.changed")).toEqual([
+         [1, { givens: { region: "EMEA" } }],
+      ]);
+      await page.bind(second, {});
+      expect(heard(page, "givens.changed")).toEqual([
+         [1, { givens: { region: "EMEA" } }],
+         [2, { givens: { region: "EMEA" } }],
+      ]);
    });
 });
 
@@ -3401,6 +3624,74 @@ describe("the page runtime wired to each host, through the fake channel", () => 
             });
             host.destroy();
          });
+
+         it("hears a startup report once when the ack's flush delivers it before the bind", async () => {
+            const hostPage = bootHost();
+            const link = frameLink(hostPage.win);
+            const token = deferredToken();
+            const host = mountHost(hostPage, link, {
+               getToken: () => token.promise,
+            });
+            const heard: unknown[] = [];
+            host.on("givens.changed", (p) => heard.push(plain(p)));
+            const page = pageIn(link, host.src);
+            page.Publisher.setGivens({ region: "EMEA" });
+            await settleTasks(); // the offer, the hello, the proof; the bind waits on getToken
+            host.load(); // a second hello: its proof is acked at once, which flushes the held report
+            await settleTasks();
+            token.resolve("tok-1");
+            await settleTasks();
+            expect(heard).toEqual([{ givens: { region: "EMEA" } }]);
+            host.destroy();
+         });
+
+         it("binds the page's last startup report, not its first, and without a key it removed, when the ack's flush delivers them before the bind", async () => {
+            const hostPage = bootHost();
+            const link = frameLink(hostPage.win);
+            const token = deferredToken();
+            const host = mountHost(hostPage, link, {
+               getToken: () => token.promise,
+            });
+            const page = pageIn(link, host.src);
+            page.Publisher.onGivensChange(() => {});
+            page.Publisher.setGivens({ region: "east" });
+            page.Publisher.setGivens({ region: "west", year: 2024 });
+            page.Publisher.setGivens({ year: null });
+            await settleTasks();
+            host.load();
+            await settleTasks();
+            token.resolve("tok-1");
+            await settleTasks();
+            expect(plain(page.Publisher.givens)).toEqual({ region: "west" });
+            host.destroy();
+         });
+
+         it("hears the handles and the givens the page held for the bind once each", async () => {
+            const hostPage = bootHost();
+            const link = frameLink(hostPage.win);
+            const token = deferredToken();
+            const host = mountHost(hostPage, link, {
+               getToken: () => token.promise,
+            });
+            const heard: unknown[] = [];
+            host.on("handles.changed", (p) =>
+               heard.push(["handles", plain(p)]),
+            );
+            host.on("givens.changed", (p) => heard.push(["givens", plain(p)]));
+            const page = pageIn(link, host.src);
+            await settleTasks(); // the proof is out; its bind waits on getToken
+            page.Publisher.on("app.a", () => {});
+            page.Publisher.setGivens({ region: "EMEA" });
+            await settleTasks();
+            expect(heard).toEqual([]);
+            token.resolve("tok-1");
+            await settleTasks();
+            expect(heard).toEqual([
+               ["givens", { givens: { region: "EMEA" } }],
+               ["handles", { handles: ["app.a"] }],
+            ]);
+            host.destroy();
+         });
       });
    }
 
@@ -3435,34 +3726,118 @@ describe("the page runtime wired to each host, through the fake channel", () => 
       fresh.destroy();
    });
 
-   it("runs a query that got a 401 across a remount whose getToken is slow, with the token the new host brings, even after the page's hold has given up on its proof", async () => {
-      const hostPage = bootHost();
-      const link = frameLink(hostPage.win);
-      const old = sdk(hostPage, link, { getToken: () => "tok-1" });
-      const page = pageIn(link, old.src);
-      await settleTasks();
-      old.load();
-      await settleTasks();
-      await page.Publisher.query("m.malloy", "run: x"); // bound, with tok-1
+   describe("a remount whose getToken is slow", () => {
+      // The SDK host runs on the global timers and the page on its window's clock: both move, a second at a time with the
+      // messages between, as one clock would.
+      async function advanceBoth(page: Boot, ms: number) {
+         for (let left = ms; left > 0; left -= 1000) {
+            const step = Math.min(1000, left);
+            jest.advanceTimersByTime(step);
+            await page.clock.advance(step);
+            await settleTasks();
+         }
+      }
+      beforeEach(() => {
+         jest.useFakeTimers();
+      });
+      afterEach(() => {
+         jest.useRealTimers();
+      });
 
-      old.destroy();
-      const token = deferredToken();
-      const fresh = sdk(hostPage, link, { getToken: () => token.promise }, old);
-      await settleTasks();
-      page.replies.push(
-         { status: 401, body: { message: "expired" } },
-         rowsResult(1),
-      );
-      const query = page.Publisher.query("m.malloy", "run: x");
-      await settleTasks(); // the 401: its token request waits behind the unanswered proof
-      expect(page.fetched).toHaveLength(2);
-      // the hold falls back at 10 s and posts the request on the old, closed port; the wait for its answer starts there
-      await page.clock.advance(10000);
-      token.resolve("tok-2");
-      await settleTasks();
-      await query;
-      expect(page.fetched).toHaveLength(3);
-      expect(page.fetched[2].init.headers.Authorization).toBe("Bearer tok-2");
-      fresh.destroy();
+      // A page bound to a first host with tok-1, whose frame a new bridge takes over with a getToken that settles when told.
+      async function remounted() {
+         const hostPage = bootHost();
+         const link = frameLink(hostPage.win);
+         const old = sdk(hostPage, link, { getToken: () => "tok-1" });
+         const page = pageIn(link, old.src);
+         await settleTasks();
+         old.load();
+         await settleTasks();
+         await page.Publisher.query("m.malloy", "run: x"); // bound, with tok-1
+         old.destroy();
+         const token = deferredToken();
+         const calls = { n: 0 };
+         const fresh = sdk(
+            hostPage,
+            link,
+            {
+               getToken: () => {
+                  calls.n++;
+                  return token.promise;
+               },
+            },
+            old,
+         );
+         const heard: unknown[] = [];
+         fresh.on("app.during", (p) => heard.push(p));
+         fresh.on("app.after", (p) => heard.push(p));
+         await settleTasks(); // the new hello reaches the page, whose proof waits on the new host's getToken
+         return { page, fresh, token, calls, heard };
+      }
+
+      it("delivers what the page held to a new host whose getToken never settles, which binds at its own 10 s bound without a token", async () => {
+         const { page, fresh, heard } = await remounted();
+         expect(page.Publisher.emit("app.during", { n: 1 })).toBe(true);
+         await advanceBoth(page, 10000);
+         expect(heard).toEqual([{ n: 1 }]);
+         page.Publisher.emit("app.after", 2);
+         await settleTasks();
+         expect(heard).toEqual([{ n: 1 }, 2]);
+         fresh.destroy();
+      });
+
+      it("delivers what the page held to a new host whose getToken settles just inside its 10 s bound, and queries with the token it brings", async () => {
+         const { page, fresh, token, heard } = await remounted();
+         expect(page.Publisher.emit("app.during", { n: 1 })).toBe(true);
+         await advanceBoth(page, 9000);
+         token.resolve("tok-2");
+         await settleTasks();
+         expect(heard).toEqual([{ n: 1 }]);
+         await page.Publisher.query("m.malloy", "run: x");
+         expect(page.fetched.at(-1)!.init.headers.Authorization).toBe(
+            "Bearer tok-2",
+         );
+         fresh.destroy();
+      });
+
+      it("runs a query that got a 401 with the token the new host's bind brings, without a second getToken for the request it held", async () => {
+         const { page, fresh, token, calls } = await remounted();
+         page.replies.push(
+            { status: 401, body: { message: "expired" } },
+            rowsResult(1),
+         );
+         const query = page.Publisher.query("m.malloy", "run: x");
+         await settleTasks(); // the 401: its token request waits behind the unanswered proof
+         expect(page.fetched).toHaveLength(2);
+         await advanceBoth(page, 9000);
+         token.resolve("tok-2");
+         await settleTasks();
+         await query;
+         expect(page.fetched).toHaveLength(3);
+         expect(page.fetched[2].init.headers.Authorization).toBe(
+            "Bearer tok-2",
+         );
+         expect(calls.n).toBe(1);
+         fresh.destroy();
+      });
+
+      it("fails a query that got a 401 with that 401 when the new host's getToken hangs for the bind and again for the request", async () => {
+         const { page, fresh } = await remounted();
+         page.replies.push({ status: 401, body: { message: "expired" } });
+         let done = false;
+         const query = page.Publisher.query("m.malloy", "run: x").catch(
+            (e: Json) => {
+               done = true;
+               return e;
+            },
+         );
+         await settleTasks();
+         await advanceBoth(page, 10000); // the bind goes without a token, and releases the held request
+         expect(done).toBe(false);
+         await advanceBoth(page, 10000); // the host's answer to the request is an error
+         expect(done).toBe(true);
+         expect((await query).status).toBe(401);
+         fresh.destroy();
+      });
    });
 });
