@@ -2707,8 +2707,8 @@ export function chainReachesPersisted(
          return true;
       }
    }
-   // Fails closed: a refinement the walk could not follow (an unnamed base,
-   // or the hop limit) may reach one.
+   // Fails closed: a refinement the walk did not follow (past the hop limit,
+   // or around a cycle) may reach one.
    const end = map.node(chain[chain.length - 1])?.base;
    return end !== undefined && end.hop !== "query";
 }
