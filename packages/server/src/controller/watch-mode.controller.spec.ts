@@ -123,13 +123,16 @@ describe("live reload of what a package's workflows serve", () => {
    /**
     * A watcher over a real directory: the package names the environment is asked to recompile, and the files the controller then announced.
     * `onReload` stands in for the package adopting a manifest on a reload: it may change the paths the package reports as watched, and the reload waits for what it returns.
+    * `before` writes into the package directory before the watcher starts.
     */
    async function watchPackage(
       onReload: (watched: string[]) => void | Promise<void> = () => undefined,
+      before: (pkgDir: string) => void = () => undefined,
    ) {
       envDir = fs.mkdtempSync(path.join(root, "env-"));
       fs.mkdirSync(path.join(envDir, "pkg", SET, "skill"), { recursive: true });
       fs.mkdirSync(path.join(envDir, "pkg", "scripts"), { recursive: true });
+      before(path.join(envDir, "pkg"));
       const watched = [SET, "wf/instructions.md"];
       const reloaded: string[] = [];
       const announced: string[] = [];
@@ -238,35 +241,36 @@ describe("live reload of what a package's workflows serve", () => {
    it("recompiles for a file in a skill set the manifest declares after the watcher started, from the reload that adopted the manifest", async () => {
       const NEW = "sets/declared-later";
       let declared = false;
+      // The set's folder exists when the watcher starts, but no manifest lists it, so the initial scan filters out the file it holds.
       const { reloaded, announced, announcedFile } = await watchPackage(
          (watched) => {
             if (declared && !watched.includes(NEW)) watched.push(NEW);
          },
+         (pkgDir) => {
+            fs.mkdirSync(path.join(pkgDir, NEW, "skill"), { recursive: true });
+            fs.writeFileSync(path.join(pkgDir, NEW, "skill", "early.py"), "0");
+         },
       );
       const skill = path.join(envDir, "pkg", NEW, "skill");
-      fs.mkdirSync(skill, { recursive: true });
-      // No manifest lists the set yet, so a save under it is no skill's.
-      fs.writeFileSync(path.join(skill, "early.py"), "print(0)");
-      // A model save always recompiles, so its announcement closes the window in which `early.py` would have shown up, and shows the directory was read while the set was undeclared.
-      const marker = path.join(skill, "marker.md");
-      fs.writeFileSync(marker, "# marker");
-      await announcedFile(marker);
-      expectSaves({ reloaded, announced }, [marker]);
+      const early = path.join(skill, "early.py");
+      // While no manifest lists the set, a save under it is no skill's.
+      fs.writeFileSync(early, "print(1)");
+      const sentinel = await sentinelSaved(announcedFile);
+      expectSaves({ reloaded, announced }, [sentinel]);
 
       declared = true;
       const manifest = path.join(envDir, "pkg", "publisher.json");
       fs.writeFileSync(manifest, "{}");
       await announcedFile(manifest);
 
-      // A file the set already held when it was declared was filtered out at discovery; its first save after the declaration must still recompile.
-      const early = path.join(skill, "early.py");
+      // The file's first save after the declaration must still recompile.
       await isWatching(early);
       fs.writeFileSync(early, "print(2)");
       await announcedFile(early);
       const late = path.join(skill, "late.py");
       fs.writeFileSync(late, "print(1)");
       await announcedFile(late);
-      expectSaves({ reloaded, announced }, [marker, manifest, early, late]);
+      expectSaves({ reloaded, announced }, [sentinel, manifest, early, late]);
    }, 10_000);
 
    it("reads a skill's .skillignore when a file is saved, so one added after the watcher started stops the recompile for what it matches", async () => {
