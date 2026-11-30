@@ -53,6 +53,7 @@ import {
 } from "../errors";
 import { logger } from "../logger";
 import { recordUnhandledRejection } from "../process_safety";
+import { withMetrics } from "../telemetry";
 import { ImportOutsidePackageError, errMessage } from "../utils";
 import { Settings, settings } from "../settings";
 import type {
@@ -748,7 +749,19 @@ export class PackageLoadPool {
       // The exit handler fails any residual jobs and redispatches.
    }
 
+   /**
+    * A new worker, always made outside any `withoutMetrics` scope
+    * ({@link withMetrics}): a spawn reached from a simulated build's reload
+    * would otherwise leave the worker, on Node, delivering every later
+    * message, and so serving every later job and RPC, unmetered, and its
+    * exit's respawn would spread that to the next.
+    */
    private spawnWorker(): PoolWorker {
+      return withMetrics(() => this.spawnWorkerMetered());
+   }
+
+   /** {@link spawnWorker}'s work. */
+   private spawnWorkerMetered(): PoolWorker {
       this.nextWorkerId += 1;
       const id = this.nextWorkerId;
       logger.info(
