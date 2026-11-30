@@ -64,11 +64,7 @@ import {
 } from "../../annotation_reader";
 import { Annotations, isAtomic } from "@malloydata/malloy";
 import { hiddenAccess } from "../../governance/ir/compiled_model";
-import {
-   describeKeyType,
-   keyTypeProblem,
-   SCALAR_KEY_TYPES,
-} from "../../governance/ir/key_type";
+import { describeKeyType, keyTypeProblem } from "../../governance/ir/key_type";
 import { persistBuildSourceName } from "../text/persist_companion";
 import {
    SourceMap,
@@ -660,7 +656,14 @@ function inlinedJoinColumns(
 }
 
 /** The Malloy types a pair table can store as a typed null (`null::<type>`). */
-const NULLABLE_TYPES: ReadonlySet<string> = SCALAR_KEY_TYPES;
+const NULLABLE_TYPES: ReadonlySet<string> = new Set([
+   "string",
+   "number",
+   "boolean",
+   "date",
+   "timestamp",
+   "timestamptz",
+]);
 
 /**
  * The joins an `inline=` entry names, from the source down (`"items"`, or a
