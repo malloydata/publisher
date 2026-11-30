@@ -1121,12 +1121,6 @@ function keyShapeRefusal(name: string, join: SourceJoin): string | undefined {
             );
       }
    }
-   if (keyColumnsOf(k.components).length < 2) {
-      return (
-         `${subject} is not one equality on a column of the joined source, ` +
-         "so its uniqueness cannot be checked"
-      );
-   }
    return undefined;
 }
 
@@ -1136,15 +1130,18 @@ function keyShapeRefusal(name: string, join: SourceJoin): string | undefined {
  * undefined when it cannot: each component compares the joined column to a
  * plain field of this source, or a cast to a Malloy type, of exactly its
  * type ({@link keyTypeRefusal}, the single key's rule, per component). Any
- * other expression records no type to compare.
+ * other expression records no type to compare. A condition naming one
+ * column, parenthesised or repeated (`(j.k = k)`, `j.k = a and j.k = b`),
+ * is that one column's key, under the single key's rule for each term.
  */
 function compositeKeyRefusal(
    name: string,
    join: SourceJoin,
 ): string | undefined {
    if (!("components" in join.keyComponents)) return undefined;
+   const several = keyColumnsOf(join.keyComponents.components).length > 1;
    for (const c of join.keyComponents.components) {
-      if ("expression" in c.joining.label) {
+      if (several && "expression" in c.joining.label) {
          const key = quotedName(`${name}.${c.column}`);
          return (
             `inline= names ${quotedName(name)}, whose condition compares ` +

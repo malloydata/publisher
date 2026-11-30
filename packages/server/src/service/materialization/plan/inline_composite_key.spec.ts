@@ -198,9 +198,29 @@ describe("the scope rule: a whole-on: single equality keeps the single key's rul
       );
    }, 30000);
 
-   it("refuses a parenthesised single equality, as before", async () => {
-      expect((await outcomeOf("(j.dt = ts::date)")).refused).toBe(
-         "inline= names `j`, whose condition is not one equality on a column of the joined source, so its uniqueness cannot be checked",
+   it("plans a parenthesised or repeated single key as its one column (D2)", async () => {
+      for (const [on, column] of [
+         ["(j.dt = ts::date)", "dt"],
+         ["((j.n = n))", "n"],
+         ["j.n = n and j.n = i", "n"],
+      ] as const) {
+         const { keyColumns } = await outcomeOf(on);
+         expect([on, keyColumns]).toEqual([on, [column]]);
+      }
+   }, 30000);
+
+   it("checks a parenthesised single key with the single key's text and rule", async () => {
+      const single = await planOf(inlining("j.n = n"));
+      const paren = await planOf(inlining("(j.n = n)"));
+      expect(paren.plans[0].uniquenessChecks?.[0].keyColumns).toEqual(
+         single.plans[0].uniquenessChecks?.[0].keyColumns,
+      );
+      // Each term keeps the single key's type rule: an expression is refused.
+      expect((await outcomeOf("(j.n = coalesce(n, 0))")).refused).toMatch(
+         /compares `j.n` \(number, bigint\) to an expression whose type the model does not record/,
+      );
+      expect((await outcomeOf("j.n = n and j.n = f")).refused).toMatch(
+         /compares `j.n` \(number, bigint\) to `f`/,
       );
    }, 30000);
 });
