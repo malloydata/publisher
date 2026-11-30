@@ -105,14 +105,17 @@ where plain `/health/readiness` stays `200` once the server is ready
 ### Restarting after an unrecoverable DuckDB error
 
 A fatal DuckDB error (an `INTERNAL` or `FATAL` error) invalidates one DuckDB instance. Publisher replaces
-it in-process: only the failing statement errors, and while the dead instance drains, a lookup is refused with
-a transient `502`, after which the next lookup gets a fresh instance. When it cannot, `GET /health/liveness`
+it in-process: only the failing statement errors, and the next lookup gets a fresh instance. A lookup on a file
+whose dead instance is still closing waits up to 45 seconds for it and usually succeeds; past that wait it is refused
+with a transient `502`. When it cannot, `GET /health/liveness`
 answers `503 {"status":"DOWN","reason":"duckdb_instance_unrecoverable"}` and a restart is the fix:
 
 - more than four abandoned instances;
 - a file-backed instance that had to be abandoned because it cannot be closed safely (a transaction may be
-  open on it, or a connection failed to disconnect). Only a materialization swap or incremental apply opens an
-  explicit transaction, never a user's query. Until the restart, queries on that connection answer `502`;
+  open on it, or a connection failed to disconnect). Only `duckdb` connections are file-backed; an abandoned
+  `ducklake` instance is replaced on the next lookup and counts toward the first item. Only a materialization
+  swap or incremental apply opens an explicit transaction, so a user's query alone cannot trigger this. Until the
+  restart, queries on that connection answer `502`;
 - the `publisher.db` store failing to reopen twice.
 
 See [readiness probes](configuration.md#readiness-probes).

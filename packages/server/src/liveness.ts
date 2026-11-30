@@ -11,7 +11,7 @@
 
 import { logger } from "./logger";
 
-/** What made the process unrecoverable: too many abandoned instances, a file instance refused as invalidated, or a store that could not reopen. */
+/** What made the process unrecoverable: too many abandoned instances, a file instance abandoned, or a store that could not reopen. */
 export type UnrecoverableSource = "abandoned_cap" | "file_instance" | "store";
 
 const marked = new Set<UnrecoverableSource>();
