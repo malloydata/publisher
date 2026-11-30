@@ -217,16 +217,24 @@ export async function readSkillFile(
       : read;
 }
 
-/** Every file of a skill as path and size, SKILL.md first, then by path. */
-export function skillFileList(
-   skill: ServedSkill,
-): Array<{ path: string; size: number }> {
+/** One file a skill holds, named as `SkillSetAsset` names its own. */
+export interface SkillFileEntry {
+   relative_filepath: string;
+   bytes: number;
+}
+
+/** Every file of a skill, SKILL.md first, then by path. */
+export function skillFileList(skill: ServedSkill): SkillFileEntry[] {
    return Object.entries(skill.catalog.files)
-      .map(([filePath, { size }]) => ({ path: filePath, size }))
+      .map(([filePath, { size }]) => ({
+         relative_filepath: filePath,
+         bytes: size,
+      }))
       .sort(
          (a, b) =>
-            Number(b.path === SKILL_MD) - Number(a.path === SKILL_MD) ||
-            compareText(a.path, b.path),
+            Number(b.relative_filepath === SKILL_MD) -
+               Number(a.relative_filepath === SKILL_MD) ||
+            compareText(a.relative_filepath, b.relative_filepath),
       );
 }
 
@@ -240,7 +248,7 @@ export function namedSkillFiles(skill: ServedSkill): string {
    return (
       files
          .slice(0, NAMED_FILES_MAX)
-         .map((f) => f.path)
+         .map((f) => f.relative_filepath)
          .join(", ") +
       (more > 0
          ? ` (and ${more} more; see \`files\` on SKILL.md, or the paths its text names)`
@@ -258,7 +266,7 @@ export function skillFileView(
    skill: ResolvedSkill,
    relative: string,
    content: string | undefined,
-   entries: Array<{ path: string; size: number }> = skillFileList(skill),
+   entries: SkillFileEntry[] = skillFileList(skill),
    withFrontmatter = true,
 ) {
    return {

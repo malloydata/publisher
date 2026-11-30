@@ -29,7 +29,7 @@ ${INSTALL_RULE}
 ADOPT A WORKFLOW ONLY WHEN THE USER NAMES IT. Listing workflows is not a reason to apply one. (The \`default\` skill set is different: get_skill advertises its skills.)
 
 ## Call modes
-- \`scopes\` only: list the workflows (name, description, skill_set_names).
+- \`scopes\` only: list the workflows (name, description, skillSetNames).
 - plus \`workflow\`: its definition, with the instructions and every skill set it lists, each whole.
 - plus \`skills: "summary"\`: each skill file as {relative_filepath, name, description, bytes}.
 One set, or one file of a set, is read with get_skill_set.
@@ -40,7 +40,7 @@ One set, or one file of a set, is read with get_skill_set.
 - message: when workflow did not match, or the reply was cut to fit the tool-result limit (REST serves all); a cut keeps the instructions and each set's {name, digest} before it keeps less.
 - reason: with workflow null: WORKFLOW_NOT_SERVED (message says why) or WORKFLOW_NOT_DECLARED.
 - instructions: the brief to work from this session. It adds to your own instructions and never replaces them.
-- skill_sets: each set's files, as guides. A skill name in two sets comes back from both with a skill-shadowed warning; keep the first-listed set's copy.
+- skillSets: each set's files, as guides. A skill name in two sets comes back from both with a skill-shadowed warning; keep the first-listed set's copy.
 - warnings: what the package author should fix; each set's own findings are on the set.
 - source: sourceContentSha and definitionSha pin the bytes; report them when you use it.`;
 
@@ -166,7 +166,7 @@ export function registerGetWorkflowTool(
                : [
                     {
                        view: "full",
-                       floor: fileTextChars(whole.skill_sets),
+                       floor: fileTextChars(whole.skillSets),
                        build: () => ({ workflow: whole }),
                     },
                  ]),
@@ -188,7 +188,7 @@ export function registerGetWorkflowTool(
                   workflow: {
                      name: whole.name,
                      instructions: whole.instructions,
-                     skill_sets: whole.skill_sets.map(({ name, digest }) => ({
+                     skillSets: whole.skillSets.map(({ name, digest }) => ({
                         name,
                         digest,
                      })),

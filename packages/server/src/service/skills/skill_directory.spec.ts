@@ -96,7 +96,7 @@ const wireOf = (workflow: PackageWorkflow) => ({
    name: workflow.name,
    description: workflow.description,
    instructions: workflow.instructions?.text,
-   skill_sets: workflow.sets.map((entry) => skillSetView(entry, "full")),
+   skillSets: workflow.sets.map((entry) => skillSetView(entry, "full")),
    warnings: workflow.shadowing,
    source: { definitionSha: workflow.definitionSha },
 });
@@ -813,10 +813,9 @@ describe("a skill set's own skills", () => {
       fs.writeFileSync(path.join(setDir(), "odd/__proto__"), "hi\n");
       const [skill] = readSet().skills;
       expect(Object.hasOwn(skill!.catalog.files, "__proto__")).toBe(true);
-      expect(skillFileList(skill!.served).map((f) => f.path)).toEqual([
-         "SKILL.md",
-         "__proto__",
-      ]);
+      expect(
+         skillFileList(skill!.served).map((f) => f.relative_filepath),
+      ).toEqual(["SKILL.md", "__proto__"]);
       expect(await skill!.served.read("__proto__")).toEqual({ text: "hi\n" });
    });
 

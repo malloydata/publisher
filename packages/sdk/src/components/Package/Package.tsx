@@ -905,13 +905,13 @@ function PackageWorkflowRow({ workflow }: { workflow: WorkflowSummary }) {
                ? { description: workflow.description }
                : {})}
          />
-         {workflow.skill_set_names.length > 0 && (
+         {workflow.skillSetNames.length > 0 && (
             <Typography
                variant="caption"
                color="text.secondary"
                sx={{ display: "block", ml: 6, mb: 0.5 }}
             >
-               Skill sets: {workflow.skill_set_names.join(", ")}
+               Skill sets: {workflow.skillSetNames.join(", ")}
             </Typography>
          )}
       </>

@@ -614,7 +614,7 @@ describe("a path of a skill", () => {
    });
 
    it("lists SKILL.md first, then by path", () => {
-      expect(skillFileList(skill!).map((f) => f.path)).toEqual([
+      expect(skillFileList(skill!).map((f) => f.relative_filepath)).toEqual([
          "SKILL.md",
          "NOTES.md",
          "references/a.md",

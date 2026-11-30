@@ -7703,7 +7703,7 @@ components:
         description:
           type: string
           description: The workflow's description. Absent when the manifest sets none.
-        skill_set_names:
+        skillSetNames:
           type: array
           description: >-
             The names of the skill sets the workflow lists, in the order the
@@ -7712,7 +7712,7 @@ components:
             type: string
       required:
         - name
-        - skill_set_names
+        - skillSetNames
 
     Workflow:
       type: object
@@ -7729,7 +7729,7 @@ components:
         instructions:
           type: string
           description: The instructions file's Markdown, at most 16 KiB.
-        skill_sets:
+        skillSets:
           type: array
           description: >-
             Every skill set the workflow lists, whole, in the order the manifest
@@ -7750,7 +7750,7 @@ components:
       required:
         - name
         - instructions
-        - skill_sets
+        - skillSets
         - warnings
         - source
 
@@ -7788,13 +7788,13 @@ components:
       readOnly: true
       description: One file a skill holds.
       required:
-        - path
-        - size
+        - relative_filepath
+        - bytes
       properties:
-        path:
+        relative_filepath:
           type: string
-          description: Path relative to the skill's root. A package skill's file is read at `GET .../skill-sets/default/skills/{skill}/{path}`.
-        size:
+          description: Path relative to the skill's root. A package skill's file is read at `GET .../skill-sets/default/skills/{skill}/{path}`, with this value as `{path}`.
+        bytes:
           type: integer
           description: >-
             Size of the file on disk in bytes. A skill's files are served

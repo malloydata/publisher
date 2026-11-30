@@ -81,9 +81,9 @@ it("lists each workflow with its description and the skill sets it lists, by nam
       {
          name: "weekly-report",
          description: "Writes the weekly revenue report",
-         skill_set_names: ["analyst", "default"],
+         skillSetNames: ["analyst", "default"],
       },
-      { name: "brief", skill_set_names: [] },
+      { name: "brief", skillSetNames: [] },
    ];
 
    mount();
@@ -151,7 +151,7 @@ it("shows no section for a package that declares neither", async () => {
 
 it("shows neither section when the server could not read the package's skill sets, and says so in one note", async () => {
    skillSets = [{ name: "default", digest: "b" }];
-   workflows = [{ name: "brief", skill_set_names: [] }];
+   workflows = [{ name: "brief", skillSetNames: [] }];
    skillSetsFailure = workflowsFailure = conflict(
       "skill set directory 'skill_sets/a' cannot be read",
    );
@@ -178,7 +178,7 @@ it("shows neither section when the server could not read the package's skill set
 
 it("names a refused set and a refused workflow in the package's notes, beside the sections that are served", async () => {
    skillSets = [{ name: "default", digest: "b" }];
-   workflows = [{ name: "brief", skill_set_names: [] }];
+   workflows = [{ name: "brief", skillSetNames: [] }];
    warnings = [
       {
          code: "skill-set-not-served",
@@ -223,7 +223,7 @@ it("says a skill sets listing that failed is not an empty one, and offers a retr
 });
 
 it("names only the listing that failed, or both", async () => {
-   workflows = [{ name: "brief", skill_set_names: [] }];
+   workflows = [{ name: "brief", skillSetNames: [] }];
    skillSetsFailure = new Error("Network Error");
 
    const first = mount();

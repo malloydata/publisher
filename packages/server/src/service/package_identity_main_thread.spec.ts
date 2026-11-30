@@ -115,15 +115,15 @@ describe("loading and reloading a cap-size package", () => {
          "w2",
          "w3",
       ]);
-      expect(
-         pkg.listWorkflows().flatMap((w) => w.skill_set_names),
-      ).toHaveLength(CAP_SETS);
+      expect(pkg.listWorkflows().flatMap((w) => w.skillSetNames)).toHaveLength(
+         CAP_SETS,
+      );
       expect(pkg.defaultSkills().skills.length).toBeGreaterThan(0);
       expect(pkg.getPackageMetadata().warnings ?? []).toEqual([]);
       // Every set spends its caps, so the block above is the most a set can cost.
       const sets = pkg
          .listWorkflows()
-         .flatMap((w) => pkg.getWorkflow(w.name)!.skill_sets);
+         .flatMap((w) => pkg.getWorkflow(w.name)!.skillSets);
       expect(sets).toHaveLength(CAP_SETS);
       expect(sets.reduce((n, set) => n + set.skills.length, 0)).toBe(
          CAP_SETS * SKILL_SET_INLINE_MAX_FILES,

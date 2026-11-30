@@ -21,7 +21,7 @@ const WORKFLOWS = [
    {
       name: "analyst",
       description: "answers questions",
-      skill_set_names: ["main"],
+      skillSetNames: ["main"],
    },
 ];
 
@@ -51,7 +51,7 @@ function getWorkflow(
       getWorkflow: (name: string, skills: string) => ({
          name,
          view: skills,
-         skill_sets: [],
+         skillSets: [],
       }),
       ...over,
    };
@@ -92,7 +92,7 @@ describe("get_workflow", () => {
    it("resolves a workflow, defaulting to full skills", async () => {
       expect(
          parse(await getWorkflow()({ scopes, workflow: "analyst" })).workflow,
-      ).toEqual({ name: "analyst", view: "full", skill_sets: [] });
+      ).toEqual({ name: "analyst", view: "full", skillSets: [] });
    });
 
    it("passes the summary view through", async () => {
@@ -104,7 +104,7 @@ describe("get_workflow", () => {
                skills: "summary",
             }),
          ).workflow,
-      ).toEqual({ name: "analyst", view: "summary", skill_sets: [] });
+      ).toEqual({ name: "analyst", view: "summary", skillSets: [] });
    });
 
    it("logs the workflow a failed read asked for", async () => {
@@ -143,8 +143,8 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
    const source = { sourceContentSha: "s", definitionSha: "d" };
    const workflowOf = (skills: string) =>
       skills === "full"
-         ? { name: "analyst", view: "full", text, skill_sets: [] }
-         : { name: "analyst", view: "summary", skill_sets: [] };
+         ? { name: "analyst", view: "full", text, skillSets: [] }
+         : { name: "analyst", view: "summary", skillSets: [] };
    const call = { scopes, workflow: "analyst" };
 
    it("answers a full view that does not fit with the summary view, and says so", async () => {
@@ -155,7 +155,7 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
       expect(payload.workflow).toEqual({
          name: "analyst",
          view: "summary",
-         skill_sets: [],
+         skillSets: [],
       });
       expect(payload.message).toContain("The full view would be");
       expect(payload.message).toContain(
@@ -182,7 +182,7 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
       const handler = getWorkflow(undefined, {
          getWorkflow: (_name: string, skills: string) =>
             skills === "full"
-               ? { name: "analyst", view: "full", skill_sets: [] }
+               ? { name: "analyst", view: "full", skillSets: [] }
                : workflowOf(skills),
       });
       const full = parse(await handler(call));
@@ -212,7 +212,7 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
       const fits = (skills: string) => ({
          name: "analyst",
          view: skills,
-         skill_sets: [],
+         skillSets: [],
       });
       expect(await viewsBuilt(fits)).toEqual(["full"]);
       expect(await viewsBuilt(workflowOf)).toEqual(["full", "summary"]);
@@ -226,7 +226,7 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
       name: "analyst",
       description: "answers questions",
       instructions,
-      skill_sets: [
+      skillSets: [
          {
             name: "main",
             path: "sets/main",
@@ -255,7 +255,7 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
       expect(payload.workflow).toEqual({
          name: "analyst",
          instructions: "Do the job.",
-         skill_sets: [{ name: "main", digest: "d" }],
+         skillSets: [{ name: "main", digest: "d" }],
          source,
       });
       expect(payload.message).toContain(
@@ -280,7 +280,7 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
       expect(payload.workflow).toEqual({
          name: "analyst",
          instructions: "Do the job.",
-         skill_sets: [{ name: "main", digest: "d" }],
+         skillSets: [{ name: "main", digest: "d" }],
          source,
       });
       expect(wire(result)).toBeLessThanOrEqual(FCJ_MAX_CHARS);
@@ -290,7 +290,7 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
    const withFileText = (chars: number) => (_name: string, skills: string) => ({
       name: "analyst",
       instructions: "Do the job.",
-      skill_sets: [
+      skillSets: [
          {
             name: "main",
             digest: "d",
@@ -340,7 +340,7 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
       expect(measured).toHaveLength(1);
       expect(JSON.stringify(measured)).not.toContain("file_contents");
       const payload = parse(result!);
-      expect(payload.workflow.skill_sets[0].skills[0].file_contents).toBe(
+      expect(payload.workflow.skillSets[0].skills[0].file_contents).toBe(
          undefined,
       );
       expect(payload.message).toContain("The full view would be at least");
@@ -374,9 +374,9 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
                      ? {
                           name: "analyst",
                           text: "y".repeat(n),
-                          skill_sets: [],
+                          skillSets: [],
                        }
-                     : { name: "analyst", skill_sets: [] },
+                     : { name: "analyst", skillSets: [] },
             }),
          call,
          (payload) =>
@@ -398,7 +398,7 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
             }),
          call,
          (payload) =>
-            payload.workflow.skill_sets[0].skills === undefined
+            payload.workflow.skillSets[0].skills === undefined
                ? "sets only"
                : "summary",
          900,
@@ -415,9 +415,9 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
             }),
          call,
          (payload) =>
-            payload.workflow.skill_sets === undefined
+            payload.workflow.skillSets === undefined
                ? "refused"
-               : payload.workflow.skill_sets[0].skills === undefined
+               : payload.workflow.skillSets[0].skills === undefined
                  ? "sets only"
                  : "whole",
          2500,
@@ -476,7 +476,7 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
       const handler = getWorkflow(undefined, {
          getWorkflow: (_name: string, skills: string) => ({
             name: "analyst",
-            skill_sets: [],
+            skillSets: [],
             ...(skills === "full" && {
                text: "y".repeat(FCJ_MAX_CHARS - 1500),
             }),

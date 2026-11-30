@@ -114,7 +114,7 @@ describe("SkillController skills", () => {
          content: "OUR BODY",
          origin: "package",
          frontmatter: { name: bundled.name, description: "ours" },
-         files: [{ path: "SKILL.md", size: 8 }],
+         files: [{ relative_filepath: "SKILL.md", bytes: 8 }],
       });
    });
 
@@ -125,7 +125,7 @@ describe("SkillController skills", () => {
       expect(skill.path).toBe("SKILL.md");
       expect(skill.origin).toBe("bundled");
       expect(skill.frontmatter).toEqual(bundled.frontmatter);
-      expect(skill.files!.map((f) => f.path)).toEqual(
+      expect(skill.files!.map((f) => f.relative_filepath)).toEqual(
          Object.keys(bundled.files).sort((a, b) =>
             a === "SKILL.md" ? -1 : b === "SKILL.md" ? 1 : a < b ? -1 : 1,
          ),
@@ -149,8 +149,8 @@ describe("SkillController skills", () => {
          origin: "package",
          frontmatter: { name: "house", description: "d" },
          files: [
-            { path: "SKILL.md", size: 1 },
-            { path: "scripts/run.py", size: 11 },
+            { relative_filepath: "SKILL.md", bytes: 1 },
+            { relative_filepath: "scripts/run.py", bytes: 11 },
          ],
       });
    });

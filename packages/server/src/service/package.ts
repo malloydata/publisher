@@ -806,7 +806,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return [...this.readable().workflows.values()].map((w) => ({
          name: w.name,
          ...(w.description !== undefined && { description: w.description }),
-         skill_set_names: w.sets.map((set) => set.name),
+         skillSetNames: w.sets.map((set) => set.name),
       }));
    }
 
@@ -904,7 +904,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             description: workflow.description,
          }),
          instructions: workflow.instructions.text,
-         skill_sets: workflow.sets.map((set) => skillSetView(set, skills)),
+         skillSets: workflow.sets.map((set) => skillSetView(set, skills)),
          warnings: workflow.shadowing,
          source: this.servedSource(workflow.definitionSha),
       };

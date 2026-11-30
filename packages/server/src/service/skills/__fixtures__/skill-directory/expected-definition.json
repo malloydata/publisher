@@ -2,7 +2,7 @@
    "name": "analyst",
    "description": "Prices deals",
    "instructions": "Price carefully.\n",
-   "skill_sets": [
+   "skillSets": [
       {
          "name": "house",
          "path": "workflows/analyst/skill_sets/main",

@@ -410,7 +410,7 @@ describe("Package skills and workflows (E2E)", () => {
                "/workflows/analyst?skillSet=default",
             );
             expect(status).toBe(200);
-            expect(body.skill_sets).toHaveLength(2);
+            expect(body.skillSets).toHaveLength(2);
          });
       });
    });
@@ -424,17 +424,17 @@ describe("Package skills and workflows (E2E)", () => {
             {
                name: "analyst",
                description: "Answers questions using the house conventions",
-               skill_set_names: ["finance", "default"],
+               skillSetNames: ["finance", "default"],
             },
             {
                name: "weekly-summary",
                description: "Summarizes last week's numbers",
-               skill_set_names: [],
+               skillSetNames: [],
             },
             {
                name: "reviewer",
                description: "Reviews work against the package's own skills",
-               skill_set_names: ["default"],
+               skillSetNames: ["default"],
             },
          ]);
       });
@@ -446,20 +446,20 @@ describe("Package skills and workflows (E2E)", () => {
          expect(body.instructions.replace(/\r\n/g, "\n")).toBe(
             "Be careful with revenue.\n",
          );
-         expect(body.skill_sets.map((s: { name: string }) => s.name)).toEqual([
+         expect(body.skillSets.map((s: { name: string }) => s.name)).toEqual([
             "finance",
             "default",
          ]);
          for (const view of ["", "?skills=summary"]) {
             const { body: viewed } = await get(`/workflows/analyst${view}`);
-            for (const set of viewed.skill_sets) {
+            for (const set of viewed.skillSets) {
                const { source: _source, ...own } = (
                   await get(`/skill-sets/${set.name}${view}`)
                ).body;
                expect(JSON.stringify(set)).toBe(JSON.stringify(own));
             }
          }
-         expect(body.skill_sets[0].skills[0].file_contents).toContain(
+         expect(body.skillSets[0].skills[0].file_contents).toContain(
             "Use net revenue.",
          );
          expect(body.warnings).toEqual([]);
@@ -471,9 +471,7 @@ describe("Package skills and workflows (E2E)", () => {
       it("gives two workflows that list one set that set's digest, and each its own definitionSha", async () => {
          const analyst = (await get("/workflows/analyst")).body;
          const reviewer = (await get("/workflows/reviewer")).body;
-         expect(analyst.skill_sets[1].digest).toBe(
-            reviewer.skill_sets[0].digest,
-         );
+         expect(analyst.skillSets[1].digest).toBe(reviewer.skillSets[0].digest);
          expect(analyst.source.definitionSha).not.toBe(
             reviewer.source.definitionSha,
          );
@@ -528,7 +526,7 @@ describe("Package skills and workflows (E2E)", () => {
          const { status, body } = await get("/workflows/weekly-summary");
          expect(status).toBe(200);
          expect(body.instructions).toContain("Summarize last week's revenue");
-         expect(body.skill_sets).toEqual([]);
+         expect(body.skillSets).toEqual([]);
       });
 
       it("summarizes skills without their text, under the same pin", async () => {
@@ -539,7 +537,7 @@ describe("Package skills and workflows (E2E)", () => {
          expect(status).toBe(200);
          expect(JSON.stringify(body)).not.toContain("file_contents");
          expect(body.instructions).toBe(full.body.instructions);
-         expect(body.skill_sets[0].skills[0]).toMatchObject({
+         expect(body.skillSets[0].skills[0]).toMatchObject({
             relative_filepath: "conventions/SKILL.md",
             name: "conventions",
             description: "House rules for the analyst.",

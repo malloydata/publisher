@@ -199,7 +199,7 @@ describe("get_skill tool", () => {
             description: "ours",
             license: "MIT",
          },
-         files: [{ path: "SKILL.md", size: 4 }],
+         files: [{ relative_filepath: "SKILL.md", bytes: 4 }],
       });
       // A listing is not returned with a read.
       expect(out.availableSkills).toBeUndefined();
@@ -228,9 +228,9 @@ describe("get_skill tool", () => {
          origin: "bundled",
          frontmatter: { name: "malloy-analysis", description: "bundled" },
          files: [
-            { path: "SKILL.md", size: 7 },
-            { path: "references/joins.md", size: 5 },
-            { path: "scripts/check.py", size: 120 },
+            { relative_filepath: "SKILL.md", bytes: 7 },
+            { relative_filepath: "references/joins.md", bytes: 5 },
+            { relative_filepath: "scripts/check.py", bytes: 120 },
          ],
       });
       expect(out.message).toBeUndefined();
@@ -480,8 +480,8 @@ describe("get_skill tool: a reply always fits the tool-result limit", () => {
       expect(listed).toBeGreaterThan(0);
       expect(listed).toBeLessThan(1501);
       expect(out.skill.files[0]).toEqual({
-         path: "SKILL.md",
-         size: text.length,
+         relative_filepath: "SKILL.md",
+         bytes: text.length,
       });
       expect(out.message).toContain(
          `${1501 - listed} of 1501 files are not listed`,

@@ -237,9 +237,11 @@ describe("MCP server over the MCP protocol (in-memory)", () => {
       expect(out.skill.content).toBe(skill.bodies["SKILL.md"]!);
       expect(out.skill.path).toBe("SKILL.md");
       expect(out.skill.frontmatter).toEqual(skill.frontmatter);
-      expect(out.skill.files.map((f: { path: string }) => f.path)).toContain(
-         "SKILL.md",
-      );
+      expect(
+         out.skill.files.map(
+            (f: { relative_filepath: string }) => f.relative_filepath,
+         ),
+      ).toContain("SKILL.md");
       const other = Object.keys(skill.bodies).find((p) => p !== "SKILL.md");
       expect(other).toBeDefined();
       const file = await client.callTool({

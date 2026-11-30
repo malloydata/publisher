@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT
 
 # Building Malloy Models
 
-> **Tool names** are written bare here - `get_context`, `execute_query`, `search_malloy_docs`. The exact prefixed name depends on the host surface; match each against the tools you actually have.
+> **Tool names** are bare here (`get_context`, `execute_query`, `search_malloy_docs`); a host may prefix them, so match each against your tools.
 
 ## Getting Started (New Projects)
 
@@ -33,7 +33,7 @@ Versions for new packages should start at "0.0.1".
 
 **Before creating any files**, check for an existing `publisher.json` in the target directory. If one exists for a different package, create a new subdirectory for your package, don't overwrite another package's config.
 
-In Publisher an environment is a project, and Publisher is single-tenant, so there is no org/tenant layer to model around: one environment holds one set of packages.
+Publisher is single-tenant: one environment holds one set of packages, so there is no org layer to model around.
 
 ## Prior Art Dispatch
 

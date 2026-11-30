@@ -221,9 +221,9 @@ describe("package workflows", () => {
          {
             name: "analyst",
             description: "Answers revenue questions",
-            skill_set_names: [HOUSE],
+            skillSetNames: [HOUSE],
          },
-         { name: "other", description: "Other", skill_set_names: [] },
+         { name: "other", description: "Other", skillSetNames: [] },
       ]);
       expect(pkg.listSkillSets()).toEqual([
          {
@@ -240,7 +240,7 @@ describe("package workflows", () => {
          name: "analyst",
          description: "Answers revenue questions",
          instructions: "Be careful with revenue.",
-         skill_sets: [
+         skillSets: [
             {
                name: HOUSE,
                path: MAIN,
@@ -560,7 +560,7 @@ describe("package workflows", () => {
          expect(
             pkg
                .getWorkflow("analyst")!
-               .skill_sets[0]!.skills.map((f) => f.relative_filepath),
+               .skillSets[0]!.skills.map((f) => f.relative_filepath),
          ).toContain("odd/SKILL.md");
          expect(pkg.getSourceContentSha()).not.toBe(before);
          expect(
@@ -884,11 +884,11 @@ describe("package workflows", () => {
          const pkg = await load();
          for (const view of ["full", "summary"] as const) {
             const workflow = pkg.getWorkflow("analyst", view)!;
-            expect(workflow.skill_sets.map((s) => s.name)).toEqual([
+            expect(workflow.skillSets.map((s) => s.name)).toEqual([
                HOUSE,
                EXTRA,
             ]);
-            for (const embedded of workflow.skill_sets) {
+            for (const embedded of workflow.skillSets) {
                const { source, ...own } = pkg.getSkillSet(embedded.name, view)!;
                expect(JSON.stringify(embedded)).toBe(JSON.stringify(own));
                expect(source).toEqual({
@@ -952,10 +952,10 @@ describe("package workflows", () => {
          const pkg = await load();
          for (const view of ["full", "summary"] as const) {
             expect(
-               paths(pkg.getWorkflow("analyst", view)!.skill_sets[0]!),
+               paths(pkg.getWorkflow("analyst", view)!.skillSets[0]!),
             ).toEqual(["conventions/SKILL.md"]);
             expect(
-               paths(pkg.getWorkflow("analyst", view)!.skill_sets[1]!),
+               paths(pkg.getWorkflow("analyst", view)!.skillSets[1]!),
             ).toEqual(["conventions/SKILL.md", "extra/SKILL.md"]);
             expect(paths(pkg.getSkillSet(EXTRA, view)!)).toEqual([
                "conventions/SKILL.md",
@@ -1012,7 +1012,7 @@ describe("package workflows", () => {
 
       it("keeps a workflow without assets free of an assets key", async () => {
          const workflow = (await load()).getWorkflow("analyst")!;
-         expect("assets" in workflow.skill_sets[0]!).toBe(false);
+         expect("assets" in workflow.skillSets[0]!).toBe(false);
       });
 
       it("lists assets in the full view and drops them from the summary", async () => {
@@ -1021,7 +1021,7 @@ describe("package workflows", () => {
          const pkg = await load();
 
          const full = pkg.getWorkflow("analyst")!;
-         expect(full.skill_sets[0]!.assets).toEqual([
+         expect(full.skillSets[0]!.assets).toEqual([
             {
                relative_filepath: `${LISTED}/css/app.css`,
                bytes: 6,
@@ -1036,7 +1036,7 @@ describe("package workflows", () => {
          expect(JSON.stringify(full)).not.toContain("<h1>hi</h1>");
 
          const summary = pkg.getWorkflow("analyst", "summary")!;
-         expect(summary.skill_sets[0]).not.toHaveProperty("assets");
+         expect(summary.skillSets[0]).not.toHaveProperty("assets");
          expect(summary.source).toEqual(full.source);
       });
 
@@ -1214,7 +1214,7 @@ describe("package workflows", () => {
             path.join(dir, ASSETS, "link.txt"),
          );
          const pkg = await load();
-         expect(pkg.getWorkflow("analyst")!.skill_sets[0]!.skills).toEqual([]);
+         expect(pkg.getWorkflow("analyst")!.skillSets[0]!.skills).toEqual([]);
          const warning = warningsOf(pkg).find((m) => m.includes("link.txt"));
          expect(warning).toStartWith(`Skill set '${HOUSE}' skill finding:`);
       });
@@ -1232,7 +1232,7 @@ describe("package workflows", () => {
          );
          expect(pkg.getSourceContentSha()).not.toBe(content);
          expect(
-            pkg.getWorkflow("analyst")!.skill_sets[0]!.assets![0]!.sha256,
+            pkg.getWorkflow("analyst")!.skillSets[0]!.assets![0]!.sha256,
          ).toBe(sha("two"));
       });
 
@@ -1258,7 +1258,7 @@ describe("package workflows", () => {
          expect(
             pkg
                .getWorkflow("analyst")!
-               .skill_sets[0]!.skills.map((f) => f.relative_filepath),
+               .skillSets[0]!.skills.map((f) => f.relative_filepath),
          ).toContain("top/SKILL.md");
          expect(
             pkg
@@ -1308,7 +1308,7 @@ describe("package workflows", () => {
          expect(
             pkg
                .getWorkflow("analyst")!
-               .skill_sets[0]!.assets!.map((a) => a.relative_filepath),
+               .skillSets[0]!.assets!.map((a) => a.relative_filepath),
          ).toEqual([`${LISTED}/logo.png`, `${LISTED}/ok.txt`]);
          const read = (await fileOf(pkg, HOUSE, `${LISTED}/logo.png`))!;
          expect(read).not.toHaveProperty("file_contents");
@@ -1329,7 +1329,7 @@ describe("package workflows", () => {
          expect(
             pkg
                .getWorkflow("analyst")!
-               .skill_sets[0]!.assets!.map((a) => a.relative_filepath),
+               .skillSets[0]!.assets!.map((a) => a.relative_filepath),
          ).toEqual([`${LISTED}/a.txt`]);
          expect(warningsOf(pkg).some((m) => m.includes("1000 entries"))).toBe(
             true,
@@ -1480,7 +1480,7 @@ describe("package workflows", () => {
             "description",
             "instructions",
             "name",
-            "skill_sets",
+            "skillSets",
             "source",
             "warnings",
          ]);
@@ -1575,8 +1575,8 @@ describe("package workflows", () => {
             const full = pkg.getWorkflow("analyst")!;
             const summary = pkg.getWorkflow("analyst", "summary")!;
 
-            expect(summary.skill_sets[0]!.skills).toEqual(
-               full.skill_sets[0]!.skills!.map((f) => ({
+            expect(summary.skillSets[0]!.skills).toEqual(
+               full.skillSets[0]!.skills!.map((f) => ({
                   relative_filepath: f.relative_filepath,
                   ...(f.relative_filepath!.endsWith("/SKILL.md")
                      ? { name: "conventions", description: "House rules." }
@@ -1589,11 +1589,11 @@ describe("package workflows", () => {
             // The default is the full shape, as the sandbox renderer consumes it.
             expect(pkg.getWorkflow("analyst", "full")).toEqual(full);
             expect(
-               full.skill_sets[0]!.skills!.every((f) => "file_contents" in f),
+               full.skillSets[0]!.skills!.every((f) => "file_contents" in f),
             ).toBe(true);
             // The set route's summary is the workflow's embedded one, less the pin.
             const { source, ...bare } = pkg.getSkillSet(HOUSE, "summary")!;
-            expect(bare).toEqual(summary.skill_sets[0]);
+            expect(bare).toEqual(summary.skillSets[0]);
             expect(source!.sourceContentSha).toBe(
                summary.source.sourceContentSha,
             );
@@ -2038,7 +2038,7 @@ describe("package workflows", () => {
             const pkg = await load();
             const files = pkg
                .getWorkflow("default")!
-               .skill_sets[0]!.skills!.map((f) => f.relative_filepath);
+               .skillSets[0]!.skills!.map((f) => f.relative_filepath);
             expect(files).toContain("house/reference/x.md");
             expect(files).not.toContain("house/ignored.txt");
             const skill = pkg
@@ -2547,14 +2547,14 @@ describe("package workflows", () => {
                   const pkg = await load();
                   const workflow = pkg.getWorkflow("analyst")!;
                   expect(
-                     workflow.skill_sets[0]!.skills!.map(
+                     workflow.skillSets[0]!.skills!.map(
                         (f) => f.relative_filepath,
                      ),
                   ).toEqual(["readable/SKILL.md"]);
                   expectWarning(
-                     workflow.skill_sets[0]!.warnings,
+                     workflow.skillSets[0]!.warnings,
                      SKILL_FINDING,
-                     workflow.skill_sets[0]!.name,
+                     workflow.skillSets[0]!.name,
                      "cannot be read (EACCES",
                   );
                   expect(pkg.listWorkflows().map((w) => w.name)).toEqual([
@@ -2699,7 +2699,7 @@ describe("package workflows", () => {
                "pkg",
                "analyst",
             );
-            expect(contentsIn(workflow.skill_sets[0]!)).toBe(HOSTILE_SKILL_MD);
+            expect(contentsIn(workflow.skillSets[0]!)).toBe(HOSTILE_SKILL_MD);
 
             const viaSet = text(
                await setToolFor(pkg)({ scopes, skill_set: SET_NAME }),
@@ -2716,7 +2716,7 @@ describe("package workflows", () => {
             const viaWorkflow = text(
                await toolFor(pkg)({ scopes, workflow: "analyst" }),
             );
-            expect(contentsIn(viaWorkflow.workflow.skill_sets[0])).toBe(
+            expect(contentsIn(viaWorkflow.workflow.skillSets[0])).toBe(
                HOSTILE_SKILL_MD,
             );
          });
@@ -2791,7 +2791,7 @@ describe("package workflows", () => {
             const pkg = await load();
             const workflow = pkg.getWorkflow("analyst")!;
             const served = new Set(
-               workflow.skill_sets[0]!.skills!.map(
+               workflow.skillSets[0]!.skills!.map(
                   (f) => f.relative_filepath!.split("/")[0],
                ),
             );
