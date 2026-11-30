@@ -335,11 +335,13 @@ a source that should not answer schema questions to outsiders wants a lock as we
   not exhaustive (a DuckDB connection attaching the destination in its `setupSQL` is not caught),
   so treat it as a backstop, not the control. The destination's own credentials are the control.
 
-- **No stored table is built over a gate reached through a join.** Only a source's own proven gate
-  is built past. No materialization mechanism (`#@ persist`, `#(materialize)`, a persisted view or
-  named query, a `#(rollup)`, on either tier) builds a table over any other `#(access_filter)` or
-  `#(authorize)` gate it can reach, and that includes a gate reached only through a join: the
-  source is refused and answered live. This is deliberate, although a live query on the joining
+- **No stored table is built over a gate reached through a join.** A build goes past only the
+  gates it keeps on every read: the entry point's own proven row filter or `#(authorize)` lock,
+  and, for a `#(rollup)`, its base's own gates over grain dimensions and locks that read no row
+  field. No materialization mechanism (`#@ persist`, `#(materialize)`, a persisted view or named
+  query, a `#(rollup)`, on either tier) builds a table over any other `#(access_filter)` or
+  `#(authorize)` gate it can reach, and a gate reached only through a join is always one of those
+  others: the source is refused and answered live. This is deliberate, although a live query on the joining
   source does not apply the joined source's gate (a gate follows the entry point's `extend` and
   `->` chain, never a join). The table would hold the joined source's rows at rest, where readers
   outside Publisher's governed path can reach them (a storage destination's files, another package,

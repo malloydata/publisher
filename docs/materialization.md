@@ -345,10 +345,12 @@ beside each `rollup-not-built` warning; since 0.17.0 it is no longer produced. N
 
 #### A gate reached through a join is never frozen
 
-This is a deliberate rule, not a gap waiting to be traced. No materialization mechanism builds a
-table over an `#(authorize)` or `#(access_filter)` gate it can reach: not `#@ persist`, not
-`#(materialize)`, not a persisted view or named query, not a `#(rollup)`, on either tier. That
-includes a gate reached only through a join: a source that joins a gated source is refused
+This is a deliberate rule, not a gap waiting to be traced. No materialization mechanism
+(`#@ persist`, `#(materialize)`, a persisted view or named query, a `#(rollup)`, on either tier)
+builds a table over any `#(authorize)` or `#(access_filter)` gate it can reach other than the ones
+it keeps on every read, as listed above: the entry point's own proven row filter or lock, and, for
+a rollup, its base's own gates over grain dimensions and locks that read no row field. A gate
+reached only through a join is never one of those. A source that joins a gated source is refused
 (`persist-not-built`, `materialize-not-built`, `persist-view-not-built`, `persist-query-not-built`
 or `rollup-not-built`, reason `access_filter` for a row filter, `authorize` for a lock), and its
 queries are answered live.
