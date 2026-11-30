@@ -64,6 +64,7 @@ import { collationReaderOf } from "./collation";
 import type { BigQueryBuildUnread, CapabilityRound } from "../domain/collation";
 import {
    BigQueryCatalog,
+   type DryRunFallback,
    type DryRunReads,
    MAX_DATASET_READS,
    type PlacedTable,
@@ -302,6 +303,18 @@ export type CapabilityUnread = BigQueryBuildUnread & {
    readonly connectionName: string;
 };
 
+/**
+ * Why a bind read a BigQuery source's SQL text in place of a dry run's
+ * answer: a bounded reason, never a project (the text's projects are
+ * candidates, not reads). `past_limit`: the bind dry-ran
+ * {@link MAX_DRY_RUNS} other SQL texts on the connection first.
+ */
+export interface DryRunFallbackTold {
+   readonly connectionName: string;
+   readonly sourceName: string;
+   readonly reason: DryRunFallback | "past_limit";
+}
+
 /** What failed in one {@link CapabilityReadRound}, by connection. */
 interface CapabilityReadFailures {
    readonly connection: string;
@@ -436,6 +449,11 @@ interface CapabilityReadArgs {
    readonly givens?: Record<string, unknown>;
    /** Told each BigQuery catalog read that failed or saw too little. */
    readonly onUnread?: (unread: CapabilityUnread) => void;
+   /**
+    * Told, once per BigQuery source whose author SQL a dry run could not
+    * answer for, why its SQL text is read instead.
+    */
+   readonly onDryRunFallback?: (fallback: DryRunFallbackTold) => void;
    /** `MAX_DATASET_READS`, which a spec lowers. */
    readonly datasetReadLimit?: number;
 }
@@ -489,7 +507,7 @@ async function readWithin(
                io,
                dialect,
                name,
-               named.filter(([, s]) => s.connection === name).map(([, s]) => s),
+               named.filter(([, s]) => s.connection === name),
                args,
             ),
          );
@@ -517,8 +535,11 @@ async function connectionCapability(
    io: CatalogIO,
    dialect: string,
    name: string,
-   structs: readonly SourceShape[],
-   args: Pick<CapabilityReadArgs, "onUnread" | "datasetReadLimit">,
+   sources: readonly (readonly [string, SourceShape])[],
+   args: Pick<
+      CapabilityReadArgs,
+      "onUnread" | "onDryRunFallback" | "datasetReadLimit"
+   >,
 ): Promise<ConnectionCapability> {
    const reader = collationReaderOf(dialect);
    if (reader?.scope === "column") {
@@ -559,13 +580,28 @@ async function connectionCapability(
             // A listener's failure is not the read's.
          }
       };
+      const fellBack = (
+         sourceName: string,
+         reason: DryRunFallbackTold["reason"],
+      ) => {
+         try {
+            args.onDryRunFallback?.({
+               connectionName: name,
+               sourceName,
+               reason,
+            });
+         } catch {
+            // A listener's failure is not the read's.
+         }
+      };
       return {
          dialect,
          catalog: await recordBigQuery(
             io,
             name,
-            structs,
+            sources,
             tell,
+            fellBack,
             args.datasetReadLimit ?? MAX_DATASET_READS,
          ).catch(() => {
             tell({ reason: "read_failed" });
@@ -705,8 +741,33 @@ function irSelects(node: unknown, out = new Set<string>(), depth = 0) {
    return out;
 }
 
-/** Most distinct author SQL texts one bind dry-runs per connection. */
+/**
+ * Most distinct author SQL texts one bind dry-runs per connection; past it,
+ * a source's SQL text is read (`past_limit`), which over-reads.
+ */
 const MAX_DRY_RUNS = 100;
+
+/**
+ * Most dry runs one bind has in flight per connection: each is a
+ * `jobs.insert`, and a burst at boot can meet the API's rate limit, which
+ * fails the dry run (`dry_run_failed`) and reads the SQL's text instead.
+ */
+const DRY_RUN_CONCURRENCY = 8;
+
+/** `fn` over `items`, at most `limit` at a time. */
+async function eachLimited<T>(
+   items: readonly T[],
+   limit: number,
+   fn: (item: T) => Promise<void>,
+): Promise<void> {
+   let next = 0;
+   const worker = async () => {
+      while (next < items.length) await fn(items[next++]);
+   };
+   await Promise.all(
+      Array.from({ length: Math.min(limit, items.length) }, worker),
+   );
+}
 
 /**
  * What `catalog` reads for every table `structs` read, through every join:
@@ -719,30 +780,46 @@ const MAX_DRY_RUNS = 100;
 async function recordBigQuery(
    io: CatalogIO,
    name: string,
-   structs: readonly SourceShape[],
+   sources: readonly (readonly [string, SourceShape])[],
    tell: (unread: BigQueryBuildUnread) => void,
+   fellBack: (sourceName: string, reason: DryRunFallbackTold["reason"]) => void,
    datasetReadLimit: number,
 ): Promise<RecordedBigQuery> {
+   const structs = sources.map(([, s]) => s);
    const catalog = new BigQueryCatalog(new Map(), io, name);
    const { job } = catalog;
    // The projects an unplaced read (author SQL) may read.
    const unplaced = new Set<string>();
    const placed: PlacedTable[] = [];
    // Each source's author SQL, dry-run once: the projects it references
-   // replace those its text names (`irProjects`).
-   const unplacedStructs = structs.filter(
-      (struct) => queryTableReads(struct, [{}]) === undefined,
-   );
+   // replace those its text names (`irProjects`). The dry run checks the
+   // SQL as `selectStr` inlines it; a persisted `%{}` upstream is read live
+   // from its manifest table instead, which the text scan never saw either.
+   // A CTAS keeps each column's collation, so the result-schema guard still
+   // sees a collated upstream column.
+   const unplacedSources = sources
+      .filter(([, s]) => queryTableReads(s, [{}]) === undefined)
+      .map(([sourceName, s]) => ({ sourceName, selects: [...irSelects(s)] }));
    const selects = [
-      ...new Set(unplacedStructs.flatMap((s) => [...irSelects(s)])),
+      ...new Set(unplacedSources.flatMap((s) => s.selects)),
    ].slice(0, MAX_DRY_RUNS);
    const sqlReads = new Map<string, DryRunReads>();
-   await Promise.all(
-      selects.map(async (sql) => {
-         const reads = await catalog.sqlReads(sql);
-         if (reads !== undefined) sqlReads.set(sql, reads);
-      }),
-   );
+   const fallbacks = new Map<string, DryRunFallbackTold["reason"]>();
+   await eachLimited(selects, DRY_RUN_CONCURRENCY, async (sql) => {
+      const reads = await catalog.sqlReads(sql);
+      if (typeof reads === "string") fallbacks.set(sql, reads);
+      else sqlReads.set(sql, reads);
+   });
+   for (const { sourceName, selects: own } of unplacedSources) {
+      const why = own
+         .map((sql) =>
+            sqlReads.has(sql)
+               ? undefined
+               : (fallbacks.get(sql) ?? "past_limit"),
+         )
+         .find((r) => r !== undefined);
+      if (why !== undefined) fellBack(sourceName, why);
+   }
    for (const struct of structs) {
       // One stage with no join usage recorded reads every join it reaches.
       const tables = queryTableReads(struct, [{}]);

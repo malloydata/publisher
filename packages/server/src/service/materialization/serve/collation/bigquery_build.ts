@@ -153,12 +153,12 @@ async function bigqueryCollatedPaths(args: {
          // The projects a dry run says the SQL references replace those its
          // text names, which a literal or a struct path can name falsely.
          const reads = await cat.sqlReads(sql);
-         if (reads !== undefined && "collated" in reads) {
+         if (typeof reads !== "string" && "collated" in reads) {
             return unknown({ reason: "collate_in_sql" });
          }
          const projects = new Set([
             ...job.projects,
-            ...(reads?.projects ?? sqlProjects(sql)),
+            ...(typeof reads === "string" ? sqlProjects(sql) : reads.projects),
          ]);
          const why = await unclean(projects);
          return why

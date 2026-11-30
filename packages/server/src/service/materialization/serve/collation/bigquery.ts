@@ -367,42 +367,62 @@ export type DryRunReads =
 export const MAX_REFERENCED_TABLES = 50;
 
 /**
+ * Why a dry run could not say all a query reads, so its SQL's text is read
+ * instead: a bounded value for a log line, never naming a project.
+ */
+export type DryRunFallback =
+   /** The I/O runs no dry run (a stand-in). */
+   | "no_dry_run"
+   /** The connection prepends setup SQL, which makes a script of it. */
+   | "setup_sql"
+   /** The dry run failed: a rate limit, a permission, a table not found. */
+   | "dry_run_failed"
+   | "no_statistics"
+   | "not_select"
+   | "no_referenced_tables"
+   /** At least {@link MAX_REFERENCED_TABLES}: the list may be incomplete. */
+   | "too_many_tables"
+   /** A referenced routine, whose body may read a table not listed. */
+   | "routines"
+   | "table_without_project";
+
+/**
  * What a dry run's query statistics say its query reads
- * ({@link DryRunReads}), or undefined when they cannot say all of it, and the
- * caller reads the SQL's text instead: no query statistics; a statement
- * other than a `SELECT` (a script, which setup SQL makes of every
- * statement, lists no table); no referenced table; at least
- * {@link MAX_REFERENCED_TABLES} of them; a referenced routine, whose body may
- * read a table the list does not name; or a table that names no project. A
- * result field under a collation answers `collated`, whatever the list holds.
+ * ({@link DryRunReads}), or why they cannot say all of it
+ * ({@link DryRunFallback}), and the caller reads the SQL's text instead: no
+ * query statistics; a statement other than a `SELECT` (a script, which
+ * setup SQL makes of every statement, lists no table); no referenced table;
+ * at least {@link MAX_REFERENCED_TABLES} of them; a referenced routine,
+ * whose body may read a table the list does not name; or a table that names
+ * no project. A result field under a collation answers `collated`, whatever
+ * the list holds.
  */
 export function dryRunReads(
    query: DryRunStatistics | undefined,
-): DryRunReads | undefined {
-   if (query === null || typeof query !== "object") return undefined;
+): DryRunReads | DryRunFallback {
+   if (query === null || typeof query !== "object") return "no_statistics";
    if (query.statementType !== undefined && query.statementType !== "SELECT") {
-      return undefined;
+      return "not_select";
    }
    if (schemaCollated(query.schema)) return { collated: true };
    const tables = query.referencedTables;
-   if (
-      !Array.isArray(tables) ||
-      tables.length === 0 ||
-      tables.length >= MAX_REFERENCED_TABLES
-   ) {
-      return undefined;
+   if (!Array.isArray(tables) || tables.length === 0) {
+      return "no_referenced_tables";
    }
+   if (tables.length >= MAX_REFERENCED_TABLES) return "too_many_tables";
    const routines = query.referencedRoutines;
    if (
       routines !== undefined &&
       (!Array.isArray(routines) || routines.length > 0)
    ) {
-      return undefined;
+      return "routines";
    }
    const projects = new Set<string>();
    for (const t of tables) {
       const project = t?.project;
-      if (typeof project !== "string" || project === "") return undefined;
+      if (typeof project !== "string" || project === "") {
+         return "table_without_project";
+      }
       projects.add(project);
    }
    return { projects: [...projects] };
@@ -630,19 +650,20 @@ export class BigQueryCatalog {
    /**
     * What a dry run of `sql` on the connection says it reads
     * ({@link dryRunReads}), run once per `sql` in the reads the caller keeps;
-    * undefined when the I/O runs no dry run, the connection prepends setup
-    * SQL, the dry run fails (a wildcard it cannot resolve, a table not
-    * found, no `bigquery.jobs.create`), or it cannot say all of what the
-    * query reads. A dry run reads no rows and bills no bytes.
+    * or why it cannot say ({@link DryRunFallback}): the I/O runs no dry run,
+    * the connection prepends setup SQL, the dry run fails (a rate limit, a
+    * wildcard it cannot resolve, a table not found, no
+    * `bigquery.jobs.create`), or it cannot say all of what the query reads.
+    * A dry run reads no rows and bills no bytes.
     */
-   async sqlReads(sql: string): Promise<DryRunReads | undefined> {
+   async sqlReads(sql: string): Promise<DryRunReads | DryRunFallback> {
       const io = this.io;
       if (io.dryRun === undefined || io.hasSetupSQL === undefined) {
-         return undefined;
+         return "no_dry_run";
       }
       const dryRun = io.dryRun.bind(io);
       try {
-         if (io.hasSetupSQL()) return undefined;
+         if (io.hasSetupSQL()) return "setup_sql";
          return dryRunReads(
             await bigqueryProbeOnce(
                this.reads,
@@ -651,7 +672,7 @@ export class BigQueryCatalog {
             ),
          );
       } catch {
-         return undefined;
+         return "dry_run_failed";
       }
    }
 

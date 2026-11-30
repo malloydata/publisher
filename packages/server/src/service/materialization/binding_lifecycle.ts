@@ -34,6 +34,7 @@ import { packageRelativeSourceID } from "./text/read_text";
 import {
    CapabilityReadRound,
    type CapabilityUnread,
+   type DryRunFallbackTold,
    refreshStringCapabilities,
    stringCapabilitiesOf,
 } from "./serve/source_capability";
@@ -2396,6 +2397,26 @@ function logStringCapabilityUnread(unread: CapabilityUnread): void {
    );
 }
 
+/**
+ * The one line a bind logs for each BigQuery source whose author SQL a dry
+ * run could not answer for: its SQL text is read for the projects it may
+ * read instead, which can name a project that is not one (a struct path)
+ * and leave its strings unproved. A failed dry run (a rate limit, a missing
+ * `bigquery.jobs.create`) is a warning; the rest, which a rebind reads the
+ * same, are info. Names the source and a bounded reason, never a project.
+ */
+function logDryRunFallback(fallback: DryRunFallbackTold): void {
+   const fields = {
+      connectionName: fallback.connectionName,
+      sourceName: fallback.sourceName,
+      reason: fallback.reason,
+   };
+   const message =
+      "BigQuery dry run did not list what a source's SQL reads; its SQL text is read for the projects it may read instead";
+   if (fallback.reason === "dry_run_failed") logger.warn(message, fields);
+   else logger.info(message, fields);
+}
+
 /** {@link refreshStringCapabilities}, logging each unproved BigQuery read. */
 const readStringCapabilitiesLogged: typeof refreshStringCapabilities = (
    runtime,
@@ -2404,4 +2425,5 @@ const readStringCapabilitiesLogged: typeof refreshStringCapabilities = (
    refreshStringCapabilities(runtime, {
       ...args,
       onUnread: logStringCapabilityUnread,
+      onDryRunFallback: logDryRunFallback,
    });

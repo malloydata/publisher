@@ -10,6 +10,7 @@
 import { describe, expect, it } from "bun:test";
 import {
    bqPathSegments,
+   type DryRunFallback,
    dryRunReads,
    MAX_REFERENCED_TABLES,
    placeTable,
@@ -166,25 +167,35 @@ describe("what a dry run says a query reads", () => {
       ).toEqual({ projects: ["p-one"] });
    });
 
-   it("says nothing when it cannot name every table the query reads", () => {
-      for (const s of [
-         undefined,
-         stats({ statementType: "SCRIPT" }),
-         stats({ referencedTables: undefined }),
-         stats({ referencedTables: [] }),
-         stats({
-            referencedTables: Array.from(
-               { length: MAX_REFERENCED_TABLES },
-               () => ({ project: "p-one" }),
-            ),
-         }),
-         stats({ referencedRoutines: [{ routineId: "f" }] }),
-         stats({ referencedRoutines: "f" }),
-         stats({ referencedTables: [{ project: "p-one" }, { project: "" }] }),
-         stats({ referencedTables: [{ project: undefined }] }),
-      ]) {
-         expect(dryRunReads(s)).toBeUndefined();
-      }
+   it("says why when it cannot name every table the query reads", () => {
+      const cases: [DryRunStatistics | undefined, DryRunFallback][] = [
+         [undefined, "no_statistics"],
+         [stats({ statementType: "SCRIPT" }), "not_select"],
+         [stats({ referencedTables: undefined }), "no_referenced_tables"],
+         [stats({ referencedTables: [] }), "no_referenced_tables"],
+         [
+            stats({
+               referencedTables: Array.from(
+                  { length: MAX_REFERENCED_TABLES },
+                  () => ({ project: "p-one" }),
+               ),
+            }),
+            "too_many_tables",
+         ],
+         [stats({ referencedRoutines: [{ routineId: "f" }] }), "routines"],
+         [stats({ referencedRoutines: "f" }), "routines"],
+         [
+            stats({
+               referencedTables: [{ project: "p-one" }, { project: "" }],
+            }),
+            "table_without_project",
+         ],
+         [
+            stats({ referencedTables: [{ project: undefined }] }),
+            "table_without_project",
+         ],
+      ];
+      for (const [s, why] of cases) expect(dryRunReads(s)).toBe(why);
    });
 
    it("says collated for a result field under a collation, a nested one too, whatever else it lists", () => {

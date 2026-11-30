@@ -49,6 +49,7 @@ import {
    readStringCapabilities,
    recordStringCapabilities,
 } from "../source_capability";
+import type { DryRunFallbackTold } from "../source_capability";
 import recordedDryRuns from "../../../../test_helpers/bigquery_dry_run_fixtures.json";
 
 /** A dry-run job the stub's client answers with: its metadata, or its error. */
@@ -1593,23 +1594,31 @@ source: authorized is bq.sql("""${DRY_RUNS.authorizedView.sql}""")
    async function lookup(
       catalog: Catalog,
       query: string,
-   ): Promise<{ why: string | undefined; sent: string[]; dryRuns: string[] }> {
+      model = EVENTS_MODEL,
+   ): Promise<{
+      why: string | undefined;
+      sent: string[];
+      dryRuns: string[];
+      fellBack: DryRunFallbackTold[];
+   }> {
       const { connection, sent, dryRuns } = stubBigQuery(catalog);
       const runtime = new SingleConnectionRuntime({ connection });
-      const materializer = runtime.loadModel(EVENTS_MODEL);
+      const materializer = runtime.loadModel(model);
+      const fellBack: DryRunFallbackTold[] = [];
       recordStringCapabilities(
          runtime,
          await readStringCapabilities({
             modelDef: (await materializer.getModel())._modelDef,
             load: (q) => materializer.loadQuery(q),
             connection: async () => connection,
+            onDryRunFallback: (f) => fellBack.push(f),
          }),
       );
       const why = await lookupSourceRefusal({
          authorRunnable: materializer.loadQuery(query),
          reads: STRING_READS,
       });
-      return { why, sent, dryRuns };
+      return { why, sent, dryRuns, fellBack };
    }
 
    async function build(catalog: Catalog, name: string) {
@@ -1704,28 +1713,37 @@ source: authorized is bq.sql("""${DRY_RUNS.authorizedView.sql}""")
    });
 
    /** A dry run that cannot say all the SQL reads: read by its text. */
-   const FALLBACKS: { name: string; catalog: Partial<Catalog> }[] = [
+   const FALLBACKS: {
+      name: string;
+      catalog: Partial<Catalog>;
+      reason: DryRunFallbackTold["reason"];
+   }[] = [
       {
          name: "50 or more referenced tables (BigQuery's list may be incomplete)",
          catalog: { dryRun: events(DRY_RUNS.fiftyOneTables) },
+         reason: "too_many_tables",
       },
       {
          name: "a referenced routine (its body may read another project)",
          catalog: { dryRun: events(DRY_RUNS.routine) },
+         reason: "routines",
       },
       {
          name: "a dry run that fails",
          catalog: { dryRun: events(DRY_RUNS.notFound) },
+         reason: "dry_run_failed",
       },
       {
          name: "a script, with no referenced tables",
          catalog: { dryRun: events(DRY_RUNS.script) },
+         reason: "not_select",
       },
       {
          name: "no query statistics",
          catalog: {
             dryRun: events({ metadata: { status: { state: "DONE" } } }),
          },
+         reason: "no_statistics",
       },
       {
          name: "setup SQL on the connection (no dry run is sent)",
@@ -1733,6 +1751,7 @@ source: authorized is bq.sql("""${DRY_RUNS.authorizedView.sql}""")
             dryRun: events(DRY_RUNS.customer),
             setupSQL: "SET @@query_label = 'a:b'",
          },
+         reason: "setup_sql",
       },
    ];
    for (const f of FALLBACKS) {
@@ -1745,6 +1764,12 @@ source: authorized is bq.sql("""${DRY_RUNS.authorizedView.sql}""")
          const looked = await lookup(catalog, GROUP);
          expect(looked.why).toBe(LIVE);
          expect(readProjects(looked.sent)).toContain("device");
+         // Told once for the source, with the reason and no project.
+         expect(
+            looked.fellBack.filter((t) => t.sourceName === "events"),
+         ).toEqual([
+            { connectionName: "bq", sourceName: "events", reason: f.reason },
+         ]);
          const built = await build(catalog, "events");
          expect(built.binary).toBe(false);
          expect(built.told).toEqual(["project_unread"]);
@@ -1756,6 +1781,42 @@ source: authorized is bq.sql("""${DRY_RUNS.authorizedView.sql}""")
          }
       });
    }
+
+   it("dry-runs at most 8 SQL texts at once, and tells each source past the bound it reads by its text", async () => {
+      let inFlight = 0;
+      let most = 0;
+      const sources = Array.from(
+         { length: 105 },
+         (_, i) =>
+            `source: s${i} is bq.sql("SELECT region FROM \`bigquery-public-data.samples.t${i}\`")`,
+      );
+      const { connection } = stubBigQuery({ location: "US" });
+      (
+         connection as unknown as { bigQuery: Record<string, unknown> }
+      ).bigQuery.createQueryJob = async () => {
+         inFlight += 1;
+         most = Math.max(most, inFlight);
+         await new Promise((r) => setTimeout(r, 1));
+         inFlight -= 1;
+         return [DRY_RUNS.twoProjects];
+      };
+      const materializer = new SingleConnectionRuntime({
+         connection,
+      }).loadModel(sources.join("\n"));
+      const fellBack: DryRunFallbackTold[] = [];
+      await readStringCapabilities({
+         modelDef: (await materializer.getModel())._modelDef,
+         load: (q) => materializer.loadQuery(q),
+         connection: async () => connection,
+         onDryRunFallback: (f) => fellBack.push(f),
+      });
+      expect(most).toBeGreaterThan(1);
+      expect(most).toBeLessThanOrEqual(8);
+      expect(fellBack).toHaveLength(5);
+      expect(new Set(fellBack.map((f) => f.reason))).toEqual(
+         new Set(["past_limit"]),
+      );
+   });
 
    it("reads no project a literal in the caller's own filter names", async () => {
       const { why, sent } = await lookup(
