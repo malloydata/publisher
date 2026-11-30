@@ -64,7 +64,7 @@ import {
    entryPointGateExprs,
    gateColumnsExactOf,
    gateReads,
-} from "./serve/gate_reads";
+} from "./reads/gate_reads";
 import { ownLevelNotes, type AnnotationsDef } from "../annotations";
 import { routeOfNote } from "../annotation_reader";
 

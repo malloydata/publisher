@@ -22,6 +22,7 @@ import { MODEL_FILE_SUFFIX } from "../../../constants";
 import type { PackageAnnotationFinding } from "../../annotation_reader";
 import {
    collectModelBuildPlan,
+   modelPlanArgs,
    collectPlanDiagnostics,
    derivePackagePlan,
    emptyBuildPlanParts,
@@ -227,40 +228,24 @@ async function collectPackageParts(
       const { runtime, materializer } = await authorFiles.loadModel();
       const malloyModel = await materializer.getModel();
       if (keyChecks) addKeyCheckInputs(keyChecks, malloyModel, materializer);
-      await collectModelBuildPlan(parts, {
-         modelPath,
-         packagePath: pkg.getPackagePath(),
-         materializer,
-         malloyModel,
-         runtime,
-         getRuntime: (overlay) => authorFiles.runtime(overlay),
-         ...(keyChecks
-            ? { keyCheckCompilers: keyChecks.keyCheckCompilers }
-            : {}),
-         crossFileCompanions,
-         ...(pkg.planChainBuildText
-            ? { chainBuildText: pkg.planChainBuildText }
-            : {}),
-         ...(pkg.boundStorageColumns
-            ? { boundStorageColumns: pkg.boundStorageColumns }
-            : {}),
-         ...(pkg.boundTableContract
-            ? { boundTableContract: pkg.boundTableContract }
-            : {}),
-         ...(pkg.planChainStringReads
-            ? {
-                 stringReads: {
-                    read: pkg.planChainStringReads,
-                    ...(pkg.boundStorageContract
-                       ? { boundContract: pkg.boundStorageContract }
-                       : {}),
-                    ...(pkg.upstreamStringCapability
-                       ? { capability: pkg.upstreamStringCapability }
-                       : {}),
-                 },
-              }
-            : {}),
-      });
+      await collectModelBuildPlan(
+         parts,
+         modelPlanArgs(
+            {
+               modelPath,
+               packagePath: pkg.getPackagePath(),
+               materializer,
+               malloyModel,
+               runtime,
+               getRuntime: (overlay) => authorFiles.runtime(overlay),
+            },
+            pkg,
+            {
+               crossFileCompanions,
+               keyCheckCompilers: keyChecks?.keyCheckCompilers,
+            },
+         ),
+      );
    }
    return parts;
 }

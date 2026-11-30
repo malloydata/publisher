@@ -96,7 +96,7 @@ export interface BuildPlanPackage {
    boundStorageColumns?: BoundStorageColumns;
    /**
     * Reads the strings a `storage=` build over stored upstreams compares
-    * (serve/chain_string_reads.ts). Absent (a spec's package), every such
+    * (reads/chain_string_reads.ts). Absent (a spec's package), every such
     * build is refused at plan.
     */
    planChainStringReads?: PlanChainStringReads;

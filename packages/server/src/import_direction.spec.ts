@@ -10,7 +10,7 @@ import * as path from "path";
  * defined in eslint.config.mjs) two ways:
  *
  *  1. Fixtures: deliberately violating (and deliberately allowed) imports,
- *     linted as if they lived at a path under src/, prove each of R1-R10
+ *     linted as if they lived at a path under src/, prove each of R1-R11
  *     and H5 fires, and that type-only, non-relative and look-alike imports
  *     do not where the rule allows them.
  *  2. The allowlist is exact: linting the real tree with an EMPTY allowlist
@@ -313,6 +313,41 @@ describe("import-direction rule: fixtures", () => {
                `import { e } from "../../overlay_key";`,
                `import { f } from "../../annotation_reader";`,
             ].join("\n"),
+         ),
+      ).toEqual([]);
+   });
+
+   it("R11: materialization/reads/ imports only domain/, governance/ir and the read leaves", () => {
+      const at = "service/materialization/reads/x.ts";
+      expect(
+         ruleIds(lint(at, `import { s } from "../serve/query_path";`)),
+      ).toEqual(["R11"]);
+      expect(
+         ruleIds(lint(at, `import type { M } from "../text/source_map";`)),
+      ).toEqual(["R11"]);
+      expect(
+         lint(
+            at,
+            [
+               `import { a } from "./gate_paths";`,
+               `import { b } from "../domain/types";`,
+               `import { c } from "../../governance/ir/prepared_query";`,
+               `import { d } from "../../query_text";`,
+               `import { e } from "../../gate_classification";`,
+            ].join("\n"),
+         ),
+      ).toEqual([]);
+      // plan/ and serve/ both read through it.
+      expect(
+         lint(
+            "service/materialization/plan/x.ts",
+            `import { r } from "../reads/gate_reads";`,
+         ),
+      ).toEqual([]);
+      expect(
+         lint(
+            "service/materialization/serve/x.ts",
+            `import { r } from "../reads/gate_reads";`,
          ),
       ).toEqual([]);
    });

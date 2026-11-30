@@ -2029,7 +2029,7 @@ function notOwnGate(gate: {
  * Whether a rollup at `decl`'s placement is read past its base's locks as a
  * lock-only base's ({@link locksReadNoRowField}). On `storage=`, only when
  * the base re-applies no given-reading `where:` of its own: the router counts
- * such a term's columns as gate columns (`serve/gate_reads.ts`), so an entry
+ * such a term's columns as gate columns (`reads/gate_reads.ts`), so an entry
  * point with one is not a lock-only answer there and every query would
  * answer live. In the database, the router keeps any answer, so the terms do not
  * matter.

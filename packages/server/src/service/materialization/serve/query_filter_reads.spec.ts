@@ -6,7 +6,7 @@ import {
    Runtime,
 } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { queryFilterReadsOfQuery } from "./gate_reads";
+import { queryFilterReadsOfQuery } from "../reads/gate_reads";
 
 const MODEL = `
 source: t is duckdb.sql("SELECT 1 AS id, 'books' AS category, 2 AS amt") extend {

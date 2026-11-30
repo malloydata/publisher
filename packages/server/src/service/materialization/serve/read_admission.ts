@@ -47,15 +47,15 @@ import {
    gateColumnsExactOf,
    gateReadsOfQuery,
    queryFilterReadsOfQuery,
-} from "./gate_reads";
-import type { GateReads, ProbedTable } from "./gate_reads_types";
+} from "../reads/gate_reads";
+import type { GateReads, ProbedTable } from "../reads/gate_reads_types";
 import { type CollationLookup, collationLookup } from "./admission_lookup";
 import type { LegAnswer, LegKind, QueryFacts } from "./leg";
 import {
    exactNumberType,
    givensRenderAsDouble,
 } from "../domain/number_given_literal";
-import { type ResultReads, resultReadsOfQuery } from "./result_reads";
+import { type ResultReads, resultReadsOfQuery } from "../reads/result_reads";
 import { type QueryWalkSite, reportQueryWalk } from "./query_walks";
 
 import {

@@ -19,6 +19,7 @@ import {
 } from "../domain/column_contract";
 import { PACKAGE_SANDBOX_CONNECTION } from "../../connection_config";
 import { freshnessOf } from "../domain/freshness";
+import { instructionTier } from "../domain/placement";
 import type { PersistSource } from "@malloydata/malloy";
 import * as path from "path";
 import { fileURLToPath } from "url";
@@ -233,7 +234,7 @@ function gateSources(
                refused[persistSource.sourceID] = refusalRecord(
                   persistSource,
                   err,
-                  destination ? "storage" : "database",
+                  instructionTier({ destination }),
                   compiled.tables[persistSource.sourceID]?.modelPath,
                   compiled.tables[persistSource.sourceID]?.kind,
                );
@@ -252,10 +253,7 @@ function gateSources(
             }
             continue;
          }
-         cleared.set(
-            persistSource.sourceID,
-            destination ? "storage" : "database",
-         );
+         cleared.set(persistSource.sourceID, instructionTier({ destination }));
          sources.push({ persistSource, sourceEntityId, destination });
       }
    }
@@ -530,7 +528,7 @@ function tableNameCollision(
             `answered live.`,
          reason: "table_name_collision",
       }),
-      destination ? "storage" : "database",
+      instructionTier({ destination }),
       compiled.tables[persistSource.sourceID]?.modelPath,
       compiled.tables[persistSource.sourceID]?.kind,
    );

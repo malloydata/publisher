@@ -35,10 +35,10 @@ import {
 import type { ColumnContract } from "../domain/column_contract";
 import { collationReaderOf } from "./collation";
 import { placeTable, sqlProjects, TABLE_TYPES } from "./collation/bigquery";
-import { fieldPathsIn } from "./gate_paths";
-import { holdColumn, stringPaths } from "./collation/string_paths";
-import { entryGates } from "./gate_reads";
-import type { GateReads, ProbedTable } from "./gate_reads_types";
+import { fieldPathsIn } from "../reads/gate_paths";
+import { holdColumn, stringPaths } from "../reads/string_paths";
+import { entryGates } from "../reads/gate_reads";
+import type { GateReads, ProbedTable } from "../reads/gate_reads_types";
 import {
    type ConnectionCapability,
    fieldKey,

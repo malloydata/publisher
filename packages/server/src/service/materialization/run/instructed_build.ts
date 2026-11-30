@@ -28,7 +28,7 @@ import {
 } from "../domain/column_contract";
 import { packageRelativeSourceID } from "../text/read_text";
 import { assertPairLeafKeysPassed } from "./pair_leaf_gate";
-import { instructionTier } from "../domain/placement";
+import { entryStorageTier, instructionTier } from "../domain/placement";
 import {
    instructedTable,
    placedLeafKey,
@@ -915,7 +915,7 @@ export class InstructedBuild {
       reportSourceBuilt(
          {
             kind: buildKindOf(compiled, persistSource.sourceID),
-            tier: entry.storageDestinationName ? "storage" : "database",
+            tier: entryStorageTier(entry),
             sourceEntityId,
             sourceName: persistSource.name,
             physicalTableName: instruction.physicalTableName,
@@ -1767,7 +1767,7 @@ function recordPendingRefusal(
       refused: refusalRecord(
          persistSource,
          err,
-         instruction.destination ? "storage" : "database",
+         instructionTier(instruction),
          run.compiled.tables[persistSource.sourceID]?.modelPath,
          run.compiled.tables[persistSource.sourceID]?.kind,
       ),
