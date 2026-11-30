@@ -4,7 +4,10 @@
 import { managedScopeOf } from "./dialects/ducklake_catalog";
 import { isUnderStorageLocation } from "../driver_errors";
 import type { GivenValue } from "@malloydata/malloy";
-import { recordAnnotationFindings } from "../materialization_metrics";
+import {
+   recordAnnotationFindings,
+   recordSimulationReads,
+} from "../materialization_metrics";
 import { isUnderPublicDir, reportWritePathProblem } from "./report";
 import {
    lazyCounter,
@@ -2546,6 +2549,7 @@ export class Environment {
       }
       try {
          const missing = new Map<string, Promise<boolean>>();
+         const simulatedAt = Date.now();
          const build = await simulateBuild({
             pkg,
             environmentName: this.environmentName,
@@ -2566,6 +2570,13 @@ export class Environment {
                }
                return known;
             },
+         });
+         reportSimulationFinished({
+            environmentName: this.environmentName,
+            packageName,
+            tables: build.tables.size,
+            reads: build.reads,
+            durationMs: Date.now() - simulatedAt,
          });
          for (const n of build.notes) {
             logger.info(
@@ -6273,6 +6284,42 @@ export function extractPreambleFromSource(content: string): string {
    }
 
    return preambleLines.join("\n").trimEnd();
+}
+
+/**
+ * A simulated build's reads, counted
+ * (`publisher_materialization_simulation_reads_total`), and the build
+ * logged as `materialization.simulation.finished`: how many tables it
+ * predicted, how many reads answered, timed out or never answered (a read
+ * that failed, or never started once the budget was spent), and how long
+ * it took.
+ */
+function reportSimulationFinished(args: {
+   environmentName: string;
+   packageName: string;
+   tables: number;
+   reads: {
+      read: number;
+      failed: number;
+      timedOut: number;
+      budgetSpent: number;
+   };
+   durationMs: number;
+}): void {
+   const { read, failed, timedOut, budgetSpent } = args.reads;
+   recordSimulationReads("read", read);
+   recordSimulationReads("failed", failed);
+   recordSimulationReads("timed_out", timedOut);
+   recordSimulationReads("budget_spent", budgetSpent);
+   logger.info("materialization.simulation.finished", {
+      environmentName: args.environmentName,
+      packageName: args.packageName,
+      tables: args.tables,
+      read,
+      unread: failed + budgetSpent,
+      timedOut,
+      durationMs: args.durationMs,
+   });
 }
 
 /**

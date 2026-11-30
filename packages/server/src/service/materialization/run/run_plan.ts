@@ -35,6 +35,7 @@ import { MaterializationEligibilityError } from "../../../errors";
 import {
    recordEligibilityRefusals,
    recordEligibilityRefused,
+   recordOmissions,
    reportPlanDiagnostics,
 } from "./run_telemetry";
 
@@ -128,13 +129,15 @@ export async function compileRunPlan(
 /**
  * The load gate's own text over a run's package plan, so the run refuses
  * what the package's load refuses; empty when it refuses nothing. The plan's
- * eligibility refusals are recorded, as every adopted plan's are.
+ * eligibility refusals and omissions are recorded, as every adopted plan's
+ * are.
  */
 export function runPlanGateText(
    packagePlan: CompiledRunPlan["packagePlan"],
    judgement: { versionScoped: boolean },
 ): string {
    recordEligibilityRefusals(packagePlan.eligibilityRefused);
+   recordOmissions(packagePlan.plan);
    return runLoadGateText(packagePlan, judgement);
 }
 

@@ -54,6 +54,22 @@ import {
    recordSourceDeclined,
    ANNOTATION_FINDING_CODES,
    closedLabel,
+   COMPILE_PLACES,
+   PIN_EXCLUSION_REASONS,
+   READ_RETRY_OUTCOMES,
+   REBIND_TRIGGERS,
+   recordPinExcluded,
+   recordPlanFinding,
+   recordPlanOmissions,
+   recordReadRetry,
+   recordRebind,
+   recordServedCopyCompile,
+   recordServeVerdictsDuration,
+   recordSimulationReads,
+   recordTableReads,
+   SIMULATION_READ_OUTCOMES,
+   TABLE_READ_OUTCOMES,
+   TABLE_READ_TRIGGERS,
    MISMATCH_DECLARED_TYPES,
    ROUTE_LEGS,
    ROUTE_OUTCOMES,
@@ -73,6 +89,7 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "./test_helpers/metrics_harness";
+import { withoutMetrics } from "./telemetry";
 
 describe("materialization_metrics", () => {
    let harness: MetricsHarness;
@@ -481,6 +498,24 @@ const EMISSIONS: Record<string, () => void> = {
       recordChainedStorageBuild("parent_reuse"),
    publisher_materialization_upstream_read_unchecked_total: () =>
       recordUpstreamReadUnchecked("chained"),
+   publisher_materialization_rebind_total: () =>
+      recordRebind("lapse", "success"),
+   publisher_materialization_table_read_total: () =>
+      recordTableReads("bind", "database", [{ columns: [] }]),
+   publisher_materialization_read_retry_total: () =>
+      recordReadRetry("storage", "scheduled"),
+   publisher_materialization_plan_omitted_total: () =>
+      recordPlanOmissions([{ reason: "projection_failed" }]),
+   publisher_materialization_plan_findings_total: () =>
+      recordPlanFinding("connection_unresolved"),
+   publisher_materialization_serve_verdicts_duration_ms: () =>
+      recordServeVerdictsDuration(3, "computed"),
+   publisher_served_copy_compile_duration_ms: () =>
+      recordServedCopyCompile("served", "worker", "compiled", 12),
+   publisher_materialization_pin_excluded_total: () =>
+      recordPinExcluded("stale"),
+   publisher_materialization_simulation_reads_total: () =>
+      recordSimulationReads("timed_out", 2),
 };
 
 /** Every instrument name `materialization_metrics.ts` passes to a lazy constructor. */
@@ -694,6 +729,140 @@ describe("labels filled from runtime values", () => {
             .map((p) => p.declared)
             .sort(),
       ).toEqual(["cast_failed", "other", "timestamptz"]);
+   });
+});
+
+// The operator signals added with the plan findings: each label a closed
+// list, each recorder counting what it is given and nothing for nothing.
+describe("the rebind, read, retry, plan, verdict, compile, pin and simulation signals", () => {
+   let harness: MetricsHarness;
+
+   beforeEach(async () => {
+      harness = await startMetricsHarness();
+      resetMaterializationTelemetryForTesting();
+   });
+
+   afterEach(async () => {
+      resetMaterializationTelemetryForTesting();
+      await harness.shutdown();
+   });
+
+   it("names each new label's values", () => {
+      expect([...REBIND_TRIGGERS]).toEqual([
+         "store",
+         "lapse",
+         "capability",
+         "catalog",
+         "retry",
+      ]);
+      expect([...TABLE_READ_TRIGGERS]).toEqual(["bind", "run", "retry"]);
+      expect([...TABLE_READ_OUTCOMES]).toEqual(["read", "unread", "timed_out"]);
+      expect([...READ_RETRY_OUTCOMES]).toEqual([
+         "scheduled",
+         "recovered",
+         "exhausted",
+      ]);
+      expect([...COMPILE_PLACES]).toEqual(["worker", "inline"]);
+      expect([...PIN_EXCLUSION_REASONS]).toEqual(["stale"]);
+      expect([...SIMULATION_READ_OUTCOMES]).toEqual([
+         "read",
+         "failed",
+         "timed_out",
+         "budget_spent",
+      ]);
+   });
+
+   it("counts rebinds by trigger and outcome", async () => {
+      recordRebind("store", "success");
+      recordRebind("catalog", "failure");
+      expect(
+         await harness.collectAttributes(
+            "publisher_materialization_rebind_total",
+         ),
+      ).toEqual(
+         expect.arrayContaining([
+            { trigger: "store", outcome: "success" },
+            { trigger: "catalog", outcome: "failure" },
+         ]),
+      );
+   });
+
+   it("counts each table a read answered: read, unread, or timed out", async () => {
+      recordTableReads("retry", "storage", [
+         { columns: [] },
+         { unread: "timed_out" },
+         { unread: "not_found" },
+         { unread: "connection_failed" },
+      ]);
+      const read = (outcome: string) =>
+         harness.collectCounter("publisher_materialization_table_read_total", {
+            trigger: "retry",
+            tier: "storage",
+            outcome,
+         });
+      expect(await read("read")).toBe(1);
+      expect(await read("timed_out")).toBe(1);
+      expect(await read("unread")).toBe(2);
+   });
+
+   it("counts retries by tier and outcome", async () => {
+      recordReadRetry("database", "scheduled");
+      recordReadRetry("database", "exhausted");
+      expect(
+         await harness.collectCounter(
+            "publisher_materialization_read_retry_total",
+            { tier: "database", outcome: "exhausted" },
+         ),
+      ).toBe(1);
+   });
+
+   it("counts plan omissions by their reason, an unknown one as other", async () => {
+      recordPlanOmissions([
+         { reason: "unkeyable" },
+         { reason: "unkeyable" },
+         { reason: "a_reason_from_a_later_release" },
+      ]);
+      const omitted = (reason: string) =>
+         harness.collectCounter(
+            "publisher_materialization_plan_omitted_total",
+            { reason },
+         );
+      expect(await omitted("unkeyable")).toBe(2);
+      expect(await omitted("other")).toBe(1);
+   });
+
+   it("times serve verdicts and served-copy compiles by their labels", async () => {
+      recordServeVerdictsDuration(7, "failed");
+      recordServedCopyCompile("rollup", "inline", "failed", 40);
+      expect(
+         await harness.collectHistogram(
+            "publisher_materialization_serve_verdicts_duration_ms",
+            { outcome: "failed" },
+         ),
+      ).toMatchObject({ count: 1, sum: 7 });
+      expect(
+         await harness.collectHistogram(
+            "publisher_served_copy_compile_duration_ms",
+            { leg: "rollup", where: "inline", outcome: "failed" },
+         ),
+      ).toMatchObject({ count: 1, sum: 40 });
+   });
+
+   it("counts a simulation's reads, nothing for none, even with metrics suppressed", async () => {
+      recordSimulationReads("read", 0);
+      await withoutMetrics(async () =>
+         recordSimulationReads("budget_spent", 3),
+      );
+      expect(
+         await harness.collectAttributes(
+            "publisher_materialization_simulation_reads_total",
+         ),
+      ).toEqual([{ outcome: "budget_spent" }]);
+      expect(
+         await harness.collectCounter(
+            "publisher_materialization_simulation_reads_total",
+         ),
+      ).toBe(3);
    });
 });
 

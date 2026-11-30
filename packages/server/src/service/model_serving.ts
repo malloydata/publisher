@@ -34,6 +34,7 @@ import {
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import type { DataStyles } from "@malloydata/render";
 import { lazyCounter, lazyHistogram } from "../telemetry";
+import { recordPinExcluded } from "../materialization_metrics";
 import { trace } from "@opentelemetry/api";
 import {
    recordRouteDenied,
@@ -264,6 +265,41 @@ export function querySpanAttributes(args: {
    };
 }
 
+/**
+ * `pinned`, counting each built table a lookup finds left out
+ * (`publisher_materialization_pin_excluded_total`), once per table per
+ * query: the legs look a source up more than once.
+ */
+export function countingExclusions(pinned: Pinned): Pinned {
+   const counted = new Set<Binding>();
+   return Object.freeze({
+      get snapshot() {
+         return pinned.snapshot;
+      },
+      get asOf() {
+         return pinned.asOf;
+      },
+      get fresh() {
+         return pinned.fresh;
+      },
+      get compilerManifest() {
+         return pinned.compilerManifest;
+      },
+      get hasEntries() {
+         return pinned.hasEntries;
+      },
+      serves: (binding: Binding) => pinned.serves(binding),
+      tableFor(sourceID: string, kind: Parameters<Pinned["tableFor"]>[1]) {
+         const lookup = pinned.tableFor(sourceID, kind);
+         if (lookup.state === "stale" && !counted.has(lookup.binding)) {
+            counted.add(lookup.binding);
+            recordPinExcluded("stale");
+         }
+         return lookup;
+      },
+   });
+}
+
 /** What the pipeline reads from the model that owns the query. */
 export interface ModelServingHost {
    readonly packageName: string;
@@ -468,7 +504,7 @@ export class ModelServing {
     * window crossed mid-query cannot split the query.
     */
    private pin(): Pinned {
-      return pin(this.host.snapshot(), new Date());
+      return countingExclusions(pin(this.host.snapshot(), new Date()));
    }
 
    // ---- Stage 2: prepare ------------------------------------------------

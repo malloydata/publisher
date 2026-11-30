@@ -129,6 +129,8 @@ export interface SimulatedBuild {
    entries: Record<string, ManifestEntry>;
    /** The reads it could not make, for the caller to log. */
    notes: readonly SimulationNote[];
+   /** What its warehouse reads came to, for the caller to count. */
+   reads: ReadBudget["tally"];
 }
 
 /** What a simulated build read of one table, kept until an explicit reload. */
@@ -808,5 +810,5 @@ export async function simulateBuild(
    }
    withoutUncheckedPairBuilds(planned, runPlan, tables, entries, note);
    request.cache.retain(new Set(planned.map((p) => p.address)));
-   return { builtAt, tables, entries, notes };
+   return { builtAt, tables, entries, notes, reads: { ...budget.tally } };
 }

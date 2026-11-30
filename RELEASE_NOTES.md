@@ -76,6 +76,17 @@ Several metrics, span attributes and log lines of materialization change meaning
 
 **Who is affected:** a log query on an old field name. **An alert that matches `code` on every line** (such as one on `code="ducklake_catalog_unavailable"`) can now match lines it did not match before: the watermark line above carries its error's code as `code`, where it said `errorCode`. The leg-skip `debug` lines keep their `error` text: it is the full account of an admission decline, which the path report gives only as a fixed sentence.
 
+**[new] Operator signals for what materialization did quietly.** All with closed label lists; `docs/configuration.md` describes each:
+
+- `publisher_materialization_rebind_total{trigger,outcome}`: serve bindings refreshed outside a load (after a run, a lapse, a capability read, a catalog reread, a retry), and whether it failed.
+- `publisher_materialization_table_read_total{trigger,tier,outcome}`: each bound table a bind, a run or a retry read, and whether it read, stayed unread or timed out.
+- `publisher_materialization_read_retry_total{tier,outcome}`: the retries of unread tables, `scheduled`, `recovered` or `exhausted`, with a new WARN, `Gave up reading bound tables again; they answer live until the next bind`, when they give up. They used to stop silently.
+- `publisher_materialization_plan_omitted_total{reason}` and `publisher_materialization_plan_findings_total{code}`: what an adopted plan left out, and each finding its derivation logged.
+- `publisher_materialization_serve_verdicts_duration_ms{outcome}` and `publisher_served_copy_compile_duration_ms{leg,where,outcome}`: what the serve verdicts cost, and how long each served-copy pass and view, query or rollup variant took to compile, on a worker or inline.
+- `publisher_materialization_pin_excluded_total{reason}`: built tables a query skipped as stale.
+- `publisher_materialization_simulation_reads_total{outcome}`: a simulation's warehouse reads, which were invisible.
+- Two log events: `materialization.reclaim.finished` (what a reclaim pass dropped, failed to drop, kept and retained) and `materialization.simulation.finished` (what a simulated build predicted and read).
+
 ## [Unreleased] — Snowflake sessions can report a partner application name
 
 **[new] `PUBLISHER_SNOWFLAKE_APPLICATION_NAME` sets the client application name every Snowflake session reports.** A Snowflake technology partner sets it to the connection string identifier it registered with the Snowflake Partner Network, and Snowflake attributes the sessions to it (`CLIENT_ENVIRONMENT:APPLICATION` in `SNOWFLAKE.ACCOUNT_USAGE.SESSIONS`). It applies to live queries and connection tests (snowflake-sdk's `application`) and, in the Docker image, to DuckDB-attached Snowflake and `storage=` build passthrough through the ADBC driver shim (`adbc.snowflake.sql.client_option.app_name`). The ADBC driver adds its own prefix, so those sessions report `[ADBC][Go-<driver version>]<name>`. It is an environment variable only, with no flag or config-file key, because the ADBC driver reads only the process environment. A name Snowflake would refuse, including one with leading or trailing whitespace, fails startup. Unset, Publisher sets no name.

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it, spyOn } from "bun:test";
+import { readFileSync } from "fs";
+import * as path from "path";
 
 import { logger } from "../../../logger";
 import type { PlanDiagnostic } from "../domain/plan_diagnostic";
@@ -121,7 +123,21 @@ describe("plan diagnostics", () => {
       }
    });
 
-   it("lists each code once", () => {
+   it("lists each code once, and the configuration reference lists every one", () => {
       expect(new Set(PLAN_FINDING_CODES).size).toBe(PLAN_FINDING_CODES.length);
+      const reference = readFileSync(
+         path.join(__dirname, "../../../../../../docs/configuration.md"),
+         "utf8",
+      );
+      const row = reference
+         .split("\n")
+         .find((line) =>
+            line.includes(
+               "`publisher_materialization_plan_findings_total{code}`",
+            ),
+         );
+      expect(row).toBeDefined();
+      for (const code of PLAN_FINDING_CODES)
+         expect(row).toContain(`\`${code}\``);
    });
 });

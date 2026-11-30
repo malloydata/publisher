@@ -36,6 +36,7 @@ import type {
 import { computeLoadPlan } from "./plan/build_plan_compile";
 import {
    recordEligibilityRefusals,
+   recordOmissions,
    reportPlanDiagnostics,
 } from "./run/run_telemetry";
 import {
@@ -446,6 +447,7 @@ export class PlanLifecycle {
          );
          reportPlanDiagnostics(derived.diagnostics, this.owner.packageName());
          if (!derived.ok) throw new Error(derived.error);
+         recordOmissions(derived.packagePlan.plan);
          const record = this.recordOf(derived.packagePlan);
          recordBuildPlanComputeDuration(
             workerPlan ? workerPlan.durationMs : performance.now() - start,

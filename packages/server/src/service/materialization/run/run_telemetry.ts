@@ -39,9 +39,15 @@ import {
    recordBuildOutcome,
    recordBuildReadBytes,
    recordConnectionDigestSkipped,
+   recordDropTables as recordDropTablesMetric,
+   recordStorageTableRetained as recordStorageTableRetainedMetric,
+   type DropOccasion,
    recordEligibilityRefused,
    recordMaterializationRun,
+   recordPlanFinding,
+   recordPlanOmissions,
 } from "../../../materialization_metrics";
+import type { BuildPlan as WireBuildPlan } from "../domain/types";
 import {
    isPersistedQuerySourceID,
    PERSISTED_VIEW_COMPANION_SUFFIX,
@@ -74,14 +80,13 @@ export {
    recordBuildColumnsLeftOut,
    recordChainedStorageBuild,
    recordContractCapture,
-   recordDropTables,
    recordEligibilityRefused,
    recordIncrementalStep,
    recordKeyCheck,
    recordManifestBindDegraded,
+   recordRebind,
    recordScheduledFire,
    recordSharedAddressInstructions,
-   recordStorageTableRetained,
    recordStoredColumnTypeMismatch,
    recordTableCollision,
    recordUpstreamReadUnchecked,
@@ -467,6 +472,7 @@ export function reportPlanDiagnostics(
    packageName: string | undefined = currentRun.getStore()?.packageName,
 ): void {
    for (const { code, level, message, fields } of diagnostics) {
+      recordPlanFinding(code);
       if (code === "connection_digest_skipped") recordConnectionDigestSkipped();
       logger[level](message, {
          ...(packageName !== undefined ? { packageName } : {}),
@@ -482,6 +488,107 @@ export function recordEligibilityRefusals(counts: EligibilityRefusals): void {
          recordEligibilityRefused(reason as keyof EligibilityRefusals);
       }
    }
+}
+
+/** Record each source and file an adopted plan left out, once per adopted plan. */
+export function recordOmissions(
+   plan: Pick<WireBuildPlan, "omittedSources" | "omittedFiles"> | null,
+): void {
+   recordPlanOmissions([
+      ...(plan?.omittedSources ?? []),
+      ...(plan?.omittedFiles ?? []),
+   ]);
+}
+
+/**
+ * Which reclaim pass ran (`materialization.reclaim.finished`'s `pass`): a
+ * failed run's tables (`failed_run`), a run's retired tables
+ * (`retired_runs`), the tables a readable name replaced (`renamed`), an
+ * archived version's (`version_archived`), the reclaim a version owed
+ * (`owed`), a deleted version's (`version_deleted`), and the sweep at
+ * startup (`startup`).
+ */
+export type ReclaimPass =
+   | "failed_run"
+   | "retired_runs"
+   | "renamed"
+   | "version_archived"
+   | "owed"
+   | "version_deleted"
+   | "startup";
+
+interface ReclaimTally {
+   dropped: number;
+   failed: number;
+   kept: number;
+   retained: number;
+}
+
+const currentReclaim = new AsyncLocalStorage<ReclaimTally>();
+
+/**
+ * Run one reclaim pass, then log what it did as
+ * `materialization.reclaim.finished` (info; warn when a drop failed): the
+ * tables it dropped, failed to drop, kept and retained, and how long it
+ * took. A pass that touched no table logs nothing. A pass run inside
+ * another is counted in the outer one.
+ */
+export async function withReclaimReport<T>(
+   pass: ReclaimPass,
+   fields: {
+      environmentName?: string;
+      packageName?: string;
+      runId?: string;
+      versionId?: string;
+   },
+   fn: () => Promise<T>,
+): Promise<T> {
+   if (currentReclaim.getStore()) return fn();
+   const tally: ReclaimTally = { dropped: 0, failed: 0, kept: 0, retained: 0 };
+   const startedAt = Date.now();
+   try {
+      return await currentReclaim.run(tally, fn);
+   } finally {
+      const { dropped, failed, kept, retained } = tally;
+      if (dropped + failed + kept + retained > 0) {
+         logger[failed > 0 ? "warn" : "info"](
+            "materialization.reclaim.finished",
+            {
+               pass,
+               ...fields,
+               dropped,
+               failed,
+               kept,
+               retained,
+               durationMs: Date.now() - startedAt,
+            },
+         );
+      }
+   }
+}
+
+/** Record a best-effort table drop, and count it in the reclaim pass it is in. */
+export function recordDropTables(
+   outcome: "success" | "failure",
+   tier: BuildTier,
+   occasion: DropOccasion,
+): void {
+   const tally = currentReclaim.getStore();
+   if (tally) tally[outcome === "success" ? "dropped" : "failed"]++;
+   recordDropTablesMetric(outcome, tier, occasion);
+}
+
+/** Record a table a failed run retained, and count it in its reclaim pass. */
+export function recordStorageTableRetained(): void {
+   const tally = currentReclaim.getStore();
+   if (tally) tally.retained++;
+   recordStorageTableRetainedMetric();
+}
+
+/** Count a table a reclaim pass decided to keep. */
+export function reportReclaimKept(): void {
+   const tally = currentReclaim.getStore();
+   if (tally) tally.kept++;
 }
 
 /** A source the run carried forward instead of building: counted only. */

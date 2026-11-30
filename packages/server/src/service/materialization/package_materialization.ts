@@ -62,6 +62,11 @@ import { callerVisibleText } from "../../package_relative_text";
 import {
    recordBindRenamedEntries,
    recordIncompatibleDetected,
+   recordReadRetry,
+   recordRebind,
+   recordTableReads,
+   type BuildTier,
+   type TableReadTrigger,
    recordSourceBound,
    recordSourceDeclined,
    recordStoredColumnTypeMismatch,
@@ -730,7 +735,9 @@ export class PackageMaterialization {
                if (!(await this.rebindFromCatalog())) run.again = true;
                await this.plan.refresh(async () => undefined);
             } while (run.again && !this.disposed);
+            recordRebind("catalog", "success");
          } catch (err) {
+            recordRebind("catalog", "failure");
             logger.warn(
                "Could not read the bound tables again after a stored read failed; they stay answered live until the next bind",
                {
@@ -1276,6 +1283,10 @@ export class PackageMaterialization {
                ),
             ),
          );
+         recordRebind("lapse", "success");
+      } catch (err) {
+         recordRebind("lapse", "failure");
+         throw err;
       } finally {
          this.scheduleLapse();
       }
@@ -1503,14 +1514,12 @@ export class PackageMaterialization {
       this.cancelStorageRetry();
       const observed = this.storageObserved;
       const entries = this.storageEntries;
-      if (this.disposed || !observed || attempt > UNREAD_RETRY_ATTEMPTS) {
-         return;
-      }
+      if (this.disposed || !observed) return;
       const unread = Object.keys(entries).filter((id) => {
          const o = observed.get(id);
          return o !== undefined && "unread" in o;
       });
-      if (unread.length === 0) return;
+      if (!this.retryDue("storage", attempt, unread.length)) return;
       const delay = Math.min(
          UNREAD_RETRY_BASE_MS * 2 ** (attempt - 1),
          UNREAD_RETRY_MAX_MS,
@@ -1525,11 +1534,12 @@ export class PackageMaterialization {
             const reread = await this.readStorageColumns(
                Object.fromEntries(unread.map((id) => [id, entries[id]])),
                this.storageSite,
+               "retry",
             );
             if (!current()) return;
             const next = new Map(observed);
             for (const [id, o] of reread) next.set(id, o);
-            await this.commit(() => {
+            await this.retryCommit(() => {
                this.storageObserved = next;
             });
             this.scheduleStorageRetry(attempt + 1);
@@ -1537,6 +1547,45 @@ export class PackageMaterialization {
       }, delay);
       (timer as { unref?: () => void }).unref?.();
       this.storageRetry = timer;
+   }
+
+   /**
+    * Whether to arm retry `attempt` of a tier's unread tables, counting it
+    * (`publisher_materialization_read_retry_total`): `recovered` when a
+    * retry left nothing unread, `exhausted` (and a warning naming the
+    * package) when the last try still left some, else `scheduled`.
+    */
+   private retryDue(tier: BuildTier, attempt: number, unread: number): boolean {
+      if (unread === 0) {
+         if (attempt > 1) recordReadRetry(tier, "recovered");
+         return false;
+      }
+      if (attempt > UNREAD_RETRY_ATTEMPTS) {
+         recordReadRetry(tier, "exhausted");
+         logger.warn(
+            "Gave up reading bound tables again; they answer live until the next bind",
+            {
+               packageName: this.owner.packageName(),
+               tier,
+               attempts: UNREAD_RETRY_ATTEMPTS,
+               tableCount: unread,
+            },
+         );
+         return false;
+      }
+      recordReadRetry(tier, "scheduled");
+      return true;
+   }
+
+   /** A retry's commit of what it read, counted as a rebind. */
+   private async retryCommit(apply: () => void): Promise<void> {
+      try {
+         await this.commit(apply);
+      } catch (err) {
+         recordRebind("retry", "failure");
+         throw err;
+      }
+      recordRebind("retry", "success");
    }
 
    private cancelUnreadRetry(): void {
@@ -1555,7 +1604,7 @@ export class PackageMaterialization {
       if (this.disposed) return;
       const observed = this.observedColumns;
       const entries = this.databaseEntries;
-      if (!observed || !entries || attempt > UNREAD_RETRY_ATTEMPTS) return;
+      if (!observed || !entries) return;
       // Only tables a source here reads: another definition's never is.
       const unread = this.knownUnread()
          .map((u) => u.sourceEntityId)
@@ -1565,7 +1614,7 @@ export class PackageMaterialization {
                o !== undefined && "unread" in o && Object.hasOwn(entries, id)
             );
          });
-      if (unread.length === 0) return;
+      if (!this.retryDue("database", attempt, unread.length)) return;
       const delay = Math.min(
          UNREAD_RETRY_BASE_MS * 2 ** (attempt - 1),
          UNREAD_RETRY_MAX_MS,
@@ -1590,12 +1639,13 @@ export class PackageMaterialization {
       if (!current()) return;
       const reread = await this.readDatabaseColumns(
          Object.fromEntries(unread.map((id) => [id, entries[id]])),
+         "retry",
       );
       // A bind while the read ran replaced what it was reading for.
       if (!current()) return;
       const next = new Map(observed);
       for (const [id, o] of reread) next.set(id, o);
-      await this.commit(() => {
+      await this.retryCommit(() => {
          this.observedColumns = next;
       });
       // Only what this retry read: the rest was logged and counted already.
@@ -1611,11 +1661,21 @@ export class PackageMaterialization {
     */
    async readDatabaseColumns(
       entries: FreshnessManifest,
+      /** Who reads, for `publisher_materialization_table_read_total`. */
+      trigger: TableReadTrigger = "bind",
    ): Promise<ReadonlyMap<string, ObservedColumns>> {
       // Simulated tables do not exist: the read answers their prediction.
       if (this.simulation) {
          return this.simulatedObserved(this.simulation, Object.keys(entries));
       }
+      const observed = await this.readDatabaseTables(entries);
+      recordTableReads(trigger, "database", observed.values());
+      return observed;
+   }
+
+   private readDatabaseTables(
+      entries: FreshnessManifest,
+   ): Promise<ReadonlyMap<string, ObservedColumns>> {
       const planConnections = new Map<string, string>();
       for (const source of Object.values(this.plan.buildPlan?.sources ?? {})) {
          if (source.sourceEntityId && source.connectionName) {
@@ -1671,10 +1731,10 @@ export class PackageMaterialization {
          );
       const reads: Promise<void>[] = [];
       if (Object.keys(tableNameManifest).length > 0) {
-         reads.push(land(this.readDatabaseColumns(tableNameManifest)));
+         reads.push(land(this.readDatabaseColumns(tableNameManifest, "run")));
       }
       if (Object.keys(storageEntries).length > 0) {
-         reads.push(land(this.readStorageColumns(storageEntries, site)));
+         reads.push(land(this.readStorageColumns(storageEntries, site, "run")));
       }
       const { signal } = options;
       const budgetMs = options.budgetMs ?? CARRIED_READ_BUDGET_MS;
@@ -1850,11 +1910,22 @@ export class PackageMaterialization {
        * read it. Absent (a spec's package), through the serve connection.
        */
       site?: StoredTableSite,
+      /** Who reads, for `publisher_materialization_table_read_total`. */
+      trigger: TableReadTrigger = "bind",
    ): Promise<ReadonlyMap<string, ObservedColumns>> {
       // Simulated tables do not exist: the read answers their prediction.
       if (this.simulation) {
          return this.simulatedObserved(this.simulation, Object.keys(entries));
       }
+      const observed = await this.readStorageTables(entries, site);
+      recordTableReads(trigger, "storage", observed.values());
+      return observed;
+   }
+
+   private async readStorageTables(
+      entries: Record<string, ManifestEntry>,
+      site?: StoredTableSite,
+   ): Promise<ReadonlyMap<string, ObservedColumns>> {
       if (site) return readStoredEntries(site, entries);
       const config = this.serveDestinationConfig?.();
       const tables = Object.entries(entries).flatMap(([id, entry]) =>
@@ -2342,6 +2413,7 @@ export class PackageMaterialization {
       );
       this.capabilityChecks = check.catch(() => undefined);
       return check.catch((err) => {
+         recordRebind("capability", "failure");
          logger.warn(
             "Could not re-derive the build plan after reading how its sources compare strings",
             {
@@ -2377,6 +2449,7 @@ export class PackageMaterialization {
          }
          this.plan.markStale();
          await this.plan.refresh(async () => undefined);
+         recordRebind("capability", "success");
          return;
       }
    }

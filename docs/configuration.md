@@ -845,6 +845,15 @@ the eligibility gate refuses logs `materialization.build.refused` with the refus
 it to the run's record, which holds the failure's or the refusal's message: the log carries only its
 code, since a driver's message can quote SQL or a value.
 
+A reclaim pass that dropped, kept or retained a table logs `materialization.reclaim.finished`
+(`info`; `warn` when a drop failed) with its `pass` (`failed_run`, `retired_runs`, `renamed`,
+`version_archived`, `owed`, `version_deleted`, `startup`), the package and run it reclaimed for,
+and how many tables it `dropped`, `failed` to drop, `kept` and `retained`, and its `durationMs`. A
+simulated materialization logs `materialization.simulation.finished` once per simulated build, with
+`environmentName`, `packageName`, the `tables` it predicted, how many reads it made (`read`), how
+many never answered (`unread`: they failed, or never started once its budget was spent), how many
+ran out of time (`timedOut`), and its `durationMs`.
+
 The standalone scheduler logs `materialization.schedule.started` (`intervalMs`), and for each
 package or version it sweeps `materialization.schedule.fired` (`info`),
 `materialization.schedule.skipped` with a `reason` (`run_active`, a run was already active, at
@@ -936,6 +945,15 @@ source, model, table, destination, connection or query.
 | `publisher_query_route_total{leg,outcome,reason}` | Counter | Each serving leg the router considered for a query (`leg` `query` is a persisted named query): `used`, `skipped` with the path report's reason, `fallback` (`READ_FAILED`), or `denied` (from 0.19: governance refused the answer the leg chose, so the query was refused; reason `NONE`), plus `live` when live answered. `leg` is `view`, `query`, `rollup`, `served` (the served copy; `materialized` from 0.15 until 0.19) or `live`. |
 | `publisher_query_route_duration_ms{leg}` | Histogram | How long the router took to choose, for a query with at least one serving leg that applied, by the leg that answered (`live` included), with `route_total`'s `leg` values. The veto and each leg's compile, not the query's run. |
 | `publisher_query_walks_total{site}` | Counter | Walks a query made of the compiled model for a fact the served copy's compile or the bind records, because the record did not cover the query (an inline `extend`, an unrecorded lane or stored set). `site`: `served_copy_declines`, `scope`, `rollup_candidates`, `path_chain`. Temporary: once a site stays at zero across a deployment, its walk is deleted, and the counter with the last of them. |
+| `publisher_materialization_rebind_total{trigger,outcome}` | Counter | Refreshes of a package's serve bindings outside a load, `success` or `failure` (the bindings stay as they were). `trigger`: `store` (the package's loaded copies rebound from the run store, after a run commits, a table is dropped or a run deleted), `lapse` (a bound table's freshness window lapsed), `capability` (a read of how a source compares strings re-derived the plan), `catalog` (the bound tables read again after a stored read failed), `retry` (a retry of the tables a bind left unread). |
+| `publisher_materialization_table_read_total{trigger,tier,outcome}` | Counter | Bound tables whose columns a `bind` (or the rebind from the catalog), a standalone `run` holding the tables it would carry, or a `retry` read, one per table per read: `read`, `unread` (the read failed or found nothing) or `timed_out`. An unread table answers live until a read of it succeeds. |
+| `publisher_materialization_read_retry_total{tier,outcome}` | Counter | Retries of the tables a bind left unread, with backoff, up to ten: `scheduled` each time one is armed, `recovered` when one leaves nothing unread, `exhausted` when the last still left some, beside a WARN `Gave up reading bound tables again; …` naming the package. Alert on `exhausted`. |
+| `publisher_materialization_plan_omitted_total{reason}` | Counter | Sources or files an adopted build plan left out because planning them failed (`BuildPlan.omittedSources[].reason`: `unkeyable`, `eligibility_check_failed`, `projection_failed`, `rollup_companion_failed`, `rollup_companion_blanking_failed`, `materialize_companion_failed`, `persisted_view_companion_failed`, `persist_companion_failed`, else `other`), once per entry per adopted plan. |
+| `publisher_materialization_plan_findings_total{code}` | Counter | What a build plan's derivation found and could not say in the plan, once per finding per derivation, beside the log line that names the package. `code`: `connection_digest_skipped`, `connection_unresolved`, `persist_gate_unclassified`, `persist_annotation_unparseable`, `persist_companion_omitted`, `persist_annotations_unread`, `persist_projection_failed`, `incremental_declaration_unread`, `refused_source_unaddressable`, `eligible_source_unaddressable`, `cross_file_chain_failed`, `storage_extension_unchained`, `chained_copy_omits_declarations`, `extension_not_over_parent`, `generated_build_failed`, `extensions_not_over_parents`, `cross_file_parent_unplanned`, `cross_file_parent_not_rerooted`, `cross_file_columns_differ`, `companion_failed`, `persist_columns_underived`, `rollup_base_copy_failed`, `rollup_bases_copy_failed`, `rollups_from_warehouse`, `parent_key_check_uncompiled`, `grain_join_unchecked`, `grain_join_check_uncompiled`, `rollup_key_check_uncompiled`. `generated_build_failed` and `companion_failed` are Publisher defects. |
+| `publisher_materialization_serve_verdicts_duration_ms{outcome}` | Histogram | Computing a package's serve verdicts (a package read, a status poll, a preview): `computed` or `failed`. |
+| `publisher_served_copy_compile_duration_ms{leg,where,outcome}` | Histogram | Compiling one pass of a model's served copy (`leg` `served`) or one variant of a persisted view, persisted query or rollup (`view`, `query`, `rollup`): `where` `worker` (a package-load worker, off the event loop) or `inline` (this thread), `outcome` `compiled` or `failed`. |
+| `publisher_materialization_pin_excluded_total{reason}` | Counter | Built tables a query looked up and its pin left out, once per table per query, so the query answered live. `reason`: `stale` (past its freshness window, with no fallback that serves it). |
+| `publisher_materialization_simulation_reads_total{outcome}` | Counter | Warehouse reads a simulated materialization made to predict its tables: `read`, `failed`, `timed_out`, or `budget_spent` (it never started, the simulation's read budget spent). Counted under simulation, which records no other materialization metric. |
 | `publisher_storage_tables_retained_total` | Counter | Tables a failed run left in a destination on purpose (an incremental source's possible serving name). An upper bound on what accumulates. |
 | `publisher_storage_build_attribution_skipped_total{reason}` | Counter | `storage=` builds whose warehouse read went out untagged while tagging was on. |
 | `publisher_storage_build_columns_left_out_total{kind}` | Counter | Columns a `storage=` build stored that no Malloy type declares faithfully (`array` or `unrecognized`), left out of the stored source's declaration so a query reading one answers live; once per column per build, when the build lands its table or builds over a parent's. Was `publisher_storage_serve_shape_type_fallback_total` before 0.19. |
@@ -945,6 +963,9 @@ source, model, table, destination, connection or query.
 `table_collision_total` and `build_plan_compute_failed_total` are the ones to alert on: the first is
 two sources answering from one table's rows, the second a package whose stored tables all went live.
 A rising `incremental_step_total{step="seed"}` means incremental refresh is not engaging.
+`read_retry_total{outcome="exhausted"}` (bound tables answering live until the next bind) and
+`plan_findings_total{code=~"generated_build_failed|companion_failed"}` (a Publisher defect) are
+worth an alert too.
 
 ## Report and deprecation metrics
 

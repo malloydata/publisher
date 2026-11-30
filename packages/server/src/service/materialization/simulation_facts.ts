@@ -131,6 +131,11 @@ type Bounded<T> = { value: T } | { timedOut: true; started: boolean };
  */
 export class ReadBudget {
    private readonly deadline: number;
+   /**
+    * What each read came to: `read`, it answered; `failed`, it threw;
+    * `timedOut`, it ran out of time; `budgetSpent`, it never started.
+    */
+   readonly tally = { read: 0, failed: 0, timedOut: 0, budgetSpent: 0 };
 
    constructor(
       totalMs: number,
@@ -143,7 +148,10 @@ export class ReadBudget {
       read: (signal: AbortSignal) => Promise<T>,
    ): Promise<Bounded<T>> {
       const remaining = this.deadline - Date.now();
-      if (remaining <= 0) return { timedOut: true, started: false };
+      if (remaining <= 0) {
+         this.tally.budgetSpent++;
+         return { timedOut: true, started: false };
+      }
       const left = Math.min(this.perReadMs, remaining);
       // Cut short by the budget's remainder, a timeout says nothing about the
       // read itself: it counts as not started, so the next save asks again.
@@ -161,7 +169,13 @@ export class ReadBudget {
       // A read that loses the race may still fail: nobody is waiting on it.
       answer.catch(() => undefined);
       try {
-         return await Promise.race([answer, timeout]);
+         const bounded = await Promise.race([answer, timeout]);
+         if ("timedOut" in bounded) this.tally.timedOut++;
+         else this.tally.read++;
+         return bounded;
+      } catch (err) {
+         this.tally.failed++;
+         throw err;
       } finally {
          clearTimeout(timer);
       }

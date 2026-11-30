@@ -15,7 +15,10 @@
 import { isRollupOrigin, originOf } from "./domain/table_plans";
 import { isSourceDef, type SourceDef } from "@malloydata/malloy";
 import { logger } from "../../logger";
-import { recordNotRerooted } from "../../materialization_metrics";
+import {
+   recordNotRerooted,
+   recordServeVerdictsDuration,
+} from "../../materialization_metrics";
 import { errorCodeOf } from "../../error_code";
 import type { Model } from "../model";
 import { collectEntryPointGates } from "../gate_classification";
@@ -187,9 +190,13 @@ export class ServeVerdicts {
    verdicts(views?: ReadonlyMap<string, ViewServeVerdict[]>): ServeVerdict[] {
       const plan = this.host.plan.buildPlan;
       if (!plan) return [];
+      const start = performance.now();
       try {
-         return this.compute(views);
+         const computed = this.compute(views);
+         recordServeVerdictsDuration(performance.now() - start, "computed");
+         return computed;
       } catch (error) {
+         recordServeVerdictsDuration(performance.now() - start, "failed");
          const fields = {
             packageName: this.host.packageName(),
             code: errorCodeOf(error),

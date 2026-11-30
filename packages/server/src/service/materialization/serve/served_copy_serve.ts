@@ -215,6 +215,7 @@ import {
 } from "./same_catalog_reads";
 import { sameCatalogScope } from "../../same_catalog_destination";
 import type { ScopeLane } from "./scope_facts";
+import { compileStarted } from "./compile_timing";
 
 export type { ServedCopyProblem } from "./served_copy_types";
 
@@ -2748,6 +2749,7 @@ export class ServedCopyServe {
       const modelPath = this.host.modelPath();
       const compiler = packageFiles(packagePath, modelPath, config);
       return async (files) => {
+         const offThread = compileStarted("served");
          const elsewhere = await this.host.compileElsewhere?.({
             packagePath,
             modelPath,
@@ -2755,17 +2757,27 @@ export class ServedCopyServe {
             files: keyedOverlay(files),
             virtualMap,
          });
-         if (elsewhere) return elsewhere;
-         const { runtime, materializer } = await compiler.loadModel(files, {
-            virtualMap,
-         });
-         const model = await materializer.getModel();
-         return {
-            materializer,
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            def: modelDefOf(model as any),
-            runtime: runtime as unknown as GraftRuntime,
-         };
+         if (elsewhere) {
+            offThread("worker", "compiled");
+            return elsewhere;
+         }
+         const inline = compileStarted("served");
+         try {
+            const { runtime, materializer } = await compiler.loadModel(files, {
+               virtualMap,
+            });
+            const model = await materializer.getModel();
+            inline("inline", "compiled");
+            return {
+               materializer,
+               // eslint-disable-next-line @typescript-eslint/no-explicit-any
+               def: modelDefOf(model as any),
+               runtime: runtime as unknown as GraftRuntime,
+            };
+         } catch (err) {
+            inline("inline", "failed");
+            throw err;
+         }
       };
    }
 

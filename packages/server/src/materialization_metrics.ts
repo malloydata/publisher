@@ -31,6 +31,15 @@ import type {
    ServedCopyProblemReason,
 } from "./service/materialization/domain/source_decline";
 import { INCOMPATIBLE_CODES } from "./service/materialization/domain/column_contract";
+import {
+   OMITTED_SOURCE_REASONS,
+   type OmittedSourceReason,
+} from "./service/materialization/domain/omitted_sources";
+import {
+   PLAN_FINDING_CODES,
+   type PlanFindingCode,
+} from "./service/materialization/domain/plan_diagnostic";
+import { LEGS, type Leg } from "./service/materialization/domain/vocabulary";
 
 /**
  * Every label below is a closed union whose values are listed in a const array
@@ -1062,6 +1071,237 @@ export function recordUpstreamReadUnchecked(build: "chained" | "rollup"): void {
  */
 export function recordNotRerooted(tier: BuildTier): void {
    notRerootedCounter().add(1, { tier });
+}
+
+/**
+ * What refreshed a package's serve bindings
+ * (`publisher_materialization_rebind_total{trigger}`): `store`, the
+ * package's loaded copies rebound from the run store (after a run commits, a
+ * table is dropped or a run deleted); `lapse`, a
+ * bound table's freshness window lapsing; `capability`, a string capability
+ * read that re-derived the plan; `catalog`, the bound tables read again after
+ * a stored read failed; `retry`, a retry of the tables a bind left unread.
+ */
+export const REBIND_TRIGGERS = [
+   "store",
+   "lapse",
+   "capability",
+   "catalog",
+   "retry",
+] as const;
+export type RebindTrigger = (typeof REBIND_TRIGGERS)[number];
+
+/**
+ * Who read a bound table's columns
+ * (`publisher_materialization_table_read_total{trigger}`): a `bind` (and
+ * the rebind from the catalog), a standalone `run` holding the tables it
+ * would carry, or a `retry` of the tables a bind left unread.
+ */
+export const TABLE_READ_TRIGGERS = ["bind", "run", "retry"] as const;
+export type TableReadTrigger = (typeof TABLE_READ_TRIGGERS)[number];
+/** What a table read found: its columns, nothing (`unread`), or no answer in time. */
+export const TABLE_READ_OUTCOMES = ["read", "unread", "timed_out"] as const;
+
+/**
+ * A retry of the bound tables a bind left unread
+ * (`publisher_materialization_read_retry_total{outcome}`): `scheduled` each
+ * time one is armed, `recovered` when a retry leaves nothing unread,
+ * `exhausted` when the last try still left some.
+ */
+export const READ_RETRY_OUTCOMES = [
+   "scheduled",
+   "recovered",
+   "exhausted",
+] as const;
+
+/** Where a served copy or variant compiled: a load worker, or this thread. */
+export const COMPILE_PLACES = ["worker", "inline"] as const;
+export type CompilePlace = (typeof COMPILE_PLACES)[number];
+
+/**
+ * Why a query's pin left a built table out
+ * (`publisher_materialization_pin_excluded_total{reason}`): `stale`, past its
+ * freshness window, with no fallback that serves it.
+ */
+export const PIN_EXCLUSION_REASONS = ["stale"] as const;
+
+/**
+ * A simulation's warehouse read (`publisher_materialization_simulation_reads_total`):
+ * `read`, it answered; `failed`, it threw; `timed_out`, it ran past its
+ * time; `budget_spent`, it never started, the simulation's budget spent.
+ */
+export const SIMULATION_READ_OUTCOMES = [
+   "read",
+   "failed",
+   "timed_out",
+   "budget_spent",
+] as const;
+export type SimulationReadOutcome = (typeof SIMULATION_READ_OUTCOMES)[number];
+
+const rebindCounter = lazyCounter(
+   "publisher_materialization_rebind_total",
+   "Refreshes of a package's serve bindings outside a load. Labels: trigger " +
+      "('store'|'lapse'|'capability'|'catalog'|'retry'), outcome " +
+      "('success'|'failure'). A failure leaves the bindings as they were: " +
+      "the stored tables a refresh would have served answer live, or stale " +
+      "ones keep serving, until the next bind.",
+);
+const tableReadCounter = lazyCounter(
+   "publisher_materialization_table_read_total",
+   "Bound tables whose columns a bind, a standalone run or a retry read, " +
+      "one per table per read. Labels: trigger ('bind'|'run'|'retry'), tier " +
+      "('database'|'storage'), outcome ('read'|'unread'|'timed_out'). An " +
+      "unread table answers live until a read of it succeeds; " +
+      "incompatible_detected_total counts the tables that read and moved.",
+);
+const readRetryCounter = lazyCounter(
+   "publisher_materialization_read_retry_total",
+   "Retries of the bound tables a bind left unread, with backoff, up to ten " +
+      "tries. Labels: tier ('database'|'storage'), outcome ('scheduled'|" +
+      "'recovered'|'exhausted'). 'exhausted' means the tables still unread " +
+      "answer live until the next bind; a WARN log names the package.",
+);
+const planOmittedCounter = lazyCounter(
+   "publisher_materialization_plan_omitted_total",
+   "Sources (or files) an adopted build plan left out because planning them " +
+      "failed, once per entry per adopted plan (a load, a re-derivation, a " +
+      "run's own plan). Label: reason (BuildPlan.omittedSources[].reason: " +
+      "'unkeyable'|'eligibility_check_failed'|'projection_failed'|" +
+      "'rollup_companion_failed'|'rollup_companion_blanking_failed'|" +
+      "'materialize_companion_failed'|'persisted_view_companion_failed'|" +
+      "'persist_companion_failed', else 'other').",
+);
+const planFindingsCounter = lazyCounter(
+   "publisher_materialization_plan_findings_total",
+   "What a build plan's derivation found and could not say in the plan " +
+      "(a degraded read, a source dropped with no other record, a companion " +
+      "that did not compile), once per finding per derivation, beside the " +
+      "log line that names the package. Label: code (PLAN_FINDING_CODES, " +
+      "docs/configuration.md lists them).",
+);
+const serveVerdictsDuration = lazyHistogram(
+   "publisher_materialization_serve_verdicts_duration_ms",
+   "Wall-clock time to compute a package's serve verdicts (a package read, " +
+      "a status poll, a preview). Label: outcome ('computed'|'failed').",
+);
+const servedCopyCompileDuration = lazyHistogram(
+   "publisher_served_copy_compile_duration_ms",
+   "Wall-clock time to compile one pass of a model's served copy, or one " +
+      "variant of a persisted view, persisted query or rollup. Labels: leg " +
+      "('served'|'view'|'query'|'rollup'), where ('worker': a package-load " +
+      "worker, off the event loop; 'inline': this thread), outcome " +
+      "('compiled'|'failed').",
+   { buckets: [10, 50, 100, 250, 500, 1_000, 2_500, 5_000, 15_000, 60_000] },
+);
+const pinExcludedCounter = lazyCounter(
+   "publisher_materialization_pin_excluded_total",
+   "Built tables a query looked up and its pin left out, once per table per " +
+      "query. Label: reason ('stale': past its freshness window, with no " +
+      "fallback that serves it). The query is answered live.",
+);
+const simulationReadsCounter = lazyCounter(
+   "publisher_materialization_simulation_reads_total",
+   "Warehouse reads a simulated materialization made to predict its tables. " +
+      "Label: outcome ('read'|'failed'|'timed_out'|'budget_spent': it never " +
+      "started, the simulation's budget spent). A read that did not answer " +
+      "leaves what it would have predicted unknown.",
+   undefined,
+   { suppressible: false },
+);
+
+/** Record one refresh of a package's serve bindings outside a load. */
+export function recordRebind(
+   trigger: RebindTrigger,
+   outcome: "success" | "failure",
+): void {
+   rebindCounter().add(1, { trigger, outcome });
+}
+
+/** Record each table a read of bound tables answered, by what it found. */
+export function recordTableReads(
+   trigger: TableReadTrigger,
+   tier: BuildTier,
+   observed: Iterable<{ unread?: string } | object>,
+): void {
+   for (const o of observed) {
+      const unread = (o as { unread?: string }).unread;
+      tableReadCounter().add(1, {
+         trigger,
+         tier,
+         outcome:
+            unread === undefined
+               ? "read"
+               : unread === "timed_out"
+                 ? "timed_out"
+                 : "unread",
+      });
+   }
+}
+
+/** Record one step of a retry of the tables a bind left unread. */
+export function recordReadRetry(
+   tier: BuildTier,
+   outcome: (typeof READ_RETRY_OUTCOMES)[number],
+): void {
+   readRetryCounter().add(1, { tier, outcome });
+}
+
+/** Record each source or file an adopted plan left out, by its reason. */
+export function recordPlanOmissions(
+   omissions: ReadonlyArray<{ reason: string }>,
+): void {
+   for (const { reason } of omissions) {
+      planOmittedCounter().add(1, {
+         reason: closedLabel<OmittedSourceReason>(
+            OMITTED_SOURCE_REASONS,
+            reason,
+         ),
+      });
+   }
+}
+
+/** Record one finding of a build plan's derivation. */
+export function recordPlanFinding(code: PlanFindingCode): void {
+   planFindingsCounter().add(1, {
+      code: closedLabel(PLAN_FINDING_CODES, code),
+   });
+}
+
+/** Record how long a package's serve verdicts took to compute. */
+export function recordServeVerdictsDuration(
+   durationMs: number,
+   outcome: "computed" | "failed",
+): void {
+   serveVerdictsDuration().record(durationMs, { outcome });
+}
+
+/** Record one served-copy pass's or variant's compile. */
+export function recordServedCopyCompile(
+   leg: Leg,
+   where: CompilePlace,
+   outcome: "compiled" | "failed",
+   durationMs: number,
+): void {
+   servedCopyCompileDuration().record(durationMs, {
+      leg: closedLabel(LEGS, leg),
+      where,
+      outcome,
+   });
+}
+
+/** Record one built table a query's pin left out. */
+export function recordPinExcluded(
+   reason: (typeof PIN_EXCLUSION_REASONS)[number],
+): void {
+   pinExcludedCounter().add(1, { reason });
+}
+
+/** Record a simulation's warehouse reads, `count` of one outcome. */
+export function recordSimulationReads(
+   outcome: SimulationReadOutcome,
+   count: number,
+): void {
+   if (count > 0) simulationReadsCounter().add(count, { outcome });
 }
 
 /** Visible for tests. Drops cached instruments so a fresh MeterProvider can capture emissions. */

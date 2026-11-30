@@ -26,7 +26,10 @@ import {
    ReadAdmission,
    reportQueryWalk,
 } from "./materialization/serve/read_admission";
-import { recordQueryWalk } from "../materialization_metrics";
+import {
+   recordQueryWalk,
+   recordServedCopyCompile,
+} from "../materialization_metrics";
 import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
 import { SourceMap, sourceChain } from "./materialization/text/source_map";
@@ -59,6 +62,7 @@ import {
    type LegContext,
    type LegKind,
    LIVE_ANSWER,
+   observeCompiles,
    type QueryFacts,
 } from "./materialization/serve/leg";
 import { originOfTable } from "./materialization/domain/table_plans";
@@ -206,6 +210,19 @@ export function variantsOf(
 // What read admission reports, counted and logged here, outside its layer.
 observeAdmission({
    queryWalk: recordQueryWalk,
+});
+// How long the legs' compiles take, timed and counted here likewise.
+observeCompiles({
+   started: (leg) => {
+      const start = performance.now();
+      return (where, outcome) =>
+         recordServedCopyCompile(
+            leg,
+            where,
+            outcome,
+            performance.now() - start,
+         );
+   },
 });
 
 /** The answer the router's decision describes, before anything runs. */
