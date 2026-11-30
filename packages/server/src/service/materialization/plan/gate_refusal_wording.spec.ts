@@ -71,6 +71,25 @@ source: inherits is gated_stations extend {
   #(rollup) grain=["category"]
   measure: n is count()
 }
+
+source: locked_viewed is locked_stations extend {
+  #@ persist
+  view: top is { group_by: category; aggregate: n is count(); limit: 1 }
+}
+
+#(authorize) $ROLE = 'analyst'
+source: lock_joins_lock is ${ROWS} extend {
+  primary_key: id
+  join_one: l is locked_stations with id
+  #(rollup) grain=["category"]
+  measure: m is count()
+}
+
+#(authorize) $ROLE = 'analyst'
+source: both_gated is gated_stations extend {}
+
+#@ persist
+query: by_both is both_gated -> { group_by: category }
 `;
 
 /** The gate each refusal reason names. */
@@ -113,20 +132,31 @@ describe("a gate refusal's words name the gate kind its reason carries", () => {
       fs.rmSync(tempDir, { recursive: true, force: true });
    });
 
-   /** Each gate refusal's warning, by subject. */
+   /** Every gate refusal's warning, by subject, none overwritten. */
+   function allGateWarnings(): Map<
+      string,
+      { reason: string; message: string }[]
+   > {
+      const out = new Map<string, { reason: string; message: string }[]>();
+      for (const w of pkg.getPackageMetadata().warnings ?? []) {
+         if (w.reason !== "access_filter" && w.reason !== "authorize") continue;
+         const subject = w.subject ?? "";
+         out.set(subject, [
+            ...(out.get(subject) ?? []),
+            { reason: w.reason, message: w.message ?? "" },
+         ]);
+      }
+      return out;
+   }
+
+   /** The one gate refusal's warning for each subject. */
    function gateWarnings(): Map<string, { reason: string; message: string }> {
-      return new Map(
-         (pkg.getPackageMetadata().warnings ?? []).flatMap((w) =>
-            w.reason === "access_filter" || w.reason === "authorize"
-               ? [
-                    [
-                       w.subject ?? "",
-                       { reason: w.reason, message: w.message ?? "" },
-                    ] as const,
-                 ]
-               : [],
-         ),
-      );
+      const out = new Map<string, { reason: string; message: string }>();
+      for (const [subject, ws] of allGateWarnings()) {
+         expect({ subject, count: ws.length }).toEqual({ subject, count: 1 });
+         out.set(subject, ws[0]);
+      }
+      return out;
    }
 
    it("words a persisted source joining an #(access_filter)-gated source as protected by an #(access_filter) gate", () => {
@@ -157,17 +187,48 @@ describe("a gate refusal's words name the gate kind its reason carries", () => {
       );
    });
 
-   it("never names the other kind, on any mechanism", () => {
-      const warnings = gateWarnings();
+   it("words a persisted view over an #(authorize) lock as an #(authorize) gate", () => {
+      const w = gateWarnings().get("locked_viewed -> top");
+      expect(w?.reason).toBe("authorize");
+      expect(w?.message).toContain(
+         "its source carries an #(authorize) gate, which a view with limit: cannot keep",
+      );
+   });
+
+   it("words a rollup over a source joining an #(authorize) lock as an #(authorize) gate", () => {
+      const [w] = [...allGateWarnings()]
+         .filter(([subject]) => subject.includes("lock_joins_lock"))
+         .flatMap(([, ws]) => ws);
+      expect(w?.reason).toBe("authorize");
+      expect(w?.message).toContain(
+         "a source it joins has an `#(authorize)` gate, which a rollup cannot re-apply to its rows",
+      );
+   });
+
+   it("names both kinds where a source carries both", () => {
+      const w = gateWarnings().get("by_both");
+      expect(w?.reason).toBe("access_filter");
+      expect(w?.message).toContain(
+         "it reaches an #(access_filter) and an #(authorize) gate",
+      );
+   });
+
+   it("never names a kind the source does not carry, on any mechanism", () => {
+      const warnings = allGateWarnings();
       // Every mechanism above refuses for a gate.
-      expect(warnings.size).toBeGreaterThanOrEqual(5);
-      for (const [subject, w] of warnings) {
-         const other =
-            KIND[w.reason === "access_filter" ? "authorize" : "access_filter"];
-         expect({ subject, names: w.message.includes(other) }).toEqual({
-            subject,
-            names: false,
-         });
+      expect(warnings.size).toBeGreaterThanOrEqual(8);
+      for (const [subject, ws] of warnings) {
+         if (subject === "by_both") continue;
+         for (const w of ws) {
+            const other =
+               KIND[
+                  w.reason === "access_filter" ? "authorize" : "access_filter"
+               ];
+            expect({ subject, names: w.message.includes(other) }).toEqual({
+               subject,
+               names: false,
+            });
+         }
       }
    });
 });

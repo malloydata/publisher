@@ -1343,7 +1343,7 @@ function declarationRefusal(
       return unservable(
          gate.reason.joined,
          decl,
-         "a source it joins has a row-level gate, which a rollup cannot re-apply to its rows",
+         `a source it joins has ${gate.joinedKinds ? `an ${gate.joinedKinds}` : "a"} gate, which a rollup cannot re-apply to its rows`,
       );
    }
    // Access filters: a gate's fields must be in the grain for its rows to be
@@ -1903,6 +1903,8 @@ function gateFieldNames(
    reason: { base: GateRefusalReason; joined: GateRefusalReason };
    /** Every kind of the base's own gates, quoted, as a message names them ({@link gateKindsName}). */
    baseKinds?: string;
+   /** Every kind of its joined sources' gates, quoted, likewise. */
+   joinedKinds?: string;
 } {
    const dimensions = new Set<string>();
    const unkeepable = new Set<string>();
@@ -1988,6 +1990,7 @@ function gateFieldNames(
          entries.map((e) => e.route),
          true,
       ),
+      joinedKinds: gateKindsName(joinedRoutes, true),
       lockOnly: locksReadNoRowField(entries, dimensions, unkeepable),
       own:
          entries.length > 0 &&
