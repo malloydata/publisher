@@ -129,7 +129,13 @@ function plain(row: Record<string, unknown>): Record<string, unknown> {
    );
 }
 
-/** Set the clock to `ms` past `isoInstant`, and keep it there. */
+/**
+ * Set the clock to `ms` past `isoInstant`, and keep it there. `setSystemTime`
+ * freezes this thread's clock (it does not advance until restored) and does
+ * not reach worker threads, so a loop waiting on a `Date.now()` deadline in
+ * this thread never times out while it is set: such a wait must bound
+ * itself otherwise, as each test's own timeout bounds `build` here.
+ */
 function passTo(isoInstant: string, ms: number): void {
    setSystemTime(new Date(Date.parse(isoInstant) + ms));
 }
