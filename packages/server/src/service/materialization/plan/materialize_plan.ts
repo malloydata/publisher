@@ -690,7 +690,7 @@ function inlinedPathOf(
          invalid: true,
       };
    }
-   const first = inlineRefusal(names[0], joins, connection);
+   const first = inlineRefusal(names[0], joins, map, connection);
    if (first) return { reason: first };
    const path = [joins.find((j) => j.name === names[0]) as SourceJoin];
    if (names.length === 1) return { path };
@@ -761,6 +761,12 @@ function inlinedPathOf(
                "copy can read it from the pair table",
          };
       }
+      const bound = boundArgumentsRefusal(
+         `inline= names ${quoted}, whose ${quotedName(names[k])}`,
+         next,
+         map,
+      );
+      if (bound) return { reason: bound };
       path.push(next);
    }
    return { path };
@@ -774,13 +780,15 @@ function quotedName(name: string): string {
 /**
  * Why `inline=` cannot inline the join named `name` on a source, or undefined
  * when it can: a join_one or join_many on the source's own connection, its
- * condition reading no other join, joining a declared source; a join_one keyed
- * by one equality on a column of it (what the uniqueness check groups by).
- * What a join_many needs beyond this is {@link pairRefusal}'s.
+ * condition reading no other join, joining a declared source with the
+ * arguments its declaration reads ({@link boundArgumentsRefusal}); a join_one
+ * keyed by one equality on a column of it (what the uniqueness check groups
+ * by). What a join_many needs beyond this is {@link pairRefusal}'s.
  */
 function inlineRefusal(
    name: string,
    joins: readonly SourceJoin[],
+   map: SourceMap,
    connection: unknown,
 ): string | undefined {
    const join = joins.find((j) => j.name === name);
@@ -830,7 +838,63 @@ function inlineRefusal(
             : "declare it as a source so the served copy can read it from the pair table")
       );
    }
-   return undefined;
+   return boundArgumentsRefusal(`inline= names \`${name}\`, which`, join, map);
+}
+
+/**
+ * Why a join invoking its source with arguments cannot be inlined, or
+ * undefined when it invokes it with none, or with the ones its declaration
+ * reads anyway (a parameter's default). A build checks the joined source's
+ * keys (an inlined join_one's uniqueness, a pair table's keys) over the
+ * source as declared, imported by its name, so at its defaults: with other
+ * arguments the check reads other rows than the join, and can pass while
+ * the join matches a parent twice. Fail closed: an argument whose default
+ * cannot be read counts as other. `subject` opens the reason (`inline= names
+ * \`j\`, which`).
+ */
+function boundArgumentsRefusal(
+   subject: string,
+   join: SourceJoin,
+   map: SourceMap,
+): string | undefined {
+   const declared = join.sourceID
+      ? (map.node(join.sourceID)?.def as
+           | { parameters?: Record<string, { value?: unknown }> }
+           | undefined)
+      : undefined;
+   const bound = Object.entries(join.arguments)
+      .filter(([param, argument]) => {
+         const fallback = declared?.parameters?.[param]?.value;
+         const value = (argument as { value?: unknown } | undefined)?.value;
+         return (
+            fallback === undefined ||
+            value === undefined ||
+            irText(value) !== irText(fallback)
+         );
+      })
+      .map(([param]) => param);
+   if (bound.length === 0) return undefined;
+   const source = quotedName(
+      splitSourceID(join.sourceID ?? "")?.name ?? join.name,
+   );
+   const params = bound.map(quotedName).join(", ");
+   const call = `${source.slice(1, -1)}(${bound.map((p) => `${p} is …`).join(", ")})`;
+   return (
+      `${subject} joins ${source} with arguments (${params}), and the build ` +
+      `checks the uniqueness of its key on ${source} as declared, at its ` +
+      "default arguments, so the check could pass while the rows the join " +
+      "reads repeat a key; the join answers live. Remove the arguments, or " +
+      "join a query source over the invocation " +
+      `(\`source: ${source.slice(1, -1)}_bound is ${call} -> { select: * }\`) ` +
+      "to inline it"
+   );
+}
+
+/** An IR node as text, its source locations left out: equal when the nodes are. */
+function irText(node: unknown): string {
+   return JSON.stringify(node, (key, value) =>
+      key === "at" || key === "location" ? undefined : value,
+   );
 }
 
 /**

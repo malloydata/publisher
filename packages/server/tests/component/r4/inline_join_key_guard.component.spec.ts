@@ -1,0 +1,124 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Two wrong answers an inlined join_one gave, end to end on DuckDB. Its
+ * build's uniqueness check groups the joined source's key column, read by
+ * the joined source's declaration, and passed while the join's live rows
+ * matched a parent twice, so the table stored that parent twice:
+ *
+ *  - a join to a parameterized source invoked with arguments
+ *    (`adsp(p is 6)`): the check read the declaration at its default
+ *    arguments, whose rows are unique;
+ *  - a key compared across types (a bigint key against a double): the
+ *    check told two bigints apart that the join, comparing as doubles,
+ *    matches to one parent.
+ *
+ * Each source is now refused (`inline_unsupported`) and answers live. The
+ * remedies the refusals name build, and their check reads what the join
+ * reads.
+ */
+
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import {
+   buildScenario,
+   disposeScenarios,
+   rowDifference,
+   type R4Fixture,
+} from "./harness";
+
+const seedSql = [
+   `CREATE TABLE orders AS SELECT * FROM (VALUES
+      (1, 9007199254740992::DOUBLE), (2, 7::DOUBLE)
+    ) AS t(id, k)`,
+   `CREATE TABLE spend AS SELECT * FROM (VALUES
+      (1, 'a', 5), (1, 'a', 6), (1, 'a', 6)
+    ) AS t(id, c, cost)`,
+   `CREATE TABLE keyed AS SELECT * FROM (VALUES
+      (9007199254740992::BIGINT, 'first'), (9007199254740993::BIGINT, 'second')
+    ) AS t(k, label)`,
+];
+
+const JOINED = `##! experimental.parameters
+source: adsp(p::number is 5) is duckdb.table('spend') extend { where: cost = p }
+source: adsp6 is adsp(p is 6) -> { select: * }
+source: keyed is duckdb.table('keyed') extend { primary_key: k }
+
+// Built in every scenario, so the companion compiles when orders is refused.
+#(materialize) storage="lake"
+source: keyed_copy is keyed
+`;
+
+/** A scenario of `orders` inlining `j`, joined as `join` declares. */
+function scenario(join: string) {
+   let fixture: R4Fixture;
+   beforeAll(async () => {
+      fixture = await buildScenario({
+         files: {
+            "m.malloy": `${JOINED}
+#(materialize) storage="lake" inline=["j"]
+source: orders is duckdb.table('orders') extend {
+  primary_key: id
+  ${join}
+  measure: order_rows is count()
+}
+`,
+         },
+         seedSql,
+         materialize: true,
+         checkKeys: true,
+      });
+   });
+   afterAll(async () => {
+      await disposeScenarios();
+   });
+   return () => fixture;
+}
+
+describe("R4: inline= over a join invoked with arguments is refused, and answers live", () => {
+   const fixture = scenario("join_one: j is adsp(p is 6) on j.id = id");
+
+   it("is refused, naming the arguments", () => {
+      expect(
+         fixture().materializeRefusals.map((r) => [r.sourceName, r.reason]),
+      ).toEqual([["orders", "inline_unsupported"]]);
+      expect(fixture().materializeRefusals[0].message).toMatch(
+         /joins `adsp` with arguments \(`p`\)/,
+      );
+   });
+
+   it("answers live, one row per order (a table storing order 1 twice, once per row of spend at p = 6, counted it twice)", async () => {
+      const malloy =
+         "run: orders -> { group_by: id; aggregate: order_rows; order_by: id }";
+      const run = await fixture().run({
+         name: malloy,
+         malloy,
+         expectLive: true,
+      });
+      expect(rowDifference(run.live, run.served)).toBeUndefined();
+      expect(run.live).toEqual([
+         { id: 1, order_rows: 1 },
+         { id: 2, order_rows: 1 },
+      ]);
+   });
+});
+
+describe("R4: inline= over a query source over the invocation checks its arguments", () => {
+   const fixture = scenario("join_one: j is adsp6 on j.id = id");
+
+   it("plans it, and its check fails on the rows p = 6 keeps", () => {
+      expect(fixture().materializeRefusals).toEqual([]);
+      expect(Object.keys(fixture().checkFailures)).toEqual(["orders"]);
+   });
+
+   it("answers live, equal to live", async () => {
+      const malloy =
+         "run: orders -> { group_by: id, j.c; aggregate: order_rows; order_by: id }";
+      const run = await fixture().run({
+         name: malloy,
+         malloy,
+         expectLive: true,
+      });
+      expect(rowDifference(run.live, run.served)).toBeUndefined();
+   });
+});

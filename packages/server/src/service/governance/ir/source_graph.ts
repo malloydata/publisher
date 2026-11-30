@@ -733,6 +733,13 @@ export interface SourceJoin {
    /** The joined source's primary key, when it has one. */
    primaryKey: string | undefined;
    /**
+    * The arguments the join invokes its source with, by parameter name, as
+    * the compiler records them (`join_one: j is s(p is 6)` gives `p`): every
+    * parameter of a parameterized source, its default included when the
+    * join writes none. Empty for a source with no parameters.
+    */
+   arguments: Readonly<Record<string, unknown>>;
+   /**
     * The joined side's column the join is keyed on, when its condition is one
     * equality between a field of the joined source and an expression of the
     * joining one (`with` and the plain `on j.k = fk` both compile to it);
@@ -777,6 +784,7 @@ interface IrField {
    connection?: unknown;
    sourceID?: unknown;
    primaryKey?: unknown;
+   arguments?: unknown;
    onExpression?: unknown;
    fields?: unknown;
    refSummary?: { fieldUsage?: { path?: unknown }[] };
@@ -938,6 +946,10 @@ export function sourceJoins(def: unknown): SourceJoin[] {
          sourceID: typeof f.sourceID === "string" ? f.sourceID : undefined,
          primaryKey:
             typeof f.primaryKey === "string" ? f.primaryKey : undefined,
+         arguments:
+            f.arguments && typeof f.arguments === "object"
+               ? (f.arguments as Record<string, unknown>)
+               : {},
          keyColumn: joinKeyColumn(name, f.onExpression),
          baseKey: joinBaseKey(name, f.onExpression),
          condition: reader.conditionOf(name),

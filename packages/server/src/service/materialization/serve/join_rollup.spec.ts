@@ -22,6 +22,7 @@ function join(over: Partial<SourceJoin> = {}): SourceJoin {
       connection: "duckdb",
       sourceID: CHILD,
       primaryKey: "seg_id",
+      arguments: {},
       keyColumn: "flight_id",
       baseKey: "id",
       condition: { joins: new Set(["segments"]), nested: false },
