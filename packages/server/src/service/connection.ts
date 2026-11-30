@@ -1897,7 +1897,10 @@ export function buildEnvironmentMalloyConfig(
          } else {
             try {
                await prepare(connection);
-               await prepareDuckDBSession(connection, name, metadata);
+               // An evicted wrapper is closing, so its session setup would only fail on it and hide why it was evicted.
+               if (!evictedDuckDBs.has(connection)) {
+                  await prepareDuckDBSession(connection, name, metadata);
+               }
                // A death inside a step that swallowed it (a failed check says nothing).
                if (invalidatedInstanceOf(connection)) {
                   evictDuckDB(connection, name, "invalidated");

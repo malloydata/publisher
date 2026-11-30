@@ -56,13 +56,15 @@ export interface FakeInstance {
  * `beforeSecret` runs before each `CREATE SECRET`, numbered from 1, so a
  * spec can hold one until something else has happened. `beforeRead` runs
  * before any other statement (a caller's read), and may throw as the
- * statement would.
+ * statement would. `beforeCatalogCheck` runs before each check of whether the
+ * catalog is attached, numbered from 1, with the instance's state, which it may
+ * change (to lose the catalog).
  */
 export function stubDuckLake(hooks: {
    beforeSecret?: (n: number) => Promise<void>;
    onAttach?: (n: number) => void;
    onLock?: () => void;
-   beforeCatalogCheck?: (n: number) => Promise<void>;
+   beforeCatalogCheck?: (n: number, state: FakeInstance) => Promise<void>;
    beforeRead?: (sql: string) => Promise<void>;
 }): { stateOf: (c: DuckDBConnection) => FakeInstance } {
    const states = new WeakMap<object, FakeInstance>();
@@ -104,6 +106,10 @@ export function stubDuckLake(hooks: {
    ) {
       // As a real statement does, wait for the instance to open.
       await (this as unknown as { connecting?: Promise<void> }).connecting;
+      // As db-duckdb's `setup()` refuses any statement on a closed connection.
+      if ((this as unknown as { closed?: boolean }).closed) {
+         throw new Error(`DuckDB connection "${this.name}" is closed`);
+      }
       const state = stateOf(this);
       const q = sql.trim();
       const attach = /^ATTACH OR REPLACE 'ducklake:[^']*' AS "([^"]+)"/.exec(q);
@@ -143,7 +149,7 @@ export function stubDuckLake(hooks: {
             q,
          );
       if (alias) {
-         await hooks.beforeCatalogCheck?.(++catalogCheckCount);
+         await hooks.beforeCatalogCheck?.(++catalogCheckCount, state);
          if ((this as unknown as { closed?: boolean }).closed) {
             throw new Error(`DuckDB connection "${this.name}" is closed`);
          }

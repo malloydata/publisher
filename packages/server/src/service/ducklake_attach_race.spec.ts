@@ -414,6 +414,44 @@ describe("concurrent first lookups of a DuckLake destination", () => {
       }
    });
 
+   it("answers DuckLakeCatalogUnavailableError when the catalog is lost again on the instance a lookup was sent to", async () => {
+      const detected = signal();
+      const { stateOf } = stubDuckLake({
+         beforeCatalogCheck: async (n, state) => {
+            // The concurrent lookup's first check runs once the other has reopened, so it meets the closed connection.
+            if (n === 2) await within(detected.promise, 2000);
+            // Its second try meets the reopened instance with the catalog lost again.
+            if (n === 3) state.attached.delete("credible");
+         },
+      });
+      const env = buildEnvironmentMalloyConfig([DESTINATION], root, false, {
+         origin: "storage-destination",
+      });
+      try {
+         const first = (await env.malloyConfig.connections.lookupConnection(
+            "credible",
+         )) as DuckDBConnection;
+         stateOf(first).attached.delete("credible");
+         const detecting =
+            env.malloyConfig.connections.lookupConnection("credible");
+         const concurrent =
+            env.malloyConfig.connections.lookupConnection("credible");
+         void detecting.then(detected.fire, detected.fire);
+         const [healed, lost] = await Promise.allSettled([
+            detecting,
+            concurrent,
+         ]);
+
+         expect(healed.status).toBe("fulfilled");
+         expect(lost.status).toBe("rejected");
+         expect((lost as PromiseRejectedResult).reason).toBeInstanceOf(
+            DuckLakeCatalogUnavailableError,
+         );
+      } finally {
+         await env.releaseConnections().catch(() => {});
+      }
+   });
+
    it("confirms a catalog lost after its check was cached on a compile's schema read, and a compile then heals it", async () => {
       const { stateOf } = stubDuckLake({});
       const env = buildEnvironmentMalloyConfig([DESTINATION], root, false, {
