@@ -3558,7 +3558,7 @@ function contractSkip(): LegDecline {
  * aggregates the others), a computed dimension, or a measure declines
  * (`ROW_LEVEL_GATE`).
  */
-function joinGateDecline(
+export function joinGateDecline(
    gates: EnforcedGates,
    struct: unknown,
    plan: RollupVariantPlan,
