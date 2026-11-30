@@ -209,12 +209,12 @@ describe("an environment's DuckDB connection whose instance died", () => {
          await kill(first);
          await lookup(env);
 
-         const death = error.mock.calls.find(
+         const death = (error.mock.calls as unknown[][]).find(
             ([, fields]) =>
                (fields as { code?: string })?.code ===
                "duckdb_instance_invalidated",
          )?.[1] as { instance?: number; fatalType: string };
-         const eviction = info.mock.calls.find(([message]) =>
+         const eviction = (info.mock.calls as unknown[][]).find(([message]) =>
             String(message).startsWith("Replacing a DuckDB connection"),
          )?.[1] as { instance?: number };
          expect(death.fatalType).toBe("INTERNAL");
@@ -262,6 +262,34 @@ describe("an environment's DuckDB connection whose instance died", () => {
          expect(hardClosed.mock.calls.some(([c]) => c === fresh)).toBe(true);
       } finally {
          hardClosed.mockRestore();
+      }
+   });
+
+   it("is replaced once when it dies in its session-settings step, and the lookup succeeds on the second attempt", async () => {
+      const env = environment();
+      const dying: DuckDBConnection[] = [];
+      const setup = spyOn(
+         sessionSetup,
+         "applyExtensionSessionSettings",
+      ).mockImplementationOnce(async (connection) => {
+         const wrapper = connection as DuckDBConnection;
+         dying.push(wrapper);
+         await rawSQL(wrapper, "SELECT 1");
+         handleOf(wrapper).run = () =>
+            Promise.reject(new Error(INTERNAL_ERROR));
+         await rawSQL(wrapper, "SELECT 2");
+      });
+      try {
+         const fresh = await lookup(env);
+
+         expect(dying).toHaveLength(1);
+         expect(fresh).not.toBe(dying[0]);
+         expect(isInvalidatedDuckDBConnection(dying[0])).toBe(true);
+         expect((await fresh.runSQL("SELECT 1 AS one")).rows).toEqual([
+            { one: 1 },
+         ]);
+      } finally {
+         setup.mockRestore();
       }
    });
 

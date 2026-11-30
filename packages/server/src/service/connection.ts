@@ -1832,13 +1832,54 @@ export function buildEnvironmentMalloyConfig(
    }
 
    /**
+    * A DuckDB connection's first statements, once per wrapper: the extension
+    * pin, and for a networked instance the lock before any caller or model SQL
+    * reaches it (Malloy locks the sandboxed and local tiers itself,
+    * duckdb_lockdown.ts).
+    */
+   async function prepareDuckDBSession(
+      connection: DuckDBConnection,
+      name: string,
+      metadata: EnvironmentConnectionMetadata | undefined,
+   ): Promise<void> {
+      await applyExtensionSessionSettings(connection);
+      if (isLockedByOptions(connection)) return;
+      // A `duckdb` connection with attached databases still reads its
+      // environment's local files, relative ones included; a DuckLake catalog
+      // reads only its data path.
+      const localRoot =
+         metadata &&
+         !metadata.isDuckLake &&
+         metadata.attachedDatabases.length > 0
+            ? metadata.workingDirectory
+            : undefined;
+      const relative = localRoot
+         ? relativeReadEntries(localRoot)
+         : { directories: [], files: [] };
+      await lockDownDuckDBSession(connection, {
+         ...(metadata?.apiConnection.type === "motherduck"
+            ? { motherDuck: name }
+            : {}),
+         allow: localRoot ? [localRoot, ...relative.directories] : [],
+         // Its own database file, which checkpoints write.
+         paths: [
+            ...(metadata?.databasePath
+               ? [metadata.databasePath, `${metadata.databasePath}.wal`]
+               : []),
+            ...relative.files,
+         ],
+      });
+   }
+
+   /**
     * The DuckDB-backed connection for `name`, after `prepare` (its attach, and
-    * for DuckLake the catalog check). A lookup whose connection was evicted,
-    * by its own check or a concurrent lookup's (its prepare failing on the
-    * closed connection, or passing just before the close), or whose instance
-    * died, looks up once more, onto a fresh instance, rather than fail or
-    * return a closed connection. Concurrent lookups converge on one fresh
-    * wrapper through the cache.
+    * for DuckLake the catalog check) and its session setup. A lookup whose
+    * connection was evicted, by its own check or a concurrent lookup's (a step
+    * failing on the closed connection, or passing just before the close), or
+    * whose instance died, looks up once more, onto a fresh instance, rather
+    * than fail or return a closed connection. Concurrent lookups converge on
+    * one fresh wrapper through the cache. The package sandbox (package.ts)
+    * keeps its own loop: its wrapper lives in the package's closure, not here.
     */
    async function resolveDuckDB(
       name: string,
@@ -1856,12 +1897,13 @@ export function buildEnvironmentMalloyConfig(
          } else {
             try {
                await prepare(connection);
-               // A death inside prepare that it swallowed (a failed check says nothing).
+               await prepareDuckDBSession(connection, name, metadata);
+               // A death inside a step that swallowed it (a failed check says nothing).
                if (invalidatedInstanceOf(connection)) {
                   evictDuckDB(connection, name, "invalidated");
                }
             } catch (error) {
-               // A death inside prepare is answered as one before it.
+               // A death inside a step is answered as one before it.
                if (invalidatedInstanceOf(connection)) {
                   evictDuckDB(connection, name, "invalidated");
                }
@@ -1890,14 +1932,17 @@ export function buildEnvironmentMalloyConfig(
       }
    }
 
+   // Plain, motherduck and Azure-attached DuckDB: every entry Malloy builds
+   // with its `duckdb` factory.
+   const isMalloyDuckDB = (name: string | undefined): boolean =>
+      name !== undefined && assembled.pojo.connections[name]?.is === "duckdb";
+
    // Malloy answers a nameless lookup with the first connection; a DuckDB one
    // is looked up by name, so it gets the wrapper a named lookup gets.
    const [firstConnectionName] = Object.keys(assembled.pojo.connections);
-   const defaultDuckDBName =
-      firstConnectionName !== undefined &&
-      assembled.pojo.connections[firstConnectionName].is === "duckdb"
-         ? firstConnectionName
-         : undefined;
+   const defaultDuckDBName = isMalloyDuckDB(firstConnectionName)
+      ? firstConnectionName
+      : undefined;
 
    malloyConfig.wrapConnections(
       (base: LookupConnection<Connection>): LookupConnection<Connection> => {
@@ -2020,10 +2065,7 @@ export function buildEnvironmentMalloyConfig(
 
             // Plain, motherduck and Azure-attached DuckDB: every entry Malloy
             // would build with its `duckdb` factory.
-            if (
-               metadata &&
-               assembled.pojo.connections[name!]?.is === "duckdb"
-            ) {
+            if (metadata && isMalloyDuckDB(name)) {
                return resolveDuckDB(name!, metadata, (connection) =>
                   attachOnce(connection, metadata),
                );
@@ -2060,6 +2102,10 @@ export function buildEnvironmentMalloyConfig(
             if (metadata) {
                await attachOnce(connection, metadata);
             }
+            // The DuckDB branches above set theirs up inside their retry.
+            if (isDuckDBConnection(connection)) {
+               await prepareDuckDBSession(connection, name!, metadata);
+            }
             return connection;
          };
 
@@ -2087,48 +2133,10 @@ export function buildEnvironmentMalloyConfig(
                   }
                   throw error;
                }
-               // Every resolution branch exits here, so the extension pin and
-               // the fingerprint apply whichever branch produced the
-               // connection, including one that does not attach. (The
-               // per-package sandbox is pinned in package.ts.)
-               if (isDuckDBConnection(connection)) {
-                  await applyExtensionSessionSettings(connection);
-                  // A networked instance's setup is done: lock it before any
-                  // caller or model SQL reaches it. Malloy locks the sandboxed
-                  // and local tiers itself (duckdb_lockdown.ts).
-                  if (!isLockedByOptions(connection)) {
-                     // A `duckdb` connection with attached databases still
-                     // reads its environment's local files, relative ones
-                     // included; a DuckLake catalog reads only its data path.
-                     const localRoot =
-                        metadata &&
-                        !metadata.isDuckLake &&
-                        metadata.attachedDatabases.length > 0
-                           ? metadata.workingDirectory
-                           : undefined;
-                     const relative = localRoot
-                        ? relativeReadEntries(localRoot)
-                        : { directories: [], files: [] };
-                     await lockDownDuckDBSession(connection, {
-                        ...(metadata?.apiConnection.type === "motherduck"
-                           ? { motherDuck: name ?? "motherduck" }
-                           : {}),
-                        allow: localRoot
-                           ? [localRoot, ...relative.directories]
-                           : [],
-                        // Its own database file, which checkpoints write.
-                        paths: [
-                           ...(metadata?.databasePath
-                              ? [
-                                   metadata.databasePath,
-                                   `${metadata.databasePath}.wal`,
-                                ]
-                              : []),
-                           ...relative.files,
-                        ],
-                     });
-                  }
-               }
+               // Every resolution branch exits here, so the fingerprint applies
+               // whichever branch produced the connection, including one that
+               // does not attach. (The per-package sandbox is pinned in
+               // package.ts.)
                // Its configured type, and whether it is `managed`, which a
                // build's eligibility reads (a dialect does not tell DuckDB
                // from DuckLake, nor a managed catalog from another).
