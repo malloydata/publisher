@@ -26,7 +26,7 @@ import {
 } from "./persist_source_fields";
 import type { SourceBuild } from "../domain/compiled_build_plan";
 import { tableOwnerOf } from "./declaration";
-import { reachableSourceIDs } from "../text/source_map";
+import { targetUpstreams } from "./table_reads";
 import { sourceReads } from "../../governance/ir/source_reads";
 import {
    type UpstreamSchemaReadings,
@@ -49,7 +49,7 @@ function sourceBuildOf(
    for (const target of build.targets) {
       for (const source of target.sources) {
          order.push(source.sourceID);
-         dependsOn[source.sourceID] = upstreamsOf(source, target);
+         dependsOn[source.sourceID] = targetUpstreams(source, target);
       }
    }
    // Malloy reports an unbuildable source without the tables it reads.
@@ -59,40 +59,6 @@ function sourceBuildOf(
       dependsOn[source.sourceID] = [];
    }
    return { connectionName: build.connectionName, order, dependsOn };
-}
-
-/**
- * The upstream sources `source` reads, of those its target depends on. Malloy
- * groups same-SQL sources into one target and gives each target the union of
- * its sources' upstream targets, so a target's dependency holds every source
- * of the upstream target: a database twin and its `storage=` twin alike. Each
- * upstream target is narrowed to the sources `source`'s own definition reaches
- * ({@link reachableSourceIDs}); an upstream target none of whose sources it is
- * seen to reach keeps every source, so an edge is never lost to a walk that
- * could not read the definition.
- */
-function upstreamsOf(source: PersistSource, target: BuildTarget): string[] {
-   const reached = reachedBy(source);
-   return target.dependsOn.flatMap((upstream) => {
-      const ids = upstream.sources.map((s) => s.sourceID);
-      if (reached === undefined) return ids;
-      const read = ids.filter((id) => reached.has(id));
-      return read.length > 0 ? read : ids;
-   });
-}
-
-/** The sourceIDs `source`'s definition reaches, or undefined when unreadable. */
-export function reachedBy(source: PersistSource): Set<string> | undefined {
-   try {
-      const def = sourceDefOf(source as unknown as { _sourceDef: unknown });
-      if (def === undefined || def === null) return undefined;
-      return reachableSourceIDs(
-         [def],
-         plannedModelDefOf(source as { _model?: { _modelDef?: unknown } }),
-      );
-   } catch {
-      return undefined;
-   }
 }
 
 /**
@@ -332,154 +298,6 @@ export function renameBuildSourceIDs(
          ]),
       ),
    };
-}
-
-/**
- * `builds` with an edge from each downstream, a persisted view's or named
- * query's build source or a rollup (`kind` `view` or `rollup`), to every
- * planned table its definition reaches ({@link reachedBy}), and to each upstream
- * table its build reads over (`overStoredBase`). Their companions
- * are compiled over the author's files with the source-level `#@` lines
- * blanked, so Malloy's own targets name no upstream for them; the edges say
- * what their rows are computed from, which a run orders by
- * (`sourcesInDependencyOrder`) and a host walks for a rerun's upstream
- * closure. An upstream is a table of another kind: nothing reads a view's or
- * a rollup's table. A definition that cannot be read adds no edge.
- */
-export function withDownstreamEdges(
-   builds: readonly SourceBuild[],
-   tables: Readonly<
-      Record<
-         string,
-         | {
-              kind: string;
-              source: PersistSource;
-              overStoredBase?: { upstreamSourceIDs?: readonly string[] };
-           }
-         | undefined
-      >
-   >,
-): SourceBuild[] {
-   const upstreamIDs = new Set(
-      Object.entries(tables).flatMap(([id, table]) =>
-         table && table.kind !== "view" && table.kind !== "rollup" ? [id] : [],
-      ),
-   );
-   const edges = new Map<string, string[]>();
-   const edgesOf = (sourceID: string): string[] => {
-      let found = edges.get(sourceID);
-      if (found !== undefined) return found;
-      const table = tables[sourceID];
-      const reached =
-         table && (table.kind === "view" || table.kind === "rollup")
-            ? reachedBy(table.source)
-            : undefined;
-      // The upstreams its build reads over: an extension that only
-      // inherits `#@ persist` has no table, so its definition reaches no
-      // planned source for it, and the upstream is the one it is a chain over.
-      const over = table?.overStoredBase?.upstreamSourceIDs ?? [];
-      found = [...new Set([...(reached ?? []), ...over])]
-         .filter((id) => id !== sourceID && upstreamIDs.has(id))
-         .sort();
-      edges.set(sourceID, found);
-      return found;
-   };
-   return builds.map((build) => {
-      let changed = false;
-      const dependsOn: Record<string, string[]> = {};
-      for (const [sourceID, reads] of Object.entries(build.dependsOn)) {
-         const added = edgesOf(sourceID).filter((id) => !reads.includes(id));
-         if (added.length > 0) changed = true;
-         dependsOn[sourceID] = added.length > 0 ? [...reads, ...added] : reads;
-      }
-      return changed ? { ...build, dependsOn } : build;
-   });
-}
-
-/**
- * `builds` with an edge from each `#(materialize)` table to every planned
- * upstream table its build reads (`readsTable`, the build SQL rendered with
- * that upstream's table in its manifest). Malloy's targets miss one: a
- * `#(materialize)` source over a `#@ persist` source inherits its persist and
- * compiles to the same SQL, so Malloy files both into one target and keeps
- * only the dependencies they share, dropping a persisted source the
- * `#(materialize)` build alone reads through an inlined join. The candidates
- * are the planned tables its definition reaches ({@link reachedBy}); a
- * reference join, which only its read applies, and an inlined
- * `#(materialize)` source, whose warehouse SQL the build inlines, are reached
- * but not read, so they add no edge. A definition that cannot be read adds
- * none.
- *
- * Each candidate is probed with the table's existing edges' tables in the
- * manifest too, then each one found is probed again with the others found
- * beside them, as a real build's manifest holds them all: a persisted source
- * built over another (`pb` over `pc`) is read in its place, so the render
- * falls through to `pc`'s table only while `pb`'s is missing.
- *
- * Same-placement twins it reaches (one compiler key, one place) all keep
- * their edges: a run fills the key with whichever reached twin's entry it
- * files last (`manifestForCompiler`), so the build may read any of them,
- * and an edge to each only orders the run and bounds the table's freshness.
- */
-export function withMaterializeReadEdges<
-   T extends { kind: string; source: PersistSource; materialize?: unknown },
->(
-   builds: readonly SourceBuild[],
-   tables: Readonly<Record<string, T | undefined>>,
-   readsTable: (
-      table: T,
-      upstreamID: string,
-      reads: readonly string[],
-   ) => boolean,
-): SourceBuild[] {
-   const upstreamIDs = new Set(
-      Object.entries(tables).flatMap(([id, table]) =>
-         table && table.kind !== "view" && table.kind !== "rollup" ? [id] : [],
-      ),
-   );
-   // By sourceID and the edges it already has: a source listed in two
-   // builds with other edges is probed against each.
-   const edges = new Map<string, string[]>();
-   const edgesOf = (sourceID: string, reads: readonly string[]): string[] => {
-      const key = JSON.stringify([sourceID, reads]);
-      let found = edges.get(key);
-      if (found !== undefined) return found;
-      const table = tables[sourceID];
-      const first =
-         table?.materialize === undefined
-            ? []
-            : [...(reachedBy(table.source) ?? [])].filter(
-                 (id) =>
-                    id !== sourceID &&
-                    upstreamIDs.has(id) &&
-                    !reads.includes(id) &&
-                    readsTable(table, id, reads),
-              );
-      const read =
-         table === undefined || first.length < 2
-            ? first
-            : first.filter((id) =>
-                 readsTable(table, id, [
-                    ...reads,
-                    ...first.filter((other) => other !== id),
-                 ]),
-              );
-      found = [...read].sort();
-      edges.set(key, found);
-      return found;
-   };
-   return builds.map((build) => {
-      let changed = false;
-      const dependsOn: Record<string, string[]> = {};
-      for (const [sourceID, reads] of Object.entries(build.dependsOn)) {
-         const added = edgesOf(sourceID, reads).filter(
-            (id) => !reads.includes(id),
-         );
-         if (added.length > 0) changed = true;
-         dependsOn[sourceID] = added.length > 0 ? [...reads, ...added] : reads;
-      }
-      return changed ? { ...build, dependsOn } : build;
-   });
 }
 
 /** `build` without the sourceIDs `drop` names, wherever they appear. */
@@ -784,6 +602,48 @@ export function planAddresses(plan: {
       }
    }
    return addresses;
+}
+
+/**
+ * The content address of `source`, planned at `sourceID`, as its plan
+ * recorded it ({@link PlanAddresses}): the address a build, a key check or
+ * a manifest lookup keys the table by. A plan that recorded none (one a spec
+ * assembles), a table it could not address, a source that is not the table
+ * planned at `sourceID`, or a `target` other than that table's own is
+ * addressed here, as {@link computeSourceEntityId} addresses it over `target`
+ * (absent, the compile's own lookup), so a failure throws its own error.
+ */
+export function plannedAddressOf(
+   plan: {
+      tables: Readonly<
+         Record<
+            string,
+            { source: PersistSource; target?: BuildTarget } | undefined
+         >
+      >;
+      connectionDigests: Record<string, string>;
+      tableFolds?: TableFolds;
+      upstreamSchemas?: UpstreamSchemaReadings;
+      addresses?: PlanAddresses;
+   },
+   sourceID: string,
+   source: PersistSource,
+   target?: BuildTarget,
+): string {
+   const table = plan.tables[sourceID];
+   const planned =
+      table?.source === source &&
+      (target === undefined || target === table.target)
+         ? plan.addresses?.[sourceID]
+         : undefined;
+   if (typeof planned === "string") return planned;
+   return computeSourceEntityId(
+      source,
+      plan.connectionDigests,
+      target,
+      plan.tableFolds,
+      plan.upstreamSchemas,
+   );
 }
 
 /**

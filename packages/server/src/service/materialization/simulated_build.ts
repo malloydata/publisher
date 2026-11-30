@@ -41,6 +41,7 @@ import { underCompilerKeys } from "./domain/binding";
 import type { ManifestEntry, ObservedColumns } from "./domain/types";
 import { instructionTier } from "./domain/placement";
 import { upstreamTypesOf } from "./domain/upstream_schemas";
+import { edgesBySourceID } from "./domain/compiled_build_plan";
 import type { Tier } from "./domain/vocabulary";
 import {
    builtCollationIdentities,
@@ -669,17 +670,6 @@ async function simulateTable(
    return { ...base, keys, facts, contract, entry };
 }
 
-/** sourceID -> the sourceIDs it reads, merged across every connection's build: the plan's edges, as a run reads them. */
-function planEdges(runPlan: RunPlan): Map<string, string[]> {
-   const out = new Map<string, string[]>();
-   for (const build of runPlan.builds) {
-      for (const [sourceID, reads] of Object.entries(build.dependsOn ?? {})) {
-         out.set(sourceID, [...(out.get(sourceID) ?? []), ...reads]);
-      }
-   }
-   return out;
-}
-
 /**
  * Whether the build of the table planned at `sourceID` reads the table of
  * the upstream at `upstreamID`: the plan's own judgement
@@ -708,7 +698,7 @@ function buildReadsOf(runPlan: RunPlan): BuildReads {
 /** What judges one planned table against its upstreams. */
 interface UpstreamRelation {
    runPlan: RunPlan;
-   /** The plan's edges ({@link planEdges}). */
+   /** The plan's edges ({@link edgesBySourceID}). */
    edges: ReadonlyMap<string, readonly string[]>;
    /** Each table the run would build, by its sourceID. */
    plannedBySourceID: ReadonlyMap<string, PlannedInstruction>;
@@ -723,7 +713,7 @@ export function upstreamRelationOf(
 ): UpstreamRelation {
    return {
       runPlan,
-      edges: planEdges(runPlan),
+      edges: edgesBySourceID(runPlan.builds),
       plannedBySourceID: new Map(planned.map((p) => [p.sourceID, p])),
       reads,
    };
@@ -793,7 +783,7 @@ export function stackedOnContracts(
  * table (`refuseAcrossPlacements`), so such an edge that survives to a run
  * is unread, and skipping it only saves asking.
  *
- * A persisted view's or a rollup's edges (`withDownstreamEdges`) only order
+ * A persisted view's or a rollup's edges (`withReadEdges`) only order
  * the run: without an over-stored build, its SQL reads the warehouse.
  */
 function storedUpstreamsOf(

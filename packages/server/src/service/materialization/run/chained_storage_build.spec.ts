@@ -161,12 +161,10 @@ async function planChain(
          }),
       });
    }
-   const facts = chainedPlanFacts(
-      parts.tables,
-      { duckdb: "digest" },
-      undefined,
-      undefined,
-   );
+   const facts = chainedPlanFacts({
+      tables: parts.tables,
+      connectionDigests: { duckdb: "digest" },
+   });
    const plans = materializePlansIn(parts);
    return {
       dir,

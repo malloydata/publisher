@@ -61,7 +61,7 @@ import {
    assertNoUnboundParameter,
    assertPlacementNamed,
    assertTierEligible,
-   computeSourceEntityId,
+   plannedAddressOf,
    foldDistinctTableNames,
    planAddresses,
    type RunPlan,
@@ -70,7 +70,10 @@ import {
    tierGateInputs,
    unkeyableRefusal,
 } from "./run_plan";
-import { sourcesInBuildOrder } from "../domain/compiled_build_plan";
+import {
+   edgesBySourceID,
+   sourcesInBuildOrder,
+} from "../domain/compiled_build_plan";
 import {
    BuildInstruction,
    BuildPlan,
@@ -180,7 +183,10 @@ function gateSources(
          compiled.addresses ?? planAddresses({ ...compiled, tableFolds }),
    });
    for (const build of compiled.builds) {
-      for (const persistSource of sourcesInBuildOrder(build, compiled.tables)) {
+      for (const { sourceID, source: persistSource } of sourcesInBuildOrder(
+         build,
+         compiled.tables,
+      )) {
          const pulled = pulledIn.has(persistSource.sourceID);
          if (!pulled) {
             if (include && !include.has(persistSource.name)) continue;
@@ -189,7 +195,7 @@ function gateSources(
          const destination = resolveStorageDestination(persistSource);
          const isRollup = !!compiled.tables[persistSource.sourceID]?.rollup;
          let sourceEntityId: string;
-         // Gate BEFORE computeSourceEntityId: an unbound parameter or a given
+         // Gate BEFORE addressing it: an unbound parameter or a given
          // makes its getSQL() throw opaquely.
          //
          // A refused source is SKIPPED and recorded, not thrown for, so one
@@ -219,12 +225,10 @@ function gateSources(
                });
             }
             sourceEntityId = keyedAddressOf(persistSource, () =>
-               computeSourceEntityId(
+               plannedAddressOf(
+                  { ...compiled, tableFolds },
+                  sourceID,
                   persistSource,
-                  compiled.connectionDigests,
-                  undefined,
-                  tableFolds,
-                  compiled.upstreamSchemas,
                ),
             );
          } catch (err) {
@@ -1277,12 +1281,7 @@ function upstreamClosure(
 ): Set<string> {
    const out = new Set<string>();
    if (!include) return out;
-   const reads = new Map<string, readonly string[]>();
-   for (const build of compiled.builds) {
-      for (const [id, deps] of Object.entries(build.dependsOn)) {
-         reads.set(id, [...(reads.get(id) ?? []), ...deps]);
-      }
-   }
+   const reads = edgesBySourceID(compiled.builds);
    const queue = Object.entries(compiled.tables)
       .filter(([, t]) => include.has(t.source.name))
       .map(([id]) => id);
