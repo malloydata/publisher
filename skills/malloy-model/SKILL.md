@@ -33,7 +33,7 @@ Versions for new packages should start at "0.0.1".
 
 **Before creating any files**, check for an existing `publisher.json` in the target directory. If one exists for a different package, create a new subdirectory for your package, don't overwrite another package's config.
 
-Publisher is single-tenant: one environment holds one set of packages.
+Publisher is single-tenant: model no org or tenant layer.
 
 ## Prior Art Dispatch
 

@@ -1964,6 +1964,45 @@ describe("readPackageWorkflows", () => {
          expect(findings).not.toContain(warning("references/edge.md"));
       });
 
+      const room = (skill: string) =>
+         FCJ_MAX_CHARS - GET_SKILL_ENVELOPE_RESERVE_CHARS - skill.length;
+      const defaultFindings = () =>
+         texts(
+            read(
+               { analyst: { ...analyst(), skillSets: [DEFAULT] } },
+               { default: { path: MAIN } },
+            ).sets.get(DEFAULT)!.findings,
+         ).join("\n");
+
+      it("holds a SKILL.md to the room its own skill's name leaves", () => {
+         // Escaped twice, plain text grows by six characters (two pairs of quotes) and each newline by two.
+         const skillMd = (skill: string, past: number) => {
+            const head = `---\nname: ${skill}\ndescription: d\n---\n`;
+            const newlines = 4;
+            return (
+               head +
+               "x".repeat(room(skill) - head.length - 6 - 2 * newlines + past)
+            );
+         };
+         write(`${MAIN}/sk-edge/SKILL.md`, skillMd("sk-edge", 0));
+         write(`${MAIN}/sk-over/SKILL.md`, skillMd("sk-over", 1));
+         const findings = defaultFindings();
+         const warned = (skill: string) =>
+            `Package skill file '${MAIN}/${skill}/SKILL.md' may not come back whole from get_skill`;
+         expect(findings).toContain(warned("sk-over"));
+         expect(findings).not.toContain(warned("sk-edge"));
+      });
+
+      it("holds a listed text file to the room its own skill's name leaves", () => {
+         const asset = (past: number) =>
+            "x".repeat(room("conventions") - 6 + past);
+         write(`${CONVENTIONS}/assets/edge.txt`, asset(0));
+         write(`${CONVENTIONS}/assets/over.txt`, asset(1));
+         const findings = defaultFindings();
+         expect(findings).toContain(warning("assets/over.txt"));
+         expect(findings).not.toContain(warning("assets/edge.txt"));
+      });
+
       it("is warned of for the default set though no workflow lists it", () => {
          writeLong();
          analyst();

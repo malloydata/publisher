@@ -45,7 +45,7 @@ A guide is a directory: a SKILL.md plus files it names by path relative to its r
 - A binary file, or one too large for a tool result, comes back as {name, relative_filepath, bytes, origin} and a message. A SKILL.md reply always fits and keeps the body over the file list: if the list does not fit, \`files\` is cut short and the message counts the rest (read any by \`path\`).
 - A built-in guide serves its Markdown only; for any other file the message says to install \`@malloy-publisher/skills\`.
 - availableSkills: on a listing, and with a message when skill_name did not match.
-- message: when skill_name or path did not match (naming the guide's files), or why a file has no content.
+- message: when skill_name or path did not match (for a path, the guide's files), or why a file has no content.
 
 Reading a guide is not having it available: fetch the one that covers your task before you act.`;
 
