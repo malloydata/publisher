@@ -46,6 +46,12 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 
 **Who is affected:** packages with `#(materialize) inline=[…]` naming a join_one keyed on a string off DuckDB, or on a Snowflake `timestamptz`. **What to do:** nothing is required; each answers correctly live. To build it again, key it on a column that is not a string (a numeric id, a date), or, on Postgres and BigQuery, compare two table columns of one collation.
 
+## [Unreleased] — `--init` says what it resets and what it keeps, in one line
+
+Starting with `--init` used to print "Database will be dropped and recreated" and a "Dropped table" line per table, at the default log level. That read as data loss, and since the search index is kept it was not true. It now prints one line at info that says what `--init` does. Environments, connections, storage destinations, packages and the theme are reloaded from the config, so a change made through the API and not in the config is discarded. The package copies and materialization build records are deleted. The search index is kept for the packages the config lists. The table list is one debug line.
+
+Messages that pointed at a repository path such as `docs/configuration.md` now give the full GitHub link: the memory-limit warning, the `--help` footer, a `.malloynb` cell's `#(filter)` refusal and the legacy `.malloynb` summary.
+
 ## [Unreleased] — watch mode no longer recompiles the server's own `.retired` folder as a package
 
 **Fixed: in watch mode (`--watch-env`), reinstalling a package logged `Watch: failed to recompile package ".retired"` at `error` several times and counted each as a failed reload.** An install moves the previous copy into the environment's `.retired/` folder and then removes it, and the watcher took any first folder under the environment for a package name. It now skips every folder at the environment root whose name starts with `.` (the server's own `.retired`, `.staging`, `.legacy`, `.install-records` and `.storage-destinations`, and an editor's or VCS's), which no package name may start with, so none is recompiled, counted or announced to open pages. Packages recompile on save as before.
