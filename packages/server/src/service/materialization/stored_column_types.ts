@@ -393,9 +393,18 @@ export interface ReadCast {
 
 const INTEGER_TYPES =
    /^(TINYINT|SMALLINT|INTEGER|INT|INT1|INT2|INT4|INT8|BIGINT|HUGEINT|UTINYINT|USMALLINT|UINTEGER|UBIGINT|UHUGEINT|SHORT|LONG|SIGNED)$/;
-const TIMESTAMPTZ_TYPES = /^(TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/;
 const NAIVE_TIMESTAMP_TYPES =
    /^(TIMESTAMP|TIMESTAMP_S|TIMESTAMP_MS|TIMESTAMP_NS|TIMESTAMP_US|DATETIME)$/;
+
+/**
+ * Whether a stored column's type is a timestamp with a zone, spelled either
+ * way, case aside and nothing around it: a STRUCT or a list holding one is
+ * not. Admission's gate rule (domain/admission.ts) reads a zone inside a
+ * nested type too, and keeps its own pattern.
+ */
+export function isZonedTimestamp(type: string): boolean {
+   return /^(TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/i.test(type.trim());
+}
 
 /**
  * The DuckDB type a mismatched column can be CAST to with no value able to fail
@@ -425,7 +434,7 @@ function faithfulCastTarget(
    if (
       m.declaredType === "date" &&
       (NAIVE_TIMESTAMP_TYPES.test(base) ||
-         (TIMESTAMPTZ_TYPES.test(base) && !options.queryTimezone))
+         (isZonedTimestamp(base) && !options.queryTimezone))
    ) {
       return "DATE";
    }
@@ -592,9 +601,10 @@ export function storedColumnReadPlan(
  * build's columns, and Malloy reads each back as the basic type it built.
  *
  * A field whose type has no faithful spelling here (`timestamptz`, `json`, a
- * `sql native` type, a nested type off DuckDB) is left out, so the served copy
- * finds the column missing and the source serves live: never declared as a
- * type its table does not hold.
+ * `sql native` type, a nested type where `nested` is off: a dialect without
+ * `nestedColumns`) is left out, so the served copy finds the column missing
+ * and the source serves live: never declared as a type its table does not
+ * hold.
  */
 export function storedColumnsOfOutput(
    fields: readonly unknown[] | undefined,
@@ -636,18 +646,108 @@ export function storedColumnsOfOutput(
  * A warehouse column's type (as its catalog names it) in the spelling a
  * build's schema capture writes ({@link storedColumnsOfOutput}), or undefined
  * when Malloy reads it as no basic type, which has no spelling. An array is
- * one, though a dialect maps `DATE[]` to its element's `date`.
+ * one, though a dialect maps `DATE[]` to its element's `date`, unless its
+ * catalog spells it `ARRAY<…>` on a dialect whose tables hold nests
+ * (`nestedColumns`), as it may a `STRUCT<…>`: BigQuery's `ARRAY<STRING>`
+ * reads as `VARCHAR[]` and `STRUCT<a TIMESTAMP>` as `STRUCT("a" TIMESTAMP)`,
+ * the spellings a build's capture gives the same columns from Malloy's
+ * schema read. A nested type any part of which has no spelling has none.
  */
 export function spelledNativeType(
    nativeType: string,
    dialect: string,
 ): string | undefined {
+   if (ANGLE_NESTED.test(nativeType)) {
+      return capabilitiesOf(dialect).nestedColumns
+         ? spelledAngleNested(nativeType, dialect, 0)
+         : undefined;
+   }
    if (isArrayType(nativeType)) return undefined;
+   return spelledScalar(nativeType, dialect);
+}
+
+/** A catalog's angle-bracket nested type: `ARRAY<…>`, `STRUCT<…>`. */
+const ANGLE_NESTED = /^\s*(ARRAY|STRUCT)\s*</i;
+
+/** {@link spelledNativeType} of a type Malloy reads as a basic one. */
+function spelledScalar(
+   nativeType: string,
+   dialect: string,
+): string | undefined {
    const [spelled] = storedColumnsOfOutput(
       [{ name: "c", ...getDialect(dialect).sqlTypeToMalloyType(nativeType) }],
       { nested: false, bigint: true, timestamptz: true },
    );
    return spelled?.type;
+}
+
+/** A struct member: its name, bare or backquoted, then its type. */
+const STRUCT_MEMBER =
+   /^\s*(?:`((?:[^`\\]|\\.)+)`|([A-Za-z_][A-Za-z0-9_]*))\s+([\s\S]+)$/;
+
+/**
+ * An `ARRAY<T>` or `STRUCT<name T, …>` (each `T` scalar or nested) in
+ * DuckDB's spelling, or undefined when it does not parse or any part has no
+ * spelling.
+ */
+function spelledAngleNested(
+   nativeType: string,
+   dialect: string,
+   depth: number,
+): string | undefined {
+   if (depth > 16) return undefined;
+   const type = nativeType.trim();
+   const nested = /^(ARRAY|STRUCT)\s*<([\s\S]*)>$/i.exec(type);
+   if (!nested) {
+      return /[<>]/.test(type) ? undefined : spelledScalar(type, dialect);
+   }
+   const [, kind, body] = nested;
+   if (kind.toUpperCase() === "ARRAY") {
+      const element = spelledAngleNested(body, dialect, depth + 1);
+      return element === undefined ? undefined : `${element}[]`;
+   }
+   const members = splitTopLevel(body);
+   if (members === undefined) return undefined;
+   const parts: string[] = [];
+   for (const member of members) {
+      const m = STRUCT_MEMBER.exec(member);
+      if (!m) return undefined;
+      const name = m[1] ?? m[2];
+      const spelled = spelledAngleNested(m[3], dialect, depth + 1);
+      if (spelled === undefined) return undefined;
+      parts.push(`"${name.replace(/"/g, '""')}" ${spelled}`);
+   }
+   return `STRUCT(${parts.join(", ")})`;
+}
+
+/**
+ * `text` split at its commas outside `<…>`, `(…)` and backquotes, or
+ * undefined when its brackets do not balance.
+ */
+function splitTopLevel(text: string): string[] | undefined {
+   const out: string[] = [];
+   let depth = 0;
+   let quoted = false;
+   let start = 0;
+   for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (quoted) {
+         if (ch === "\\") i++;
+         else if (ch === "`") quoted = false;
+      } else if (ch === "`") {
+         quoted = true;
+      } else if (ch === "<" || ch === "(") {
+         depth++;
+      } else if (ch === ">" || ch === ")") {
+         if (--depth < 0) return undefined;
+      } else if (ch === "," && depth === 0) {
+         out.push(text.slice(start, i));
+         start = i + 1;
+      }
+   }
+   if (depth !== 0 || quoted) return undefined;
+   out.push(text.slice(start));
+   return out;
 }
 
 /** Whether Malloy reads a column of native type `nativeType` as a string. */
@@ -1226,9 +1326,16 @@ function fitStoredType(
          }
          const liveFields = live.fields as { name?: unknown; as?: unknown }[];
          if (liveFields.length !== t.fields.length) return undefined;
+         // One to one: each live field matched by exactly one stored field,
+         // so a stored record naming a field twice never stands in for one
+         // with a field it lacks.
+         const matched = new Set<unknown>();
          const parts: string[] = [];
          for (const f of t.fields) {
-            const match = liveFields.find((l) => (l.as ?? l.name) === f.name);
+            const match = liveFields.find(
+               (l) => (l.as ?? l.name) === f.name && !matched.has(l),
+            );
+            if (match) matched.add(match);
             const inner =
                match && fitStoredType(f.type, match, keepsBigIntegers);
             if (!inner) return undefined;
@@ -1246,7 +1353,7 @@ function fitStoredType(
          if (
             live.type === "timestamptz" &&
             t.malloyType === "timestamp" &&
-            /^(TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/i.test(t.raw.trim())
+            isZonedTimestamp(t.raw)
          ) {
             return "timestamptz";
          }
@@ -1462,9 +1569,7 @@ function storedClass(nativeType: string): string {
    if (/^(VARCHAR|TEXT|STRING|CHAR|BPCHAR)/.test(base)) return "string";
    if (base === "BOOLEAN" || base === "BOOL") return "boolean";
    if (base === "DATE") return "date";
-   if (base === "TIMESTAMPTZ" || base === "TIMESTAMP WITH TIME ZONE") {
-      return "timestamptz";
-   }
+   if (isZonedTimestamp(base)) return "timestamptz";
    if (base.startsWith("TIMESTAMP")) return "timestamp";
    if (/^U?(TINYINT|SMALLINT|INTEGER|INT|BIGINT|HUGEINT)$/.test(base)) {
       return "integer";

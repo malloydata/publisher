@@ -226,7 +226,7 @@ describe("N-07: a kept file whose upstream read fails answers live, until a read
       (warehouse as unknown as { schemaCache: object }).schemaCache = {};
       fault.on = true;
       await pkg.reloadAllModels(
-         pkg.materialization().boundDatabaseEntries() ?? {},
+         pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
       );
       pkg = await env.getPackage(parsePackageName(PKG), false);
       after.gone = await ask(Q("gone"));
@@ -306,7 +306,7 @@ describe("N-07: a kept file whose upstream read fails answers live, until a read
    it("serves side again at the next rebind once a read finds up_side unchanged", async () => {
       fault.on = false;
       await pkg.reloadAllModels(
-         pkg.materialization().boundDatabaseEntries() ?? {},
+         pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          { ifChanged: true },
       );
       expect(verdictOf("side")).toMatchObject({ verdict: "serves" });
@@ -343,7 +343,7 @@ describe("N-07: a kept file whose upstream read fails answers live, until a read
          .readChangedUpstreams;
       fault.on = true;
       await pkg.reloadAllModels(
-         pkg.materialization().boundDatabaseEntries() ?? {},
+         pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
       );
       expect(verdictOf("kept")).toMatchObject({ verdict: "serves" });
       expect(verdictOf("side")).toMatchObject({ reason: "upstream_unread" });

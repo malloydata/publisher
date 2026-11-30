@@ -47,7 +47,7 @@ import {
 import { declineOfCode } from "./domain/leg_decline";
 import { gateColumnTypeExact, type TableRead } from "./domain/gate_policy";
 import { keptTableAddresses, ungatedTableAddresses } from "./serve/bind";
-import * as gateReads from "./serve/gate_reads";
+import * as gateReads from "./reads/gate_reads";
 import { type LegContext, makeLegs } from "./serve/leg";
 import {
    type CollationLookup,

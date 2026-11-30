@@ -7,7 +7,7 @@
  * (`admission_lookup.ts`).
  */
 
-import { fieldPathsIn } from "../gate_paths";
+import { fieldPathsIn } from "./gate_paths";
 
 /**
  * The entry-level paths that read a string field, or undefined when a path

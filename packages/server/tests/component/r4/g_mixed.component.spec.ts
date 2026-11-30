@@ -578,13 +578,15 @@ describe("g-mixed: a gated entry point over an ungated storage= source", () => {
    it("marks each table that holds only ungated rows, and only those", () => {
       const bindings = (
          fixture.pkg.materialization() as unknown as {
-            storageBindings: readonly {
-               sourceName: string;
-               holdsOnlyUngatedRows?: boolean;
-               ownGateKept?: boolean;
-            }[];
+            binding: {
+               storageBindings: readonly {
+                  sourceName: string;
+                  holdsOnlyUngatedRows?: boolean;
+                  ownGateKept?: boolean;
+               }[];
+            };
          }
-      ).storageBindings;
+      ).binding.storageBindings;
       const flags = (name: string) => {
          const b = bindings.find((x) => x.sourceName === name);
          return `${name}:${b?.holdsOnlyUngatedRows === true ? "ungated" : ""}${b?.ownGateKept === true ? "kept" : ""}`;

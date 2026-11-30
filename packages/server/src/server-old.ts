@@ -141,7 +141,11 @@ export function registerLegacyRoutes(
    app.patch(
       `${LEGACY_API_PREFIX}/projects/:projectName`,
       apiRoute(async (req) => {
-         const environment = await environmentStore.updateEnvironment(req.body);
+         // As /api/v0: only the environment the URL names.
+         const environment = await environmentStore.updateEnvironment(
+            req.params.projectName,
+            req.body ?? {},
+         );
          return environment.serialize();
       }),
    );

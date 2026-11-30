@@ -30,7 +30,11 @@ import {
    storageDestinationsEqual,
 } from "./connection_config";
 import { Environment } from "./environment";
-import { servedCopyAlias } from "./materialization/serve/served_copy_config";
+import {
+   servedCopyAlias,
+   servedCopyConfig,
+} from "./materialization/serve/served_copy_config";
+import { servedCopyMeteredSource } from "./served_copy_metering";
 import { meteringReaders } from "./query_metadata";
 import { fakeOf } from "../test_helpers/store_fakes";
 import type { ConnectionAdmin } from "./environment_ports";
@@ -655,6 +659,52 @@ describe("Environment: connections and storage destinations are disjoint", () =>
             before,
          );
          expect(meteredSource!(alias)).toEqual({
+            connection: "credible",
+            catalog: "cutover",
+         });
+      });
+
+      it("binds a served copy to the generation it compiled over, through a cutover and a removal", () => {
+         // A read prepared just before a cutover runs on the retired,
+         // draining generation: its record must name that catalog, and a
+         // destination removed in flight must still have one.
+         const environment = makeEnvironment(
+            [],
+            [onCatalog(ducklakeDestination("credible", "org_a"), "legacy")],
+         );
+         const alias = servedCopyAlias("credible");
+         const compiledOver = (allowed: string[]) =>
+            servedCopyConfig(
+               new Map(),
+               environment.getStorageDestinationMalloyConfig(),
+               new Set(allowed),
+            ).connections;
+         const before = compiledOver(["credible"]);
+         // Only the destinations the served copy may read are bound.
+         expect(servedCopyMeteredSource(compiledOver([]), alias)).toBe(
+            undefined,
+         );
+         // A name that is not an alias is the environment's to decide.
+         expect(servedCopyMeteredSource(before, "credible")).toBe(undefined);
+
+         environment.setStorageDestinations([
+            onCatalog(ducklakeDestination("credible", "org_a"), "cutover"),
+         ]);
+         expect(servedCopyMeteredSource(before, alias)).toEqual({
+            connection: "credible",
+            catalog: "legacy",
+         });
+         const after = compiledOver(["credible"]);
+         expect(servedCopyMeteredSource(after, alias)).toEqual({
+            connection: "credible",
+            catalog: "cutover",
+         });
+
+         environment.setStorageDestinations([]);
+         expect(meteringReaders(environment).meteredSource!(alias)).toBe(
+            undefined,
+         );
+         expect(servedCopyMeteredSource(after, alias)).toEqual({
             connection: "credible",
             catalog: "cutover",
          });

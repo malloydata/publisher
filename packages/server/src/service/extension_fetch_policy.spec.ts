@@ -180,7 +180,7 @@ describe("applyExtensionSessionSettings", () => {
       const runSQL = sinon.stub().rejects(new Error("pragma unsupported"));
       await expect(
          applyExtensionSessionSettings(mockConn(runSQL)),
-      ).rejects.toThrow(/EXTENSION_FETCH_POLICY=local-only/);
+      ).rejects.toThrow(/PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY=local-only/);
    });
 
    it("does NOT fail a tier attach under on-demand when the pin fails", async () => {

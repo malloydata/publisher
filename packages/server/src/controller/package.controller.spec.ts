@@ -1249,17 +1249,24 @@ function versionsPublishing(loaded: unknown, failWith?: Error) {
 }
 
 describe("PackageController.getPackageBuildPlan", () => {
-   function controllerServing(pkg: {
-      getBuildPlan: () => unknown;
-      isBuildPlanUnavailable: () => boolean;
-      whenBuildPlanCurrent?: () => Promise<void>;
-   }): PackageController {
+   function controllerServing(
+      pkg: {
+         getBuildPlan: () => unknown;
+         isBuildPlanUnavailable: () => boolean;
+         whenBuildPlanCurrent?: () => Promise<void>;
+      },
+      replanIfContainersAppeared: (
+         pkg: unknown,
+         options?: { bounded?: boolean },
+      ) => Promise<boolean> = async () => false,
+   ): PackageController {
       const environmentStore = fakeOf<PackageAdmin>({
          getEnvironment: sinon.stub().resolves({
             getPackage: sinon.stub().resolves({
                whenBuildPlanCurrent: () => Promise.resolve(),
                ...pkg,
             }),
+            replanIfContainersAppeared,
          }),
       });
       return new PackageController(
@@ -1276,6 +1283,54 @@ describe("PackageController.getPackageBuildPlan", () => {
          isBuildPlanUnavailable: () => false,
       });
       expect(await controller.getPackageBuildPlan("env", "pkg")).toBe(plan);
+   });
+
+   it("re-derives a plan whose refused container exists now before handing it out", async () => {
+      let plan: unknown = {
+         graphs: [],
+         sources: {},
+         refusedSources: { x: {} },
+      };
+      const replanned = {
+         graphs: [],
+         sources: { x: {} },
+         refusedSources: {},
+      } as never;
+      const controller = controllerServing(
+         {
+            getBuildPlan: () => plan,
+            isBuildPlanUnavailable: () => false,
+         },
+         async () => {
+            plan = replanned;
+            return true;
+         },
+      );
+      expect(await controller.getPackageBuildPlan("env", "pkg")).toBe(
+         replanned,
+      );
+   });
+
+   it("bounds its wait for that re-derivation: past it, a 503 with Retry-After", async () => {
+      let bounded: boolean | undefined;
+      const controller = controllerServing(
+         {
+            getBuildPlan: () => ({ graphs: [], sources: {} }),
+            isBuildPlanUnavailable: () => false,
+         },
+         async (_pkg, options) => {
+            bounded = options?.bounded;
+            throw new BuildPlanRefreshingError("being re-derived");
+         },
+      );
+      const err = await controller
+         .getPackageBuildPlan("env", "pkg")
+         .catch((e: unknown) => e);
+      expect(bounded).toBe(true);
+      expect(err).toBeInstanceOf(BuildPlanRefreshingError);
+      expect(
+         internalErrorToHttpError(err as Error, { log: false }).status,
+      ).toBe(503);
    });
 
    it("waits for a re-derivation a connection edit started (ms2data/service#6145)", async () => {

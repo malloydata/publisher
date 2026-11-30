@@ -25,11 +25,13 @@ import {
 } from "../service/materialization/plan/addressing";
 import {
    collectModelBuildPlan,
+   modelPlanArgs,
    emptyBuildPlanParts,
    finishBuildPlan,
    type CompiledBuildPlan,
    type FinishedBuildPlan,
 } from "../service/materialization/plan/build_plan";
+import { newCrossFileCompanions } from "../service/materialization/plan/materialize_compile";
 import { overlayKey } from "../service/overlay_key";
 import { type CorpusModel, HAMMER_URL } from "./persist_corpus";
 
@@ -238,27 +240,37 @@ async function planCorpusPackage(
    const runtimeOver = (overlay?: ReadonlyMap<string, string>) =>
       new Runtime({ urlReader: readerOf(files, overlay), connections });
    const parts = emptyBuildPlanParts();
+   // One compile of each cross-file parent's file for the whole plan, as a
+   // package's plan shares it.
+   const crossFileCompanions = newCrossFileCompanions();
    for (const modelPath of modelPaths) {
       const entry = new URL(rehome(`${prefix}${modelPath}`));
       const runtime = runtimeOver();
       const materializer = runtime.loadModel(entry);
       const malloyModel = await materializer.getModel();
-      await collectModelBuildPlan(parts, {
-         modelPath,
-         packagePath,
-         materializer,
-         malloyModel,
-         runtime,
-         getRuntime: async (overlay) => {
-            onOverlay(overlay);
-            return {
-               runtime: runtimeOver(overlay),
-               importBaseURL: new URL(".", entry),
-            };
-         },
-         // As a package load reads them: the strings a stacked build compares.
-         stringReads: { read: chainBuildStringReads },
-      });
+      await collectModelBuildPlan(
+         parts,
+         modelPlanArgs(
+            {
+               modelPath,
+               packagePath,
+               materializer,
+               malloyModel,
+               runtime,
+               getRuntime: async (overlay) => {
+                  onOverlay(overlay);
+                  return {
+                     runtime: runtimeOver(overlay),
+                     importBaseURL: new URL(".", entry),
+                  };
+               },
+            },
+            // As a package load reads them: the strings a stacked build
+            // compares, with no bound inputs.
+            { planChainStringReads: chainBuildStringReads },
+            { crossFileCompanions },
+         ),
+      );
    }
    const connectionDigests: Record<string, string> = {};
    for (const [name, c] of model.connections) {

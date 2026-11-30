@@ -31,7 +31,11 @@ import {
    postgresColumnCollation,
    type TableCollations,
 } from "./domain/collation";
-import { type ColumnContract, deriveContract } from "./domain/column_contract";
+import {
+   type ColumnContract,
+   deriveContract,
+   gateExactThrough,
+} from "./domain/column_contract";
 import { capabilitiesOf, STORAGE_DIALECT } from "./domain/dialect";
 import type { ObservedColumns } from "./domain/types";
 import type { Tier } from "./domain/vocabulary";
@@ -359,6 +363,12 @@ export function simulatedContract(args: {
    collations: TableCollations;
    live?: ReadonlyMap<string, Collation>;
    upstreamTypes?: ReadonlyMap<string, { dialect: string; nativeType: string }>;
+   /**
+    * The contracts of the stored tables a `storage=` build stacks on, when
+    * it does: as the real capture, only the upstream types every one of
+    * them records gate-exact are kept ({@link gateExactThrough}).
+    */
+   stackedOn?: readonly (ColumnContract | undefined)[];
    keys?: ColumnContract["keys"];
    producer: string;
    /**
@@ -395,6 +405,9 @@ function derivedContract(
    args: Parameters<typeof simulatedContract>[0],
 ): ColumnContract {
    const dialect = holdingDialect(args.tier, args.sourceDialect);
+   const upstreamTypes = args.stackedOn
+      ? gateExactThrough(args.upstreamTypes, args.stackedOn)
+      : args.upstreamTypes;
    return deriveContract({
       tier: args.tier,
       stored: {
@@ -416,7 +429,7 @@ function derivedContract(
          name: c.name,
          type: c.declaredType,
       })),
-      ...(args.upstreamTypes ? { upstreamTypes: args.upstreamTypes } : {}),
+      ...(upstreamTypes ? { upstreamTypes } : {}),
       ...(args.keys && Object.keys(args.keys).length > 0
          ? { keys: args.keys }
          : {}),

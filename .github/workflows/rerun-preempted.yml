@@ -90,6 +90,14 @@ jobs:
             exit 0
           fi
 
+          # A merge queue run is not worth rerunning: a failed required gate has
+          # already dropped its pull request from the queue, and its
+          # gh-readonly-queue branch is gone. The author queues it again.
+          if [ "$EVENT" = "merge_group" ]; then
+            echo "Leaving $RUN_URL as it is: a merge queue run; its pull request left the queue when the gate failed, so queue it again."
+            exit 0
+          fi
+
           if [ "$EVENT" = "pull_request" ]; then
             current=$(gh api "repos/$REPO/pulls?state=open&head=$HEAD_OWNER:$HEAD_BRANCH" --jq '.[0].head.sha // ""')
             if [ "$current" != "$HEAD_SHA" ]; then

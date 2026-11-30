@@ -228,7 +228,7 @@ export function splitManifestEntries(
       if (isLegacyFailedEntry(entry)) {
          if (!quiet) {
             logger.warn("Manifest entry records a failed source; skipping", {
-               source,
+               sourceName: source,
                sourceEntityId,
             });
          }
@@ -238,7 +238,7 @@ export function splitManifestEntries(
       if (!physicalTableName) {
          if (!quiet) {
             logger.warn("Manifest entry has no physicalTableName; skipping", {
-               source,
+               sourceName: source,
                sourceEntityId,
             });
          }
@@ -252,7 +252,7 @@ export function splitManifestEntries(
          if (!quiet) {
             logger.warn(
                "Manifest entry names a table this server cannot read safely (a backslash or control character, quotes that do not parse, or an empty part); skipping, so its source answers live",
-               { source, sourceEntityId },
+               { sourceName: source, sourceEntityId },
             );
          }
          continue;

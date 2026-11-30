@@ -36,7 +36,7 @@ import {
 } from "../stored_column_types";
 import type { PersistSource } from "@malloydata/malloy";
 import { Manifest } from "@malloydata/malloy";
-import { recordIncrementalStep } from "../../../materialization_metrics";
+import { recordIncrementalStep } from "./run_telemetry";
 import type {
    IncrementalLedgerEntry,
    LedgerTableIdentity,

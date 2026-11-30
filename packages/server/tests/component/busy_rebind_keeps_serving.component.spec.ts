@@ -190,10 +190,6 @@ describe("a rebind that finds its database busy", () => {
             });
             return true;
          },
-         removePackageRecord: async (packageName) => {
-            const row = await repo.getPackageByName(ENV_ID, packageName);
-            if (row) await repo.deletePackage(row.id);
-         },
       });
       env.setStorageBindingResolver(async () => localStore);
    }, 120_000);

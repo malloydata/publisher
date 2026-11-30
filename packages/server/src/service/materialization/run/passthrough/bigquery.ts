@@ -36,7 +36,8 @@ import {
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../../api";
 import { logger } from "../../../../logger";
-import { recordAttributionSkipped } from "../../../../materialization_metrics";
+import { recordAttributionSkipped } from "../run_telemetry";
+import { BilledReadNotCapturedError } from "../billed_read_error";
 import { escapeSQL } from "../../../duckdb_session_setup";
 import type { QueryMetadata } from "../../../query_metadata";
 import {
@@ -412,22 +413,6 @@ async function canSplitBigQueryRead(
       );
       recordAttributionSkipped("job_listing_unavailable");
       return false;
-   }
-}
-
-/**
- * A build failed AFTER its warehouse read had run and been billed.
- *
- * Everything else this path throws happens before anything is charged. Here the
- * rows live in an anonymous table the build could not locate, so a retry pays
- * for the same read twice: treat it as an operator decision, not something to
- * re-drive automatically. Without the job record there are no rows to capture,
- * so this fails the build rather than degrading to "no cost".
- */
-export class BilledReadNotCapturedError extends Error {
-   constructor(message: string, options?: { cause?: unknown }) {
-      super(message, options);
-      this.name = "BilledReadNotCapturedError";
    }
 }
 

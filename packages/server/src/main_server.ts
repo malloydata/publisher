@@ -312,8 +312,8 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       );
    } else if (retrievalConfig?.llm) {
       logger.warn(
-         `retrieval.llm names provider "${retrievalConfig.llm.provider}" but LLM_API_KEY is not set, so every LLM feature is off. ` +
-            `Fix: set LLM_API_KEY in the server's environment.`,
+         `retrieval.llm names provider "${retrievalConfig.llm.provider}" but PUBLISHER_RETRIEVAL_LLM_API_KEY is not set, so every LLM feature is off. ` +
+            `Fix: set PUBLISHER_RETRIEVAL_LLM_API_KEY in the server's environment.`,
       );
    }
    const memoryGovernorConfig = getMemoryGovernorConfig();
@@ -532,7 +532,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
                      ", ",
                   )}); watch mode auto-reloads one at a time. Watching "${
                      watchEnvList[0]
-                  }". The others are mounted in place (their source is live) but will not auto-reload. Pass a single --watch-env (or one PUBLISHER_WATCH value) to silence this.`,
+                  }". The others are mounted in place (their source is live) but will not auto-reload. Pass a single --watch-env (or one PUBLISHER_WATCH_ENVIRONMENTS value) to silence this.`,
                );
             }
             const envName = watchEnvList[0];
@@ -556,7 +556,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          MCP_HOST,
          function (this: import("net").Server) {
             // The bind address, deliberately not resolveClientHost, and the port
-            // read back rather than MCP_PORT: `--mcp_port 0` binds an ephemeral one.
+            // read back rather than MCP_PORT: `--mcp-port 0` binds an ephemeral one.
             const boundPort = logListening(
                "MCP server",
                this,
@@ -607,7 +607,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       );
       mcpServer.on(
          "error",
-         fatalListenError("MCP", MCP_PORT, "--mcp_port", mainServer),
+         fatalListenError("MCP", MCP_PORT, "--mcp-port", mainServer),
       );
 
       longTimeouts(mcpServer);
@@ -625,7 +625,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       if (adminServer) {
          adminServer.on(
             "error",
-            fatalListenError("Admin", ADMIN_PORT!, "--admin_port", mainServer),
+            fatalListenError("Admin", ADMIN_PORT!, "--admin-port", mainServer),
          );
          longTimeouts(adminServer, settings.get("admin.requestTimeoutMs"));
       }

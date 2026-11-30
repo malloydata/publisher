@@ -16,7 +16,7 @@
 import { describe, expect, it } from "bun:test";
 import type { Connection } from "@malloydata/malloy";
 import { catalogIO } from "./catalog_io";
-import { equalityOnlyExpr, gateReads } from "../gate_reads";
+import { equalityOnlyExpr, gateReads } from "../../reads/gate_reads";
 import { DUCKDB_COLLATION } from "./duckdb";
 import { POSTGRES_COLLATION, unfinalizedPostgresSQL } from "./postgres";
 
