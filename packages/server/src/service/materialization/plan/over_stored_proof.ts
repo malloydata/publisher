@@ -82,10 +82,6 @@ export function overStoredProven(
 }
 
 /**
- * Whether two sources output the same columns, by name, type and numeric
- * subtype, in order: an integer column where the plan has a float is drift.
- */
-/**
  * Whether `variant`, compiled over stand-ins of its upstreams' stored tables
  * (storage_over_stored.ts), outputs `planned`'s columns: the same names and
  * types, and each numeric subtype the same or unknown. A stand-in declares a
@@ -110,6 +106,10 @@ export function sameColumnsOverStandIn(
    );
 }
 
+/**
+ * Whether two sources output the same columns, by name, type and numeric
+ * subtype, in order: an integer column where the plan has a float is drift.
+ */
 function sameColumns(a: PersistSource, b: PersistSource): boolean {
    return (
       JSON.stringify(outputColumnsOf(a)) === JSON.stringify(outputColumnsOf(b))
