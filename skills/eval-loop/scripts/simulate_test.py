@@ -168,7 +168,7 @@ class RouterRules(unittest.TestCase):
              "measures": ["total_sales"], "tier": "dry-run", "name": "tbl"}
         opts, preds = sim.options(ROWS, [t], OBJ, candidate=True)
         replay = [{**r, "min_ms": r["median_ms"], "served_by": {"kind": "live"},
-                   "skipped": [{"reason": "MISSING_FIELD", "detail": "the stored rollup cannot answer "
+                   "skipped": [{"kind": "rollup", "reason": "MISSING_FIELD", "detail": "the stored rollup cannot answer "
                                 "with live's columns: the stored `category` (DOUBLE) cannot hold "
                                 "live's integer exactly"}]} for r in ROWS]
         got = sim.check({"objective": OBJ, "options": opts, "predictions": preds}, replay)
@@ -436,6 +436,48 @@ class Local(unittest.TestCase):
         self.assertTrue(sim.local_server("http://localhost:4900"))
         self.assertTrue(sim.local_server("http://127.0.0.1:4831/"))
         self.assertFalse(sim.local_server("https://acme.example.com"))
+
+
+class HistoryOptions(unittest.TestCase):
+    SIM = {"label": "s", "options": [{"option": "baseline"}, {"option": "fastest", "how_found": "exact"},
+                                    {"option": "rollup-a"}, {"option": "rollup-b"}]}
+
+    def test_keeps_the_baseline_and_the_chooser_picks(self):
+        self.assertEqual(sim.history_options(self.SIM), ["baseline", "fastest"])
+        self.assertEqual(sim.history_options(self.SIM, ["rollup-b"]), ["baseline", "fastest", "rollup-b"])
+
+    def test_an_unknown_option_is_refused(self):
+        with self.assertRaises(SystemExit) as e:
+            sim.history_options(self.SIM, ["nope"])
+        self.assertIn("has no such option", str(e.exception))
+
+
+class CheckAgainstAnotherBuild(unittest.TestCase):
+    """A replay of a different build is not evidence about this option."""
+
+    def sim(self):
+        return {"objective": {"table_read_ms": 50},
+                "options": [{"option": "A", "tables": [{"kind": "rollup", "source": "obs", "name": "r1"},
+                                                       {"kind": "materialized", "source": "fw", "name": "c"}],
+                             "build_ms": 10}],
+                "predictions": [{"option": "A", "qid": "q1", "source": "obs", "covered": True,
+                                 "answered_by": "rollup", "predicted_ms": 50},
+                                {"option": "A", "qid": "q2", "source": "fw", "covered": True,
+                                 "answered_by": "materialized", "predicted_ms": 50}]}
+
+    def test_a_replay_with_none_of_the_tables_is_refused(self):
+        rows = [{"qid": "q1", "source": "obs", "median_ms": 900, "served_by": {"kind": "live"}},
+                {"qid": "q9", "source": "visits", "median_ms": 40, "served_by": {"kind": "rollup"}}]
+        with self.assertRaises(SystemExit) as e:
+            sim.check(self.sim(), rows, option="A")
+        self.assertIn("measured a different build", str(e.exception))
+
+    def test_a_table_the_replay_never_built_is_left_out_not_wrong(self):
+        rows = [{"qid": "q1", "source": "obs", "median_ms": 40, "min_ms": 40, "served_by": {"kind": "rollup"}},
+                {"qid": "q2", "source": "fw", "median_ms": 900, "served_by": {"kind": "live"}}]
+        got = sim.check(self.sim(), rows, option="A")
+        self.assertEqual((got["queries"], got["coverage_wrong"], got["skipped"]), (1, [], ["q2"]))
+        self.assertEqual(got["tables_not_in_replay"], ["materialized of fw"])
 
 
 if __name__ == "__main__":

@@ -795,11 +795,36 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
         raise SystemExit(f"the simulation has no option {option!r} to check" if option
                          else "the simulation has no option to check")
     measured = {r["qid"]: r for r in replay_rows}
-    out = []
+
+    # Which tables the replay used or considered, by kind and source (a built table's id is
+    # opaque). A replay of a different build says nothing about a table it
+    # never had: those predictions are left out, not counted as wrong.
+    def src(r: dict[str, Any]) -> str | None:
+        return r.get("source") or (r.get("shape") or {}).get("sourceName")
+    # A table the router passed over (`skipped`) was built too: its reasons
+    # are what the check learns from.
+    in_replay = ({(rules.kind(r), src(r)) for r in replay_rows
+                  if rules.kind(r) not in (rules.LIVE, None)}
+                 | {(k.get("kind"), src(r)) for r in replay_rows for k in r.get("skipped") or []
+                    if k.get("kind")})
+    planned = {(t.get("kind"), t.get("source")) for t in opt.get("tables") or []}
+    absent = sorted(f"{k} of {s_}" for k, s_ in planned - in_replay)
+    if planned and not planned & in_replay:
+        raise SystemExit(
+            f"Invalid --against: the replay never used any of {opt['option']}'s tables "
+            f"({', '.join(absent)}), so it measured a different build and can check nothing "
+            f"here. Fix: build the option's tables, replay them, and check against that replay")
+    out, skipped = [], []
     for p in sim["predictions"]:
         if p["option"] != opt["option"] or p["qid"] not in measured:
             continue
         m = measured[p["qid"]]
+        got = (rules.kind(m), src(m))
+        if (p.get("answered_by") not in (None, rules.LIVE)
+                and (p["answered_by"], p.get("source")) not in in_replay) or (
+                got[0] not in (rules.LIVE, None) and got not in planned):
+            skipped.append(p["qid"])
+            continue
         kind = (m.get("served_by") or {}).get("kind")
         warm = m.get("min_ms") if m.get("min_ms") is not None else m["median_ms"]
         lo, hi = p.get("low_ms"), p.get("high_ms")
@@ -857,6 +882,7 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
         calibration["refused_fields"] = {k: sorted(v) for k, v in refused.items()}
     banded = [c for c in hits if c["in_band"] is not None]
     return {"option": opt["option"], "queries": len(out), "coverage_wrong": wrong,
+            "tables_not_in_replay": absent, "skipped": skipped,
             "table_reads": len(hits),
             "table_reads_in_band": sum(1 for c in banded if c["in_band"]),
             "out_of_band": [{k: c[k] for k in ("qid", "method", "predicted_ms", "warm_ms")}
@@ -917,7 +943,21 @@ def write_package(dir_: pathlib.Path, sim: dict[str, Any]) -> pathlib.Path:
     return pkg
 
 
-def history_rows(sim: dict[str, Any], package: str | None, at: str) -> tuple[list, list]:
+def history_options(sim: dict[str, Any], named: list[str] | None = None) -> list[str]:
+    """The options worth keeping as forecasts: the baseline and what the
+    chooser picked (an option with `how_found`), plus any named. A forecast
+    of every single-table candidate would bury the ones a change ships."""
+    names = {o["option"] for o in sim["options"]}
+    unknown = sorted(set(named or []) - names)
+    if unknown:
+        raise SystemExit(f"Invalid --history-option {', '.join(unknown)}: {sim['label']} has no such "
+                         f"option. Fix: one of {', '.join(sorted(names))}")
+    return [o["option"] for o in sim["options"]
+            if o["option"] == "baseline" or o.get("how_found") or o["option"] in (named or [])]
+
+
+def history_rows(sim: dict[str, Any], package: str | None, at: str,
+                 options: list[str] | None = None) -> tuple[list, list]:
     """The simulation as forecast history: one prod_queries row per run of
     each query a day (a query that ran 3 times is 3 rows) and one
     prod_table_builds row per build a day, each with `scenario`
@@ -927,6 +967,8 @@ def history_rows(sim: dict[str, Any], package: str | None, at: str) -> tuple[lis
     on_credible = sim["objective"].get("table_storage") in ("credible", "either")
     queries, builds = [], []
     for o in sim["options"]:
+        if options is not None and o["option"] not in options:
+            continue
         scenario = f"{sim['label']}:{o['option']}"
         for p in (p for p in sim["predictions"] if p["option"] == o["option"]):
             table = p.get("answered_by") not in (rules.LIVE, None)
@@ -953,13 +995,14 @@ def history_rows(sim: dict[str, Any], package: str | None, at: str) -> tuple[lis
     return queries, builds
 
 
-def to_history(cfg: Any, sim: dict[str, Any], at: str) -> tuple[int, int]:
+def to_history(cfg: Any, sim: dict[str, Any], at: str,
+               named: list[str] | None = None) -> tuple[int, int]:
     """Append the simulation's forecast rows to the set's history tables.
     Rows are keyed by simulation, option and query, so writing the same
     simulation again adds nothing."""
     from optimization_package import APPENDED, append, install_for, read
     data = install_for(cfg)
-    q, b = history_rows(sim, cfg.get("model", "package"), at)
+    q, b = history_rows(sim, cfg.get("model", "package"), at, history_options(sim, named))
     counts = []
     for table, key, rows in (("prod_queries", "execution_id", q), ("prod_table_builds", "build_id", b)):
         have = {r[key] for r in read(data / f"{table}.csv")}
@@ -1160,6 +1203,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="also write each option's forecast into the set's history tables, as "
                          "rows with scenario <label>:<option>, for the model to compare with what "
                          "happens after the change ships")
+    ap.add_argument("--history-option", action="append", default=[],
+                    help="with --to-history: also keep this option's forecast (repeatable); the "
+                         "baseline and the chooser's picks are always kept")
     ap.add_argument("--package", action="store_true",
                     help="also write the options app, a servable package, under the simulation")
     a = ap.parse_args(argv)
@@ -1183,6 +1229,10 @@ def main(argv: list[str] | None = None) -> int:
               f"{len(got['coverage_wrong'])} wrong about which table answers; a table answered in "
               f"{got['measured_table_read_ms']} ms (assumed {got['assumed_table_read_ms']:g}); "
               f"the build took {got['measured_build_ms']} ms (assumed {got['predicted_build_ms']})")
+        if got["tables_not_in_replay"]:
+            print(f"  ! the replay never used {', '.join(got['tables_not_in_replay'])}: "
+                  f"{len(got['skipped'])} predictions about them (or about tables the option does "
+                  f"not have) are left out")
         print("which guess was furthest off, in warehouse ms a day:")
         for g in got["guesses"]:
             print(f"  {g['error_ms_per_day']:+g}  {g['guess']}")
@@ -1256,7 +1306,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.to_history:
         import datetime
         nq, nb = to_history(cfg, sim, datetime.datetime.now(datetime.timezone.utc)
-                            .isoformat(timespec="seconds"))
+                            .isoformat(timespec="seconds"), a.history_option)
         print(f"\nforecast history: {nq} query rows and {nb} build rows, scenario {label}:<option>")
     if a.package:
         print(f"\noptions app: {write_package(sims / label, sim)}")
