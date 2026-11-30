@@ -657,7 +657,7 @@ export class RollupVariantServe {
             ? verdict.decline
             : plans.length > 0
               ? boundArgumentsDecline(
-                   struct,
+                   [struct, ...chainBelow(modelDef, sourceID, plans[0])],
                    SourceMap.of(modelDef).node(plans[0].baseSourceID)?.def,
                    plans[0].baseSourceName,
                 )
@@ -2667,27 +2667,51 @@ function pipelineSignature(pipeline: unknown): string {
 }
 
 /**
- * Why a query on `struct` cannot read the rollups of `baseDef`, the source
- * they aggregate, because it invokes that source with other arguments
- * (`segs(k is 'q')`, or `source: segq is segs(k is 'q') extend { … }`), or
- * undefined. The rollups were built over the base as declared: at its own
+ * The definitions of the sources from `sourceID` down to, not including,
+ * `plan`'s base, along the extend and rename hops its rollups are read
+ * through (`rollupTarget`).
+ */
+function chainBelow(
+   modelDef: unknown,
+   sourceID: string,
+   plan: RollupVariantPlan,
+): unknown[] {
+   const map = SourceMap.of(modelDef);
+   const chain = map.refinementChain(sourceID);
+   const at = chain.indexOf(plan.baseSourceID);
+   return (at < 0 ? chain : chain.slice(0, at)).map((id) => map.node(id)?.def);
+}
+
+/**
+ * Why a query on a source cannot read the rollups of `baseDef`, the source
+ * they aggregate, because the source, or any source between it and the base
+ * (`structs`, the query's own first), invokes the base with other arguments
+ * (`segs(k is 'q')`, `source: segq is segs(k is 'q') extend { … }`, or an
+ * extension or rename of `segq` at any depth), or undefined. The rollups were built over the base as declared: at its own
  * parameters' defaults, or, for a base that extends an invocation, the
  * arguments it binds. Any other argument reads other rows, as a `where:`
  * does (`checkExtension`), so `GRAIN_TOO_COARSE`. The rule `inline=` and
  * the join branch apply (`argumentsOtherThanDefaults`).
  */
 export function boundArgumentsDecline(
-   struct: unknown,
+   structs: readonly unknown[],
    baseDef: unknown,
    baseName: string,
 ): LegDecline | undefined {
    const base = baseDef as
       | { parameters?: object; arguments?: object }
       | undefined;
-   const bound = argumentsOtherThanDefaults(
-      (struct as { arguments?: unknown } | undefined)?.arguments,
-      { parameters: { ...base?.parameters, ...base?.arguments } },
-   );
+   const atRows = { parameters: { ...base?.parameters, ...base?.arguments } };
+   const bound = [
+      ...new Set(
+         structs.flatMap((struct) =>
+            argumentsOtherThanDefaults(
+               (struct as { arguments?: unknown } | undefined)?.arguments,
+               atRows,
+            ),
+         ),
+      ),
+   ];
    if (bound.length === 0) return undefined;
    const params = bound.map((p) => `\`${p}\``).join(", ");
    return new LegDecline(

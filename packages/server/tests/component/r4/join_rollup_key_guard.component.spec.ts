@@ -93,6 +93,13 @@ source: default_flights is duckdb.table('flights_raw') extend {
 
 source: segq is segs(k is 'q') extend { dimension: one is 1 }
 source: segd is segs extend { dimension: one is 1 }
+
+// Hops above the invocation: each reads segq's rows, k = 'q'.
+source: segq2 is segq extend { dimension: two is 2 }
+source: segq_r is segq
+source: segq_inc is segq extend {}
+source: segq_base is segs(k is 'q') extend { dimension: base_one is 1 }
+source: segq_base_ext is segq_base extend { dimension: two is 2 }
 `,
          },
          seedSql: [
@@ -150,12 +157,39 @@ source: segd is segs extend { dimension: one is 1 }
       expect(reason?.reason).toBe("GRAIN_TOO_COARSE");
    });
 
-   it("answers a query on an invocation live", async () => {
-      const malloy = "run: segs(k is 'q') -> { aggregate: seg_miles }";
-      const run = await fixture.run({ name: malloy, malloy });
-      expectLive(run);
-      expect(run.live.map((r) => Number(r.seg_miles))).toEqual([7]);
-   });
+   // Live, on the base as at head: the query does not compile against the
+   // rollup, whose source declares no parameter.
+   for (const [args, miles] of [
+      ["k is 'q'", 7],
+      ["k is 'p'", 3.5],
+   ] as const) {
+      it(`answers a query on an invocation (${args}) live, MISSING_FIELD`, async () => {
+         const malloy = `run: segs(${args}) -> { aggregate: seg_miles }`;
+         const run = await fixture.run({ name: malloy, malloy });
+         expectLive(run);
+         expect(run.live.map((r) => Number(r.seg_miles))).toEqual([miles]);
+         const [reason] = await reasonsOf(fixture, malloy);
+         expect(reason?.reason).toBe("MISSING_FIELD");
+      });
+   }
+
+   // A source above the invocation, at any depth: the rollup at k = 'p'
+   // served 3.5 for each. Live does not compile them today (Malloy:
+   // "Parameter 'k' has no value supplied"), and the served run now
+   // answers live too, so it fails the same way rather than read the rollup.
+   for (const name of ["segq2", "segq_r", "segq_inc", "segq_base_ext"]) {
+      it(`never answers ${name}, above an invocation, from the rollup`, async () => {
+         const malloy = `run: ${name} -> { aggregate: seg_miles }`;
+         fixture.setBindings([]);
+         await expect(fixture.runAsIs(malloy)).rejects.toThrow(
+            "has no value supplied",
+         );
+         fixture.setBindings(fixture.bindings);
+         await expect(fixture.runAsIs(malloy)).rejects.toThrow(
+            "has no value supplied",
+         );
+      });
+   }
 
    it("still serves the source as declared", async () => {
       const malloy = "run: segs -> { aggregate: seg_miles }";
