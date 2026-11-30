@@ -15,8 +15,11 @@ import * as path from "path";
 import {
    columnComputedThroughJoin,
    fieldNameReads,
+   keyColumnsOf,
    sourceBaseEdge,
    sourceDelta,
+   sourceJoins,
+   type JoinKeyComponents,
 } from "./source_graph";
 
 // File-backed: db-duckdb's in-memory database is shared across spec files.
@@ -48,6 +51,9 @@ async function compile(
 beforeAll(async () => {
    await duckdb.runSQL(
       "CREATE TABLE ev AS SELECT 1 AS id, 'e' AS region, 1.0 AS amt",
+   );
+   await duckdb.runSQL(
+      "CREATE TABLE sp AS SELECT DATE '2024-01-01' AS dt, 'c' AS campaign, 1.0::DOUBLE AS cost, 1::BIGINT AS n, 1.0::DOUBLE AS d, 'x' AS label",
    );
 });
 
@@ -288,5 +294,111 @@ source: s is f -> { select: id, z is a${n} }
          "m.malloy",
       );
       expect(judge(model)).toBe(true);
+   });
+});
+
+describe("keyComponents: a join's condition as a conjunction of key equalities", () => {
+   const model = (on: string) => `source: spend is duckdb.table('sp')
+source: s is duckdb.table('sp') extend {
+  dimension: ts is dt::timestamp
+  join_one: j is spend on ${on}
+}
+`;
+   const joinOf = async (on: string) => {
+      const m = await compile({ "m.malloy": model(on) }, "m.malloy");
+      return sourceJoins(m.contents["s"]).find((x) => x.name === "j")!;
+   };
+   const columns = (k: JoinKeyComponents) =>
+      "components" in k ? keyColumnsOf(k.components) : k.problem;
+
+   it("reads and-chains, reversed sides, parentheses, three terms and `?`", async () => {
+      for (const [on, want] of [
+         ["dt = j.dt and campaign = j.campaign", ["dt", "campaign"]],
+         ["j.campaign = campaign and j.dt = dt", ["campaign", "dt"]],
+         ["(dt = j.dt) and ((campaign = j.campaign))", ["dt", "campaign"]],
+         [
+            "dt = j.dt and campaign = j.campaign and n = j.n",
+            ["dt", "campaign", "n"],
+         ],
+         ["(campaign ? j.campaign) and dt = j.dt", ["campaign", "dt"]],
+         // A repeated column is one key column.
+         ["j.n = n and j.n = n", ["n"]],
+         ["(j.n = n)", ["n"]],
+      ] as const) {
+         expect(columns((await joinOf(on)).keyComponents)).toEqual([...want]);
+      }
+   });
+
+   it("keeps keyColumn and baseKey for one equality, undefined for several", async () => {
+      const one = await joinOf("j.n = n");
+      expect(one.keyColumn).toBe("n");
+      expect(one.baseKey).toBe("n");
+      expect(columns(one.keyComponents)).toEqual(["n"]);
+      const cast = await joinOf("j.dt = ts::date");
+      expect(cast.keyColumn).toBe("dt");
+      expect(cast.baseKey).toBeUndefined();
+      expect(columns(cast.keyComponents)).toEqual(["dt"]);
+      const several = await joinOf("dt = j.dt and campaign = j.campaign");
+      expect(several.keyColumn).toBeUndefined();
+      expect(several.baseKey).toBeUndefined();
+      expect(several.keySides).toBeUndefined();
+      const paren = await joinOf("(j.n = n)");
+      expect(paren.keyColumn).toBeUndefined();
+      expect(paren.baseKey).toBeUndefined();
+   });
+
+   it("records each component's joined and joining types", async () => {
+      const ok = (await joinOf("n = j.n and j.dt = ts::date")).keyComponents;
+      if (!("components" in ok)) throw new Error("expected components");
+      expect(ok.components[0].joined).toEqual({
+         type: "number",
+         numberType: "bigint",
+      });
+      expect(ok.components[0].joining.label).toEqual({ field: "n" });
+      expect(ok.components[0].joiningField).toBeDefined();
+      expect(ok.components[1].joining.label).toEqual({ cast: "date" });
+      expect(ok.components[1].joiningField).toBeUndefined();
+      const mixed = (await joinOf("d = j.n and campaign = j.campaign"))
+         .keyComponents;
+      if (!("components" in mixed)) throw new Error("expected components");
+      expect(mixed.components[0].joining.type).toEqual({
+         type: "number",
+         numberType: "float",
+      });
+      const expr = (await joinOf("coalesce(n, 0) = j.n and dt = j.dt"))
+         .keyComponents;
+      if (!("components" in expr)) throw new Error("expected components");
+      expect(expr.components[0].joining).toEqual({
+         label: { expression: true },
+         type: undefined,
+      });
+   });
+
+   it("refuses or, not, !=, a computed joined side and any other term", async () => {
+      for (const [on, shape] of [
+         ["dt = j.dt or campaign = j.campaign", "or"],
+         ["dt = j.dt and (campaign = j.campaign or n = j.n)", "or"],
+         ["dt = j.dt and campaign != j.campaign", "not"],
+         ["dt = j.dt and not (campaign != j.campaign)", "not"],
+         ["dt = j.dt and upper(j.campaign) = campaign", "joined_expression"],
+         ["dt = j.dt and j.dt::string = campaign", "joined_expression"],
+         ["dt = j.dt and campaign = 'c1'", "term"],
+         ["dt = j.dt and j.label = 'x'", "term"],
+         ["dt = j.dt and j.campaign = j.label", "term"],
+         ["dt = j.dt and j.n > n", "term"],
+         ["dt = j.dt and j.campaign = null", "term"],
+      ] as const) {
+         const k = (await joinOf(on)).keyComponents;
+         expect([on, "problem" in k ? k.problem.shape : "components"]).toEqual([
+            on,
+            shape,
+         ]);
+      }
+   });
+
+   it("names only field paths for an offending term, never a literal", async () => {
+      const k = (await joinOf("dt = j.dt and j.label != 'secret'"))
+         .keyComponents;
+      expect(k).toEqual({ problem: { shape: "not", reads: ["j.label"] } });
    });
 });
