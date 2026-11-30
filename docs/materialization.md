@@ -1345,12 +1345,16 @@ imports it) but does not read its table, with `reasons`:
   database a `%{ x -> { … } }` reads its table. Elsewhere, persist the `.sql()` source itself with
   the same `storage=` as what it reads, or drop `storage=` from what it reads; on a DuckLake or
   managed connection, build what it reads into a warehouse table read with `.table()`;
+- `inherited_gate` alone when no warning names one because the copy re-roots the source, or reads it
+  through a re-rooted base, but cannot graft a row-level gate (`#(access_filter)`) declared on a
+  source the re-root replaces: its queries are declined and answered live, under that gate, and no
+  stored table answers them. Declare the gate on the stored source itself to serve it from its table;
 - `through_base` alone when no warning names one because the source is left as written by design:
   declared by refinement alone, it reads the re-rooted source it refines by name, so that source's
   table answers its queries and its own table is unread (see the v1 rule under
   [what the served copy re-roots](#legacy-v1-persist-re-root)). Not a defect; declare it as a query
   to serve it from its own table, or drop its persist;
-- `not_rerooted` alone when no warning names one and the source is not read through a base. Every
+- `not_rerooted` alone when no warning names one and none of the above applies. Every
   case an author can fix has a reason of its own, so `not_rerooted` means a Publisher defect: each such source is counted in
   `publisher_materialization_not_rerooted_total` and logged once at WARN, with `environmentName`,
   `packageName`, `sourceName`, the models and `reason`, once per source per compile of a served copy that leaves it. Report it.
