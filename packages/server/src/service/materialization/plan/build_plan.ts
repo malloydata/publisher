@@ -1903,6 +1903,48 @@ export async function collectModelBuildPlan(
 
 type CollectArgs = Parameters<typeof collectModelBuildPlan>[1];
 
+/**
+ * One model's arguments to {@link collectModelBuildPlan}: its compile, the
+ * package's plan ports (`BuildPlanPackage`, `domain/plan_input.ts`, which
+ * says what each absent port means) and what the package's models share.
+ * The one place a port becomes an argument, so the load worker, the main
+ * thread and the corpus harness plan a model alike.
+ */
+export function modelPlanArgs(
+   model: Pick<
+      CollectArgs,
+      | "modelPath"
+      | "packagePath"
+      | "materializer"
+      | "malloyModel"
+      | "runtime"
+      | "getRuntime"
+   >,
+   ports: Pick<
+      BuildPlanPackage,
+      | "planChainBuildText"
+      | "planChainStringReads"
+      | "boundStorageColumns"
+      | "boundStorageContract"
+      | "boundTableContract"
+      | "upstreamStringCapability"
+   >,
+   shared: Pick<CollectArgs, "crossFileCompanions" | "keyCheckCompilers"> = {},
+): CollectArgs {
+   return {
+      ...model,
+      ...shared,
+      chainBuildText: ports.planChainBuildText,
+      boundStorageColumns: ports.boundStorageColumns,
+      boundTableContract: ports.boundTableContract,
+      stringReads: ports.planChainStringReads && {
+         read: ports.planChainStringReads,
+         boundContract: ports.boundStorageContract,
+         capability: ports.upstreamStringCapability,
+      },
+   };
+}
+
 /** The URL every source the model file declares carries after its `@`. */
 function authorModelHref(
    args: Pick<CollectArgs, "packagePath" | "modelPath">,
