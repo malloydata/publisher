@@ -62,11 +62,11 @@ const GET_CONTEXT_DESCRIPTION = `Retrieve the entities in a Malloy package most 
 - Empty sources: nothing answered; see unresolved_targets.
 
 ## Parameters
-search_targets: {target_type, search_text}; target_type is source|dimension|measure|view|join|dimensional_value, omitting search_text enumerates that type. dimensional_value: search_text is one value as typed, beside its dimension target; stored strings return in entities[].values (gated sources need givens, as in execute_query). Once its field is known, scope to it (source, entity_name). scopes: {environment, package} + optional model_path, source, entity_name. offset pages results. include_code or a pinned entity_name returns code.
+search_targets: {target_type, search_text}; target_type is source|dimension|measure|view|join|dimensional_value, omitting search_text enumerates that type. dimensional_value: search_text is one value as typed, beside its dimension target; stored strings return in entities[].values (gated sources need givens, as in execute_query). Once its field is known, scope to it (source, entity_name). scopes: {environment, package} + optional model_path, source, entity_name. offset pages sources; entity_offset pages one source's fields (no search_text, scopes[].source set). include_code or a pinned entity_name returns code.
 
 ## Response
 sources[], best first; a source repeats once per model_path resolving it, query any. source_info: resource_id (environment/package/model_path/source) -> execute_query's environmentName/packageName/modelPath/sourceName; docs (… = truncated), one_line_summary, complete joins, givens, accessFilter/authorize, filter_params. entities[] nest under it: name, entity_type, description, data_type, classifications, relationship (fan-out), join_path, aliases, relevance, entity_id, values[] {value, relevance}, matched_targets[].match_reason.
-ranking, returned of total_available sources, next_offset: more pages (35,000 chars each), warnings[], clusters, unresolved_targets. retrieval "indexing": still building, retry soon. Errors carry retrieval_reason ("llm-stage-failed" names retrieval_stage).`;
+ranking, returned of total_available sources, next_offset: more sources (35,000 chars each), next_entity_offset: more of that source's fields, warnings[], clusters, unresolved_targets. retrieval "indexing": still building, retry soon. Errors carry retrieval_reason ("llm-stage-failed" names retrieval_stage).`;
 
 /**
  * An error payload keeps the success shape's empty `sources: []`, so a caller
@@ -216,13 +216,14 @@ function runListing(
    ];
    // A listing is catalog order, so it pages: a source browse by `offset`
    // (sources), one source's fields by `entity_offset` (fields). A field
-   // listing across a package is capped, not paged, as on the hosted server,
-   // whose package-wide listing is capped per source and type. The order holds
-   // for a loaded package; a reload between pages can shift it. A drill-down's
-   // source row becomes the card on every page, so it is not a row to page.
+   // listing across a package is capped at `limit`, not paged. The order
+   // holds for a loaded package; a reload between pages can shift it. A field
+   // drill-down's source row becomes the card on every page, so it is not a
+   // row to page. In a source browse the source rows are what `offset`
+   // pages, scoped to one source or not.
    const pager = listingPager(request) ?? "none";
    const isCard = (e: (typeof inScope)[number]) =>
-      Boolean(sourceName) && e.kind === "source";
+      pager !== "offset" && Boolean(sourceName) && e.kind === "source";
    const pageable = inScope.filter((e) => !isCard(e));
    const skip =
       pager === "offset"

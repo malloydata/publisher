@@ -340,9 +340,9 @@ export interface ResolvedRequest {
     */
    givens?: Record<string, GivenValue>;
    /**
-    * Only `source` targets, none with text: the catalog browse. The one
-    * request with a resumable order, so the only one `offset` applies to, and
-    * the one whose cards go thin.
+    * Only `source` targets, none with text: the catalog browse. It pages by
+    * `offset` (sources), and its cards go thin. A source-scoped field
+    * listing also resumes, by `entityOffset`.
     */
    pureSourceListing: boolean;
    environmentName: string;

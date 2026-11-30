@@ -2144,9 +2144,11 @@ describe("get_context accessFilter deny-all drop", () => {
  *
  * A response cut to `limit` used to look identical to one that found exactly
  * that many entities, so an agent stopped at a partial answer believing it was
- * complete. The warning states the count and the remedy that works, which is
- * raising the limit or narrowing the question -- not "search more
- * specifically", which is advice about a stage that did not do the cutting.
+ * complete. The warning states the count and the remedy that works: paging
+ * one source's fields with entity_offset, or listing one source when the
+ * listing spans the package. Not "raise the limit", which is capped, and not
+ * "search more specifically", which is advice about a stage that did not do
+ * the cutting.
  */
 describe("get_context truncation reporting", () => {
    const wideModel = {
@@ -2197,6 +2199,10 @@ describe("get_context truncation reporting", () => {
       );
       expect(payload.warnings.join(" ")).not.toContain("Raise limit");
       expect(payload.next_entity_offset).toBe(4);
+      // The envelope counts sources: one source, returned whole. More fields
+      // are said only by next_entity_offset, which the description names.
+      expect(payload.returned).toBe(1);
+      expect(payload.total_available).toBe(1);
       // offset counts sources, so a field listing never sends next_offset.
       expect(payload).not.toHaveProperty("next_offset");
    });
@@ -2315,6 +2321,32 @@ describe("get_context field listing paging controls", () => {
       expect(payload.error).toContain("entity_offset");
    });
 
+   it("refuses offset on a field listing across the package, naming scopes[].source", async () => {
+      const payload = parse(
+         await handler()({
+            search_targets: [{ target_type: "measure" }],
+            scopes: [{ environment: "specs", package: "wide" }],
+            offset: 5,
+         }),
+      );
+      expect(payload.error).toContain("Invalid offset");
+      expect(payload.error).toContain("set scopes[].source");
+   });
+
+   it("pages a source browse scoped to one source by offset, not handing back page 1", async () => {
+      // The scoped source's row is the browse's one row, so offset 1 is past
+      // the end, never the same row again.
+      const payload = parse(
+         await handler()({
+            search_targets: [{ target_type: "source" }],
+            scopes: scoped,
+            offset: 1,
+         }),
+      );
+      expect(payload.sources).toHaveLength(0);
+      expect(payload.warnings.join(" ")).toContain("past the end");
+   });
+
    it("refuses entity_offset on a search, a source listing, and a field listing across the package", async () => {
       for (const search_targets of [
          [{ target_type: "measure", search_text: "revenue" }],
@@ -2333,8 +2365,8 @@ describe("get_context field listing paging controls", () => {
    });
 
    it("caps a field listing across the package, and says to list one source to see the rest", async () => {
-      // The hosted server caps its package-wide listing per source and type,
-      // so neither server pages it; one source's fields page on both.
+      // A package-wide field listing is capped at limit, not paged; one
+      // source's fields page with entity_offset.
       const payload = parse(
          await handler()({
             search_targets: [{ target_type: "measure" }],
