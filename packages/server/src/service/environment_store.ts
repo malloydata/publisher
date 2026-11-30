@@ -44,6 +44,7 @@ import { getOperationalState, markNotReady, markReady } from "../health";
 import { formatDuration, logger } from "../logger";
 import { lazyCounter } from "../telemetry";
 import {
+   assertBodyNamesPath,
    assertNoCaseVariantEnvironment,
    assertSafePackageName,
    safeJoinUnderRoot,
@@ -2353,12 +2354,7 @@ export class EnvironmentStore
       payload: ApiEnvironment,
    ) {
       assertSafePackageName(environmentName);
-      const bodyName = (payload as { name?: unknown } | undefined)?.name;
-      if (bodyName !== undefined && bodyName !== environmentName) {
-         throw new BadRequestError(
-            `The body names environment "${String(bodyName)}", but the URL names "${environmentName}". An environment update applies only to the environment its URL names, and cannot rename it.`,
-         );
-      }
+      assertBodyNamesPath("environment", environmentName, payload);
       const environment: ApiEnvironment = { ...payload, name: environmentName };
       await this.finishedInitialization;
       if (this.publisherConfigIsFrozen) {

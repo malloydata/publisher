@@ -87,6 +87,20 @@ describe("PATCH an environment, over the real store", () => {
       },
    );
 
+   it("says a non-string body name must be a string", async () => {
+      await expect(
+         store.updateEnvironment("a", { name: 7 } as never),
+      ).rejects.toThrow("The body's name must be a string.");
+   });
+
+   it("quotes both names in a mismatch", async () => {
+      await expect(
+         store.updateEnvironment("a", { name: 'b"c' } as never),
+      ).rejects.toThrow(
+         'The body names environment "b\\"c", but the URL names "a".',
+      );
+   });
+
    it("refuses a mismatch before waiting on anything else", async () => {
       await expect(
          store.updateEnvironment("a", { name: "b" } as never),
