@@ -37,7 +37,7 @@ import {
 import { installSettings } from "../../test_helpers/settings_env";
 import type { BuildPlan, ManifestEntry } from "./domain/types";
 import { PackageMaterialization } from "./package_materialization";
-import { deriveSelfInstructions } from "./run/run_instructions";
+import { deriveSelfInstructions, underHolder } from "./run/run_instructions";
 
 const ADDRESS = "aa11aa11aa11aa11aa11";
 
@@ -248,6 +248,37 @@ describe("a manifest entry named after a source that left the plan", () => {
          it("an incremental table's entry, whose state is its source's", () => {
             const prior = { ...entry("deals"), refresh: "none" as const };
             expect(carry(compiled("deals_base"), prior)).toEqual(prior);
+         });
+
+         it("an entry carrying an incremental ledger without a refresh, as a host may write one", () => {
+            const prior = {
+               ...entry("deals"),
+               ledger: { coveredThrough: "2026-01-01" },
+            } as ManifestEntry;
+            expect(carry(compiled("deals_base"), prior)).toEqual(prior);
+         });
+
+         // Unreachable through a run: `TablePlan` gives a `persist` table no
+         // `rollup`, so the helper's kind check already excludes one. Its
+         // rollup guard is defence in depth, held here directly.
+         it("a holder whose table plan carries a rollup, whatever its kind says", () => {
+            const plan = compiled("deals_base");
+            plan.tables.deals_base = {
+               ...plan.tables.deals_base,
+               rollup: {},
+            } as unknown as (typeof plan.tables)[string];
+            const prior = entry("deals");
+            expect(
+               underHolder(prior, plan.tables.deals_base.source, plan),
+            ).toEqual(prior);
+            // The same holder without it is re-stamped.
+            expect(
+               underHolder(
+                  prior,
+                  compiled("deals_base").tables.deals_base.source,
+                  compiled("deals_base"),
+               ).sourceName,
+            ).toBe("deals_base");
          });
       });
 

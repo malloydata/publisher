@@ -1218,7 +1218,7 @@ export function deriveSelfInstructions(
  * freshness stamp judge them from the current plan, as for a table the holder
  * built.
  */
-function underHolder(
+export function underHolder(
    prior: ManifestEntry,
    holder: PersistSource,
    compiled: RunPlan,
@@ -1235,9 +1235,13 @@ function underHolder(
       !!prior.storageDestinationName &&
       (prior.origin === undefined || prior.origin === "persist") &&
       table?.kind === "persist" &&
+      // Defence in depth: `TablePlan` gives a `persist` table no `rollup`,
+      // so the kind check above already excludes one.
       !table.rollup &&
       prior.connectionName === holder.connectionName &&
       prior.refresh === undefined &&
+      // Defence in depth for an entry Publisher wrote, whose `refresh` is
+      // present whenever its `ledger` is; not for one a host wrote.
       prior.ledger === undefined;
    return restamp ? { ...prior, sourceName: holder.name } : prior;
 }
