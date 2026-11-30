@@ -93,6 +93,17 @@ Model 1 knows nothing about eval sets. Every table is a CSV under `data/` in
 the columns `optimization_package.py` defines; a hosted run loads the same
 CSVs into a managed database, so local and hosted runs write one format.
 
+**Forecasts live beside what happened.** `prod_queries`, `prod_table_builds`
+and `prod_judgments` have a `scenario` column: `actual` for what happened
+(an empty value, from rows stored before the column existed, reads the
+same), or `<simulation>:<option>` for a forecast.
+`eval.py simulate ... --to-history` writes each option's forecast as rows:
+one query row per run a day (with `low_ms` and `high_ms`) and one build row
+per build a day. Every view reads only `actual` rows, so a forecast never
+counts as traffic. One source reads both: `scenarios`, one row per day of a
+scenario with the same measures, and its view `forecast_vs_actual` sets the
+forecast beside each version's actual days, which is step 7's comparison.
+
 **Where the query and build history comes from.** Each row `ingest` takes is
 one access record (a query) or one table a materialization run built:
 

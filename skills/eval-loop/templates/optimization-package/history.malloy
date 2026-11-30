@@ -149,9 +149,7 @@ source: prices is duckdb.sql("""
 source: queries is duckdb.sql("""
   with q as (
     select * replace (coalesce(nullif(scenario, ''), 'actual') as scenario),
-           coalesce(nullif(engine, ''),
-                    case when served_by is null or served_by in ('', 'live') then 'warehouse'
-                         else 'credible' end) as ran_on
+           {{ran_on}} as ran_on
     from {{actual:prod_queries}}),
   -- What the same question costs live: its own live runs, else its source's.
   live_shape as (
@@ -349,6 +347,70 @@ source: builds is duckdb.sql("""
     group_by: on_day, model_version
     aggregate: build_count, failed_builds, build_seconds, build_usd_total
     order_by: on_day desc
+  }
+}
+
+#(doc) One day of one scenario: what happened (`actual`, per model version), or what a simulation forecast for one of its options (`<simulation>:<option>`). The same measures for both, so a forecast and what happened after the change shipped compare side by side: `forecast_vs_actual`. A forecast is one typical day of the workload.
+source: scenarios is duckdb.sql("""
+  with q as (
+    select coalesce(nullif(scenario, ''), 'actual') as scenario, model_version,
+           cast("at" as date) as on_day, duration_ms, low_ms, high_ms, served_by,
+           {{usd:{{ran_on}}|duration_ms|bytes_scanned}} as serve_usd,
+           duration_ms > p.max_query_ms as over_limit
+    from {{read:prod_queries}} left join {{read:price_card}} p on true),
+  qd as (
+    select scenario, model_version, on_day, count(*) as query_count,
+           sum(duration_ms) / 1000 as serve_seconds,
+           sum(coalesce(low_ms, duration_ms)) / 1000 as serve_seconds_low,
+           sum(coalesce(high_ms, duration_ms)) / 1000 as serve_seconds_high,
+           quantile_cont(duration_ms, 0.5) as p50_ms, quantile_cont(duration_ms, 0.95) as p95_ms,
+           count(*) filter (where over_limit) as over_limit_count,
+           count(*) filter (where served_by is not null and served_by not in ('', 'live'))
+             / count(*) as table_share,
+           sum(serve_usd) as serve_usd
+    from q group by all),
+  bd as (
+    select coalesce(nullif(b.scenario, ''), 'actual') as scenario, b.model_version,
+           cast(b.started_at as date) as on_day, count(*) as build_count,
+           sum(b.build_ms) / 1000 as build_seconds,
+           sum({{usd:'warehouse'|b.build_ms|b.bytes_scanned}}
+               + (case when b.storage_destination is not null and b.storage_destination != ''
+                       then {{usd:'credible'|b.build_ms|0}} else 0 end)) as build_usd
+    from {{read:prod_table_builds}} b left join {{read:price_card}} p on true
+    where b.status is null or b.status = 'ok'
+    group by all)
+  select coalesce(qd.scenario, bd.scenario) as scenario,
+         coalesce(qd.model_version, bd.model_version) as model_version,
+         coalesce(qd.on_day, bd.on_day) as on_day,
+         coalesce(qd.query_count, 0) as query_count, qd.serve_seconds, qd.serve_seconds_low,
+         qd.serve_seconds_high, qd.p50_ms, qd.p95_ms, qd.over_limit_count, qd.table_share,
+         qd.serve_usd, coalesce(bd.build_count, 0) as build_count, bd.build_seconds, bd.build_usd,
+         coalesce(qd.serve_usd, 0) + coalesce(bd.build_usd, 0) as total_usd
+  from qd full join bd
+    on qd.scenario = bd.scenario and qd.model_version is not distinct from bd.model_version
+       and qd.on_day = bd.on_day
+""") extend {
+  #(doc) Whether the row is a forecast rather than what happened.
+  dimension: is_forecast is scenario != 'actual'
+  measure:
+    day_count is count()
+    #(doc) Queries a day, averaged over the days.
+    queries_per_day is query_count.avg()
+    #(doc) Seconds spent serving a day, averaged over the days; for a forecast, with its low and high.
+    serve_seconds_per_day is serve_seconds.avg()
+    serve_seconds_low_per_day is serve_seconds_low.avg()
+    serve_seconds_high_per_day is serve_seconds_high.avg()
+    #(doc) The day's 95th percentile query time, averaged over the days.
+    p95_ms_avg is p95_ms.avg()
+    #(doc) Serving plus builds, in dollars a day, averaged over the days.
+    usd_per_day is total_usd.avg()
+    table_share_avg is table_share.avg()
+  #(doc) Each forecast beside each version's actual days: what the simulation said one day would be, and what the days after the change were.
+  view: forecast_vs_actual is {
+    group_by: scenario, model_version, is_forecast
+    aggregate: day_count, queries_per_day, serve_seconds_per_day, serve_seconds_low_per_day,
+      serve_seconds_high_per_day, p95_ms_avg, table_share_avg, usd_per_day
+    order_by: is_forecast, model_version desc
   }
 }
 

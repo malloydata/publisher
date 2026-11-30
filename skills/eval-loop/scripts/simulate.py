@@ -411,6 +411,11 @@ def dry_run_tables(base: str, environment: str, name: str,
 
 # ------------------------------------------------------------------ prediction
 
+def table_name(t: dict[str, Any]) -> str:
+    """A table's name: the one it was given, else its kind, source and grain."""
+    return t.get("name") or f"{t['kind']} of {t['source']} by {','.join(t.get('grain') or []) or '-'}"
+
+
 def table_bytes(t: dict[str, Any], obj: dict[str, Any]) -> float | None:
     """About how many bytes a table stores: what a build reported, a stored
     copy's source size (`source_bytes`), or a counted table's rows times 8
@@ -477,6 +482,9 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                       "cache_hit_rate": cache, "before_ms": round(was, 1),
                       "predicted_ms": round(new, 1), "low_ms": round(lo, 1), "high_ms": round(hi, 1),
                       "method": method, "covered": bool(hit or already),
+                      "answered_by": (hit["kind"] if hit and not already else rules.kind(r)),
+                      "table": (table_name(hit) if hit and not already
+                                else (r.get("served_by") or {}).get("tableId")),
                       "why_not": None if hit or already else why})
 
     def objective_value(xs: list[tuple[float, int]]) -> float | None:
@@ -502,7 +510,9 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # A hand-written table (a model change's) says its own build cost: no
         # query on its source exists before the change.
         builds.append({"ms": t["build_ms"] if t.get("build_ms") is not None else ms,
-                       "bytes": measured if measured is not None else (full or most)})
+                       "bytes": measured if measured is not None else (full or most),
+                       "table": table_name(t), "kind": t["kind"], "source": t["source"],
+                       "grain": ",".join(t.get("grain") or [])})
         stored_bytes += table_bytes(t, obj) or 0.0
     build = sum(b["ms"] for b in builds)
     stale = obj["max_staleness_hours"]
@@ -550,6 +560,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         "measures": "; ".join(",".join(t.get("measures") or []) for t in tables if t["kind"] == "rollup"),
         "tier": ",".join(sorted({t.get("tier") or "hand" for t in tables})) or "baseline",
         "tables": tables,
+        "builds": builds,
         "covered": sum(1 for p in preds if p["covered"]),
         "objective_before": objective_value(before),
         "objective_after": objective_value(after),
@@ -906,6 +917,58 @@ def write_package(dir_: pathlib.Path, sim: dict[str, Any]) -> pathlib.Path:
     return pkg
 
 
+def history_rows(sim: dict[str, Any], package: str | None, at: str) -> tuple[list, list]:
+    """The simulation as forecast history: one prod_queries row per run of
+    each query a day (a query that ran 3 times is 3 rows) and one
+    prod_table_builds row per build a day, each with `scenario`
+    <simulation>:<option>. The history model reads them with the same
+    measures as what happened, so a forecast and its outcome compare in one
+    query, and every existing view still reads only `actual` rows."""
+    on_credible = sim["objective"].get("table_storage") in ("credible", "either")
+    queries, builds = [], []
+    for o in sim["options"]:
+        scenario = f"{sim['label']}:{o['option']}"
+        for p in (p for p in sim["predictions"] if p["option"] == o["option"]):
+            table = p.get("answered_by") not in (rules.LIVE, None)
+            for i in range(int(p.get("count") or 1)):
+                queries.append({
+                    "execution_id": f"pred|{scenario}|{p['qid']}|{i}", "at": at,
+                    "package": package, "source": p.get("source"), "origin": "forecast",
+                    "served_by": p.get("answered_by"), "table_id": p.get("table"),
+                    "duration_ms": p["predicted_ms"], "low_ms": p.get("low_ms"),
+                    "high_ms": p.get("high_ms"),
+                    "bytes_scanned": p.get("bytes"), "status": "ok",
+                    "engine": "credible" if table and on_credible else "warehouse",
+                    "shape_key": p["qid"], "scenario": scenario})
+        per_day = o.get("refreshes_per_day") or 0
+        for b in o.get("builds") or []:
+            for i in range(max(1, math.ceil(per_day))):
+                builds.append({
+                    "build_id": f"pred|{scenario}|{b['table']}|{i}", "package": package,
+                    "table_id": b["table"], "source": b["source"], "kind": b["kind"],
+                    "grain": b["grain"], "started_at": at, "build_ms": b["ms"],
+                    "bytes_scanned": b["bytes"], "status": "ok",
+                    "storage_destination": "credible" if on_credible else None,
+                    "scenario": scenario})
+    return queries, builds
+
+
+def to_history(cfg: Any, sim: dict[str, Any], at: str) -> tuple[int, int]:
+    """Append the simulation's forecast rows to the set's history tables.
+    Rows are keyed by simulation, option and query, so writing the same
+    simulation again adds nothing."""
+    from optimization_package import APPENDED, append, install_for, read
+    data = install_for(cfg)
+    q, b = history_rows(sim, cfg.get("model", "package"), at)
+    counts = []
+    for table, key, rows in (("prod_queries", "execution_id", q), ("prod_table_builds", "build_id", b)):
+        have = {r[key] for r in read(data / f"{table}.csv")}
+        new = [r for r in rows if r[key] not in have]
+        append(data / f"{table}.csv", APPENDED[table][2], new)
+        counts.append(len(new))
+    return counts[0], counts[1]
+
+
 def report(sim: dict[str, Any]) -> str:
     o = sim["objective"]
     budget = []
@@ -1093,6 +1156,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="also propose a stored answer table per query (a model change: each query "
                          "is rewritten to read its own table)")
     ap.add_argument("--label", default=None)
+    ap.add_argument("--to-history", action="store_true",
+                    help="also write each option's forecast into the set's history tables, as "
+                         "rows with scenario <label>:<option>, for the model to compare with what "
+                         "happens after the change ships")
     ap.add_argument("--package", action="store_true",
                     help="also write the options app, a servable package, under the simulation")
     a = ap.parse_args(argv)
@@ -1186,6 +1253,11 @@ def main(argv: list[str] | None = None) -> int:
            "packageErrors": errors, "options": opts, "predictions": preds}
     write(sims / label, sim)
     print(report(sim))
+    if a.to_history:
+        import datetime
+        nq, nb = to_history(cfg, sim, datetime.datetime.now(datetime.timezone.utc)
+                            .isoformat(timespec="seconds"))
+        print(f"\nforecast history: {nq} query rows and {nb} build rows, scenario {label}:<option>")
     if a.package:
         print(f"\noptions app: {write_package(sims / label, sim)}")
     for e in errors:

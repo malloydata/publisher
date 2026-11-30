@@ -142,6 +142,49 @@ class PredictedRowsStayOut(unittest.TestCase):
         self.assertIn("has no scenario column", str(e.exception))
 
 
+@unittest.skipUnless(shutil.which("duckdb"), "the duckdb command line is not installed")
+class Scenarios(unittest.TestCase):
+    """simulate --to-history writes a forecast as history rows; `scenarios`
+    reads a forecast and what happened with the same measures."""
+
+    def test_a_forecast_and_actual_days_side_by_side(self):
+        import simulate
+        out = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out, True)
+        op.install(out, {"usd_per_tib_scanned": 6.25, "credible_usd_per_compute_hour": 3.6})
+        data = out / "data"
+        live = {"at": "2026-11-28 10:00:00", "served_by": "live", "duration_ms": "2000",
+                "bytes_scanned": str(2 ** 40), "source": "s", "model_version": "1.0.0", "status": "ok"}
+        op.append(data / "prod_queries.csv", op.APPENDED["prod_queries"][2],
+                  [dict(live, execution_id="a1"), dict(live, execution_id="a2")])
+        sim = {"label": "sim-1", "objective": {"table_storage": "credible"},
+               "options": [{"option": "A", "refreshes_per_day": 1,
+                            "builds": [{"table": "t1", "kind": "rollup", "source": "s", "grain": "g",
+                                        "ms": 1000, "bytes": 2 ** 40}]}],
+               "predictions": [{"option": "A", "qid": "q1", "source": "s", "count": 2, "bytes": 0,
+                                "predicted_ms": 50, "low_ms": 40, "high_ms": 80,
+                                "answered_by": "rollup", "table": "t1"}]}
+        q, b = simulate.history_rows(sim, "pkg", "2026-11-29 00:00:00")
+        self.assertEqual([r["scenario"] for r in q + b], ["sim-1:A"] * 3)
+        op.append(data / "prod_queries.csv", op.APPENDED["prod_queries"][2], q)
+        op.append(data / "prod_table_builds.csv", op.APPENDED["prod_table_builds"][2], b)
+        sql = model_sql((out / "history.malloy").read_text(), "scenarios")
+        got = subprocess.run(["duckdb", "-json", "-c", f"select * from ({sql}) order by scenario"],
+                             cwd=out, capture_output=True, text=True)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        rows = {r["scenario"]: r for r in json.loads(got.stdout)}
+        self.assertEqual(set(rows), {"actual", "sim-1:A"})
+        a, f = rows["actual"], rows["sim-1:A"]
+        self.assertEqual((a["query_count"], a["serve_seconds"], a["table_share"]), (2, 4.0, 0.0))
+        self.assertAlmostEqual(a["total_usd"], 12.5)
+        self.assertEqual((f["query_count"], f["serve_seconds"], f["serve_seconds_high"]), (2, 0.1, 0.16))
+        self.assertEqual((f["table_share"], f["build_count"]), (1.0, 1))
+        # Two table reads on Credible plus one build: 1 TiB scanned on the
+        # warehouse and its second on Credible.
+        self.assertAlmostEqual(f["build_usd"], 6.25 + 1.0 / 3600 * 3.6)
+        self.assertAlmostEqual(f["total_usd"], f["build_usd"] + 2 * 0.05 / 3600 * 3.6)
+
+
 class Append(unittest.TestCase):
     def setUp(self):
         self.dir = pathlib.Path(tempfile.mkdtemp())

@@ -155,6 +155,11 @@ def render(text: str) -> str:
     each `{{usd:<ran_on>|<ms>|<bytes>}}` by the cost of one query: the
     pricing rule of costmodel.query_usd, as SQL."""
     import costmodel
+    # Where a query ran, when the log does not say: live on the warehouse, a
+    # table read on Credible.
+    text = text.replace("{{ran_on}}", (
+        "coalesce(nullif(engine, ''), case when served_by is null or served_by in ('', 'live') "
+        "then 'warehouse' else 'credible' end)"))
     text = USD_PLACEHOLDER.sub(
         lambda m: costmodel.query_usd_sql(*(g.strip() for g in m.groups())), text)
     def one(m: Any) -> str:
