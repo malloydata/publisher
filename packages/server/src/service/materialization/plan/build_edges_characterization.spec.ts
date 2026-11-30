@@ -15,14 +15,19 @@
  * edge on a multi-upstream source went unseen. These shapes pin it: a
  * persisted query over two persisted sources, a chain of them, a rollup and a
  * persisted view reading two through a join, a `#(materialize)` chain over a
- * `#@ persist` table, a `#(materialize)` that joins a second persisted
- * source, and a persisted view and a rollup on an extension that only
- * inherits `#@ persist` (no table of its own, so its edge is to the base).
+ * `#@ persist` table, a `#(materialize)` that inlines a join to a second
+ * persisted source (and one that only references it), and a persisted view
+ * and a rollup on an extension that only inherits `#@ persist` (no table of
+ * its own, so its edge is to the base).
  *
- * Recorded as the plan is today, not as it should be: the `#(materialize)`
- * that joins `pb` lists only `pa`, and a `#(materialize)` chain over a
- * `#@ persist` source lists that source in two graphs. A change to either is a
- * plan change to list, made here in the commit that says why.
+ * The `#(materialize)` that inlines `pb` lists `pa` and `pb`: its build reads
+ * `pb`'s table, an edge Malloy's targets drop (it files `ma` with `pa`, whose
+ * persist `ma` inherits, and keeps only the dependencies they share), which
+ * the plan adds (`withMaterializeReadEdges`). One that references `pb` reads
+ * it only at query time, so its build lists only `pa`. Recorded as the plan
+ * is today: a `#(materialize)` chain over a `#@ persist` source lists that
+ * source in two graphs. A change to any of these is a plan change to list,
+ * made here in the commit that says why.
  */
 
 import { afterAll, describe, expect, it } from "bun:test";
@@ -94,8 +99,21 @@ source: mb is ma extend { where: id > 1 }
       graphs: [["pa <-", "ma <- pa", "mb <- ma"], ["pa <-"]],
    },
    {
-      // current behaviour, not a requirement — see header
-      name: "a #(materialize) over a #@ persist source joining another",
+      name: "a #(materialize) over a #@ persist source inlining a join to another",
+      model: `${RAW}${PA}#@ persist name="pb"
+source: pb is raw2 -> { group_by: id, e } extend { primary_key: id }
+#(materialize) name="ma" inline=["pb"]
+source: ma is pa extend { join_one: pb on pb.id = id
+  dimension: e2 is pb.e
+}
+`,
+      graphs: [
+         ["pa <-", "pb <-", "ma <- pa, pb"],
+         ["pa <-", "pb <-"],
+      ],
+   },
+   {
+      name: "a #(materialize) over a #@ persist source referencing a join to another",
       model: `${RAW}${PA}${PB}#(materialize) name="ma"
 source: ma is pa extend { join_one: pb on pb.id = id
   dimension: e2 is pb.e

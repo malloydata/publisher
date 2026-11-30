@@ -82,7 +82,7 @@ function upstreamsOf(source: PersistSource, target: BuildTarget): string[] {
 }
 
 /** The sourceIDs `source`'s definition reaches, or undefined when unreadable. */
-function reachedBy(source: PersistSource): Set<string> | undefined {
+export function reachedBy(source: PersistSource): Set<string> | undefined {
    try {
       const def = sourceDefOf(source as unknown as { _sourceDef: unknown });
       if (def === undefined || def === null) return undefined;
@@ -389,6 +389,92 @@ export function withDownstreamEdges(
       const dependsOn: Record<string, string[]> = {};
       for (const [sourceID, reads] of Object.entries(build.dependsOn)) {
          const added = edgesOf(sourceID).filter((id) => !reads.includes(id));
+         if (added.length > 0) changed = true;
+         dependsOn[sourceID] = added.length > 0 ? [...reads, ...added] : reads;
+      }
+      return changed ? { ...build, dependsOn } : build;
+   });
+}
+
+/**
+ * `builds` with an edge from each `#(materialize)` table to every planned
+ * upstream table its build reads (`readsTable`, the build SQL rendered with
+ * that upstream's table in its manifest). Malloy's targets miss one: a
+ * `#(materialize)` source over a `#@ persist` source inherits its persist and
+ * compiles to the same SQL, so Malloy files both into one target and keeps
+ * only the dependencies they share, dropping a persisted source the
+ * `#(materialize)` build alone reads through an inlined join. The candidates
+ * are the planned tables its definition reaches ({@link reachedBy}); a
+ * reference join, which only its read applies, and an inlined
+ * `#(materialize)` source, whose warehouse SQL the build inlines, are reached
+ * but not read, so they add no edge. A definition that cannot be read adds
+ * none.
+ *
+ * Each candidate is probed with the table's existing edges' tables in the
+ * manifest too, then each one found is probed again with the others found
+ * beside them, as a real build's manifest holds them all: a persisted source
+ * built over another (`pb` over `pc`) is read in its place, so the render
+ * falls through to `pc`'s table only while `pb`'s is missing.
+ *
+ * Same-placement twins it reaches (one compiler key, one place) all keep
+ * their edges: a run fills the key with whichever reached twin's entry it
+ * files last (`manifestForCompiler`), so the build may read any of them,
+ * and an edge to each only orders the run and bounds the table's freshness.
+ */
+export function withMaterializeReadEdges<
+   T extends { kind: string; source: PersistSource; materialize?: unknown },
+>(
+   builds: readonly SourceBuild[],
+   tables: Readonly<Record<string, T | undefined>>,
+   readsTable: (
+      table: T,
+      upstreamID: string,
+      reads: readonly string[],
+   ) => boolean,
+): SourceBuild[] {
+   const upstreamIDs = new Set(
+      Object.entries(tables).flatMap(([id, table]) =>
+         table && table.kind !== "view" && table.kind !== "rollup" ? [id] : [],
+      ),
+   );
+   // By sourceID and the edges it already has: a source listed in two
+   // builds with other edges is probed against each.
+   const edges = new Map<string, string[]>();
+   const edgesOf = (sourceID: string, reads: readonly string[]): string[] => {
+      const key = JSON.stringify([sourceID, reads]);
+      let found = edges.get(key);
+      if (found !== undefined) return found;
+      const table = tables[sourceID];
+      const first =
+         table?.materialize === undefined
+            ? []
+            : [...(reachedBy(table.source) ?? [])].filter(
+                 (id) =>
+                    id !== sourceID &&
+                    upstreamIDs.has(id) &&
+                    !reads.includes(id) &&
+                    readsTable(table, id, reads),
+              );
+      const read =
+         table === undefined || first.length < 2
+            ? first
+            : first.filter((id) =>
+                 readsTable(table, id, [
+                    ...reads,
+                    ...first.filter((other) => other !== id),
+                 ]),
+              );
+      found = [...read].sort();
+      edges.set(key, found);
+      return found;
+   };
+   return builds.map((build) => {
+      let changed = false;
+      const dependsOn: Record<string, string[]> = {};
+      for (const [sourceID, reads] of Object.entries(build.dependsOn)) {
+         const added = edgesOf(sourceID, reads).filter(
+            (id) => !reads.includes(id),
+         );
          if (added.length > 0) changed = true;
          dependsOn[sourceID] = added.length > 0 ? [...reads, ...added] : reads;
       }
