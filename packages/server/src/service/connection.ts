@@ -2057,11 +2057,9 @@ export function buildEnvironmentMalloyConfig(
    const isMalloyDuckDB = (name: string | undefined): boolean =>
       name !== undefined && assembled.pojo.connections[name]?.is === "duckdb";
 
-   // Malloy answers a nameless lookup with the first connection; a DuckDB one
-   // is looked up by name, so it gets the wrapper a named lookup gets.
-   const [firstConnectionName] = Object.keys(assembled.pojo.connections);
-   const defaultDuckDBName = isMalloyDuckDB(firstConnectionName)
-      ? firstConnectionName
+   // A DuckDB default is looked up by name, so it gets the wrapper a named lookup gets.
+   const defaultDuckDBName = isMalloyDuckDB(defaultConnectionName)
+      ? defaultConnectionName
       : undefined;
 
    malloyConfig.wrapConnections(
