@@ -320,12 +320,10 @@ export const RATCHET_TIER_DECISIONS = {
    },
    "service/materialization/plan/refusal_key.ts": { count: 1, step: "2q" },
    "service/materialization/plan/rollup_plan.ts": { count: 2, step: "2q" },
-   "service/materialization/run/instructed_build.ts": { count: 2, step: "2q" },
    "service/materialization/run/materialization_service.ts": {
-      count: 2,
+      count: 1,
       step: "2q",
    },
-   "service/materialization/run/run_instructions.ts": { count: 3, step: "2q" },
    "service/materialization/run/source_build.ts": { count: 1, step: "2q" },
    "service/materialization/serve/leg.ts": { count: 4, step: "2q" },
    "service/materialization/serve/query_path.ts": { count: 3, step: "2q" },

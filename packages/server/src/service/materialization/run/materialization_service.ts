@@ -16,6 +16,7 @@
 
 import { errorCodeOf } from "../../../error_code";
 import { leafKey } from "../domain/physical_table";
+import { entryStorageTier } from "../domain/placement";
 import {
    BadRequestError,
    BuildInstructionsInvalidError,
@@ -2036,7 +2037,7 @@ export class MaterializationService {
          reportSourceReused(
             kindByAddress.get(address) ??
                (isRollupOrigin(entry.origin) ? "rollup" : "persist"),
-            entry.storageDestinationName ? "storage" : "database",
+            entryStorageTier(entry),
          );
       }
       // A run that lost sources is partial: its manifest is missing tables a
