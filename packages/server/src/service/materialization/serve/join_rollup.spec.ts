@@ -187,6 +187,11 @@ describe("joinRollupBranches", () => {
       expect(
          refusal(join({ arguments: { k: lit("p") } }), undefined)?.code,
       ).toBe("rollup_count_semantics");
+      // A join whose compiled field records no `arguments` at all (a source
+      // with no parameters), or an empty record: nothing bound.
+      const { arguments: _none, ...bare } = join();
+      expect(refusal(bare as SourceJoin, undefined)).toBeUndefined();
+      expect(refusal(join({ arguments: {} }), declared)).toBeUndefined();
    });
 
    it("refuses a join whose key sides may not compare in one type (#2160's rule)", () => {
