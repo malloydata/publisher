@@ -293,7 +293,9 @@ export function installDuckDBInstanceSharing(): void {
          if (open.activeDB !== dead) continue;
          deadFiles.set(file, open.activeDB);
          void deadInstanceClosed(dead).then((outcome) => {
-            if (outcome === "closed" && deadFiles.get(file) === open.activeDB) {
+            // The file stays refused for good, so liveness fails now rather than when a lookup next hits it.
+            if (outcome === "abandoned") markUnrecoverable("file_instance");
+            else if (deadFiles.get(file) === open.activeDB) {
                deadFiles.delete(file);
             }
          });
@@ -487,7 +489,6 @@ export function installDuckDBInstanceSharing(): void {
             }
             if (outcome === "abandoned") {
                this.setupError = new DuckDBInstanceInvalidatedError(file);
-               markUnrecoverable("file_instance");
             } else {
                this.setupError = new DuckDBInstanceDrainingError(file);
             }

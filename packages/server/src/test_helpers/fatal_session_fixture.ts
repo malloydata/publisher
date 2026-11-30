@@ -358,7 +358,6 @@ async function serving(kind: ServingKind, txn: boolean, rounds: number) {
                () => null,
                (e: Error) => e.name,
             );
-            result.livenessFaultAfterLookup = livenessFault();
          }
       } else {
          const fresh = await lookup();

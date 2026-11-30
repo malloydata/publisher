@@ -976,6 +976,8 @@ describe("a DuckDB instance that died of a fatal error", () => {
       await kill(a);
       try {
          expect(await deadInstanceClosed(dead)).toBe("abandoned");
+         // Liveness fails at the abandon, before any lookup.
+         expect(livenessFault()).toBe(true);
 
          const refused = open({ databasePath: file });
          await expect(refused.runSQL("SELECT 1")).rejects.toBeInstanceOf(
@@ -1140,7 +1142,6 @@ type ServingRound = {
    refusal?: string | null;
    abandoned: number;
    livenessFault: boolean;
-   livenessFaultAfterLookup?: boolean;
 };
 type Serving = {
    rounds: ServingRound[];
@@ -1180,10 +1181,9 @@ describe("a real DuckDB invalidation, in a child process", () => {
       // The ROLLBACK after the fatal error finds the wrapper closed by the death.
       expect(round.rollback).toContain("is closed");
       expect(round.abandoned).toBe(1);
-      expect(round.livenessFault).toBe(false);
+      expect(round.livenessFault).toBe(true);
       expect(round.freshWrapper).toBe(true);
       expect(round.refusal).toBe("DuckDBInstanceInvalidatedError");
-      expect(round.livenessFaultAfterLookup).toBe(true);
       expect(abandoned).toBe(1);
    }
 
@@ -1214,7 +1214,7 @@ describe("a real DuckDB invalidation, in a child process", () => {
       expect(livenessFault).toBe(false);
    });
 
-   it("the same bad query in a transaction five times fails liveness on the fifth", async () => {
+   it("each transaction death on a file-backed connection fails liveness", async () => {
       const { rounds, abandoned, livenessFault } = await fixtureResult<Serving>(
          "serving",
          "duckdb",
@@ -1222,12 +1222,11 @@ describe("a real DuckDB invalidation, in a child process", () => {
          "5",
       );
       expect(rounds.map((round) => round.abandoned)).toEqual([1, 2, 3, 4, 5]);
-      // The cap is more than four abandoned instances.
       expect(rounds.map((round) => round.livenessFault)).toEqual([
-         false,
-         false,
-         false,
-         false,
+         true,
+         true,
+         true,
+         true,
          true,
       ]);
       expect(abandoned).toBe(5);
