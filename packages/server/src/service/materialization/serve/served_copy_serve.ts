@@ -4174,7 +4174,8 @@ function materializedOwnColumns(
       // build) is left out as one no declaration reads back is: only a
       // query reading it (the copy's compile of it fails, directly or
       // through a field, filter or nest over it) answers live, and every
-      // other query reads the table.
+      // other query reads the table. One the warehouse holds in a type no
+      // stored column spells (a nest stored as JSON) is named with that type.
       if (
          type === undefined &&
          c.column === c.dimension &&
@@ -4186,7 +4187,7 @@ function materializedOwnColumns(
             leftOutPhrase(
                subject.columnRef(c.column),
                fieldsByName.get(c.dimension),
-               undefined,
+               nativeTypeLookup(binding.nativeSchema)(c.column),
             ),
          );
          continue;
@@ -4370,7 +4371,11 @@ function persistColumnsOf(
    // A nest of the persisted query a destination did not store (a lake
    // that cannot hold a repeated record): left out like a column no
    // type reads, so only a query through it answers live, as the serve
-   // shape kept the traversal local.
+   // shape kept the traversal local. A list or record the warehouse does
+   // hold, but in a type no stored column spells (a Postgres nest stored
+   // as JSON, a Snowflake ARRAY), is named with the type it holds, never as
+   // missing.
+   const nativeTypeOf = nativeTypeLookup(binding.nativeSchema);
    const stored = new Set(binding.schema.map((c) => c.name.toLowerCase()));
    for (const f of (def.fields ?? []) as {
       name?: unknown;
@@ -4391,7 +4396,11 @@ function persistColumnsOf(
          columnsLeftOut.push(name);
          subject.leftOutWhy.set(
             name,
-            leftOutPhrase(subject.columnRef(name), f, undefined),
+            leftOutPhrase(
+               subject.columnRef(name),
+               f,
+               nativeTypeOf(typeof f.name === "string" ? f.name : name),
+            ),
          );
       }
    }
@@ -4401,7 +4410,6 @@ function persistColumnsOf(
    // those derived from its source, leave it out. Left out like a column no
    // type reads, so only a query reading it answers live, with the type the
    // warehouse holds it as for the reason.
-   const nativeTypeOf = nativeTypeLookup(binding.nativeSchema);
    for (const f of (def.fields ?? []) as {
       name?: unknown;
       as?: unknown;
