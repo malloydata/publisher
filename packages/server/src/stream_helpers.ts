@@ -85,14 +85,14 @@ export async function streamSqlWithBudget(
             );
             if (byteTotal > maxBytes) {
                recordQueryCapExceeded("bytes", "connection_sql");
-               overflowMessage = `Query response exceeded ${maxBytes} bytes (had at least ${byteTotal}). Refine the query (project fewer columns, add a LIMIT, or filter wide values) or raise PUBLISHER_MAX_RESPONSE_BYTES.`;
+               overflowMessage = `Query response exceeded ${maxBytes} bytes (had at least ${byteTotal}). Refine the query (project fewer columns, add a LIMIT, or filter wide values) or raise PUBLISHER_QUERY_MAX_RESPONSE_BYTES.`;
                capAc.abort();
                break;
             }
          }
          if (maxRows > 0 && rows.length > maxRows) {
             recordQueryCapExceeded("rows", "connection_sql");
-            overflowMessage = `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_MAX_QUERY_ROWS.`;
+            overflowMessage = `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_QUERY_MAX_ROWS.`;
             capAc.abort();
             break;
          }

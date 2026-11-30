@@ -150,7 +150,7 @@ export async function applyExtensionSessionSettings(
       if (policy === "local-only") {
          throw new Error(
             `Failed to disable DuckDB implicit extension auto-install under ` +
-               `EXTENSION_FETCH_POLICY=local-only; refusing to open a session that ` +
+               `PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY=local-only; refusing to open a session that ` +
                `could still fetch from the network. Underlying error: ${detail}`,
          );
       }
@@ -205,10 +205,10 @@ export async function installAndLoadExtension(
          });
          throw new Error(
             `DuckDB extension '${extensionName}' is not available locally and ` +
-               `EXTENSION_FETCH_POLICY=local-only forbids fetching it. Bake the ` +
+               `PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY=local-only forbids fetching it. Bake the ` +
                `'${extensionName}' extension into the image (or a pre-populated ` +
                `~/.duckdb/extensions directory), or set ` +
-               `EXTENSION_FETCH_POLICY=on-demand to allow fetching missing ` +
+               `PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY=on-demand to allow fetching missing ` +
                `extensions on first use. Underlying LOAD error: ${detail}`,
          );
       }
