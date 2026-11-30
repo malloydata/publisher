@@ -48,7 +48,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { getDuckDBThreads } from "../config";
 import {
-   DuckDBInstanceDrainingError,
+   DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
 } from "../errors";
 import { markUnrecoverable } from "../liveness";
@@ -237,7 +237,7 @@ export class DuckDBInstanceSettingsChangedError extends Error {
 function refusedWhileDraining(connection: DuckDBConnection): boolean {
    return (
       (connection as unknown as DuckDBConnectionInternals).setupError instanceof
-      DuckDBInstanceDrainingError
+      DuckDBInstanceReplacingError
    );
 }
 
@@ -572,7 +572,7 @@ export function installDuckDBInstanceSharing(): void {
                this.setupError = new DuckDBInstanceUnrecoverableError();
             } else {
                overdue.add(dead);
-               this.setupError = new DuckDBInstanceDrainingError();
+               this.setupError = new DuckDBInstanceReplacingError();
             }
          });
       }

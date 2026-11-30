@@ -35,7 +35,7 @@ import {
    ResponseUnserializableError,
    ServiceUnavailableError,
    ConnectionPoolExhaustedError,
-   DuckDBInstanceDrainingError,
+   DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
    UnconfiguredConnectionError,
 } from "../errors";
@@ -194,9 +194,9 @@ describe("classifyToolError", () => {
       const draining = classifyToolError(
          "op",
          "env/pkg",
-         new DuckDBInstanceDrainingError(),
+         new DuckDBInstanceReplacingError(),
       );
-      expect(draining.reason).toBe("DUCKDB_INSTANCE_DRAINING");
+      expect(draining.reason).toBe("DUCKDB_INSTANCE_REPLACING");
       expect(draining.message).toContain("temporarily unavailable");
       expect(JSON.stringify(draining.suggestions)).toContain("Retry in a few");
 

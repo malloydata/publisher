@@ -37,7 +37,7 @@ import { Environment } from "./environment";
 import type { EnvironmentStore } from "./environment_store";
 import { MaterializationService } from "./materialization/run/materialization_service";
 import {
-   DuckDBInstanceDrainingError,
+   DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
    internalErrorToHttpError,
    ManifestBindFailedError,
@@ -811,8 +811,8 @@ describe("a local run of a host-bound package or version", () => {
       const cache = versions().cache;
 
       for (const refusal of [
-         new DuckDBInstanceDrainingError(),
-         new DuckDBInstanceDrainingError(),
+         new DuckDBInstanceReplacingError(),
+         new DuckDBInstanceReplacingError(),
       ]) {
          let calls = 0;
          expect(

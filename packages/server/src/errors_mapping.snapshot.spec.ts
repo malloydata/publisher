@@ -34,7 +34,7 @@ import {
    ContainerNotFoundError,
    DatabaseBusyError,
    DryRunCapacityError,
-   DuckDBInstanceDrainingError,
+   DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
    EnvironmentNotFoundError,
    FrozenConfigError,
@@ -616,7 +616,7 @@ const CASES: Array<[string, () => unknown]> = [
             "Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
          ),
    ],
-   ["DuckDBInstanceDrainingError", () => new DuckDBInstanceDrainingError()],
+   ["DuckDBInstanceReplacingError", () => new DuckDBInstanceReplacingError()],
    [
       "DryRunCapacityError",
       () => new DryRunCapacityError("dry-run capacity reached"),

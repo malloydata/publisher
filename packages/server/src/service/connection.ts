@@ -56,7 +56,7 @@ import {
    BadRequestError,
    ConnectionNotFoundError,
    ConnectionPoolExhaustedError,
-   DuckDBInstanceDrainingError,
+   DuckDBInstanceReplacingError,
    noFreeDatabaseSessionMessage,
    TableNotFoundError,
    UnconfiguredConnectionError,
@@ -2040,7 +2040,7 @@ export function buildEnvironmentMalloyConfig(
                   continue;
                }
                if (evictedDuckDBs.get(connection) === "invalidated") {
-                  throw new DuckDBInstanceDrainingError();
+                  throw new DuckDBInstanceReplacingError();
                }
                throw error;
             }
@@ -2050,7 +2050,7 @@ export function buildEnvironmentMalloyConfig(
          if (attempt > 0) {
             throw evicted === "catalog_missing"
                ? new DuckLakeCatalogUnavailableError(name)
-               : new DuckDBInstanceDrainingError();
+               : new DuckDBInstanceReplacingError();
          }
          await duckDBClosing.get(connection);
       }

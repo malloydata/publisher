@@ -15,7 +15,7 @@ import { createRequire } from "module";
 import * as os from "os";
 import * as path from "path";
 import sinon from "sinon";
-import { DuckDBInstanceDrainingError } from "../errors";
+import { DuckDBInstanceReplacingError } from "../errors";
 import { livenessFault } from "../liveness";
 import { installSettings } from "../test_helpers/settings_env";
 import {
@@ -331,7 +331,7 @@ describe("a DuckDB file two environments reach", () => {
          expect(livenessFault()).toBe(false);
          // The owner's own lookup still waits the drain out as retryable.
          await expect(lookup(envA, "duck")).rejects.toBeInstanceOf(
-            DuckDBInstanceDrainingError,
+            DuckDBInstanceReplacingError,
          );
       } finally {
          release();

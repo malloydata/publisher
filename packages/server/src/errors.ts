@@ -116,7 +116,7 @@ export type ErrorReason =
    // 424: the model names a connection the environment does not have.
    | "CONNECTION_NOT_FOUND"
    // 503: the connection's DuckDB instance is being replaced; retry shortly.
-   | "DUCKDB_INSTANCE_DRAINING"
+   | "DUCKDB_INSTANCE_REPLACING"
    // 503: the connection's DuckDB instance cannot be closed safely; a restart clears it.
    | "DUCKDB_INSTANCE_UNRECOVERABLE"
    // 403: the object store under an environment-configured data path (a
@@ -1919,9 +1919,9 @@ export class DatabaseBusyError extends ServiceUnavailableError {
  * retry, here once the replacement is up or on another replica. The words
  * "temporarily unavailable" are how a build classifier reads it as transient.
  */
-export class DuckDBInstanceDrainingError extends ServiceUnavailableError {
-   override get kind(): "duckdb_instance_draining" {
-      return "duckdb_instance_draining";
+export class DuckDBInstanceReplacingError extends ServiceUnavailableError {
+   override get kind(): "duckdb_instance_replacing" {
+      return "duckdb_instance_replacing";
    }
 
    readonly retryAfterSeconds = 5;
@@ -1932,7 +1932,7 @@ export class DuckDBInstanceDrainingError extends ServiceUnavailableError {
             "is being replaced after an internal error. Retry shortly.",
          options,
       );
-      this.name = "DuckDBInstanceDrainingError";
+      this.name = "DuckDBInstanceReplacingError";
    }
 }
 
@@ -2164,7 +2164,7 @@ type PackageAdmissionKind = "package_admission_refused" | "dry_run_capacity";
 type ServiceUnavailableKind =
    | "service_unavailable"
    | "database_busy"
-   | "duckdb_instance_draining"
+   | "duckdb_instance_replacing"
    | PackageAdmissionKind;
 type PayloadTooLargeKind = "payload_too_large" | "response_unserializable";
 
@@ -2239,7 +2239,7 @@ interface ErrorByKind {
    invalid_state_transition: InvalidStateTransitionError;
    service_unavailable: ServiceUnavailableError;
    database_busy: DatabaseBusyError;
-   duckdb_instance_draining: DuckDBInstanceDrainingError;
+   duckdb_instance_replacing: DuckDBInstanceReplacingError;
    package_admission_refused: PackageAdmissionRefusedError;
    dry_run_capacity: DryRunCapacityError;
    payload_too_large: PayloadTooLargeError;
@@ -2339,7 +2339,7 @@ const ERROR_CLASSES: {
    invalid_state_transition: InvalidStateTransitionError,
    service_unavailable: ServiceUnavailableError,
    database_busy: DatabaseBusyError,
-   duckdb_instance_draining: DuckDBInstanceDrainingError,
+   duckdb_instance_replacing: DuckDBInstanceReplacingError,
    package_admission_refused: PackageAdmissionRefusedError,
    dry_run_capacity: DryRunCapacityError,
    payload_too_large: PayloadTooLargeError,
@@ -2911,9 +2911,9 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
       mcpSetup: "resource",
    },
-   duckdb_instance_draining: {
+   duckdb_instance_replacing: {
       status: 503,
-      reason: "DUCKDB_INSTANCE_DRAINING",
+      reason: "DUCKDB_INSTANCE_REPLACING",
       headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
       mcp: {
          advice: "fixed",

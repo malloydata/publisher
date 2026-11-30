@@ -18,7 +18,7 @@ import {
    ConnectionFailedError,
    ConnectionNotFoundError,
    ConnectionPoolExhaustedError,
-   DuckDBInstanceDrainingError,
+   DuckDBInstanceReplacingError,
    internalErrorToHttpError,
    InvalidArgumentError,
    PackageNotFoundError,
@@ -552,8 +552,8 @@ describe("ConnectionController.getConnectionQueryData pool exhaustion", () => {
       expect(thrown).toBe(error);
    });
 
-   it("passes a DuckDBInstanceDrainingError from runSQL through unwrapped", async () => {
-      const error = new DuckDBInstanceDrainingError();
+   it("passes a DuckDBInstanceReplacingError from runSQL through unwrapped", async () => {
+      const error = new DuckDBInstanceReplacingError();
       const runSQL = sinon.stub().rejects(error);
       const { controller } = buildController(runSQL);
 
@@ -573,8 +573,8 @@ describe("ConnectionController.getConnectionQueryData pool exhaustion", () => {
       expect(thrown).toBe(error);
    });
 
-   it("passes a DuckDBInstanceDrainingError from runSQLStream through unwrapped", async () => {
-      const error = new DuckDBInstanceDrainingError();
+   it("passes a DuckDBInstanceReplacingError from runSQLStream through unwrapped", async () => {
+      const error = new DuckDBInstanceReplacingError();
       const fakeConnection = {
          canStream(): true {
             return true;

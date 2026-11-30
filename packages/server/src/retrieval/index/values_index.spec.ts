@@ -3,7 +3,7 @@
 
 import { beforeAll, describe, expect, it } from "bun:test";
 import {
-   DuckDBInstanceDrainingError,
+   DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
    QueryTimeoutError,
    ServiceUnavailableError,
@@ -221,9 +221,9 @@ describe("value index build with a DuckDB instance being replaced", () => {
    it("names a draining or replaced refusal as failed, so it is read again, and an invalidated one as skipped", async () => {
       const refusing: IndexValueFetcher = async (req) => {
          if (req.source === "cities") {
-            throw new DuckDBInstanceDrainingError();
+            throw new DuckDBInstanceReplacingError();
          }
-         throw new DuckDBInstanceDrainingError();
+         throw new DuckDBInstanceReplacingError();
       };
       const transient = await buildValueIndex({
          catalog: fixture.catalog,

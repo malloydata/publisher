@@ -58,7 +58,7 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
-import { DuckDBInstanceDrainingError } from "../errors";
+import { DuckDBInstanceReplacingError } from "../errors";
 import { markUnrecoverable } from "../liveness";
 import { logger } from "../logger";
 import { errName } from "../utils";
@@ -648,7 +648,7 @@ function statementFailed(
          mayHoldTransaction.set(handle, true);
       }
       if (fatal) markInstanceDead(wrapper, handle, error);
-      if (alreadyDead) return new DuckDBInstanceDrainingError({ cause: error });
+      if (alreadyDead) return new DuckDBInstanceReplacingError({ cause: error });
    } catch (trackingError) {
       logger.warn("Failed to record a DuckDB statement's error", {
          errorName: errName(trackingError),

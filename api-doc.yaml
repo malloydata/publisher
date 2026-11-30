@@ -4492,7 +4492,7 @@ components:
           * Per-pod query concurrency cap reached — PUBLISHER_MAX_CONCURRENT_QUERIES
             in-flight queries are already running on this pod.
           * A DuckDB instance invalidated by a fatal error. With
-            `reason: DUCKDB_INSTANCE_DRAINING` and `Retry-After: 5` the
+            `reason: DUCKDB_INSTANCE_REPLACING` and `Retry-After: 5` the
             connection's instance is being replaced, or died under this
             statement: retry shortly. With
             `reason: DUCKDB_INSTANCE_UNRECOVERABLE` and `Retry-After: 30` the
@@ -10895,7 +10895,7 @@ components:
             are fine; retrying elsewhere will not help, and neither will
             rewriting the query.
 
-            DUCKDB_INSTANCE_DRAINING, on a 503 with `Retry-After: 5`, means
+            DUCKDB_INSTANCE_REPLACING, on a 503 with `Retry-After: 5`, means
             the connection's DuckDB instance was invalidated by a fatal error
             and is being replaced, or died under this statement. The query
             never ran to an answer, and the next one gets a fresh instance, so
@@ -11103,7 +11103,7 @@ components:
 
             Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
             CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND,
-            DUCKDB_INSTANCE_DRAINING, DUCKDB_INSTANCE_UNRECOVERABLE, RESULT_TRUNCATED,
+            DUCKDB_INSTANCE_REPLACING, DUCKDB_INSTANCE_UNRECOVERABLE, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,

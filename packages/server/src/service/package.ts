@@ -96,7 +96,7 @@ import {
    PackageManifestError,
    PackageNotFoundError,
    ServiceUnavailableError,
-   DuckDBInstanceDrainingError,
+   DuckDBInstanceReplacingError,
 } from "../errors";
 import { applyExtensionSessionSettings } from "./duckdb_session_setup";
 import {
@@ -5082,7 +5082,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   // A death inside the step, one it swallowed too, replaces the sandbox once.
                   if (mustEvictDuckDBConnection(connection)) {
                      if (attempt > 0) {
-                        throw new DuckDBInstanceDrainingError();
+                        throw new DuckDBInstanceReplacingError();
                      }
                      continue;
                   }

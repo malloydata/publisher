@@ -3702,14 +3702,14 @@
       ]
     }
   },
-  "DuckDBInstanceDrainingError": {
-    "class": "DuckDBInstanceDrainingError",
+  "DuckDBInstanceReplacingError": {
+    "class": "DuckDBInstanceReplacingError",
     "http": {
       "status": 503,
       "json": {
         "code": 503,
         "message": "This connection's DuckDB instance is temporarily unavailable: it is being replaced after an internal error. Retry shortly.",
-        "reason": "DUCKDB_INSTANCE_DRAINING"
+        "reason": "DUCKDB_INSTANCE_REPLACING"
       },
       "headers": {
         "Retry-After": "5"
@@ -3722,7 +3722,7 @@
       "suggestions": [
         "Retry in a few seconds. The query itself is fine: the connection's DuckDB instance is being replaced after an internal error."
       ],
-      "reason": "DUCKDB_INSTANCE_DRAINING",
+      "reason": "DUCKDB_INSTANCE_REPLACING",
       "logs": []
     },
     "mcpSetup": {
@@ -3730,7 +3730,7 @@
       "suggestions": [
         "Retry in a few seconds. The query itself is fine: the connection's DuckDB instance is being replaced after an internal error."
       ],
-      "reason": "DUCKDB_INSTANCE_DRAINING",
+      "reason": "DUCKDB_INSTANCE_REPLACING",
       "logs": [
         [
           "warn",

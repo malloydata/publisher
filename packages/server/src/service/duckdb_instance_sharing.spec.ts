@@ -31,7 +31,7 @@ import {
 } from "./duckdb_instance_sharing";
 import { attachmentDigest } from "./connection";
 import {
-   DuckDBInstanceDrainingError,
+   DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
    ServiceUnavailableError,
 } from "../errors";
@@ -982,7 +982,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
       await sibling.close();
       held.release();
       const refusal = (await pending) as Error;
-      expect(refusal).toBeInstanceOf(DuckDBInstanceDrainingError);
+      expect(refusal).toBeInstanceOf(DuckDBInstanceReplacingError);
       expect((refusal.cause as Error).message).toMatch(/^FATAL Error:/);
       expect(await deadInstanceClosed(dead)).toBe("closed");
 
@@ -1047,7 +1047,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
          const error = await refused
             .runSQL("SELECT 1")
             .catch((e: unknown) => e);
-         expect(error).toBeInstanceOf(DuckDBInstanceDrainingError);
+         expect(error).toBeInstanceOf(DuckDBInstanceReplacingError);
          expect(error).toBeInstanceOf(ServiceUnavailableError);
          expect(livenessFault()).toBe(false);
          expect(deadDuckDBFilesForTesting()).toContain(
@@ -1086,7 +1086,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
       // Every lookup of one window starts with the instance not yet overdue, so none escalates.
       const burst = await Promise.all([lookup(), lookup(), lookup()]);
       for (const error of burst) {
-         expect(error).toBeInstanceOf(DuckDBInstanceDrainingError);
+         expect(error).toBeInstanceOf(DuckDBInstanceReplacingError);
       }
       expect(livenessFault()).toBe(false);
 

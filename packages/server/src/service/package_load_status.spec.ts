@@ -8,7 +8,7 @@ import * as path from "path";
 import sinon from "sinon";
 
 import {
-   DuckDBInstanceDrainingError,
+   DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
    ModelCompilationError,
    PackageNotFoundError,
@@ -801,13 +801,13 @@ describe("Package.status: serving and loading", () => {
 
 describe("packageLoadFailureStatus", () => {
    it("labels a DuckDB instance being replaced as retryable unavailability, and an invalidated one as an error", () => {
-      expect(packageLoadFailureStatus(new DuckDBInstanceDrainingError())).toBe(
+      expect(packageLoadFailureStatus(new DuckDBInstanceReplacingError())).toBe(
          "pool_unavailable",
       );
       // A load statement interrupted at a death: the refusal carries the cause.
       expect(
          packageLoadFailureStatus(
-            new DuckDBInstanceDrainingError({
+            new DuckDBInstanceReplacingError({
                cause: new Error("INTERRUPT Error: Interrupted!"),
             }),
          ),

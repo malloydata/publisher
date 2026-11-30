@@ -8,7 +8,7 @@ import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { DuckDBInstanceDrainingError } from "../errors";
+import { DuckDBInstanceReplacingError } from "../errors";
 import { livenessFault } from "../liveness";
 import { logger } from "../logger";
 import * as lockdown from "./duckdb_lockdown";
@@ -222,8 +222,8 @@ const INVALIDATED_ERROR =
    "FATAL Error: Failed: database has been invalidated because of a previous fatal error. The database must be restarted prior to being used again.";
 
 /** `error` is the retryable refusal a sibling gets when its instance dies under it, caused by what DuckDB said and never quoting it. */
-function expectDrainingFor(error: unknown, cause: RegExp): void {
-   expect(error).toBeInstanceOf(DuckDBInstanceDrainingError);
+function expectReplacingFor(error: unknown, cause: RegExp): void {
+   expect(error).toBeInstanceOf(DuckDBInstanceReplacingError);
    expect((error as Error).message).not.toMatch(/INTERNAL|INTERRUPT|FATAL/);
    expect(((error as Error).cause as Error).message).toMatch(cause);
 }
@@ -452,7 +452,7 @@ describe("DuckDB instance death", () => {
 
          // Every later statement fails with FATAL; the instance dies once.
          held.release();
-         expectDrainingFor(await pending, /^FATAL Error:/);
+         expectReplacingFor(await pending, /^FATAL Error:/);
          expect(dead).toHaveLength(1);
 
          // A closed wrapper still answers.
@@ -629,7 +629,7 @@ describe("DuckDB instance death", () => {
 
             // Its FATAL on the dead instance kills nothing again; it drains, the instance is closed, and only then does the promise resolve.
             held.release();
-            expectDrainingFor(await pending, /^FATAL Error:/);
+            expectReplacingFor(await pending, /^FATAL Error:/);
             await deadInstanceClosed(activeDB);
             expect(callsWhenClosed).toBeGreaterThan(callsWhilePending);
             expect(deaths).toHaveLength(1);
@@ -731,7 +731,7 @@ describe("DuckDB instance death", () => {
                   settle().then(() => undecided),
                ]),
             ).toBe("closed");
-            expectDrainingFor(await inFlight, /^INTERRUPT Error:/);
+            expectReplacingFor(await inFlight, /^INTERRUPT Error:/);
             // Only the call in flight is interrupted, never the failing handle or an idle one, and its own error kills nothing again.
             expect([
                long.interrupts,
@@ -762,7 +762,7 @@ describe("DuckDB instance death", () => {
          await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
             /^INTERNAL Error:/,
          );
-         expectDrainingFor(await long, /^INTERRUPT Error:/);
+         expectReplacingFor(await long, /^INTERRUPT Error:/);
          expect(await deadInstanceClosed(activeDB)).toBe("closed");
          expect(isInvalidatedDuckDBConnection(busy)).toBe(true);
       });
@@ -785,7 +785,7 @@ describe("DuckDB instance death", () => {
             /^INTERNAL Error:/,
          );
          held.release();
-         expectDrainingFor(await second, /^INTERNAL Error:/);
+         expectReplacingFor(await second, /^INTERNAL Error:/);
       });
    });
 
@@ -819,7 +819,7 @@ describe("DuckDB instance death", () => {
          await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
             /^INTERNAL Error:/,
          );
-         expectDrainingFor(await reading, /^INTERRUPT Error:/);
+         expectReplacingFor(await reading, /^INTERRUPT Error:/);
          expect(await deadInstanceClosed(activeDB)).toBe("closed");
          expect(hardCloseOutcome(sibling)).toBe("disconnected");
       });
@@ -859,7 +859,7 @@ describe("DuckDB instance death", () => {
          const refusal = await reading;
          expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
          expect(hardCloseOutcome(streaming)).toBe("abandoned");
-         expectDrainingFor(refusal, /^INTERRUPT Error:/);
+         expectReplacingFor(refusal, /^INTERRUPT Error:/);
          // The failing wrapper had no transaction and went at the death; the streaming handle never disconnects.
          expect(failingProbe.disconnects).toBe(1);
          expect(streamingProbe.disconnects).toBe(0);
@@ -915,7 +915,7 @@ describe("DuckDB instance death", () => {
             ).toBeNull();
 
             fail(new Error("INTERRUPT Error: Interrupted!"));
-            expectDrainingFor(await reading, /^INTERRUPT Error:/);
+            expectReplacingFor(await reading, /^INTERRUPT Error:/);
             expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
             expect(hardCloseOutcome(streaming)).toBe("abandoned");
             expect(abandonLogs(error)).toEqual([
